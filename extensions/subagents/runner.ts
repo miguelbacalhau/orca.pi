@@ -1,0 +1,334 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { createTranscriber } from "./events.ts";
+import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
+import type {
+  AgentDefinition,
+  AgentMetadata,
+  SpawnOptions,
+  SubagentHandle,
+  SubagentResult,
+  ThinkingLevel,
+} from "./types.ts";
+
+/** The child command, resolved through PATH (which `bun run` extends). */
+const PI_BINARY = "pi";
+
+/** How long a SIGTERM'd child gets to exit before it is SIGKILL'd. */
+const SIGKILL_GRACE_MS = 5000;
+
+/** Minimal structural view of a spawned child, satisfiable by a test fake. */
+export interface SpawnedChild {
+  pid?: number | undefined;
+  killed: boolean;
+  stdout: NodeJS.EventEmitter | null;
+  stderr: NodeJS.EventEmitter | null;
+  on(event: string, listener: (...args: never[]) => void): unknown;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+export interface SpawnChildOptions {
+  cwd: string;
+  shell: false;
+  stdio: ["ignore", "pipe", "pipe"];
+}
+
+export type SpawnFn = (
+  command: string,
+  args: string[],
+  options: SpawnChildOptions,
+) => SpawnedChild;
+
+export interface RunSubagentConfig {
+  definition: AgentDefinition;
+  opts: SpawnOptions;
+  /** The spawning session's ctx.cwd — anchors .pi/subagents regardless of opts.cwd. */
+  parentCwd: string;
+  /** Parent session model as "provider/id", when it has one. */
+  parentModel?: string;
+  parentThinking?: ThinkingLevel;
+}
+
+export interface RunnerDeps {
+  spawn?: SpawnFn;
+}
+
+// node's ChildProcess has overloaded `on` signatures that do not line up with
+// the structural `SpawnedChild` a test fake can implement; the mismatch is
+// confined to this one adapter.
+const defaultSpawn: SpawnFn = (command, args, options) =>
+  spawn(command, args, options) as unknown as SpawnedChild;
+
+/** Writes the system prompt where `--append-system-prompt` can read it. */
+function writePromptFile(
+  systemPrompt: string,
+): { dir: string; file: string } | undefined {
+  if (systemPrompt.trim() === "") return undefined;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-"));
+  const file = path.join(dir, "prompt.md");
+  fs.writeFileSync(file, systemPrompt, { encoding: "utf8", mode: 0o600 });
+  return { dir, file };
+}
+
+/** Child argv, in a fixed order so it is deterministic to assert against. */
+function buildChildArgs(params: {
+  prompt: string;
+  model: string | undefined;
+  thinking: ThinkingLevel | undefined;
+  promptFile: string | undefined;
+}): string[] {
+  const args = ["--mode", "json", "-p", "--no-session"];
+  if (params.model !== undefined) args.push("--model", params.model);
+  if (params.thinking !== undefined) args.push("--thinking", params.thinking);
+  if (params.promptFile !== undefined) {
+    args.push("--append-system-prompt", params.promptFile);
+  }
+  args.push(params.prompt);
+  return args;
+}
+
+/**
+ * Launches a child pi process for `definition`, teeing its transcribed output
+ * into `<parentCwd>/.pi/subagents/<id>.txt` and maintaining the `<id>.json`
+ * sidecar alongside it.
+ *
+ * The returned handle's `wait()` never rejects: a child that fails to spawn, a
+ * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
+ * tests can drive a fake child instead of a real pi process.
+ */
+export function runSubagent(
+  config: RunSubagentConfig,
+  deps: RunnerDeps = {},
+): SubagentHandle {
+  const { definition, opts, parentCwd } = config;
+  const model = opts.model ?? definition.model ?? config.parentModel;
+  const thinking =
+    opts.thinking ?? definition.thinking ?? config.parentThinking;
+  const childCwd = opts.cwd ?? parentCwd;
+
+  // The store owns ids and file naming end to end; outputFile is already
+  // reserved (empty) by this call, so it is only ever appended to from here on.
+  const { id, outputFile, metadataFile } = createAgentPaths(
+    subagentsDir(parentCwd),
+    definition.name,
+  );
+
+  function appendLines(lines: string[]): void {
+    if (lines.length === 0) return;
+    fs.appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8");
+  }
+
+  let resolveWait: ((result: SubagentResult) => void) | undefined;
+  const waitPromise = new Promise<SubagentResult>((resolve) => {
+    resolveWait = resolve;
+  });
+
+  const meta: AgentMetadata = {
+    id,
+    name: definition.name,
+    description: definition.description,
+    pid: null,
+    model: model ?? null,
+    cwd: childCwd,
+    status: "running",
+    startedAt: new Date().toISOString(),
+  };
+
+  const promptFile = writePromptFile(definition.systemPrompt);
+  const args = buildChildArgs({
+    prompt: opts.prompt,
+    model,
+    thinking,
+    promptFile: promptFile?.file,
+  });
+
+  function cleanUpPromptFile(): void {
+    if (promptFile) fs.rmSync(promptFile.dir, { recursive: true, force: true });
+  }
+
+  let child: SpawnedChild;
+  try {
+    child = (deps.spawn ?? defaultSpawn)(PI_BINARY, args, {
+      cwd: childCwd,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    // A synchronous throw (bad arguments, unusable cwd) leaves no child to
+    // signal, so the handle is terminal from birth.
+    const errorMessage = spawnFailureMessage(error);
+    appendLines([`[error] ${errorMessage}`]);
+    cleanUpPromptFile();
+    writeMetadata(metadataFile, {
+      ...meta,
+      status: "failed",
+      endedAt: new Date().toISOString(),
+    });
+    resolveWait?.({
+      status: "failed",
+      output: "",
+      exitCode: null,
+      errorMessage,
+    });
+    return {
+      id,
+      outputFile,
+      metadataFile,
+      wait: () => waitPromise,
+      kill: () => {},
+    };
+  }
+
+  meta.pid = child.pid ?? null;
+  writeMetadata(metadataFile, meta);
+
+  const transcriber = createTranscriber();
+  child.stdout?.on("data", (chunk: unknown) => {
+    appendLines(transcriber.feed(String(chunk)));
+  });
+
+  // stderr is not JSONL, so it gets its own line buffer and a marker prefix.
+  let stderrBuffer = "";
+  function feedStderr(chunk: string): string[] {
+    stderrBuffer += chunk;
+    const parts = stderrBuffer.split("\n");
+    stderrBuffer = parts.pop() ?? "";
+    return parts
+      .filter((part) => part.trim() !== "")
+      .map((part) => `[stderr] ${part}`);
+  }
+  child.stderr?.on("data", (chunk: unknown) => {
+    appendLines(feedStderr(String(chunk)));
+  });
+
+  let settled = false;
+  let spawned = false;
+  let killRequested = false;
+  let killEscalated = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Node emits `spawn` once the child is actually running. It is the only way
+  // to tell the two kinds of `error` apart: before it, an error means the
+  // process never started (the missing-binary path); after it, the child is
+  // alive and the error is about something else, most often a signal that
+  // could not be delivered.
+  child.on("spawn", () => {
+    spawned = true;
+  });
+
+  // `error` and `close` can both fire for one child: the first terminal
+  // transition wins and every later one is ignored, so the sidecar and the
+  // result agree.
+  function settle(
+    status: SubagentResult["status"],
+    exitCode: number | null,
+    errorMessage?: string,
+  ): void {
+    if (settled) return;
+    settled = true;
+    if (killTimer !== undefined) clearTimeout(killTimer);
+    appendLines(transcriber.flush());
+    if (stderrBuffer.trim() !== "") appendLines([`[stderr] ${stderrBuffer}`]);
+    stderrBuffer = "";
+    cleanUpPromptFile();
+    writeMetadata(metadataFile, {
+      ...meta,
+      status,
+      endedAt: new Date().toISOString(),
+    });
+    resolveWait?.({
+      status,
+      output: transcriber.finalOutput(),
+      exitCode,
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    });
+  }
+
+  child.on("close", (code: number | null) => {
+    if (killRequested) {
+      settle("aborted", code);
+      return;
+    }
+    settle(code === 0 ? "completed" : "failed", code);
+  });
+
+  /** Signals the child, recording an undeliverable signal in the trace. */
+  function sendSignal(signal: NodeJS.Signals): boolean {
+    const delivered = child.kill(signal);
+    if (!delivered && !settled) {
+      appendLines([`[error] ${signalFailureMessage(signal, meta.pid)}`]);
+    }
+    return delivered;
+  }
+
+  /** SIGKILLs a child that survived SIGTERM; once per run. */
+  function escalateKill(): boolean {
+    if (killTimer !== undefined) {
+      clearTimeout(killTimer);
+      killTimer = undefined;
+    }
+    if (killEscalated) return false;
+    killEscalated = true;
+    return sendSignal("SIGKILL");
+  }
+
+  child.on("error", (error: Error) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (!spawned) {
+      // The child never started; ENOENT arrives here, never as a throw.
+      const errorMessage = spawnFailureMessage(error);
+      appendLines([`[error] ${errorMessage}`]);
+      settle("failed", null, errorMessage);
+      return;
+    }
+    // Past `spawn`, the child is alive and will still emit `close` when it
+    // exits, so the error is recorded but never settles the run on its own.
+    appendLines([`[error] ${detail}`]);
+    if (!killRequested) return;
+    // The termination signal did not reach the child. Escalate immediately
+    // rather than waiting out the grace period, and only when even SIGKILL
+    // cannot be delivered report the truth: the child is beyond reach and may
+    // still be running.
+    if (escalateKill()) return;
+    settle(
+      "failed",
+      null,
+      `${signalFailureMessage("SIGKILL", meta.pid)}: ${detail}`,
+    );
+  });
+
+  function kill(): void {
+    if (settled || killRequested) return;
+    killRequested = true;
+    sendSignal("SIGTERM");
+    killTimer = setTimeout(() => {
+      // `child.killed` only reports that a signal was delivered, not that the
+      // process exited, so escalation keys off the settle gate: still unsettled
+      // means the child outlived SIGTERM.
+      if (!settled) escalateKill();
+    }, SIGKILL_GRACE_MS);
+    // The escalation timer must never hold the parent process (or a test run)
+    // open; `settle` clears it as soon as the child is gone.
+    killTimer.unref?.();
+  }
+
+  return { id, outputFile, metadataFile, wait: () => waitPromise, kill };
+}
+
+/** The failure message shown to callers, always naming the binary. */
+function spawnFailureMessage(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `failed to spawn "${PI_BINARY}": ${detail}`;
+}
+
+/** The message for a signal the running child could not be sent. */
+function signalFailureMessage(
+  signal: NodeJS.Signals,
+  pid: number | null,
+): string {
+  const target =
+    pid === null ? `"${PI_BINARY}" child` : `"${PI_BINARY}" child (pid ${pid})`;
+  return `failed to send ${signal} to ${target}, it may still be running`;
+}
