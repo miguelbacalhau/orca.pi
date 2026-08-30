@@ -18,7 +18,8 @@
     "test": "vitest run",
     "ci": "bun run typecheck && bun run lint && bun run test",
     "demo": "bun run demo:picker",
-    "demo:picker": "pi --approve --offline --no-session -e demo/picker-demo/index.ts"
+    "demo:picker": "pi --approve --offline --no-session -e demo/picker-demo/index.ts",
+    "demo:subagents": "pi --approve --no-session -e demo/subagents-demo/index.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.10",
