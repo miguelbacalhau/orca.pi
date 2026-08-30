@@ -1,0 +1,54 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+/**
+ * Thinking level accepted by a child pi process (`--thinking`), derived from the
+ * public `ExtensionContext` so no deep import into pi's internals is needed.
+ */
+export type ThinkingLevel = NonNullable<ExtensionContext["thinkingLevel"]>;
+
+/** A subagent, defined as a plain module-level object and imported by consumers. */
+export interface AgentDefinition {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+}
+
+/** Per-spawn parameters; `cwd` defaults to the spawning session's `ctx.cwd`. */
+export interface SpawnOptions {
+  prompt: string;
+  cwd?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+}
+
+/** Outcome of a spawn, as resolved by `SubagentHandle.wait()`. */
+export interface SubagentResult {
+  status: "completed" | "failed" | "aborted";
+  output: string;
+  exitCode: number | null;
+  errorMessage?: string;
+}
+
+/** Caller handle returned by `spawnAgent`. */
+export interface SubagentHandle {
+  id: string;
+  outputFile: string;
+  metadataFile: string;
+  wait(): Promise<SubagentResult>;
+  kill(): void;
+}
+
+/** Shape of the `<id>.json` sidecar written next to each `<id>.txt` output file. */
+export interface AgentMetadata {
+  id: string;
+  name: string;
+  description: string;
+  pid: number | null;
+  model: string | null;
+  cwd: string;
+  status: "running" | "completed" | "failed" | "aborted";
+  startedAt: string;
+  endedAt?: string;
+}
