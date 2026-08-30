@@ -28,6 +28,7 @@ A dropped-in extension is typechecked, linted, and test-collected with zero edit
 ```
 bun install
 bun run ci      # typecheck + lint + test
+bun run demo    # launch Pi with the picker demo harness loaded
 ```
 
 This repository commits `.pi/extensions` as a relative symlink to `../extensions`, so running `pi`

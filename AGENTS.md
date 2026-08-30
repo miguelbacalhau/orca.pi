@@ -25,6 +25,12 @@ Each holds a one-line `README.md` saying what belongs in it; read it before addi
 An extension is `extensions/<name>/index.ts` exporting a default factory `(pi: ExtensionAPI) => void`.
 Tests are colocated `*.test.ts` files.
 
+`demo/` holds manual demo and verification harnesses, one per subdirectory. It is deliberately not
+a package directory: nothing under it is auto-discovered, so harness code stays out of the shipped
+extension surface. Each gets a `demo:<name>` script in `package.json` that loads it explicitly with
+`pi -e demo/<name>/index.ts`; `demo` aliases the default one. These scripts are developer
+convenience, not package configuration — adding an extension still requires no `package.json` edit.
+
 ## Rules
 
 - Formatting is Biome with 2-space indentation, repository-wide.

@@ -1,31 +1,38 @@
 # picker-demo
 
-Demo extension and manual verification harness for [`extensions/picker`](../picker).
-The `/picker-demo` command walks the `pick()` API end to end — single pick,
-multi-select, async source with a visible loading state, cancellation, and a
-failing source — and echoes what each call returned. It is also the worked
-example future sibling extensions copy: the picker is imported with a plain
-relative TypeScript import, `import { pick } from "../picker/api.ts"` —
-relative path, explicit `.ts` extension, and nothing but `api.ts` (never
-`component.ts`, `types.ts`, or `options.ts`).
+Demo harness and manual verification procedure for
+[`extensions/picker`](../../extensions/picker). The `/picker-demo` command walks
+the `pick()` API end to end — single pick, multi-select, async source with a
+visible loading state, cancellation, and a failing source — and echoes what each
+call returned. It is also the worked example future consumers copy: the picker is
+imported with a plain relative TypeScript import,
+`import { pick } from "../../extensions/picker/api.ts"` — relative path, explicit
+`.ts` extension, and nothing but `api.ts` (never `component.ts`, `types.ts`, or
+`options.ts`).
 
 ## How to run
 
-From the repository root, where `.pi/extensions` is the committed symlink to
-`extensions/`:
+This directory lives outside `extensions/`, so Pi does **not** auto-discover it —
+`demo/` is deliberately not a package directory, keeping harness code out of the
+shipped extension surface. It is loaded explicitly instead, which the `demo`
+script does for you. From the repository root:
 
 ```
-pi
-/reload
+bun run demo
 /picker-demo
 ```
 
-The demo loading at all under `/reload` is itself the proof that the
-cross-extension jiti import resolves at runtime: a broken import fails
-extension loading, not just `tsc`. If the project is not trusted yet, run
-`/trust` and restart (or start pi with `--approve` to trust project-local
-files for one run) — untrusted projects ignore `.pi` packages, so the command
-will not exist.
+`bun run demo` is an alias for `bun run demo:picker`, which expands to
+`pi --approve --offline --no-session -e demo/picker-demo/index.ts`. `--approve`
+trusts project-local files for the run (without it Pi ignores them and the
+command will not exist), `--offline` skips startup network calls, and
+`--no-session` keeps demo runs out of your session history. Pi itself does not
+need to be installed globally — `bun run` puts the package's own
+`node_modules/.bin/pi` on `PATH`.
+
+The demo loading at all is itself the proof that the cross-directory jiti import
+resolves at runtime: a broken import fails extension loading, not just `tsc`.
+Inside an already-running session, `/reload` picks up edits.
 
 Scenario progress and results are reported through `ctx.ui.notify` as one
 growing transcript block: pi replaces the previous notification while it is
@@ -74,6 +81,11 @@ by driving a real `pi` TUI session (`pi --approve --offline --no-session`,
 frames. Three sessions were needed: one full walk (rows 1, 2, 3, 4a, 5), one
 confirming multi-select with nothing toggled (row 2b), and one pressing ESC
 early enough to land inside the loading window (row 4b).
+
+These rows were recorded while the demo still lived at `extensions/picker-demo/`
+and was auto-discovered. The move to `demo/picker-demo/` changed how the harness
+is loaded, not any behaviour it observed, so the observations stand — but they
+have not been re-driven through the `-e` invocation above.
 
 | Scenario                | Expected                                                                          | Observed                                                                                                                                             | Status |
 | ----------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
