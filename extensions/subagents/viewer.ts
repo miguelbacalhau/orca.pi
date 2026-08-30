@@ -189,6 +189,11 @@ export function createAgentsViewerComponent(params: {
     render: (width) => container.render(width),
     invalidate: () => container.invalidate(),
     handleInput: (data: string) => {
+      if (finished) {
+        // Input queued before the viewer closed (or was disposed) must not
+        // reopen a tail: that would start an interval nothing is left to stop.
+        return;
+      }
       if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
         // One "leave this level" gesture: out of the tail, then out of the
         // viewer.
@@ -211,6 +216,7 @@ export function createAgentsViewerComponent(params: {
       tui.requestRender();
     },
     dispose: () => {
+      finished = true;
       stopPolling();
     },
   };

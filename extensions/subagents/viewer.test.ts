@@ -183,6 +183,24 @@ describe("createAgentsViewerComponent", () => {
     expect(view.doneCalls()).toBe(1);
   });
 
+  it("ignores input arriving after the viewer closed or was disposed", () => {
+    const closed = openViewer();
+    closed.files.set(outputFile(alpha), "hello\n");
+    closed.viewer.handleInput?.(ESC); // closes the viewer from the list
+    closed.clearReads();
+    closed.viewer.handleInput?.(CR); // a keystroke queued before it closed
+    vi.advanceTimersByTime(POLL_MS * 5);
+    expect(closed.reads()).toEqual([]);
+    expect(closed.text()).toContain("beta-agent"); // still the list, no tail
+
+    const disposed = openViewer();
+    disposed.viewer.dispose?.();
+    disposed.clearReads();
+    disposed.viewer.handleInput?.(CR);
+    vi.advanceTimersByTime(POLL_MS * 5);
+    expect(disposed.reads()).toEqual([]);
+  });
+
   it("dispose stops the tail polling", () => {
     const view = openViewer();
     view.files.set(outputFile(alpha), "hello\n");
