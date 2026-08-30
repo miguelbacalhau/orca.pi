@@ -85,10 +85,12 @@ Step 4 runs on **every** invocation, so the file's `sound` value after a run is
 always the opposite of what you left in the menu. The expected values below
 account for that.
 
-If persistence itself is broken, nothing aborts the walk: a rejected `openMenu`
-is echoed as `menu rejected (write failure): …`, and steps 3–4, which touch the
-same file and so fail the same way, are echoed as
-`programmatic round-trip failed: …`. Both paths are covered by
+If persistence itself is broken, nothing aborts the walk: an unreadable settings
+file makes step 1 echo `values before the menu failed: …`, a rejected `openMenu`
+is echoed as `menu rejected: …` — stage-neutral, because `openMenu` reads the
+file before it opens the menu and so rejects on a read failure as readily as on
+the write failure of an in-menu change — and steps 3–4, which touch the same
+file and so fail the same way, are echoed as `programmatic round-trip failed: …`. All three paths are covered by
 `demo/menu-demo/index.test.ts` rather than by the manual procedure.
 
 ## Manual procedure

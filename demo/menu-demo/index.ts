@@ -92,7 +92,15 @@ export default function menuDemoExtension(pi: ExtensionAPI): void {
       const report = createReporter(ctx);
 
       // 1 — programmatic reads before the menu (defaults on a fresh file).
-      report.result(`values before the menu: ${currentValues(ctx)}`);
+      // Reported like every other step rather than left to throw: a missing or
+      // unparseable file reads as defaults, but a file that exists and cannot
+      // be read propagates out of `readSettings`, and aborting here would end
+      // the walk before the transcript said anything at all.
+      try {
+        report.result(`values before the menu: ${currentValues(ctx)}`);
+      } catch (error) {
+        report.result(`values before the menu failed: ${errorMessage(error)}`);
+      }
 
       // 2 — the menu itself; every change persists the moment it happens.
       report.step(
@@ -102,7 +110,10 @@ export default function menuDemoExtension(pi: ExtensionAPI): void {
         await openMenu(ctx, DEMO_MENU);
         report.result("menu closed (ESC — nothing to confirm)");
       } catch (error) {
-        report.result(`menu rejected (write failure): ${errorMessage(error)}`);
+        // Stage-neutral: `openMenu` reads the file before it opens the
+        // component, so it rejects with a read failure just as readily as with
+        // the write failure of an in-menu change.
+        report.result(`menu rejected: ${errorMessage(error)}`);
       }
 
       // 3 and 4 both touch the settings file, so whatever broke persistence

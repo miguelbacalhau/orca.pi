@@ -110,8 +110,35 @@ describe("menu-demo command handler", () => {
     await expect(registerDemo().handler("", ctx)).resolves.toBeUndefined();
 
     expect(transcript(notifications)).toContain(
-      "menu rejected (write failure): EACCES: permission denied",
+      "menu rejected: EACCES: permission denied",
     );
+    expect(transcript(notifications)).toContain(
+      "programmatic round-trip failed",
+    );
+    expect(transcript(notifications)).toContain(
+      "/menu-demo done — inspect .pi/settings/menu-demo.json",
+    );
+  });
+
+  it("reports an unreadable settings file instead of aborting the walk", async () => {
+    const cwd = makeTempDir();
+    // A directory where the settings file belongs: unlike a missing or
+    // unparseable file, this read failure propagates out of `readSettings`,
+    // so it exercises the very first step, before anything is reported.
+    fs.mkdirSync(path.join(cwd, ".pi", "settings", "menu-demo.json"), {
+      recursive: true,
+    });
+    const { ctx, notifications } = makeContext(cwd, { kind: "closed" });
+
+    await expect(registerDemo().handler("", ctx)).resolves.toBeUndefined();
+
+    expect(transcript(notifications)).toContain(
+      "values before the menu failed",
+    );
+    // `openMenu` reads the same unreadable file before opening the component,
+    // so it rejects here too — reported without calling it a write failure.
+    expect(transcript(notifications)).toContain("menu rejected: EISDIR");
+    expect(transcript(notifications)).not.toContain("write failure");
     expect(transcript(notifications)).toContain(
       "programmatic round-trip failed",
     );
