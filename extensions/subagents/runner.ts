@@ -2,12 +2,19 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Static, TSchema } from "typebox";
 import { createTranscriber } from "./events.ts";
 import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
+import {
+  parseStructuredOutput,
+  renderSchemaInstruction,
+} from "./structured.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
   SpawnOptions,
+  StructuredSubagentHandle,
+  StructuredSubagentResult,
   SubagentHandle,
   SubagentResult,
   ThinkingLevel,
@@ -49,6 +56,11 @@ export interface RunSubagentConfig {
   /** Parent session model as "provider/id", when it has one. */
   parentModel?: string;
   parentThinking?: ThinkingLevel;
+  /**
+   * When set, the child is instructed to emit only JSON conforming to it, and
+   * its final output is validated against it before the run settles.
+   */
+  outputSchema?: TSchema;
 }
 
 export interface RunnerDeps {
@@ -72,6 +84,22 @@ function writePromptFile(
   return { dir, file };
 }
 
+/**
+ * The full text the child's `--append-system-prompt` file carries: the
+ * definition's system prompt, followed by the schema instruction when the spawn
+ * is schema'd. A blank system prompt leaves the instruction standing alone, so a
+ * schema always reaches the child even without a prompt of its own.
+ */
+function composePromptText(
+  systemPrompt: string,
+  outputSchema: TSchema | undefined,
+): string {
+  if (outputSchema === undefined) return systemPrompt;
+  const instruction = renderSchemaInstruction(outputSchema);
+  if (systemPrompt.trim() === "") return instruction;
+  return `${systemPrompt}\n\n${instruction}`;
+}
+
 /** Child argv, in a fixed order so it is deterministic to assert against. */
 function buildChildArgs(params: {
   prompt: string;
@@ -89,6 +117,9 @@ function buildChildArgs(params: {
   return args;
 }
 
+/** Internal settle shape: `value` is set exactly when a schema'd run validated. */
+type SettledResult = SubagentResult & { value?: unknown };
+
 /**
  * Launches a child pi process for `definition`, teeing its transcribed output
  * into `<parentCwd>/.pi/subagents/<id>.txt` and maintaining the `<id>.json`
@@ -97,12 +128,25 @@ function buildChildArgs(params: {
  * The returned handle's `wait()` never rejects: a child that fails to spawn, a
  * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
  * tests can drive a fake child instead of a real pi process.
+ *
+ * With `config.outputSchema`, the child is told to answer in JSON conforming to
+ * that schema and its final output is validated on the completed path: a
+ * conforming run resolves `completed` carrying the parsed `value`, and a
+ * non-conforming one resolves (and records) `failed` with the validation detail.
  */
+export function runSubagent<T extends TSchema>(
+  config: RunSubagentConfig & { outputSchema: T },
+  deps?: RunnerDeps,
+): StructuredSubagentHandle<Static<T>>;
+export function runSubagent(
+  config: RunSubagentConfig & { outputSchema?: undefined },
+  deps?: RunnerDeps,
+): SubagentHandle;
 export function runSubagent(
   config: RunSubagentConfig,
   deps: RunnerDeps = {},
-): SubagentHandle {
-  const { definition, opts, parentCwd } = config;
+): StructuredSubagentHandle<unknown> {
+  const { definition, opts, parentCwd, outputSchema } = config;
   const model = opts.model ?? definition.model ?? config.parentModel;
   const thinking =
     opts.thinking ?? definition.thinking ?? config.parentThinking;
@@ -120,10 +164,16 @@ export function runSubagent(
     fs.appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8");
   }
 
-  let resolveWait: ((result: SubagentResult) => void) | undefined;
-  const waitPromise = new Promise<SubagentResult>((resolve) => {
+  let resolveWait: ((result: SettledResult) => void) | undefined;
+  const waitPromise = new Promise<SettledResult>((resolve) => {
     resolveWait = resolve;
   });
+
+  // The runtime union (optional `value`) meets the static promise (`value`
+  // required on "completed") here and only here; the overload signatures above
+  // encode which callers may rely on it. api.ts contains no casts.
+  const wait = (): Promise<StructuredSubagentResult<unknown>> =>
+    waitPromise as Promise<StructuredSubagentResult<unknown>>;
 
   const meta: AgentMetadata = {
     id,
@@ -136,7 +186,9 @@ export function runSubagent(
     startedAt: new Date().toISOString(),
   };
 
-  const promptFile = writePromptFile(definition.systemPrompt);
+  const promptFile = writePromptFile(
+    composePromptText(definition.systemPrompt, outputSchema),
+  );
   const args = buildChildArgs({
     prompt: opts.prompt,
     model,
@@ -176,7 +228,7 @@ export function runSubagent(
       id,
       outputFile,
       metadataFile,
-      wait: () => waitPromise,
+      wait,
       kill: () => {},
     };
   }
@@ -233,16 +285,34 @@ export function runSubagent(
     if (stderrBuffer.trim() !== "") appendLines([`[stderr] ${stderrBuffer}`]);
     stderrBuffer = "";
     cleanUpPromptFile();
+
+    // Only a run that would otherwise be `completed` has an answer worth
+    // validating; failed, aborted, and never-spawned runs pass straight through.
+    const output = transcriber.finalOutput();
+    let finalStatus = status;
+    let finalError = errorMessage;
+    let validated: { value: unknown } | undefined;
+    if (status === "completed" && outputSchema !== undefined) {
+      const parsed = parseStructuredOutput(outputSchema, output);
+      if (parsed.ok) {
+        validated = { value: parsed.value };
+      } else {
+        finalStatus = "failed";
+        finalError = parsed.error;
+      }
+    }
+
     writeMetadata(metadataFile, {
       ...meta,
-      status,
+      status: finalStatus,
       endedAt: new Date().toISOString(),
     });
     resolveWait?.({
-      status,
-      output: transcriber.finalOutput(),
+      status: finalStatus,
+      output,
       exitCode,
-      ...(errorMessage !== undefined ? { errorMessage } : {}),
+      ...(finalError !== undefined ? { errorMessage: finalError } : {}),
+      ...(validated ?? {}),
     });
   }
 
@@ -314,7 +384,7 @@ export function runSubagent(
     killTimer.unref?.();
   }
 
-  return { id, outputFile, metadataFile, wait: () => waitPromise, kill };
+  return { id, outputFile, metadataFile, wait, kill };
 }
 
 /** The failure message shown to callers, always naming the binary. */
