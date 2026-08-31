@@ -1,0 +1,308 @@
+import {
+  CustomEditor,
+  type ExtensionContext,
+  type KeybindingsManager,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type AutocompleteProvider,
+  type EditorComponent,
+  type EditorTheme,
+  type TUI,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { modeByEntryKey, modeByName } from "./registry.ts";
+import { routeNormal } from "./router.ts";
+import type { ModeContext, ModeDefinition } from "./types.ts";
+
+/**
+ * Pi's editor-factory shape. Structurally identical to pi's own
+ * `EditorFactory`, redeclared because the package root does not export that
+ * type and its `exports` map forbids the deep import.
+ */
+export type EditorFactory = (
+  tui: TUI,
+  theme: EditorTheme,
+  keybindings: KeybindingsManager,
+) => EditorComponent;
+
+/** The hub mode, built into the editor rather than registered. */
+const NORMAL = "normal";
+
+/**
+ * `EditorComponent` does not declare the autocomplete query, but every editor
+ * pi itself builds derives from pi-tui's `Editor`, which does.
+ */
+interface AutocompleteHost {
+  isShowingAutocomplete(): boolean;
+}
+
+/** Whether a wrapped editor is currently showing an autocomplete popup. */
+function showsAutocomplete(component: EditorComponent): boolean {
+  const host = component as Partial<AutocompleteHost>;
+  return host.isShowingAutocomplete?.() === true;
+}
+
+/** Insert mode: the stock editor, reached from normal with `i`. */
+export function createInsertMode(): ModeDefinition {
+  return {
+    name: "insert",
+    entryKey: "i",
+    handleInput(data, mode) {
+      mode.passthrough(data);
+    },
+  };
+}
+
+/**
+ * The editor that owns mode state. Every keystroke is claimed by Esc, routed
+ * by `routeNormal`, or handed to the active mode's handler, and every render
+ * carries the uppercased mode label on its last line.
+ *
+ * Modes are looked up in the registry per keypress and per render, so sibling
+ * extensions may register modes before or after this component exists.
+ */
+class ModalEditor extends CustomEditor {
+  private modeName = NORMAL;
+  /** `CustomEditor.keybindings` is TS-private, so keep our own reference. */
+  private readonly kb: KeybindingsManager;
+  private readonly ctx: ExtensionContext;
+  /** A previously installed editor; when present it supplies stock behavior. */
+  private readonly base: EditorComponent | undefined;
+  private readonly modeContext: ModeContext;
+
+  constructor(
+    tui: TUI,
+    theme: EditorTheme,
+    keybindings: KeybindingsManager,
+    ctx: ExtensionContext,
+    base: EditorComponent | undefined,
+  ) {
+    super(tui, theme, keybindings);
+    this.kb = keybindings;
+    this.ctx = ctx;
+    this.base = base;
+    this.modeContext = {
+      ctx,
+      switchTo: (name) => this.switchTo(name),
+      passthrough: (data) => this.passthroughInput(data),
+      requestRender: () => this.tui.requestRender(),
+    };
+    if (base !== undefined) {
+      // `Editor` declares onSubmit/onChange as instance fields, so the
+      // properties created during super() shadow any prototype accessor.
+      // Redefining them here lets the app's later assignments land on the base.
+      this.forwardHandler("onSubmit", base);
+      this.forwardHandler("onChange", base);
+    }
+  }
+
+  /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
+  private forwardHandler(key: "onSubmit" | "onChange", base: EditorComponent) {
+    Object.defineProperty(this, key, {
+      configurable: true,
+      enumerable: true,
+      get: () => base[key],
+      set: (handler) => {
+        base[key] = handler;
+      },
+    });
+  }
+
+  private switchTo(name: string): void {
+    if (name === NORMAL) {
+      this.modeName = NORMAL;
+      this.tui.requestRender();
+      return;
+    }
+    const def = modeByName(name);
+    if (def === undefined) {
+      throw new Error(`unknown mode "${name}"`);
+    }
+    this.modeName = name;
+    def.onEnter?.(this.modeContext);
+    this.tui.requestRender();
+  }
+
+  /** Hand `data` to the stock editor path: the wrapped base, else `super`. */
+  private passthroughInput(data: string): void {
+    if (this.base === undefined) {
+      // `super` is CustomEditor: it runs the app-action layer itself.
+      super.handleInput(data);
+      return;
+    }
+    if (this.handleAppAction(data)) {
+      return;
+    }
+    this.forwardToStockEditor(data);
+  }
+
+  /**
+   * Run the app-action layer pi wired onto *this* component, since a wrapped
+   * base never receives those handlers. Mirrors `CustomEditor.handleInput`'s
+   * dispatch (custom-editor.js lines 24-72), which cannot be reused here: its
+   * fall-through edits this component's own buffer rather than the base's.
+   * Returns true when a handler consumed the keystroke.
+   *
+   * The `app.interrupt` branch is deliberately absent — Esc belongs to the
+   * mode contract and must never reach an abort handler.
+   */
+  private handleAppAction(data: string): boolean {
+    if (this.onExtensionShortcut?.(data) === true) {
+      return true;
+    }
+    if (this.kb.matches(data, "app.clipboard.pasteImage")) {
+      this.onPasteImage?.();
+      return true;
+    }
+    // Ctrl+D exits only on an empty editor; otherwise it deletes forward.
+    if (this.kb.matches(data, "app.exit") && this.getText().length === 0) {
+      const exit = this.onCtrlD ?? this.actionHandlers.get("app.exit");
+      exit?.();
+      return true;
+    }
+    // Explicit history bindings outrank app actions while the editor is
+    // focused, and are the base editor's own business.
+    if (
+      this.kb.matches(data, "tui.editor.historyPrevious") ||
+      this.kb.matches(data, "tui.editor.historyNext")
+    ) {
+      return false;
+    }
+    for (const [action, handler] of this.actionHandlers) {
+      if (action === "app.interrupt" || action === "app.exit") {
+        continue;
+      }
+      if (this.kb.matches(data, action)) {
+        handler();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Hand `data` straight to the stock editor, past the app-action layer. */
+  private forwardToStockEditor(data: string): void {
+    if (this.base !== undefined) {
+      this.base.handleInput(data);
+      return;
+    }
+    super.handleInput(data);
+  }
+
+  handleInput(data: string): void {
+    // The Esc contract is the editor's, applied before any mode handler sees
+    // the keystroke: Esc always pops to normal, and never aborts.
+    if (this.kb.matches(data, "app.interrupt")) {
+      if (this.modeName === "insert" && this.isShowingAutocomplete()) {
+        // With a popup open, the stock editor routes Esc to dismissal rather
+        // than to the abort handler, so forwarding is safe and both effects
+        // land in this one keystroke. It bypasses the app-action layer: no
+        // Esc of ours may ever reach an abort handler.
+        this.forwardToStockEditor(data);
+      }
+      this.switchTo(NORMAL);
+      return;
+    }
+
+    if (this.modeName === NORMAL) {
+      const action = routeNormal(data, modeByEntryKey);
+      if (action.kind === "enter") {
+        this.switchTo(action.mode);
+      } else if (action.kind === "passthrough") {
+        this.passthroughInput(data);
+      }
+      return;
+    }
+
+    const def = modeByName(this.modeName);
+    if (def === undefined) {
+      // The active mode left the registry mid-session: degrade to the hub
+      // rather than crash the input loop, and re-route the keystroke there.
+      this.modeName = NORMAL;
+      this.handleInput(data);
+      return;
+    }
+    def.handleInput(data, this.modeContext);
+  }
+
+  render(width: number): string[] {
+    const label = ` ${this.modeName.toUpperCase()} `;
+    const surface =
+      this.modeName === NORMAL ? undefined : modeByName(this.modeName)?.render;
+    if (surface !== undefined) {
+      // A mode surface owes the indicator nothing: it gets its own line.
+      return [...surface(width, this.ctx.ui.theme), label];
+    }
+
+    const lines =
+      this.base !== undefined ? this.base.render(width) : super.render(width);
+    const lastLine = lines.at(-1);
+    if (lastLine === undefined || visibleWidth(lastLine) < label.length) {
+      return [...lines, label];
+    }
+    // Never write into `lines`: a wrapped editor may hand back an array it
+    // keeps and reuses, and stamping in place would leave a stale label in it.
+    const stamped = truncateToWidth(lastLine, width - label.length, "") + label;
+    return [...lines.slice(0, -1), stamped];
+  }
+
+  /**
+   * Autocomplete belongs wherever the text is. Pi installs the provider on
+   * this component, but a wrapped base owns the buffer the provider completes
+   * and the popup Esc dismisses, so the whole autocomplete surface follows it.
+   */
+  setAutocompleteProvider(provider: AutocompleteProvider): void {
+    if (this.base !== undefined) {
+      this.base.setAutocompleteProvider?.(provider);
+      return;
+    }
+    super.setAutocompleteProvider(provider);
+  }
+
+  setAutocompleteMaxVisible(maxVisible: number): void {
+    if (this.base !== undefined) {
+      this.base.setAutocompleteMaxVisible?.(maxVisible);
+      return;
+    }
+    super.setAutocompleteMaxVisible(maxVisible);
+  }
+
+  isShowingAutocomplete(): boolean {
+    return this.base !== undefined
+      ? showsAutocomplete(this.base)
+      : super.isShowingAutocomplete();
+  }
+
+  getText(): string {
+    return this.base !== undefined ? this.base.getText() : super.getText();
+  }
+
+  setText(text: string): void {
+    if (this.base !== undefined) {
+      this.base.setText(text);
+      return;
+    }
+    super.setText(text);
+  }
+}
+
+/**
+ * The editor factory to install with `ctx.ui.setEditorComponent()`. Pass the
+ * factory captured from `ctx.ui.getEditorComponent()` as `previous` so an
+ * already-installed editor keeps providing the stock behavior insert mode
+ * delegates to.
+ */
+export function modalEditorFactory(
+  ctx: ExtensionContext,
+  previous: EditorFactory | undefined,
+): EditorFactory {
+  return (tui, theme, keybindings) =>
+    new ModalEditor(
+      tui,
+      theme,
+      keybindings,
+      ctx,
+      previous?.(tui, theme, keybindings),
+    );
+}
