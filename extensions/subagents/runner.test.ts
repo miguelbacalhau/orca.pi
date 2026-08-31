@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { type TSchema, Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type RunSubagentConfig,
@@ -113,6 +114,39 @@ function run(
       ...(config.parentThinking !== undefined
         ? { parentThinking: config.parentThinking }
         : {}),
+    },
+    {
+      spawn: (command, args, options) => {
+        calls.push({ command, args, options });
+        return child;
+      },
+    },
+  );
+  const call = calls[0];
+  if (!call) throw new Error("spawn was never called");
+  return { handle, child, call, parentCwd };
+}
+
+/**
+ * The schema'd twin of `run()`. The config literal stays un-annotated on
+ * purpose: only its inferred type resolves the schema overload, so `handle`
+ * comes back as the structured handle the callers actually get.
+ */
+function runStructured<T extends TSchema>(
+  schema: T,
+  config: Partial<Omit<RunSubagentConfig, "opts" | "outputSchema">> & {
+    opts?: Partial<SpawnOptions>;
+  } = {},
+  child = new FakeChild(),
+) {
+  const parentCwd = config.parentCwd ?? makeTempDir();
+  const calls: SpawnCall[] = [];
+  const handle = runSubagent(
+    {
+      definition: config.definition ?? definition(),
+      opts: { prompt: "do the thing", ...config.opts },
+      parentCwd,
+      outputSchema: schema,
     },
     {
       spawn: (command, args, options) => {
@@ -479,5 +513,119 @@ describe("runSubagent lifecycle", () => {
     expect(() => {
       handle.kill();
     }).not.toThrow();
+  });
+});
+
+describe("runSubagent structured output", () => {
+  const schema = Type.Object({ answer: Type.Number() });
+
+  it("resolves completed with the parsed value when the final message conforms", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    child.emitClose(0);
+
+    await expect(handle.wait()).resolves.toEqual({
+      status: "completed",
+      output: '{"answer":42}',
+      exitCode: 0,
+      value: { answer: 42 },
+    });
+    expect(readSidecar(handle).status).toBe("completed");
+  });
+
+  it("fails validation for JSON that does not conform, keeping the raw text", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('{"answer":"nope"}')}\n`);
+    child.emitClose(0);
+
+    const result = await handle.wait();
+    expect(result).toMatchObject({
+      status: "failed",
+      exitCode: 0,
+      output: '{"answer":"nope"}',
+    });
+    expect(result.errorMessage).toMatch(/structured output does not conform/);
+    expect("value" in result).toBe(false);
+    expect(readSidecar(handle).status).toBe("failed");
+  });
+
+  it("fails validation for prose-wrapped JSON rather than digging the value out", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('Here you go: {"answer":42}')}\n`);
+    child.emitClose(0);
+
+    const result = await handle.wait();
+    expect(result).toMatchObject({
+      status: "failed",
+      exitCode: 0,
+      output: 'Here you go: {"answer":42}',
+    });
+    expect(result.errorMessage).toMatch(/not valid JSON/);
+    expect("value" in result).toBe(false);
+    expect(readSidecar(handle).status).toBe("failed");
+  });
+
+  it("skips validation on a non-zero exit, leaving the failure as it found it", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    child.emitClose(1);
+
+    await expect(handle.wait()).resolves.toEqual({
+      status: "failed",
+      output: '{"answer":42}',
+      exitCode: 1,
+    });
+    expect(readSidecar(handle).status).toBe("failed");
+  });
+
+  it("skips validation for a killed child", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    handle.kill();
+    child.emitClose(null);
+
+    await expect(handle.wait()).resolves.toEqual({
+      status: "aborted",
+      output: '{"answer":42}',
+      exitCode: null,
+    });
+    expect(readSidecar(handle).status).toBe("aborted");
+  });
+
+  it("still passes a prompt file, in the fixed argv order, with a blank system prompt", () => {
+    const { call } = runStructured(schema, {
+      definition: definition({ systemPrompt: "" }),
+    });
+
+    const promptFile = argAfter(call.args, "--append-system-prompt");
+    expect(promptFile).toBeDefined();
+    expect(fs.readFileSync(String(promptFile), "utf8")).toContain(
+      JSON.stringify(schema),
+    );
+    expect(call.args).toEqual([
+      "--mode",
+      "json",
+      "-p",
+      "--no-session",
+      "--append-system-prompt",
+      String(promptFile),
+      "do the thing",
+    ]);
+  });
+
+  it("appends the schema instruction after the definition's system prompt", () => {
+    const { call } = runStructured(schema);
+
+    const promptFile = argAfter(call.args, "--append-system-prompt");
+    const text = fs.readFileSync(String(promptFile), "utf8");
+    expect(text.startsWith("be helpful")).toBe(true);
+    expect(text.indexOf(JSON.stringify(schema))).toBeGreaterThan(
+      text.indexOf("be helpful"),
+    );
   });
 });

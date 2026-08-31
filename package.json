@@ -22,6 +22,9 @@
     "demo:subagents": "pi --approve --no-session -e demo/subagents-demo/index.ts",
     "demo:menu": "pi --approve --offline --no-session -e demo/menu-demo/index.ts"
   },
+  "peerDependencies": {
+    "typebox": "*"
+  },
   "devDependencies": {
     "@biomejs/biome": "^2.5.10",
     "@earendil-works/pi-coding-agent": "^0.84.3",

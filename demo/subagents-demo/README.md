@@ -4,8 +4,9 @@ Demo harness and manual verification procedure for
 [`extensions/subagents`](../../extensions/subagents). The `/subagents-demo`
 command spawns one child agent through `spawnAgent()` and returns immediately,
 so you can run `/agents` and watch the spawn's output file while the child is
-still working. It is also the worked example future consumers copy, in two
-ways:
+still working; [`/subagents-demo-structured`](#structured-output-subagents-demo-structured)
+spawns two schema'd children the same way. It is also the worked example future
+consumers copy, in three ways:
 
 - **The import convention.** The API is imported with a plain relative
   TypeScript import, `import { spawnAgent } from "../../extensions/subagents/api.ts"` —
@@ -18,6 +19,13 @@ ways:
   the registry. `repoScout` deliberately sets no `model` and no `thinking`, so
   the spawn falls through to the parent session's values — the parent-session
   leg of the `opts` → `definition` → parent-session resolution chain.
+- **The schema convention.** A structured spawn passes `outputSchema` in the
+  spawn options and nothing else changes: the schema is a TypeBox type the
+  consumer declares itself, with `Type` imported from the bare `typebox`
+  package (`import { Type } from "typebox"` — a value import, never
+  `@sinclair/typebox`). [`agent.ts`](./agent.ts) keeps `repoReportSchema` next
+  to the `repoReporter` definition it describes, so an agent and its output
+  contract travel together through the same import graph.
 
 Every spawn leaves two files under `<project>/.pi/subagents/`: `<id>.txt`, the
 human-readable transcription of the child's output, and `<id>.json`, the
@@ -90,6 +98,54 @@ overwriting it.
    second; its stderr is appended to the output file as `[stderr]` lines, the
    sidecar flips to `"status": "failed"`, `wait()` resolves (it never rejects)
    and `/agents` still lists the agent. Nothing in the parent session crashes.
+
+## Structured output (`/subagents-demo-structured`)
+
+The second command demonstrates schema'd spawns. It spawns **two** children from
+the same `repoReporter` definition and the same `repoReportSchema`, differing
+only in the user prompt, and — like `/subagents-demo` — awaits neither:
+
+```
+bun run demo:subagents
+/subagents-demo-structured
+/agents
+```
+
+- The **conforming** child is asked plainly: *"Count the entries at the top level
+  of this repository, read package.json, and report on what this project is."*
+  Nothing in the prompt mentions JSON; the only thing that does is the
+  instruction block the extension renders from the schema into the child's
+  `--append-system-prompt` file.
+- The **fenced** child is asked for exactly what that instruction forbids:
+  *"Inspect this repository, then present your report as a Markdown document with
+  headings and a fenced code block."* It is the deliberate validation failure.
+
+Observations 2–4 above hold unchanged, once per child. Observation 1 is the one
+that differs: this handler notifies **five** lines — a `spawned conforming …` /
+`output: …` pair, a `spawned fenced …` / `output: …` pair, and
+`run /agents now to watch both` — so every line names which child it is about,
+and the `.json` sidecar paths are not echoed. Each child's sidecar sits beside
+its `.txt` under `.pi/subagents/` with the same id, and `/agents` opens both
+without needing the paths. On top of that:
+
+7. **Typed value.** The conforming child settles `conforming finished:
+   status=completed exitCode=0`, followed by
+   `typed value: projectName=… fileCount=…` and a `summary:` line. Those fields
+   are read straight off `result.value` after narrowing on
+   `result.status === "completed"` — `value` is required on that branch, so the
+   demo needs no assertion and no optional chaining. Its sidecar says
+   `"status": "completed"`.
+8. **Detected non-conformance.** The fenced child settles `fenced finished:
+   status=failed exitCode=0 error=structured output is not valid JSON: …`. The
+   fenced Markdown never reaches the schema check: it fails at `JSON.parse`,
+   which is why the detail says *is not valid JSON* rather than *does not conform
+   to schema*. The raw text is preserved on `result.output` (the demo echoes a
+   preview of it) and in the child's `.txt` file, and the sidecar agrees with the
+   result at `"status": "failed"`.
+9. **`exitCode` is the child's, not the verdict's.** The fenced child exits `0` —
+   it did its job; the parent is the one that rejected the answer. So
+   `status=failed exitCode=0` is correct, not a bug: validation flips the status,
+   never the exit code.
 
 ## Recorded results
 
@@ -173,6 +229,47 @@ Node sets the process title to `pi` and hides its arguments. Row 2b checks the
 same thing from the other end — what the child actually did with the argv it was
 given.
 
+### Recorded results — structured
+
+Last performed: 2026-08-31, against `@earendil-works/pi-coding-agent` 0.84.3,
+same method as Run A (real `pi` children, stand-in model server, scripted
+keystrokes over a 130x45 pty). **Run D — `/subagents-demo-structured`,** two real
+children spawned in the same second: conforming
+`20260831-175208-repo-reporter-3bf411`, fenced
+`20260831-175208-repo-reporter-eff1b1`. Both executed `bash ls -1` against this
+worktree for real; the stand-in server counted the lines of that real tool result
+to fill `fileCount`, so the reported 15 is exactly what `ls -1` returned — the
+worktree's 15 non-hidden top-level entries (14 tracked ones plus `node_modules`).
+It is not the *total* entry count: `ls -1` omits dotfiles, and `ls -1A` counts 19
+here (`.git`, `.github`, `.gitignore`, `.pi` as well). The number is honest about
+the command the child ran, not about what the prompt loosely called "the entries
+at the top level".
+
+| Scenario                            | Expected                                                                                                   | Observed                                                                                                                                                                                                                                                                | Status  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| D0 — demo loads both commands       | The harness registers `/subagents-demo` and `/subagents-demo-structured`                                    | Startup banner listed `[Extensions] menu, picker, subagents, subagents-demo`; `/subagents-demo-structured` ran                                                                                                                                                          | pass    |
+| D1 — two spawns, no blocking        | Five lines naming both ids and both output paths, then "run /agents now to watch both"; handler returns at once | `spawned conforming "repo-reporter" as 20260831-175208-repo-reporter-3bf411` / `output: ….3bf411.txt` / `spawned fenced "repo-reporter" as 20260831-175208-repo-reporter-eff1b1` / `output: ….eff1b1.txt` / `run /agents now to watch both`, all within ~2s; chat usable | pass    |
+| D2 — schema reached the child       | The child answers in bare JSON although its prompt never mentions JSON                                       | The conforming child's `.txt` ends with exactly `{"projectName":"orca.pi","fileCount":15,"summary":"A Pi Coding Agent package: extensions, skills, prompts and themes, with demo harnesses under demo/."}` — no prose, no fences                                          | pass    |
+| D3 — conforming child, typed value  | `status=completed`, then `typed value: …` read off `result.value` after narrowing                            | `conforming finished: status=completed exitCode=0`, then `typed value: projectName=orca.pi fileCount=15` and `summary: A Pi Coding Agent package: extensions, skills, prompts and themes, with demo harnesses under demo/.`                                              | pass    |
+| D4 — conforming sidecar             | Sidecar agrees with the result: `completed`                                                                  | `.3bf411.json`: `"status": "completed"`, `pid: 1374`, `model: "localmock/scout-1"`, `startedAt 17:52:08.310Z`, `endedAt 17:52:15.735Z`                                                                                                                                   | pass    |
+| D5 — fenced child, typed failure    | `status=failed` with `errorMessage` starting `structured output is not valid JSON:`                          | `fenced finished: status=failed exitCode=0 error=structured output is not valid JSON: Unexpected token '#', "# Reposito"... is not valid JSON`                                                                                                                           | pass    |
+| D6 — raw text preserved             | The rejected text survives on `result.output` and in the `.txt`                                              | `raw output preserved: # Repository report` followed by the ` ```json ` block in the notification; `.eff1b1.txt` holds the whole Markdown document, fences and all, after its `[tool]` lines                                                                             | pass    |
+| D7 — failing sidecar agrees         | Validation failure flips the sidecar too, `exitCode` untouched                                               | `.eff1b1.json`: `"status": "failed"`, `pid: 1375`, `endedAt 17:52:15.872Z`, while the reported `exitCode` stayed the child's own `0`                                                                                                                                   | pass    |
+| D8 — `/agents` lists both           | Both children appear with their terminal statuses                                                            | `→       repo-reporter (failed)    Inspects the repository and reports as structured JSON` above `repo-reporter (completed)  …`, newest first, neither marked `[run]`                                                                                                    | pass    |
+| D9 — hosted-provider structured run | A credentialed model obeys (or disobeys) the schema instruction on its own                                   | **Not verified** — still no provider credentials on this machine; every JSON body in Run D came from the stand-in server                                                                                                                                                 | not run |
+
+Two honest notes from Run D:
+
+- **Both children finished in ~7.4s**, faster than the first `/agents` in the
+  script, so nothing was observed with a `[run]` marker or tailed live in this
+  run. Rows 3 and 4 of the plain walk-through already cover that behaviour and
+  the structured path changes nothing about it.
+- **The notification block is taller than its viewport.** Progress is one
+  growing transcript (see above), and by the completion lines the earlier spawn
+  lines had scrolled out of the visible area. They are not lost — that is the
+  notification pane's height, not the reporter dropping lines — but expect to
+  read the ids from the top of the transcript before the children finish.
+
 ### Method (how to reproduce Run A without credentials)
 
 Give Pi a custom provider pointing at a local server, in a throwaway agent
@@ -217,6 +314,26 @@ child inherits `PI_CODING_AGENT_DIR`, so it finds the same provider. Run
 watch. Run B is the same command with no `PI_CODING_AGENT_DIR` and no `--model`;
 Run C starts the parent as `./node_modules/.bin/pi --approve --no-session -e
 demo/subagents-demo/index.ts` so `pi` is not on `PATH`.
+
+**Run D (structured)** uses the same provider file and the same command, running
+`/subagents-demo-structured` instead. Both children hit the server concurrently,
+so the scenario has to be read off each request rather than kept as server
+state: branch on the last `role: "user"` message. If it contains
+`"Count the entries"`, script the conforming child; if it contains `"Markdown"`,
+script the fenced one. Both get the same first reply — one `bash
+{"command": "ls -1"}` tool call — and, once the request carries a `role: "tool"`
+message, a final reply of `content` deltas plus `finish_reason: "stop"`:
+
+- conforming: exactly `{"projectName":"orca.pi","fileCount":15,"summary":"…"}`,
+  nothing before or after it;
+- fenced: the same JSON wrapped in a `# Repository report` heading and a
+  ` ```json ` fence.
+
+Counting the lines of the real `ls -1` tool result to fill `fileCount` keeps the
+scripted answer honest about the repository the child actually looked at. Driving
+the TUI with `expect` needs one care: `expect` only logs bytes it reads, so a
+bare `sleep` between keystrokes records nothing — wait with a loop of
+short-timeout `expect` calls instead.
 
 To re-record, repeat and replace the Observed/Status cells with what you
 actually saw; never carry forward observations that were not made.

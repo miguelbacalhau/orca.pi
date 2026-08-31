@@ -40,6 +40,37 @@ export interface SubagentHandle {
   kill(): void;
 }
 
+/**
+ * Outcome of a schema'd spawn, as resolved by `StructuredSubagentHandle.wait()`.
+ *
+ * The union is discriminated on `status`: `value` exists only on the completed
+ * branch and is required there, so narrowing yields the parsed value with no
+ * assertion, and a failed result structurally cannot carry one.
+ */
+export type StructuredSubagentResult<V> =
+  | {
+      status: "completed";
+      output: string;
+      exitCode: number | null;
+      errorMessage?: string;
+      value: V;
+    }
+  | {
+      status: "failed" | "aborted";
+      output: string;
+      exitCode: number | null;
+      errorMessage?: string;
+    };
+
+/** Caller handle returned by a schema'd `spawnAgent`. */
+export interface StructuredSubagentHandle<V> {
+  id: string;
+  outputFile: string;
+  metadataFile: string;
+  wait(): Promise<StructuredSubagentResult<V>>;
+  kill(): void;
+}
+
 /** Shape of the `<id>.json` sidecar written next to each `<id>.txt` output file. */
 export interface AgentMetadata {
   id: string;

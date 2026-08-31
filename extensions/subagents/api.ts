@@ -1,11 +1,19 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
 import { runSubagent } from "./runner.ts";
-import type { AgentDefinition, SpawnOptions, SubagentHandle } from "./types.ts";
+import type {
+  AgentDefinition,
+  SpawnOptions,
+  StructuredSubagentHandle,
+  SubagentHandle,
+} from "./types.ts";
 
 export type {
   AgentDefinition,
   AgentMetadata,
   SpawnOptions,
+  StructuredSubagentHandle,
+  StructuredSubagentResult,
   SubagentHandle,
   SubagentResult,
   ThinkingLevel,
@@ -22,13 +30,29 @@ export type {
  * project directory stays the single record of what ran.
  *
  * Works in every mode: it never touches `ctx.ui` and has no mode guard.
+ *
+ * With `opts.outputSchema`, the child is instructed to answer in JSON conforming
+ * to that schema and the handle is typed accordingly: the awaited result is a
+ * union whose `completed` branch carries the parsed, statically typed `value`,
+ * while output that does not parse and validate comes back as `failed` with the
+ * detail in `errorMessage` and the raw text still on `output`.
  */
+export function spawnAgent<T extends TSchema>(
+  ctx: ExtensionContext,
+  definition: AgentDefinition,
+  opts: SpawnOptions & { outputSchema: T },
+): StructuredSubagentHandle<Static<T>>;
 export function spawnAgent(
   ctx: ExtensionContext,
   definition: AgentDefinition,
-  opts: SpawnOptions,
-): SubagentHandle {
-  return runSubagent({
+  opts: SpawnOptions & { outputSchema?: undefined },
+): SubagentHandle;
+export function spawnAgent(
+  ctx: ExtensionContext,
+  definition: AgentDefinition,
+  opts: SpawnOptions & { outputSchema?: TSchema },
+): SubagentHandle | StructuredSubagentHandle<unknown> {
+  const base = {
     definition,
     opts,
     parentCwd: ctx.cwd,
@@ -36,5 +60,14 @@ export function spawnAgent(
       ? `${ctx.model.provider}/${ctx.model.id}`
       : undefined,
     parentThinking: ctx.thinkingLevel,
-  });
+  };
+  // Read the schema exactly once: `opts` is caller-supplied, so an accessor that
+  // answers differently on a second read must not be able to return a structured
+  // handle over a runner that got no schema (and so would never validate).
+  const outputSchema = opts.outputSchema;
+  // Each branch matches one runner overload, so the static promise is delegated
+  // rather than re-asserted: api.ts holds no casts.
+  return outputSchema !== undefined
+    ? runSubagent({ ...base, outputSchema })
+    : runSubagent(base);
 }

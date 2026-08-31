@@ -3,11 +3,24 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { spawnAgent } from "../../extensions/subagents/api.ts";
-import { repoScout } from "./agent.ts";
+import { repoReporter, repoReportSchema, repoScout } from "./agent.ts";
 
 const PROMPT =
   "List the top-level files in this repository, read package.json and " +
   "README.md, then reply with a 3-4 sentence summary of what this project is.";
+
+/** Asks for the report plainly; the schema instruction does the rest. */
+const CONFORMING_PROMPT =
+  "Count the entries at the top level of this repository, read package.json, " +
+  "and report on what this project is.";
+
+/**
+ * Asks for exactly what the schema instruction forbids. Fenced Markdown does
+ * not survive `JSON.parse`, so this child is the demo's validation failure.
+ */
+const FENCED_PROMPT =
+  "Inspect this repository, then present your report as a Markdown document " +
+  "with headings and a fenced code block.";
 
 /** How much of the child's final answer the completion notice echoes. */
 const MAX_PREVIEW_CHARS = 400;
@@ -26,6 +39,13 @@ function createReporter(ctx: ExtensionCommandContext): (line: string) => void {
     lines.push(line);
     ctx.ui.notify(lines.join("\n"), "info");
   };
+}
+
+/** Truncates a child's final text to the length a notice is willing to echo. */
+function preview(text: string): string {
+  return text.length > MAX_PREVIEW_CHARS
+    ? `${text.slice(0, MAX_PREVIEW_CHARS)}…`
+    : text;
 }
 
 /** One-line rendering of a finished spawn, error message included when there is one. */
@@ -68,11 +88,60 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
           report("final output: (empty)");
           return;
         }
-        const preview =
-          result.output.length > MAX_PREVIEW_CHARS
-            ? `${result.output.slice(0, MAX_PREVIEW_CHARS)}…`
-            : result.output;
-        report(`final output: ${preview}`);
+        report(`final output: ${preview(result.output)}`);
+      });
+    },
+  });
+
+  pi.registerCommand("subagents-demo-structured", {
+    description:
+      "Spawn two schema'd subagents: one conforming, one validation-failing",
+    // Same zero-await shape as the command above, for the same reason: both
+    // children are reported as they finish, in whatever order that happens, so
+    // every line names which of the two it is about.
+    handler: async (
+      _args: string,
+      ctx: ExtensionCommandContext,
+    ): Promise<void> => {
+      const report = createReporter(ctx);
+
+      const conforming = spawnAgent(ctx, repoReporter, {
+        prompt: CONFORMING_PROMPT,
+        outputSchema: repoReportSchema,
+      });
+      report(`spawned conforming "${repoReporter.name}" as ${conforming.id}`);
+      report(`  output: ${conforming.outputFile}`);
+
+      const fenced = spawnAgent(ctx, repoReporter, {
+        prompt: FENCED_PROMPT,
+        outputSchema: repoReportSchema,
+      });
+      report(`spawned fenced "${repoReporter.name}" as ${fenced.id}`);
+      report(`  output: ${fenced.outputFile}`);
+      report("run /agents now to watch both");
+
+      void conforming.wait().then((result) => {
+        report(`conforming ${describeResult(result)}`);
+        if (result.status !== "completed") return;
+        // `value` is required on the completed branch, so this is plain typed
+        // field access — no assertion, no optional chaining.
+        report(
+          `  typed value: projectName=${result.value.projectName} ` +
+            `fileCount=${result.value.fileCount}`,
+        );
+        report(`  summary: ${result.value.summary}`);
+      });
+
+      void fenced.wait().then((result) => {
+        report(`fenced ${describeResult(result)}`);
+        if (result.status === "completed") {
+          report(
+            "  unexpected: the child answered in conforming JSON despite the " +
+              `prompt: ${JSON.stringify(result.value)}`,
+          );
+          return;
+        }
+        report(`  raw output preserved: ${preview(result.output)}`);
       });
     },
   });
