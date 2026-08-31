@@ -1,0 +1,91 @@
+import type { CommandDefinition, ModeDefinition } from "./types.ts";
+
+/** The two stores every modal accessor shares: modes by name, commands by name. */
+export interface ModalRegistry {
+  modes: Map<string, ModeDefinition>;
+  commands: Map<string, CommandDefinition>;
+}
+
+/**
+ * Well-known anchor for the single registry instance. Pi's extension loader
+ * gives every extension a fresh jiti instance with `moduleCache: false`, so
+ * module-level state is not shared across (or even within) load graphs; a
+ * `Symbol.for` key on `globalThis` is, because the symbol registry is
+ * per-realm rather than per-module-evaluation.
+ */
+const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
+
+/** The mode name reserved for the editor's built-in hub mode. */
+const RESERVED_MODE_NAME = "normal";
+
+/** The shared registry, created on first access. */
+export function modalRegistry(): ModalRegistry {
+  const holder = globalThis as Record<symbol, ModalRegistry | undefined>;
+  let registry = holder[REGISTRY_KEY];
+  if (registry === undefined) {
+    registry = { modes: new Map(), commands: new Map() };
+    holder[REGISTRY_KEY] = registry;
+  }
+  return registry;
+}
+
+/**
+ * Register a mode. Throws on a duplicate name, on an `entryKey` another mode
+ * already claims, or on the reserved name `"normal"`; a rejected registration
+ * leaves the registry untouched.
+ */
+export function registerMode(def: ModeDefinition): void {
+  const registry = modalRegistry();
+
+  if (def.name === RESERVED_MODE_NAME) {
+    throw new Error(
+      `mode name "${RESERVED_MODE_NAME}" is reserved for the built-in hub mode`,
+    );
+  }
+  if (registry.modes.has(def.name)) {
+    throw new Error(`mode "${def.name}" is already registered`);
+  }
+  if (def.entryKey !== undefined) {
+    const clash = modeByEntryKey(def.entryKey);
+    if (clash !== undefined) {
+      throw new Error(
+        `entry key "${def.entryKey}" is already taken by mode "${clash.name}"`,
+      );
+    }
+  }
+
+  registry.modes.set(def.name, def);
+}
+
+/**
+ * Register a `:` command. Throws on a duplicate name, leaving the earlier
+ * registration in place.
+ */
+export function registerCommand(def: CommandDefinition): void {
+  const registry = modalRegistry();
+  if (registry.commands.has(def.name)) {
+    throw new Error(`command "${def.name}" is already registered`);
+  }
+  registry.commands.set(def.name, def);
+}
+
+/** The registered mode named `name`, or undefined. */
+export function modeByName(name: string): ModeDefinition | undefined {
+  return modalRegistry().modes.get(name);
+}
+
+/**
+ * The registered mode whose `entryKey` is `key`, or undefined. Modes without an
+ * entry key never match, so they are unreachable from normal mode by keypress.
+ */
+export function modeByEntryKey(key: string): ModeDefinition | undefined {
+  for (const def of modalRegistry().modes.values()) {
+    if (def.entryKey === key) return def;
+  }
+  return undefined;
+}
+
+/** The registered command named `name` (no `:` prefix), or undefined. */
+export function commandByName(name: string): CommandDefinition | undefined {
+  return modalRegistry().commands.get(name);
+}
