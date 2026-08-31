@@ -5,7 +5,7 @@ import subagentsDemoExtension from "./index.ts";
 // Registration only: the handler is never invoked here, because calling it
 // would spawn a real `pi` child process during the test run.
 describe("subagents-demo extension entry", () => {
-  it("registers exactly the subagents-demo command with a handler", () => {
+  it("registers exactly the two demo commands, each with a handler", () => {
     const registered: Array<{ name: string; handler: unknown }> = [];
     const pi = {
       registerCommand: (name: string, options: { handler: unknown }) => {
@@ -15,8 +15,12 @@ describe("subagents-demo extension entry", () => {
 
     subagentsDemoExtension(pi);
 
-    expect(registered).toHaveLength(1);
-    expect(registered[0].name).toBe("subagents-demo");
-    expect(typeof registered[0].handler).toBe("function");
+    expect(registered.map((command) => command.name)).toEqual([
+      "subagents-demo",
+      "subagents-demo-structured",
+    ]);
+    for (const command of registered) {
+      expect(typeof command.handler).toBe("function");
+    }
   });
 });
