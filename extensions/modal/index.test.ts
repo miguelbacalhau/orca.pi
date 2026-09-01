@@ -65,7 +65,12 @@ const start = (
   handler({ type: "session_start", reason }, ctx);
 };
 
-const appTheme = { name: "test" } as unknown as Theme;
+// The identity `fg` keeps rendered output free of escape sequences; without it
+// every editor render throws, since the mode box colors its label through it.
+const appTheme = {
+  name: "test",
+  fg: (_color: string, text: string) => text,
+} as unknown as Theme;
 
 /** Pi has one editor slot per session; every context here shares this one. */
 interface Slot {
@@ -160,8 +165,9 @@ function send(editor: EditorComponent, ...chunks: string[]): void {
   for (const chunk of chunks) editor.handleInput(chunk);
 }
 
-const lastLine = (editor: EditorComponent): string =>
-  editor.render(80).at(-1) ?? "";
+/** Row 1 is the mode box's `│ NAME │` middle row, joined to the input region. */
+const labelRow = (editor: EditorComponent): string =>
+  editor.render(80)[1] ?? "";
 
 describe("session_start wiring", () => {
   it("installs nothing outside a TUI session", () => {
@@ -253,7 +259,9 @@ describe("session_start wiring", () => {
 
     expect(inputs).toEqual(["a"]);
     expect(editor.getText()).toBe("a");
-    expect(editor.render(80)).toContain("base body");
+    expect(editor.render(80).some((line) => line.includes("base body"))).toBe(
+      true,
+    );
   });
 
   it("adopts an editor another extension installed after the first wire", () => {
@@ -378,7 +386,7 @@ describe("the installed editor, driven for real", () => {
     const editor = installedEditor(slot);
 
     // Normal mode is where the session opens, and it says so.
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
 
     // Nothing there enters text — not a keypress, not a paste.
     send(editor, "x", PASTE);
@@ -386,23 +394,24 @@ describe("the installed editor, driven for real", () => {
 
     // `i` reaches insert, where the stock editor takes the keys.
     send(editor, "i");
-    expect(lastLine(editor)).toContain(" INSERT ");
+    expect(labelRow(editor)).toContain("│ INSERT │");
     send(editor, "a", "b");
     expect(editor.getText()).toBe("ab");
 
     // Esc pops back in a single keystroke.
     send(editor, ESC);
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
 
-    // `:` reaches cmd mode, over its own surface.
+    // `:` reaches cmd mode, whose command line is the box's content region.
     send(editor, ":");
-    expect(lastLine(editor)).toContain(" CMD ");
-    expect(editor.render(80).at(0)).toBe(":");
+    const cmdRow = labelRow(editor);
+    expect(cmdRow).toContain("│ CMD │");
+    expect(cmdRow).toContain(":");
     send(editor, ESC);
 
     // And a mode registered through api.ts mid-session is reachable too.
     registerMode({ name: "sub", entryKey: "s", handleInput: () => {} });
     send(editor, "s");
-    expect(lastLine(editor)).toContain(" SUB ");
+    expect(labelRow(editor)).toContain("│ SUB │");
   });
 });

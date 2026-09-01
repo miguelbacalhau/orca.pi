@@ -12,8 +12,10 @@ import {
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCmdMode } from "./cmdline.ts";
 import {
   createInsertMode,
   type EditorFactory,
@@ -59,16 +61,25 @@ function makeKeybindings(): KeybindingsManager {
   }) as unknown as KeybindingsManager;
 }
 
-const appTheme = { name: "test" } as unknown as Theme;
-
-function createEditor(previous?: EditorFactory) {
+/**
+ * Colors default to identity spies: every geometry assertion reads visible
+ * columns, so rendered output must stay free of escape sequences the widths
+ * would not account for. Pass a marking `borderColor` to tell themed chrome
+ * apart from raw glyphs.
+ */
+function createEditor(
+  previous?: EditorFactory,
+  borderColor = vi.fn((str: string) => str),
+) {
   const requestRender = vi.fn();
+  const fg = vi.fn((_color: string, text: string) => text);
+  const appTheme = { fg } as unknown as Theme;
   const tui = {
     requestRender,
     terminal: { rows: 30, columns: 80 },
   } as unknown as TUI;
   const editorTheme = {
-    borderColor: (str: string) => str,
+    borderColor,
     selectList: {},
   } as unknown as EditorTheme;
   const ctx = { ui: { theme: appTheme } } as unknown as ExtensionContext;
@@ -77,11 +88,12 @@ function createEditor(previous?: EditorFactory) {
     editorTheme,
     makeKeybindings(),
   );
-  return { editor, requestRender };
+  return { editor, requestRender, fg, borderColor, appTheme };
 }
 
-const lastLine = (editor: EditorComponent): string =>
-  editor.render(80).at(-1) ?? "";
+/** Row 1 is always the box's `│ NAME │` middle row at widths >= 26. */
+const labelRow = (editor: EditorComponent): string =>
+  editor.render(80)[1] ?? "";
 
 /** Types into the editor one chunk at a time, as the terminal would. */
 function send(editor: EditorComponent, ...chunks: string[]): void {
@@ -138,19 +150,24 @@ describe("createInsertMode", () => {
 });
 
 describe("normal mode", () => {
-  it("starts active, labelled on the last rendered line", () => {
+  it("starts active, named in the box left of the input", () => {
     const { editor } = createEditor();
 
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
-  it("keeps the stock body and stamps the label on its bottom border", () => {
+  it("keeps the stock body beside a box that never stretches", () => {
     const { editor } = createEditor();
+    editor.setText("one\ntwo");
     const lines = editor.render(80);
 
-    expect(lines.length).toBeGreaterThan(1);
-    expect(lines.at(-1)?.startsWith("─")).toBe(true);
-    expect(lines.at(-1)?.endsWith(" NORMAL ")).toBe(true);
+    // The box is 3 rows; the stock body is top rule + 2 draft lines + bottom.
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(`╭────────╮ ${"─".repeat(69)}`);
+    expect(lines[1]).toContain("│ NORMAL │");
+    expect(lines[2]?.startsWith("╰────────╯ ")).toBe(true);
+    // Rows past the box keep the input's columns with a blank stand-in.
+    expect(lines[3]).toBe(`${" ".repeat(11)}${"─".repeat(69)}`);
   });
 
   it("swallows printables and pasted text instead of entering them", () => {
@@ -159,7 +176,7 @@ describe("normal mode", () => {
     send(editor, "x", "hello", PASTE);
 
     expect(editor.getText()).toBe("");
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("swallows chunks that mix printables with control chars", () => {
@@ -168,7 +185,7 @@ describe("normal mode", () => {
     send(editor, "a\x01", "i\r", "hi\x7f");
 
     expect(editor.getText()).toBe("");
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("passes app chords through to the action loop", () => {
@@ -197,7 +214,7 @@ describe("mode entry", () => {
   it("enters a mode by its entry key without the key reaching the text", () => {
     const { editor } = insertingEditor();
 
-    expect(lastLine(editor)).toContain(" INSERT ");
+    expect(labelRow(editor)).toContain("│ INSERT │");
     expect(editor.getText()).toBe("");
   });
 
@@ -215,7 +232,7 @@ describe("mode entry", () => {
 
     send(editor, "m");
 
-    expect(lastLine(editor)).toContain(" LATE ");
+    expect(labelRow(editor)).toContain("│ LATE │");
   });
 
   it("runs onEnter once and routes later keys to the mode's handler", () => {
@@ -262,7 +279,7 @@ describe("mode entry", () => {
     expect(() => mode.switchTo("missing")).toThrow(/unknown mode "missing"/);
 
     mode.switchTo("other");
-    expect(lastLine(editor)).toContain(" OTHER ");
+    expect(labelRow(editor)).toContain("│ OTHER │");
   });
 
   it("falls back to normal when the active mode leaves the registry", () => {
@@ -275,7 +292,7 @@ describe("mode entry", () => {
     ];
     send(editor, "x");
 
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
     expect(editor.getText()).toBe("");
   });
 });
@@ -287,7 +304,7 @@ describe("the Esc contract", () => {
 
     send(editor, ESC);
 
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
     send(editor, "z");
     expect(editor.getText()).toBe("a");
   });
@@ -305,7 +322,7 @@ describe("the Esc contract", () => {
     expect(onEscape).not.toHaveBeenCalled();
     expect(abort).not.toHaveBeenCalled();
     expect(stock).not.toHaveBeenCalledWith(ESC);
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("dismisses the autocomplete popup and pops, in the same keystroke", () => {
@@ -319,7 +336,7 @@ describe("the Esc contract", () => {
 
     expect(stock).toHaveBeenCalledWith(ESC);
     expect(onEscape).not.toHaveBeenCalled();
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("pops from a custom mode without the mode ever seeing Esc", () => {
@@ -331,12 +348,204 @@ describe("the Esc contract", () => {
     send(editor, ESC);
 
     expect(handleInput).not.toHaveBeenCalled();
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 });
 
-describe("the mode indicator", () => {
-  it("appends its own line beneath a mode's surface", () => {
+describe("the mode box", () => {
+  it("draws a mode's surface as content inside editor-style chrome", () => {
+    const render = vi.fn((): string[] => ["surface"]);
+    registerMode({
+      name: "fake",
+      entryKey: "f",
+      handleInput: () => {},
+      render,
+    });
+    const { editor, appTheme } = createEditor();
+
+    send(editor, "f");
+
+    // FAKE box is 8 columns, so the input region is 80 - 8 - 1 = 71.
+    expect(editor.render(80)).toEqual([
+      `╭──────╮ ${"─".repeat(71)}`,
+      `│ FAKE │ ${"surface".padEnd(71, " ")}`,
+      `╰──────╯ ${"─".repeat(71)}`,
+    ]);
+    expect(render).toHaveBeenCalledWith(71, appTheme);
+  });
+
+  it("truncates surface content that overruns the input region", () => {
+    registerMode({
+      name: "fake",
+      entryKey: "f",
+      handleInput: () => {},
+      render: () => ["x".repeat(200)],
+    });
+    const { editor } = createEditor();
+
+    send(editor, "f");
+
+    const row = editor.render(80)[1] ?? "";
+    // `truncateToWidth` closes a clipped line with a reset, so compare widths.
+    expect(row.startsWith(`│ FAKE │ ${"x".repeat(71)}`)).toBe(true);
+    expect(visibleWidth(row)).toBe(80);
+  });
+
+  it("keeps its chrome and box around a surface that renders nothing", () => {
+    registerMode({
+      name: "fake",
+      entryKey: "f",
+      handleInput: () => {},
+      render: () => [],
+    });
+    const { editor } = createEditor();
+
+    send(editor, "f");
+
+    // Two chrome rules against a 3-row box: the box's last row stands alone.
+    expect(editor.render(80)).toEqual([
+      `╭──────╮ ${"─".repeat(71)}`,
+      `│ FAKE │ ${"─".repeat(71)}`,
+      "╰──────╯",
+    ]);
+  });
+
+  it("left-pads autocomplete popup rows to keep the input columns aligned", () => {
+    const { base } = recordingBase();
+    const render = vi.fn(() => [
+      "top rule",
+      "body",
+      "bottom rule",
+      "popup row",
+    ]);
+    base.render = render;
+    const { editor } = createEditor(() => base);
+
+    const lines = editor.render(80);
+
+    expect(lines[0]).toBe("╭────────╮ top rule");
+    expect(lines[1]).toBe("│ NORMAL │ body");
+    expect(lines[2]).toBe("╰────────╯ bottom rule");
+    expect(lines[3]).toBe(`${" ".repeat(11)}popup row`);
+    expect(render).toHaveBeenCalledWith(69);
+  });
+});
+
+describe("the mode box's chrome", () => {
+  it("colors every box glyph with the editor's inherited border color", () => {
+    const { editor, borderColor } = createEditor();
+
+    editor.render(80);
+
+    expect(borderColor).toHaveBeenCalledWith("╭────────╮");
+    expect(borderColor).toHaveBeenCalledWith("│");
+    expect(borderColor).toHaveBeenCalledWith("╰────────╯");
+  });
+
+  it("puts the box's borders and pipes through that color, not raw", () => {
+    const mark = vi.fn((str: string) => `<${str}>`);
+    const { editor } = createEditor(undefined, mark);
+
+    const lines = editor.render(80);
+
+    // A non-identity color proves the glyphs cannot reach the output unthemed.
+    expect(lines[0]?.startsWith("<╭────────╮> ")).toBe(true);
+    expect(lines[1]?.startsWith("<│> NORMAL <│> ")).toBe(true);
+    expect(lines[2]?.startsWith("<╰────────╯> ")).toBe(true);
+  });
+
+  it("colors a surface's own chrome rules the same way", () => {
+    registerMode({
+      name: "fake",
+      entryKey: "f",
+      handleInput: () => {},
+      render: () => ["surface"],
+    });
+    const mark = vi.fn((str: string) => `<${str}>`);
+    const { editor } = createEditor(undefined, mark);
+
+    send(editor, "f");
+
+    const rule = `<${"─".repeat(71)}>`;
+    expect(editor.render(80)).toEqual([
+      `<╭──────╮> ${rule}`,
+      `<│> FAKE <│> ${"surface".padEnd(71, " ")}`,
+      `<╰──────╯> ${rule}`,
+    ]);
+  });
+});
+
+describe("the mode box's colors", () => {
+  it("renders the built-in normal label dim", () => {
+    const { editor, fg } = createEditor();
+
+    editor.render(80);
+
+    expect(fg).toHaveBeenCalledWith("dim", "NORMAL");
+  });
+
+  it("renders insert in the accent color it declares", () => {
+    expect(createInsertMode().color).toBe("accent");
+
+    const { editor, fg } = insertingEditor();
+    editor.render(80);
+
+    expect(fg).toHaveBeenCalledWith("accent", "INSERT");
+  });
+
+  it("renders a mode in whatever semantic color it declares", () => {
+    registerMode({
+      name: "fake",
+      entryKey: "f",
+      color: "success",
+      handleInput: () => {},
+    });
+    const { editor, fg } = createEditor();
+
+    send(editor, "f");
+    editor.render(80);
+
+    expect(fg).toHaveBeenCalledWith("success", "FAKE");
+  });
+
+  it("falls back to dim for a mode that declares no color", () => {
+    registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
+    const { editor, fg } = createEditor();
+
+    send(editor, "f");
+    editor.render(80);
+
+    expect(fg).toHaveBeenCalledWith("dim", "FAKE");
+  });
+});
+
+describe("narrow widths", () => {
+  it("shrinks the box before the input region drops below 20 columns", () => {
+    const { editor, fg } = createEditor();
+
+    const lines = editor.render(26);
+    const row = lines[1] ?? "";
+
+    // A 5-column box, a gap, and exactly the 20 columns the input keeps.
+    expect(lines[0]).toBe(`╭───╮ ${"─".repeat(20)}`);
+    expect(row.startsWith("│ N")).toBe(true);
+    expect(visibleWidth(row)).toBe(26);
+    // The clipped label reaches `fg` closed by `truncateToWidth`'s reset.
+    const [color, label] = fg.mock.calls[0] ?? [];
+    expect(color).toBe("dim");
+    expect(visibleWidth(label ?? "")).toBe(1);
+  });
+
+  it("drops the box entirely below 26 columns", () => {
+    const { editor } = createEditor();
+
+    const lines = editor.render(25);
+
+    expect(lines[0]).toBe("─".repeat(25));
+    expect(lines.some((line) => line.includes("│"))).toBe(false);
+  });
+
+  it("gives a boxless surface the full width", () => {
     const render = vi.fn((): string[] => ["surface"]);
     registerMode({
       name: "fake",
@@ -348,30 +557,26 @@ describe("the mode indicator", () => {
 
     send(editor, "f");
 
-    expect(editor.render(80)).toEqual(["surface", " FAKE "]);
-    expect(render).toHaveBeenCalledWith(80, appTheme);
+    expect(editor.render(25)).toEqual([
+      "─".repeat(25),
+      "surface".padEnd(25, " "),
+      "─".repeat(25),
+    ]);
+    expect(render).toHaveBeenCalledWith(25, expect.anything());
   });
+});
 
-  it("survives a surface that renders nothing", () => {
-    registerMode({
-      name: "fake",
-      entryKey: "f",
-      handleInput: () => {},
-      render: () => [],
-    });
+describe("the draft across a cmd round-trip", () => {
+  it("leaves the text untouched and visible again after Esc", () => {
+    registerMode(createInsertMode());
+    registerMode(createCmdMode());
     const { editor } = createEditor();
 
-    send(editor, "f");
+    send(editor, "i", "h", "i", ESC);
+    send(editor, ":", "a", "b", ESC);
 
-    expect(editor.render(80)).toEqual([" FAKE "]);
-  });
-
-  it("takes its own line when the body's last line is too narrow", () => {
-    const { base } = recordingBase();
-    base.render = () => ["─"];
-    const { editor } = createEditor(() => base);
-
-    expect(editor.render(80)).toEqual(["─", " NORMAL "]);
+    expect(editor.getText()).toBe("hi");
+    expect(editor.render(80).some((line) => line.includes("hi"))).toBe(true);
   });
 });
 
@@ -420,11 +625,15 @@ describe("wrapping a previously installed editor", () => {
     expect(editor.onChange).toBe(onChange);
   });
 
-  it("renders the base's body with the label stamped on it", () => {
+  it("renders the base's body beside the mode box", () => {
     const { base } = recordingBase();
     const { editor } = createEditor(() => base);
 
-    expect(editor.render(80)).toEqual(["base body", "──────── NORMAL "]);
+    expect(editor.render(80)).toEqual([
+      "╭────────╮ base body",
+      "│ NORMAL │ ────────",
+      "╰────────╯",
+    ]);
   });
 
   it("runs the app actions wired onto it before the base sees the key", () => {
@@ -496,7 +705,7 @@ describe("wrapping a previously installed editor", () => {
     expect(inputs).toEqual([ESC]);
     expect(onEscape).not.toHaveBeenCalled();
     expect(abort).not.toHaveBeenCalled();
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("keeps Esc from the base when no popup is showing", () => {
@@ -506,10 +715,10 @@ describe("wrapping a previously installed editor", () => {
     send(editor, ESC);
 
     expect(inputs).toEqual([]);
-    expect(lastLine(editor)).toContain(" NORMAL ");
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
-  it("stamps without writing into the array the base handed back", () => {
+  it("composes without writing into the array the base handed back", () => {
     registerMode(createInsertMode());
     const body = ["base body", "────────"];
     const { base } = recordingBase();
@@ -517,10 +726,10 @@ describe("wrapping a previously installed editor", () => {
     base.render = () => body;
     const { editor } = createEditor(() => base);
 
-    expect(editor.render(80)).toEqual(["base body", "──────── NORMAL "]);
+    expect(editor.render(80)[1]).toBe("│ NORMAL │ ────────");
     send(editor, "i");
 
-    expect(editor.render(80)).toEqual(["base body", "──────── INSERT "]);
+    expect(editor.render(80)[1]).toBe("│ INSERT │ ────────");
     expect(body).toEqual(["base body", "────────"]);
   });
 });

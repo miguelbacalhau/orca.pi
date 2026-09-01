@@ -2,6 +2,7 @@ import {
   CustomEditor,
   type ExtensionContext,
   type KeybindingsManager,
+  type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteProvider,
@@ -29,6 +30,12 @@ export type EditorFactory = (
 /** The hub mode, built into the editor rather than registered. */
 const NORMAL = "normal";
 
+/** Columns the input region keeps for itself; the mode box shrinks first. */
+const MIN_INPUT_WIDTH = 20;
+
+/** Below this the box is dropped entirely: 5-column box + gap + input. */
+const MIN_WIDTH = MIN_INPUT_WIDTH + 6;
+
 /**
  * `EditorComponent` does not declare the autocomplete query, but every editor
  * pi itself builds derives from pi-tui's `Editor`, which does.
@@ -48,6 +55,7 @@ export function createInsertMode(): ModeDefinition {
   return {
     name: "insert",
     entryKey: "i",
+    color: "accent",
     handleInput(data, mode) {
       mode.passthrough(data);
     },
@@ -57,7 +65,7 @@ export function createInsertMode(): ModeDefinition {
 /**
  * The editor that owns mode state. Every keystroke is claimed by Esc, routed
  * by `routeNormal`, or handed to the active mode's handler, and every render
- * carries the uppercased mode label on its last line.
+ * draws a bordered box holding the uppercased mode name left of the input.
  *
  * Modes are looked up in the registry per keypress and per render, so sibling
  * extensions may register modes before or after this component exists.
@@ -226,25 +234,79 @@ class ModalEditor extends CustomEditor {
     def.handleInput(data, this.modeContext);
   }
 
+  /**
+   * The mode box and the input region, joined line by line: the box's three
+   * rows sit left of the first three input rows, and every input row past them
+   * keeps its columns with a blank stand-in for the box.
+   *
+   * Below `MIN_WIDTH` there is no room for both, so the box is dropped and the
+   * input takes the full width — an accepted degradation with no indicator.
+   */
   render(width: number): string[] {
-    const label = ` ${this.modeName.toUpperCase()} `;
-    const surface =
-      this.modeName === NORMAL ? undefined : modeByName(this.modeName)?.render;
-    if (surface !== undefined) {
-      // A mode surface owes the indicator nothing: it gets its own line.
-      return [...surface(width, this.ctx.ui.theme), label];
+    // Normal is built into the editor and never registered, so this is
+    // undefined for it — as it is for a mode that left the registry.
+    const def = modeByName(this.modeName);
+    const name = this.modeName.toUpperCase();
+    // The box shrinks before the input region does, and vanishes below that.
+    const boxWidth =
+      width < MIN_WIDTH
+        ? 0
+        : Math.min(visibleWidth(name) + 4, width - MIN_INPUT_WIDTH - 1);
+    const inputWidth = boxWidth === 0 ? width : width - boxWidth - 1;
+
+    const surface = def?.render;
+    const input =
+      surface !== undefined
+        ? this.chromeAround(surface(inputWidth, this.ctx.ui.theme), inputWidth)
+        : this.base !== undefined
+          ? this.base.render(inputWidth)
+          : super.render(inputWidth);
+
+    if (boxWidth === 0) {
+      return input;
     }
 
-    const lines =
-      this.base !== undefined ? this.base.render(width) : super.render(width);
-    const lastLine = lines.at(-1);
-    if (lastLine === undefined || visibleWidth(lastLine) < label.length) {
-      return [...lines, label];
+    const box = this.modeBox(name, def?.color, boxWidth);
+    const blank = " ".repeat(boxWidth);
+    const rows = Math.max(box.length, input.length);
+    // Never write into `input`: a wrapped editor may hand back an array it
+    // keeps and reuses, so the joined output is always a fresh array.
+    const out: string[] = [];
+    for (let i = 0; i < rows; i++) {
+      const left = box[i] ?? blank;
+      const right = input[i];
+      out.push(right === undefined ? left : `${left} ${right}`);
     }
-    // Never write into `lines`: a wrapped editor may hand back an array it
-    // keeps and reuses, and stamping in place would leave a stale label in it.
-    const stamped = truncateToWidth(lastLine, width - label.length, "") + label;
-    return [...lines.slice(0, -1), stamped];
+    return out;
+  }
+
+  /**
+   * The three rows of the bordered box holding the uppercased mode name. The
+   * label is clipped and padded to the raw width the box was sized for, and
+   * only then colored, so no escape sequence disturbs the geometry.
+   */
+  private modeBox(
+    name: string,
+    color: ThemeColor | undefined,
+    boxWidth: number,
+  ): string[] {
+    const label = truncateToWidth(name, boxWidth - 4, "", true);
+    const rule = "─".repeat(boxWidth - 2);
+    const pipe = this.borderColor("│");
+    return [
+      this.borderColor(`╭${rule}╮`),
+      `${pipe} ${this.ctx.ui.theme.fg(color ?? "dim", label)} ${pipe}`,
+      this.borderColor(`╰${rule}╯`),
+    ];
+  }
+
+  /** Editor-style chrome around a mode surface's content lines. */
+  private chromeAround(content: string[], inputWidth: number): string[] {
+    const rule = this.borderColor("─".repeat(inputWidth));
+    const body = content.map((line) =>
+      truncateToWidth(line, inputWidth, "", true),
+    );
+    return [rule, ...body, rule];
   }
 
   /**
