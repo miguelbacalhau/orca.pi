@@ -520,7 +520,7 @@ describe("the installed editor, driven for real", () => {
     const editor = installedEditor(slot);
 
     // Normal mode is where the session opens, and it says so.
-    expect(labelRow(editor)).toContain("│ NORMAL │");
+    expect(labelRow(editor)).toContain("  NORMAL  ");
 
     // Nothing there enters text — not a keypress, not a paste.
     send(editor, "x", PASTE);
@@ -528,18 +528,18 @@ describe("the installed editor, driven for real", () => {
 
     // `i` reaches insert, where the stock editor takes the keys.
     send(editor, "i");
-    expect(labelRow(editor)).toContain("│ INSERT │");
+    expect(labelRow(editor)).toContain("  INSERT  ");
     send(editor, "a", "b");
     expect(editor.getText()).toBe("ab");
 
     // Esc pops back in a single keystroke.
     send(editor, ESC);
-    expect(labelRow(editor)).toContain("│ NORMAL │");
+    expect(labelRow(editor)).toContain("  NORMAL  ");
 
     // `:` reaches cmd mode, whose command line is the box's content region.
     send(editor, ":");
     const cmdRow = labelRow(editor);
-    expect(cmdRow).toContain("│  CMD   │");
+    expect(cmdRow).toContain("   CMD    ");
     expect(cmdRow).toContain(":");
     send(editor, ESC);
 
