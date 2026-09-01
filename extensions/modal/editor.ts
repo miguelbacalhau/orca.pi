@@ -330,10 +330,13 @@ class ModalEditor extends CustomEditor {
    */
   private modeBox(color: ThemeColor | undefined): string[] {
     const cellWidth = BOX_WIDTH - 2;
-    const clipped = truncateToWidth(
-      this.modeName.toUpperCase(),
-      BOX_WIDTH - 4,
-      "",
+    // `truncateToWidth` closes a real clip with a `\x1b[0m`, which would end the
+    // chip's inverse video (and its color) mid-cell and leave the padding past
+    // the clip outside the chip. The cell has to be raw before it is colored, so
+    // the reset comes straight back off; a mode name is plain text, so this
+    // strips nothing else.
+    const clipped = stripTerminalSequences(
+      truncateToWidth(this.modeName.toUpperCase(), BOX_WIDTH - 4, ""),
     );
     const labelWidth = visibleWidth(clipped);
     const leftPad = Math.floor((cellWidth - labelWidth) / 2);

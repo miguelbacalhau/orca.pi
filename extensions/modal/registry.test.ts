@@ -77,6 +77,38 @@ describe("registerMode", () => {
     expect(modalRegistry().modes.size).toBe(2);
   });
 
+  it.each([
+    ["an empty name", ""],
+    ["an uppercase name", "Insert"],
+    ["a name with a space", "sub agent"],
+    ["a name with a control character", "sub\x1bagent"],
+  ])("rejects %s without registering it", (_label, name) => {
+    expect(() => registerMode(mode(name, "z"))).toThrow(/lowercase id/);
+    expect(modeByName(name)).toBeUndefined();
+    expect(modeByEntryKey("z")).toBeUndefined();
+    expect(modalRegistry().modes.size).toBe(0);
+  });
+
+  it("rejects a name differing from a registered one only by case", () => {
+    registerMode(mode("insert", "i"));
+
+    expect(() => registerMode(mode("INSERT", "j"))).toThrow(/lowercase id/);
+    expect(modalRegistry().modes.size).toBe(1);
+  });
+
+  it.each([
+    ["a multi-character entry key", "gg"],
+    ["an empty entry key", ""],
+    ["a control-character entry key", "\x1b"],
+    ["a DEL entry key", "\x7f"],
+  ])("rejects %s without registering the mode", (_label, entryKey) => {
+    expect(() => registerMode(mode("sub", entryKey))).toThrow(
+      /single printable character/,
+    );
+    expect(modeByName("sub")).toBeUndefined();
+    expect(modalRegistry().modes.size).toBe(0);
+  });
+
   it('rejects the reserved name "normal" without registering it', () => {
     expect(() => registerMode(mode("normal", "n"))).toThrow(/reserved/);
     expect(modeByName("normal")).toBeUndefined();

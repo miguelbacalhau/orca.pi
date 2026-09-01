@@ -18,6 +18,32 @@ const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 /** The mode name reserved for the editor's built-in hub mode. */
 const RESERVED_MODE_NAME = "normal";
 
+/** DEL is a control key, not text — the same exclusion `routeNormal` applies. */
+const DEL = 127;
+
+function isPrintableChar(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return code >= 32 && code !== DEL;
+}
+
+/**
+ * A usable mode name: non-empty, all-lowercase (so two modes cannot differ by
+ * case alone), and free of whitespace and control characters, which would
+ * corrupt the mode box the editor renders from the name.
+ */
+function isValidModeName(name: string): boolean {
+  if (name.length === 0 || name !== name.toLowerCase()) return false;
+  return [...name].every((char) => isPrintableChar(char) && char !== " ");
+}
+
+/**
+ * A usable entry key: exactly the single printable character `routeNormal`
+ * matches against. Anything else registers a mode normal mode can never reach.
+ */
+function isValidEntryKey(key: string): boolean {
+  return key.length === 1 && isPrintableChar(key);
+}
+
 /** The shared registry, created on first access. */
 export function modalRegistry(): ModalRegistry {
   const holder = globalThis as Record<symbol, ModalRegistry | undefined>;
@@ -30,13 +56,24 @@ export function modalRegistry(): ModalRegistry {
 }
 
 /**
- * Register a mode. Throws on a duplicate name, on an `entryKey` another mode
+ * Register a mode. Throws on a name or `entryKey` that breaks the
+ * `ModeDefinition` contract, on a duplicate name, on an `entryKey` another mode
  * already claims, or on the reserved name `"normal"`; a rejected registration
  * leaves the registry untouched.
  */
 export function registerMode(def: ModeDefinition): void {
   const registry = modalRegistry();
 
+  if (!isValidModeName(def.name)) {
+    throw new Error(
+      `mode name ${JSON.stringify(def.name)} must be a non-empty lowercase id without spaces or control characters`,
+    );
+  }
+  if (def.entryKey !== undefined && !isValidEntryKey(def.entryKey)) {
+    throw new Error(
+      `entry key ${JSON.stringify(def.entryKey)} for mode "${def.name}" must be a single printable character`,
+    );
+  }
   if (def.name === RESERVED_MODE_NAME) {
     throw new Error(
       `mode name "${RESERVED_MODE_NAME}" is reserved for the built-in hub mode`,

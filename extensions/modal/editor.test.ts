@@ -613,10 +613,31 @@ describe("fixed box geometry", () => {
     const lines = editor.render(80);
     const row = lines[1] ?? "";
 
-    // `truncateToWidth` closes a real clip with a reset, so match by prefix.
-    expect(row.startsWith("│ WORKFL")).toBe(true);
+    // The clip leaves no escape sequence behind, so the cell is exactly its
+    // eight raw columns — one-space margins included.
+    expect(row.startsWith("│ WORKFL │")).toBe(true);
     expect(visibleWidth(row)).toBe(80);
     expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+  });
+
+  it("chips the whole cell of a clipped colored name, reset-free", () => {
+    // The names the registry exists for — `subagent`, `workflow` — are longer
+    // than the six columns the label cell fits, so the clipped-and-colored
+    // case is the sibling case, not a corner one.
+    registerMode({
+      name: "subagent",
+      entryKey: "s",
+      color: "accent",
+      handleInput: () => {},
+    });
+    const { editor, fg, inverse } = createEditor();
+
+    send(editor, "s");
+    editor.render(80);
+
+    // A `\x1b[0m` anywhere in the cell would end the inverse video mid-chip.
+    expect(fg).toHaveBeenCalledWith("accent", " SUBAGE ");
+    expect(inverse).toHaveBeenCalledWith(" SUBAGE ");
   });
 
   it("never moves the input region's width or left edge across switches", () => {
