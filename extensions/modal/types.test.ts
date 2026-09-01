@@ -1,5 +1,6 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { modeByName, registerMode } from "./registry.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -80,6 +81,61 @@ describe("ModeDefinition", () => {
     expect(mode.forwarded).toEqual(["x"]);
     expect(mode.switched).toEqual(["normal"]);
     expect(full.render?.(10, theme)).toEqual(["w=10"]);
+  });
+});
+
+describe("ModeDefinition color + content-in-chrome render (v2)", () => {
+  // The registry is globalThis-anchored and outlives module reloads; clear
+  // the anchor so this fixture never leaks into other suites.
+  afterEach(() => {
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+  });
+
+  it("registers a mode declaring a semantic color and content lines", () => {
+    const colored: ModeDefinition = {
+      name: "colored",
+      entryKey: "c",
+      color: "accent",
+      handleInput: () => {},
+      render: (width) => [`content within ${width} cols`, "second line"],
+    };
+
+    registerMode(colored);
+
+    expect(modeByName("colored")).toBe(colored);
+    expect(modeByName("colored")?.color).toBe("accent");
+    expect(colored.render?.(24, theme)).toEqual([
+      "content within 24 cols",
+      "second line",
+    ]);
+  });
+
+  it("leaves color optional so delivered definitions stay valid", () => {
+    const plain: ModeDefinition = { name: "plain", handleInput: () => {} };
+    expect(plain.color).toBeUndefined();
+  });
+
+  it("constrains color to ThemeColor, rejecting literal codes and unknown names", () => {
+    // Typecheck-level fixture: each directive below is only satisfied while
+    // `color` stays the imported `ThemeColor` union. Widening it to `string`
+    // turns them into "unused '@ts-expect-error' directive" typecheck errors.
+    const ansi: ModeDefinition = {
+      name: "ansi",
+      // @ts-expect-error a literal ANSI code is not a semantic ThemeColor
+      color: "\x1b[34m",
+      handleInput: () => {},
+    };
+    const unknownName: ModeDefinition = {
+      name: "unknown-name",
+      // @ts-expect-error "blue" is a paint name, not a member of ThemeColor
+      color: "blue",
+      handleInput: () => {},
+    };
+
+    expect(ansi.color).toBe("\x1b[34m");
+    expect(unknownName.color).toBe("blue");
   });
 });
 

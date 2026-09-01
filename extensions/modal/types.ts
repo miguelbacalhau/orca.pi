@@ -1,4 +1,8 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionContext,
+  Theme,
+  ThemeColor,
+} from "@earendil-works/pi-coding-agent";
 
 /**
  * What a mode is handed on every keypress: the session context plus the three
@@ -19,9 +23,15 @@ export interface ModeDefinition {
   name: string;
   /** Single printable char that enters this mode from normal mode. */
   entryKey?: string;
+  /** Semantic theme color for the mode-box label (e.g. "accent", "error").
+   *  Omitted → the label renders dim. Never a literal ANSI code. */
+  color?: ThemeColor;
   onEnter?(mode: ModeContext): void;
   handleInput(data: string, mode: ModeContext): void;
-  /** Surface replacing the editor body; omit to render the stock editor. */
+  /** Content lines drawn inside the editor-style chrome to the right of the
+   *  mode box; `width` is the usable content width inside that chrome, and
+   *  longer lines are truncated by the editor. Omit to render the stock
+   *  editor buffer as the content. */
   render?(width: number, theme: Theme): string[];
 }
 
