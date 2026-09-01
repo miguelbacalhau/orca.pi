@@ -8,6 +8,9 @@ import type { ModeContext } from "./types.ts";
 
 const theme = {} as unknown as Theme;
 
+/** The inverse-video cell the cmd line always ends with. */
+const CURSOR = "\x1b[7m \x1b[0m";
+
 /** A spied ExtensionContext exposing only what cmd mode touches. */
 function spiedCtx() {
   return {
@@ -83,6 +86,10 @@ describe("createCmdMode", () => {
     expect(mode.entryKey).toBe(":");
   });
 
+  it('declares the "error" theme color for its mode box', () => {
+    expect(createCmdMode().color).toBe("error");
+  });
+
   it("appends printables and renders them behind the : prefix", () => {
     const mode = createCmdMode();
     const mc = modeContext();
@@ -90,13 +97,28 @@ describe("createCmdMode", () => {
     mode.onEnter?.(mc);
     type(mode, "abc", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([":abc"]);
+    expect(mode.render?.(80, theme)).toEqual([`:abc${CURSOR}`]);
     // One for onEnter plus one per keypress.
     expect(mc.renders).toBe(4);
     expect(mc.switched).toEqual([]);
   });
 
-  it("clips a long buffer to the available width without an ellipsis", () => {
+  it("renders exactly one line with the cursor as the last visible cell", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+
+    type(mode, "abc", mc);
+    // visibleWidth(":abc") + 1 is exactly enough for text plus cursor.
+    expect(mode.render?.(5, theme)).toEqual([`:abc${CURSOR}`]);
+    // One column narrower, the reserved cursor column forces head-clipping
+    // even though ":abc" alone would fit.
+    expect(mode.render?.(4, theme)).toEqual([`abc${CURSOR}`]);
+  });
+
+  it("clips the head of a long buffer, keeping the most recent input", () => {
     const mode = createCmdMode();
     const mc = modeContext();
 
@@ -104,11 +126,78 @@ describe("createCmdMode", () => {
     type(mode, "abcdefghij", mc);
 
     const lines = mode.render?.(5, theme) ?? [];
-    // Truncation may append a reset sequence, which costs no visible width.
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(":abcd");
-    expect(lines[0]).not.toContain("e");
+    expect(lines).toEqual([`ghij${CURSOR}`]);
     expect(visibleWidth(lines[0] ?? "")).toBe(5);
+    expect(lines[0]).not.toContain(":");
+    expect(lines[0]).not.toContain("a");
+  });
+
+  it("counts columns, not chars, when clipping wide characters", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "日本", mc);
+
+    // Budget is 3 columns, so the straddling 日 is dropped whole.
+    expect(mode.render?.(4, theme)).toEqual([`本${CURSOR}`]);
+  });
+
+  it("clips whole grapheme clusters, never orphaning a combining mark", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    // "áb" typed as a base char, its combining acute, then "b" — each a single
+    // printable, exactly as a terminal delivers them.
+    type(mode, "áb", mc);
+
+    // Budget is 1 column: the whole "á" cluster drops, mark included, rather
+    // than the accent surviving to render over the unrelated "b".
+    const lines = mode.render?.(2, theme) ?? [];
+    expect(lines).toEqual([`b${CURSOR}`]);
+    expect(visibleWidth(lines[0] ?? "")).toBe(2);
+    expect(lines[0]).not.toContain("́");
+  });
+
+  it("never starts the clipped tail with a zero-width cluster", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+    const zeroWidthSpace = "​";
+
+    mode.onEnter?.(mc);
+    type(mode, `${zeroWidthSpace}ab`, mc);
+
+    // The zero-width cluster costs no column, so a naive walk keeps it at the
+    // head of the tail where it would attach to the chrome instead of text.
+    const lines = mode.render?.(3, theme) ?? [];
+    expect(lines).toEqual([`ab${CURSOR}`]);
+    expect(lines[0]).not.toContain(zeroWidthSpace);
+  });
+
+  it("keeps the cursor visible at width 1", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "abc", mc);
+
+    expect(mode.render?.(1, theme)).toEqual([CURSOR]);
+  });
+
+  it("edits through requestRender alone", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "ab", mc);
+    mode.handleInput("\x7f", mc);
+
+    // Nothing reaches the real editor: no passthrough, no mode switch.
+    expect(mc.forwarded).toEqual([]);
+    expect(mc.switched).toEqual([]);
+    // onEnter, two keypresses, one backspace — and nothing else.
+    expect(mc.renders).toBe(4);
   });
 
   it("deletes the last char on backspace", () => {
@@ -119,7 +208,7 @@ describe("createCmdMode", () => {
     type(mode, "ab", mc);
     mode.handleInput("\x7f", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([":a"]);
+    expect(mode.render?.(80, theme)).toEqual([`:a${CURSOR}`]);
   });
 
   it("ignores backspace on an empty buffer", () => {
@@ -130,7 +219,7 @@ describe("createCmdMode", () => {
     const before = mc.renders;
     mode.handleInput("\x7f", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([":"]);
+    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
   });
@@ -143,7 +232,7 @@ describe("createCmdMode", () => {
     type(mode, "quit", mc);
     mode.onEnter?.(mc);
 
-    expect(mode.render?.(80, theme)).toEqual([":"]);
+    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
   });
 
   it("keeps two instances independent", () => {
@@ -155,8 +244,8 @@ describe("createCmdMode", () => {
     second.onEnter?.(mc);
     type(first, "one", mc);
 
-    expect(first.render?.(80, theme)).toEqual([":one"]);
-    expect(second.render?.(80, theme)).toEqual([":"]);
+    expect(first.render?.(80, theme)).toEqual([`:one${CURSOR}`]);
+    expect(second.render?.(80, theme)).toEqual([`:${CURSOR}`]);
   });
 });
 
@@ -331,7 +420,7 @@ describe("cmd mode swallowing", () => {
     const before = mc.renders;
     mode.handleInput(data, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([":ab"]);
+    expect(mode.render?.(80, theme)).toEqual([`:ab${CURSOR}`]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
     expect(mc.forwarded).toEqual([]);
