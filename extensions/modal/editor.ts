@@ -322,43 +322,38 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
-   * The three rows of the fixed-width mode indicator. A mode that carries a
-   * color — normal, though built-in and definition-less, counts as "success" —
-   * renders as a solid inverse-video block: all three rows background-filled
-   * with the color, the uppercased name centered on the middle row, no border
-   * glyphs (a bordered outline's rule rows are mostly terminal background, so
-   * the section read as unfilled). Colorless registered modes keep the bordered
-   * box with plain dim text, since an inverse dim block is a near-invisible
-   * gray slab. Every cell is built raw — clipped, centered, padded — and only
-   * then colored, so no escape sequence disturbs the geometry.
+   * The three rows of the fixed-width bordered box holding the uppercased mode
+   * name. A mode that carries a color — normal, though built-in and
+   * definition-less, counts as "success" — renders the whole box in that
+   * color: border glyphs and label alike through `theme.fg`, no inverse fill
+   * (a filled block loses the borders; a middle-row chip leaves the border
+   * rows reading as unfilled background — the tinted outline keeps both).
+   * Colorless registered modes keep the `borderColor` chrome with plain dim
+   * text. Every row is built raw — clipped, centered, padded — and only then
+   * colored, so no escape sequence disturbs the geometry.
    */
   private modeBox(color: ThemeColor | undefined): string[] {
+    const cellWidth = BOX_WIDTH - 2;
     // `truncateToWidth` closes a real clip with a `\x1b[0m`, which would end the
-    // chip's inverse video (and its color) mid-cell and leave the padding past
-    // the clip outside the chip. The cell has to be raw before it is colored, so
-    // the reset comes straight back off; a mode name is plain text, so this
-    // strips nothing else.
+    // tinted span mid-row and leave the padding past the clip uncolored. The
+    // cell has to be raw before it is colored, so the reset comes straight back
+    // off; a mode name is plain text, so this strips nothing else.
     const clipped = stripTerminalSequences(
       truncateToWidth(this.modeName.toUpperCase(), BOX_WIDTH - 4, ""),
     );
     const labelWidth = visibleWidth(clipped);
-    const theme = this.ctx.ui.theme;
-    if (color !== undefined) {
-      const leftPad = Math.floor((BOX_WIDTH - labelWidth) / 2);
-      const cell = `${" ".repeat(leftPad)}${clipped}${" ".repeat(BOX_WIDTH - labelWidth - leftPad)}`;
-      const fill = (text: string) => theme.inverse(theme.fg(color, text));
-      const blankRow = fill(" ".repeat(BOX_WIDTH));
-      return [blankRow, fill(cell), blankRow];
-    }
-    const cellWidth = BOX_WIDTH - 2;
     const leftPad = Math.floor((cellWidth - labelWidth) / 2);
     const cell = `${" ".repeat(leftPad)}${clipped}${" ".repeat(cellWidth - labelWidth - leftPad)}`;
-    const label = theme.fg("dim", cell);
     const rule = "─".repeat(cellWidth);
+    const theme = this.ctx.ui.theme;
+    if (color !== undefined) {
+      const tint = (text: string) => theme.fg(color, text);
+      return [tint(`╭${rule}╮`), tint(`│${cell}│`), tint(`╰${rule}╯`)];
+    }
     const pipe = this.borderColor("│");
     return [
       this.borderColor(`╭${rule}╮`),
-      `${pipe}${label}${pipe}`,
+      `${pipe}${theme.fg("dim", cell)}${pipe}`,
       this.borderColor(`╰${rule}╯`),
     ];
   }
