@@ -10,6 +10,7 @@ import {
 } from "./editor.ts";
 import {
   commandByName,
+  modalRegistry,
   modeByEntryKey,
   modeByName,
   registerCommand,
@@ -22,8 +23,8 @@ const MODAL_FACTORY: unique symbol = Symbol.for("orca.pi/modal-editor-factory");
 
 /**
  * Brand on the modes and commands this extension seeds, so a later wiring pass
- * can tell its own earlier seed (skip it, seeding is idempotent) from a
- * sibling's registration under the same name or entry key (a conflict).
+ * can tell its own earlier seed (replace it with the current code's definition)
+ * from a sibling's registration under the same name or entry key (a conflict).
  */
 const SUBSTRATE_SEED: unique symbol = Symbol.for(
   "orca.pi/modal-substrate-seed",
@@ -84,6 +85,30 @@ function commandConflicts(def: CommandDefinition): string[] {
 }
 
 /**
+ * The registered mode names the fresh seeds displace: every survivor holding
+ * one of their names or entry keys. Whatever is left holding either got past
+ * the conflict check, so it is this substrate's own seed from an earlier
+ * evaluation — possibly registered under a name this build no longer uses
+ * while still claiming `i` or `:`. Matching on the entry key too is what keeps
+ * such a survivor from tripping `registerMode`'s duplicate-key check mid-write.
+ */
+function displacedModeNames(modes: ModeDefinition[]): string[] {
+  const displaced = new Set<string>();
+  for (const mode of modes) {
+    const byName = modeByName(mode.name);
+    if (byName !== undefined) {
+      displaced.add(byName.name);
+    }
+    const byKey =
+      mode.entryKey === undefined ? undefined : modeByEntryKey(mode.entryKey);
+    if (byKey !== undefined) {
+      displaced.add(byKey.name);
+    }
+  }
+  return [...displaced];
+}
+
+/**
  * Seeds the substrate's own modes and commands, all or nothing. A name or entry
  * key another extension already holds is fatal and reported before anything is
  * written: insert and cmd are the only ways out of normal mode, so a substrate
@@ -92,8 +117,11 @@ function commandConflicts(def: CommandDefinition): string[] {
  * `session_start` handler as an extension error and leaves the stock editor in
  * place (`dist/core/extensions/runner.js:596-605`).
  *
- * The substrate's own earlier seed is not a conflict; skipping it is what makes
- * the re-wiring every `session_start` performs idempotent for the registry.
+ * The substrate's own earlier seed is not a conflict: it is replaced by the
+ * freshly created definition. The registry outlives module evaluation (it is
+ * anchored on `globalThis`), so a seed surviving a reload or upgrade is old
+ * code — keeping it would pin the session to definitions this build no longer
+ * describes, colors and all. Every wire installs the current ones.
  */
 function seedRegistry(): void {
   const modes = [createInsertMode(), createCmdMode()];
@@ -109,15 +137,22 @@ function seedRegistry(): void {
     );
   }
 
-  for (const mode of modes) {
-    if (modeByName(mode.name) === undefined) {
-      registerMode(markSeed(mode));
-    }
+  // Every surviving claim on one of these names or entry keys is this
+  // substrate's own seed from an earlier evaluation. Drop them all before
+  // registering any replacement, so no stale claim is left to reject a fresh
+  // definition after the first write has already landed.
+  const registry = modalRegistry();
+  for (const name of displacedModeNames(modes)) {
+    registry.modes.delete(name);
   }
   for (const command of commands) {
-    if (commandByName(command.name) === undefined) {
-      registerCommand(markSeed(command));
-    }
+    registry.commands.delete(command.name);
+  }
+  for (const mode of modes) {
+    registerMode(markSeed(mode));
+  }
+  for (const command of commands) {
+    registerCommand(markSeed(command));
   }
 }
 

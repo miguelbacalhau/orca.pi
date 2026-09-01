@@ -24,6 +24,13 @@ const PASTE = `${ESC}[200~pasted${ESC}[201~`;
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const PREVIOUS_KEY = Symbol.for("orca.pi/modal-previous-factory");
+const SEED_KEY: unique symbol = Symbol.for("orca.pi/modal-substrate-seed");
+
+/** Stamps a definition the way the substrate stamps the ones it seeds. */
+function brandAsSeed<T extends object>(def: T): T {
+  (def as T & { [K in typeof SEED_KEY]?: true })[SEED_KEY] = true;
+  return def;
+}
 
 // Both anchors live on globalThis, so they outlive module reloads and leak
 // between tests unless the anchors themselves are cleared.
@@ -196,7 +203,7 @@ describe("session_start wiring", () => {
     expect(slot.factory).toBeTypeOf("function");
   });
 
-  it("re-installs a fresh factory without re-seeding the registry", () => {
+  it("re-installs a fresh factory and refreshes its own seeds", () => {
     const handler = wire();
     const slot = emptySlot();
     const first = fakeCtx("tui", slot);
@@ -210,10 +217,135 @@ describe("session_start wiring", () => {
 
     expect(slot.factory).toBeTypeOf("function");
     expect(slot.factory).not.toBe(firstFactory);
-    // Its own earlier seed is recognised as its own, not as a conflict.
-    expect(modalRegistry().modes.get("insert")).toBe(seededInsert);
+    // Its own earlier seed is replaced, not kept and not read as a conflict.
+    expect(modalRegistry().modes.get("insert")).not.toBe(seededInsert);
+    expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
     expect(modalRegistry().modes.size).toBe(2);
     expect(modalRegistry().commands.size).toBe(2);
+  });
+
+  it("replaces stale branded seeds with the current definitions", () => {
+    // Survivors of an earlier evaluation: branded like the substrate's own
+    // seeds, but colorless — the shape older code left behind in the registry.
+    const staleInsert: ModeDefinition = brandAsSeed({
+      name: "insert",
+      entryKey: "i",
+      handleInput: () => {},
+    });
+    const staleCmd: ModeDefinition = brandAsSeed({
+      name: "cmd",
+      entryKey: ":",
+      handleInput: () => {},
+    });
+    const staleAbort = brandAsSeed({ name: "abort", execute: vi.fn() });
+    const staleQuit = brandAsSeed({ name: "quit", execute: vi.fn() });
+    registerMode(staleInsert);
+    registerMode(staleCmd);
+    registerCommand(staleAbort);
+    registerCommand(staleQuit);
+
+    const slot = emptySlot();
+
+    expect(() => start(wire(), fakeCtx("tui", slot).ctx)).not.toThrow();
+
+    expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
+    expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
+    expect(modalRegistry().modes.get("insert")).not.toBe(staleInsert);
+    expect(modalRegistry().modes.get("cmd")).not.toBe(staleCmd);
+    expect(modalRegistry().commands.get("abort")).not.toBe(staleAbort);
+    expect(modalRegistry().commands.get("quit")).not.toBe(staleQuit);
+    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(2);
+    expect(slot.factory).toBeTypeOf("function");
+  });
+
+  it("replaces a stale branded seed that survived under an older name", () => {
+    // An earlier build's seed, still holding the `i` entry key under a name
+    // this build no longer uses. Clearing only the builtin names would leave it
+    // to reject the fresh insert mode — after the other seeds were already gone.
+    const legacyInsert: ModeDefinition = brandAsSeed({
+      name: "legacy-insert",
+      entryKey: "i",
+      handleInput: () => {},
+    });
+    registerMode(legacyInsert);
+
+    const slot = emptySlot();
+
+    expect(() => start(wire(), fakeCtx("tui", slot).ctx)).not.toThrow();
+
+    expect(modalRegistry().modes.get("legacy-insert")).toBeUndefined();
+    expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
+    expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
+    expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
+    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(2);
+    expect(slot.factory).toBeTypeOf("function");
+  });
+
+  it("leaves a stale branded key holder alone when a sibling conflict aborts wiring", () => {
+    const legacyCmd: ModeDefinition = brandAsSeed({
+      name: "legacy-cmd",
+      entryKey: ":",
+      handleInput: () => {},
+    });
+    registerMode(legacyCmd);
+    const sibling = { name: "abort", execute: vi.fn() };
+    registerCommand(sibling);
+
+    const slot = emptySlot();
+    const { ctx, setEditorComponent } = fakeCtx("tui", slot);
+
+    expect(() => start(wire(), ctx)).toThrow(/cannot wire/);
+
+    // Displacing a key holder is a write like any other: it waits for a clean
+    // conflict check that never came.
+    expect(modalRegistry().modes.get("legacy-cmd")).toBe(legacyCmd);
+    expect(modalRegistry().modes.size).toBe(1);
+    expect(modalRegistry().commands.get("abort")).toBe(sibling);
+    expect(modalRegistry().commands.size).toBe(1);
+    expect(setEditorComponent).not.toHaveBeenCalled();
+    expect(previousAnchorSet()).toBe(false);
+  });
+
+  it("leaves stale branded seeds untouched when a sibling conflict aborts wiring", () => {
+    // The mixed state: this substrate's own surviving seeds alongside a
+    // sibling's claim on one builtin name. Replacing a seed is a write, so it
+    // must wait behind the conflict check like every other write does.
+    const staleInsert: ModeDefinition = brandAsSeed({
+      name: "insert",
+      entryKey: "i",
+      handleInput: () => {},
+    });
+    const staleCmd: ModeDefinition = brandAsSeed({
+      name: "cmd",
+      entryKey: ":",
+      handleInput: () => {},
+    });
+    const staleAbort = brandAsSeed({ name: "abort", execute: vi.fn() });
+    registerMode(staleInsert);
+    registerMode(staleCmd);
+    registerCommand(staleAbort);
+    // The conflict surfaces on a command, i.e. after every mode was cleared to
+    // replace — the case an eager delete would get wrong.
+    const sibling = { name: "quit", execute: vi.fn() };
+    registerCommand(sibling);
+
+    const slot = emptySlot();
+    const { ctx, setEditorComponent } = fakeCtx("tui", slot);
+
+    expect(() => start(wire(), ctx)).toThrow(/cannot wire/);
+
+    // Every original entry, seed and sibling alike, survives by identity.
+    expect(modalRegistry().modes.get("insert")).toBe(staleInsert);
+    expect(modalRegistry().modes.get("cmd")).toBe(staleCmd);
+    expect(modalRegistry().commands.get("abort")).toBe(staleAbort);
+    expect(modalRegistry().commands.get("quit")).toBe(sibling);
+    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(2);
+    expect(setEditorComponent).not.toHaveBeenCalled();
+    expect(slot.factory).toBeUndefined();
+    expect(previousAnchorSet()).toBe(false);
   });
 
   it("leaves no editor closed over a superseded context", () => {
