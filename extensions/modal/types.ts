@@ -1,0 +1,44 @@
+import type {
+  ExtensionContext,
+  Theme,
+  ThemeColor,
+} from "@earendil-works/pi-coding-agent";
+
+/**
+ * What a mode is handed on every keypress: the session context plus the three
+ * operations only the editor can perform on a mode's behalf.
+ */
+export interface ModeContext {
+  ctx: ExtensionContext;
+  /** Switch to a registered mode by name; throws on unknown name. */
+  switchTo(name: string): void;
+  /** Forward `data` to the stock editor path (base ?? super chain). */
+  passthrough(data: string): void;
+  requestRender(): void;
+}
+
+/** A mode as registered by the substrate itself or by a sibling extension. */
+export interface ModeDefinition {
+  /** Unique lowercase id; the indicator renders it uppercased. */
+  name: string;
+  /** Single printable char that enters this mode from normal mode. */
+  entryKey?: string;
+  /** Semantic theme color for the mode-box label (e.g. "accent", "error").
+   *  Omitted → the label renders dim. Never a literal ANSI code. */
+  color?: ThemeColor;
+  onEnter?(mode: ModeContext): void;
+  handleInput(data: string, mode: ModeContext): void;
+  /** Content lines drawn inside the editor-style chrome to the right of the
+   *  mode box; `width` is the usable content width inside that chrome, and
+   *  longer lines are truncated by the editor. Omit to render the stock
+   *  editor buffer as the content. */
+  render?(width: number, theme: Theme): string[];
+}
+
+/** A `:`-prefixed command line entry, dispatched by name from cmd mode. */
+export interface CommandDefinition {
+  /** Command name without the ":" prefix. */
+  name: string;
+  description?: string;
+  execute(args: string, ctx: ExtensionContext): void | Promise<void>;
+}
