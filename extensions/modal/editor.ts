@@ -8,6 +8,7 @@ import {
   type AutocompleteProvider,
   type EditorComponent,
   type EditorTheme,
+  stripTerminalSequences,
   type TUI,
   truncateToWidth,
   visibleWidth,
@@ -30,11 +31,36 @@ export type EditorFactory = (
 /** The hub mode, built into the editor rather than registered. */
 const NORMAL = "normal";
 
-/** Columns the input region keeps for itself; the mode box shrinks first. */
-const MIN_INPUT_WIDTH = 20;
+/** Fixed outer box width: longest built-in name (NORMAL/INSERT = 6) + 4. */
+const BOX_WIDTH = 10;
 
-/** Below this the box is dropped entirely: 5-column box + gap + input. */
-const MIN_WIDTH = MIN_INPUT_WIDTH + 6;
+/**
+ * Outer input-region minimum: the 20-column inner content floor plus the 2
+ * side-border columns of the bordered input.
+ */
+const MIN_INPUT_WIDTH = 22;
+
+/** Below this the box is omitted: BOX_WIDTH + 1 gap + MIN_INPUT_WIDTH. */
+const MIN_WIDTH = BOX_WIDTH + 1 + MIN_INPUT_WIDTH;
+
+/**
+ * A row of the stock editor's body is one of its horizontal border rules iff
+ * its stripped text is non-empty and either consists solely of `─` or is a
+ * `─── ↑|↓ N more ───` scroll border (pi-tui `components/editor.js` lines
+ * 181-189, 407-414, 457-465). Content and popup rows are space-padded to the
+ * full width and always keep at least one space after stripping — trailing
+ * padding, or the end-of-line inverse cursor cell, which strips to a space — so
+ * neither can satisfy either form.
+ */
+function isRuleRow(row: string): boolean {
+  const text = stripTerminalSequences(row);
+  if (text.length === 0) {
+    return false;
+  }
+  // `createScrollBorder` fills the remaining columns with `─`, and the
+  // remainder can legitimately be zero.
+  return /^─+$/.test(text) || /^─+ [↑↓] \d+ more ─*$/.test(text);
+}
 
 /**
  * `EditorComponent` does not declare the autocomplete query, but every editor
@@ -251,35 +277,36 @@ class ModalEditor extends CustomEditor {
    * rows sit left of the first three input rows, and every input row past them
    * keeps its columns with a blank stand-in for the box.
    *
-   * Below `MIN_WIDTH` there is no room for both, so the box is dropped and the
-   * input takes the full width — an accepted degradation with no indicator.
+   * The box is a fixed `BOX_WIDTH` columns wide, so the input region's width
+   * and left edge never move as modes switch. Below `MIN_WIDTH` there is no
+   * room for both, so the box is dropped and the input takes the full width —
+   * an accepted degradation with no indicator.
    */
   render(width: number): string[] {
     // Normal is built into the editor and never registered, so this is
     // undefined for it — as it is for a mode that left the registry.
     const def = modeByName(this.modeName);
-    const name = this.modeName.toUpperCase();
-    // The box shrinks before the input region does, and vanishes below that.
-    const boxWidth =
-      width < MIN_WIDTH
-        ? 0
-        : Math.min(visibleWidth(name) + 4, width - MIN_INPUT_WIDTH - 1);
+    const boxWidth = width < MIN_WIDTH ? 0 : BOX_WIDTH;
     const inputWidth = boxWidth === 0 ? width : width - boxWidth - 1;
+    // The input region is a full box, so its content is two columns narrower.
+    const innerWidth = Math.max(0, inputWidth - 2);
 
     const surface = def?.render;
     const input =
       surface !== undefined
-        ? this.chromeAround(surface(inputWidth, this.ctx.ui.theme), inputWidth)
-        : this.base !== undefined
-          ? this.base.render(inputWidth)
-          : super.render(inputWidth);
+        ? this.chromeAround(surface(innerWidth, this.ctx.ui.theme), innerWidth)
+        : this.boxAround(
+            this.base !== undefined
+              ? this.base.render(innerWidth)
+              : super.render(innerWidth),
+          );
 
     if (boxWidth === 0) {
       return input;
     }
 
-    const box = this.modeBox(name, def?.color, boxWidth);
-    const blank = " ".repeat(boxWidth);
+    const box = this.modeBox(def?.color);
+    const blank = " ".repeat(BOX_WIDTH);
     const rows = Math.max(box.length, input.length);
     // Never write into `input`: a wrapped editor may hand back an array it
     // keeps and reuses, so the joined output is always a fresh array.
@@ -293,32 +320,82 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
-   * The three rows of the bordered box holding the uppercased mode name. The
-   * label is clipped and padded to the raw width the box was sized for, and
-   * only then colored, so no escape sequence disturbs the geometry.
+   * The three rows of the fixed-width bordered box holding the uppercased mode
+   * name. The label cell is built raw — clipped to the interior minus its
+   * one-space margins, then centered with the odd column on the right — and
+   * only then colored, so no escape sequence disturbs the geometry. A mode that
+   * declares a color renders the whole cell as an inverse-video chip; normal
+   * and colorless modes stay plain dim text, since an inverse dim chip is a
+   * near-invisible gray block.
    */
-  private modeBox(
-    name: string,
-    color: ThemeColor | undefined,
-    boxWidth: number,
-  ): string[] {
-    const label = truncateToWidth(name, boxWidth - 4, "", true);
-    const rule = "─".repeat(boxWidth - 2);
+  private modeBox(color: ThemeColor | undefined): string[] {
+    const cellWidth = BOX_WIDTH - 2;
+    const clipped = truncateToWidth(
+      this.modeName.toUpperCase(),
+      BOX_WIDTH - 4,
+      "",
+    );
+    const labelWidth = visibleWidth(clipped);
+    const leftPad = Math.floor((cellWidth - labelWidth) / 2);
+    const cell = `${" ".repeat(leftPad)}${clipped}${" ".repeat(cellWidth - labelWidth - leftPad)}`;
+    const theme = this.ctx.ui.theme;
+    const label =
+      color !== undefined
+        ? theme.inverse(theme.fg(color, cell))
+        : theme.fg("dim", cell);
+    const rule = "─".repeat(cellWidth);
     const pipe = this.borderColor("│");
     return [
       this.borderColor(`╭${rule}╮`),
-      `${pipe} ${this.ctx.ui.theme.fg(color ?? "dim", label)} ${pipe}`,
+      `${pipe}${label}${pipe}`,
       this.borderColor(`╰${rule}╯`),
     ];
   }
 
-  /** Editor-style chrome around a mode surface's content lines. */
-  private chromeAround(content: string[], inputWidth: number): string[] {
-    const rule = this.borderColor("─".repeat(inputWidth));
-    const body = content.map((line) =>
-      truncateToWidth(line, inputWidth, "", true),
+  /**
+   * Wrap the stock body's rows into a full box: the top and bottom rules gain
+   * corners, content rows gain side gutters, and autocomplete popup rows stay
+   * outside the box, indented by one column so their text lines up with the
+   * box's content column. Rule rows are kept byte-intact between the corners,
+   * which is how a scroll border's `↑ N more` text survives.
+   *
+   * A wrapped base whose output does not start with a rule row, or holds no
+   * second one, is emitted unmodified — up to two columns narrower than the
+   * region, an accepted degradation rather than a throw.
+   */
+  private boxAround(rows: string[]): string[] {
+    const top = rows[0];
+    if (top === undefined || !isRuleRow(top)) {
+      return rows;
+    }
+    const bottom = rows.findIndex((row, index) => index > 0 && isRuleRow(row));
+    if (bottom === -1) {
+      return rows;
+    }
+    const pipe = this.borderColor("│");
+    const out = [`${this.borderColor("╭")}${top}${this.borderColor("╮")}`];
+    for (let i = 1; i < bottom; i++) {
+      out.push(`${pipe}${rows[i]}${pipe}`);
+    }
+    out.push(`${this.borderColor("╰")}${rows[bottom]}${this.borderColor("╯")}`);
+    for (let i = bottom + 1; i < rows.length; i++) {
+      out.push(` ${rows[i]}`);
+    }
+    return out;
+  }
+
+  /** The same bordered box, around a mode surface's content lines. */
+  private chromeAround(content: string[], innerWidth: number): string[] {
+    const rule = "─".repeat(innerWidth);
+    const pipe = this.borderColor("│");
+    const body = content.map(
+      (line) => `${pipe}${truncateToWidth(line, innerWidth, "", true)}${pipe}`,
     );
-    return [rule, ...body, rule];
+    return [
+      this.borderColor(`╭${rule}╮`),
+      ...body,
+      this.borderColor(`╰${rule}╯`),
+    ];
   }
 
   /**

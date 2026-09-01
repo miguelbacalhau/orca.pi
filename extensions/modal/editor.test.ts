@@ -73,7 +73,8 @@ function createEditor(
 ) {
   const requestRender = vi.fn();
   const fg = vi.fn((_color: string, text: string) => text);
-  const appTheme = { fg } as unknown as Theme;
+  const inverse = vi.fn((text: string) => text);
+  const appTheme = { fg, inverse } as unknown as Theme;
   const tui = {
     requestRender,
     terminal: { rows: 30, columns: 80 },
@@ -88,10 +89,13 @@ function createEditor(
     editorTheme,
     makeKeybindings(),
   );
-  return { editor, requestRender, fg, borderColor, appTheme };
+  return { editor, requestRender, fg, inverse, borderColor, appTheme };
 }
 
-/** Row 1 is always the box's `│ NAME │` middle row at widths >= 26. */
+/** A real SGR-coloring border color, as a live theme hands the editor. */
+const ansiDim = (text: string): string => `\x1b[90m${text}\x1b[39m`;
+
+/** Row 1 is always the box's `│ NAME │` middle row at widths >= 33. */
 const labelRow = (editor: EditorComponent): string =>
   editor.render(80)[1] ?? "";
 
@@ -161,13 +165,17 @@ describe("normal mode", () => {
     editor.setText("one\ntwo");
     const lines = editor.render(80);
 
-    // The box is 3 rows; the stock body is top rule + 2 draft lines + bottom.
+    // The box is 3 rows; the stock body is top rule + 2 draft lines + bottom,
+    // and the editor wraps that body in corners and side gutters of its own.
     expect(lines).toHaveLength(4);
-    expect(lines[0]).toBe(`╭────────╮ ${"─".repeat(69)}`);
-    expect(lines[1]).toContain("│ NORMAL │");
-    expect(lines[2]?.startsWith("╰────────╯ ")).toBe(true);
+    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+    // Content rows can carry the stock cursor's escape bytes, so match loosely.
+    expect(lines[1]?.startsWith("│ NORMAL │ │")).toBe(true);
+    expect(lines[1]).toContain("one");
+    expect(lines[2]?.startsWith("╰────────╯ │")).toBe(true);
+    expect(lines[2]).toContain("two");
     // Rows past the box keep the input's columns with a blank stand-in.
-    expect(lines[3]).toBe(`${" ".repeat(11)}${"─".repeat(69)}`);
+    expect(lines[3]).toBe(`${" ".repeat(11)}╰${"─".repeat(67)}╯`);
   });
 
   it("swallows printables and pasted text instead of entering them", () => {
@@ -232,7 +240,7 @@ describe("mode entry", () => {
 
     send(editor, "m");
 
-    expect(labelRow(editor)).toContain("│ LATE │");
+    expect(labelRow(editor)).toContain("│  LATE  │");
   });
 
   it("runs onEnter once and routes later keys to the mode's handler", () => {
@@ -279,7 +287,7 @@ describe("mode entry", () => {
     expect(() => mode.switchTo("missing")).toThrow(/unknown mode "missing"/);
 
     mode.switchTo("other");
-    expect(labelRow(editor)).toContain("│ OTHER │");
+    expect(labelRow(editor)).toContain("│ OTHER  │");
   });
 
   it("falls back to normal when the active mode leaves the registry", () => {
@@ -365,13 +373,14 @@ describe("the mode box", () => {
 
     send(editor, "f");
 
-    // FAKE box is 8 columns, so the input region is 80 - 8 - 1 = 71.
+    // The box is a fixed 10 columns, so the input region is 80 - 10 - 1 = 69
+    // outer, and its content sits 2 columns inside that: 67.
     expect(editor.render(80)).toEqual([
-      `╭──────╮ ${"─".repeat(71)}`,
-      `│ FAKE │ ${"surface".padEnd(71, " ")}`,
-      `╰──────╯ ${"─".repeat(71)}`,
+      `╭────────╮ ╭${"─".repeat(67)}╮`,
+      `│  FAKE  │ │${"surface".padEnd(67, " ")}│`,
+      `╰────────╯ ╰${"─".repeat(67)}╯`,
     ]);
-    expect(render).toHaveBeenCalledWith(71, appTheme);
+    expect(render).toHaveBeenCalledWith(67, appTheme);
   });
 
   it("truncates surface content that overruns the input region", () => {
@@ -387,7 +396,7 @@ describe("the mode box", () => {
 
     const row = editor.render(80)[1] ?? "";
     // `truncateToWidth` closes a clipped line with a reset, so compare widths.
-    expect(row.startsWith(`│ FAKE │ ${"x".repeat(71)}`)).toBe(true);
+    expect(row.startsWith(`│  FAKE  │ │${"x".repeat(67)}`)).toBe(true);
     expect(visibleWidth(row)).toBe(80);
   });
 
@@ -404,18 +413,18 @@ describe("the mode box", () => {
 
     // Two chrome rules against a 3-row box: the box's last row stands alone.
     expect(editor.render(80)).toEqual([
-      `╭──────╮ ${"─".repeat(71)}`,
-      `│ FAKE │ ${"─".repeat(71)}`,
-      "╰──────╯",
+      `╭────────╮ ╭${"─".repeat(67)}╮`,
+      `│  FAKE  │ ╰${"─".repeat(67)}╯`,
+      "╰────────╯",
     ]);
   });
 
-  it("left-pads autocomplete popup rows to keep the input columns aligned", () => {
+  it("keeps autocomplete popup rows outside the box, columns still aligned", () => {
     const { base } = recordingBase();
     const render = vi.fn(() => [
-      "top rule",
-      "body",
-      "bottom rule",
+      "─".repeat(67),
+      "body".padEnd(67, " "),
+      "─".repeat(67),
       "popup row",
     ]);
     base.render = render;
@@ -423,11 +432,79 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    expect(lines[0]).toBe("╭────────╮ top rule");
-    expect(lines[1]).toBe("│ NORMAL │ body");
-    expect(lines[2]).toBe("╰────────╯ bottom rule");
-    expect(lines[3]).toBe(`${" ".repeat(11)}popup row`);
-    expect(render).toHaveBeenCalledWith(69);
+    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+    expect(lines[1]).toBe(`│ NORMAL │ │${"body".padEnd(67, " ")}│`);
+    expect(lines[2]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
+    // 11 columns of blank box stand-in, then the region's own one-column pad.
+    expect(lines[3]).toBe(`${" ".repeat(12)}popup row`);
+    expect(render).toHaveBeenCalledWith(67);
+  });
+
+  it("wraps a scrolled body's `N more` indicator inside the top rule", () => {
+    const { base } = recordingBase();
+    const scrollBorder = `─── ↑ 3 more ${"─".repeat(54)}`;
+    base.render = () => [scrollBorder, "body".padEnd(67, " "), "─".repeat(67)];
+    const { editor } = createEditor(() => base);
+
+    const lines = editor.render(80);
+
+    expect(lines[0]).toBe(`╭────────╮ ╭${scrollBorder}╮`);
+    expect(lines[1]).toBe(`│ NORMAL │ │${"body".padEnd(67, " ")}│`);
+  });
+
+  it("classifies rules that carry the theme's real escape sequences", () => {
+    // The stock editor colors its rules, so classification only works because
+    // the row is stripped of escape sequences before it is matched.
+    const { base } = recordingBase();
+    const top = ansiDim("─".repeat(67));
+    const bottom = ansiDim("─".repeat(67));
+    const body = `body${" ".repeat(62)}\x1b[7m \x1b[0m`;
+    base.render = () => [top, body, bottom];
+    const { editor } = createEditor(() => base, vi.fn(ansiDim));
+
+    const lines = editor.render(80);
+
+    // Themed corners around byte-intact rules, gutters around the body.
+    expect(lines[0]).toBe(
+      `${ansiDim("╭────────╮")} ${ansiDim("╭")}${top}${ansiDim("╮")}`,
+    );
+    expect(lines[1]).toBe(
+      `${ansiDim("│")} NORMAL ${ansiDim("│")} ${ansiDim("│")}${body}${ansiDim("│")}`,
+    );
+    expect(lines[2]).toBe(
+      `${ansiDim("╰────────╯")} ${ansiDim("╰")}${bottom}${ansiDim("╯")}`,
+    );
+    expect(visibleWidth(lines[0] ?? "")).toBe(80);
+    expect(visibleWidth(lines[1] ?? "")).toBe(80);
+  });
+
+  it("classifies themed `N more` scroll rules on both edges", () => {
+    const { base } = recordingBase();
+    const top = ansiDim(`─── ↑ 3 more ${"─".repeat(54)}`);
+    const bottom = ansiDim(`─── ↓ 12 more ${"─".repeat(53)}`);
+    base.render = () => [top, "body".padEnd(67, " "), bottom];
+    const { editor } = createEditor(() => base, vi.fn(ansiDim));
+
+    const lines = editor.render(80);
+
+    expect(lines[0]).toBe(
+      `${ansiDim("╭────────╮")} ${ansiDim("╭")}${top}${ansiDim("╮")}`,
+    );
+    expect(lines[2]).toBe(
+      `${ansiDim("╰────────╯")} ${ansiDim("╰")}${bottom}${ansiDim("╯")}`,
+    );
+    expect(visibleWidth(lines[2] ?? "")).toBe(80);
+  });
+
+  it("passes a body through untouched when it holds no second rule", () => {
+    const { base } = recordingBase();
+    base.render = () => ["─".repeat(67), "content"];
+    const { editor } = createEditor(() => base);
+
+    const lines = editor.render(80);
+
+    expect(lines[0]).toBe(`╭────────╮ ${"─".repeat(67)}`);
+    expect(lines[1]).toBe("│ NORMAL │ content");
   });
 });
 
@@ -449,6 +526,9 @@ describe("the mode box's chrome", () => {
     const lines = editor.render(80);
 
     // A non-identity color proves the glyphs cannot reach the output unthemed.
+    // Only the box is asserted here: a marking color turns the stock editor's
+    // rules into `<─><─>…`, which `isRuleRow` cannot classify, so the input
+    // region takes its defensive pass-through — a test-double artifact.
     expect(lines[0]?.startsWith("<╭────────╮> ")).toBe(true);
     expect(lines[1]?.startsWith("<│> NORMAL <│> ")).toBe(true);
     expect(lines[2]?.startsWith("<╰────────╯> ")).toBe(true);
@@ -466,83 +546,114 @@ describe("the mode box's chrome", () => {
 
     send(editor, "f");
 
-    const rule = `<${"─".repeat(71)}>`;
     expect(editor.render(80)).toEqual([
-      `<╭──────╮> ${rule}`,
-      `<│> FAKE <│> ${"surface".padEnd(71, " ")}`,
-      `<╰──────╯> ${rule}`,
+      `<╭────────╮> <╭${"─".repeat(67)}╮>`,
+      `<│>  FAKE  <│> <│>${"surface".padEnd(67, " ")}<│>`,
+      `<╰────────╯> <╰${"─".repeat(67)}╯>`,
     ]);
   });
 });
 
 describe("the mode box's colors", () => {
-  it("renders the built-in normal label dim", () => {
-    const { editor, fg } = createEditor();
+  it("renders the built-in normal label as plain dim text, never a chip", () => {
+    const { editor, fg, inverse } = createEditor();
 
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("dim", "NORMAL");
+    // The whole 8-column label cell is the coloring unit.
+    expect(fg).toHaveBeenCalledWith("dim", " NORMAL ");
+    expect(inverse).not.toHaveBeenCalled();
   });
 
-  it("renders insert in the accent color it declares", () => {
+  it("renders insert as an accent chip over the whole label cell", () => {
     expect(createInsertMode().color).toBe("accent");
 
-    const { editor, fg } = insertingEditor();
+    const { editor, fg, inverse } = insertingEditor();
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("accent", "INSERT");
+    expect(fg).toHaveBeenCalledWith("accent", " INSERT ");
+    // The identity `fg` hands the cell straight on, proving the nesting.
+    expect(inverse).toHaveBeenCalledWith(" INSERT ");
   });
 
-  it("renders a mode in whatever semantic color it declares", () => {
+  it("chips a mode in whatever semantic color it declares", () => {
     registerMode({
       name: "fake",
       entryKey: "f",
       color: "success",
       handleInput: () => {},
     });
-    const { editor, fg } = createEditor();
+    const { editor, fg, inverse } = createEditor();
 
     send(editor, "f");
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("success", "FAKE");
+    expect(fg).toHaveBeenCalledWith("success", "  FAKE  ");
+    expect(inverse).toHaveBeenCalledWith("  FAKE  ");
   });
 
-  it("falls back to dim for a mode that declares no color", () => {
+  it("falls back to plain dim text for a mode that declares no color", () => {
     registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
-    const { editor, fg } = createEditor();
+    const { editor, fg, inverse } = createEditor();
 
     send(editor, "f");
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("dim", "FAKE");
+    expect(fg).toHaveBeenCalledWith("dim", "  FAKE  ");
+    expect(inverse).not.toHaveBeenCalled();
+  });
+});
+
+describe("fixed box geometry", () => {
+  it("clips a long mode name into the same 10 columns", () => {
+    registerMode({ name: "workflow", entryKey: "w", handleInput: () => {} });
+    const { editor } = createEditor();
+
+    send(editor, "w");
+    const lines = editor.render(80);
+    const row = lines[1] ?? "";
+
+    // `truncateToWidth` closes a real clip with a reset, so match by prefix.
+    expect(row.startsWith("│ WORKFL")).toBe(true);
+    expect(visibleWidth(row)).toBe(80);
+    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+  });
+
+  it("never moves the input region's width or left edge across switches", () => {
+    registerMode(createInsertMode());
+    registerMode(createCmdMode());
+    const { editor } = createEditor();
+
+    const inNormal = editor.render(80)[0];
+    send(editor, "i");
+    const inInsert = editor.render(80)[0];
+    send(editor, ESC, ":");
+    const inCmd = editor.render(80)[0];
+
+    expect(inInsert).toBe(inNormal);
+    expect(inCmd).toBe(inNormal);
   });
 });
 
 describe("narrow widths", () => {
-  it("shrinks the box before the input region drops below 20 columns", () => {
-    const { editor, fg } = createEditor();
-
-    const lines = editor.render(26);
-    const row = lines[1] ?? "";
-
-    // A 5-column box, a gap, and exactly the 20 columns the input keeps.
-    expect(lines[0]).toBe(`╭───╮ ${"─".repeat(20)}`);
-    expect(row.startsWith("│ N")).toBe(true);
-    expect(visibleWidth(row)).toBe(26);
-    // The clipped label reaches `fg` closed by `truncateToWidth`'s reset.
-    const [color, label] = fg.mock.calls[0] ?? [];
-    expect(color).toBe("dim");
-    expect(visibleWidth(label ?? "")).toBe(1);
-  });
-
-  it("drops the box entirely below 26 columns", () => {
+  it("keeps the fixed box down to the minimum width", () => {
     const { editor } = createEditor();
 
-    const lines = editor.render(25);
+    const lines = editor.render(33);
 
-    expect(lines[0]).toBe("─".repeat(25));
-    expect(lines.some((line) => line.includes("│"))).toBe(false);
+    // The 10-column box, a gap, and a 22-column input around 20 of content.
+    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(20)}╮`);
+    expect(lines[1]?.startsWith("│ NORMAL │ │")).toBe(true);
+    expect(visibleWidth(lines[1] ?? "")).toBe(33);
+  });
+
+  it("drops the box entirely below 33 columns", () => {
+    const { editor } = createEditor();
+
+    const lines = editor.render(32);
+
+    expect(lines[0]).toBe(`╭${"─".repeat(30)}╮`);
+    expect(lines.some((line) => line.includes("NORMAL"))).toBe(false);
   });
 
   it("gives a boxless surface the full width", () => {
@@ -558,11 +669,11 @@ describe("narrow widths", () => {
     send(editor, "f");
 
     expect(editor.render(25)).toEqual([
-      "─".repeat(25),
-      "surface".padEnd(25, " "),
-      "─".repeat(25),
+      `╭${"─".repeat(23)}╮`,
+      `│${"surface".padEnd(23, " ")}│`,
+      `╰${"─".repeat(23)}╯`,
     ]);
-    expect(render).toHaveBeenCalledWith(25, expect.anything());
+    expect(render).toHaveBeenCalledWith(23, expect.anything());
   });
 });
 

@@ -6,7 +6,7 @@ import { builtinCommands, createCmdMode } from "./cmdline.ts";
 import { registerCommand } from "./registry.ts";
 import type { ModeContext } from "./types.ts";
 
-const theme = {} as unknown as Theme;
+const theme = { inverse: (text: string) => text } as unknown as Theme;
 
 /** The inverse-video cell the cmd line always ends with. */
 const CURSOR = "\x1b[7m \x1b[0m";

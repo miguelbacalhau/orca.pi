@@ -72,11 +72,13 @@ const start = (
   handler({ type: "session_start", reason }, ctx);
 };
 
-// The identity `fg` keeps rendered output free of escape sequences; without it
-// every editor render throws, since the mode box colors its label through it.
+// The identity `fg` and `inverse` keep rendered output free of escape
+// sequences; without them every editor render throws, since the mode box
+// colors its label through both — `inverse` for a mode that declares a color.
 const appTheme = {
   name: "test",
   fg: (_color: string, text: string) => text,
+  inverse: (text: string) => text,
 } as unknown as Theme;
 
 /** Pi has one editor slot per session; every context here shares this one. */
@@ -537,13 +539,13 @@ describe("the installed editor, driven for real", () => {
     // `:` reaches cmd mode, whose command line is the box's content region.
     send(editor, ":");
     const cmdRow = labelRow(editor);
-    expect(cmdRow).toContain("│ CMD │");
+    expect(cmdRow).toContain("│  CMD   │");
     expect(cmdRow).toContain(":");
     send(editor, ESC);
 
     // And a mode registered through api.ts mid-session is reachable too.
     registerMode({ name: "sub", entryKey: "s", handleInput: () => {} });
     send(editor, "s");
-    expect(labelRow(editor)).toContain("│ SUB │");
+    expect(labelRow(editor)).toContain("│  SUB   │");
   });
 });
