@@ -610,6 +610,66 @@ describe("wrapping a previously installed editor", () => {
     expect(editor.getText()).toBe("from the app");
   });
 
+  it("reads and writes the base's buffer through pi's optional members", () => {
+    // Pi submits what `getExpandedText()` returns and drops file mentions in
+    // through `insertTextAtCursor()`, both on this component; `Editor`
+    // implements them, so unforwarded they would silently address the wrong
+    // buffer and submit an empty message.
+    const { base } = recordingBase();
+    const history: string[] = [];
+    const expanded = Object.assign(base, {
+      getExpandedText: () => `${base.getText()} (expanded)`,
+      insertTextAtCursor: (text: string) => base.setText(base.getText() + text),
+      addToHistory: (text: string) => {
+        history.push(text);
+      },
+    });
+    const { editor } = createEditor(() => expanded);
+    const outer = editor as unknown as {
+      getExpandedText(): string;
+      insertTextAtCursor(text: string): void;
+      addToHistory(text: string): void;
+    };
+
+    editor.setText("draft");
+    outer.insertTextAtCursor("!");
+    outer.addToHistory("sent");
+
+    expect(outer.getExpandedText()).toBe("draft! (expanded)");
+    expect(base.getText()).toBe("draft!");
+    expect(history).toEqual(["sent"]);
+  });
+
+  it("lands padding and border-color updates on the base body", () => {
+    // Pi sets the padding at setup and on resize, and reassigns borderColor for
+    // its bash and thinking states, both on this component; the base draws the
+    // body those shape, so unforwarded they would style an invisible editor.
+    const { base } = recordingBase();
+    const setPaddingX = vi.fn();
+    base.setPaddingX = setPaddingX;
+    const bashBorder = vi.fn((str: string) => `<${str}>`);
+    const { editor } = createEditor(() => base);
+
+    editor.setPaddingX?.(2);
+    editor.borderColor = bashBorder;
+
+    expect(setPaddingX).toHaveBeenCalledWith(2);
+    expect(base.borderColor).toBe(bashBorder);
+    expect(editor.borderColor).toBe(bashBorder);
+    // The mode box reads the property back, so its chrome follows the state.
+    expect(editor.render(80)[1]).toContain("<│>");
+  });
+
+  it("draws the box with the theme's border when the base declares none", () => {
+    const { base } = recordingBase();
+    const { editor } = createEditor(
+      () => base,
+      vi.fn((str) => `[${str}]`),
+    );
+
+    expect(editor.render(80)[1]).toBe("[│] NORMAL [│] ────────");
+  });
+
   it("lands submit and change handlers on the base", () => {
     const { base } = recordingBase();
     const { editor } = createEditor(() => base);

@@ -97,22 +97,34 @@ class ModalEditor extends CustomEditor {
       requestRender: () => this.tui.requestRender(),
     };
     if (base !== undefined) {
-      // `Editor` declares onSubmit/onChange as instance fields, so the
-      // properties created during super() shadow any prototype accessor.
+      // `Editor` declares onSubmit/onChange/borderColor as instance fields, so
+      // the properties created during super() shadow any prototype accessor.
       // Redefining them here lets the app's later assignments land on the base.
-      this.forwardHandler("onSubmit", base);
-      this.forwardHandler("onChange", base);
+      this.forwardProperty("onSubmit", base);
+      this.forwardProperty("onChange", base);
+      // Pi reassigns `borderColor` for its bash and thinking states
+      // (`interactive-mode.js` lines 3392-3396) on the component the factory
+      // returned; the wrapped base draws the visible input chrome, so the
+      // assignment has to reach it. The mode box reads the same property back,
+      // so its chrome keeps matching the input's look. A base that declares no
+      // `borderColor` of its own falls back to the theme's, which is what the
+      // box was drawing before any assignment.
+      this.forwardProperty("borderColor", base, this.borderColor);
     }
   }
 
   /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
-  private forwardHandler(key: "onSubmit" | "onChange", base: EditorComponent) {
+  private forwardProperty<K extends "onSubmit" | "onChange" | "borderColor">(
+    key: K,
+    base: EditorComponent,
+    fallback?: EditorComponent[K],
+  ) {
     Object.defineProperty(this, key, {
       configurable: true,
       enumerable: true,
-      get: () => base[key],
-      set: (handler) => {
-        base[key] = handler;
+      get: () => base[key] ?? fallback,
+      set: (value: EditorComponent[K]) => {
+        base[key] = value;
       },
     });
   }
@@ -346,6 +358,52 @@ class ModalEditor extends CustomEditor {
       return;
     }
     super.setText(text);
+  }
+
+  /**
+   * Pi reads the text it submits through `getExpandedText()` and writes file
+   * mentions and pasted paths through `insertTextAtCursor()`
+   * (`interactive-mode.js` lines 2348-2354, 3351, 3466), both on the component
+   * the factory returned. `Editor` implements them, so without these overrides
+   * a wrapped base would hold the text the user sees while pi read and wrote
+   * this component's own empty buffer.
+   */
+  getExpandedText(): string {
+    return this.base !== undefined
+      ? (this.base.getExpandedText?.() ?? this.base.getText())
+      : super.getExpandedText();
+  }
+
+  insertTextAtCursor(text: string): void {
+    if (this.base !== undefined) {
+      this.base.insertTextAtCursor?.(text);
+      return;
+    }
+    super.insertTextAtCursor(text);
+  }
+
+  /**
+   * Pi sets the horizontal padding on the component the factory returned, both
+   * at setup and on every terminal resize (`interactive-mode.js` lines 1542,
+   * 3897). The padding shapes the body being drawn, so with a wrapped base it
+   * belongs to the base rather than to this outer shell, whose own body is
+   * never rendered.
+   */
+  setPaddingX(padding: number): void {
+    if (this.base !== undefined) {
+      this.base.setPaddingX?.(padding);
+      return;
+    }
+    super.setPaddingX(padding);
+  }
+
+  /** History follows the buffer it replays into, for the same reason. */
+  addToHistory(text: string): void {
+    if (this.base !== undefined) {
+      this.base.addToHistory?.(text);
+      return;
+    }
+    super.addToHistory(text);
   }
 }
 
