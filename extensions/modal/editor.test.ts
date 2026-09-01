@@ -555,14 +555,14 @@ describe("the mode box's chrome", () => {
 });
 
 describe("the mode box's colors", () => {
-  it("renders the built-in normal label as plain dim text, never a chip", () => {
+  it("renders the built-in normal label as a success chip over the whole cell", () => {
     const { editor, fg, inverse } = createEditor();
 
     editor.render(80);
 
     // The whole 8-column label cell is the coloring unit.
-    expect(fg).toHaveBeenCalledWith("dim", " NORMAL ");
-    expect(inverse).not.toHaveBeenCalled();
+    expect(fg).toHaveBeenCalledWith("success", " NORMAL ");
+    expect(inverse).toHaveBeenCalledWith(fg.mock.results[0]?.value);
   });
 
   it("renders insert as an accent chip over the whole label cell", () => {

@@ -305,7 +305,9 @@ class ModalEditor extends CustomEditor {
       return input;
     }
 
-    const box = this.modeBox(def?.color);
+    const box = this.modeBox(
+      def?.color ?? (this.modeName === "normal" ? "success" : undefined),
+    );
     const blank = " ".repeat(BOX_WIDTH);
     const rows = Math.max(box.length, input.length);
     // Never write into `input`: a wrapped editor may hand back an array it
@@ -324,8 +326,9 @@ class ModalEditor extends CustomEditor {
    * name. The label cell is built raw — clipped to the interior minus its
    * one-space margins, then centered with the odd column on the right — and
    * only then colored, so no escape sequence disturbs the geometry. A mode that
-   * declares a color renders the whole cell as an inverse-video chip; normal
-   * and colorless modes stay plain dim text, since an inverse dim chip is a
+   * declares a color renders the whole cell as an inverse-video chip — normal,
+   * though built-in and definition-less, chips as "success" — while colorless
+   * registered modes stay plain dim text, since an inverse dim chip is a
    * near-invisible gray block.
    */
   private modeBox(color: ThemeColor | undefined): string[] {
