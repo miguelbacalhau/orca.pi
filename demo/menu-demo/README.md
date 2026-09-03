@@ -1,7 +1,7 @@
 # menu-demo
 
 Demo harness and manual verification procedure for
-[`extensions/menu`](../../extensions/menu). The `/menu-demo` command opens a
+[`core/menu`](../../core/menu). The `/menu-demo` command opens a
 settings menu over two demo properties — `sound` (a two-option boolean) and
 `theme` (three options) — and echoes a UI-free `getSetting`/`setSetting`
 round-trip around it, so one invocation shows both halves of the API: the
@@ -10,7 +10,7 @@ programmatic pair that reads and writes the same file with no TUI involved.
 
 It is also the worked example future consumers copy: the menu is imported with a
 plain relative TypeScript import,
-`import { getSetting, openMenu, setSetting } from "../../extensions/menu/api.ts"` —
+`import { getSetting, openMenu, setSetting } from "../../core/menu/api.ts"` —
 relative path, explicit `.ts` extension, and nothing but `api.ts` (never
 `component.ts`, `store.ts`, `types.ts`, or `values.ts`; `api.ts` re-exports every
 type, including `MenuDefinition`).
@@ -21,10 +21,11 @@ this demo alone.
 
 ## How to run
 
-This directory lives outside `extensions/`, so Pi does **not** auto-discover it —
-`demo/` is deliberately not a package directory, keeping harness code out of the
-shipped extension surface. It is loaded explicitly instead, which the `demo:menu`
-script does for you. From the repository root:
+This directory lives outside the orca.pi extension — nothing in `demo/` is
+reached from the root `index.ts`, and `demo/` is deliberately not a package
+directory, keeping harness code out of the shipped extension surface. It is
+loaded explicitly instead, which the `demo:menu` script does for you. From the
+repository root:
 
 ```
 bun run demo:menu
@@ -42,11 +43,14 @@ itself does not need to be installed globally — `bun run` puts the package's o
 Run it from the repository root: `ctx.cwd` is where the settings file lands, so
 starting the session elsewhere writes the file elsewhere.
 
-The startup banner lists `menu, menu-demo, picker, subagents` — the repository's
-`.pi/extensions` symlink auto-loads `extensions/`, so the shipped extensions show
-up alongside the explicitly loaded harness. That is expected, not a bug. The demo
-loading at all is itself the proof that the cross-directory jiti import resolves
-at runtime: a broken import fails extension loading, not just `tsc`.
+The startup banner lists the repository's own extension next to the harness:
+`.pi/extensions` is a symlink to the repository root, so Pi loads the orca.pi
+extension (the root `index.ts`, with every core module wired) through it
+alongside the explicitly loaded `menu-demo`. That is expected, not a bug — and
+the label Pi prints for the repository's extension is derived from the resolved
+path, so this procedure does not check it. The demo loading at all is itself the
+proof that the cross-directory jiti import resolves at runtime: a broken import
+fails extension loading, not just `tsc`.
 
 Progress and results are reported through `ctx.ui.notify` as one growing
 transcript block: Pi replaces the previous notification while it is still the
