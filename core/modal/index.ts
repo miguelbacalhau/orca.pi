@@ -18,11 +18,11 @@ import {
 } from "./registry.ts";
 import type { CommandDefinition, ModeDefinition } from "./types.ts";
 
-/** Brand on the factory this extension installs in the editor slot. */
+/** Brand on the factory this substrate installs in the editor slot. */
 const MODAL_FACTORY: unique symbol = Symbol.for("orca.pi/modal-editor-factory");
 
 /**
- * Brand on the modes and commands this extension seeds, so a later wiring pass
+ * Brand on the modes and commands this substrate seeds, so a later wiring pass
  * can tell its own earlier seed (replace it with the current code's definition)
  * from a sibling's registration under the same name or entry key (a conflict).
  */
@@ -33,8 +33,10 @@ const SUBSTRATE_SEED: unique symbol = Symbol.for(
 /**
  * Anchor for the editor factory that was in the slot before this substrate
  * ever installed its own — the one insert mode delegates to. It lives on
- * `globalThis` for the same reason the registry does: pi's loader gives every
- * extension load a fresh jiti instance, so module-level state is not shared.
+ * `globalThis` for the same reason the registry does: pi gives every extension
+ * it loads — the orca.pi extension, each demo harness loaded with `-e`, any
+ * third-party extension — its own jiti instance, so module-level state is not
+ * shared between those load graphs.
  */
 const PREVIOUS_FACTORY: unique symbol = Symbol.for(
   "orca.pi/modal-previous-factory",
@@ -191,9 +193,11 @@ function installEditor(ctx: ExtensionContext): void {
 }
 
 /**
- * Library extension: it takes over the editor slot with the modal editor and
- * seeds the registry with insert mode, cmd mode, and the builtin commands.
- * Sibling extensions add their own modes and commands through `./api.ts`.
+ * Core module of the orca.pi extension: it takes over the editor slot with the
+ * modal editor and seeds the registry with insert mode, cmd mode, and the
+ * builtin commands. Sibling modules — other core modules, demo harnesses, and
+ * third-party extensions — add their own modes and commands through
+ * `./api.ts`.
  *
  * The wiring happens on `session_start` rather than at module scope, because
  * only the event carries the context that says whether this is a TUI session

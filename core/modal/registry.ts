@@ -8,10 +8,12 @@ export interface ModalRegistry {
 
 /**
  * Well-known anchor for the single registry instance. Pi's extension loader
- * gives every extension a fresh jiti instance with `moduleCache: false`, so
- * module-level state is not shared across (or even within) load graphs; a
- * `Symbol.for` key on `globalThis` is, because the symbol registry is
- * per-realm rather than per-module-evaluation.
+ * gives every extension it loads its own jiti instance with
+ * `moduleCache: false`: the orca.pi extension is one load graph, each
+ * demo harness loaded with `-e` is another, and a third-party extension
+ * that registers a mode is a third. Module-level state is not shared across
+ * those load graphs; a `Symbol.for` key on `globalThis` is, because the
+ * symbol registry is per-realm rather than per-module-evaluation.
  */
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 

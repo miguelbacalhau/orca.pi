@@ -6,7 +6,6 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { getSetting, openMenu, setSetting } from "./api.ts";
 import type { MenuOutcome } from "./component.ts";
-import menuExtension from "./index.ts";
 import { settingsFilePath } from "./store.ts";
 import type { MenuDefinition } from "./types.ts";
 
@@ -401,11 +400,5 @@ describe("setSetting", () => {
     expect(() => setSetting(plainCtx(cwd), def, "color", "blue")).toThrow(
       /ENOTDIR/,
     );
-  });
-});
-
-describe("menu extension entry", () => {
-  it("index.ts default factory is a callable no-op", () => {
-    expect(() => menuExtension({} as never)).not.toThrow();
   });
 });
