@@ -23,6 +23,8 @@ The extension is composed of core modules, one per subdirectory of `core/`:
 - `core/picker` — `pick()`, an interactive filterable single- or multi-select list. Pure library.
 - `core/menu` — `openMenu()`, `getSetting()`, and `setSetting()`: a persisted settings menu.
   Pure library.
+- `core/state` — `defineStore()`, typed in-memory stores a module exports from its `api.ts` for
+  other core modules to read, write, and subscribe to. Pure library.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export

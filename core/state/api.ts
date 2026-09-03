@@ -1,0 +1,70 @@
+/**
+ * Shared, typed in-memory state for the orca.pi extension's core modules.
+ *
+ * A module that owns a piece of state defines a store at module scope in its
+ * own `api.ts` and exports the instance; consumers import that export and use
+ * it with the value type intact — the import is the lookup:
+ *
+ * ```ts
+ * // core/<owner>/api.ts
+ * import { defineStore } from "../state/api.ts";
+ * export const activeThing = defineStore<string | undefined>(undefined);
+ *
+ * // core/<consumer>/somewhere.ts
+ * import { activeThing } from "../<owner>/api.ts";
+ * activeThing.subscribe(() => ctx.ui.requestRender());
+ * ```
+ *
+ * Notification is synchronous and is the only reactivity this module offers:
+ * a subscriber reacts in its own code (for example by requesting a render).
+ * The store knows nothing about pi, rendering, or contexts.
+ *
+ * Stores hold the reference they are given and never clone it. Because an
+ * unchanged reference is an `Object.is`-equal value, mutating a held object or
+ * array in place and calling `set` with the same reference notifies nobody —
+ * callers replace, not mutate.
+ *
+ * A store lives as long as the extension's import graph: `/reload` re-evaluates
+ * the graph and recreates every store at its initial value. Stores are not
+ * shared across separate jiti load graphs (demo harnesses loaded with `-e`,
+ * third-party extensions) and are never persisted.
+ */
+
+import type { Listener, Store, Unsubscribe } from "./types.ts";
+
+export type { Listener, Store, Unsubscribe } from "./types.ts";
+
+/**
+ * Creates a store holding `initialValue`. `T` is inferred from the argument or
+ * given explicitly (`defineStore<string | undefined>(undefined)`).
+ *
+ * `set` ignores a value `Object.is`-equal to the current one; otherwise it
+ * stores the value and then calls every subscribed listener synchronously, in
+ * subscription order, with the new value, before returning. Subscribing the
+ * same function twice notifies it once; any unsubscribe returned for it
+ * removes it, and calling an unsubscribe repeatedly is a no-op.
+ */
+export function defineStore<T>(initialValue: T): Store<T> {
+  let value = initialValue;
+  const listeners = new Set<Listener<T>>();
+  return {
+    get() {
+      return value;
+    },
+    set(next) {
+      if (Object.is(next, value)) {
+        return;
+      }
+      value = next;
+      for (const listener of listeners) {
+        listener(value);
+      }
+    },
+    subscribe(listener): Unsubscribe {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
