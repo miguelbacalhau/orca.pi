@@ -10,9 +10,10 @@ import { createAgentsViewerComponent } from "./viewer.ts";
 const POLL_INTERVAL_MS = 500;
 
 /**
- * Library extension: its value is the `spawnAgent()` API in `api.ts`, which
- * sibling extensions import via `"../subagents/api.ts"`. The one thing it
- * registers is `/agents`, the TUI viewer over the spawn directory.
+ * Core module of the orca.pi extension: its value is the `spawnAgent()` API in
+ * `api.ts`, which sibling modules import via `"../subagents/api.ts"`. The one
+ * thing it registers is `/agents`, the TUI viewer over the spawn directory,
+ * which is why the root entry calls this wiring function.
  */
 export default function subagentsExtension(pi: ExtensionAPI): void {
   pi.registerCommand("agents", {

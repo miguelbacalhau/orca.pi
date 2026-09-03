@@ -94,7 +94,7 @@ export function createInsertMode(): ModeDefinition {
  * draws a bordered box holding the uppercased mode name left of the input.
  *
  * Modes are looked up in the registry per keypress and per render, so sibling
- * extensions may register modes before or after this component exists.
+ * modules may register modes before or after this component exists.
  */
 class ModalEditor extends CustomEditor {
   private modeName = NORMAL;

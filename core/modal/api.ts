@@ -1,6 +1,6 @@
 /**
- * The modal substrate's sibling-facing surface. Extensions that add a mode or a
- * `:` command import from here and nowhere else:
+ * The modal substrate's sibling-facing surface. Modules and extensions that
+ * register a mode or a `:` command import from here and nowhere else:
  *
  * ```ts
  * import { registerMode } from "../modal/api.ts";

@@ -17,7 +17,7 @@ export interface ModeContext {
   requestRender(): void;
 }
 
-/** A mode as registered by the substrate itself or by a sibling extension. */
+/** A mode as registered by the substrate itself or by a sibling module. */
 export interface ModeDefinition {
   /** Unique lowercase id; the indicator renders it uppercased. */
   name: string;

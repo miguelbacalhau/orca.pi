@@ -4,8 +4,9 @@ Conventions for agents working in this repository.
 
 ## What this is
 
-A Pi Coding Agent package repository. There is no build step and no `dist/`: Pi loads the raw
-TypeScript directly via jiti, so TypeScript here is typecheck-only (`tsc --noEmit`).
+A Pi Coding Agent package repository whose one extension is the orca.pi extension. There is no
+build step and no `dist/`: Pi loads the raw TypeScript directly via jiti, so TypeScript here is
+typecheck-only (`tsc --noEmit`).
 
 ## Toolchain
 
@@ -19,24 +20,62 @@ bun installs dependencies and runs scripts:
 
 ## Layout
 
-`extensions/`, `skills/`, `prompts/`, and `themes/` are the package directories Pi auto-discovers.
-Each holds a one-line `README.md` saying what belongs in it; read it before adding anything.
+The root `index.ts` is the orca.pi extension's only entry; `package.json`'s `pi.extensions` names
+that one file and nothing else. `core/` holds the extension's core modules, one per subdirectory.
+`skills/`, `prompts/`, and `themes/` are the package directories Pi auto-discovers. Each of these
+four directories holds a short `README.md` saying what belongs in it; read it before adding
+anything.
 
-An extension is `extensions/<name>/index.ts` exporting a default factory `(pi: ExtensionAPI) => void`.
+A core module is one of two kinds:
+
+- A **registering module** registers something with Pi (`subagents` registers `/agents`; `modal`
+  registers the `session_start` handler that takes over the editor slot). It has
+  `core/<name>/index.ts` default-exporting a wiring function `(pi: ExtensionAPI) => void`, which
+  the root entry imports and calls.
+- A **pure library module** (`picker`, `menu`) registers nothing and has no `index.ts` at all. Its
+  value is its `api.ts`.
+
+Every core module's functionality is consumed across a module boundary only through its `api.ts`,
+by relative path with an explicit `.ts` extension: `../<name>/api.ts` from inside `core/`,
+`../../core/<name>/api.ts` from a demo harness. The one exception is the root entry, which imports
+a registering module's wiring function from `./core/<name>/index.ts`; no other file outside a
+module imports that module's `index.ts`. Never import `component.ts`, `store.ts`, `types.ts`,
+`registry.ts`, or any other internal file across a module boundary. Inside a module the boundary
+does not apply: a module's own colocated `*.test.ts` files import its `index.ts` and its other
+internals directly, which is how each wiring function is tested.
+
+The root entry calls the wiring functions explicitly, in a fixed order — `subagents` first,
+`modal` last — and nothing discovers `core/*` at runtime. The ordering rule: modules that only
+register commands, tools, or handlers go first; the modal substrate goes last, because its
+`session_start` wiring adopts whatever editor factory is already in the slot as its delegation
+base, so any future module that installs an editor must be wired before it. `index.test.ts` pins
+the exact call sequence through a recording `pi` stub and must be extended whenever a wiring line
+is added.
+
 Tests are colocated `*.test.ts` files.
 
 `demo/` holds manual demo and verification harnesses, one per subdirectory. It is deliberately not
-a package directory: nothing under it is auto-discovered, so harness code stays out of the shipped
-extension surface. Each gets a `demo:<name>` script in `package.json` that loads it explicitly with
-`pi -e demo/<name>/index.ts`; `demo` aliases the default one. These scripts are developer
-convenience, not package configuration — adding an extension still requires no `package.json` edit.
+a package directory and is not reached from the root entry: nothing under it is part of the
+orca.pi extension, so harness code stays out of the shipped surface. Each gets a `demo:<name>`
+script in `package.json` that loads it explicitly with `pi -e demo/<name>/index.ts`; `demo`
+aliases the default one. These scripts are developer convenience, not package configuration —
+adding a core module still requires no `package.json` edit.
 
 ## Rules
 
 - Formatting is Biome with 2-space indentation, repository-wide.
-- Adding an extension must require zero edits to `package.json`, `tsconfig.json`, `biome.json`,
-  `vitest.config.ts`, or any workflow file. If a change seems to need one, that is a bug in the
-  configuration, not a reason to edit it ad hoc.
-- `.pi/extensions` is a committed relative symlink to `../extensions` used for dogfooding. Never add
-  real files under `.pi/`; every tool config excludes that directory so files are not seen twice
-  through the symlink.
+- Adding a core module must require zero edits to `package.json`, `tsconfig.json`, `biome.json`,
+  `vitest.config.ts`, or any workflow file. A registering module is one import-and-call line in
+  the root `index.ts` and nothing else (then extend `index.test.ts`'s expected call log to match);
+  a pure library module touches the entry not at all. If a change seems to need a configuration
+  edit, that is a bug in the configuration, not a reason to edit it ad hoc.
+- Never add `core` (or any directory) to `pi.extensions` in `package.json`, and never point
+  `.pi/extensions` at `core/`. The registering modules' `core/<name>/index.ts` files are still
+  discovery-shaped: anything that makes Pi scan `core/` as a directory loads `subagents` and
+  `modal` as separate extensions again, double-registering `/agents` and re-seeding the modal
+  registry.
+- `.pi/extensions` is a committed relative symlink to `..` (the repository root) used for
+  dogfooding: Pi finds the root `package.json` through it and loads the root `index.ts` as
+  exactly one extension, without ever scanning the directory. Never add real files under `.pi/`;
+  every tool config excludes that directory so files are not seen twice (or looped through) via
+  the symlink.

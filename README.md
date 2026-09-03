@@ -1,9 +1,10 @@
 # orca.pi
 
-A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package repository: it ships
-extensions, skills, prompts, and themes for Pi. Today it ships none of them — what is here is the
-complete scaffolding (package manifest, typecheck, lint/format, tests, CI, release) so the first
-extension can be dropped in and works immediately.
+A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package repository. It
+ships one extension — the orca.pi extension, entered through the root `index.ts` — alongside the
+`skills/`, `prompts/`, and `themes/` package directories, with the scaffolding (package manifest,
+typecheck, lint/format, tests, CI, release) that keeps all of it typechecked, linted, and tested
+with no build step.
 
 ## Install
 
@@ -11,17 +12,42 @@ extension can be dropped in and works immediately.
 pi install git:github.com/miguelbacalhau/orca.pi@v0.1.0
 ```
 
-## Adding an extension
+## The orca.pi extension
 
-One extension per subdirectory of `extensions/`:
+The extension is composed of core modules, one per subdirectory of `core/`:
 
-- `extensions/<name>/index.ts` exports a default factory `(pi: ExtensionAPI) => void` that registers
-  tools, commands, and event handlers.
-- Tests are colocated next to the extension as `*.test.ts`.
+- `core/subagents` — `spawnAgent()` for running child `pi` agents (plain or with a structured
+  output schema), and the `/agents` viewer command.
+- `core/modal` — the modal editor substrate: takes over the editor slot with normal, insert, and
+  cmd modes plus a `:` command line; other modules add modes and commands through its `api.ts`.
+- `core/picker` — `pick()`, an interactive filterable single- or multi-select list. Pure library.
+- `core/menu` — `openMenu()`, `getSetting()`, and `setSetting()`: a persisted settings menu.
+  Pure library.
 
-A dropped-in extension is typechecked, linted, and test-collected with zero edits to `package.json`,
-`tsconfig.json`, `biome.json`, `vitest.config.ts`, or any workflow file. The same holds for
-`skills/`, `prompts/`, and `themes/` — each directory's `README.md` states what belongs in it.
+The root `index.ts` is the extension's only entry. It imports the wiring function of every core
+module that registers something with Pi (`core/<name>/index.ts`, a default export
+`(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
+`modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
+and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
+library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
+relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
+own colocated tests are inside the boundary and import its internals directly.
+
+Tests are colocated `*.test.ts` files; the root `index.test.ts` pins the wiring order.
+
+## Adding a core module
+
+- A module that registers commands, tools, or handlers with Pi: create `core/<name>/` with an
+  `api.ts` and an `index.ts` default-exporting `(pi: ExtensionAPI) => void`, then add one
+  import-and-call line to the root `index.ts` — before `wireModal(pi)`, per the ordering rule in
+  `AGENTS.md` — and extend `index.test.ts`'s expected call log. Nothing else changes.
+- A pure library module: create `core/<name>/` with an `api.ts` and no `index.ts`. The root entry
+  is not touched at all.
+
+Either way the module is typechecked, linted, and test-collected with zero edits to
+`package.json`, `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any workflow file. The same
+holds for `skills/`, `prompts/`, and `themes/` — each directory's `README.md` states what belongs
+in it.
 
 ## Local development
 
@@ -31,10 +57,14 @@ bun run ci      # typecheck + lint + test
 bun run demo    # launch Pi with the picker demo harness loaded
 ```
 
-This repository commits `.pi/extensions` as a relative symlink to `../extensions`, so running `pi`
-at the repository root auto-discovers this repository's own extensions in place (approve the project
-trust prompt, or pass `-a`, so Pi loads project-local resources). Edit an extension and run `/reload`
-inside Pi to pick the change up without restarting.
+This repository commits `.pi/extensions` as a relative symlink to `..` (the repository root), so
+running `pi` at the repository root loads the repository's own extension in place: Pi reads the
+root `package.json` manifest through the symlink and loads the root `index.ts` as exactly one
+extension (approve the project trust prompt, or pass `-a`, so Pi loads project-local resources).
+Edit a core module and run `/reload` inside Pi to pick the change up without restarting.
+
+Demo harnesses live under `demo/`, outside the extension, and are loaded explicitly by the
+`demo:<name>` scripts; see `demo/README.md`.
 
 ## Releasing
 

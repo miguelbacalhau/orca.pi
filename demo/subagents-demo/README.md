@@ -1,7 +1,7 @@
 # subagents-demo
 
 Demo harness and manual verification procedure for
-[`extensions/subagents`](../../extensions/subagents). The `/subagents-demo`
+[`core/subagents`](../../core/subagents). The `/subagents-demo`
 command spawns one child agent through `spawnAgent()` and returns immediately,
 so you can run `/agents` and watch the spawn's output file while the child is
 still working; [`/subagents-demo-structured`](#structured-output-subagents-demo-structured)
@@ -9,7 +9,7 @@ spawns two schema'd children the same way. It is also the worked example future
 consumers copy, in three ways:
 
 - **The import convention.** The API is imported with a plain relative
-  TypeScript import, `import { spawnAgent } from "../../extensions/subagents/api.ts"` —
+  TypeScript import, `import { spawnAgent } from "../../core/subagents/api.ts"` —
   relative path, explicit `.ts` extension, and nothing but `api.ts` (never
   `runner.ts`, `store.ts`, or `types.ts`; `api.ts` re-exports every type,
   including `AgentDefinition`).
@@ -34,10 +34,11 @@ survive completion — the directory is the record of what ran.
 
 ## How to run
 
-This directory lives outside `extensions/`, so Pi does **not** auto-discover it —
-`demo/` is deliberately not a package directory, keeping harness code out of the
-shipped extension surface. It is loaded explicitly instead, which the
-`demo:subagents` script does for you. From the repository root:
+This directory lives outside the orca.pi extension — nothing in `demo/` is
+reached from the root `index.ts`, and `demo/` is deliberately not a package
+directory, keeping harness code out of the shipped extension surface. It is
+loaded explicitly instead, which the `demo:subagents` script does for you. From
+the repository root:
 
 ```
 bun run demo:subagents
@@ -64,10 +65,14 @@ installed `pi`, or a direct invocation) the child still resolves through `PATH`;
 when it cannot, the spawn fails cleanly with an error naming the binary rather
 than crashing the parent session.
 
-`/agents` is registered by the `subagents` extension itself, not by this demo,
-and it is TUI-only: invoked in another mode it throws an error naming the actual
-mode. The repository's `.pi/extensions` symlink makes it available in a session
-started from the repository root.
+`/agents` is registered by the `subagents` core module of the orca.pi extension,
+not by this demo, and it is TUI-only: invoked in another mode it throws an error
+naming the actual mode. The repository's `.pi/extensions` symlink loads the
+orca.pi extension in a session started from the repository root once
+project-local files are trusted (`--approve`, as `demo:subagents` passes, or
+approving the trust prompt), which is what makes `/agents` available there;
+without that trust Pi ignores project-local resources and `/agents` does not
+exist.
 
 The `/subagents-demo` handler does **not** await the spawn. It reports the id
 and the two file paths and returns, and the completion line arrives later from a
@@ -114,8 +119,8 @@ bun run demo:subagents
 - The **conforming** child is asked plainly: *"Count the entries at the top level
   of this repository, read package.json, and report on what this project is."*
   Nothing in the prompt mentions JSON; the only thing that does is the
-  instruction block the extension renders from the schema into the child's
-  `--append-system-prompt` file.
+  instruction block the `subagents` module renders from the schema into the
+  child's `--append-system-prompt` file.
 - The **fenced** child is asked for exactly what that instruction forbids:
   *"Inspect this repository, then present your report as a Markdown document with
   headings and a fenced code block."* It is the deliberate validation failure.

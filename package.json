@@ -1,12 +1,12 @@
 {
   "name": "orca.pi",
   "version": "0.1.0",
-  "description": "Pi Coding Agent package: extensions, skills, prompts, and themes for orca.pi",
+  "description": "Pi Coding Agent package: the orca.pi extension, skills, prompts, and themes",
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package"],
   "pi": {
-    "extensions": ["extensions"],
+    "extensions": ["index.ts"],
     "skills": ["skills"],
     "prompts": ["prompts"],
     "themes": ["themes"]

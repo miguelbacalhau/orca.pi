@@ -3,7 +3,6 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { type PickItem, pick } from "./api.ts";
 import type { PickerOutcome } from "./component.ts";
-import pickerExtension from "./index.ts";
 
 const CR = "\r";
 
@@ -169,11 +168,5 @@ describe("pick overloads", () => {
     expect(single).toBe(items[1]);
     expect(many).toEqual([items[0], items[2]]);
     expect(either).toEqual([items[0], items[2]]);
-  });
-});
-
-describe("picker extension entry", () => {
-  it("index.ts default factory is a callable no-op", () => {
-    expect(() => pickerExtension({} as never)).not.toThrow();
   });
 });

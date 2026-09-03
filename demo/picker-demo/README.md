@@ -1,21 +1,22 @@
 # picker-demo
 
 Demo harness and manual verification procedure for
-[`extensions/picker`](../../extensions/picker). The `/picker-demo` command walks
+[`core/picker`](../../core/picker). The `/picker-demo` command walks
 the `pick()` API end to end — single pick, multi-select, async source with a
 visible loading state, cancellation, and a failing source — and echoes what each
 call returned. It is also the worked example future consumers copy: the picker is
 imported with a plain relative TypeScript import,
-`import { pick } from "../../extensions/picker/api.ts"` — relative path, explicit
+`import { pick } from "../../core/picker/api.ts"` — relative path, explicit
 `.ts` extension, and nothing but `api.ts` (never `component.ts`, `types.ts`, or
 `options.ts`).
 
 ## How to run
 
-This directory lives outside `extensions/`, so Pi does **not** auto-discover it —
-`demo/` is deliberately not a package directory, keeping harness code out of the
-shipped extension surface. It is loaded explicitly instead, which the `demo`
-script does for you. From the repository root:
+This directory lives outside the orca.pi extension — nothing in `demo/` is
+reached from the root `index.ts`, and `demo/` is deliberately not a package
+directory, keeping harness code out of the shipped extension surface. It is
+loaded explicitly instead, which the `demo` script does for you. From the
+repository root:
 
 ```
 bun run demo
@@ -85,7 +86,10 @@ early enough to land inside the loading window (row 4b).
 These rows were recorded while the demo still lived at `extensions/picker-demo/`
 and was auto-discovered. The move to `demo/picker-demo/` changed how the harness
 is loaded, not any behaviour it observed, so the observations stand — but they
-have not been re-driven through the `-e` invocation above.
+have not been re-driven through the `-e` invocation above. The later move of
+the picker itself from `extensions/` to `core/` (the import is now
+`../../core/picker/api.ts`) likewise changed only how the import resolves, and
+the rows have not been re-driven after it either.
 
 | Scenario                | Expected                                                                          | Observed                                                                                                                                             | Status |
 | ----------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
