@@ -6,7 +6,7 @@
   "type": "module",
   "keywords": ["pi-package"],
   "pi": {
-    "extensions": ["extensions"],
+    "extensions": ["core"],
     "skills": ["skills"],
     "prompts": ["prompts"],
     "themes": ["themes"]

@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { spawnAgent } from "../../extensions/subagents/api.ts";
+import { spawnAgent } from "../../core/subagents/api.ts";
 import { repoReporter, repoReportSchema, repoScout } from "./agent.ts";
 
 const PROMPT =
