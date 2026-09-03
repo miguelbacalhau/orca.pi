@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import * as api from "./api.ts";
-import * as registry from "./registry.ts";
+import * as api from "../../../core/modal/api.ts";
+import * as registry from "../../../core/modal/registry.ts";
 
 // The registry is anchored on globalThis, so it outlives module reloads and
 // leaks between tests unless the anchor itself is cleared.

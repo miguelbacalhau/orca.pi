@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readSettings, settingsFilePath, writeSetting } from "./store.ts";
+import {
+  readSettings,
+  settingsFilePath,
+  writeSetting,
+} from "../../../core/menu/store.ts";
 
 const tempDirs: string[] = [];
 

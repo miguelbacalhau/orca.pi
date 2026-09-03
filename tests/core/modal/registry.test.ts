@@ -6,8 +6,11 @@ import {
   modeByName,
   registerCommand,
   registerMode,
-} from "./registry.ts";
-import type { CommandDefinition, ModeDefinition } from "./types.ts";
+} from "../../../core/modal/registry.ts";
+import type {
+  CommandDefinition,
+  ModeDefinition,
+} from "../../../core/modal/types.ts";
 
 function mode(name: string, entryKey?: string): ModeDefinition {
   return { name, entryKey, handleInput: () => {} };
@@ -35,9 +38,9 @@ describe("modalRegistry", () => {
   });
 
   it("shares one store across two independent module evaluations", async () => {
-    const first = await import("./registry.ts");
+    const first = await import("../../../core/modal/registry.ts");
     vi.resetModules();
-    const second = await import("./registry.ts");
+    const second = await import("../../../core/modal/registry.ts");
 
     expect(second.modalRegistry).not.toBe(first.modalRegistry);
     expect(second.modalRegistry()).toBe(first.modalRegistry());

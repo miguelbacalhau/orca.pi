@@ -4,10 +4,10 @@ import * as path from "node:path";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
-import { getSetting, openMenu, setSetting } from "./api.ts";
-import type { MenuOutcome } from "./component.ts";
-import { settingsFilePath } from "./store.ts";
-import type { MenuDefinition } from "./types.ts";
+import { getSetting, openMenu, setSetting } from "../../../core/menu/api.ts";
+import type { MenuOutcome } from "../../../core/menu/component.ts";
+import { settingsFilePath } from "../../../core/menu/store.ts";
+import type { MenuDefinition } from "../../../core/menu/types.ts";
 
 const ESC = "\u001b";
 const CR = "\r";

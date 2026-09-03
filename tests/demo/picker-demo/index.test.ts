@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import pickerDemoExtension from "./index.ts";
+import pickerDemoExtension from "../../../demo/picker-demo/index.ts";
 
 describe("picker-demo extension entry", () => {
   it("registers exactly the picker-demo command with a handler", () => {

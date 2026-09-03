@@ -2,9 +2,9 @@ import { runInNewContext } from "node:vm";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { builtinCommands, createCmdMode } from "./cmdline.ts";
-import { registerCommand } from "./registry.ts";
-import type { ModeContext } from "./types.ts";
+import { builtinCommands, createCmdMode } from "../../../core/modal/cmdline.ts";
+import { registerCommand } from "../../../core/modal/registry.ts";
+import type { ModeContext } from "../../../core/modal/types.ts";
 
 const theme = { inverse: (text: string) => text } as unknown as Theme;
 

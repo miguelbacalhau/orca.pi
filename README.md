@@ -31,16 +31,18 @@ module that registers something with Pi (`core/<name>/index.ts`, a default expor
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
 relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
-own colocated tests are inside the boundary and import its internals directly.
+own tests are inside the boundary and import its internals directly.
 
-Tests are colocated `*.test.ts` files; the root `index.test.ts` pins the wiring order.
+Tests live under `tests/`, mirroring the source tree: `tests/core/<name>/*.test.ts` for a core
+module, `tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` pinning the
+wiring order.
 
 ## Adding a core module
 
 - A module that registers commands, tools, or handlers with Pi: create `core/<name>/` with an
   `api.ts` and an `index.ts` default-exporting `(pi: ExtensionAPI) => void`, then add one
   import-and-call line to the root `index.ts` — before `wireModal(pi)`, per the ordering rule in
-  `AGENTS.md` — and extend `index.test.ts`'s expected call log. Nothing else changes.
+  `AGENTS.md` — and extend `tests/index.test.ts`'s expected call log. Nothing else changes.
 - A pure library module: create `core/<name>/` with an `api.ts` and no `index.ts`. The root entry
   is not touched at all.
 

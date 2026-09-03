@@ -41,18 +41,21 @@ by relative path with an explicit `.ts` extension: `../<name>/api.ts` from insid
 a registering module's wiring function from `./core/<name>/index.ts`; no other file outside a
 module imports that module's `index.ts`. Never import `component.ts`, `store.ts`, `types.ts`,
 `registry.ts`, or any other internal file across a module boundary. Inside a module the boundary
-does not apply: a module's own colocated `*.test.ts` files import its `index.ts` and its other
+does not apply: a module's own tests under `tests/core/<name>/` import its `index.ts` and its other
 internals directly, which is how each wiring function is tested.
 
 The root entry calls the wiring functions explicitly, in a fixed order — `subagents` first,
 `modal` last — and nothing discovers `core/*` at runtime. The ordering rule: modules that only
 register commands, tools, or handlers go first; the modal substrate goes last, because its
 `session_start` wiring adopts whatever editor factory is already in the slot as its delegation
-base, so any future module that installs an editor must be wired before it. `index.test.ts` pins
+base, so any future module that installs an editor must be wired before it. `tests/index.test.ts` pins
 the exact call sequence through a recording `pi` stub and must be extended whenever a wiring line
 is added.
 
-Tests are colocated `*.test.ts` files.
+Tests live under `tests/`, mirroring the source tree: `tests/core/<name>/*.test.ts` for a core
+module, `tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` for the root
+entry. A test file imports the code under test by relative path (`../../../core/<name>/<file>.ts`).
+Nothing under `tests/` is part of the shipped extension.
 
 `demo/` holds manual demo and verification harnesses, one per subdirectory. It is deliberately not
 a package directory and is not reached from the root entry: nothing under it is part of the
@@ -66,7 +69,7 @@ adding a core module still requires no `package.json` edit.
 - Formatting is Biome with 2-space indentation, repository-wide.
 - Adding a core module must require zero edits to `package.json`, `tsconfig.json`, `biome.json`,
   `vitest.config.ts`, or any workflow file. A registering module is one import-and-call line in
-  the root `index.ts` and nothing else (then extend `index.test.ts`'s expected call log to match);
+  the root `index.ts` and nothing else (then extend `tests/index.test.ts`'s expected call log to match);
   a pure library module touches the entry not at all. If a change seems to need a configuration
   edit, that is a bug in the configuration, not a reason to edit it ad hoc.
 - Never add `core` (or any directory) to `pi.extensions` in `package.json`, and never point

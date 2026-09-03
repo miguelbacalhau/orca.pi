@@ -4,6 +4,6 @@ entry and wires each registering module explicitly, in a fixed order. A module
 that registers something with Pi has `core/<name>/index.ts` default-exporting
 `(pi: ExtensionAPI) => void`; a pure library module has no `index.ts`. The root
 entry is the only importer of a wiring `index.ts` from outside the module that
-owns it; the module's own colocated tests import it too. Everything else
+owns it; the module's own tests under `tests/core/<name>/` import it too. Everything else
 consumes either kind only through `core/<name>/api.ts` (`../<name>/api.ts` from
 a sibling module, `../../core/<name>/api.ts` from a demo harness).

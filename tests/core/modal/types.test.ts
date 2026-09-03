@@ -1,11 +1,11 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { modeByName, registerMode } from "./registry.ts";
+import { modeByName, registerMode } from "../../../core/modal/registry.ts";
 import type {
   CommandDefinition,
   ModeContext,
   ModeDefinition,
-} from "./types.ts";
+} from "../../../core/modal/types.ts";
 
 const ctx = {} as unknown as ExtensionContext;
 const theme = {} as unknown as Theme;

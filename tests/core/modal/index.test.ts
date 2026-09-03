@@ -12,11 +12,11 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { registerCommand, registerMode } from "./api.ts";
-import type { EditorFactory } from "./editor.ts";
-import modalExtension from "./index.ts";
-import { modalRegistry } from "./registry.ts";
-import type { ModeDefinition } from "./types.ts";
+import { registerCommand, registerMode } from "../../../core/modal/api.ts";
+import type { EditorFactory } from "../../../core/modal/editor.ts";
+import modalExtension from "../../../core/modal/index.ts";
+import { modalRegistry } from "../../../core/modal/registry.ts";
+import type { ModeDefinition } from "../../../core/modal/types.ts";
 
 const ESC = "\x1b";
 const ENTER = "\r";

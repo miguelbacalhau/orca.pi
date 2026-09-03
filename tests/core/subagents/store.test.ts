@@ -8,8 +8,8 @@ import {
   listAgents,
   subagentsDir,
   writeMetadata,
-} from "./store.ts";
-import type { AgentMetadata } from "./types.ts";
+} from "../../../core/subagents/store.ts";
+import type { AgentMetadata } from "../../../core/subagents/types.ts";
 
 /** Suffixes the mocked randomBytes hands out, in order, before going random. */
 const seededSuffixes = vi.hoisted(() => [] as string[]);

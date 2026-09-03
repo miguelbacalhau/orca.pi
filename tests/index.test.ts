@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import orcaExtension from "./index.ts";
+import orcaExtension from "../index.ts";
 
 describe("orca.pi extension root entry", () => {
   it("wires subagents first and the modal substrate last, and nothing else", () => {

@@ -95,7 +95,7 @@ is echoed as `menu rejected: …` — stage-neutral, because `openMenu` reads th
 file before it opens the menu and so rejects on a read failure as readily as on
 the write failure of an in-menu change — and steps 3–4, which touch the same
 file and so fail the same way, are echoed as `programmatic round-trip failed: …`. All three paths are covered by
-`demo/menu-demo/index.test.ts` rather than by the manual procedure.
+`tests/demo/menu-demo/index.test.ts` rather than by the manual procedure.
 
 ## Manual procedure
 
@@ -210,7 +210,7 @@ recorded times, with the menu still on screen.
 | 2f — drill-in ESC writes nothing  | Backing out leaves value and file unchanged                                              | Re-entering the list showed `→ [x] Dark`; ESC returned to `→ Theme: dark`; file re-read identical: `{ "sound": "off", "theme": "dark" }`             | pass   |
 | 2g — close after changes          | ESC closes; the post-menu read reflects the in-menu changes                              | `values after the menu: sound=off theme=dark`, then `setSetting sound=on; getSetting reads back: on`; final file `{ "sound": "on", "theme": "dark" }` | pass   |
 | 3 — survives a fresh session      | A newly started Pi shows the persisted values, not the defaults                          | Second pty session: `values before the menu: sound=on theme=dark`, menu opened on `→ Sound: on` / `Theme: dark`                                       | pass   |
-| 4 — write-failure rejection       | A failed `writeSetting` discards the change, closes the menu, and rejects `openMenu`      | **Not driven manually** — deliberately not part of this procedure (it needs an fs-permission trick); the store/menu contract is covered by `extensions/menu/api.test.ts` and the demo's reporting of it by `demo/menu-demo/index.test.ts` | not run |
+| 4 — write-failure rejection       | A failed `writeSetting` discards the change, closes the menu, and rejects `openMenu`      | **Not driven manually** — deliberately not part of this procedure (it needs an fs-permission trick); the store/menu contract is covered by `tests/core/menu/api.test.ts` and the demo's reporting of it by `tests/demo/menu-demo/index.test.ts` | not run |
 
 To re-record, repeat the procedure above and replace the Observed/Status cells
 with what you actually saw; never carry forward observations that were not made.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveSource } from "./options.ts";
-import type { PickItem } from "./types.ts";
+import { resolveSource } from "../../../core/picker/options.ts";
+import type { PickItem } from "../../../core/picker/types.ts";
 
 const items: PickItem[] = [
   { value: "a", label: "A" },

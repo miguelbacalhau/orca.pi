@@ -6,7 +6,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import menuDemoExtension from "./index.ts";
+import menuDemoExtension from "../../../demo/menu-demo/index.ts";
 
 type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 

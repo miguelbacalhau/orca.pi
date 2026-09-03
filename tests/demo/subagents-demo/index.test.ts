@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import subagentsDemoExtension from "./index.ts";
+import subagentsDemoExtension from "../../../demo/subagents-demo/index.ts";
 
 // Registration only: the handler is never invoked here, because calling it
 // would spawn a real `pi` child process during the test run.

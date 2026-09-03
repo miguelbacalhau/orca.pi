@@ -6,9 +6,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import subagentsExtension from "./index.ts";
-import type { AgentMetadata } from "./types.ts";
-import { createAgentsViewerComponent } from "./viewer.ts";
+import subagentsExtension from "../../../core/subagents/index.ts";
+import type { AgentMetadata } from "../../../core/subagents/types.ts";
+import { createAgentsViewerComponent } from "../../../core/subagents/viewer.ts";
 
 const ESC = "\u001b";
 const CR = "\r";

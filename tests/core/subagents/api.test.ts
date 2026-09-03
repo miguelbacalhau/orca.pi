@@ -9,7 +9,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { spawnAgent } from "./api.ts";
+import { spawnAgent } from "../../../core/subagents/api.ts";
 import type {
   AgentDefinition,
   SpawnOptions,
@@ -17,12 +17,12 @@ import type {
   StructuredSubagentResult,
   SubagentHandle,
   SubagentResult,
-} from "./types.ts";
+} from "../../../core/subagents/types.ts";
 
 /** Configs the mocked runner was handed, in call order. */
 const runnerCalls = vi.hoisted(() => [] as { outputSchema?: TSchema }[]);
 
-vi.mock("./runner.ts", () => ({
+vi.mock("../../../core/subagents/runner.ts", () => ({
   runSubagent: (config: { outputSchema?: TSchema }) => {
     runnerCalls.push(config);
     return {

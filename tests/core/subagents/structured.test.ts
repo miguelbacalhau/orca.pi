@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   parseStructuredOutput,
   renderSchemaInstruction,
-} from "./structured.ts";
+} from "../../../core/subagents/structured.ts";
 
 const schema = Type.Object({ name: Type.String(), count: Type.Number() });
 

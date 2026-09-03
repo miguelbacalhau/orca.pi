@@ -1,8 +1,11 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
-import { createPickerComponent, type PickerOutcome } from "./component.ts";
-import type { PickItem } from "./types.ts";
+import {
+  createPickerComponent,
+  type PickerOutcome,
+} from "../../../core/picker/component.ts";
+import type { PickItem } from "../../../core/picker/types.ts";
 
 const ESC = "\u001b";
 const CR = "\r";

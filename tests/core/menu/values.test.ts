@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { MenuDefinition, MenuProperty } from "./types.ts";
+import type { MenuDefinition, MenuProperty } from "../../../core/menu/types.ts";
 import {
   effectiveValue,
   effectiveValues,
   nextOption,
   validateDefinition,
-} from "./values.ts";
+} from "../../../core/menu/values.ts";
 
 function prop(overrides: Partial<MenuProperty> = {}): MenuProperty {
   return {
