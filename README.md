@@ -28,9 +28,10 @@ The root `index.ts` is the extension's only entry. It imports the wiring functio
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
 `modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
-and appear nowhere in the entry. Every module — library or not — is reached only through its
-`core/<name>/api.ts`, imported by relative path with an explicit `.ts` extension
-(`../<name>/api.ts` from inside `core/`).
+and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
+library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
+relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
+own colocated tests are inside the boundary and import its internals directly.
 
 Tests are colocated `*.test.ts` files; the root `index.test.ts` pins the wiring order.
 

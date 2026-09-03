@@ -35,10 +35,14 @@ A core module is one of two kinds:
 - A **pure library module** (`picker`, `menu`) registers nothing and has no `index.ts` at all. Its
   value is its `api.ts`.
 
-Every core module is consumed only through its `api.ts`, by relative path with an explicit `.ts`
-extension: `../<name>/api.ts` from inside `core/`, `../../core/<name>/api.ts` from a demo harness.
-Never import `component.ts`, `store.ts`, `types.ts`, `registry.ts`, or any other internal file
-across a module boundary.
+Every core module's functionality is consumed across a module boundary only through its `api.ts`,
+by relative path with an explicit `.ts` extension: `../<name>/api.ts` from inside `core/`,
+`../../core/<name>/api.ts` from a demo harness. The one exception is the root entry, which imports
+a registering module's wiring function from `./core/<name>/index.ts`; no other file outside a
+module imports that module's `index.ts`. Never import `component.ts`, `store.ts`, `types.ts`,
+`registry.ts`, or any other internal file across a module boundary. Inside a module the boundary
+does not apply: a module's own colocated `*.test.ts` files import its `index.ts` and its other
+internals directly, which is how each wiring function is tested.
 
 The root entry calls the wiring functions explicitly, in a fixed order — `subagents` first,
 `modal` last — and nothing discovers `core/*` at runtime. The ordering rule: modules that only
