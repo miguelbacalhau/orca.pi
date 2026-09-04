@@ -12,7 +12,7 @@
  *
  * // core/<consumer>/somewhere.ts
  * import { activeThing } from "../<owner>/api.ts";
- * activeThing.subscribe(() => ctx.ui.requestRender());
+ * activeThing.subscribe(() => mode.requestRender()); // e.g. inside a mode
  * ```
  *
  * Notification is synchronous and is the only reactivity this module offers:
