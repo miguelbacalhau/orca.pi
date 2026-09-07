@@ -6,8 +6,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteProvider,
+  type Component,
+  type Container,
   type EditorComponent,
   type EditorTheme,
+  type OverlayHandle,
+  type OverlayOptions,
   stripTerminalSequences,
   type TUI,
   truncateToWidth,
@@ -15,7 +19,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import { routeNormal } from "./router.ts";
-import type { ModeContext, ModeDefinition } from "./types.ts";
+import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 
 /**
  * Pi's editor-factory shape. Structurally identical to pi's own
@@ -42,6 +46,18 @@ const MIN_INPUT_WIDTH = 22;
 
 /** Below this the box is omitted: BOX_WIDTH + 1 gap + MIN_INPUT_WIDTH. */
 const MIN_WIDTH = BOX_WIDTH + 1 + MIN_INPUT_WIDTH;
+
+/** Pi's own default for its popup (`pi-tui/components/editor.js` line 216). */
+const DEFAULT_MENU_MAX_VISIBLE = 5;
+
+/** A menu row's description column is dropped below this many columns. */
+const MIN_DESCRIPTION_WIDTH = 8;
+
+/** Columns between a menu row's label column and its description. */
+const MENU_COLUMN_GAP = 2;
+
+/** The `→ ` / `  ` selection prefix of a menu row. */
+const MENU_PREFIX_WIDTH = 2;
 
 /**
  * A row of the stock editor's body is one of its horizontal border rules iff
@@ -76,6 +92,82 @@ function showsAutocomplete(component: EditorComponent): boolean {
   return host.isShowingAutocomplete?.() === true;
 }
 
+/** Whether a mounted component holds children of its own, as pi's containers do. */
+function isContainer(component: Component): component is Container {
+  return Array.isArray((component as Partial<Container>).children);
+}
+
+/** Whether `text` is a line pi would dispatch as a `/` or `!` command. */
+function isCommandLine(text: string): boolean {
+  const first = text.trimStart()[0];
+  return first === "/" || first === "!";
+}
+
+/** The cmd-mode spelling of a refused line: `/reload` → `:reload`, `!ls` → `:!ls`. */
+function cmdHint(text: string): string {
+  const line = text.trim();
+  return `:${line.startsWith("/") ? line.slice(1) : line}`;
+}
+
+/**
+ * The provider pi installed, with its `/` command branch closed: text before
+ * the cursor that starts with `/` yields no suggestions unless `force` is set
+ * (Tab on a path such as `/usr/…`, which pi's own provider also treats as a
+ * path under `force`). Everything else — `@` mentions, plain paths, trigger
+ * characters, completion application — reaches the real provider unchanged.
+ * Methods are invoked on the provider itself, which relies on its `this`.
+ */
+function gateSlashCommands(
+  provider: AutocompleteProvider,
+): AutocompleteProvider {
+  const gated: AutocompleteProvider = {
+    get triggerCharacters() {
+      return provider.triggerCharacters;
+    },
+    getSuggestions: (lines, cursorLine, cursorCol, options) => {
+      const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+      if (options.force !== true && before.startsWith("/")) {
+        return Promise.resolve(null);
+      }
+      return provider.getSuggestions(lines, cursorLine, cursorCol, options);
+    },
+    applyCompletion: (lines, cursorLine, cursorCol, item, prefix) =>
+      provider.applyCompletion(lines, cursorLine, cursorCol, item, prefix),
+  };
+  if (provider.shouldTriggerFileCompletion !== undefined) {
+    gated.shouldTriggerFileCompletion = (lines, cursorLine, cursorCol) =>
+      provider.shouldTriggerFileCompletion?.(lines, cursorLine, cursorCol) ??
+      true;
+  }
+  return gated;
+}
+
+/**
+ * A menu box rule. With rows hidden past that edge it carries the same
+ * `─── ↑ N more ───` form as the stock editor's scroll border, so no row is
+ * spent on the indicator; a rule too narrow for the text stays plain.
+ */
+function menuRule(direction: "↑" | "↓", hidden: number, width: number): string {
+  if (hidden > 0) {
+    const indicator = `─── ${direction} ${hidden} more `;
+    const remaining = width - visibleWidth(indicator);
+    if (remaining >= 0) {
+      return indicator + "─".repeat(remaining);
+    }
+  }
+  return "─".repeat(width);
+}
+
+/** The geometry of the last frame the editor drew. */
+interface EditorLayout {
+  /** Column of the input region's left edge within the editor's width. */
+  inputLeft: number;
+  /** Outer width of the input region. */
+  inputWidth: number;
+  /** Rows the editor rendered. */
+  height: number;
+}
+
 /** Insert mode: the stock editor, reached from normal with `i`. */
 export function createInsertMode(): ModeDefinition {
   return {
@@ -101,9 +193,24 @@ class ModalEditor extends CustomEditor {
   /** `CustomEditor.keybindings` is TS-private, so keep our own reference. */
   private readonly kb: KeybindingsManager;
   private readonly ctx: ExtensionContext;
+  /** `Editor.theme` is TS-private too; the menu rows are styled from it. */
+  private readonly editorTheme: EditorTheme;
   /** A previously installed editor; when present it supplies stock behavior. */
   private readonly base: EditorComponent | undefined;
   private readonly modeContext: ModeContext;
+  /** Pi's submit handler, kept here so the gate decides what reaches it. */
+  private submitHandler: EditorComponent["onSubmit"];
+  /** The provider pi installed, before the insert-mode gate wraps it. */
+  private provider: AutocompleteProvider | undefined;
+  private menuMaxVisible = DEFAULT_MENU_MAX_VISIBLE;
+  /** The floating menu, shown exactly while the active mode declares `menu`. */
+  private menuOverlay: OverlayHandle | undefined;
+  private readonly menuComponent: Component;
+  private readonly menuOptions: OverlayOptions;
+  /** Bumped by every `render()`; the placement memo is keyed on it. */
+  private frame = 0;
+  private layout: EditorLayout = { inputLeft: 0, inputWidth: 0, height: 0 };
+  private placement: { frame: number; editorTop: number } | undefined;
 
   constructor(
     tui: TUI,
@@ -115,18 +222,63 @@ class ModalEditor extends CustomEditor {
     super(tui, theme, keybindings);
     this.kb = keybindings;
     this.ctx = ctx;
+    this.editorTheme = theme;
     this.base = base;
+    // The getters below run on the compositor's and a mode's behalf, outside
+    // any method of this class, so they close over the instance by name.
+    const editor = this;
     this.modeContext = {
       ctx,
       switchTo: (name) => this.switchTo(name),
       passthrough: (data) => this.passthroughInput(data),
       requestRender: () => this.tui.requestRender(),
+      submit: (text) => this.submitToPi(text),
+      get autocomplete() {
+        return editor.provider;
+      },
     };
+    this.menuComponent = {
+      render: (width) => this.renderMenu(width),
+      invalidate: () => {},
+    };
+    // Evaluated by the compositor on every frame, after this editor's own
+    // render has recorded where the input region sits.
+    this.menuOptions = {
+      anchor: "bottom-left",
+      nonCapturing: true,
+      get width() {
+        return editor.layout.inputWidth;
+      },
+      get maxHeight() {
+        return editor.placeMenu().editorTop;
+      },
+      get margin() {
+        return {
+          left: editor.layout.inputLeft,
+          bottom: editor.tui.terminal.rows - editor.placeMenu().editorTop,
+        };
+      },
+    };
+    // `Editor` declares onSubmit/onChange/borderColor as instance fields, so
+    // the properties created during super() shadow any prototype accessor.
+    // Redefining them here lets the app's later assignments land where they
+    // belong. Pi assigns its submit handler to this property and reads it
+    // back before calling it directly (`interactive-mode.js` lines 2098,
+    // 3376-3378); what it reads back is the gate, and what it assigned is
+    // what the gate forwards to.
+    Object.defineProperty(this, "onSubmit", {
+      configurable: true,
+      enumerable: true,
+      get: () => this.submitGate,
+      set: (handler: EditorComponent["onSubmit"]) => {
+        this.submitHandler = handler;
+      },
+    });
     if (base !== undefined) {
-      // `Editor` declares onSubmit/onChange/borderColor as instance fields, so
-      // the properties created during super() shadow any prototype accessor.
-      // Redefining them here lets the app's later assignments land on the base.
-      this.forwardProperty("onSubmit", base);
+      // The base empties its own buffer and calls its own `onSubmit`
+      // (`pi-tui/components/editor.js` lines 1069-1081), so the gate has to
+      // be what it holds.
+      base.onSubmit = this.submitGate;
       this.forwardProperty("onChange", base);
       // Pi reassigns `borderColor` for its bash and thinking states
       // (`interactive-mode.js` lines 3392-3396) on the component the factory
@@ -140,7 +292,7 @@ class ModalEditor extends CustomEditor {
   }
 
   /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
-  private forwardProperty<K extends "onSubmit" | "onChange" | "borderColor">(
+  private forwardProperty<K extends "onChange" | "borderColor">(
     key: K,
     base: EditorComponent,
     fallback?: EditorComponent[K],
@@ -155,9 +307,69 @@ class ModalEditor extends CustomEditor {
     });
   }
 
+  /**
+   * Every submit goes through here, wherever it originates: the stock editor
+   * on Enter in insert or normal mode, a wrapped base, or pi's own Alt+Enter
+   * call. A line pi would dispatch as a `/` or `!` command is refused and put
+   * back — both callers emptied the buffer before calling — with a hint at
+   * its cmd-mode spelling; anything else reaches pi's handler untouched.
+   */
+  private readonly submitGate = (text: string): void => {
+    if (isCommandLine(text)) {
+      this.setText(text);
+      this.ctx.ui.notify(
+        `"/" and "!" commands run from cmd mode: press Esc, then ${cmdHint(text)}`,
+        "warning",
+      );
+      return;
+    }
+    this.submitHandler?.(text);
+  };
+
+  /**
+   * Hand `text` to pi's handler past the gate, preserving the insert draft.
+   * Pi clears the buffer on its way through, so the draft is put back once
+   * pi's promise settles — unless the buffer is no longer empty by then, in
+   * which case a newer draft wins. A session-replacing command restores into
+   * an editor pi has already discarded, which is harmless.
+   */
+  private submitToPi(text: string): void {
+    const handler = this.submitHandler;
+    if (handler === undefined) {
+      this.ctx.ui.notify(
+        "pi has not installed its submit handler yet",
+        "error",
+      );
+      return;
+    }
+    const draft = this.getText();
+    const restore = () => {
+      if (draft !== "" && this.getText() === "") {
+        this.setText(draft);
+      }
+    };
+    const report = (error: unknown) => {
+      this.ctx.ui.notify(String(error), "error");
+    };
+    let outcome: unknown;
+    try {
+      outcome = handler(text);
+    } catch (error) {
+      report(error);
+      restore();
+      return;
+    }
+    // Promise.resolve adopts any thenable, including one from another realm.
+    Promise.resolve(outcome).then(restore, (error: unknown) => {
+      report(error);
+      restore();
+    });
+  }
+
   private switchTo(name: string): void {
     if (name === NORMAL) {
       this.modeName = NORMAL;
+      this.syncMenu();
       this.tui.requestRender();
       return;
     }
@@ -167,7 +379,29 @@ class ModalEditor extends CustomEditor {
     }
     this.modeName = name;
     def.onEnter?.(this.modeContext);
+    this.syncMenu();
     this.tui.requestRender();
+  }
+
+  /**
+   * Show the menu overlay iff the active mode declares `menu`. Never called
+   * from `render()`: the overlay stack is the renderer's, and a frame must
+   * not change it mid-composite.
+   */
+  private syncMenu(): void {
+    const wanted = modeByName(this.modeName)?.menu !== undefined;
+    if (wanted === (this.menuOverlay !== undefined)) {
+      return;
+    }
+    if (wanted) {
+      this.menuOverlay = this.tui.showOverlay(
+        this.menuComponent,
+        this.menuOptions,
+      );
+      return;
+    }
+    this.menuOverlay?.hide();
+    this.menuOverlay = undefined;
   }
 
   /** Hand `data` to the stock editor path: the wrapped base, else `super`. */
@@ -266,6 +500,7 @@ class ModalEditor extends CustomEditor {
       // The active mode left the registry mid-session: degrade to the hub
       // rather than crash the input loop, and re-route the keystroke there.
       this.modeName = NORMAL;
+      this.syncMenu();
       this.handleInput(data);
       return;
     }
@@ -283,11 +518,20 @@ class ModalEditor extends CustomEditor {
    * an accepted degradation with no indicator.
    */
   render(width: number): string[] {
+    this.frame++;
+    const out = this.renderFrame(width);
+    this.layout.height = out.length;
+    return out;
+  }
+
+  private renderFrame(width: number): string[] {
     // Normal is built into the editor and never registered, so this is
     // undefined for it — as it is for a mode that left the registry.
     const def = modeByName(this.modeName);
     const boxWidth = width < MIN_WIDTH ? 0 : BOX_WIDTH;
     const inputWidth = boxWidth === 0 ? width : width - boxWidth - 1;
+    this.layout.inputLeft = boxWidth === 0 ? 0 : boxWidth + 1;
+    this.layout.inputWidth = inputWidth;
     // The input region is a full box, so its content is two columns narrower.
     const innerWidth = Math.max(0, inputWidth - 2);
 
@@ -405,19 +649,176 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
+   * The screen row of this editor's first line, computed once per frame from
+   * the public component tree: the TUI child holding this editor (pi's editor
+   * container), what is rendered after it (widgets below, the footer), and
+   * in regular mode what is rendered before it. Their `render` is pure and
+   * their leaves cache by width, so re-rendering them out of band costs the
+   * frame nothing it has not already paid.
+   */
+  private placeMenu(): { frame: number; editorTop: number } {
+    if (this.placement?.frame !== this.frame) {
+      this.placement = { frame: this.frame, editorTop: this.editorTop() };
+    }
+    return this.placement;
+  }
+
+  private editorTop(): number {
+    const rows = this.tui.terminal.rows;
+    const width = this.tui.terminal.columns;
+    const children = this.tui.children;
+    const index = children.findIndex(
+      (child) => isContainer(child) && child.children.includes(this),
+    );
+    const held = children[index];
+    if (held === undefined || !isContainer(held)) {
+      // Another extension wrapped the editor in a component of its own: guess
+      // the two footer rows below, which holds in fullscreen mode and in a
+      // filled regular-mode screen.
+      return rows - this.layout.height - 2;
+    }
+    const mine = held.children.indexOf(this);
+    const heightOf = (list: Component[]) =>
+      list.reduce(
+        (total, component) => total + component.render(width).length,
+        0,
+      );
+    const fromBottom =
+      this.layout.height +
+      heightOf(held.children.slice(mine + 1)) +
+      heightOf(children.slice(index + 1));
+    if (this.tui.mode === "fullscreen") {
+      // The dock is pinned to the bottom by pi's layout root.
+      return rows - fromBottom;
+    }
+    // Regular mode writes the frame from the top of the screen until the
+    // transcript fills it; from then on the bottom rows are the viewport.
+    const above =
+      heightOf(children.slice(0, index)) +
+      heightOf(held.children.slice(0, mine));
+    return above + fromBottom >= rows ? rows - fromBottom : above;
+  }
+
+  /**
+   * The floating menu: a bordered box in the input's chrome holding a window
+   * of the active mode's rows, the window following the selection and capped
+   * by pi's popup size and by the room above the editor. Rows are styled with
+   * the select-list functions pi's own popup uses.
+   */
+  private renderMenu(width: number): string[] {
+    const def = modeByName(this.modeName);
+    const menu = def?.menu?.();
+    if (menu === undefined || menu.items.length === 0) {
+      return [];
+    }
+    // The box follows the mode box: a mode's color tints the border, so the
+    // menu reads as that mode's, and stands out from the input below it.
+    const color = def?.color;
+    const border =
+      color === undefined
+        ? this.borderColor
+        : (text: string) => this.ctx.ui.theme.fg(color, text);
+    const inner = width - 2;
+    // The box's two rules take rows of their own from the room above.
+    const room = this.placeMenu().editorTop - 2;
+    const visible = Math.min(menu.items.length, this.menuMaxVisible, room);
+    if (visible <= 0 || inner < MENU_PREFIX_WIDTH + 1) {
+      return [];
+    }
+    const { items, selected } = menu;
+    const start =
+      selected < 0
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              selected - Math.floor(visible / 2),
+              items.length - visible,
+            ),
+          );
+    const end = start + visible;
+
+    const labelRoom = inner - MENU_PREFIX_WIDTH;
+    const widest = Math.max(...items.map((item) => visibleWidth(item.label)));
+    const described = items.some((item) => item.description !== undefined);
+    // Leave descriptions at least half the row while any item carries one.
+    const labelWidth = Math.max(
+      1,
+      Math.min(widest, described ? Math.floor(labelRoom / 2) : labelRoom),
+    );
+    const descriptionWidth = labelRoom - labelWidth - MENU_COLUMN_GAP;
+
+    const pipe = border("│");
+    const rows = [border(`╭${menuRule("↑", start, inner)}╮`)];
+    for (let i = start; i < end; i++) {
+      const item = items[i];
+      if (item === undefined) {
+        continue;
+      }
+      const row = this.menuRow(
+        item,
+        i === selected,
+        labelWidth,
+        descriptionWidth,
+      );
+      const pad = " ".repeat(Math.max(0, inner - visibleWidth(row)));
+      rows.push(`${pipe}${row}${pad}${pipe}`);
+    }
+    rows.push(border(`╰${menuRule("↓", items.length - end, inner)}╯`));
+    return rows;
+  }
+
+  /** One menu row: prefix, label column, and the dimmed description. */
+  private menuRow(
+    item: ModeMenuItem,
+    selected: boolean,
+    labelWidth: number,
+    descriptionWidth: number,
+  ): string {
+    const list = this.editorTheme.selectList;
+    const label = truncateToWidth(item.label, labelWidth, "");
+    const labelPad = " ".repeat(Math.max(0, labelWidth - visibleWidth(label)));
+    const description =
+      item.description !== undefined &&
+      descriptionWidth >= MIN_DESCRIPTION_WIDTH
+        ? truncateToWidth(
+            item.description.replace(/\s+/g, " ").trim(),
+            descriptionWidth,
+            "",
+          )
+        : "";
+    const gap = description === "" ? "" : " ".repeat(MENU_COLUMN_GAP);
+    if (selected) {
+      return (
+        list.selectedPrefix("→ ") +
+        list.selectedText(`${label}${labelPad}${gap}${description}`)
+      );
+    }
+    const dimmed =
+      description === "" ? "" : list.description(gap + description);
+    return `  ${label}${labelPad}${dimmed}`;
+  }
+
+  /**
    * Autocomplete belongs wherever the text is. Pi installs the provider on
    * this component, but a wrapped base owns the buffer the provider completes
    * and the popup Esc dismisses, so the whole autocomplete surface follows it.
+   * Pi's popup size is recorded too: the floating menu is capped by it.
    */
   setAutocompleteProvider(provider: AutocompleteProvider): void {
+    // Modes read the raw provider; the text surface gets it gated, so `/`
+    // never pops the stock command menu in insert mode.
+    this.provider = provider;
+    const gated = gateSlashCommands(provider);
     if (this.base !== undefined) {
-      this.base.setAutocompleteProvider?.(provider);
+      this.base.setAutocompleteProvider?.(gated);
       return;
     }
-    super.setAutocompleteProvider(provider);
+    super.setAutocompleteProvider(gated);
   }
 
   setAutocompleteMaxVisible(maxVisible: number): void {
+    this.menuMaxVisible = maxVisible;
     if (this.base !== undefined) {
       this.base.setAutocompleteMaxVisible?.(maxVisible);
       return;

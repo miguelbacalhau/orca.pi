@@ -1,9 +1,16 @@
-import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
-import { commandByName } from "./registry.ts";
+import {
+  type AutocompleteItem,
+  type AutocompleteProvider,
+  fuzzyFilter,
+  matchesKey,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { commandByName, modalRegistry } from "./registry.ts";
 import type {
   CommandDefinition,
   ModeContext,
   ModeDefinition,
+  ModeMenu,
 } from "./types.ts";
 
 /** True for a single in-band printable char (space through ~, plus non-ASCII). */
@@ -13,15 +20,46 @@ function isPrintable(data: string): boolean {
   return code >= 32 && code !== 127;
 }
 
+/** Report either failure path of a fire-and-forget dispatch as a notification. */
+function reportFailure(mode: ModeContext, error: unknown): void {
+  mode.ctx.ui.notify(String(error), "error");
+}
+
 /**
- * Parse `name[ args]` and dispatch through the command registry, then pop to
- * normal. Dispatch is fire-and-forget: an async command keeps running after the
- * mode pops, and either failure path surfaces as an error notification rather
- * than an unhandled rejection.
+ * Ask pi's provider what it offers for `/` + `query` with the cursor at the
+ * end. Its command branch does no I/O, so for a command name this settles in
+ * a microtask; argument completions may take as long as the command needs.
+ */
+function askProvider(
+  provider: AutocompleteProvider,
+  query: string,
+  signal: AbortSignal,
+): Promise<{ items: AutocompleteItem[]; prefix: string } | null> {
+  const line = `/${query}`;
+  return provider.getSuggestions([line], 0, line.length, { signal });
+}
+
+/**
+ * Parse `name[ args]` and dispatch, then pop to normal. In order: an empty
+ * line just pops; a `!` line is pi's bash line and goes to pi verbatim, so
+ * `:!!cmd` keeps its excluded-from-context meaning; a name in the `:` registry
+ * runs from there, shadowing any pi command of the same name (the seeded
+ * `:quit` and `:abort` rely on this); any other name is validated against pi's
+ * autocomplete provider — the only source that lists builtins — and sent to
+ * pi as `/name args` when it lists the name exactly. Dispatch is
+ * fire-and-forget: an async command keeps running after the mode pops, and
+ * either failure path surfaces as an error notification rather than an
+ * unhandled rejection.
  */
 function executeLine(buffer: string, mode: ModeContext): void {
   const line = buffer.trim();
   if (line === "") {
+    mode.switchTo("normal");
+    return;
+  }
+
+  if (line.startsWith("!")) {
+    mode.submit(line);
     mode.switchTo("normal");
     return;
   }
@@ -31,21 +69,43 @@ function executeLine(buffer: string, mode: ModeContext): void {
   const args = space === -1 ? "" : line.slice(space + 1).trim();
 
   const command = commandByName(name);
-  if (command === undefined) {
-    mode.ctx.ui.notify(`unknown command: ${name}`, "error");
+  if (command !== undefined) {
+    try {
+      // Promise.resolve adopts any thenable, including promises from another
+      // realm that `instanceof Promise` would miss and leave unhandled.
+      Promise.resolve(command.execute(args, mode.ctx)).catch(
+        (error: unknown) => {
+          reportFailure(mode, error);
+        },
+      );
+    } catch (error) {
+      reportFailure(mode, error);
+    }
     mode.switchTo("normal");
     return;
   }
 
-  try {
-    // Promise.resolve adopts any thenable, including promises from another
-    // realm that `instanceof Promise` would miss and leave unhandled.
-    Promise.resolve(command.execute(args, mode.ctx)).catch((error: unknown) => {
-      mode.ctx.ui.notify(String(error), "error");
-    });
-  } catch (error) {
-    mode.ctx.ui.notify(String(error), "error");
+  const unknown = () => {
+    mode.ctx.ui.notify(`unknown command: ${name}`, "error");
+  };
+  const provider = mode.autocomplete;
+  if (provider === undefined) {
+    unknown();
+    mode.switchTo("normal");
+    return;
   }
+  askProvider(provider, name, new AbortController().signal).then(
+    (result) => {
+      if (result?.items.some((item) => item.value === name) === true) {
+        mode.submit(args === "" ? `/${name}` : `/${name} ${args}`);
+      } else {
+        unknown();
+      }
+    },
+    (error: unknown) => {
+      reportFailure(mode, error);
+    },
+  );
   mode.switchTo("normal");
 }
 
@@ -84,42 +144,194 @@ function clipToTail(text: string, width: number): string {
   return tail.join("");
 }
 
+/** The `:` registry as completion items, in registration order. */
+function registryItems(): AutocompleteItem[] {
+  return [...modalRegistry().commands.values()].map((command) => ({
+    value: command.name,
+    label: command.name,
+    ...(command.description !== undefined && {
+      description: command.description,
+    }),
+  }));
+}
+
+/** What the provider last answered, merged with the `:` registry. */
+interface Suggestions {
+  items: AutocompleteItem[];
+  /** The provider's prefix, which `applyCompletion` needs for an argument. */
+  prefix: string;
+}
+
+const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "" };
+
 /**
  * The `:` command line. Buffer state lives in the returned instance's closure,
  * so each created mode is independent, and `onEnter` clears it — re-entering
  * after a cancel always starts from an empty line. Esc is not handled here: the
  * editor pops to normal before a mode ever sees it.
  *
- * `render` returns one content line — `:` + buffer + the cursor cell — drawn
- * inside the editor's own chrome, an input-box look-alike. The real editor
- * buffer is never touched: nothing here reads or writes the editor's text, so a
- * draft survives the whole cmd round-trip and simply reappears when the surface
- * stops being drawn.
+ * Two strings matter: `typed`, what the user has entered, and the displayed
+ * line, which is `typed` with the selected suggestion applied. Every change to
+ * `typed` asks pi's provider for `/` + `typed` and merges the `:` registry in
+ * front (fuzzy-filtered by the same function, registry names shadowing pi's,
+ * and only while no argument has been started); a `!` line is pi's bash line
+ * and never asks. The rows and the selection are published through `menu()`
+ * for the editor to float above the input.
+ *
+ * `render` returns one content line — `:` + the displayed line + the cursor
+ * cell — drawn inside the editor's own chrome, an input-box look-alike. The
+ * real editor buffer is never touched: nothing here reads or writes the
+ * editor's text, so a draft survives the whole cmd round-trip and simply
+ * reappears when the surface stops being drawn.
  */
 export function createCmdMode(): ModeDefinition {
-  let buffer = "";
+  let typed = "";
+  let suggestions = NO_SUGGESTIONS;
+  let selected = -1;
+  /** The context of the last keypress, for `render`, which is handed none. */
+  let host: ModeContext | undefined;
+  /** Provider of the pending request, so a newer `typed` can abort it. */
+  let pending: AbortController | undefined;
+  /** Bumped per request; a response carrying an older id is dropped. */
+  let requestId = 0;
+
+  const cancelRequest = () => {
+    requestId++;
+    pending?.abort();
+    pending = undefined;
+  };
+
+  const publish = (next: Suggestions) => {
+    suggestions = next;
+    selected = -1;
+  };
+
+  /**
+   * Refresh the suggestions for `typed`. Without a provider the registry is
+   * all there is and lands synchronously, inside the caller's own render
+   * request. With one, the rows on screen stay until its answer lands and
+   * requests a render of its own: pi-tui draws the keystroke's frame on
+   * `process.nextTick`, ahead of the microtask the answer arrives in, so any
+   * interim list — the registry alone, often empty — would be drawn for one
+   * frame and replaced on the next, a visible flicker on every keystroke.
+   */
+  const request = (mode: ModeContext) => {
+    cancelRequest();
+    const id = requestId;
+    const query = typed;
+    if (query.startsWith("!")) {
+      publish(NO_SUGGESTIONS);
+      return;
+    }
+    const registry = query.includes(" ")
+      ? []
+      : fuzzyFilter(registryItems(), query, (item) => item.value);
+    const provider = mode.autocomplete;
+    if (provider === undefined) {
+      publish({ items: registry, prefix: `/${query}` });
+      return;
+    }
+    selected = -1;
+    const controller = new AbortController();
+    pending = controller;
+    const settle = (result: Suggestions | null) => {
+      if (id !== requestId) return;
+      pending = undefined;
+      const names = new Set(registry.map((item) => item.value));
+      const theirs = (result?.items ?? []).filter(
+        (item) => !names.has(item.value),
+      );
+      publish({
+        items: [...registry, ...theirs],
+        prefix: result?.prefix ?? `/${query}`,
+      });
+      mode.requestRender();
+    };
+    askProvider(provider, query, controller.signal).then(settle, () =>
+      settle(null),
+    );
+  };
+
+  /** `typed` with the selected suggestion applied, or `typed` itself. */
+  const displayedLine = (): string => {
+    const item = suggestions.items[selected];
+    if (item === undefined) return typed;
+    if (!typed.includes(" ")) {
+      // A command name; built locally, so registry commands need no provider.
+      return `${item.value} `;
+    }
+    const provider = host?.autocomplete;
+    if (provider === undefined) return typed;
+    const line = `/${typed}`;
+    const applied = provider.applyCompletion(
+      [line],
+      0,
+      line.length,
+      item,
+      suggestions.prefix,
+    );
+    return (applied.lines[0] ?? line).slice(1);
+  };
+
+  /** Fold the selection into `typed` ahead of an edit. */
+  const commit = () => {
+    if (selected >= 0) {
+      typed = displayedLine();
+      selected = -1;
+    }
+  };
+
+  const select = (mode: ModeContext, step: 1 | -1) => {
+    const count = suggestions.items.length;
+    if (count === 0) return;
+    if (step === 1) {
+      selected = selected >= count - 1 ? 0 : selected + 1;
+    } else {
+      selected = selected <= 0 ? count - 1 : selected - 1;
+    }
+    mode.requestRender();
+  };
+
   return {
     name: "cmd",
     entryKey: ":",
     color: "error",
     onEnter(mode) {
-      buffer = "";
+      host = mode;
+      typed = "";
+      suggestions = NO_SUGGESTIONS;
+      selected = -1;
+      request(mode);
       mode.requestRender();
     },
     handleInput(data, mode) {
+      host = mode;
       if (matchesKey(data, "enter")) {
-        executeLine(buffer, mode);
+        cancelRequest();
+        executeLine(displayedLine(), mode);
+        return;
+      }
+      if (matchesKey(data, "down") || matchesKey(data, "tab")) {
+        select(mode, 1);
+        return;
+      }
+      if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) {
+        select(mode, -1);
         return;
       }
       if (matchesKey(data, "backspace")) {
-        if (buffer.length > 0) {
-          buffer = buffer.slice(0, -1);
+        commit();
+        if (typed.length > 0) {
+          typed = typed.slice(0, -1);
+          request(mode);
           mode.requestRender();
         }
         return;
       }
       if (isPrintable(data)) {
-        buffer += data;
+        commit();
+        typed += data;
+        request(mode);
         mode.requestRender();
       }
       // Anything else (escape sequences, control chords, pastes) is swallowed.
@@ -127,7 +339,20 @@ export function createCmdMode(): ModeDefinition {
     render(width, _theme) {
       // One column is reserved for the cursor; on overflow the head of the
       // prefix is clipped so the most recent input stays visible.
-      return [clipToTail(`:${buffer}`, Math.max(0, width - 1)) + CURSOR];
+      return [
+        clipToTail(`:${displayedLine()}`, Math.max(0, width - 1)) + CURSOR,
+      ];
+    },
+    menu(): ModeMenu {
+      return {
+        items: suggestions.items.map((item) => ({
+          label: item.label,
+          ...(item.description !== undefined && {
+            description: item.description,
+          }),
+        })),
+        selected,
+      };
     },
   };
 }

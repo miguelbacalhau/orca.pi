@@ -15,4 +15,6 @@ export type {
   CommandDefinition,
   ModeContext,
   ModeDefinition,
+  ModeMenu,
+  ModeMenuItem,
 } from "./types.ts";

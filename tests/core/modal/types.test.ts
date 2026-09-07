@@ -1,28 +1,33 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { modeByName, registerMode } from "../../../core/modal/registry.ts";
 import type {
   CommandDefinition,
   ModeContext,
   ModeDefinition,
+  ModeMenu,
 } from "../../../core/modal/types.ts";
 
 const ctx = {} as unknown as ExtensionContext;
 const theme = {} as unknown as Theme;
 
 /** A ModeContext recording what a mode asked the editor to do. */
-function modeContext(): ModeContext & {
+function modeContext(provider?: AutocompleteProvider): ModeContext & {
   switched: string[];
   forwarded: string[];
+  submitted: string[];
   renders: number;
 } {
   const switched: string[] = [];
   const forwarded: string[] = [];
+  const submitted: string[] = [];
   let renders = 0;
   return {
     ctx,
     switched,
     forwarded,
+    submitted,
     get renders() {
       return renders;
     },
@@ -35,6 +40,10 @@ function modeContext(): ModeContext & {
     requestRender: () => {
       renders++;
     },
+    submit: (text) => {
+      submitted.push(text);
+    },
+    autocomplete: provider,
   };
 }
 
@@ -55,7 +64,32 @@ describe("ModeDefinition", () => {
     expect(minimal.entryKey).toBeUndefined();
     expect(minimal.onEnter).toBeUndefined();
     expect(minimal.render).toBeUndefined();
+    expect(minimal.menu).toBeUndefined();
     expect(seen).toEqual(["a"]);
+  });
+
+  it("may float a menu: rows with optional descriptions and a selection", () => {
+    const rows: ModeMenu = {
+      items: [
+        { label: "abort", description: "Abort the agent" },
+        { label: "quit" },
+      ],
+      selected: 1,
+    };
+    const listing: ModeDefinition = {
+      name: "listing",
+      handleInput: () => {},
+      menu: () => rows,
+    };
+    const silent: ModeDefinition = {
+      name: "silent",
+      handleInput: () => {},
+      menu: () => undefined,
+    };
+
+    expect(listing.menu?.()).toBe(rows);
+    expect(listing.menu?.()?.items[1]?.description).toBeUndefined();
+    expect(silent.menu?.()).toBeUndefined();
   });
 
   it("carries an entry key, an onEnter hook, and a render surface when full", () => {
@@ -136,6 +170,37 @@ describe("ModeDefinition color + content-in-chrome render (v2)", () => {
 
     expect(ansi.color).toBe("\x1b[34m");
     expect(unknownName.color).toBe("blue");
+  });
+});
+
+describe("ModeContext", () => {
+  it("supplies submit and the provider pi installed, undefined until it has", () => {
+    const provider = {
+      getSuggestions: async () => null,
+      applyCompletion: (
+        lines: string[],
+        cursorLine: number,
+        cursorCol: number,
+      ) => ({
+        lines,
+        cursorLine,
+        cursorCol,
+      }),
+    };
+    const bare = modeContext();
+    const wired = modeContext(provider);
+    const sender: ModeDefinition = {
+      name: "sender",
+      handleInput: (data, mode) => {
+        mode.submit(`/${data}`);
+      },
+    };
+
+    sender.handleInput("reload", wired);
+
+    expect(bare.autocomplete).toBeUndefined();
+    expect(wired.autocomplete).toBe(provider);
+    expect(wired.submitted).toEqual(["/reload"]);
   });
 });
 

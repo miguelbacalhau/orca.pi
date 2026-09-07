@@ -142,10 +142,20 @@ function installedEditor(slot: Slot): EditorComponent {
   const tui = {
     requestRender: vi.fn(),
     terminal: { rows: 30, columns: 80 },
+    mode: "regular",
+    children: [],
+    showOverlay: vi.fn(() => ({ hide: vi.fn(), setHidden: vi.fn() })),
   } as unknown as TUI;
+  const identity = (str: string) => str;
   const editorTheme = {
-    borderColor: (str: string) => str,
-    selectList: {},
+    borderColor: identity,
+    selectList: {
+      selectedPrefix: identity,
+      selectedText: identity,
+      description: identity,
+      scrollInfo: identity,
+      noMatch: identity,
+    },
   } as unknown as EditorTheme;
   return slot.factory(tui, editorTheme, makeKeybindings());
 }

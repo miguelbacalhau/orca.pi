@@ -19,7 +19,9 @@ The extension is composed of core modules, one per subdirectory of `core/`:
 - `core/subagents` — `spawnAgent()` for running child `pi` agents (plain or with a structured
   output schema), and the `/agents` viewer command.
 - `core/modal` — the modal editor substrate: takes over the editor slot with normal, insert, and
-  cmd modes plus a `:` command line; other modules add modes and commands through its `api.ts`.
+  cmd modes. Cmd mode is where commands run — pi's `/` commands and `!` bash lines as well as
+  the `:` commands the registry holds — with a completion menu floating above the input; insert
+  mode refuses `/` and `!` lines. Other modules add modes and commands through its `api.ts`.
 - `core/picker` — `pick()`, an interactive filterable single- or multi-select list. Pure library.
 - `core/menu` — `openMenu()`, `getSetting()`, and `setSetting()`: a persisted settings menu.
   Pure library.

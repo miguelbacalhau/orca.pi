@@ -6,9 +6,13 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteProvider,
+  type Component,
+  type Container,
   Editor,
   type EditorComponent,
   type EditorTheme,
+  type OverlayHandle,
+  type OverlayOptions,
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
@@ -30,6 +34,9 @@ const CTRL_D = "\x04";
 const CTRL_N = "\x0e";
 const ENTER = "\r";
 const PASTE = `${ESC}[200~pasted${ESC}[201~`;
+
+/** Lets every pending microtask and timer-less continuation run. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // The registry is anchored on globalThis, so it outlives module reloads and
 // leaks between tests unless the anchor itself is cleared.
@@ -70,26 +77,136 @@ function makeKeybindings(): KeybindingsManager {
 function createEditor(
   previous?: EditorFactory,
   borderColor = vi.fn((str: string) => str),
+  mode: TUI["mode"] = "regular",
 ) {
   const requestRender = vi.fn();
   const fg = vi.fn((_color: string, text: string) => text);
   const inverse = vi.fn((text: string) => text);
   const appTheme = { fg, inverse } as unknown as Theme;
+  const overlay = { hide: vi.fn(), setHidden: vi.fn() };
+  const showOverlay = vi.fn(
+    (_component: Component, _options?: OverlayOptions) =>
+      overlay as unknown as OverlayHandle,
+  );
+  const children: Component[] = [];
   const tui = {
     requestRender,
     terminal: { rows: 30, columns: 80 },
+    mode,
+    children,
+    showOverlay,
   } as unknown as TUI;
-  const editorTheme = {
-    borderColor,
-    selectList: {},
-  } as unknown as EditorTheme;
-  const ctx = { ui: { theme: appTheme } } as unknown as ExtensionContext;
+  const identity = (text: string) => text;
+  const selectList = {
+    selectedPrefix: vi.fn(identity),
+    selectedText: vi.fn(identity),
+    description: vi.fn(identity),
+    scrollInfo: vi.fn(identity),
+    noMatch: vi.fn(identity),
+  };
+  const editorTheme = { borderColor, selectList } as unknown as EditorTheme;
+  const notify = vi.fn();
+  const ctx = {
+    ui: { theme: appTheme, notify },
+  } as unknown as ExtensionContext;
   const editor = modalEditorFactory(ctx, previous)(
     tui,
     editorTheme,
     makeKeybindings(),
   );
-  return { editor, requestRender, fg, inverse, borderColor, appTheme };
+  return {
+    editor,
+    requestRender,
+    fg,
+    inverse,
+    borderColor,
+    appTheme,
+    children,
+    showOverlay,
+    overlay,
+    selectList,
+    notify,
+  };
+}
+
+/** A component `rows` lines tall, as a transcript or footer stand-in. */
+function block(
+  rows: number,
+  render = vi.fn(),
+): Component & { render: typeof render } {
+  render.mockImplementation((): string[] =>
+    Array.from({ length: rows }, () => "x"),
+  );
+  return { render, invalidate: () => {} };
+}
+
+/** A pi-style container: its rows are its children's, concatenated. */
+function container(...children: Component[]): Container {
+  return {
+    children,
+    render: (width: number) => children.flatMap((child) => child.render(width)),
+    invalidate: () => {},
+  } as unknown as Container;
+}
+
+/** Captures the ModeContext a registered mode is handed. */
+function captureContext(name = "fake", entryKey = "f") {
+  let captured: ModeContext | undefined;
+  registerMode({
+    name,
+    entryKey,
+    onEnter: (mode) => {
+      captured = mode;
+    },
+    handleInput: () => {},
+  });
+  return () => {
+    if (captured === undefined) throw new Error("mode never entered");
+    return captured;
+  };
+}
+
+/** Registers a mode carrying a floating menu, entered with `m`. */
+function registerMenuMode(
+  items: { label: string; description?: string }[],
+  selected = -1,
+  render?: () => string[],
+) {
+  const menu = vi.fn(() => ({ items, selected }));
+  registerMode({
+    name: "menu",
+    entryKey: "m",
+    handleInput: () => {},
+    menu,
+    render,
+  });
+  return menu;
+}
+
+/** The overlay component and options the editor showed. */
+function shownMenu(
+  showOverlay: ReturnType<typeof createEditor>["showOverlay"],
+) {
+  const call = showOverlay.mock.calls[0];
+  if (call === undefined) throw new Error("no overlay was shown");
+  const [component, options] = call;
+  if (options === undefined) throw new Error("overlay shown without options");
+  return { component, options };
+}
+
+/** A provider that records what it is asked and answers with `items`. */
+function fakeProvider(items: { value: string; label: string }[] = []) {
+  const provider: AutocompleteProvider = {
+    triggerCharacters: ["#"],
+    getSuggestions: vi.fn(async () => ({ items, prefix: "" })),
+    applyCompletion: vi.fn((lines, cursorLine, cursorCol) => ({
+      lines,
+      cursorLine,
+      cursorCol,
+    })),
+    shouldTriggerFileCompletion: vi.fn(() => false),
+  };
+  return provider;
 }
 
 /** A real SGR-coloring border color, as a live theme hands the editor. */
@@ -804,7 +921,7 @@ describe("wrapping a previously installed editor", () => {
     expect(editor.render(80)[1]).toBe("[│]  FAKE  [│] ────────");
   });
 
-  it("lands submit and change handlers on the base", () => {
+  it("lands the change handler on the base and the submit gate before pi's", () => {
     const { base } = recordingBase();
     const { editor } = createEditor(() => base);
     const onSubmit = vi.fn();
@@ -813,10 +930,14 @@ describe("wrapping a previously installed editor", () => {
     editor.onSubmit = onSubmit;
     editor.onChange = onChange;
 
-    expect(base.onSubmit).toBe(onSubmit);
     expect(base.onChange).toBe(onChange);
-    expect(editor.onSubmit).toBe(onSubmit);
     expect(editor.onChange).toBe(onChange);
+    // The base holds the gate, which is also what pi reads back; the handler
+    // pi assigned is what the gate forwards to.
+    expect(base.onSubmit).toBe(editor.onSubmit);
+    expect(base.onSubmit).not.toBe(onSubmit);
+    base.onSubmit?.("hello");
+    expect(onSubmit).toHaveBeenCalledWith("hello");
   });
 
   it("renders the base's body beside the mode box", () => {
@@ -876,12 +997,16 @@ describe("wrapping a previously installed editor", () => {
     base.setAutocompleteProvider = setProvider;
     base.setAutocompleteMaxVisible = setMaxVisible;
     const { editor } = createEditor(() => base);
-    const provider = {} as AutocompleteProvider;
+    const provider = fakeProvider();
 
     editor.setAutocompleteProvider?.(provider);
     editor.setAutocompleteMaxVisible?.(5);
 
-    expect(setProvider).toHaveBeenCalledWith(provider);
+    // The base gets the gated provider, which completes through the raw one.
+    expect(setProvider).toHaveBeenCalledOnce();
+    const installed = setProvider.mock.calls[0]?.[0] as AutocompleteProvider;
+    installed.applyCompletion(["a"], 0, 1, { value: "a", label: "a" }, "a");
+    expect(provider.applyCompletion).toHaveBeenCalledOnce();
     expect(setMaxVisible).toHaveBeenCalledWith(5);
   });
 
@@ -946,5 +1071,660 @@ describe("modalEditorFactory", () => {
     send(editor, "i", "a");
 
     expect(editor.getText()).toBe("a");
+  });
+});
+
+describe("the submit gate", () => {
+  it("refuses `/` and `!` lines typed in insert mode, restoring them with a hint", () => {
+    const { editor, notify } = insertingEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+
+    send(editor, "/", "r", "e", "l", "o", "a", "d", ENTER);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("/reload");
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(":reload"),
+      "warning",
+    );
+
+    editor.setText("");
+    send(editor, "!", "l", "s", ENTER);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("!ls");
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.stringContaining(":!ls"),
+      "warning",
+    );
+  });
+
+  it("refuses them on Enter from normal mode as well", () => {
+    const { editor, notify } = insertingEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+    send(editor, "/", "x", ESC);
+
+    send(editor, ENTER);
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("/x");
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(":x"),
+      "warning",
+    );
+  });
+
+  it("lets every other line reach pi's handler untouched", () => {
+    const { editor, notify } = insertingEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+
+    send(editor, "h", "i", " ", "/", "x", ENTER);
+
+    expect(onSubmit).toHaveBeenCalledWith("hi /x");
+    expect(editor.getText()).toBe("");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("gates pi's own direct call through the property it reads back", () => {
+    const { editor, notify } = createEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+
+    // Pi's Alt+Enter path: setText("") then editor.onSubmit(text).
+    editor.setText("");
+    editor.onSubmit?.(" /reload");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe(" /reload");
+    expect(notify).toHaveBeenCalledOnce();
+
+    editor.onSubmit?.("plain");
+    expect(onSubmit).toHaveBeenCalledWith("plain");
+  });
+
+  it("gates a wrapped base's own submit", () => {
+    const { base } = recordingBase();
+    const { editor, notify } = createEditor(() => base);
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+
+    base.onSubmit?.("!ls");
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(base.getText()).toBe("!ls");
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("drops a refused line silently when pi has no handler yet", () => {
+    const { editor, notify } = insertingEditor();
+
+    send(editor, "h", "i", ENTER);
+
+    expect(editor.getText()).toBe("");
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("submit on the mode context", () => {
+  it("bypasses the gate", () => {
+    const context = captureContext();
+    const { editor, notify } = createEditor();
+    const onSubmit = vi.fn();
+    editor.onSubmit = onSubmit;
+    send(editor, "f");
+
+    context().submit("/reload");
+
+    expect(onSubmit).toHaveBeenCalledWith("/reload");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("restores a non-empty draft once pi's promise settles", async () => {
+    const context = captureContext();
+    const { editor } = createEditor();
+    editor.onSubmit = vi.fn(async () => {
+      editor.setText("");
+    });
+    editor.setText("draft");
+    send(editor, "f");
+
+    context().submit("/reload");
+
+    expect(editor.getText()).toBe("");
+    await flush();
+    expect(editor.getText()).toBe("draft");
+  });
+
+  it("leaves a newer draft alone", async () => {
+    const context = captureContext();
+    const { editor } = createEditor();
+    editor.onSubmit = vi.fn(async () => {
+      editor.setText("");
+      await flush();
+      editor.setText("newer");
+    });
+    editor.setText("draft");
+    send(editor, "f");
+
+    context().submit("/reload");
+    await flush();
+    await flush();
+
+    expect(editor.getText()).toBe("newer");
+  });
+
+  it("restores nothing when there was no draft", async () => {
+    const context = captureContext();
+    const { editor } = createEditor();
+    const setText = vi.spyOn(editor, "setText");
+    editor.onSubmit = vi.fn(async () => {});
+    send(editor, "f");
+
+    context().submit("/reload");
+    await flush();
+
+    expect(setText).not.toHaveBeenCalled();
+  });
+
+  it("reports a rejected promise as an error and still restores", async () => {
+    const context = captureContext();
+    const { editor, notify } = createEditor();
+    editor.onSubmit = vi.fn(async () => {
+      editor.setText("");
+      throw new Error("boom");
+    });
+    editor.setText("draft");
+    send(editor, "f");
+
+    context().submit("/reload");
+    await flush();
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+      "error",
+    );
+    expect(editor.getText()).toBe("draft");
+  });
+
+  it("reports a handler that throws synchronously", () => {
+    const context = captureContext();
+    const { editor, notify } = createEditor();
+    editor.onSubmit = () => {
+      throw new Error("boom");
+    };
+    send(editor, "f");
+
+    expect(() => context().submit("/reload")).not.toThrow();
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+      "error",
+    );
+  });
+
+  it("reports when pi has installed no handler", () => {
+    const context = captureContext();
+    const { editor, notify } = createEditor();
+    send(editor, "f");
+
+    context().submit("/reload");
+
+    expect(notify).toHaveBeenCalledWith(expect.any(String), "error");
+  });
+});
+
+describe("the provider gate", () => {
+  const signal = new AbortController().signal;
+
+  /** The provider the editor installs on its base for a raw one. */
+  function installed(raw: AutocompleteProvider) {
+    const { base } = recordingBase();
+    const setProvider = vi.fn();
+    base.setAutocompleteProvider = setProvider;
+    const { editor } = createEditor(() => base);
+    editor.setAutocompleteProvider?.(raw);
+    return {
+      editor,
+      gated: setProvider.mock.calls[0]?.[0] as AutocompleteProvider,
+    };
+  }
+
+  it("yields nothing for `/` text unless forced", async () => {
+    const raw = fakeProvider([{ value: "reload", label: "reload" }]);
+    const { gated } = installed(raw);
+
+    expect(await gated.getSuggestions(["/re"], 0, 3, { signal })).toBeNull();
+    expect(raw.getSuggestions).not.toHaveBeenCalled();
+
+    await gated.getSuggestions(["/usr/li"], 0, 7, { signal, force: true });
+    expect(raw.getSuggestions).toHaveBeenCalledOnce();
+  });
+
+  it("looks only at the current line before the cursor", async () => {
+    const raw = fakeProvider();
+    const { gated } = installed(raw);
+
+    await gated.getSuggestions(["/x", "src/"], 1, 4, { signal });
+    await gated.getSuggestions(["a /x"], 0, 4, { signal });
+
+    expect(raw.getSuggestions).toHaveBeenCalledTimes(2);
+  });
+
+  it("delegates `@` mentions and plain text", async () => {
+    const raw = fakeProvider();
+    const { gated } = installed(raw);
+
+    await gated.getSuggestions(["@src"], 0, 4, { signal });
+    await gated.getSuggestions(["hello"], 0, 5, { signal });
+
+    expect(raw.getSuggestions).toHaveBeenCalledTimes(2);
+    expect(raw.getSuggestions).toHaveBeenLastCalledWith(["hello"], 0, 5, {
+      signal,
+    });
+  });
+
+  it("passes completion, trigger characters, and the file check through", () => {
+    const raw = fakeProvider();
+    const { gated } = installed(raw);
+    const item = { value: "a", label: "a" };
+
+    gated.applyCompletion(["a"], 0, 1, item, "a");
+    gated.shouldTriggerFileCompletion?.(["a"], 0, 1);
+
+    expect(raw.applyCompletion).toHaveBeenCalledWith(["a"], 0, 1, item, "a");
+    expect(raw.shouldTriggerFileCompletion).toHaveBeenCalledWith(["a"], 0, 1);
+    expect(gated.triggerCharacters).toEqual(["#"]);
+  });
+
+  it("declares no file check when the raw provider has none", () => {
+    const raw = fakeProvider();
+    raw.shouldTriggerFileCompletion = undefined;
+    const { gated } = installed(raw);
+
+    expect(gated.shouldTriggerFileCompletion).toBeUndefined();
+  });
+
+  it("keeps `/` from popping the stock menu without a base too", async () => {
+    const raw = fakeProvider([{ value: "reload", label: "reload" }]);
+    const { editor } = insertingEditor();
+    editor.setAutocompleteProvider?.(raw);
+
+    send(editor, "/");
+    await flush();
+
+    expect(raw.getSuggestions).not.toHaveBeenCalled();
+    expect((editor as Editor).isShowingAutocomplete()).toBe(false);
+  });
+
+  it("exposes the raw provider to modes, undefined until installed", () => {
+    const context = captureContext();
+    const { editor } = createEditor();
+    send(editor, "f");
+    expect(context().autocomplete).toBeUndefined();
+
+    const raw = fakeProvider();
+    editor.setAutocompleteProvider?.(raw);
+
+    expect(context().autocomplete).toBe(raw);
+  });
+});
+
+describe("the menu overlay", () => {
+  it("floats non-capturing over the input while a menu mode is active", () => {
+    registerMenuMode([{ label: "abort" }]);
+    const { editor, showOverlay, overlay } = createEditor();
+
+    send(editor, "m");
+
+    expect(showOverlay).toHaveBeenCalledOnce();
+    const { options } = shownMenu(showOverlay);
+    expect(options.nonCapturing).toBe(true);
+    expect(options.anchor).toBe("bottom-left");
+    expect(overlay.hide).not.toHaveBeenCalled();
+
+    send(editor, ESC);
+
+    expect(overlay.hide).toHaveBeenCalledOnce();
+    expect(showOverlay).toHaveBeenCalledOnce();
+  });
+
+  it("shows nothing for a mode without a menu", () => {
+    registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
+    const { editor, showOverlay } = createEditor();
+
+    send(editor, "f", ESC);
+
+    expect(showOverlay).not.toHaveBeenCalled();
+  });
+
+  it("hides it when the active mode leaves the registry", () => {
+    registerMenuMode([{ label: "abort" }]);
+    const { editor, overlay } = createEditor();
+    send(editor, "m");
+
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+    send(editor, "x");
+
+    expect(overlay.hide).toHaveBeenCalledOnce();
+    expect(labelRow(editor)).toContain("│ NORMAL │");
+  });
+
+  it("keeps the one overlay across a switch between two menu modes", () => {
+    registerMenuMode([{ label: "abort" }]);
+    let captured: ModeContext | undefined;
+    registerMode({
+      name: "other",
+      entryKey: "o",
+      onEnter: (mode) => {
+        captured = mode;
+      },
+      handleInput: () => {},
+      menu: () => ({ items: [{ label: "x" }], selected: -1 }),
+    });
+    const { editor, showOverlay, overlay } = createEditor();
+
+    send(editor, "o");
+    captured?.switchTo("menu");
+
+    expect(showOverlay).toHaveBeenCalledOnce();
+    expect(overlay.hide).not.toHaveBeenCalled();
+  });
+
+  it("never touches the overlay stack from render()", () => {
+    registerMenuMode([{ label: "abort" }]);
+    const { editor, showOverlay } = createEditor();
+
+    editor.render(80);
+    send(editor, "m");
+    editor.render(80);
+    editor.render(80);
+
+    expect(showOverlay).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the menu's position", () => {
+  const surface = () => ["surface"];
+
+  /** Mounts the editor the way pi does: transcript, its container, below, footer. */
+  function mount(
+    created: ReturnType<typeof createEditor>,
+    transcriptRows: number,
+  ) {
+    const transcript = block(transcriptRows);
+    const below = block(1);
+    const footer = block(2);
+    created.children.push(transcript, container(created.editor), below, footer);
+    return { transcript, below, footer };
+  }
+
+  it("aligns with the input region's width and left edge", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    const { options } = shownMenu(showOverlay);
+
+    editor.render(80);
+    expect(options.width).toBe(69);
+    expect(options.margin).toMatchObject({ left: 11 });
+
+    // Below the minimum width the box is dropped and the input takes it all.
+    editor.render(32);
+    expect(options.width).toBe(32);
+    expect(options.margin).toMatchObject({ left: 0 });
+  });
+
+  it("sits on the dock pinned to the bottom in fullscreen mode", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor(undefined, undefined, "fullscreen");
+    const { transcript } = mount(created, 5);
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    editor.render(80);
+    const { options } = shownMenu(showOverlay);
+
+    // 30 rows, minus the editor (3), widgets below (1), and the footer (2).
+    expect(options.margin).toMatchObject({ bottom: 6 });
+    expect(options.maxHeight).toBe(24);
+    // The transcript never needs re-rendering there.
+    expect(transcript.render).not.toHaveBeenCalled();
+  });
+
+  it("sits on the bottom rows once a regular-mode transcript fills the screen", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    mount(created, 40);
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    editor.render(80);
+    const { options } = shownMenu(showOverlay);
+
+    expect(options.margin).toMatchObject({ bottom: 6 });
+    expect(options.maxHeight).toBe(24);
+  });
+
+  it("follows the editor up the screen while the transcript is short", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    mount(created, 5);
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    editor.render(80);
+    const { options } = shownMenu(showOverlay);
+
+    // The editor's first row is row 5, so the room above is 5 rows.
+    expect(options.margin).toMatchObject({ bottom: 25 });
+    expect(options.maxHeight).toBe(5);
+  });
+
+  it("counts siblings inside the editor's own container", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    const { editor, showOverlay } = created;
+    created.children.push(
+      block(5),
+      container(block(2), editor, block(4)),
+      block(2),
+    );
+    send(editor, "m");
+    editor.render(80);
+    const { options } = shownMenu(showOverlay);
+
+    // Above: 5 + 2 = 7. From the bottom: 3 + 4 + 2 = 9.
+    expect(options.margin).toMatchObject({ bottom: 23 });
+  });
+
+  it("falls back to two footer rows when the editor is not among the children", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    created.children.push(block(5), block(2));
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    editor.render(80);
+    const { options } = shownMenu(showOverlay);
+
+    expect(options.margin).toMatchObject({ bottom: 5 });
+    expect(options.maxHeight).toBe(25);
+  });
+
+  it("re-renders the tree once per editor frame, however often it is read", () => {
+    registerMenuMode([{ label: "abort" }], -1, surface);
+    const created = createEditor();
+    const { transcript, footer } = mount(created, 5);
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    const { options } = shownMenu(showOverlay);
+
+    editor.render(80);
+    void options.margin;
+    void options.maxHeight;
+    void options.margin;
+    expect(transcript.render).toHaveBeenCalledOnce();
+    expect(footer.render).toHaveBeenCalledOnce();
+
+    editor.render(80);
+    void options.margin;
+    expect(transcript.render).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the menu's rows", () => {
+  const items = [
+    { label: "abort", description: "Abort the current agent operation" },
+    { label: "quit", description: "Gracefully shut down pi" },
+  ];
+
+  /** The overlay's rendered lines at the input region's width. */
+  function renderMenu(
+    rows: { label: string; description?: string }[],
+    selected: number,
+    width = 69,
+  ) {
+    // Several renders per test: each starts from an empty registry.
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+    registerMenuMode(rows, selected);
+    const created = createEditor();
+    const { editor, showOverlay } = created;
+    send(editor, "m");
+    editor.render(80);
+    const { component } = shownMenu(showOverlay);
+    return { ...created, lines: component.render(width) };
+  }
+
+  it("boxes the rows in the input's chrome, styled like pi's popup", () => {
+    const { lines, selectList, borderColor } = renderMenu(items, 0);
+
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(`╭${"─".repeat(67)}╮`);
+    expect(lines[1]).toBe(
+      `│→ abort  Abort the current agent operation${" ".repeat(25)}│`,
+    );
+    expect(lines[2]).toBe(
+      `│  quit   Gracefully shut down pi${" ".repeat(35)}│`,
+    );
+    expect(lines[3]).toBe(`╰${"─".repeat(67)}╯`);
+    expect(selectList.selectedPrefix).toHaveBeenCalledWith("→ ");
+    expect(selectList.selectedText).toHaveBeenCalledWith(
+      "abort  Abort the current agent operation",
+    );
+    expect(selectList.description).toHaveBeenCalledWith(
+      "  Gracefully shut down pi",
+    );
+    expect(borderColor).toHaveBeenCalledWith(`╭${"─".repeat(67)}╮`);
+    expect(borderColor).toHaveBeenCalledWith("│");
+    for (const line of lines) expect(visibleWidth(line)).toBe(69);
+  });
+
+  it("tints the border in the mode's own color, like its mode box", () => {
+    registerMode({
+      name: "tinted",
+      entryKey: "t",
+      color: "error",
+      handleInput: () => {},
+      menu: () => ({ items, selected: 0 }),
+    });
+    const { editor, showOverlay, fg, borderColor } = createEditor();
+    send(editor, "t");
+    editor.render(80);
+    borderColor.mockClear();
+    const { component } = shownMenu(showOverlay);
+
+    const lines = component.render(69);
+
+    expect(fg).toHaveBeenCalledWith("error", `╭${"─".repeat(67)}╮`);
+    expect(fg).toHaveBeenCalledWith("error", "│");
+    expect(fg).toHaveBeenCalledWith("error", `╰${"─".repeat(67)}╯`);
+    expect(borderColor).not.toHaveBeenCalled();
+    for (const line of lines) expect(visibleWidth(line)).toBe(69);
+  });
+
+  it("draws nothing without rows, and no arrow without a selection", () => {
+    expect(renderMenu([], -1).lines).toEqual([]);
+
+    const { lines } = renderMenu(items, -1);
+    expect(lines[1]?.startsWith("│  abort")).toBe(true);
+    expect(lines.some((line) => line.includes("→"))).toBe(false);
+  });
+
+  it("windows the rows around the selection, counting the hidden ones on the rules", () => {
+    const many = "abcdefgh".split("").map((label) => ({ label }));
+
+    const bottom = renderMenu(many, 6).lines;
+    // Five visible by pi's default; centred on the selection, clamped to the end.
+    expect(bottom).toHaveLength(7);
+    expect(bottom[0]).toBe(`╭─── ↑ 3 more ${"─".repeat(54)}╮`);
+    expect(bottom[1]).toBe(`│  d${" ".repeat(64)}│`);
+    expect(bottom[4]).toBe(`│→ g${" ".repeat(64)}│`);
+    expect(bottom[6]).toBe(`╰${"─".repeat(67)}╯`);
+
+    const top = renderMenu(many, 0).lines;
+    expect(top[0]).toBe(`╭${"─".repeat(67)}╮`);
+    expect(top[1]).toBe(`│→ a${" ".repeat(64)}│`);
+    expect(top[6]).toBe(`╰─── ↓ 3 more ${"─".repeat(54)}╯`);
+  });
+
+  it("caps the window by pi's popup size", () => {
+    const many = "abcdefgh".split("").map((label) => ({ label }));
+    registerMenuMode(many, 0);
+    const { editor, showOverlay } = createEditor();
+    editor.setAutocompleteMaxVisible?.(3);
+    send(editor, "m");
+    editor.render(80);
+    const { component } = shownMenu(showOverlay);
+
+    const lines = component.render(69);
+
+    expect(lines).toHaveLength(5);
+    expect(lines[4]).toBe(`╰─── ↓ 5 more ${"─".repeat(54)}╯`);
+  });
+
+  it("caps the window by the room above the editor", () => {
+    const many = "abcdefgh".split("").map((label) => ({ label }));
+    registerMenuMode(many, 0, () => ["surface"]);
+    const created = createEditor();
+    const { editor, showOverlay } = created;
+    // A four-row transcript leaves room for two rows plus the box's rules.
+    created.children.push(block(4), container(editor), block(2));
+    send(editor, "m");
+    editor.render(80);
+    const { component } = shownMenu(showOverlay);
+
+    const lines = component.render(69);
+
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toBe(`╰─── ↓ 6 more ${"─".repeat(54)}╯`);
+
+    // No room at all draws nothing rather than a box over the editor.
+    created.children.splice(0, 1, block(1));
+    editor.render(80);
+    expect(component.render(69)).toEqual([]);
+  });
+
+  it("respects the width it is given, truncating what does not fit", () => {
+    const { lines } = renderMenu(
+      [{ label: "x".repeat(40), description: "y".repeat(80) }, { label: "z" }],
+      0,
+      40,
+    );
+
+    for (const line of lines) expect(visibleWidth(line)).toBe(40);
+    // The label column keeps half the row for descriptions.
+    expect(lines[1]?.startsWith(`│→ ${"x".repeat(18)}`)).toBe(true);
+    expect(lines[1]).toContain("yyyy");
+    expect(lines[2]?.startsWith("│  z")).toBe(true);
+  });
+
+  it("drops descriptions when the row is too narrow for them", () => {
+    const { lines, selectList } = renderMenu(items, -1, 14);
+
+    expect(lines[1]).toBe("│  abort     │");
+    expect(selectList.description).not.toHaveBeenCalled();
   });
 });

@@ -98,6 +98,8 @@ describe("git mode", () => {
       },
       passthrough: () => {},
       requestRender: () => {},
+      submit: () => {},
+      autocomplete: undefined,
     };
     return { mode, switched, notify, input };
   }

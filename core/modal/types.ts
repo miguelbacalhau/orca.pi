@@ -3,9 +3,10 @@ import type {
   Theme,
   ThemeColor,
 } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 
 /**
- * What a mode is handed on every keypress: the session context plus the three
+ * What a mode is handed on every keypress: the session context plus the
  * operations only the editor can perform on a mode's behalf.
  */
 export interface ModeContext {
@@ -15,6 +16,28 @@ export interface ModeContext {
   /** Forward `data` to the stock editor path (base ?? super chain). */
   passthrough(data: string): void;
   requestRender(): void;
+  /**
+   * Hand `text` to pi's submit handler, past the insert-mode gate that
+   * refuses `/` and `!` lines there. The editor preserves the insert draft
+   * around the call: pi empties the buffer on its way through, and the draft
+   * is put back once pi's promise settles, unless a newer draft was typed in
+   * the meantime.
+   */
+  submit(text: string): void;
+  /** The autocomplete provider pi installed, undefined until it has. */
+  readonly autocomplete: AutocompleteProvider | undefined;
+}
+
+/** One row of a mode's floating menu. */
+export interface ModeMenuItem {
+  label: string;
+  description?: string;
+}
+
+/** What a mode floats above the input: rows plus the selected index (-1 for none). */
+export interface ModeMenu {
+  items: ModeMenuItem[];
+  selected: number;
 }
 
 /** A mode as registered by the substrate itself or by a sibling module. */
@@ -33,6 +56,13 @@ export interface ModeDefinition {
    *  longer lines are truncated by the editor. Omit to render the stock
    *  editor buffer as the content. */
   render?(width: number, theme: Theme): string[];
+  /**
+   * Rows to float above the input while this mode is active, drawn by the
+   * editor as a bordered box aligned with the input region, over the
+   * transcript rather than in the layout. Called on every frame; undefined or
+   * no items draws nothing.
+   */
+  menu?(): ModeMenu | undefined;
 }
 
 /** A `:`-prefixed command line entry, dispatched by name from cmd mode. */

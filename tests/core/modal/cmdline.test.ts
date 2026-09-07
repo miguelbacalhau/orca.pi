@@ -1,10 +1,27 @@
 import { runInNewContext } from "node:vm";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+  type AutocompleteItem,
+  type AutocompleteProvider,
+  type AutocompleteSuggestions,
+  CombinedAutocompleteProvider,
+  type SlashCommand,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { builtinCommands, createCmdMode } from "../../../core/modal/cmdline.ts";
 import { registerCommand } from "../../../core/modal/registry.ts";
 import type { ModeContext } from "../../../core/modal/types.ts";
+
+const ENTER = "\r";
+const BACKSPACE = "\x7f";
+const UP = "\x1b[A";
+const DOWN = "\x1b[B";
+const TAB = "\t";
+const SHIFT_TAB = "\x1b[Z";
+
+/** Lets every pending microtask and timer-less continuation run. */
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const theme = { inverse: (text: string) => text } as unknown as Theme;
 
@@ -23,21 +40,24 @@ function spiedCtx() {
 type SpiedCtx = ReturnType<typeof spiedCtx>;
 
 /** A ModeContext recording what the mode asked the editor to do. */
-function modeContext(): ModeContext & {
+function modeContext(provider?: AutocompleteProvider): ModeContext & {
   spy: SpiedCtx;
   switched: string[];
   forwarded: string[];
+  submitted: string[];
   renders: number;
 } {
   const spy = spiedCtx();
   const switched: string[] = [];
   const forwarded: string[] = [];
+  const submitted: string[] = [];
   let renders = 0;
   return {
     ctx: spy as unknown as ExtensionContext,
     spy,
     switched,
     forwarded,
+    submitted,
     get renders() {
       return renders;
     },
@@ -50,8 +70,68 @@ function modeContext(): ModeContext & {
     requestRender: () => {
       renders++;
     },
+    submit: (text) => {
+      submitted.push(text);
+    },
+    autocomplete: provider,
   };
 }
+
+/**
+ * Pi's own provider over a handful of commands, as `interactive-mode.js`
+ * builds it: the command branch is the code cmd mode validates against.
+ */
+function piProvider(
+  commands: SlashCommand[] = piCommands(),
+): AutocompleteProvider {
+  return new CombinedAutocompleteProvider(commands, process.cwd());
+}
+
+const piCommands = (): SlashCommand[] => [
+  { name: "reload", description: "Reload extensions" },
+  {
+    name: "model",
+    description: "Switch model",
+    getArgumentCompletions: (prefix) =>
+      [
+        {
+          value: "anthropic/sonnet",
+          label: "sonnet",
+          description: "anthropic",
+        },
+        { value: "anthropic/opus", label: "opus", description: "anthropic" },
+      ].filter((item) => item.label.startsWith(prefix)),
+  },
+  { name: "quit", description: "pi's quit" },
+];
+
+/** A provider whose answers are settled by hand, for ordering tests. */
+function deferredProvider() {
+  const pending: Array<{
+    signal: AbortSignal;
+    resolve: (value: AutocompleteSuggestions | null) => void;
+  }> = [];
+  const provider: AutocompleteProvider = {
+    getSuggestions: vi.fn(
+      (_lines, _line, _col, options) =>
+        new Promise<AutocompleteSuggestions | null>((resolve) => {
+          pending.push({ signal: options.signal, resolve });
+        }),
+    ),
+    applyCompletion: (lines, cursorLine, cursorCol) => ({
+      lines,
+      cursorLine,
+      cursorCol,
+    }),
+  };
+  return { provider, pending };
+}
+
+const item = (value: string): AutocompleteItem => ({ value, label: value });
+
+/** The labels of the rows the mode currently floats. */
+const labels = (mode: ReturnType<typeof createCmdMode>): string[] =>
+  (mode.menu?.()?.items ?? []).map((row) => row.label);
 
 /**
  * Evaluate `source` in a fresh realm, mimicking a command shipped by an
@@ -478,5 +558,356 @@ describe("builtinCommands", () => {
     expect(mc.spy.shutdown).toHaveBeenCalledTimes(1);
     expect(mc.spy.ui.notify).not.toHaveBeenCalled();
     expect(mc.switched).toEqual(["normal"]);
+  });
+});
+
+describe("cmd mode falling through to pi", () => {
+  it("submits a `!` line verbatim, so `!!` keeps its meaning", () => {
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "!git status", mc);
+    mode.handleInput(ENTER, mc);
+    mode.onEnter?.(mc);
+    type(mode, "!!ls", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!git status", "!!ls"]);
+    expect(mc.switched).toEqual(["normal", "normal"]);
+    expect(mc.spy.ui.notify).not.toHaveBeenCalled();
+  });
+
+  it("submits `/name args` for a name pi's provider lists", async () => {
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "reload", mc);
+    mode.handleInput(ENTER, mc);
+    expect(mc.switched).toEqual(["normal"]);
+    await flush();
+
+    mode.onEnter?.(mc);
+    type(mode, "model  anthropic/opus ", mc);
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(mc.submitted).toEqual(["/reload", "/model anthropic/opus"]);
+    expect(mc.spy.ui.notify).not.toHaveBeenCalled();
+  });
+
+  it("reports a name the provider does not list, submitting nothing", async () => {
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    // A fuzzy match is not enough: pi would send `/rel` to the model.
+    type(mode, "rel", mc);
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(mc.submitted).toEqual([]);
+    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
+      "unknown command: rel",
+      "error",
+    );
+    expect(mc.switched).toEqual(["normal"]);
+  });
+
+  it("reports every unknown name while pi has installed no provider", () => {
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "reload", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual([]);
+    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
+      "unknown command: reload",
+      "error",
+    );
+  });
+
+  it("reports a provider that fails while validating", async () => {
+    const provider: AutocompleteProvider = {
+      getSuggestions: () => Promise.reject(new Error("boom")),
+      applyCompletion: (lines, cursorLine, cursorCol) => ({
+        lines,
+        cursorLine,
+        cursorCol,
+      }),
+    };
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+
+    mode.onEnter?.(mc);
+    type(mode, "reload", mc);
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(mc.submitted).toEqual([]);
+    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+      "error",
+    );
+  });
+
+  it("runs a registry command instead of a pi command of the same name", async () => {
+    const execute = vi.fn();
+    registerCommand({ name: "quit", execute });
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "quit now", mc);
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(execute).toHaveBeenCalledWith("now", mc.ctx);
+    expect(mc.submitted).toEqual([]);
+  });
+});
+
+describe("cmd mode suggestions", () => {
+  it("lists the registry first, then pi's commands, on entry", async () => {
+    for (const command of builtinCommands()) registerCommand(command);
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    // Nothing interim: the rows land together, in one frame.
+    expect(labels(mode)).toEqual([]);
+    await flush();
+
+    // The registry's `quit` shadows pi's.
+    expect(labels(mode)).toEqual(["abort", "quit", "reload", "model"]);
+    expect(mode.menu?.()?.items[1]?.description).toBe(
+      "Gracefully shut down pi",
+    );
+    expect(mode.menu?.()?.selected).toBe(-1);
+  });
+
+  it("narrows both lists as the name is typed", async () => {
+    for (const command of builtinCommands()) registerCommand(command);
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    await flush();
+    type(mode, "re", mc);
+    // The previous rows stay up until pi answers, so the box never blinks
+    // through an empty registry match on its way to the new rows.
+    expect(labels(mode)).toEqual(["abort", "quit", "reload", "model"]);
+    expect(mode.menu?.()?.selected).toBe(-1);
+    await flush();
+
+    expect(labels(mode)).toEqual(["reload"]);
+
+    type(mode, "x", mc);
+    await flush();
+    expect(labels(mode)).toEqual([]);
+  });
+
+  it("lists the registry alone without a provider, synchronously", () => {
+    for (const command of builtinCommands()) registerCommand(command);
+    const mode = createCmdMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    expect(labels(mode)).toEqual(["abort", "quit"]);
+
+    type(mode, "q", mc);
+    expect(labels(mode)).toEqual(["quit"]);
+  });
+
+  it("drops a stale answer and aborts the request it belonged to", async () => {
+    const { provider, pending } = deferredProvider();
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+
+    mode.onEnter?.(mc);
+    type(mode, "r", mc);
+    const [first, second] = pending;
+    expect(first?.signal.aborted).toBe(true);
+    expect(second?.signal.aborted).toBe(false);
+
+    second?.resolve({ items: [item("reload")], prefix: "/r" });
+    await flush();
+    const rendersAfterSecond = mc.renders;
+    first?.resolve({ items: [item("stale")], prefix: "/" });
+    await flush();
+
+    expect(labels(mode)).toEqual(["reload"]);
+    expect(mc.renders).toBe(rendersAfterSecond);
+  });
+
+  it("switches to the command's argument completions after a space", async () => {
+    for (const command of builtinCommands()) registerCommand(command);
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "model so", mc);
+    await flush();
+
+    expect(labels(mode)).toEqual(["sonnet"]);
+  });
+
+  it("never asks for a `!` line", async () => {
+    const provider = piProvider();
+    const ask = vi.spyOn(provider, "getSuggestions");
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+
+    mode.onEnter?.(mc);
+    await flush();
+    const asked = ask.mock.calls.length;
+    type(mode, "!ls", mc);
+    await flush();
+
+    expect(ask.mock.calls.length).toBe(asked);
+    expect(labels(mode)).toEqual([]);
+  });
+
+  it("starts fresh on re-entry", async () => {
+    const mode = createCmdMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "re", mc);
+    await flush();
+    mode.handleInput(TAB, mc);
+    mode.onEnter?.(mc);
+
+    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(mode.menu?.()?.selected).toBe(-1);
+  });
+});
+
+describe("cmd mode keys", () => {
+  /** A mode entered with the registry seeded and pi's rows already merged. */
+  async function entered(provider = piProvider()) {
+    for (const command of builtinCommands()) registerCommand(command);
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+    mode.onEnter?.(mc);
+    await flush();
+    return { mode, mc };
+  }
+
+  it("cycles the selection with wrap in both directions", async () => {
+    const { mode, mc } = await entered();
+    const selected = () => mode.menu?.()?.selected;
+
+    mode.handleInput(DOWN, mc);
+    expect(selected()).toBe(0);
+    mode.handleInput(DOWN, mc);
+    mode.handleInput(DOWN, mc);
+    mode.handleInput(DOWN, mc);
+    expect(selected()).toBe(3);
+    mode.handleInput(DOWN, mc);
+    expect(selected()).toBe(0);
+    mode.handleInput(UP, mc);
+    expect(selected()).toBe(3);
+
+    // Tab and Shift+Tab are the same two moves; Up from no selection wraps.
+    mode.handleInput(TAB, mc);
+    expect(selected()).toBe(0);
+    mode.handleInput(SHIFT_TAB, mc);
+    expect(selected()).toBe(3);
+    mode.onEnter?.(mc);
+    await flush();
+    mode.handleInput(UP, mc);
+    expect(selected()).toBe(3);
+  });
+
+  it("displays the selected command with a trailing space", async () => {
+    const { mode, mc } = await entered();
+
+    mode.handleInput(TAB, mc);
+
+    expect(mode.render?.(80, theme)).toEqual([`:abort ${CURSOR}`]);
+  });
+
+  it("applies an argument completion through pi's own applyCompletion", async () => {
+    const { mode, mc } = await entered();
+
+    type(mode, "model o", mc);
+    await flush();
+    mode.handleInput(TAB, mc);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `:model anthropic/opus${CURSOR}`,
+    ]);
+  });
+
+  it("commits the displayed line before a printable edits it", async () => {
+    const { mode, mc } = await entered();
+
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    type(mode, "x", mc);
+    await flush();
+
+    expect(mode.render?.(80, theme)).toEqual([`:reload x${CURSOR}`]);
+    expect(mode.menu?.()?.selected).toBe(-1);
+  });
+
+  it("commits the displayed line before backspace edits it", async () => {
+    const { mode, mc } = await entered();
+
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(BACKSPACE, mc);
+    await flush();
+
+    expect(mode.render?.(80, theme)).toEqual([`:quit${CURSOR}`]);
+    expect(labels(mode)).toEqual(["quit"]);
+  });
+
+  it("executes the displayed line on Enter", async () => {
+    const { mode, mc } = await entered();
+
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(mc.submitted).toEqual(["/reload"]);
+    expect(mc.switched).toEqual(["normal"]);
+  });
+
+  it("does nothing on a move with no rows", async () => {
+    const { mode, mc } = await entered();
+    type(mode, "zzz", mc);
+    await flush();
+    const before = mc.renders;
+
+    mode.handleInput(DOWN, mc);
+    mode.handleInput(TAB, mc);
+
+    expect(mc.renders).toBe(before);
+    expect(mode.menu?.()?.selected).toBe(-1);
+  });
+
+  it("mirrors the rows and the selection through menu()", async () => {
+    const { mode, mc } = await entered();
+
+    mode.handleInput(DOWN, mc);
+    mode.handleInput(DOWN, mc);
+
+    expect(mode.menu?.()).toEqual({
+      items: [
+        { label: "abort", description: "Abort the current agent operation" },
+        { label: "quit", description: "Gracefully shut down pi" },
+        { label: "reload", description: "Reload extensions" },
+        { label: "model", description: "Switch model" },
+      ],
+      selected: 1,
+    });
   });
 });
