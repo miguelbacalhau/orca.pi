@@ -1,0 +1,160 @@
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import type { Static, TSchema } from "typebox";
+
+/**
+ * A phase declared once: a title and the TypeBox schemas of what goes in and
+ * what comes out. The contract is the only thing a workflow file and an
+ * implementing file both import; the static input and output types derive
+ * from the schemas with `Static<T>`.
+ */
+export interface PhaseContract<In extends TSchema, Out extends TSchema> {
+  readonly title: string;
+  readonly input: In;
+  readonly output: Out;
+}
+
+/** A contract paired with the code that fulfils it, from any file. */
+export interface PhaseImplementation<In extends TSchema, Out extends TSchema> {
+  readonly contract: PhaseContract<In, Out>;
+  run(p: PhaseContext, input: Static<In>): Promise<Static<Out>>;
+}
+
+/** What a phase body gets: the run's identity, pi, and the run's abort signal. */
+export interface PhaseContext {
+  readonly runId: string;
+  /** The phase's title. */
+  readonly phase: string;
+  readonly pi: ExtensionAPI;
+  readonly ctx: ExtensionContext;
+  /** The run's working directory; pass it to whatever the phase calls. */
+  readonly cwd: string;
+  /** Aborted by `WorkflowHandle.kill()`; pass it to `pi.exec` and `batch`. */
+  readonly signal: AbortSignal;
+  /** Appends a `log` line to the journal, attributed to this phase. Journal only: nothing reaches the UI. */
+  log(message: string): void;
+}
+
+/** What a workflow body gets: sequential phases, gates, and the run's identity. */
+export interface WorkflowContext {
+  readonly runId: string;
+  readonly pi: ExtensionAPI;
+  readonly ctx: ExtensionContext;
+  readonly cwd: string;
+  readonly signal: AbortSignal;
+  /**
+   * Runs one declared phase and returns its validated output. Rejects when
+   * another phase is still open, when the contract is not in the definition's
+   * `phases`, when the input or output does not conform to the contract, and
+   * with an `AbortError` once the run has been killed.
+   */
+  phase<In extends TSchema, Out extends TSchema>(
+    impl: PhaseImplementation<In, Out>,
+    input: Static<In>,
+  ): Promise<Static<Out>>;
+  /** Runs `check`, journals the verdict, and throws `GateFailed` on `{ ok: false }`. */
+  gate(name: string, check: () => Promise<GateVerdict>): Promise<void>;
+  /** Appends a `log` line to the journal, attributed to no phase. Journal only: nothing reaches the UI. */
+  log(message: string): void;
+}
+
+export type GateVerdict = { ok: true } | { ok: false; detail: string };
+
+/** A workflow: typed args and result, the declared phases, and the body that sequences them. */
+export interface WorkflowDefinition<
+  Args extends TSchema,
+  Result extends TSchema,
+> {
+  readonly name: string;
+  readonly description: string;
+  readonly args: Args;
+  readonly result: Result;
+  /** Every contract `run` may pass to `wf.phase`; the journal header lists them up front. */
+  readonly phases: readonly PhaseContract<TSchema, TSchema>[];
+  run(wf: WorkflowContext, args: Static<Args>): Promise<Static<Result>>;
+}
+
+export interface RunWorkflowOptions {
+  /** The run's working directory; defaults to `ctx.cwd`. */
+  cwd?: string;
+}
+
+/** Outcome of a run, as resolved by `WorkflowHandle.wait()`. */
+export type WorkflowResult<R> =
+  | { status: "completed"; value: R }
+  | { status: "failed"; error: string; phase?: string }
+  | { status: "aborted"; phase?: string };
+
+/** Caller handle returned by `runWorkflow`. */
+export interface WorkflowHandle<R> {
+  id: string;
+  journalFile: string;
+  metadataFile: string;
+  wait(): Promise<WorkflowResult<R>>;
+  kill(): void;
+}
+
+export type WorkflowStatus = "running" | "completed" | "failed" | "aborted";
+
+/** Shape of the `<id>.json` sidecar written next to each `<id>.jsonl` journal. */
+export interface WorkflowMetadata {
+  id: string;
+  name: string;
+  description: string;
+  /** The run's working directory. */
+  cwd: string;
+  status: WorkflowStatus;
+  startedAt: string;
+  endedAt?: string;
+  /** The open phase while running; afterwards, the phase the run ended in, when it ended inside one. */
+  phase?: string;
+  /** Titles of the declared phases, in declaration order. */
+  phases: string[];
+}
+
+/** One line of the `<id>.jsonl` journal. */
+export type JournalEvent =
+  | {
+      type: "run_start";
+      at: string;
+      name: string;
+      args: unknown;
+      phases: string[];
+    }
+  | { type: "phase_start"; at: string; title: string }
+  | {
+      type: "agent";
+      at: string;
+      id: string;
+      phase: string;
+      name: string;
+      outputFile: string;
+    }
+  | { type: "gate"; at: string; name: string; ok: boolean; detail?: string }
+  | { type: "log"; at: string; phase?: string; message: string }
+  | {
+      type: "phase_end";
+      at: string;
+      title: string;
+      status: "completed";
+      output: unknown;
+    }
+  | {
+      type: "phase_end";
+      at: string;
+      title: string;
+      status: "failed";
+      error: string;
+    }
+  | { type: "phase_end"; at: string; title: string; status: "aborted" }
+  | { type: "run_end"; at: string; status: "completed"; value: unknown }
+  | {
+      type: "run_end";
+      at: string;
+      status: "failed";
+      error: string;
+      phase?: string;
+    }
+  | { type: "run_end"; at: string; status: "aborted"; phase?: string };

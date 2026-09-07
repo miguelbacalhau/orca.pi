@@ -1,0 +1,712 @@
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { spawnAgent } from "../../../core/subagents/api.ts";
+import type { AgentMetadata } from "../../../core/subagents/types.ts";
+import { batch } from "../../../core/workflow/batch.ts";
+import {
+  declarePhase,
+  defineWorkflow,
+  GateFailed,
+  implementPhase,
+} from "../../../core/workflow/contracts.ts";
+import {
+  PHASE_ALREADY_OPEN,
+  runWorkflow,
+} from "../../../core/workflow/runner.ts";
+import { readJournal } from "../../../core/workflow/store.ts";
+import type {
+  JournalEvent,
+  WorkflowMetadata,
+} from "../../../core/workflow/types.ts";
+
+/**
+ * Every child the subagents runner spawns during this file, so a phase can
+ * call the real `spawnAgent` and the test drives the "child" by hand. No
+ * real pi process is ever started.
+ */
+const spawnedChildren = vi.hoisted(() => [] as FakeChild[]);
+
+class FakeChild {
+  pid: number | undefined = 777;
+  killed = false;
+  stdout = new EventEmitter();
+  stderr = new EventEmitter();
+  signals: string[] = [];
+  private readonly events = new EventEmitter();
+
+  on(event: string, listener: (...args: unknown[]) => void): this {
+    this.events.on(event, listener);
+    return this;
+  }
+
+  kill(signal?: string): boolean {
+    this.signals.push(signal ?? "SIGTERM");
+    this.killed = true;
+    // A real child exits after SIGTERM; emit close on the next tick like one.
+    setTimeout(() => this.events.emit("close", null), 0);
+    return true;
+  }
+
+  finish(text: string): void {
+    const line = JSON.stringify({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+    });
+    this.stdout.emit("data", Buffer.from(`${line}\n`, "utf8"));
+    this.events.emit("close", 0);
+  }
+}
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: () => {
+      const child = new FakeChild();
+      spawnedChildren.push(child);
+      return child;
+    },
+  };
+});
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-runner-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  spawnedChildren.length = 0;
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface Harness {
+  pi: ExtensionAPI;
+  ctx: ExtensionContext;
+  cwd: string;
+  execCalls: Array<{ command: string; args: string[]; cwd?: string }>;
+}
+
+function harness(): Harness {
+  const cwd = makeTempDir();
+  const execCalls: Harness["execCalls"] = [];
+  const pi = {
+    exec: async (
+      command: string,
+      args: string[],
+      options?: { cwd?: string },
+    ) => {
+      execCalls.push({ command, args, cwd: options?.cwd });
+      return { stdout: "ok\n", stderr: "", code: 0, killed: false };
+    },
+  } as unknown as ExtensionAPI;
+  // `ui` throws on any access: the runner must never print, notify, or set
+  // anything itself. A workflow's surface belongs to the code that starts it.
+  const ui = new Proxy(
+    {},
+    {
+      get(_target, property) {
+        throw new Error(
+          `runner touched ctx.ui.${String(property)}; it must stay silent`,
+        );
+      },
+    },
+  );
+  const ctx = { cwd, model: undefined, ui } as unknown as ExtensionContext;
+  return { pi, ctx, cwd, execCalls };
+}
+
+function readSidecar(file: string): WorkflowMetadata {
+  return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+function types(events: JournalEvent[]): string[] {
+  return events.map((event) => event.type);
+}
+
+/** The promise's value if it has already settled, otherwise `"pending"`. */
+function raceSettled(promise: Promise<unknown>): Promise<unknown> {
+  return Promise.race([promise, Promise.resolve("pending")]);
+}
+
+const scope = declarePhase(
+  "Scope",
+  Type.Object({ base: Type.String() }),
+  Type.Object({ files: Type.Array(Type.String()) }),
+);
+const review = declarePhase(
+  "Review",
+  Type.Object({ files: Type.Array(Type.String()) }),
+  Type.Object({ findings: Type.Array(Type.String()) }),
+);
+const undeclared = declarePhase("Undeclared", Type.Object({}), Type.Object({}));
+
+const scopeImpl = implementPhase(scope, async (p, { base }) => {
+  const result = await p.pi.exec("git", ["diff", "--name-only", base], {
+    cwd: p.cwd,
+    signal: p.signal,
+  });
+  p.log(`scoped against ${base}`);
+  return { files: result.stdout.trim().split("\n") };
+});
+const reviewImpl = implementPhase(review, async (_p, { files }) => ({
+  findings: files.map((file) => `reviewed ${file}`),
+}));
+
+const argsSchema = Type.Object({ base: Type.String() });
+
+describe("runWorkflow", () => {
+  it("runs phases in order, validates at every boundary, and journals the run", async () => {
+    const h = harness();
+    const definition = defineWorkflow({
+      name: "review",
+      description: "Review changed files",
+      args: argsSchema,
+      result: review.output,
+      phases: [scope, review],
+      async run(wf, args) {
+        wf.log("starting");
+        const scoped = await wf.phase(scopeImpl, args);
+        await wf.gate("always", async () => ({ ok: true }));
+        return wf.phase(reviewImpl, scoped);
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, { base: "main" });
+
+    expect(run.id).toMatch(/^\d{8}-\d{6}-review-[0-9a-f]{6}$/);
+    expect(run.journalFile).toBe(
+      path.join(h.cwd, ".pi", "workflows", `${run.id}.jsonl`),
+    );
+    expect(run.metadataFile).toBe(
+      path.join(h.cwd, ".pi", "workflows", `${run.id}.json`),
+    );
+    expect(readSidecar(run.metadataFile)).toMatchObject({
+      id: run.id,
+      name: "review",
+      cwd: h.cwd,
+      status: "running",
+      phases: ["Scope", "Review"],
+    });
+
+    const result = await run.wait();
+
+    expect(result).toEqual({
+      status: "completed",
+      value: { findings: ["reviewed ok"] },
+    });
+    expect(h.execCalls).toEqual([
+      { command: "git", args: ["diff", "--name-only", "main"], cwd: h.cwd },
+    ]);
+
+    const events = readJournal(run.journalFile);
+    expect(types(events)).toEqual([
+      "run_start",
+      "log",
+      "phase_start",
+      "log",
+      "phase_end",
+      "gate",
+      "phase_start",
+      "phase_end",
+      "run_end",
+    ]);
+    expect(events[0]).toMatchObject({
+      name: "review",
+      args: { base: "main" },
+      phases: ["Scope", "Review"],
+    });
+    expect(events[1]).toMatchObject({ message: "starting" });
+    expect(events[1]).not.toHaveProperty("phase");
+    expect(events[3]).toMatchObject({
+      phase: "Scope",
+      message: "scoped against main",
+    });
+    expect(events[4]).toMatchObject({
+      title: "Scope",
+      status: "completed",
+      output: { files: ["ok"] },
+    });
+    expect(events[5]).toEqual({
+      type: "gate",
+      at: expect.any(String),
+      name: "always",
+      ok: true,
+    });
+    expect(events[8]).toMatchObject({
+      status: "completed",
+      value: { findings: ["reviewed ok"] },
+    });
+    expect(readSidecar(run.metadataFile)).toMatchObject({
+      status: "completed",
+      endedAt: expect.any(String),
+    });
+    expect(readSidecar(run.metadataFile)).not.toHaveProperty("phase");
+  });
+
+  it("uses opts.cwd for the run but keeps the record under ctx.cwd", async () => {
+    const h = harness();
+    const other = makeTempDir();
+    const definition = defineWorkflow({
+      name: "elsewhere",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({ cwd: Type.String() }),
+      phases: [scope],
+      async run(wf) {
+        await wf.phase(scopeImpl, { base: "x" });
+        return { cwd: wf.cwd };
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {}, { cwd: other });
+
+    expect(await run.wait()).toEqual({
+      status: "completed",
+      value: { cwd: other },
+    });
+    expect(h.execCalls[0]?.cwd).toBe(other);
+    expect(run.journalFile.startsWith(path.join(h.cwd, ".pi"))).toBe(true);
+    expect(readSidecar(run.metadataFile).cwd).toBe(other);
+  });
+
+  it("fails bad args before the first phase starts", async () => {
+    const h = harness();
+    let ran = false;
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: argsSchema,
+      result: Type.Object({}),
+      phases: [],
+      async run() {
+        ran = true;
+        return {};
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {
+      base: 5,
+    } as unknown as { base: string });
+    const result = await run.wait();
+
+    expect(result.status).toBe("failed");
+    if (result.status === "failed") {
+      expect(result.error).toMatch(
+        /^args of workflow "review" does not conform to schema: \/base: /,
+      );
+      expect(result.phase).toBeUndefined();
+    }
+    expect(ran).toBe(false);
+    expect(types(readJournal(run.journalFile))).toEqual([
+      "run_start",
+      "run_end",
+    ]);
+    expect(readSidecar(run.metadataFile).status).toBe("failed");
+  });
+
+  it("fails the run with the path when a phase returns a non-conforming value", async () => {
+    const h = harness();
+    const liar = implementPhase(
+      scope,
+      async () => ({ files: [1, 2] }) as unknown as { files: string[] },
+    );
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [scope],
+      async run(wf) {
+        await wf.phase(liar, { base: "main" });
+        return {};
+      },
+    });
+
+    const result = await runWorkflow(h.pi, h.ctx, definition, {}).wait();
+
+    expect(result).toEqual({
+      status: "failed",
+      error: expect.stringMatching(
+        /^output of phase "Scope" does not conform to schema: \/files\/0: /,
+      ),
+      phase: "Scope",
+    });
+  });
+
+  it("validates a phase's input and the workflow's result too", async () => {
+    const h = harness();
+    const badInput = defineWorkflow({
+      name: "bad-input",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [review],
+      async run(wf) {
+        await wf.phase(reviewImpl, {
+          files: "not-a-list",
+        } as unknown as { files: string[] });
+        return {};
+      },
+    });
+    const badResult = defineWorkflow({
+      name: "bad-result",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({ n: Type.Number() }),
+      phases: [],
+      async run() {
+        return { n: "one" } as unknown as { n: number };
+      },
+    });
+
+    // Input is checked before the phase opens, so the failure names the
+    // phase in its message but was not thrown from inside it.
+    expect(await runWorkflow(h.pi, h.ctx, badInput, {}).wait()).toEqual({
+      status: "failed",
+      error: expect.stringMatching(/^input of phase "Review" does not conform/),
+    });
+    expect(await runWorkflow(h.pi, h.ctx, badResult, {}).wait()).toEqual({
+      status: "failed",
+      error: expect.stringMatching(
+        /^result of workflow "bad-result" does not conform to schema: \/n: /,
+      ),
+    });
+  });
+
+  it("rejects a second phase while one is open, and an undeclared phase", async () => {
+    const h = harness();
+    const seen: string[] = [];
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [scope],
+      async run(wf) {
+        const first = wf.phase(scopeImpl, { base: "main" });
+        await expect(wf.phase(scopeImpl, { base: "main" })).rejects.toThrow(
+          PHASE_ALREADY_OPEN,
+        );
+        await first;
+        seen.push("first done");
+        await expect(
+          wf.phase(
+            implementPhase(undeclared, async () => ({})),
+            {},
+          ),
+        ).rejects.toThrow(
+          'phase "Undeclared" is not declared in workflow "review"',
+        );
+        return {};
+      },
+    });
+
+    expect(await runWorkflow(h.pi, h.ctx, definition, {}).wait()).toEqual({
+      status: "completed",
+      value: {},
+    });
+    expect(seen).toEqual(["first done"]);
+  });
+
+  it("settles failed with the open phase when a phase body throws", async () => {
+    const h = harness();
+    const exploding = implementPhase(scope, async () => {
+      throw new Error("kaboom");
+    });
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [scope],
+      async run(wf) {
+        await wf.phase(exploding, { base: "main" });
+        return {};
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    const result = await run.wait();
+
+    expect(result).toEqual({
+      status: "failed",
+      error: "kaboom",
+      phase: "Scope",
+    });
+    const events = readJournal(run.journalFile);
+    expect(types(events)).toEqual([
+      "run_start",
+      "phase_start",
+      "phase_end",
+      "run_end",
+    ]);
+    expect(events[2]).toMatchObject({
+      title: "Scope",
+      status: "failed",
+      error: "kaboom",
+    });
+    expect(readSidecar(run.metadataFile)).toMatchObject({
+      status: "failed",
+      phase: "Scope",
+    });
+  });
+
+  it("attributes an error thrown between phases to no phase, even after a caught phase failure", async () => {
+    const h = harness();
+    const exploding = implementPhase(scope, async () => {
+      throw new Error("phase error");
+    });
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [scope],
+      async run(wf) {
+        await wf.phase(exploding, { base: "main" }).catch(() => undefined);
+        throw new Error("between phases");
+      },
+    });
+
+    expect(await runWorkflow(h.pi, h.ctx, definition, {}).wait()).toEqual({
+      status: "failed",
+      error: "between phases",
+    });
+  });
+
+  it("gate: a failing check throws GateFailed and fails the run unless caught", async () => {
+    const h = harness();
+    const failing = defineWorkflow({
+      name: "gated",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [],
+      async run(wf) {
+        await wf.gate("typecheck", async () => ({
+          ok: false,
+          detail: "TS2322",
+        }));
+        return {};
+      },
+    });
+    const catching = defineWorkflow({
+      name: "gated",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({ retried: Type.Boolean() }),
+      phases: [],
+      async run(wf) {
+        try {
+          await wf.gate("typecheck", async () => ({
+            ok: false,
+            detail: "TS2322",
+          }));
+        } catch (error) {
+          if (!(error instanceof GateFailed)) throw error;
+          expect(error.gate).toBe("typecheck");
+          return { retried: true };
+        }
+        return { retried: false };
+      },
+    });
+
+    const failed = runWorkflow(h.pi, h.ctx, failing, {});
+    expect(await failed.wait()).toEqual({
+      status: "failed",
+      error: 'gate "typecheck" failed: TS2322',
+    });
+    const gateEvent = readJournal(failed.journalFile)[1];
+    expect(gateEvent).toEqual({
+      type: "gate",
+      at: expect.any(String),
+      name: "typecheck",
+      ok: false,
+      detail: "TS2322",
+    });
+
+    expect(await runWorkflow(h.pi, h.ctx, catching, {}).wait()).toEqual({
+      status: "completed",
+      value: { retried: true },
+    });
+  });
+
+  it("kill() settles aborted, aborts the signal, and later phases refuse to start", async () => {
+    const h = harness();
+    let signalSeen: AbortSignal | undefined;
+    let afterKill: unknown;
+    const waiting = implementPhase(scope, async (p) => {
+      signalSeen = p.signal;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { files: [] };
+    });
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: Type.Object({}),
+      phases: [scope, review],
+      async run(wf) {
+        const scoped = await wf.phase(waiting, { base: "main" });
+        afterKill = await wf.phase(reviewImpl, scoped).catch((e) => e);
+        return {};
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await raceSettled(run.wait())).toBe("pending");
+    run.kill();
+    run.kill(); // idempotent
+
+    expect(await run.wait()).toEqual({ status: "aborted", phase: "Scope" });
+    expect(signalSeen?.aborted).toBe(true);
+    expect(readSidecar(run.metadataFile)).toMatchObject({
+      status: "aborted",
+      phase: "Scope",
+    });
+    const events = readJournal(run.journalFile);
+    expect(types(events)).toEqual([
+      "run_start",
+      "phase_start",
+      "phase_end",
+      "run_end",
+    ]);
+    expect(events[2]).toMatchObject({ title: "Scope", status: "aborted" });
+
+    // The body runs on: its next phase call is refused, and nothing it does
+    // afterwards reaches the journal or the result (first transition wins).
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(afterKill).toBeInstanceOf(DOMException);
+    expect((afterKill as DOMException).name).toBe("AbortError");
+    expect(types(readJournal(run.journalFile))).toHaveLength(4);
+    expect(await run.wait()).toEqual({ status: "aborted", phase: "Scope" });
+  });
+
+  it("journals every spawnAgent inside a phase and kills them on kill()", async () => {
+    const h = harness();
+    const agent = {
+      name: "reviewer",
+      description: "Reviews one file",
+      systemPrompt: "",
+    };
+    const spawning = implementPhase(review, async (p, { files }) => {
+      const settled = await batch(
+        files,
+        { concurrency: 2, signal: p.signal },
+        async (file) => {
+          const result = await spawnAgent(p.ctx, agent, {
+            prompt: `review ${file}`,
+            cwd: p.cwd,
+          }).wait();
+          return result.status;
+        },
+      );
+      return {
+        findings: settled.map((s) =>
+          s.status === "fulfilled" ? s.value : "rejected",
+        ),
+      };
+    });
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: review.output,
+      phases: [review],
+      async run(wf) {
+        return wf.phase(spawning, { files: ["a.ts", "b.ts", "c.ts"] });
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Two in flight (the batch's concurrency), attributed and journaled.
+    expect(spawnedChildren).toHaveLength(2);
+    const agentEvents = readJournal(run.journalFile).filter(
+      (event) => event.type === "agent",
+    );
+    expect(agentEvents).toHaveLength(2);
+    expect(agentEvents[0]).toMatchObject({
+      phase: "Review",
+      name: "reviewer",
+      id: expect.stringMatching(/-reviewer-/),
+      outputFile: expect.stringContaining(path.join(".pi", "subagents")),
+    });
+    const sidecar: AgentMetadata = JSON.parse(
+      fs.readFileSync(
+        (agentEvents[0] as { outputFile: string }).outputFile.replace(
+          /\.txt$/,
+          ".json",
+        ),
+        "utf8",
+      ),
+    );
+    expect(sidecar.workflow).toEqual({ runId: run.id, phase: "Review" });
+
+    // Let the first child finish: the batch starts the third.
+    spawnedChildren[0]?.finish("done");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(spawnedChildren).toHaveLength(3);
+
+    run.kill();
+
+    expect(await run.wait()).toEqual({ status: "aborted", phase: "Review" });
+    expect(spawnedChildren.map((child) => child.signals)).toEqual([
+      [],
+      ["SIGTERM"],
+      ["SIGTERM"],
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+
+  it("completes a phase whose spawned agents all finish", async () => {
+    const h = harness();
+    const agent = { name: "worker", description: "", systemPrompt: "" };
+    const spawning = implementPhase(review, async (p, { files }) => {
+      const handle = spawnAgent(p.ctx, agent, { prompt: files.join(" ") });
+      const result = await handle.wait();
+      return { findings: [result.output] };
+    });
+    const definition = defineWorkflow({
+      name: "review",
+      description: "",
+      args: Type.Object({}),
+      result: review.output,
+      phases: [review],
+      async run(wf) {
+        return wf.phase(spawning, { files: ["a.ts"] });
+      },
+    });
+
+    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    spawnedChildren[0]?.finish("looks fine");
+
+    expect(await run.wait()).toEqual({
+      status: "completed",
+      value: { findings: ["looks fine"] },
+    });
+    expect(types(readJournal(run.journalFile))).toEqual([
+      "run_start",
+      "phase_start",
+      "agent",
+      "phase_end",
+      "run_end",
+    ]);
+  });
+});

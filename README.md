@@ -33,6 +33,12 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
   `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
   `deleteBranch()`, and `isDirty()` primitives for orchestration code.
+- `core/workflow` — typed workflows: `declarePhase()`, `implementPhase()`, `defineWorkflow()`,
+  and `runWorkflow()` for strictly typed, programmatic orchestration in TypeScript, with phase
+  contracts validated at every boundary, a per-run journal and sidecar under `.pi/workflows/`,
+  `batch()` for bounded fan-out inside a phase, and gates. Pure library and silent: a workflow
+  runs because the user's own command or tool calls `runWorkflow`, and that caller owns the
+  logging surface, since the runner never touches `ctx.ui`.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
