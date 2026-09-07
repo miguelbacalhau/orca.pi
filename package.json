@@ -20,7 +20,8 @@
     "demo": "bun run demo:picker",
     "demo:picker": "pi --approve --no-extensions --offline --no-session -e demo/picker-demo/index.ts",
     "demo:subagents": "pi --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts",
-    "demo:menu": "pi --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts"
+    "demo:menu": "pi --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts",
+    "demo:worktree": "bun demo/worktree-demo/launch.ts"
   },
   "peerDependencies": {
     "typebox": "*"
