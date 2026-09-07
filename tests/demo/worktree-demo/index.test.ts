@@ -12,8 +12,11 @@ import {
   createScratchRepo,
 } from "../../../demo/worktree-demo/scratch.ts";
 
+const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
+
 describe("worktree-demo extension entry", () => {
-  it("registers the demo command and a session_start hook", () => {
+  it("registers the demo command, a session_start hook, and the git mode", () => {
+    delete (globalThis as Record<symbol, unknown>)[REGISTRY_KEY];
     const calls: Array<[string, string]> = [];
     const pi = {
       registerCommand: (name: string) => {
@@ -30,6 +33,12 @@ describe("worktree-demo extension entry", () => {
       ["registerCommand", "worktree-demo"],
       ["on", "session_start"],
     ]);
+    const registry = (
+      globalThis as Record<symbol, { modes: Map<string, unknown> } | undefined>
+    )[REGISTRY_KEY];
+    expect(registry?.modes.has("git")).toBe(true);
+    // A second wiring in the same process must not throw on the kept mode.
+    expect(() => worktreeDemoExtension(pi)).not.toThrow();
   });
 });
 

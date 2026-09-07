@@ -38,11 +38,38 @@ scratch directory and every one of those session directories and prints what
 it removed. Nothing else in `~/.pi` is touched. Auth is your usual auth, so
 `/commit` without a message can draft through a subagent.
 
+## Git mode
+
+The harness also registers the `git` mode from the plan's UI notes, as a
+prototype living here rather than in the module. Press `g` in normal mode:
+the input region becomes a panel — worktrees on the left with the active one
+highlighted and the default tagged, the active checkout's `git status` on the
+right, its last ten commits below — and the mode box reads `GIT`. Keys:
+
+- `j` / `k` move over the worktrees; `enter` dispatches `/worktree switch`
+  for the highlighted one, `d` `/worktree default`, `x` `/worktree remove`,
+  `m` `/worktree merge <highlighted> into <active>`, `c` `/commit`;
+- `a` asks for a branch name and dispatches `/worktree add`;
+- `r` re-reads the panel; `esc` returns to normal mode.
+
+Every action pops back to normal mode first so the command's own
+notifications and dialogs are visible. The panel is read when the mode opens
+and on `r`, through a host the harness installs on a `globalThis` anchor at
+each wiring: the modal registry outlives a worktree switch, so the mode
+registered by the first evaluation keeps working in the re-imported instance.
+The editor grows to the panel's height, which answers the open question in
+the plan's notes: no `core/modal` change was needed.
+
 ## Expected observations
 
 - Startup: the header says pi started, the footer's cwd ends in `/main`, and the
   line under the editor reads `⎇ main · default · 3 worktrees`. That is the
   startup switch: pi was launched at the bare root and moved itself.
+- `g` opens the git mode with the cursor on `main`; `k` moves it to
+  `feature-greeting` and `enter` switches there. `g` again in the new
+  instance shows `Status (feature-greeting)`; `k` `k` onto `main` and `m`
+  reports the conflict of merging `main` into `feature-greeting`
+  (`! git merge --abort` clears it). `x` on the default is refused.
 - `/worktree` opens the picker with `feature-greeting`, `feature-clash`, and
   `main` (marked `active` and `default`). Choosing `feature-greeting` shows
   "Switched to feature-greeting", the footer cwd changes, and the status line
