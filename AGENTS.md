@@ -70,6 +70,10 @@ adding a core module still requires no `package.json` edit.
 ## Rules
 
 - Formatting is Biome with 2-space indentation, repository-wide.
+- A module that owns a `core/state` store populates it from a durable source (git, a file, pi's
+  session) inside `session_start`, never only at import scope, and never treats the store as the
+  sole home of a fact. Every session replacement — `/reload`, `/new`, `/resume`, `/fork`, a
+  worktree switch — re-imports the extension and recreates every store at its initial value.
 - Adding a core module must require zero edits to `package.json`, `tsconfig.json`, `biome.json`,
   `vitest.config.ts`, or any workflow file. A registering module is one import-and-call line in
   the root `index.ts` and nothing else (then extend `tests/index.test.ts`'s expected call log to match);

@@ -24,10 +24,15 @@
  * array in place and calling `set` with the same reference notifies nobody —
  * callers replace, not mutate.
  *
- * A store lives as long as the extension's import graph: `/reload` re-evaluates
- * the graph and recreates every store at its initial value. Stores are not
- * shared across separate jiti load graphs (demo harnesses loaded with `-e`,
- * third-party extensions) and are never persisted.
+ * A store lives as long as the extension's import graph. Every session
+ * replacement re-evaluates that graph and recreates every store at its
+ * initial value — `/reload`, `/new`, `/resume`, `/fork`, and a worktree
+ * switch (`/worktree switch`) alike — and takes every subscriber with it. A
+ * store owner therefore repopulates its store from a durable source inside
+ * `session_start`, never only at import scope, and never treats the store
+ * as the sole home of a fact. Stores are not shared across separate jiti
+ * load graphs (demo harnesses loaded with `-e`, third-party extensions) and
+ * are never persisted.
  */
 
 import type { Listener, Store, Unsubscribe } from "./types.ts";
