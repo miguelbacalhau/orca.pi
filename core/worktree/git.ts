@@ -1,0 +1,331 @@
+import * as path from "node:path";
+import { parseWorktreeList, slugForBranch } from "./porcelain.ts";
+import type {
+  CommitOptions,
+  CommitResult,
+  Exec,
+  MergeResult,
+  RepoLocation,
+  WorktreeEntry,
+  WorktreeSnapshot,
+} from "./types.ts";
+
+/** Config key holding the default worktree's name, in the bare repo's shared config. */
+export const DEFAULT_WORKTREE_KEY = "orca.defaultWorktree";
+/** Config key (boolean) gating the startup switch; unset means on. */
+export const AUTO_SWITCH_KEY = "orca.worktree.autoSwitch";
+
+/** `git config --get` exits 1 for an unset key; anything higher is a real failure. */
+const CONFIG_UNSET = 1;
+
+class GitError extends Error {
+  constructor(args: string[], result: { stderr: string; code: number }) {
+    const detail = result.stderr.trim();
+    super(
+      `git ${args.join(" ")} failed (exit ${result.code})${detail === "" ? "" : `: ${detail}`}`,
+    );
+    this.name = "GitError";
+  }
+}
+
+/** Runs git and returns trimmed stdout; throws on a non-zero exit. */
+async function git(exec: Exec, cwd: string, args: string[]): Promise<string> {
+  const result = await exec.exec("git", args, { cwd });
+  if (result.code !== 0) {
+    throw new GitError(args, result);
+  }
+  return result.stdout.trim();
+}
+
+/** The shared config file every worktree of a bare repo reads. */
+function sharedConfigFile(commonDir: string): string {
+  return path.join(commonDir, "config");
+}
+
+/** A value from the shared config, or undefined when the key is unset. */
+export async function getSharedConfig(
+  exec: Exec,
+  commonDir: string,
+  key: string,
+): Promise<string | undefined> {
+  const args = ["config", "--file", sharedConfigFile(commonDir), "--get", key];
+  const result = await exec.exec("git", args, { cwd: commonDir });
+  if (result.code === 0) return result.stdout.trim();
+  if (result.code === CONFIG_UNSET) return undefined;
+  throw new GitError(args, result);
+}
+
+export async function setSharedConfig(
+  exec: Exec,
+  commonDir: string,
+  key: string,
+  value: string,
+): Promise<void> {
+  await git(exec, commonDir, [
+    "config",
+    "--file",
+    sharedConfigFile(commonDir),
+    key,
+    value,
+  ]);
+}
+
+/** Git's own boolean spelling: `true`/`yes`/`on`/`1` are true, everything else false. */
+function gitBoolean(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  return ["true", "yes", "on", "1"].includes(value.trim().toLowerCase());
+}
+
+/**
+ * Locates `cwd` in a bare-repo layout with one `git rev-parse` plus one read
+ * of the shared config. A worktree of an ordinary repository is not a
+ * bare-repo worktree: its common dir is a `.git` directory with
+ * `core.bare = false`, and this module leaves such repositories alone. A
+ * repository that splits config per worktree (`extensions.worktreeConfig`)
+ * breaks the shared-config assumption the default lives on, so it is
+ * refused too.
+ */
+export async function locateRepo(
+  exec: Exec,
+  cwd: string,
+): Promise<RepoLocation> {
+  const probe = await exec.exec(
+    "git",
+    ["rev-parse", "--git-common-dir", "--is-bare-repository"],
+    { cwd },
+  );
+  if (probe.code !== 0) {
+    return { kind: "none", reason: "not inside a git repository" };
+  }
+  const [commonDirLine, isBareLine] = probe.stdout.trim().split("\n");
+  if (commonDirLine === undefined || isBareLine === undefined) {
+    return { kind: "none", reason: "unexpected git rev-parse output" };
+  }
+  const commonDir = path.resolve(cwd, commonDirLine);
+  const root = path.dirname(commonDir);
+
+  const bare = gitBoolean(
+    await getSharedConfig(exec, commonDir, "core.bare"),
+    false,
+  );
+  if (!bare) {
+    return { kind: "none", reason: "not a bare-repository worktree layout" };
+  }
+  if (
+    gitBoolean(
+      await getSharedConfig(exec, commonDir, "extensions.worktreeConfig"),
+      false,
+    )
+  ) {
+    return {
+      kind: "none",
+      reason:
+        "extensions.worktreeConfig is enabled, so worktrees do not share one config",
+    };
+  }
+
+  if (isBareLine === "true") {
+    return { kind: "root", commonDir, root };
+  }
+  const toplevel = await git(exec, cwd, ["rev-parse", "--show-toplevel"]);
+  return { kind: "worktree", commonDir, root, toplevel };
+}
+
+/** Every registered checkout of the repository, bare entry excluded. */
+export async function listWorktrees(
+  exec: Exec,
+  commonDir: string,
+): Promise<WorktreeEntry[]> {
+  const output = await git(exec, commonDir, [
+    "worktree",
+    "list",
+    "--porcelain",
+  ]);
+  return parseWorktreeList(output);
+}
+
+/**
+ * The full read model for the repository `cwd` is in, or undefined outside a
+ * bare-repo layout (`location` skips detection when the caller has it).
+ * `active` is the checkout containing the cwd; `default`
+ * resolves the configured name against the registered entries, so a stale
+ * name (its worktree removed) reads as no default.
+ */
+export async function readSnapshot(
+  exec: Exec,
+  cwd: string,
+  location?: RepoLocation,
+): Promise<WorktreeSnapshot | undefined> {
+  const where = location ?? (await locateRepo(exec, cwd));
+  if (where.kind === "none") return undefined;
+
+  const entries = await listWorktrees(exec, where.commonDir);
+  const defaultName = await getSharedConfig(
+    exec,
+    where.commonDir,
+    DEFAULT_WORKTREE_KEY,
+  );
+  return {
+    root: where.root,
+    commonDir: where.commonDir,
+    active: where.kind === "worktree" ? where.toplevel : undefined,
+    default: entries.find((entry) => entry.name === defaultName)?.path,
+    entries,
+  };
+}
+
+/** Whether the startup switch is enabled (`orca.worktree.autoSwitch`, default on). */
+export async function autoSwitchEnabled(
+  exec: Exec,
+  commonDir: string,
+): Promise<boolean> {
+  return gitBoolean(
+    await getSharedConfig(exec, commonDir, AUTO_SWITCH_KEY),
+    true,
+  );
+}
+
+export async function setDefaultWorktree(
+  exec: Exec,
+  commonDir: string,
+  name: string,
+): Promise<void> {
+  await setSharedConfig(exec, commonDir, DEFAULT_WORKTREE_KEY, name);
+}
+
+async function branchExists(
+  exec: Exec,
+  commonDir: string,
+  branch: string,
+): Promise<boolean> {
+  const result = await exec.exec(
+    "git",
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
+    { cwd: commonDir },
+  );
+  return result.code === 0;
+}
+
+/**
+ * Adds a checkout for `branch` directly under the root, named after the
+ * branch with `/` replaced by `-`. A branch that already exists is checked
+ * out as is (so `from` is rejected for it); otherwise it is created, from
+ * `from` when given and from HEAD of the bare repo otherwise.
+ */
+export async function addWorktree(
+  exec: Exec,
+  snapshot: Pick<WorktreeSnapshot, "root" | "commonDir">,
+  branch: string,
+  from?: string,
+): Promise<WorktreeEntry> {
+  const target = path.join(snapshot.root, slugForBranch(branch));
+  const exists = await branchExists(exec, snapshot.commonDir, branch);
+  if (exists && from !== undefined) {
+    throw new Error(
+      `branch "${branch}" already exists; drop "from ${from}" to check it out`,
+    );
+  }
+  const args = exists
+    ? ["worktree", "add", target, branch]
+    : [
+        "worktree",
+        "add",
+        target,
+        "-b",
+        branch,
+        ...(from === undefined ? [] : [from]),
+      ];
+  await git(exec, snapshot.commonDir, args);
+  const entries = await listWorktrees(exec, snapshot.commonDir);
+  const added = entries.find((entry) => entry.name === path.basename(target));
+  if (added === undefined) {
+    throw new Error(`git added ${target} but does not list it as a worktree`);
+  }
+  return added;
+}
+
+/** Whether the checkout at `worktreePath` has uncommitted or untracked changes. */
+export async function isDirty(
+  exec: Exec,
+  worktreePath: string,
+): Promise<boolean> {
+  const status = await git(exec, worktreePath, ["status", "--porcelain"]);
+  return status !== "";
+}
+
+/** `git worktree remove`; `force` discards a dirty tree. */
+export async function removeWorktree(
+  exec: Exec,
+  commonDir: string,
+  worktreePath: string,
+  opts: { force?: boolean } = {},
+): Promise<void> {
+  await git(exec, commonDir, [
+    "worktree",
+    "remove",
+    ...(opts.force ? ["--force"] : []),
+    worktreePath,
+  ]);
+}
+
+/** `git branch -d`: refuses an unmerged branch, as git does. */
+export async function deleteBranch(
+  exec: Exec,
+  commonDir: string,
+  branch: string,
+): Promise<void> {
+  await git(exec, commonDir, ["branch", "-d", branch]);
+}
+
+/**
+ * `git merge --no-ff <branch>` inside the checkout at `targetPath`, the shape
+ * of every merge commit already in this repository's history. A conflict is a
+ * result, not an error: the merge stays in progress so whoever owns that
+ * checkout can resolve it. Any other failure (a dirty target, an unknown
+ * branch) throws with git's own message.
+ */
+export async function merge(
+  exec: Exec,
+  targetPath: string,
+  branch: string,
+): Promise<MergeResult> {
+  const args = ["merge", "--no-ff", "--no-edit", branch];
+  const result = await exec.exec("git", args, { cwd: targetPath });
+  if (result.code === 0) {
+    if (/Already up to date/i.test(result.stdout)) {
+      return { status: "up-to-date" };
+    }
+    const sha = await git(exec, targetPath, ["rev-parse", "HEAD"]);
+    return { status: "merged", sha };
+  }
+  const conflicts = await git(exec, targetPath, [
+    "diff",
+    "--name-only",
+    "--diff-filter=U",
+  ]);
+  if (conflicts !== "") {
+    return { status: "conflict", conflicts: conflicts.split("\n") };
+  }
+  throw new GitError(args, result);
+}
+
+/** Stages everything when `all`, then commits with `message`. */
+export async function commit(
+  exec: Exec,
+  cwd: string,
+  message: string,
+  opts: CommitOptions = {},
+): Promise<CommitResult> {
+  if (opts.all) {
+    await git(exec, cwd, ["add", "-A"]);
+  }
+  await git(exec, cwd, ["commit", "-m", message]);
+  const sha = await git(exec, cwd, ["rev-parse", "HEAD"]);
+  return { sha };
+}
+
+/** Paths with staged changes in the checkout at `cwd`. */
+export async function stagedFiles(exec: Exec, cwd: string): Promise<string[]> {
+  const output = await git(exec, cwd, ["diff", "--cached", "--name-only"]);
+  return output === "" ? [] : output.split("\n");
+}

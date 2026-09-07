@@ -26,11 +26,14 @@ The extension is composed of core modules, one per subdirectory of `core/`:
 - `core/state` — `defineStore()`, typed in-memory stores a module exports from its `api.ts` for
   other core modules to read, write, and subscribe to. Recreated at their initial value by every
   session replacement (`/reload`, `/new`, `/resume`, `/fork`, a worktree switch). Pure library.
+- `core/worktree` — bare-repo worktrees as a first-class citizen: `/worktree` (picker, switch,
+  default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
+  `worktrees` store, and the `mergeWorktree()` and `commit()` primitives for orchestration code.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-`modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
+then `worktree`, `modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
 relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
