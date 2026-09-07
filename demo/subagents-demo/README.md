@@ -47,7 +47,7 @@ bun run demo:subagents
 ```
 
 `bun run demo:subagents` expands to
-`pi --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts`.
+`pi --tui-mode fullscreen --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts`.
 `--approve` trusts project-local files for the run (without it Pi ignores them
 and the command will not exist), `--no-extensions` skips extension discovery so
 the repository's own orca.pi extension is not loaded, the first `-e` loads the

@@ -30,6 +30,8 @@ console.log(
 const child = spawn(
   path.join(repository, "node_modules", ".bin", "pi"),
   [
+    "--tui-mode",
+    "fullscreen",
     "--no-extensions",
     ...extension("core/worktree/index.ts"),
     ...extension("core/modal/index.ts"),

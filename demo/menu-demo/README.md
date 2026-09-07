@@ -33,7 +33,7 @@ bun run demo:menu
 ```
 
 `bun run demo:menu` expands to
-`pi --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts`.
+`pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts`.
 `--approve` trusts project-local files for the run (without it Pi ignores them
 and the command will not exist), `--no-extensions` skips extension discovery so
 the repository's own orca.pi extension is not loaded and the session holds
