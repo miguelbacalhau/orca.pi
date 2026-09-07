@@ -33,24 +33,24 @@ bun run demo:menu
 ```
 
 `bun run demo:menu` expands to
-`pi --approve --offline --no-session -e demo/menu-demo/index.ts`. `--approve`
-trusts project-local files for the run (without it Pi ignores them and the
-command will not exist), `--offline` skips startup network calls (the menu needs
-no model), and `--no-session` keeps demo runs out of your session history. Pi
+`pi --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts`.
+`--approve` trusts project-local files for the run (without it Pi ignores them
+and the command will not exist), `--no-extensions` skips extension discovery so
+the repository's own orca.pi extension is not loaded and the session holds
+exactly the harness, `--offline` skips startup network calls (the menu needs no
+model), and `--no-session` keeps demo runs out of your session history. Pi
 itself does not need to be installed globally — `bun run` puts the package's own
 `node_modules/.bin/pi` on `PATH`.
 
 Run it from the repository root: `ctx.cwd` is where the settings file lands, so
 starting the session elsewhere writes the file elsewhere.
 
-The startup banner lists the repository's own extension next to the harness:
-`.pi/extensions` is a symlink to the repository root, so Pi loads the orca.pi
-extension (the root `index.ts`, with every core module wired) through it
-alongside the explicitly loaded `menu-demo`. That is expected, not a bug — and
-the label Pi prints for the repository's extension is derived from the resolved
-path, so this procedure does not check it. The demo loading at all is itself the
-proof that the cross-directory jiti import resolves at runtime: a broken import
-fails extension loading, not just `tsc`.
+The startup banner lists only `menu-demo`: `--no-extensions` stops Pi from
+following the `.pi/extensions` symlink to the repository's own orca.pi
+extension, so nothing from `core/` is wired into the session — the harness
+reaches the menu purely through its `api.ts` import. The demo loading at all is
+itself the proof that the cross-directory jiti import resolves at runtime: a
+broken import fails extension loading, not just `tsc`.
 
 Progress and results are reported through `ctx.ui.notify` as one growing
 transcript block: Pi replaces the previous notification while it is still the

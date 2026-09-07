@@ -47,9 +47,13 @@ bun run demo:subagents
 ```
 
 `bun run demo:subagents` expands to
-`pi --approve --no-session -e demo/subagents-demo/index.ts`. `--approve` trusts
-project-local files for the run (without it Pi ignores them and the command will
-not exist) and `--no-session` keeps demo runs out of your session history.
+`pi --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts`.
+`--approve` trusts project-local files for the run (without it Pi ignores them
+and the command will not exist), `--no-extensions` skips extension discovery so
+the repository's own orca.pi extension is not loaded, the first `-e` loads the
+`subagents` core module on its own (it registers the `/agents` viewer this
+walk-through uses), the second loads the harness, and `--no-session` keeps demo
+runs out of your session history. The session holds exactly those two.
 Unlike `demo:picker` there is **no `--offline`**: the point of this demo is a
 real child process reaching a real model, which needs network and credentials.
 Without credentials the child still spawns and still leaves a full trace — it
@@ -65,13 +69,11 @@ installed `pi`, or a direct invocation) the child still resolves through `PATH`;
 when it cannot, the spawn fails cleanly with an error naming the binary rather
 than crashing the parent session.
 
-`/agents` is registered by the `subagents` core module of the orca.pi extension,
-not by this demo, and it is TUI-only: invoked in another mode it throws an error
-naming the actual mode. The repository's `.pi/extensions` symlink loads the
-orca.pi extension in a session started from the repository root once
-project-local files are trusted (`--approve`, as `demo:subagents` passes, or
-approving the trust prompt), which is what makes `/agents` available there;
-without that trust Pi ignores project-local resources and `/agents` does not
+`/agents` is registered by the `subagents` core module, not by this demo, and it
+is TUI-only: invoked in another mode it throws an error naming the actual mode.
+`demo:subagents` makes it available by loading that module explicitly with
+`-e core/subagents/index.ts`; without that flag (or the orca.pi extension loaded
+through the `.pi/extensions` symlink in a trusted session) `/agents` does not
 exist.
 
 The `/subagents-demo` handler does **not** await the spawn. It reports the id
@@ -317,8 +319,9 @@ PI_CODING_AGENT_DIR=/tmp/pi-standin/agent bun run demo:subagents \
 child inherits `PI_CODING_AGENT_DIR`, so it finds the same provider. Run
 `/subagents-demo`, then `/agents`, open the row while it is marked `[run]`, and
 watch. Run B is the same command with no `PI_CODING_AGENT_DIR` and no `--model`;
-Run C starts the parent as `./node_modules/.bin/pi --approve --no-session -e
-demo/subagents-demo/index.ts` so `pi` is not on `PATH`.
+Run C starts the parent as `./node_modules/.bin/pi --approve --no-extensions
+--no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts` so `pi`
+is not on `PATH`.
 
 **Run D (structured)** uses the same provider file and the same command, running
 `/subagents-demo-structured` instead. Both children hit the server concurrently,

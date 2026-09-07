@@ -24,9 +24,11 @@ bun run demo
 ```
 
 `bun run demo` is an alias for `bun run demo:picker`, which expands to
-`pi --approve --offline --no-session -e demo/picker-demo/index.ts`. `--approve`
-trusts project-local files for the run (without it Pi ignores them and the
-command will not exist), `--offline` skips startup network calls, and
+`pi --approve --no-extensions --offline --no-session -e demo/picker-demo/index.ts`.
+`--approve` trusts project-local files for the run (without it Pi ignores them
+and the command will not exist), `--no-extensions` skips extension discovery so
+the repository's own orca.pi extension is not loaded and the session holds
+exactly the harness, `--offline` skips startup network calls, and
 `--no-session` keeps demo runs out of your session history. Pi itself does not
 need to be installed globally — `bun run` puts the package's own
 `node_modules/.bin/pi` on `PATH`.

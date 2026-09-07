@@ -60,8 +60,11 @@ Nothing under `tests/` is part of the shipped extension.
 `demo/` holds manual demo and verification harnesses, one per subdirectory. It is deliberately not
 a package directory and is not reached from the root entry: nothing under it is part of the
 orca.pi extension, so harness code stays out of the shipped surface. Each gets a `demo:<name>`
-script in `package.json` that loads it explicitly with `pi -e demo/<name>/index.ts`; `demo`
-aliases the default one. These scripts are developer convenience, not package configuration —
+script in `package.json` that loads it explicitly with
+`pi --no-extensions -e demo/<name>/index.ts`: `--no-extensions` keeps the repository's own
+extension out of the session, so a demo runs against exactly the harness plus, when the walk-through
+needs a registering module's commands, that module loaded on its own with a second
+`-e core/<name>/index.ts`. `demo` aliases the default one. These scripts are developer convenience, not package configuration —
 adding a core module still requires no `package.json` edit.
 
 ## Rules
