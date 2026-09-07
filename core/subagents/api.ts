@@ -8,10 +8,13 @@ import type {
   SubagentHandle,
 } from "./types.ts";
 
+export { withSpawnScope } from "./scope.ts";
 export type {
   AgentDefinition,
   AgentMetadata,
+  SpawnAttribution,
   SpawnOptions,
+  SpawnScope,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,

@@ -82,4 +82,25 @@ export interface AgentMetadata {
   status: "running" | "completed" | "failed" | "aborted";
   startedAt: string;
   endedAt?: string;
+  /** The orchestrating run and phase, when the spawn happened inside a spawn scope. */
+  workflow?: SpawnAttribution;
+}
+
+/** What a spawn scope stamps onto a sidecar: which run and phase it belongs to. */
+export interface SpawnAttribution {
+  runId: string;
+  phase: string;
+}
+
+/**
+ * An orchestrating run's claim on every spawn made inside `withSpawnScope`.
+ * `onSpawn` is called synchronously for each `spawnAgent` inside the scope,
+ * right before the handle is returned to the caller, so the run can journal
+ * the spawn and keep the handle for a later `kill()`.
+ */
+export interface SpawnScope extends SpawnAttribution {
+  onSpawn(
+    handle: SubagentHandle | StructuredSubagentHandle<unknown>,
+    definition: AgentDefinition,
+  ): void;
 }

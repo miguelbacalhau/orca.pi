@@ -17,7 +17,8 @@ pi install git:github.com/miguelbacalhau/orca.pi@v0.1.0
 The extension is composed of core modules, one per subdirectory of `core/`:
 
 - `core/subagents` — `spawnAgent()` for running child `pi` agents (plain or with a structured
-  output schema), and the `/agents` viewer command.
+  output schema), `withSpawnScope()` for attributing every spawn inside a function to an
+  orchestrating run, and the `/agents` viewer command.
 - `core/modal` — the modal editor substrate: takes over the editor slot with normal, insert, and
   cmd modes. Cmd mode is where commands run — pi's `/` commands and `!` bash lines as well as
   the `:` commands the registry holds — with a completion menu floating above the input; insert

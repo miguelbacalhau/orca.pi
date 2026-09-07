@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { createTranscriber } from "./events.ts";
+import { currentSpawnScope } from "./scope.ts";
 import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
 import {
   parseStructuredOutput,
@@ -151,6 +152,9 @@ export function runSubagent(
   const thinking =
     opts.thinking ?? definition.thinking ?? config.parentThinking;
   const childCwd = opts.cwd ?? parentCwd;
+  // Read once, synchronously: the scope is whatever async context the caller
+  // spawned from, and it must not drift while the handle is being built.
+  const scope = currentSpawnScope();
 
   // The store owns ids and file naming end to end; outputFile is already
   // reserved (empty) by this call, so it is only ever appended to from here on.
@@ -184,6 +188,9 @@ export function runSubagent(
     cwd: childCwd,
     status: "running",
     startedAt: new Date().toISOString(),
+    ...(scope === undefined
+      ? {}
+      : { workflow: { runId: scope.runId, phase: scope.phase } }),
   };
 
   const promptFile = writePromptFile(
@@ -224,13 +231,10 @@ export function runSubagent(
       exitCode: null,
       errorMessage,
     });
-    return {
-      id,
-      outputFile,
-      metadataFile,
-      wait,
-      kill: () => {},
-    };
+    const stillborn = { id, outputFile, metadataFile, wait, kill: () => {} };
+    // Even a spawn that never started is the scope's to journal.
+    scope?.onSpawn(stillborn, definition);
+    return stillborn;
   }
 
   meta.pid = child.pid ?? null;
@@ -384,7 +388,9 @@ export function runSubagent(
     killTimer.unref?.();
   }
 
-  return { id, outputFile, metadataFile, wait, kill };
+  const handle = { id, outputFile, metadataFile, wait, kill };
+  scope?.onSpawn(handle, definition);
+  return handle;
 }
 
 /** The failure message shown to callers, always naming the binary. */
