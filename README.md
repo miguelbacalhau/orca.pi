@@ -31,7 +31,8 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   session replacement (`/reload`, `/new`, `/resume`, `/fork`, a worktree switch). Pure library.
 - `core/worktree` — bare-repo worktrees as a first-class citizen: `/worktree` (picker, switch,
   default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
-  `worktrees` store, and the `mergeWorktree()` and `commit()` primitives for orchestration code.
+  `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
+  `deleteBranch()`, and `isDirty()` primitives for orchestration code.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
