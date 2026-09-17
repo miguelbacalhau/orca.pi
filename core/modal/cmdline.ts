@@ -1,6 +1,7 @@
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
+  CURSOR_MARKER,
   fuzzyFilter,
   matchesKey,
   visibleWidth,
@@ -109,8 +110,8 @@ function executeLine(buffer: string, mode: ModeContext): void {
   mode.switchTo("normal");
 }
 
-/** Inverse-video cursor cell: always the last visible cell of the cmd line. */
-const CURSOR = "\x1b[7m \x1b[0m";
+/** The modal editor replaces the fallback cell with the focused hardware cursor. */
+const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[0m`;
 
 /**
  * Grapheme segmenter, mirroring how pi-tui measures width: clipping walks whole
@@ -178,7 +179,7 @@ const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "" };
  * and never asks. The rows and the selection are published through `menu()`
  * for the editor to float above the input.
  *
- * `render` returns one content line — `:` + the displayed line + the cursor
+ * `render` returns one content line — the displayed line + the cursor
  * cell — drawn inside the editor's own chrome, an input-box look-alike. The
  * real editor buffer is never touched: nothing here reads or writes the
  * editor's text, so a draft survives the whole cmd round-trip and simply
@@ -294,6 +295,7 @@ export function createCmdMode(): ModeDefinition {
 
   return {
     name: "cmd",
+    textInput: true,
     entryKey: ":",
     color: "error",
     onEnter(mode) {
@@ -338,10 +340,8 @@ export function createCmdMode(): ModeDefinition {
     },
     render(width, _theme) {
       // One column is reserved for the cursor; on overflow the head of the
-      // prefix is clipped so the most recent input stays visible.
-      return [
-        clipToTail(`:${displayedLine()}`, Math.max(0, width - 1)) + CURSOR,
-      ];
+      // line is clipped so the most recent input stays visible.
+      return [clipToTail(displayedLine(), Math.max(0, width - 1)) + CURSOR];
     },
     menu(): ModeMenu {
       return {

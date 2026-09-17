@@ -46,6 +46,8 @@ export interface ModeDefinition {
   name: string;
   /** Single printable char that enters this mode from normal mode. */
   entryKey?: string;
+  /** This mode accepts text in the input; enables a blinking caret when focused. */
+  textInput?: boolean;
   /** Semantic theme color for the mode-box label (e.g. "accent", "error").
    *  Omitted → the label renders dim. Never a literal ANSI code. */
   color?: ThemeColor;
@@ -57,8 +59,9 @@ export interface ModeDefinition {
   handleInput(data: string, mode: ModeContext): void;
   /** Content lines drawn inside the editor-style chrome to the right of the
    *  mode box; `width` is the usable content width inside that chrome, and
-   *  longer lines are truncated by the editor. Omit to render the stock
-   *  editor buffer as the content. */
+   *  longer lines are truncated by the editor. Place pi-tui's CURSOR_MARKER
+   *  before the cursor cell for a blinking block when textInput is active and
+   *  focused. Omit to render the stock editor buffer as the content. */
   render?(width: number, theme: Theme): string[];
   /** Full-width content above the input, outside its chrome. The input remains
    *  visible; omit render to keep the stock editor and its current draft. */

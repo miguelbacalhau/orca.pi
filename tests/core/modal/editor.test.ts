@@ -8,11 +8,13 @@ import {
   type AutocompleteProvider,
   type Component,
   type Container,
+  CURSOR_MARKER,
   Editor,
   type EditorComponent,
   type EditorTheme,
   type OverlayHandle,
   type OverlayOptions,
+  stripTerminalSequences,
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
@@ -90,9 +92,14 @@ function createEditor(
       overlay as unknown as OverlayHandle,
   );
   const children: Component[] = [];
+  let hardwareCursor = false;
   const tui = {
     requestRender,
-    terminal: { rows: 30, columns: 80 },
+    terminal: { rows: 30, columns: 80, write: vi.fn() },
+    getShowHardwareCursor: () => hardwareCursor,
+    setShowHardwareCursor: vi.fn((value: boolean) => {
+      hardwareCursor = value;
+    }),
     mode,
     children,
     showOverlay,
@@ -117,6 +124,7 @@ function createEditor(
   );
   return {
     editor,
+    tui,
     requestRender,
     fg,
     inverse,
@@ -229,6 +237,99 @@ function insertingEditor(previous?: EditorFactory) {
   send(created.editor, "i");
   return created;
 }
+
+describe("modal caret", () => {
+  it("blinks during text entry and restores the cursor on Escape or blur", () => {
+    const { editor, tui } = insertingEditor();
+    const focused = editor as CustomEditor;
+    expect(tui.terminal.write).not.toHaveBeenCalled();
+    focused.focused = true;
+    expect(tui.terminal.write).toHaveBeenLastCalledWith("\x1b[1 q");
+    expect(tui.getShowHardwareCursor()).toBe(true);
+    focused.focused = false;
+    expect(tui.terminal.write).toHaveBeenLastCalledWith("\x1b[0 q");
+    expect(tui.getShowHardwareCursor()).toBe(false);
+    focused.focused = true;
+    send(editor, ESC);
+    expect(tui.getShowHardwareCursor()).toBe(false);
+    expect(tui.terminal.write).toHaveBeenLastCalledWith("\x1b[0 q");
+  });
+
+  it("replaces the solid cursor without losing its grapheme or position marker", () => {
+    const { editor } = insertingEditor();
+    (editor as CustomEditor).focused = true;
+    editor.setText("a海");
+    send(editor, "\x1b[D");
+    const output = editor.render(80).join("\n");
+    expect(output).toContain(`${CURSOR_MARKER}海`);
+    expect(output).not.toContain(`${CURSOR_MARKER}\x1b[7m`);
+    send(editor, ESC);
+    const normal = editor.render(80).join("\n");
+    expect(normal).toContain("\x1b[7m海\x1b[0m");
+    expect(normal).not.toContain(CURSOR_MARKER);
+  });
+
+  it("positions the block at the command line even with the completion menu open", () => {
+    registerMode(createCmdMode());
+    const { editor, tui, showOverlay } = createEditor();
+    (editor as CustomEditor).focused = true;
+    send(editor, ":", "a", "b", "c");
+    expect(showOverlay).toHaveBeenCalledOnce();
+    expect(tui.terminal.write).toHaveBeenLastCalledWith("\x1b[1 q");
+    for (const width of [20, 40, 80]) {
+      const output = editor.render(width).join("\n");
+      expect(output).toContain(`│ abc${CURSOR_MARKER} `);
+      expect(output).not.toContain(`${CURSOR_MARKER}\x1b[7m`);
+    }
+    (editor as CustomEditor).focused = false;
+    expect(editor.render(80).join("\n")).not.toContain(CURSOR_MARKER);
+    expect(tui.getShowHardwareCursor()).toBe(false);
+  });
+
+  it("supports cursor markers in other registered modes", () => {
+    registerMode({
+      name: "search",
+      entryKey: "s",
+      textInput: true,
+      handleInput() {},
+      render: () => [`query${CURSOR_MARKER}\x1b[7m \x1b[0m`],
+    });
+    const { editor } = createEditor();
+    (editor as CustomEditor).focused = true;
+    send(editor, "s");
+    expect(editor.render(80).join("\n")).toContain(`query${CURSOR_MARKER} `);
+  });
+
+  it("keeps the draft cursor steady in normal and navigation modes", () => {
+    registerMode({ name: "navigation", entryKey: "n", handleInput() {} });
+    const { editor, tui } = createEditor();
+    (editor as CustomEditor).focused = true;
+    for (const key of ["", "n"]) {
+      if (key) send(editor, key);
+      const output = editor.render(80).join("\n");
+      expect(output).not.toContain(CURSOR_MARKER);
+      expect(output).toContain("\x1b[7m \x1b[0m");
+    }
+    expect(tui.terminal.write).not.toHaveBeenCalled();
+    expect(tui.getShowHardwareCursor()).toBe(false);
+  });
+
+  it("forwards focus to a wrapped editor and preserves existing hardware-cursor settings", () => {
+    let base: Editor | undefined;
+    const { editor, tui } = insertingEditor((tui, theme) => {
+      base = new Editor(tui, theme);
+      return base;
+    });
+    tui.setShowHardwareCursor(true);
+    (editor as CustomEditor).focused = true;
+    editor.setText("draft");
+    expect(base?.focused).toBe(true);
+    expect(editor.render(80).join("\n")).toContain(`${CURSOR_MARKER} `);
+    (editor as CustomEditor).focused = false;
+    expect(base?.focused).toBe(false);
+    expect(tui.getShowHardwareCursor()).toBe(true);
+  });
+});
 
 /** A recording stand-in for an editor installed before the modal substrate. */
 function recordingBase() {
@@ -581,13 +682,13 @@ describe("the mode box", () => {
     send(editor, "f");
 
     // The box is a fixed 10 columns, so the input region is 80 - 10 - 1 = 69
-    // outer, and its content sits 2 columns inside that: 67.
+    // outer, minus 2 borders and 2 padding columns: 65 for content.
     expect(editor.render(80)).toEqual([
       `╭────────╮ ╭${"─".repeat(67)}╮`,
-      `│  FAKE  │ │${"surface".padEnd(67, " ")}│`,
+      `│  FAKE  │ │ ${"surface".padEnd(65, " ")} │`,
       `╰────────╯ ╰${"─".repeat(67)}╯`,
     ]);
-    expect(render).toHaveBeenCalledWith(67, appTheme);
+    expect(render).toHaveBeenCalledWith(65, appTheme);
   });
 
   it("truncates surface content that overruns the input region", () => {
@@ -603,7 +704,7 @@ describe("the mode box", () => {
 
     const row = editor.render(80)[1] ?? "";
     // `truncateToWidth` closes a clipped line with a reset, so compare widths.
-    expect(row.startsWith(`│  FAKE  │ │${"x".repeat(67)}`)).toBe(true);
+    expect(row.startsWith(`│  FAKE  │ │ ${"x".repeat(65)}`)).toBe(true);
     expect(visibleWidth(row)).toBe(80);
   });
 
@@ -671,10 +772,10 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    // Themed corners around byte-intact rules, gutters around the body.
-    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
-    expect(lines[1]).toBe(`│ NORMAL │ ${ansiDim("│")}${body}${ansiDim("│")}`);
-    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
+    // The mode theme replaces rule colors while leaving the body untouched.
+    expect(lines[0]).toBe(`╭────────╮ ╭${stripTerminalSequences(top)}╮`);
+    expect(lines[1]).toBe(`│ NORMAL │ │${body}│`);
+    expect(lines[2]).toBe(`╰────────╯ ╰${stripTerminalSequences(bottom)}╯`);
     expect(visibleWidth(lines[0] ?? "")).toBe(80);
     expect(visibleWidth(lines[1] ?? "")).toBe(80);
   });
@@ -688,8 +789,8 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
-    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
+    expect(lines[0]).toBe(`╭────────╮ ╭${stripTerminalSequences(top)}╮`);
+    expect(lines[2]).toBe(`╰────────╯ ╰${stripTerminalSequences(bottom)}╯`);
     expect(visibleWidth(lines[2] ?? "")).toBe(80);
   });
 
@@ -751,7 +852,7 @@ describe("the mode box's chrome", () => {
 
     expect(editor.render(80)).toEqual([
       `<╭────────╮> <╭${"─".repeat(67)}╮>`,
-      `<│>  FAKE  <│> <│>${"surface".padEnd(67, " ")}<│>`,
+      `<│>  FAKE  <│> <│> ${"surface".padEnd(65, " ")} <│>`,
       `<╰────────╯> <╰${"─".repeat(67)}╯>`,
     ]);
   });
@@ -767,6 +868,8 @@ describe("the mode box's colors", () => {
     expect(fg).toHaveBeenCalledWith("success", "╭────────╮");
     expect(fg).toHaveBeenCalledWith("success", "│ NORMAL │");
     expect(fg).toHaveBeenCalledWith("success", "╰────────╯");
+    expect(fg).toHaveBeenCalledWith("success", "─".repeat(67));
+    expect(fg).toHaveBeenCalledWith("success", "│");
     expect(inverse).not.toHaveBeenCalled();
   });
 
@@ -777,6 +880,8 @@ describe("the mode box's colors", () => {
     editor.render(80);
 
     expect(fg).toHaveBeenCalledWith("accent", "│ INSERT │");
+    expect(fg).toHaveBeenCalledWith("accent", "─".repeat(67));
+    expect(fg).toHaveBeenCalledWith("accent", "│");
     expect(inverse).not.toHaveBeenCalled();
   });
 
@@ -895,10 +1000,10 @@ describe("narrow widths", () => {
 
     expect(editor.render(25)).toEqual([
       `╭${"─".repeat(23)}╮`,
-      `│${"surface".padEnd(23, " ")}│`,
+      `│ ${"surface".padEnd(21, " ")} │`,
       `╰${"─".repeat(23)}╯`,
     ]);
-    expect(render).toHaveBeenCalledWith(23, expect.anything());
+    expect(render).toHaveBeenCalledWith(21, expect.anything());
   });
 });
 

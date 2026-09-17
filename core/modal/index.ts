@@ -169,7 +169,7 @@ function seedRegistry(): void {
  * substrate's own brand is always replaced and never becomes the base, so
  * re-installing can never wrap the substrate around itself.
  */
-function installEditor(ctx: ExtensionContext): void {
+function installEditor(ctx: ExtensionContext): () => void {
   const holder = globalThis as Record<symbol, EditorFactory | undefined>;
   const slot = ctx.ui.getEditorComponent();
 
@@ -182,14 +182,12 @@ function installEditor(ctx: ExtensionContext): void {
     holder[PREVIOUS_FACTORY] = slot;
   }
 
-  const factory: TaggedFactory = modalEditorFactory(
-    ctx,
-    holder[PREVIOUS_FACTORY],
-  );
+  const factory = modalEditorFactory(ctx, holder[PREVIOUS_FACTORY]);
   // Brand before installing, so nothing can ever observe an unbranded factory
   // of ours in the slot and mistake it for a wrappable stranger.
-  factory[MODAL_FACTORY] = true;
+  (factory as TaggedFactory)[MODAL_FACTORY] = true;
   ctx.ui.setEditorComponent(factory);
+  return factory.dispose;
 }
 
 /**
@@ -204,6 +202,7 @@ function installEditor(ctx: ExtensionContext): void {
  * and what editor factory (if any) is already installed.
  */
 export default function modalExtension(pi: ExtensionAPI): void {
+  let disposeEditor: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") {
       // A passive takeover, not a command: elsewhere there is nothing to do
@@ -214,6 +213,11 @@ export default function modalExtension(pi: ExtensionAPI): void {
     // Seeding first, and before any write of its own: its throw must leave the
     // registry, the editor slot, and the remembered base all untouched.
     seedRegistry();
-    installEditor(ctx);
+    disposeEditor?.();
+    disposeEditor = installEditor(ctx);
+  });
+  pi.on("session_shutdown", () => {
+    disposeEditor?.();
+    disposeEditor = undefined;
   });
 }

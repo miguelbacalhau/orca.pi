@@ -40,6 +40,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["on", "session_shutdown"],
     ]);
     // The git hook runs after worktree hydration and before editor installation.
     starts[1]?.({ type: "session_start", reason: "startup" }, {

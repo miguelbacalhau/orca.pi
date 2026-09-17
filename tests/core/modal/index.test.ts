@@ -550,7 +550,7 @@ describe("the installed editor, driven for real", () => {
     send(editor, ":");
     const cmdRow = labelRow(editor);
     expect(cmdRow).toContain("│  CMD   │");
-    expect(cmdRow).toContain(":");
+    expect(cmdRow).not.toContain(":");
     send(editor, ESC);
 
     // And a mode registered through api.ts mid-session is reachable too.

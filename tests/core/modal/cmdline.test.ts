@@ -5,7 +5,9 @@ import {
   type AutocompleteProvider,
   type AutocompleteSuggestions,
   CombinedAutocompleteProvider,
+  CURSOR_MARKER,
   type SlashCommand,
+  stripTerminalSequences,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,8 +27,8 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const theme = { inverse: (text: string) => text } as unknown as Theme;
 
-/** The inverse-video cell the cmd line always ends with. */
-const CURSOR = "\x1b[7m \x1b[0m";
+/** Cursor position plus the fallback cell used when the editor is unfocused. */
+const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[0m`;
 
 /** A spied ExtensionContext exposing only what cmd mode touches. */
 function spiedCtx() {
@@ -170,14 +172,14 @@ describe("createCmdMode", () => {
     expect(createCmdMode().color).toBe("error");
   });
 
-  it("appends printables and renders them behind the : prefix", () => {
+  it("renders typed text without a command prefix", () => {
     const mode = createCmdMode();
     const mc = modeContext();
 
     mode.onEnter?.(mc);
     type(mode, "abc", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:abc${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`abc${CURSOR}`]);
     // One for onEnter plus one per keypress.
     expect(mc.renders).toBe(4);
     expect(mc.switched).toEqual([]);
@@ -188,14 +190,14 @@ describe("createCmdMode", () => {
     const mc = modeContext();
 
     mode.onEnter?.(mc);
-    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
 
     type(mode, "abc", mc);
-    // visibleWidth(":abc") + 1 is exactly enough for text plus cursor.
-    expect(mode.render?.(5, theme)).toEqual([`:abc${CURSOR}`]);
-    // One column narrower, the reserved cursor column forces head-clipping
-    // even though ":abc" alone would fit.
+    // visibleWidth("abc") + 1 is exactly enough for text plus cursor.
     expect(mode.render?.(4, theme)).toEqual([`abc${CURSOR}`]);
+    // One column narrower, the reserved cursor column forces head-clipping
+    // even though "abc" alone would fit.
+    expect(mode.render?.(3, theme)).toEqual([`bc${CURSOR}`]);
   });
 
   it("clips the head of a long buffer, keeping the most recent input", () => {
@@ -208,8 +210,9 @@ describe("createCmdMode", () => {
     const lines = mode.render?.(5, theme) ?? [];
     expect(lines).toEqual([`ghij${CURSOR}`]);
     expect(visibleWidth(lines[0] ?? "")).toBe(5);
-    expect(lines[0]).not.toContain(":");
-    expect(lines[0]).not.toContain("a");
+    const text = stripTerminalSequences(lines[0] ?? "");
+    expect(text).not.toContain(":");
+    expect(text).not.toContain("a");
   });
 
   it("counts columns, not chars, when clipping wide characters", () => {
@@ -246,7 +249,7 @@ describe("createCmdMode", () => {
     const zeroWidthSpace = "​";
 
     mode.onEnter?.(mc);
-    type(mode, `${zeroWidthSpace}ab`, mc);
+    type(mode, `x${zeroWidthSpace}ab`, mc);
 
     // The zero-width cluster costs no column, so a naive walk keeps it at the
     // head of the tail where it would attach to the chrome instead of text.
@@ -288,7 +291,7 @@ describe("createCmdMode", () => {
     type(mode, "ab", mc);
     mode.handleInput("\x7f", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:a${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`a${CURSOR}`]);
   });
 
   it("ignores backspace on an empty buffer", () => {
@@ -299,7 +302,7 @@ describe("createCmdMode", () => {
     const before = mc.renders;
     mode.handleInput("\x7f", mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
   });
@@ -312,7 +315,7 @@ describe("createCmdMode", () => {
     type(mode, "quit", mc);
     mode.onEnter?.(mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
   });
 
   it("keeps two instances independent", () => {
@@ -324,8 +327,8 @@ describe("createCmdMode", () => {
     second.onEnter?.(mc);
     type(first, "one", mc);
 
-    expect(first.render?.(80, theme)).toEqual([`:one${CURSOR}`]);
-    expect(second.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(first.render?.(80, theme)).toEqual([`one${CURSOR}`]);
+    expect(second.render?.(80, theme)).toEqual([CURSOR]);
   });
 });
 
@@ -500,7 +503,7 @@ describe("cmd mode swallowing", () => {
     const before = mc.renders;
     mode.handleInput(data, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:ab${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`ab${CURSOR}`]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
     expect(mc.forwarded).toEqual([]);
@@ -781,7 +784,7 @@ describe("cmd mode suggestions", () => {
     mode.handleInput(TAB, mc);
     mode.onEnter?.(mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
     expect(mode.menu?.()?.selected).toBe(-1);
   });
 });
@@ -828,7 +831,7 @@ describe("cmd mode keys", () => {
 
     mode.handleInput(TAB, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`:abort ${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`abort ${CURSOR}`]);
   });
 
   it("applies an argument completion through pi's own applyCompletion", async () => {
@@ -838,9 +841,7 @@ describe("cmd mode keys", () => {
     await flush();
     mode.handleInput(TAB, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([
-      `:model anthropic/opus${CURSOR}`,
-    ]);
+    expect(mode.render?.(80, theme)).toEqual([`model anthropic/opus${CURSOR}`]);
   });
 
   it("commits the displayed line before a printable edits it", async () => {
@@ -852,7 +853,7 @@ describe("cmd mode keys", () => {
     type(mode, "x", mc);
     await flush();
 
-    expect(mode.render?.(80, theme)).toEqual([`:reload x${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`reload x${CURSOR}`]);
     expect(mode.menu?.()?.selected).toBe(-1);
   });
 
@@ -864,7 +865,7 @@ describe("cmd mode keys", () => {
     mode.handleInput(BACKSPACE, mc);
     await flush();
 
-    expect(mode.render?.(80, theme)).toEqual([`:quit${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`quit${CURSOR}`]);
     expect(labels(mode)).toEqual(["quit"]);
   });
 

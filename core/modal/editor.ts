@@ -8,6 +8,7 @@ import {
   type AutocompleteProvider,
   type Component,
   type Container,
+  CURSOR_MARKER,
   type EditorComponent,
   type EditorTheme,
   type OverlayHandle,
@@ -43,6 +44,9 @@ const BOX_WIDTH = 10;
  * side-border columns of the bordered input.
  */
 const MIN_INPUT_WIDTH = 22;
+
+/** A small horizontal gutter between the input and its border. */
+const MIN_INPUT_PADDING = 1;
 
 /** Below this the box is omitted: BOX_WIDTH + 1 gap + MIN_INPUT_WIDTH. */
 const MIN_WIDTH = BOX_WIDTH + 1 + MIN_INPUT_WIDTH;
@@ -174,6 +178,7 @@ interface EditorLayout {
 export function createInsertMode(): ModeDefinition {
   return {
     name: "insert",
+    textInput: true,
     entryKey: "i",
     color: "accent",
     handleInput(data, mode) {
@@ -218,6 +223,8 @@ class ModalEditor extends CustomEditor {
     height: 0,
   };
   private placement: { frame: number; editorTop: number } | undefined;
+  private previousHardwareCursor: boolean | undefined;
+  private inputPadding = MIN_INPUT_PADDING;
 
   constructor(
     tui: TUI,
@@ -231,6 +238,20 @@ class ModalEditor extends CustomEditor {
     this.ctx = ctx;
     this.editorTheme = theme;
     this.base = base;
+    this.setPaddingX(MIN_INPUT_PADDING);
+    // Focus follows Pi's dialogs/overlays and editor replacement. Use the
+    // terminal's blinking block only for active text input, restoring its
+    // default when navigating or losing focus.
+    let focused = this.focused;
+    Object.defineProperty(this, "focused", {
+      configurable: true,
+      get: () => focused,
+      set: (value: boolean) => {
+        focused = value;
+        if (base && "focused" in base) base.focused = value;
+        this.syncCursor();
+      },
+    });
     // The getters below run on the compositor's and a mode's behalf, outside
     // any method of this class, so they close over the instance by name.
     const editor = this;
@@ -381,14 +402,33 @@ class ModalEditor extends CustomEditor {
     modeByName(this.modeName)?.onExit?.(this.modeContext);
     if (name === NORMAL) {
       this.modeName = NORMAL;
+      this.syncCursor();
       this.syncMenu();
       this.tui.requestRender();
       return;
     }
     this.modeName = name;
+    this.syncCursor();
     def?.onEnter?.(this.modeContext);
     this.syncMenu();
     this.tui.requestRender();
+  }
+
+  private get inputActive(): boolean {
+    return this.focused && modeByName(this.modeName)?.textInput === true;
+  }
+
+  private syncCursor(): void {
+    const blinking = this.inputActive;
+    if (blinking && this.previousHardwareCursor === undefined) {
+      this.previousHardwareCursor = this.tui.getShowHardwareCursor();
+      this.tui.terminal.write("\x1b[1 q");
+      this.tui.setShowHardwareCursor(true);
+    } else if (!blinking && this.previousHardwareCursor !== undefined) {
+      this.tui.terminal.write("\x1b[0 q");
+      this.tui.setShowHardwareCursor(this.previousHardwareCursor);
+      this.previousHardwareCursor = undefined;
+    }
   }
 
   /**
@@ -532,7 +572,23 @@ class ModalEditor extends CustomEditor {
    */
   render(width: number): string[] {
     this.frame++;
-    const out = this.renderFrame(width);
+    const frame = this.renderFrame(width);
+    // Pi draws an inverse cell after its hardware cursor marker. Remove only
+    // that cell's styling, keeping its grapheme and the marker (including IME
+    // placement). Other inverse text and wrapped editors stay intact.
+    const out = this.inputActive
+      ? frame.map((line) =>
+          line
+            .split(CURSOR_MARKER)
+            .map((part, index) =>
+              index === 0
+                ? part
+                : // biome-ignore lint/suspicious/noControlCharactersInRegex: Pi's inverse cursor uses these exact ANSI sequences.
+                  part.replace(/^\x1b\[7m(.*?)\x1b\[0m/u, "$1"),
+            )
+            .join(CURSOR_MARKER),
+        )
+      : frame.map((line) => line.replaceAll(CURSOR_MARKER, ""));
     this.layout.height = out.length;
     return out;
   }
@@ -552,11 +608,19 @@ class ModalEditor extends CustomEditor {
     this.layout.inputWidth = inputWidth;
     // The input region is a full box, so its content is two columns narrower.
     const innerWidth = Math.max(0, inputWidth - 2);
+    const padding = Math.min(
+      this.inputPadding,
+      Math.max(0, Math.floor((innerWidth - 1) / 2)),
+    );
 
     const surface = def?.render;
     const input =
       surface !== undefined
-        ? this.chromeAround(surface(innerWidth, this.ctx.ui.theme), innerWidth)
+        ? this.chromeAround(
+            surface(innerWidth - padding * 2, this.ctx.ui.theme),
+            innerWidth,
+            padding,
+          )
         : this.boxAround(
             this.base !== undefined
               ? this.base.render(innerWidth)
@@ -567,9 +631,7 @@ class ModalEditor extends CustomEditor {
       return [...above, ...input];
     }
 
-    const box = this.modeBox(
-      def?.color ?? (this.modeName === "normal" ? "success" : undefined),
-    );
+    const box = this.modeBox(this.modeColor);
     const blank = " ".repeat(BOX_WIDTH);
     const rows = Math.max(box.length, input.length);
     // Never write into `input`: a wrapped editor may hand back an array it
@@ -624,8 +686,8 @@ class ModalEditor extends CustomEditor {
    * Wrap the stock body's rows into a full box: the top and bottom rules gain
    * corners, content rows gain side gutters, and autocomplete popup rows stay
    * outside the box, indented by one column so their text lines up with the
-   * box's content column. Rule rows are kept byte-intact between the corners,
-   * which is how a scroll border's `↑ N more` text survives.
+   * box's content column. Rules retain scroll indicators while taking the
+   * mode's color; modes without a color retain the base editor's styling.
    *
    * A wrapped base whose output does not start with a rule row, or holds no
    * second one, is emitted unmodified — up to two columns narrower than the
@@ -640,29 +702,57 @@ class ModalEditor extends CustomEditor {
     if (bottom === -1) {
       return rows;
     }
-    const pipe = this.borderColor("│");
-    const out = [`${this.borderColor("╭")}${top}${this.borderColor("╮")}`];
+    const rule = (line: string) =>
+      this.modeColor === undefined
+        ? line
+        : this.inputBorder(stripTerminalSequences(line));
+    const pipe = this.inputBorder("│");
+    const out = [
+      `${this.inputBorder("╭")}${rule(top)}${this.inputBorder("╮")}`,
+    ];
     for (let i = 1; i < bottom; i++) {
       out.push(`${pipe}${rows[i]}${pipe}`);
     }
-    out.push(`${this.borderColor("╰")}${rows[bottom]}${this.borderColor("╯")}`);
+    out.push(
+      `${this.inputBorder("╰")}${rule(rows[bottom] ?? "")}${this.inputBorder("╯")}`,
+    );
     for (let i = bottom + 1; i < rows.length; i++) {
       out.push(` ${rows[i]}`);
     }
     return out;
   }
 
+  private get modeColor(): ThemeColor | undefined {
+    return this.modeName === NORMAL
+      ? "success"
+      : modeByName(this.modeName)?.color;
+  }
+
+  private inputBorder(text: string): string {
+    const color = this.modeColor;
+    return color === undefined
+      ? this.borderColor(text)
+      : this.ctx.ui.theme.fg(color, text);
+  }
+
   /** The same bordered box, around a mode surface's content lines. */
-  private chromeAround(content: string[], innerWidth: number): string[] {
+  private chromeAround(
+    content: string[],
+    innerWidth: number,
+    padding: number,
+  ): string[] {
     const rule = "─".repeat(innerWidth);
-    const pipe = this.borderColor("│");
+    const pipe = this.inputBorder("│");
+    const gutter = " ".repeat(padding);
+    const contentWidth = innerWidth - padding * 2;
     const body = content.map(
-      (line) => `${pipe}${truncateToWidth(line, innerWidth, "", true)}${pipe}`,
+      (line) =>
+        `${pipe}${gutter}${truncateToWidth(line, contentWidth, "", true)}${gutter}${pipe}`,
     );
     return [
-      this.borderColor(`╭${rule}╮`),
+      this.inputBorder(`╭${rule}╮`),
       ...body,
-      this.borderColor(`╰${rule}╯`),
+      this.inputBorder(`╰${rule}╯`),
     ];
   }
 
@@ -895,11 +985,12 @@ class ModalEditor extends CustomEditor {
    * never rendered.
    */
   setPaddingX(padding: number): void {
+    this.inputPadding = Math.max(MIN_INPUT_PADDING, Math.floor(padding));
     if (this.base !== undefined) {
-      this.base.setPaddingX?.(padding);
+      this.base.setPaddingX?.(this.inputPadding);
       return;
     }
-    super.setPaddingX(padding);
+    super.setPaddingX(this.inputPadding);
   }
 
   /** History follows the buffer it replays into, for the same reason. */
@@ -921,13 +1012,21 @@ class ModalEditor extends CustomEditor {
 export function modalEditorFactory(
   ctx: ExtensionContext,
   previous: EditorFactory | undefined,
-): EditorFactory {
-  return (tui, theme, keybindings) =>
-    new ModalEditor(
+): EditorFactory & { dispose(): void } {
+  let editor: ModalEditor | undefined;
+  const dispose = () => {
+    if (editor) editor.focused = false;
+  };
+  const factory: EditorFactory = (tui, theme, keybindings) => {
+    dispose();
+    editor = new ModalEditor(
       tui,
       theme,
       keybindings,
       ctx,
       previous?.(tui, theme, keybindings),
     );
+    return editor;
+  };
+  return Object.assign(factory, { dispose });
 }

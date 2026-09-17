@@ -22,7 +22,9 @@ The extension is composed of core modules, one per subdirectory of `core/`:
 - `core/modal` — the modal editor substrate: takes over the editor slot with normal, insert, and
   cmd modes. Cmd mode is where commands run — pi's `/` commands and `!` bash lines as well as
   the `:` commands the registry holds — with a completion menu floating above the input; insert
-  mode refuses `/` and `!` lines. Other modules add modes and commands through its `api.ts`.
+  mode refuses `/` and `!` lines. The block caret blinks only in focused text-entry
+  modes (insert and cmd); normal and navigation modes keep a steady block.
+  Other modules add modes and commands through its `api.ts`.
 - `core/footer` — a single themed status line with directory, branch, session name,
   token totals, and model/thinking level. Narrow terminals shorten the path and hide
   secondary details. Context/compaction and cost/subscription indicators are omitted.
