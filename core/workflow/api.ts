@@ -7,9 +7,10 @@
  * workflow file passes implementations to `wf.phase` in whatever order and
  * under whatever conditionals plain TypeScript allows. Phase code calls the
  * core APIs directly (`spawnAgent`, `pi.exec`, `commit`, `mergeWorktree`,
- * `addWorktree`): there is no wrapper layer and no sandbox. A spawn made
- * inside a phase is attributed to the run through the subagents module's
- * spawn scope, so the journal records it and `kill()` takes it down.
+ * `addWorktree`). Context exec methods register owned subprocesses and carry
+ * cancellation; arbitrary callback code remains cooperative. Spawns inherit
+ * the workflow or step scope, so cancellation terminates them and drain waits
+ * for their exit. Checkpointed steps add durable intent and explicit recovery.
  *
  * Nothing is registered or discovered: a workflow runs because the user's own
  * extension code registered a command (or a tool) that imports it and calls
@@ -24,8 +25,19 @@
  * nothing at all. `demo/workflow-demo` shows one such surface.
  */
 
+export { ExecutionScope, ManualRecovery } from "../execution/api.ts";
 export type { BatchOptions } from "./batch.ts";
 export { batch, DEFAULT_BATCH_CONCURRENCY } from "./batch.ts";
+export { journalCheckpointStore } from "./checkpoint-store.ts";
+export type {
+  Checkpoint,
+  CheckpointStore,
+  RecoveryDecision,
+  StepContext,
+  StepDefinition,
+  StepRunner,
+} from "./checkpoints.ts";
+export { createStepRunner } from "./checkpoints.ts";
 export {
   declarePhase,
   defineWorkflow,

@@ -38,7 +38,15 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   contracts validated at every boundary, a per-run journal and sidecar under `.pi/workflows/`,
   `batch()` for bounded fan-out inside a phase, and gates. Pure library and silent: a workflow
   runs because the user's own command or tool calls `runWorkflow`, and that caller owns the
-  logging surface, since the runner never touches `ctx.ui`.
+  logging surface, since the runner never touches `ctx.ui`. Checkpointed `step()` calls support
+  durable intent, explicit reconciliation, and resumptions sharing exclusive lineage ownership.
+- `core/execution` — owned scopes, cancellation/drain, conservative durable locks, and gated
+  POSIX subprocess registration. Pure library shared by workflows and integration.
+- `core/scheduler` — `runGraph()`, validated dependency scheduling with bounded concurrency,
+  failure propagation, typed events, and cancellation that drains started callbacks.
+- `core/integration` — `integrate()`, isolated candidate verification and conditional publication
+  to unoccupied branches, with durable intent, recoverable receipts, and separate cleanup results.
+  Checked-out targets are refused. `bun run demo:execution` exercises all three primitives.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export

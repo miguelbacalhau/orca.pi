@@ -8,7 +8,11 @@ import type {
   SubagentHandle,
 } from "./types.ts";
 
-export { withSpawnScope } from "./scope.ts";
+export {
+  currentExecutionScope,
+  withExecutionScope,
+  withSpawnScope,
+} from "./scope.ts";
 export type {
   AgentDefinition,
   AgentMetadata,

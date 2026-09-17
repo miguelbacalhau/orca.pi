@@ -222,11 +222,14 @@ export async function commit(
   message: string,
   opts: CommitOptions = {},
 ): Promise<CommitResult> {
+  const snapshot = worktrees.get();
   try {
     return await gitCommit(exec, cwd, message, opts);
   } finally {
-    if (worktrees.get() !== undefined) {
-      await refreshWorktrees(exec, cwd);
+    if (snapshot !== undefined) {
+      await refreshWorktrees(exec, refreshCwd(snapshot));
     }
   }
 }
+
+export { integrationGit } from "./integration-git.ts";

@@ -22,6 +22,7 @@
     "demo:subagents": "pi --tui-mode fullscreen --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts",
     "demo:menu": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts",
     "demo:worktree": "bun demo/worktree-demo/launch.ts",
+    "demo:execution": "pi --no-extensions --offline --no-session -e demo/execution-demo/index.ts",
     "demo:workflow": "pi --tui-mode fullscreen --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/workflow-demo/index.ts"
   },
   "peerDependencies": {

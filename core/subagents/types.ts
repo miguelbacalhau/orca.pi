@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExecutionScope } from "../execution/api.ts";
 
 /**
  * Thinking level accepted by a child pi process (`--thinking`), derived from the
@@ -99,6 +100,8 @@ export interface SpawnAttribution {
  * the spawn and keep the handle for a later `kill()`.
  */
 export interface SpawnScope extends SpawnAttribution {
+  /** Enables durable registration before child effects and real exit draining. */
+  execution?: ExecutionScope;
   onSpawn(
     handle: SubagentHandle | StructuredSubagentHandle<unknown>,
     definition: AgentDefinition,

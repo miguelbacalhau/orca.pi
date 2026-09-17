@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { durableAppend, durableDirectory } from "../execution/api.ts";
 import type { JournalEvent, WorkflowMetadata } from "./types.ts";
 
 /** The project-local directory holding every run's journal and sidecar. */
@@ -54,7 +55,7 @@ export function createRunPaths(
   name: string,
   now?: Date,
 ): { id: string; journalFile: string; metadataFile: string } {
-  fs.mkdirSync(dir, { recursive: true });
+  durableDirectory(dir);
   const prefix = `${timestampSlug(now ?? new Date())}-${sanitizeName(name)}`;
 
   for (let attempt = 0; attempt < ID_ALLOCATION_ATTEMPTS; attempt++) {
@@ -92,7 +93,7 @@ export function writeMetadata(file: string, meta: WorkflowMetadata): void {
 
 /** Appends one event to the journal as a single JSON line. */
 export function appendJournal(file: string, event: JournalEvent): void {
-  fs.appendFileSync(file, `${JSON.stringify(event)}\n`, "utf8");
+  durableAppend(file, event);
 }
 
 /** Every event in a journal, in order; a malformed line is skipped. */

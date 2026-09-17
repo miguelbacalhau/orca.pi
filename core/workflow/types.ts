@@ -3,6 +3,9 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
+import type { ExecutionScope } from "../execution/api.ts";
+import type { Lineage } from "./checkpoint-store.ts";
+import type { Checkpoint, StepRunner } from "./checkpoints.ts";
 
 /**
  * A phase declared once: a title and the TypeBox schemas of what goes in and
@@ -24,6 +27,8 @@ export interface PhaseImplementation<In extends TSchema, Out extends TSchema> {
 
 /** What a phase body gets: the run's identity, pi, and the run's abort signal. */
 export interface PhaseContext {
+  readonly scope: ExecutionScope;
+  step: StepRunner;
   readonly runId: string;
   /** The phase's title. */
   readonly phase: string;
@@ -39,6 +44,8 @@ export interface PhaseContext {
 
 /** What a workflow body gets: sequential phases, gates, and the run's identity. */
 export interface WorkflowContext {
+  readonly scope: ExecutionScope;
+  step: StepRunner;
   readonly runId: string;
   readonly pi: ExtensionAPI;
   readonly ctx: ExtensionContext;
@@ -79,6 +86,9 @@ export interface WorkflowDefinition<
 export interface RunWorkflowOptions {
   /** The run's working directory; defaults to `ctx.cwd`. */
   cwd?: string;
+  /** Explicit predecessor; all resumptions retain the same exclusive lineage. */
+  previousJournal?: string;
+  signal?: AbortSignal;
 }
 
 /** Outcome of a run, as resolved by `WorkflowHandle.wait()`. */
@@ -94,6 +104,8 @@ export interface WorkflowHandle<R> {
   metadataFile: string;
   wait(): Promise<WorkflowResult<R>>;
   kill(): void;
+  /** Waits for callbacks and child processes to stop, then releases ownership. */
+  drain(): Promise<void>;
 }
 
 export type WorkflowStatus = "running" | "completed" | "failed" | "aborted";
@@ -116,8 +128,10 @@ export interface WorkflowMetadata {
 
 /** One line of the `<id>.jsonl` journal. */
 export type JournalEvent =
+  | { type: "checkpoint"; at: string; checkpoint: Checkpoint }
   | {
       type: "run_start";
+      lineage?: Lineage;
       at: string;
       name: string;
       args: unknown;

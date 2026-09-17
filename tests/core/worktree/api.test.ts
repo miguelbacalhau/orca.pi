@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   addWorktree,
+  commit,
   deleteBranch,
   isDirty,
   refreshWorktrees,
@@ -83,6 +84,16 @@ describe("worktree orchestration primitives", () => {
       /git branch -d/,
     );
     expect(names()).toEqual(["feature", "main"]);
+  });
+
+  it("commits in another worktree without moving the session active worktree", async () => {
+    git(repo.commonDir, "config", "user.name", "test");
+    git(repo.commonDir, "config", "user.email", "test@example.com");
+    fs.writeFileSync(path.join(repo.feature, "another.txt"), "another");
+    await commit(exec, repo.feature, "another", { all: true });
+    expect(worktrees.get()?.active).toBe(repo.main);
+    await expect(commit(exec, repo.feature, "nothing")).rejects.toThrow();
+    expect(worktrees.get()?.active).toBe(repo.main);
   });
 
   it("removeWorktree refuses the active and the default worktree", async () => {

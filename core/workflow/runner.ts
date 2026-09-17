@@ -1,10 +1,22 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
+import {
+  acquireOwnership,
+  durableDirectory,
+  ExecutionScope,
+  type Ownership,
+  scopedExec,
+} from "../execution/api.ts";
 import { type SpawnScope, withSpawnScope } from "../subagents/api.ts";
 import { abortError } from "./batch.ts";
+import { journalCheckpointStore, resumedLineage } from "./checkpoint-store.ts";
+import { type Checkpoint, createStepRunner } from "./checkpoints.ts";
 import { describeSchemaFailure, GateFailed } from "./contracts.ts";
 import {
   appendJournal,
@@ -63,8 +75,32 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     workflowsDir(ctx.cwd),
     definition.name,
   );
-  const controller = new AbortController();
-  const { signal } = controller;
+  const lineage = opts.previousJournal
+    ? resumedLineage(opts.previousJournal)
+    : (() => {
+        const lineageId = randomUUID();
+        const directory = path.join(
+          path.dirname(journalFile),
+          "lineages",
+          lineageId,
+        );
+        durableDirectory(directory);
+        return { id: lineageId, directory: fs.realpathSync(directory) };
+      })();
+  let ownership: Ownership | undefined;
+  let startupError: unknown;
+  try {
+    ownership = acquireOwnership(path.join(lineage.directory, "owner"));
+  } catch (error) {
+    startupError = error;
+  }
+  const execution = new ExecutionScope(ownership, opts.signal);
+  const { signal } = execution;
+  const ownedPi = new Proxy(pi, {
+    get(target, key) {
+      return key === "exec" ? scopedExec(execution) : Reflect.get(target, key);
+    },
+  });
   const phases = definition.phases.map((contract) => contract.title);
 
   const meta: WorkflowMetadata = {
@@ -109,6 +145,8 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     }
     record({ type: "run_end", at: now(), ...result });
     settled = true;
+    execution.close();
+    if (result.status !== "completed") execution.cancel();
     // The running-state `phase` is dropped: afterwards the sidecar names a
     // phase only when the run ended inside one, matching the result.
     const { phase: _running, ...rest } = meta;
@@ -124,7 +162,7 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
 
   function kill(): void {
     if (settled) return;
-    controller.abort();
+    execution.cancel();
     for (const handle of handles) handle.kill();
     settle({
       status: "aborted",
@@ -136,6 +174,7 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     impl: PhaseImplementation<In, Out>,
     input: Static<In>,
   ): Promise<Static<Out>> {
+    execution.assertOpen();
     const { contract } = impl;
     const { title } = contract;
     if (openPhase !== undefined) {
@@ -158,15 +197,27 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
       throw new Error(inputFailure);
     }
 
+    const phaseExecution = execution.fork();
     openPhase = title;
     meta.phase = title;
     writeMetadata(metadataFile, meta);
     record({ type: "phase_start", at: now(), title });
 
     const p: PhaseContext = {
+      scope: phaseExecution,
+      step: (definition, input, run) => {
+        phaseExecution.assertOpen();
+        return withSpawnScope(scope, () => step(definition, input, run));
+      },
       runId: id,
       phase: title,
-      pi,
+      pi: new Proxy(pi, {
+        get(target, key) {
+          return key === "exec"
+            ? scopedExec(phaseExecution)
+            : Reflect.get(target, key);
+        },
+      }),
       ctx,
       cwd,
       signal,
@@ -176,7 +227,9 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     const scope: SpawnScope = {
       runId: id,
       phase: title,
+      execution: phaseExecution,
       onSpawn: (handle, agent) => {
+        if (signal.aborted || settled) handle.kill();
         handles.push(handle);
         record({
           type: "agent",
@@ -218,6 +271,8 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
       });
       throw error;
     } finally {
+      phaseExecution.close();
+      await phaseExecution.drain();
       openPhase = undefined;
     }
   }
@@ -226,7 +281,9 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     name: string,
     check: () => Promise<GateVerdict>,
   ): Promise<void> {
-    const verdict = await check();
+    execution.assertOpen();
+    const verdict = await execution.run(execution.operationId("gate"), check);
+    execution.assertOpen();
     record({
       type: "gate",
       at: now(),
@@ -239,57 +296,111 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     }
   }
 
+  const stepStore = journalCheckpointStore(
+    path.join(lineage.directory, "checkpoints.jsonl"),
+    (checkpoint) => record({ type: "checkpoint", at: now(), checkpoint }),
+  );
+  // Read persisted checkpoints only while owning the lineage.
+  let step: ReturnType<typeof createStepRunner> = async () => {
+    throw startupError;
+  };
+  let inherited: readonly unknown[] = [];
+  if (ownership) {
+    try {
+      inherited = stepStore.read();
+      step = createStepRunner(execution, {
+        read: () => inherited,
+        write: stepStore.write,
+      });
+    } catch (error) {
+      startupError = error;
+    }
+  }
   const wf: WorkflowContext = {
+    scope: execution,
+    step,
     runId: id,
-    pi,
+    pi: ownedPi,
     ctx,
     cwd,
     signal,
-    phase,
+    phase: (impl, input) =>
+      execution.run(execution.operationId("phase"), () => phase(impl, input)),
     gate,
     log: (message) => record({ type: "log", at: now(), message }),
   };
 
   writeMetadata(metadataFile, meta);
-  record({ type: "run_start", at: now(), name: definition.name, args, phases });
+  record({
+    type: "run_start",
+    at: now(),
+    name: definition.name,
+    args,
+    phases,
+    lineage,
+  });
+  if (!startupError) {
+    for (const checkpoint of inherited)
+      record({
+        type: "checkpoint",
+        at: now(),
+        checkpoint: checkpoint as Checkpoint,
+      });
+  }
 
   const argsFailure = describeSchemaFailure(
     `args of workflow "${definition.name}"`,
     definition.args,
     args,
   );
-  if (argsFailure !== undefined) {
-    settle({ status: "failed", error: argsFailure });
+  let body: Promise<unknown> = Promise.resolve();
+  if (argsFailure !== undefined || startupError !== undefined) {
+    settle({
+      status: "failed",
+      error: argsFailure ?? errorMessage(startupError),
+    });
   } else {
     // Off the microtask queue, so the caller holds the handle before the
     // body's first synchronous step runs.
-    void Promise.resolve()
-      .then(() => definition.run(wf, args))
-      .then(
-        (value) => {
-          const resultFailure = describeSchemaFailure(
-            `result of workflow "${definition.name}"`,
-            definition.result,
-            value,
-          );
-          if (resultFailure !== undefined) {
-            settle({ status: "failed", error: resultFailure });
-            return;
-          }
-          settle({ status: "completed", value });
-        },
-        (error: unknown) => {
-          const phaseOfError =
-            lastPhaseFailure !== undefined && lastPhaseFailure.error === error
-              ? lastPhaseFailure.phase
-              : openPhase;
-          settle({
-            status: "failed",
-            error: errorMessage(error),
-            ...(phaseOfError !== undefined ? { phase: phaseOfError } : {}),
-          });
-        },
-      );
+    body = Promise.resolve()
+      .then(() => {
+        execution.assertOpen();
+        return withSpawnScope(
+          {
+            runId: id,
+            phase: "workflow",
+            execution,
+            onSpawn: (handle) => {
+              handles.push(handle);
+              if (signal.aborted || settled) handle.kill();
+            },
+          },
+          () => definition.run(wf, args),
+        );
+      })
+      .then(async (value) => {
+        const resultFailure = describeSchemaFailure(
+          `result of workflow "${definition.name}"`,
+          definition.result,
+          value,
+        );
+        if (resultFailure !== undefined) throw new Error(resultFailure);
+        execution.close();
+        await execution.drain();
+        signal.throwIfAborted();
+        settle({ status: "completed", value });
+      })
+      .catch((error: unknown) => {
+        const phaseOfError =
+          lastPhaseFailure !== undefined && lastPhaseFailure.error === error
+            ? lastPhaseFailure.phase
+            : openPhase;
+        settle({
+          status: "failed",
+          error: errorMessage(error),
+          ...(phaseOfError !== undefined ? { phase: phaseOfError } : {}),
+        });
+      });
   }
 
   // The runtime result carries `unknown`; the static one carries the schema's
@@ -297,7 +408,20 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
   const wait = (): Promise<WorkflowResult<Static<Result>>> =>
     waitPromise as Promise<WorkflowResult<Static<Result>>>;
 
-  return { id, journalFile, metadataFile, wait, kill };
+  const drainPromise = body.finally(async () => {
+    execution.close();
+    await execution.drain();
+    ownership?.release();
+    opts.signal?.removeEventListener("abort", kill);
+  });
+  // drain errors remain observable without creating an unhandled rejection.
+  void drainPromise.catch(() => {});
+  const drain = async () => {
+    await drainPromise;
+  };
+  opts.signal?.addEventListener("abort", kill, { once: true });
+  if (opts.signal?.aborted) kill();
+  return { id, journalFile, metadataFile, wait, kill, drain };
 }
 
 function errorMessage(error: unknown): string {

@@ -35,8 +35,9 @@ import type {
 const spawnedChildren = vi.hoisted(() => [] as FakeChild[]);
 
 class FakeChild {
-  pid: number | undefined = 777;
+  pid: number | undefined = undefined;
   killed = false;
+  stdin = { end: () => {}, on: () => {} };
   stdout = new EventEmitter();
   stderr = new EventEmitter();
   signals: string[] = [];
@@ -77,6 +78,21 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
+vi.mock("../../../core/execution/process.ts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../core/execution/process.ts")>();
+  return {
+    ...actual,
+    scopedExec:
+      () =>
+      async (command: string, args: string[], options?: { cwd?: string }) => {
+        currentExecCalls.push({ command, args, cwd: options?.cwd });
+        return { stdout: "ok\n", stderr: "", code: 0, killed: false };
+      },
+    assertProcessGroupStopped: () => {},
+  };
+});
+let currentExecCalls: Harness["execCalls"] = [];
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -102,6 +118,7 @@ interface Harness {
 function harness(): Harness {
   const cwd = makeTempDir();
   const execCalls: Harness["execCalls"] = [];
+  currentExecCalls = execCalls;
   const pi = {
     exec: async (
       command: string,

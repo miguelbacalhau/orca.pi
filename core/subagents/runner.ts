@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
+import { assertProcessGroupStopped, gatedCommand } from "../execution/api.ts";
 import { createTranscriber } from "./events.ts";
 import { currentSpawnScope } from "./scope.ts";
 import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
@@ -31,6 +32,10 @@ const SIGKILL_GRACE_MS = 5000;
 export interface SpawnedChild {
   pid?: number | undefined;
   killed: boolean;
+  stdin?: {
+    end(data: string): void;
+    on(event: string, listener: () => void): unknown;
+  } | null;
   stdout: NodeJS.EventEmitter | null;
   stderr: NodeJS.EventEmitter | null;
   on(event: string, listener: (...args: never[]) => void): unknown;
@@ -40,7 +45,8 @@ export interface SpawnedChild {
 export interface SpawnChildOptions {
   cwd: string;
   shell: false;
-  stdio: ["ignore", "pipe", "pipe"];
+  stdio: ["ignore" | "pipe", "pipe", "pipe"];
+  detached?: boolean;
 }
 
 export type SpawnFn = (
@@ -155,6 +161,9 @@ export function runSubagent(
   // Read once, synchronously: the scope is whatever async context the caller
   // spawned from, and it must not drift while the handle is being built.
   const scope = currentSpawnScope();
+  scope?.execution?.assertOpen();
+  if (scope?.execution && process.platform === "win32")
+    throw new Error("owned subagents require POSIX");
 
   // The store owns ids and file naming end to end; outputFile is already
   // reserved (empty) by this call, so it is only ever appended to from here on.
@@ -209,11 +218,16 @@ export function runSubagent(
 
   let child: SpawnedChild;
   try {
-    child = (deps.spawn ?? defaultSpawn)(PI_BINARY, args, {
-      cwd: childCwd,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    child = (deps.spawn ?? defaultSpawn)(
+      scope?.execution ? "/bin/sh" : PI_BINARY,
+      scope?.execution ? gatedCommand(PI_BINARY, args) : args,
+      {
+        cwd: childCwd,
+        shell: false,
+        stdio: [scope?.execution ? "pipe" : "ignore", "pipe", "pipe"],
+        ...(scope?.execution ? { detached: true } : {}),
+      },
+    );
   } catch (error) {
     // A synchronous throw (bad arguments, unusable cwd) leaves no child to
     // signal, so the handle is terminal from birth.
@@ -238,7 +252,10 @@ export function runSubagent(
   }
 
   meta.pid = child.pid ?? null;
-  writeMetadata(metadataFile, meta);
+  const closed = new Promise<void>((resolve) => {
+    child.on("close", () => resolve());
+  });
+  child.stdin?.on("error", () => {});
 
   const transcriber = createTranscriber();
   child.stdout?.on("data", (chunk: unknown) => {
@@ -262,6 +279,7 @@ export function runSubagent(
   let settled = false;
   let spawned = false;
   let killRequested = false;
+  let permitted = !scope?.execution;
   let killEscalated = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -330,7 +348,17 @@ export function runSubagent(
 
   /** Signals the child, recording an undeliverable signal in the trace. */
   function sendSignal(signal: NodeJS.Signals): boolean {
-    const delivered = child.kill(signal);
+    let delivered: boolean;
+    if (scope?.execution && child.pid && child.stdin) {
+      try {
+        process.kill(-child.pid, signal);
+        delivered = true;
+      } catch {
+        // During startup the detached group may not exist yet. If signalling
+        // also fails through the handle, retain ownership until a real close.
+        delivered = child.kill(signal);
+      }
+    } else delivered = child.kill(signal);
     if (!delivered && !settled) {
       appendLines([`[error] ${signalFailureMessage(signal, meta.pid)}`]);
     }
@@ -376,6 +404,10 @@ export function runSubagent(
   function kill(): void {
     if (settled || killRequested) return;
     killRequested = true;
+    if (!permitted && child.stdin) {
+      child.stdin.end("");
+      return;
+    }
     sendSignal("SIGTERM");
     killTimer = setTimeout(() => {
       // `child.killed` only reports that a signal was delivered, not that the
@@ -389,7 +421,29 @@ export function runSubagent(
   }
 
   const handle = { id, outputFile, metadataFile, wait, kill };
-  scope?.onSpawn(handle, definition);
+  try {
+    scope?.execution?.registerChild(
+      { id, pid: child.pid ?? null },
+      {
+        kill,
+        drain: async () => {
+          await closed;
+          assertProcessGroupStopped(scope?.execution ? child.pid : undefined);
+        },
+      },
+    );
+    writeMetadata(metadataFile, meta);
+    scope?.onSpawn(handle, definition);
+    if (scope?.execution) {
+      scope.execution.assertOpen();
+      if (!child.stdin) throw new Error("registration gate has no stdin");
+      permitted = true;
+      child.stdin.end("go\n");
+    }
+  } catch (error) {
+    kill();
+    throw error;
+  }
   return handle;
 }
 

@@ -27,6 +27,8 @@ export const POLL_INTERVAL_MS = 500;
 /** One line per journal event, in the journal's vocabulary. */
 export function describeEvent(event: JournalEvent): string {
   switch (event.type) {
+    case "checkpoint":
+      return `step ${event.checkpoint.id} ${event.checkpoint.status} (attempt ${event.checkpoint.attempt})`;
     case "run_start":
       return `run started (phases: ${event.phases.join(", ") || "none"})`;
     case "phase_start":

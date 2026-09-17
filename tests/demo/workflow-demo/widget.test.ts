@@ -185,6 +185,7 @@ describe("watchRun and hideRun", () => {
       metadataFile: path.join(cwd, "run.json"),
       wait: () => done,
       kill: () => {},
+      drain: async () => {},
     };
     return { run, journalFile, settle };
   }
