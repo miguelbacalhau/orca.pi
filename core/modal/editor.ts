@@ -687,7 +687,7 @@ class ModalEditor extends CustomEditor {
    * corners, content rows gain side gutters, and autocomplete popup rows stay
    * outside the box, indented by one column so their text lines up with the
    * box's content column. Rules retain scroll indicators while taking the
-   * mode's color; modes without a color retain the base editor's styling.
+   * active input color, or the editor theme's muted border when inactive.
    *
    * A wrapped base whose output does not start with a rule row, or holds no
    * second one, is emitted unmodified — up to two columns narrower than the
@@ -703,9 +703,7 @@ class ModalEditor extends CustomEditor {
       return rows;
     }
     const rule = (line: string) =>
-      this.modeColor === undefined
-        ? line
-        : this.inputBorder(stripTerminalSequences(line));
+      this.inputBorder(stripTerminalSequences(line));
     const pipe = this.inputBorder("│");
     const out = [
       `${this.inputBorder("╭")}${rule(top)}${this.inputBorder("╮")}`,
@@ -729,6 +727,7 @@ class ModalEditor extends CustomEditor {
   }
 
   private inputBorder(text: string): string {
+    if (!this.inputActive) return this.editorTheme.borderColor(text);
     const color = this.modeColor;
     return color === undefined
       ? this.borderColor(text)

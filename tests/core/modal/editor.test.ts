@@ -14,7 +14,6 @@ import {
   type EditorTheme,
   type OverlayHandle,
   type OverlayOptions,
-  stripTerminalSequences,
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
@@ -772,10 +771,10 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    // The mode theme replaces rule colors while leaving the body untouched.
-    expect(lines[0]).toBe(`╭────────╮ ╭${stripTerminalSequences(top)}╮`);
-    expect(lines[1]).toBe(`│ NORMAL │ │${body}│`);
-    expect(lines[2]).toBe(`╰────────╯ ╰${stripTerminalSequences(bottom)}╯`);
+    // Inactive input uses the editor theme, leaving body styling untouched.
+    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
+    expect(lines[1]).toBe(`│ NORMAL │ ${ansiDim("│")}${body}${ansiDim("│")}`);
+    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
     expect(visibleWidth(lines[0] ?? "")).toBe(80);
     expect(visibleWidth(lines[1] ?? "")).toBe(80);
   });
@@ -789,8 +788,8 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    expect(lines[0]).toBe(`╭────────╮ ╭${stripTerminalSequences(top)}╮`);
-    expect(lines[2]).toBe(`╰────────╯ ╰${stripTerminalSequences(bottom)}╯`);
+    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
+    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
     expect(visibleWidth(lines[2] ?? "")).toBe(80);
   });
 
@@ -868,8 +867,8 @@ describe("the mode box's colors", () => {
     expect(fg).toHaveBeenCalledWith("success", "╭────────╮");
     expect(fg).toHaveBeenCalledWith("success", "│ NORMAL │");
     expect(fg).toHaveBeenCalledWith("success", "╰────────╯");
-    expect(fg).toHaveBeenCalledWith("success", "─".repeat(67));
-    expect(fg).toHaveBeenCalledWith("success", "│");
+    expect(fg).not.toHaveBeenCalledWith("success", "─".repeat(67));
+    expect(fg).not.toHaveBeenCalledWith("success", "│");
     expect(inverse).not.toHaveBeenCalled();
   });
 
@@ -877,12 +876,18 @@ describe("the mode box's colors", () => {
     expect(createInsertMode().color).toBe("accent");
 
     const { editor, fg, inverse } = insertingEditor();
+    (editor as CustomEditor).focused = true;
     editor.render(80);
 
     expect(fg).toHaveBeenCalledWith("accent", "│ INSERT │");
     expect(fg).toHaveBeenCalledWith("accent", "─".repeat(67));
     expect(fg).toHaveBeenCalledWith("accent", "│");
     expect(inverse).not.toHaveBeenCalled();
+    fg.mockClear();
+    (editor as CustomEditor).focused = false;
+    editor.render(80);
+    expect(fg).not.toHaveBeenCalledWith("accent", "─".repeat(67));
+    expect(fg).not.toHaveBeenCalledWith("accent", "│");
   });
 
   it("chips a mode in whatever semantic color it declares", () => {
