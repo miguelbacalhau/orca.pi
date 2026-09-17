@@ -3,17 +3,44 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "./types.ts";
 
+// Git can enumerate another worktree before its commondir file is initialized.
+// Serialize registry reads/mutations from integration clients in this process.
+const worktreeOperations = new Map<string, Promise<string>>();
+
 /** Low-level Git operations for verified integration, independent of the session store. */
 export function integrationGit(exec: Exec, cwd: string) {
   // Retained commits and refs must survive a successful durability boundary.
   const durableArgs = ["-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync"];
-  const run = async (args: string[], directory = cwd): Promise<string> => {
+  const execute = async (
+    args: string[],
+    directory: string,
+  ): Promise<string> => {
     const result = await exec.exec("git", [...durableArgs, ...args], {
       cwd: directory,
     });
     if (result.code !== 0)
       throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
     return result.stdout.trim();
+  };
+  const run = async (args: string[], directory = cwd): Promise<string> => {
+    if (args[0] !== "worktree") return execute(args, directory);
+    const repository = fs.realpathSync(
+      path.resolve(
+        directory,
+        await execute(["rev-parse", "--git-common-dir"], directory),
+      ),
+    );
+    const previous = worktreeOperations.get(repository) ?? Promise.resolve("");
+    const operation = previous
+      .catch(() => "")
+      .then(() => execute(args, directory));
+    worktreeOperations.set(repository, operation);
+    try {
+      return await operation;
+    } finally {
+      if (worktreeOperations.get(repository) === operation)
+        worktreeOperations.delete(repository);
+    }
   };
   return {
     run,
