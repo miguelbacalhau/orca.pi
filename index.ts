@@ -4,7 +4,7 @@ import wireGit from "./core/git/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireSubagents from "./core/subagents/index.ts";
 import wireWorktree from "./core/worktree/index.ts";
-import wireFeature from "./workflows/feature/index.ts";
+import wireOrca from "./workflows/orca/index.ts";
 
 /**
  * The orca.pi extension: the one entry pi loads for this repository. Every
@@ -28,6 +28,6 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireWorktree(pi);
   wireGit(pi);
   wireFooter(pi);
-  wireFeature(pi);
+  wireOrca(pi);
   wireModal(pi);
 }

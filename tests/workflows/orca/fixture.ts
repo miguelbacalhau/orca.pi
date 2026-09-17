@@ -12,18 +12,18 @@ import {
   type RunOptions,
   type Spec,
   stages,
-} from "../../../workflows/feature/contracts.ts";
+} from "../../../workflows/orca/contracts.ts";
 import type {
   AgentRequest,
   StageRunner,
-} from "../../../workflows/feature/stage-runner.ts";
+} from "../../../workflows/orca/stage-runner.ts";
 import {
   approveBrief,
   briefDigest,
   repository,
   reserveRun,
   saveDraft,
-} from "../../../workflows/feature/store.ts";
+} from "../../../workflows/orca/store.ts";
 import { createBareRepo, exec, git } from "../../core/worktree/fixture.ts";
 
 export const content: BriefContent = {

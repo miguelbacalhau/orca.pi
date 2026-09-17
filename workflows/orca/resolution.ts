@@ -3,7 +3,8 @@ import * as path from "node:path";
 import { Type } from "typebox";
 import { ManualRecovery } from "../../core/execution/api.ts";
 import { approveDocument } from "./approval.ts";
-import { VERSION } from "./contracts.ts";
+import { type BriefContent, VERSION } from "./contracts.ts";
+import { requestCorrection } from "./resolution-ui.ts";
 import type { Runtime } from "./runtime.ts";
 import {
   atomicText,
@@ -29,15 +30,36 @@ const responseSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export interface ResolutionRequest {
+  id: string;
+  phase: "Specification" | "Planning";
+  reason: string;
+  context: unknown;
+}
+
+/** Saved evidence remains in JSON; the decision surface shows the problem and relevant scope. */
+export function resolutionProblem(
+  request: ResolutionRequest,
+  brief: BriefContent,
+): string {
+  const affected = brief.requirements.filter((requirement) =>
+    request.reason.includes(`${requirement.id}:`),
+  );
+  return [
+    request.reason.trim(),
+    ...(affected.length
+      ? ["Affected requirements", ...affected.map((r) => `${r.id}: ${r.text}`)]
+      : []),
+    "What correction or clarification should the next revision use?",
+    `Submitting retries this revision while preserving the approved brief${request.phase === "Planning" ? " and specification" : ""}. Checks and independent review still apply.`,
+  ].join("\n\n");
+}
+
 /** A human response authorizes one new revision; it never bypasses validation. */
 export async function resolveBlocker(
   runtime: Runtime,
-  request: {
-    id: string;
-    phase: "Specification" | "Planning";
-    reason: string;
-    context: unknown;
-  },
+  request: ResolutionRequest,
+  options: { direct?: boolean } = {},
 ): Promise<string> {
   const { wf, manifest } = runtime;
   const directory = path.join(manifest.directory, "resolutions");
@@ -50,8 +72,9 @@ export async function resolveBlocker(
     if (digest(readJson(file, Type.Unknown())) !== fingerprint)
       throw new ManualRecovery("Resolution request changed");
   } else writeJson(file, record);
-  const document = `# ${request.phase} needs your resolution\n\n${request.reason}\n\nProvide instructions to correct this while preserving the approved brief${request.phase === "Planning" ? " and specification" : ""}. Your answer authorizes one new revision using the pinned models and checks. The revised result must pass validation and review.\n\nChoose Resolve to enter instructions, or Pause to leave this request pending. Resume later with /feature and select ${manifest.id}.\n\n## Context\n\n\`\`\`json\n${JSON.stringify(request.context, null, 2)}\n\`\`\`\n`;
-  atomicText(markdown, document);
+  const problem = resolutionProblem(request, manifest.brief.content);
+  const document = `# ${request.phase} needs your correction\n\n${problem}`;
+  atomicText(markdown, `${document}\n`);
   if (
     !events(manifest.directory).some(
       (e) =>
@@ -103,19 +126,32 @@ export async function resolveBlocker(
     async () => {
       if (fs.existsSync(responseFile)) return readResponse();
       if (!wf.ctx.hasUI) throw new ResolutionPending(markdown);
-      const resolve = await approveDocument(
-        wf.ctx,
-        `${request.phase} needs your resolution`,
-        document,
-        { signal: wf.signal, labels: { accept: "Resolve", decline: "Pause" } },
-      );
-      wf.signal.throwIfAborted();
-      if (!resolve) throw new ResolutionPending(markdown);
-      const input = await wf.ctx.ui.input(
-        `${request.phase} problem:\n${request.reason}\n\nYour resolution (Enter authorizes a new revision; empty pauses)`,
-        "Describe the correction or clarify the requirement",
-        { signal: wf.signal },
-      );
+      let input: string | undefined;
+      if (options.direct) {
+        input = await requestCorrection(
+          wf.ctx,
+          `${request.phase}: ${manifest.brief.content.title}`,
+          problem,
+          wf.signal,
+        );
+      } else {
+        const resolve = await approveDocument(
+          wf.ctx,
+          `${request.phase} needs your resolution`,
+          document,
+          {
+            signal: wf.signal,
+            labels: { accept: "Resolve", decline: "Pause" },
+          },
+        );
+        wf.signal.throwIfAborted();
+        if (!resolve) throw new ResolutionPending(markdown);
+        input = await wf.ctx.ui.input(
+          `${request.phase} problem:\n${problem}\n\nYour resolution (Enter authorizes a new revision; empty pauses)`,
+          "Describe the correction or clarify the requirement",
+          { signal: wf.signal },
+        );
+      }
       wf.signal.throwIfAborted();
       if (!input?.trim()) throw new ResolutionPending(markdown);
       writeJson(responseFile, {

@@ -63,14 +63,15 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   Checked-out targets are refused. `bun run demo:execution` exercises all three primitives.
 
 Application workflows live in [`workflows/`](workflows/README.md). The
-[`feature` workflow](workflows/feature/README.md) registers `/feature` and the tools for
-interviewing, queueing, execution, review, integration, and recovery. Its reusable subagents
+[`Orca` workflow](workflows/orca/README.md) registers `/orca:new`, `/orca:list`,
+`/orca:retry`, and `/orca:archive` for research, interviewing, execution, review,
+integration, and recovery. Its reusable subagents
 live in [`agents/`](agents/README.md), one definition per file, and can be spawned by other callers.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, `git`, `footer`, the feature workflow, and `modal` last. There is no runtime
+then `worktree`, `git`, `footer`, the Orca workflow, and `modal` last. There is no runtime
 discovery of `core/*` or `workflows/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
@@ -107,13 +108,26 @@ bun run demo:full # launch the actual orca.pi extension
 
 `demo:full` loads this checkout as a Pi package (`-e .`), including its root `index.ts`
 extension and packaged skills, with fullscreen mode, normal sessions, and model access
-enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, and `/feature`,
-plus the git view on `g` from normal mode. Start a feature interview with
-`/feature <idea>`. The command loads saved work and workflow instructions directly
-into the main conversation; no separate skill installation or expansion is needed.
-The chat shows a short context-loaded indicator instead of the full injected text.
-Use `/feature` without arguments to review existing runs and briefs, including work
-that needs recovery.
+enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, and the Orca
+commands, plus the git view on `g` from normal mode. Start with
+`/orca:new <description>`: research and interviewing happen in the main conversation.
+Preparation remains internal until one final launch approval creates an approved
+brief and run, activates it, and starts execution. There is no approve-and-queue path.
+Once the run's base worktree is created, the session moves there automatically and
+the approved run continues from its saved checkpoint before any child agent starts.
+Use `/orca:list` to select any non-archived run across the repository's worktrees;
+selection switches the session to the run's retained base worktree and loads its
+context without starting execution. `/orca:retry` resolves supported spec or
+planning escalations on the active run. Normal drained interruptions can continue
+through the conversation; terminal implementation/integration/verification retries
+are unsupported. `/orca:archive` hides a drained run and clears selection while
+retaining its evidence. Completion does not archive automatically.
+
+Selection is scoped to the Pi session and repository; it is independent of execution
+ownership. Starting new preparation leaves existing work running. Reload, resume,
+fork and worktree changes restore and validate selection and interview context, but
+session replacement cancels and drains owned execution. Unresolved owners require
+manual recovery. See the workflow README for full recovery and archive behavior.
 
 This repository commits `.pi/extensions` as a relative symlink to `..` (the repository root), so
 running `pi` at the repository root loads the repository's own extension in place: Pi reads the

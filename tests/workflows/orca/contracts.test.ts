@@ -3,7 +3,7 @@ import {
   assertAssessment,
   reviewBlocks,
   validateSpec,
-} from "../../../workflows/feature/contracts.ts";
+} from "../../../workflows/orca/contracts.ts";
 import { content, options, spec } from "./fixture.ts";
 
 describe("feature execution contracts", () => {

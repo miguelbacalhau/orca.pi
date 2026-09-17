@@ -10,7 +10,11 @@ import {
   syncDirectory,
 } from "../../core/execution/api.ts";
 import { integrationReceiptSchema } from "../../core/integration/api.ts";
-import { type Exec, locateRepo } from "../../core/worktree/api.ts";
+import {
+  type Exec,
+  locateRepo,
+  reserveUnoccupiedTarget,
+} from "../../core/worktree/api.ts";
 import {
   type Brief,
   type BriefContent,
@@ -215,33 +219,14 @@ export function reserveRun(
     const current = loadBrief(repo, brief.id);
     if (current.reservation)
       throw new Error(
-        `Brief reserved by ${current.reservation.runId}; open /feature`,
+        `Brief reserved by ${current.reservation.runId}; open /orca:list`,
       );
     if (
       briefDigest(current) !== briefDigest(brief) ||
       current.approval?.digest !== briefDigest(brief)
     )
       throw new Error("Approved revision changed");
-    const key = id(options.slug);
-    const manifest: Manifest = {
-      version: VERSION,
-      promptVersion: VERSION,
-      id: key,
-      repository: repo.commonDir,
-      root: repo.root,
-      directory: runDir(repo, key),
-      createdAt: new Date().toISOString(),
-      brief: current,
-      briefDigest: briefDigest(current),
-      options,
-      baseCommit,
-      targetRef: `refs/heads/feature/${options.slug}`,
-      launchDigest: digest({
-        brief: briefDigest(current),
-        options,
-        baseCommit,
-      }),
-    };
+    const manifest = createManifest(repo, current, options, baseCommit);
     validate(manifestSchema, manifest, "manifest");
     // The complete reservation precedes allocation. Any interruption can reconstruct this exact run.
     writeJson(path.join(directory, "reservation.json"), manifest);
@@ -251,6 +236,35 @@ export function reserveRun(
     owner.release();
   }
 }
+function createManifest(
+  repo: Repository,
+  brief: Brief,
+  options: RunOptions,
+  baseCommit: string,
+): Manifest {
+  const key = id(options.slug);
+  const manifest: Manifest = {
+    version: VERSION,
+    promptVersion: VERSION,
+    id: key,
+    repository: repo.commonDir,
+    root: repo.root,
+    directory: runDir(repo, key),
+    createdAt: new Date().toISOString(),
+    brief,
+    briefDigest: briefDigest(brief),
+    options,
+    baseCommit,
+    targetRef: `refs/heads/feature/${options.slug}`,
+    launchDigest: digest({
+      brief: briefDigest(brief),
+      options,
+      baseCommit,
+    }),
+  };
+  return validate(manifestSchema, manifest, "manifest");
+}
+
 export function materialize(repo: Repository, manifest: Manifest): void {
   if (
     manifest.repository !== repo.commonDir ||
@@ -263,10 +277,9 @@ export function materialize(repo: Repository, manifest: Manifest): void {
     if (digest(readJson(file, manifestSchema)) !== digest(manifest))
       throw new Error("Immutable manifest changed");
   } else writeJson(file, manifest);
-  atomicText(
-    path.join(manifest.directory, "brief.md"),
-    renderBrief(manifest.brief),
-  );
+  const markdown = path.join(manifest.directory, "brief.md");
+  if (!fs.existsSync(markdown))
+    atomicText(markdown, renderBrief(manifest.brief));
 }
 export const eventSchema = Type.Object(
   {
@@ -277,7 +290,7 @@ export const eventSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export type FeatureEvent = Static<typeof eventSchema>;
+export type OrcaEvent = Static<typeof eventSchema>;
 const string = Type.String();
 const payloadSchemas: Record<string, TSchema> = {
   owner: Type.Object({ token: string }),
@@ -383,21 +396,19 @@ const payloadSchemas: Record<string, TSchema> = {
   }),
   "resolution-reopened": Type.Object({ reportDigest: string, archive: string }),
 };
-function validateEvent(value: unknown, label: string): FeatureEvent {
+function validateEvent(value: unknown, label: string): OrcaEvent {
   const entry = validate(eventSchema, value, label);
   const schema = payloadSchemas[entry.type];
-  if (!schema) throw new Error(`Corrupt feature event type: ${entry.type}`);
+  if (!schema) throw new Error(`Corrupt Orca event type: ${entry.type}`);
   validate(schema, entry.data, `${label}: ${entry.type}`);
   return entry;
 }
-export function events(directory: string): FeatureEvent[] {
+export function events(directory: string): OrcaEvent[] {
   const file = path.join(directory, "events.jsonl");
   if (!fs.existsSync(file)) return [];
   const lines = readDurableLines(file);
   if (lines.truncated)
-    throw new Error(
-      `Truncated feature journal ${file}; manual recovery required`,
-    );
+    throw new Error(`Truncated Orca journal ${file}; manual recovery required`);
   return lines.records.map((v) => validateEvent(v, file));
 }
 export function event(directory: string, type: string, data: unknown): void {
@@ -411,7 +422,7 @@ export function event(directory: string, type: string, data: unknown): void {
         type,
         data,
       },
-      "feature event",
+      "Orca event",
     ),
   );
 }
@@ -428,6 +439,7 @@ export function briefs(repo: Repository): Brief[] {
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 export function manifests(repo: Repository): Manifest[] {
+  reconcileLaunches(repo);
   // Reservations are authoritative, including crashes before the run directory existed.
   return briefs(repo)
     .filter((b) => b.reservation)
@@ -479,9 +491,7 @@ export const controlSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export function terminalEvent(
-  history: FeatureEvent[],
-): FeatureEvent | undefined {
+export function terminalEvent(history: OrcaEvent[]): OrcaEvent | undefined {
   const reopened = history.findLastIndex(
     (e) => e.type === "resolution-reopened",
   );
@@ -492,7 +502,7 @@ export function requestCancellation(manifest: Manifest): string {
   if (terminalEvent(events(manifest.directory))) return "Run already finished";
   const ownerFile = path.join(manifest.directory, "owner", "owner.jsonl");
   if (!fs.existsSync(ownerFile))
-    return "No active owner; open /feature to continue the run or inspect recovery evidence";
+    return "No active owner; open /orca:list to continue the run or inspect recovery evidence";
   const records = readDurableLines(ownerFile);
   const owner = validate(
     Type.Object(
@@ -548,7 +558,7 @@ export function view(manifest: Manifest) {
       latestOwner = validate(
         Type.Object({ type: Type.Literal("owner"), token: string }),
         evidence.records[0],
-        "feature owner",
+        "Orca owner",
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -673,4 +683,217 @@ export function view(manifest: Manifest) {
     pendingCancellation: terminal ? [] : pending.map((request) => request.id),
     outcome: terminal?.data,
   };
+}
+
+/** Internal interview state. It is never stored in briefs/ or runs/. */
+export function preparationDir(repo: Repository, key: string): string {
+  return child(repo.storage, "preparations", key);
+}
+export function loadPreparation(repo: Repository, key: string): Brief {
+  const preparation = readJson(
+    path.join(preparationDir(repo, key), "preparation.json"),
+    briefSchema,
+  );
+  if (preparation.id !== key || preparation.approval || preparation.reservation)
+    throw new Error("Invalid preparation identity");
+  return preparation;
+}
+export function savePreparation(
+  repo: Repository,
+  content: BriefContent,
+  existing?: { id: string; revision: number },
+  research?: Brief["research"],
+): Brief {
+  validate(contentSchema, content, "preparation");
+  unique(
+    content.requirements.map((r) => r.id),
+    "requirements",
+  );
+  const key = existing?.id ?? id("preparation");
+  const directory = preparationDir(repo, key);
+  const owner = acquireOwnership(`${directory}.lock`);
+  try {
+    if (fs.existsSync(path.join(directory, "launch.json")))
+      throw new Error("Preparation already launched");
+    const prior = existing ? loadPreparation(repo, key) : undefined;
+    if (prior && prior.revision !== existing?.revision)
+      throw new Error("Preparation revision changed");
+    const now = new Date().toISOString();
+    const preparation: Brief = {
+      version: VERSION,
+      id: key,
+      revision: (prior?.revision ?? 0) + 1,
+      createdAt: prior?.createdAt ?? now,
+      updatedAt: now,
+      content,
+      ...((research ?? prior?.research)
+        ? { research: research ?? prior?.research }
+        : {}),
+    };
+    writeJson(path.join(directory, "preparation.json"), preparation);
+    return preparation;
+  } finally {
+    owner.release();
+  }
+}
+const launchSchema = Type.Object(
+  {
+    version: Type.Literal(1),
+    preparationId: identifier,
+    preparationDigest: Type.String(),
+    manifest: manifestSchema,
+  },
+  { additionalProperties: false },
+);
+
+function ensureJson(file: string, value: unknown): void {
+  if (fs.existsSync(file)) {
+    if (digest(readJson(file, Type.Unknown())) !== digest(value))
+      throw new Error(`Immutable launch artifact changed: ${file}`);
+  } else writeJson(file, value);
+}
+/** launch.json is the commit record; every subsequent write is replayable. */
+export function preparationLaunch(
+  repo: Repository,
+  key: string,
+): Manifest | undefined {
+  const file = path.join(preparationDir(repo, key), "launch.json");
+  if (!fs.existsSync(file)) return undefined;
+  const launch = readJson(file, launchSchema);
+  const preparation = loadPreparation(repo, key);
+  const manifest = launch.manifest;
+  const brief = manifest.brief;
+  if (
+    launch.preparationId !== key ||
+    launch.preparationDigest !== briefDigest(preparation) ||
+    manifest.repository !== repo.commonDir ||
+    manifest.root !== repo.root ||
+    manifest.directory !== runDir(repo, manifest.id) ||
+    brief.id === key ||
+    brief.revision !== preparation.revision ||
+    digest(brief.content) !== digest(preparation.content) ||
+    digest(brief.research ?? null) !== digest(preparation.research ?? null) ||
+    brief.approval?.digest !== briefDigest(brief) ||
+    manifest.briefDigest !== briefDigest(brief) ||
+    manifest.launchDigest !==
+      digest({
+        brief: manifest.briefDigest,
+        options: manifest.options,
+        baseCommit: manifest.baseCommit,
+      })
+  )
+    throw new Error("Corrupt preparation launch identity/digest");
+  const directory = briefDir(repo, brief.id);
+  ensureJson(path.join(directory, "brief.json"), brief);
+  const markdown = path.join(directory, "brief.md");
+  if (!fs.existsSync(markdown)) atomicText(markdown, renderBrief(brief));
+  ensureJson(path.join(directory, "reservation.json"), manifest);
+  materialize(repo, manifest);
+  return manifest;
+}
+function reconcileLaunches(repo: Repository): void {
+  for (const key of directories(path.join(repo.storage, "preparations")))
+    preparationLaunch(repo, key);
+}
+/** Called only after final extension-owned approval of this exact revision and configuration. */
+export function launchPreparation(
+  repo: Repository,
+  key: string,
+  expected: string,
+  options: RunOptions,
+  baseCommit: string,
+): Manifest {
+  const replay = () => {
+    const saved = preparationLaunch(repo, key);
+    if (
+      saved &&
+      (briefDigest(loadPreparation(repo, key)) !== expected ||
+        digest(saved.options) !== digest(options) ||
+        saved.baseCommit !== baseCommit)
+    )
+      throw new Error("Launch approval changed");
+    return saved;
+  };
+  const saved = replay();
+  if (saved) return saved;
+  const directory = preparationDir(repo, key);
+  const owner = acquireOwnership(`${directory}.lock`);
+  try {
+    const existing = replay();
+    if (existing) return existing;
+    const preparation = loadPreparation(repo, key);
+    if (briefDigest(preparation) !== expected)
+      throw new Error("Preparation revision changed");
+    const brief: Brief = { ...preparation, id: id("brief") };
+    brief.approval = {
+      digest: briefDigest(brief),
+      at: new Date().toISOString(),
+    };
+    const manifest = createManifest(repo, brief, options, baseCommit);
+    writeJson(path.join(directory, "launch.json"), {
+      version: 1,
+      preparationId: key,
+      preparationDigest: expected,
+      manifest,
+    });
+    return preparationLaunch(repo, key) as Manifest;
+  } finally {
+    owner.release();
+  }
+}
+
+const metadataSchema = Type.Object(
+  {
+    version: Type.Literal(1),
+    archived: Type.Boolean(),
+    updatedAt: Type.String(),
+  },
+  { additionalProperties: false },
+);
+export function archived(manifest: Manifest): boolean {
+  const file = path.join(manifest.directory, "metadata.json");
+  return fs.existsSync(file) ? readJson(file, metadataSchema).archived : false;
+}
+
+/** Uses the same owner lock as controller startup to close archive/start races. */
+export function archiveRun(manifest: Manifest): void {
+  const owner = acquireOwnership(path.join(manifest.directory, "owner"));
+  try {
+    const history = events(manifest.directory);
+    const prior = history.findLast((entry) => entry.type === "owner");
+    if (
+      prior &&
+      !history.some(
+        (entry) =>
+          entry.type === "drained" &&
+          (entry.data as { owner: string }).owner ===
+            (prior.data as { token: string }).token,
+      )
+    )
+      throw new Error(
+        "Run has not established drain; preserve recovery evidence",
+      );
+    const lineage = history.findLast(
+      (entry) => entry.type === "workflow-lineage",
+    )?.data as { directory: string } | undefined;
+    if (lineage && fs.existsSync(path.join(lineage.directory, "owner")))
+      throw new Error(
+        "Unresolved workflow owner; establish drain before archiving",
+      );
+    const target = reserveUnoccupiedTarget(
+      manifest.repository,
+      manifest.targetRef,
+    );
+    try {
+      writeJson(path.join(manifest.directory, "metadata.json"), {
+        version: 1,
+        archived: true,
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      target.release();
+    }
+  } finally {
+    owner.release();
+  }
 }

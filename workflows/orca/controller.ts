@@ -47,6 +47,7 @@ import { ResolutionPending, resolveBlocker } from "./resolution.ts";
 import { Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
+  archived,
   atomicText,
   controlSchema,
   digest,
@@ -96,7 +97,7 @@ export const reportSchema = Type.Object(
 );
 export type Report = Static<typeof reportSchema>;
 export function renderReport(report: Report): string {
-  return `# Feature ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\nToken usage: unavailable\n`;
+  return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\nToken usage: unavailable\n`;
 }
 function saveReport(manifest: Manifest, report: Report): void {
   writeJson(path.join(manifest.directory, "report.json"), report);
@@ -136,7 +137,17 @@ export interface ControllerDeps {
   agent?: StageRunner;
   preflight?: (ctx: ExtensionContext, manifest: Manifest) => Promise<void>;
 }
-export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
+export interface StartOptions {
+  resolvePending?: boolean;
+  /** Launch only: hold before child execution until the session handoff cancels and drains this owner. */
+  onWorktreeReady?: (cwd: string, signal: AbortSignal) => Promise<void>;
+}
+export function workflow(
+  manifest: Manifest,
+  deps: ControllerDeps = {},
+  resolveRequestId?: string,
+  onWorktreeReady?: StartOptions["onWorktreeReady"],
+) {
   return defineWorkflow({
     name: "feature-v1",
     description: "Approved feature lifecycle",
@@ -232,6 +243,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         const snapshot = await runPhase(0, async () => {
           await (deps.preflight ?? validateModels)(wf.ctx, manifest);
           const cwd = await runtime.snapshot("base", manifest.baseCommit);
+          await onWorktreeReady?.(cwd, wf.signal);
           const seen = new Set<string>();
           for (const [stage, model] of Object.entries(
             manifest.options.models,
@@ -367,15 +379,19 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               const reason = assessment
                 ? assessmentReason(assessment) || String(failure)
                 : String(failure);
-              const resolution = await resolveBlocker(runtime, {
-                id: `spec-${revision}`,
-                phase: "Specification",
-                reason,
-                context: {
-                  spec: generated,
-                  ...(assessment ? { assessment } : {}),
+              const resolution = await resolveBlocker(
+                runtime,
+                {
+                  id: `spec-${revision}`,
+                  phase: "Specification",
+                  reason,
+                  context: {
+                    spec: generated,
+                    ...(assessment ? { assessment } : {}),
+                  },
                 },
-              });
+                { direct: resolveRequestId === `spec-${revision}` },
+              );
               humanResolution = resolution;
               feedback = JSON.stringify({
                 resolution,
@@ -528,12 +544,16 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                   ]
                     .filter(Boolean)
                     .join("\n\n") || String(error);
-                const resolution = await resolveBlocker(runtime, {
-                  id: `plans-${revision}`,
-                  phase: "Planning",
-                  reason,
-                  context: { spec, assessment, plans },
-                });
+                const resolution = await resolveBlocker(
+                  runtime,
+                  {
+                    id: `plans-${revision}`,
+                    phase: "Planning",
+                    reason,
+                    context: { spec, assessment, plans },
+                  },
+                  { direct: resolveRequestId === `plans-${revision}` },
+                );
                 feedback = { assessment, plans, reason, resolution };
               }
             }
@@ -713,7 +733,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             await queue.run(() => publish(runtime, key, commit, spec, plans));
           }
           if ((await runtime.git.resolve(manifest.targetRef)) !== report.commit)
-            throw new ManualRecovery("Feature tip changed after verification");
+            throw new ManualRecovery("Orca tip changed after verification");
         });
       } catch (error) {
         if (
@@ -761,9 +781,9 @@ export interface ActiveRun {
   manifest: Manifest;
   handle: WorkflowHandle<Report>;
   done: Promise<void>;
-  cancel(): void;
+  cancel(reason?: "session-handoff"): void;
 }
-export class FeatureController {
+export class OrcaController {
   readonly active = new Map<string, ActiveRun>();
   constructor(
     readonly pi: ExtensionAPI,
@@ -773,6 +793,7 @@ export class FeatureController {
     ctx: ExtensionContext,
     repo: Repository,
     manifest: Manifest,
+    options: StartOptions = {},
   ): ActiveRun {
     if (this.active.has(manifest.id))
       throw new Error("Run already owned by this session");
@@ -780,15 +801,18 @@ export class FeatureController {
     const owner = acquireOwnership(path.join(manifest.directory, "owner"));
     let access: ReturnType<typeof reserveUnoccupiedTarget>;
     try {
+      if (archived(manifest)) throw new Error("Run is archived");
       access = reserveUnoccupiedTarget(manifest.repository, manifest.targetRef);
     } catch (error) {
       owner.release();
       throw error;
     }
-    event(manifest.directory, "owner", { token: owner.token });
     let handle: WorkflowHandle<Report>;
     try {
       const history = events(manifest.directory);
+      let resolveRequestId = options.resolvePending
+        ? view(manifest).resolutions[0]?.id
+        : undefined;
       const terminal = terminalEvent(history);
       if (terminal) {
         const saved = readJson(
@@ -829,6 +853,11 @@ export class FeatureController {
             "Only specification-blocked runs with no implementation can be reopened for resolution",
           );
         const generatedData = generated.data as { key: string; digest: string };
+        if (options.resolvePending)
+          resolveRequestId ??= generatedData.key.replace(
+            "spec/revision-",
+            "spec-",
+          );
         const candidate = readJson(
           path.join(
             manifest.directory,
@@ -930,24 +959,38 @@ export class FeatureController {
             );
         }
       }
-      handle = runWorkflow(this.pi, ctx, workflow(manifest, this.deps), null, {
-        cwd: manifest.repository,
-        storageRoot: path.join(manifest.directory, "workflow"),
-        previousJournal,
-        onAllocated: (paths) => event(manifest.directory, "workflow", paths),
-        onLineage: (lineage) =>
-          event(manifest.directory, "workflow-lineage", lineage),
-      });
+      event(manifest.directory, "owner", { token: owner.token });
+      handle = runWorkflow(
+        this.pi,
+        ctx,
+        workflow(
+          manifest,
+          this.deps,
+          resolveRequestId,
+          options.onWorktreeReady,
+        ),
+        null,
+        {
+          cwd: manifest.repository,
+          storageRoot: path.join(manifest.directory, "workflow"),
+          previousJournal,
+          onAllocated: (paths) => event(manifest.directory, "workflow", paths),
+          onLineage: (lineage) =>
+            event(manifest.directory, "workflow-lineage", lineage),
+        },
+      );
     } catch (error) {
       access.release();
       owner.release();
       throw error;
     }
     let cancelling = false;
-    const cancel = () => {
+    let handingOff = false;
+    const cancel = (reason?: "session-handoff") => {
       if (cancelling) return;
       cancelling = true;
-      event(manifest.directory, "cancelling", { owner: owner.token });
+      handingOff = reason === "session-handoff";
+      event(manifest.directory, "cancelling", { owner: owner.token, reason });
       handle.kill();
     };
     const acknowledged = new Set<string>();
@@ -987,11 +1030,11 @@ export class FeatureController {
           [...this.active.values()].map((run) => view(run.manifest)),
         );
         ctx.ui.setStatus(
-          "feature",
+          "orca:execution",
           [...this.active.values()]
             .map((run) => {
               const state = view(run.manifest);
-              return `feature ${run.manifest.options.slug}: ${state.cancellation === "cancelling" ? "cancelling" : state.resolutions.length ? "awaiting your resolution" : state.phase} · ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length} delivered`;
+              return `Orca ${run.manifest.options.slug}: ${state.cancellation === "cancelling" ? "cancelling" : state.resolutions.length ? "awaiting your resolution" : state.phase} · ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length} delivered`;
             })
             .join(" · "),
         );
@@ -1033,10 +1076,12 @@ export class FeatureController {
           const pending = view(manifest).resolutions;
           ctx.ui.notify(
             result.status === "completed"
-              ? `Feature ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
-              : pending.length
-                ? `Feature needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nContinue with /feature and select ${manifest.options.slug}`
-                : `Feature interrupted: /feature and select ${manifest.id}`,
+              ? `Orca ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
+              : handingOff
+                ? "Orca worktree ready · moving session"
+                : pending.length
+                  ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca:list, then use /orca:retry`
+                  : `Orca interrupted: select ${manifest.id} with /orca:list and ask to continue`,
             "info",
           );
         } catch {
@@ -1046,7 +1091,15 @@ export class FeatureController {
         clearInterval(poll);
         this.active.delete(manifest.id);
         try {
-          ctx.ui.setStatus("feature", undefined);
+          ctx.ui.setStatus(
+            "orca:execution",
+            [...this.active.values()]
+              .map(
+                (run) =>
+                  `Orca ${run.manifest.options.slug}: ${view(run.manifest).phase}`,
+              )
+              .join(" · ") || undefined,
+          );
         } catch {
           /* observer only */
         }
@@ -1054,7 +1107,7 @@ export class FeatureController {
     })();
     void done.catch((error) => {
       try {
-        ctx.ui.notify(`Feature recovery required: ${String(error)}`, "error");
+        ctx.ui.notify(`Orca recovery required: ${String(error)}`, "error");
       } catch {
         /* observer only */
       }

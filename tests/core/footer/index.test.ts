@@ -57,6 +57,24 @@ describe("single-line footer", () => {
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });
 
+  it("renders active Orca selection alongside other executing work", () => {
+    const f = fixture();
+    f.data.getExtensionStatuses = () =>
+      new Map([
+        [
+          "orca:selection",
+          "Orca: Search · awaiting-resolution · Planning · 1 other owned run",
+        ],
+        ["orca:execution", "Orca background: Implementation · 1/2 delivered"],
+      ]);
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const text = stripTerminalSequences(footer.render(240)[0] ?? "");
+    expect(text).toContain("Orca: Search · awaiting-resolution · Planning");
+    expect(text).toContain("1 other owned run");
+    expect(text).toContain("Orca background: Implementation · 1/2 delivered");
+    footer.dispose();
+  });
+
   it("fits every terminal width, keeping the model when details do not fit", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);

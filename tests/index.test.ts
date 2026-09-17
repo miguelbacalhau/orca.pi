@@ -8,7 +8,7 @@ import { modeByName } from "../core/modal/api.ts";
 import orcaExtension from "../index.ts";
 
 describe("orca.pi extension root entry", () => {
-  it("wires subagents, worktree, git, footer, feature, then modal last", () => {
+  it("wires subagents, worktree, git, footer, orca, then modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -45,13 +45,16 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "session_start"],
-      ["registerMessageRenderer", "orca:feature-context"],
-      ["registerCommand", "feature"],
-      ["registerTool", "feature_run"],
-      ["registerTool", "feature_discover"],
-      ["registerTool", "feature_research"],
-      ["registerTool", "feature_save_draft"],
-      ["registerTool", "feature_approve"],
+      ["registerMessageRenderer", "orca:context"],
+      ["registerCommand", "orca:new"],
+      ["registerCommand", "orca:list"],
+      ["registerCommand", "orca:retry"],
+      ["registerCommand", "orca:archive"],
+      ["registerTool", "orca_run"],
+      ["registerTool", "orca_context"],
+      ["registerTool", "orca_research"],
+      ["registerTool", "orca_save_preparation"],
+      ["registerTool", "orca_launch"],
       ["on", "session_start"],
       ["on", "session_before_switch"],
       ["on", "session_before_fork"],

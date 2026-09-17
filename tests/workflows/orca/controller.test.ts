@@ -1,15 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManualRecovery } from "../../../core/execution/api.ts";
 import { currentExecutionScope } from "../../../core/subagents/api.ts";
-import { FeatureController } from "../../../workflows/feature/controller.ts";
+import { OrcaController } from "../../../workflows/orca/controller.ts";
 import {
   events,
   requestCancellation,
   view,
   writeJson,
-} from "../../../workflows/feature/store.ts";
+} from "../../../workflows/orca/store.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { approvalUI, content, fakeAgent, fixture, spec } from "./fixture.ts";
 
@@ -21,7 +21,7 @@ async function complete(
   f: Awaited<ReturnType<typeof fixture>>,
   agent = fakeAgent(),
 ) {
-  const controller = new FeatureController(f.pi, {
+  const controller = new OrcaController(f.pi, {
     agent,
     preflight: async () => {},
   });
@@ -143,7 +143,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
         );
       }
     });
-    const controller = new FeatureController(f.pi, {
+    const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
     });
@@ -180,7 +180,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
     f.ctx.ui.custom = approvalUI(() => {
       enter();
     });
-    const controller = new FeatureController(f.pi, {
+    const controller = new OrcaController(f.pi, {
       agent: fakeAgent(),
       preflight: async () => {},
     });
@@ -214,7 +214,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
     );
     expect(requestCancellation(f.manifest)).toContain("awaiting");
     expect(view(f.manifest).status).toBe("owned-or-uncertain");
-    const controller = new FeatureController(f.pi);
+    const controller = new OrcaController(f.pi);
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
       "ownership exists",
     );
@@ -266,6 +266,19 @@ describe("feature review and recovery boundaries", () => {
           path.join(request.options.cwd as string, "a.txt"),
           "partial repair\n",
         );
+        // Isolate W1's repair interruption from W2's Git publication.
+        await vi.waitFor(
+          () => {
+            expect(
+              events(f.manifest.directory).some(
+                (entry) =>
+                  entry.type === "delivered" &&
+                  (entry.data as { item: string }).item === "W2",
+              ),
+            ).toBe(true);
+          },
+          { timeout: 10000 },
+        );
         entered();
         await new Promise<void>((_resolve, reject) =>
           currentExecutionScope()?.signal.addEventListener(
@@ -276,7 +289,7 @@ describe("feature review and recovery boundaries", () => {
         );
       }
     });
-    const controller = new FeatureController(f.pi, {
+    const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
     });
@@ -480,7 +493,7 @@ describe("nested ownership recovery", () => {
   it("retains feature ownership and target exclusion when a nested operation cannot establish drain", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const controller = new FeatureController(f.pi, {
+    const controller = new OrcaController(f.pi, {
       agent: fakeAgent(),
       preflight: async () => {
         throw new ManualRecovery("nested process group still exists");
