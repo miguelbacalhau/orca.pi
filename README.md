@@ -117,9 +117,10 @@ Once the run's base worktree is created, the session moves there automatically a
 the approved run continues from its saved checkpoint before any child agent starts.
 Use `/orca:list` to select any non-archived run across the repository's worktrees;
 selection switches the session to the run's retained base worktree and loads its
-context without starting execution. `/orca:retry` resolves supported spec or
-planning escalations on the active run. Normal drained interruptions can continue
-through the conversation; terminal implementation/integration/verification retries
+context without starting execution. `/orca:retry` discusses supported spec or
+planning blockers in normal chat, explains solutions, and runs research or an audit
+when needed. An explicit instruction to apply a correction resumes the same run.
+Normal drained interruptions can continue through the conversation; terminal implementation/integration/verification retries
 are unsupported. `/orca:archive` hides a drained run and clears selection while
 retaining its evidence. Completion does not archive automatically.
 

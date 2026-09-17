@@ -21,6 +21,8 @@ import {
   briefSchema,
   contentSchema,
   identifier,
+  investigationIdentitySchema,
+  investigationRecordSchema,
   optionsSchema,
   type RunOptions,
   reviewSchema,
@@ -389,6 +391,8 @@ const payloadSchemas: Record<string, TSchema> = {
     reason: string,
     file: string,
   }),
+  "resolution-investigation-started": investigationIdentitySchema,
+  "resolution-investigated": investigationRecordSchema,
   "resolution-provided": Type.Object({
     id: string,
     response: string,

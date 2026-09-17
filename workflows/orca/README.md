@@ -31,12 +31,14 @@ run and status plus other owned work. Selection and preparation are restored fro
 the session branch at session start, revalidated against repository records.
 Missing, archived or different-repository selections cannot receive actions.
 
-`/orca:retry` opens a correction field for the active run's specification or planning
-escalation, including eligible older specification-blocked runs. The saved problem
-and affected requirements stay visible above the input; Up/Down and Page Up/Page Down
-scroll longer findings. There is no extra Resolve/Pause choice on retry. Submitting
-binds the correction to the saved request and authorizes one new revision; Escape or
-an empty answer keeps it pending. Checks, review and limits still apply.
+`/orca:retry` starts a normal chat discussion of the active run's specification or
+planning blocker, including eligible older specification-blocked runs. The assistant
+explains the problem and affected requirements, proposes corrections with tradeoffs
+and a recommendation, and automatically runs research or an independent audit when
+more evidence is needed. There is no custom correction input or Resolve/Pause dialog.
+The run stays paused during discussion. An explicit instruction such as "use the
+recommended fix and retry" binds the correction to the saved request and authorizes
+one revision. Checks, review and limits still apply.
 General retry of terminal implementation, integration or verification failures is
 unsupported. Select another run with `/orca:list` first when needed. Status,
 cancellation and continuation of drained interruptions remain available through the
@@ -49,8 +51,8 @@ manifest; absent metadata means unarchived. Completion never auto-archives. Ther
 is no restore interface in this release.
 
 The typed tools are `orca_context`, `orca_research`, `orca_save_preparation`,
-`orca_launch`, and `orca_run`. Preparation tools require the current preparation's
-explicit ID; run actions require the active run's explicit ID. Beginning preparation
+`orca_launch`, `orca_run`, `orca_investigate`, and `orca_resolve`. Preparation tools
+require the current preparation's explicit ID; run actions require the active run's explicit ID. Beginning preparation
 keeps the selected run and its execution intact. Research output and meaningful
 interview revisions are saved for restoration. Context messages and tool results
 render compact summaries while retaining full structured data for the main agent.
@@ -149,22 +151,25 @@ the base and opening a pull request remain separate user actions.
 
 ## Cancellation and recovery
 
-Specification and planning blockers open a scrollable **Resolve / Pause** dialog,
-including in `straight-through` mode. Resolve collects the user's correction while
-keeping the problem description in the input prompt. Paused-run messages and the
-main conversation also explain the pending problem before asking for action.
-The correction authorizes one new revision with the pinned models and per-stage
-attempt limits.
-The revised spec or plans must pass validation and independent review. Each additional
-failed revision asks again; an answer never waives a requirement or a failing check.
-Planning resolutions preserve the frozen spec. Changes to the approved scope or
-execution settings require a new preparation and launch approval.
+Specification and planning blockers save their evidence and leave the run
+`awaiting-resolution`, including in `straight-through` mode. Owned processes drain and
+ownership is released before the selected run opens a discussion in the main chat.
+Other sessions can select the run and use `/orca:retry`; session restoration loads
+context without starting execution or a discussion turn.
 
-Pause, an empty response, or a session without interactive UI leaves the run
-`awaiting-resolution`, drains owned processes, and releases ownership. The controller
-does not create a terminal blocked report for this state. The injected snapshot and
-`orca_run` status expose the pending findings. Use `/orca:retry` to reopen the active run's resolution request after drain. While
-the original session has the dialog open, it retains ownership and handles cancellation.
+`orca_investigate` researches codebase questions or audits rejected specifications and
+plans with the existing research/reconcile agents and pinned models. It uses read-only
+tools in an isolated snapshot of the approved base commit, includes the saved blocker
+and candidate artifacts in its prompt, and saves findings with the request digest.
+Investigation never authorizes a correction or consumes a specification/planning attempt.
+Session replacement cancels and drains investigations along with owned execution.
+
+`orca_resolve` accepts the correction explicitly chosen in chat, checks the exact active
+run, request ID and request digest under run ownership, saves the answer, and resumes
+one revision. Stale requests and conflicting answers are rejected. Each additional
+failed revision returns to discussion; an answer never waives a requirement or failing
+check. Planning resolutions preserve the frozen spec. Scope or execution-setting changes
+require a new preparation and launch approval.
 
 `resolutions/<id>.json` preserves the request and its exact context; the `.md` file
 contains the readable problem and affected requirements without the full JSON;
@@ -175,7 +180,8 @@ updated in place as corrections are generated and labeled as a draft until valid
 and review pass. `spec.json` stores the validated contract. Existing stage outputs in
 `verification/` retain the immutable data needed to reconcile checkpoints; no separate
 directory of specification candidates is created. Markdown edits do not change workflow
-inputs: provide corrections through the resolution or specification feedback dialog.
+inputs: provide blocker corrections in chat, or use the separate specification review
+checkpoint.
 The same continuation tool also recovers an older terminal specification-blocked run,
 provided it has a saved rejected candidate and no frozen execution graph or implementation.
 It archives the old report under `reports/`, records the reopening, and reuses the
@@ -236,8 +242,8 @@ start `/orca:new <two-file idea>`, research and interview, choose `review-once`,
 approve launch, approve the spec, observe two independent item agents, and inspect the
 verified deliverable/report. Select it with `/orca:list` in another session and verify
 that selection alone does not execute. Pause a spec or planning escalation, then
-resolve it with `/orca:retry`; archive only after drain. Repeat with cancellation during implementation, wait for
-drain, resume from another session and confirm prior attempts and receipts remain.
+discuss solutions with `/orca:retry` and explicitly request the chosen correction;
+archive only after drain. Repeat with cancellation during implementation, wait for drain, resume from another session and confirm prior attempts and receipts remain.
 Also exit the host abruptly and confirm recovery refuses to steal unresolved locks.
 This exercise requires configured models/auth and explicit authorization to run a
 run; installing this implementation does not launch one.

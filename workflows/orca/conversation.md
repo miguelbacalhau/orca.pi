@@ -61,13 +61,34 @@ because a run was selected or a session restored. Do not select runs conversatio
 direct the user to `/orca:list`. To start fresh work use `/orca:new <description>`.
 
 For the active run, call `orca_run` with the exact runId and the user's chosen action:
-`status`, `continue`, or `cancel`. Explain pending findings in plain language. Use
-`/orca:retry` to resolve specification or planning escalations (select the run with
-`/orca:list` first if necessary). Retry opens the correction field directly, with the
-saved problem and affected requirements visible above it. Submitting binds the answer
-to the saved request and authorizes one revision; Escape or empty input leaves it
-pending. Newly encountered blockers still offer Resolve / Pause. Every revision must pass validation and independent review; corrections
-never waive requirements, checks, or limits. Planning preserves the frozen spec.
+`status`, `continue`, or `cancel`. `/orca:retry` starts a resolution conversation for
+pending specification or planning blockers. Newly encountered blockers use this same
+chat flow after the controller drains. Never open a correction input or Resolve/Pause
+dialog. Explain what failed, why execution stopped, affected requirements, and what
+remains uncertain. Offer concrete corrections with tradeoffs and a recommendation;
+do not merely repeat the saved findings or ask the user to solve the problem.
+
+Use `orca_investigate` automatically when evidence is insufficient to explain a blocker
+or recommend a correction. Choose `research` for codebase questions and `audit` for
+independent checks of the rejected spec or plans against the approved requirements.
+Supply the exact runId, requestId and requestDigest from refreshed context, plus a
+focused question. It runs the appropriate agent with pinned models in an isolated
+read-only snapshot, saves findings for restoration, and leaves execution paused.
+Use existing findings when sufficient; avoid repeating investigations without a new
+question or missing evidence. Disclose investigation failures and remaining uncertainty.
+
+Discuss solutions in normal assistant messages and accept ordinary user replies.
+Questions, research findings, selecting a run, restoration, and `/orca:retry` alone do
+not authorize another revision. When the user explicitly chooses a correction and
+asks to apply it or retry (including "use the recommended fix and retry"), call
+`orca_resolve` with that correction and the exact runId, requestId and requestDigest.
+Do not add a duplicate confirmation dialog. The tool durably binds the correction to
+that request and starts one revision of the same run. If the request is stale, refresh
+context and explain what changed; never apply an answer to a different blocker.
+Every revision must pass validation and independent review; corrections never waive
+requirements, checks, or limits. Planning preserves the frozen spec. Further blockers
+return to discussion. Discussion history stays in the Pi session. Investigation findings
+reload with run context; accepted corrections are retained for checkpoint recovery.
 
 The same controller supports eligible older specification-blocked runs with a rejected
 candidate and no implementation. It retains manifests, workflow lineage, checkpoints,

@@ -1,17 +1,23 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { ManualRecovery } from "../../core/execution/api.ts";
-import { approveDocument } from "./approval.ts";
-import { type BriefContent, VERSION } from "./contracts.ts";
-import { requestCorrection } from "./resolution-ui.ts";
+import {
+  type BriefContent,
+  type InvestigationRecord,
+  identifier,
+  VERSION,
+  validate,
+} from "./contracts.ts";
 import type { Runtime } from "./runtime.ts";
 import {
   atomicText,
   digest,
   event,
   events,
+  type Manifest,
   readJson,
+  view,
   writeJson,
 } from "./store.ts";
 
@@ -22,7 +28,7 @@ export class ResolutionPending extends Error {
   }
 }
 
-const responseSchema = Type.Object(
+export const responseSchema = Type.Object(
   {
     requestDigest: Type.String(),
     resolution: Type.String({ minLength: 1 }),
@@ -30,11 +36,70 @@ const responseSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export interface ResolutionRequest {
-  id: string;
-  phase: "Specification" | "Planning";
-  reason: string;
-  context: unknown;
+export const requestSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    id: identifier,
+    phase: Type.Union([
+      Type.Literal("Specification"),
+      Type.Literal("Planning"),
+    ]),
+    reason: Type.String(),
+    context: Type.Unknown(),
+  },
+  { additionalProperties: false },
+);
+export type ResolutionRequest = Omit<Static<typeof requestSchema>, "version">;
+export interface ResolutionAnswer {
+  requestId: string;
+  requestDigest: string;
+  resolution: string;
+}
+
+export function pendingResolutions(manifest: Manifest) {
+  return view(manifest).resolutions.map(({ id }) => {
+    validate(identifier, id, "resolution ID");
+    const request = readJson(
+      path.join(manifest.directory, "resolutions", `${id}.json`),
+      requestSchema,
+    );
+    if (request.id !== id)
+      throw new ManualRecovery("Resolution identity changed");
+    const requestDigest = digest(request);
+    const investigations = events(manifest.directory)
+      .filter((e) => e.type === "resolution-investigated")
+      .map((e) => e.data as InvestigationRecord)
+      .filter((e) => e.requestDigest === requestDigest);
+    return { ...request, requestDigest, investigations };
+  });
+}
+
+/** Called only while holding the run owner lock. Duplicate answers never overwrite evidence. */
+export function saveResolution(
+  manifest: Manifest,
+  answer: ResolutionAnswer,
+): void {
+  const request = pendingResolutions(manifest).find(
+    (r) => r.id === answer.requestId,
+  );
+  if (!request || request.requestDigest !== answer.requestDigest)
+    throw new Error(
+      "Resolution is stale or no longer pending; refresh Orca context.",
+    );
+  if (!answer.resolution.trim()) throw new Error("A correction is required");
+  const file = path.join(
+    manifest.directory,
+    "resolutions",
+    `${request.id}.response.json`,
+  );
+  const response = {
+    requestDigest: answer.requestDigest,
+    resolution: answer.resolution.trim(),
+  };
+  if (fs.existsSync(file)) {
+    if (digest(readJson(file, responseSchema)) !== digest(response))
+      throw new Error("This request already has a different correction");
+  } else writeJson(file, response);
 }
 
 /** Saved evidence remains in JSON; the decision surface shows the problem and relevant scope. */
@@ -50,8 +115,8 @@ export function resolutionProblem(
     ...(affected.length
       ? ["Affected requirements", ...affected.map((r) => `${r.id}: ${r.text}`)]
       : []),
-    "What correction or clarification should the next revision use?",
-    `Submitting retries this revision while preserving the approved brief${request.phase === "Planning" ? " and specification" : ""}. Checks and independent review still apply.`,
+    "Discuss this blocker in the conversation. Explain its cause, affected requirements and possible corrections; investigate missing evidence before recommending a solution.",
+    `An explicit instruction to apply a correction authorizes one revision while preserving the approved brief${request.phase === "Planning" ? " and specification" : ""}. Checks and independent review still apply.`,
   ].join("\n\n");
 }
 
@@ -59,7 +124,6 @@ export function resolutionProblem(
 export async function resolveBlocker(
   runtime: Runtime,
   request: ResolutionRequest,
-  options: { direct?: boolean } = {},
 ): Promise<string> {
   const { wf, manifest } = runtime;
   const directory = path.join(manifest.directory, "resolutions");
@@ -125,40 +189,8 @@ export async function resolveBlocker(
     fingerprint,
     async () => {
       if (fs.existsSync(responseFile)) return readResponse();
-      if (!wf.ctx.hasUI) throw new ResolutionPending(markdown);
-      let input: string | undefined;
-      if (options.direct) {
-        input = await requestCorrection(
-          wf.ctx,
-          `${request.phase}: ${manifest.brief.content.title}`,
-          problem,
-          wf.signal,
-        );
-      } else {
-        const resolve = await approveDocument(
-          wf.ctx,
-          `${request.phase} needs your resolution`,
-          document,
-          {
-            signal: wf.signal,
-            labels: { accept: "Resolve", decline: "Pause" },
-          },
-        );
-        wf.signal.throwIfAborted();
-        if (!resolve) throw new ResolutionPending(markdown);
-        input = await wf.ctx.ui.input(
-          `${request.phase} problem:\n${problem}\n\nYour resolution (Enter authorizes a new revision; empty pauses)`,
-          "Describe the correction or clarify the requirement",
-          { signal: wf.signal },
-        );
-      }
       wf.signal.throwIfAborted();
-      if (!input?.trim()) throw new ResolutionPending(markdown);
-      writeJson(responseFile, {
-        requestDigest: fingerprint,
-        resolution: input.trim(),
-      });
-      return input.trim();
+      throw new ResolutionPending(markdown);
     },
   );
   if (

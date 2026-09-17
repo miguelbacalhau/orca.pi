@@ -51,6 +51,8 @@ describe("orca.pi extension root entry", () => {
       ["registerCommand", "orca:retry"],
       ["registerCommand", "orca:archive"],
       ["registerTool", "orca_run"],
+      ["registerTool", "orca_investigate"],
+      ["registerTool", "orca_resolve"],
       ["registerTool", "orca_context"],
       ["registerTool", "orca_research"],
       ["registerTool", "orca_save_preparation"],

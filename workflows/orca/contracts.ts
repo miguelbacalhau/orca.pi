@@ -32,6 +32,39 @@ export const modelSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export const investigationSchema = Type.Object({
+  explanation: Type.String(),
+  evidence: Type.Array(Type.String()),
+  solutions: Type.Array(
+    Type.Object({ correction: Type.String(), tradeoffs: Type.String() }),
+  ),
+  recommendation: Type.String(),
+  unknowns: Type.Array(Type.String()),
+});
+export const investigationIdentitySchema = Type.Object({
+  runId: identifier,
+  requestId: identifier,
+  requestDigest: text,
+  kind: Type.Union([Type.Literal("research"), Type.Literal("audit")]),
+  question: text,
+  commit: text,
+  cwd: text,
+  model: modelSchema,
+});
+export const investigationRecordSchema = Type.Union([
+  Type.Object({
+    ...investigationIdentitySchema.properties,
+    status: Type.Literal("completed"),
+    findings: investigationSchema,
+  }),
+  Type.Object({
+    ...investigationIdentitySchema.properties,
+    status: Type.Literal("failed"),
+    error: Type.String(),
+  }),
+]);
+export type InvestigationRecord = Static<typeof investigationRecordSchema>;
+
 export const stages = [
   "research",
   "spec",

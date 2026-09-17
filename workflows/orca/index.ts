@@ -39,6 +39,7 @@ import {
   renderReport,
   reportSchema,
 } from "./controller.ts";
+import { investigateResolution } from "./investigation.ts";
 import {
   bindHandoffs,
   createHandoff,
@@ -47,6 +48,7 @@ import {
   handoffCommand,
   handoffToken,
 } from "./launch-handoff.ts";
+import { pendingResolutions } from "./resolution.ts";
 import { validateModels } from "./runtime.ts";
 import {
   activeRun,
@@ -179,7 +181,13 @@ export default function orcaExtension(
   pi: ExtensionAPI,
   deps: ControllerDeps = {},
 ): void {
-  const controller = new OrcaController(pi, deps);
+  const controller = new OrcaController(pi, {
+    ...deps,
+    onResolution: (ctx, repo, manifest) => {
+      if (activeRun(ctx, repo)?.id === manifest.id)
+        discussResolution(ctx, repo);
+    },
+  });
   const researchScopes = new Set<ExecutionScope>();
   const launchHandoffs = new Set<string>();
   let currentRepo: Repository | undefined;
@@ -217,6 +225,7 @@ export default function orcaExtension(
         ? {
             manifest: active,
             progress: view(active),
+            resolutions: pendingResolutions(active),
             report: fs.existsSync(path.join(active.directory, "report.json"))
               ? readJson(
                   path.join(active.directory, "report.json"),
@@ -264,6 +273,14 @@ export default function orcaExtension(
       triggerTurn,
       deliverAs: "followUp",
     });
+  const discussResolution = (ctx: ExtensionContext, repo: Repository) =>
+    loadContext(
+      ctx,
+      repo,
+      "Discuss the active run's pending blocker in normal chat. Explain the problem and affected requirements, investigate with orca_investigate when evidence is insufficient, and propose concrete solutions with tradeoffs and a recommendation. Keep execution paused until the user explicitly chooses a correction and asks to retry. Use orca_resolve for that exact request; do not open a correction dialog.",
+      true,
+      "Orca blocker · discussing solutions",
+    );
   pi.registerMessageRenderer<{ summary: string }>(
     "orca:context",
     (message, _options, theme) =>
@@ -487,7 +504,7 @@ export default function orcaExtension(
   });
   pi.registerCommand("orca:retry", {
     description:
-      "Resolve a specification or planning escalation on the active run",
+      "Discuss a specification or planning blocker and possible solutions in chat",
     handler: async (_args, ctx) => {
       const repo = await getRepo(ctx);
       const run = activeRun(ctx, repo);
@@ -511,9 +528,15 @@ export default function orcaExtension(
         );
         return;
       }
-      requireUI(ctx);
       try {
-        controller.start(ctx, repo, run, { resolvePending: true });
+        if (state.owned)
+          throw new Error(
+            "Run ownership exists; wait for it to drain before retry discussion.",
+          );
+        if (olderSpecBlock) {
+          // Replay the saved rejected candidate into a pending request, without a new revision.
+          await controller.start(ctx, repo, run).done;
+        } else discussResolution(ctx, repo);
       } catch (error) {
         ctx.ui.notify(`Orca retry could not start: ${String(error)}`, "error");
       }
@@ -604,7 +627,83 @@ export default function orcaExtension(
           renderReport(report),
         );
       const run = view(manifest);
-      return result({ run, report }, runSummary(run));
+      return result(
+        { run, report, resolutions: pendingResolutions(manifest) },
+        runSummary(run),
+      );
+    },
+  });
+  pi.registerTool({
+    name: "orca_investigate",
+    label: "Investigate Orca blocker",
+    ...toolPresentation("Investigate Orca blocker"),
+    description:
+      "Run a research agent for codebase questions or an independent audit agent for spec/plan coverage. Use automatically when evidence is insufficient to explain a pending blocker or recommend corrections. Saves findings without resuming execution or approving a correction.",
+    parameters: Type.Object(
+      {
+        runId: identifier,
+        requestId: identifier,
+        requestDigest: Type.String({ minLength: 1 }),
+        kind: Type.Union([Type.Literal("research"), Type.Literal("audit")]),
+        question: Type.String({ minLength: 1 }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      const repo = await getRepo(ctx);
+      const manifest = activeRun(ctx, repo);
+      if (!manifest || manifest.id !== params.runId)
+        throw new Error("Run is not active. Select it with /orca:list.");
+      const investigation = await investigateResolution(
+        ctx,
+        repo,
+        manifest,
+        params,
+        deps.agent ?? stageRunner(ctx),
+        researchScopes,
+        signal,
+      );
+      return result(
+        investigation,
+        `Orca ${params.kind} ${investigation.status} · findings saved`,
+      );
+    },
+  });
+  pi.registerTool({
+    name: "orca_resolve",
+    label: "Apply Orca correction",
+    ...toolPresentation("Apply Orca correction"),
+    description:
+      "Save the correction explicitly chosen by the user in chat and authorize one revision of the exact pending blocker. Call only after the user asks to apply it and retry; questions, investigation findings and /orca:retry alone are not authorization. Preserves the approved brief, frozen planning spec, validation, review and limits.",
+    parameters: Type.Object(
+      {
+        runId: identifier,
+        requestId: identifier,
+        requestDigest: Type.String({ minLength: 1 }),
+        resolution: Type.String({ minLength: 1 }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const manifest = activeRun(ctx, repo);
+      if (!manifest || manifest.id !== params.runId)
+        throw new Error("Run is not active. Select it with /orca:list.");
+      if (view(manifest).status === "finished")
+        throw new Error("No eligible pending resolution");
+      controller.start(ctx, repo, manifest, {
+        resolution: {
+          requestId: params.requestId,
+          requestDigest: params.requestDigest,
+          resolution: params.resolution,
+        },
+      });
+      refresh(ctx, repo);
+      return result(
+        { runId: manifest.id, requestId: params.requestId, status: "started" },
+        "Orca correction saved · revision started",
+      );
     },
   });
   pi.registerTool({

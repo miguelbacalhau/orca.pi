@@ -8,8 +8,10 @@ import {
   type Report,
 } from "../../../workflows/orca/controller.ts";
 import {
+  pendingResolutions,
   ResolutionPending,
   resolveBlocker,
+  saveResolution,
 } from "../../../workflows/orca/resolution.ts";
 import type { Runtime } from "../../../workflows/orca/runtime.ts";
 import {
@@ -20,7 +22,7 @@ import {
   view,
   writeJson,
 } from "../../../workflows/orca/store.ts";
-import { approvalUI, content, fakeAgent, fixture, spec } from "./fixture.ts";
+import { content, fakeAgent, fixture, spec } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -36,120 +38,113 @@ const rejected = {
 };
 const input = "Record all spawn roots durably and test discovery after reload.";
 
+function correction(
+  f: Awaited<ReturnType<typeof fixture>>,
+  resolution = input,
+) {
+  const request = pendingResolutions(f.manifest)[0];
+  if (!request) throw new Error("No pending resolution");
+  return {
+    requestId: request.id,
+    requestDigest: request.requestDigest,
+    resolution,
+  };
+}
+
 describe("human resolution of feature contract blockers", () => {
   it.each(["Specification", "Planning"] as const)(
-    "retry shows the %s problem and accepts a correction directly",
+    "persists the %s blocker without opening UI, then consumes the conversational correction",
     async (phase) => {
       const f = await fixture();
       cleanups.push(f.bare.cleanup);
-      const reason =
-        "R1: Agents in custom storage can disappear after reload. Persist their locations.";
+      f.ctx.ui.input = vi.fn();
+      f.ctx.ui.custom = vi.fn();
+      const step: StepRunner = async (_definition, value, run) =>
+        run({} as never, value);
+      const runtime = {
+        manifest: f.manifest,
+        wf: { ctx: f.ctx, step, signal: new AbortController().signal },
+      } as unknown as Runtime;
       const request = {
         id: "retry-0",
         phase,
-        reason,
-        context: { spec: spec(), largeInternalContext: "Do not show raw JSON" },
+        reason: "R1: Missing durable discovery",
+        context: { spec: spec() },
       };
-      f.ctx.ui.input = vi.fn(async () => {
-        throw new Error("Unexpected second input dialog");
-      });
-      f.ctx.ui.custom = vi.fn(
-        approvalUI((component) => {
-          const text = component.render(100).join("\n");
-          expect(text).toContain(
-            "Agents in custom storage can disappear after reload.",
-          );
-          expect(text).toContain(content.requirements[0].text);
-          expect(text).toContain("Your correction");
-          expect(text).not.toMatch(
-            /Resolve|Pause|largeInternalContext|```json/,
-          );
-          component.handleInput?.(input);
-          component.handleInput?.("\r");
-        }),
-      ) as typeof f.ctx.ui.custom;
-      const step: StepRunner = async (_definition, value, run) =>
-        run({} as never, value);
-      const runtime = {
-        manifest: f.manifest,
-        wf: { ctx: f.ctx, step, signal: new AbortController().signal },
-      } as unknown as Runtime;
-      await expect(
-        resolveBlocker(runtime, request, { direct: true }),
-      ).resolves.toBe(input);
-      expect(f.ctx.ui.custom).toHaveBeenCalledOnce();
-      expect(f.ctx.ui.input).not.toHaveBeenCalled();
-      const directory = path.join(f.manifest.directory, "resolutions");
-      expect(
-        JSON.parse(
-          fs.readFileSync(path.join(directory, "retry-0.json"), "utf8"),
-        ),
-      ).toEqual({ version: 1, ...request });
-      expect(
-        JSON.parse(
-          fs.readFileSync(
-            path.join(directory, "retry-0.response.json"),
-            "utf8",
-          ),
-        ),
-      ).toEqual({
-        requestDigest: digest({ version: 1, ...request }),
-        resolution: input,
-      });
-      expect(
-        fs.readFileSync(path.join(directory, "retry-0.md"), "utf8"),
-      ).not.toContain("largeInternalContext");
-      await expect(
-        resolveBlocker(runtime, request, { direct: true }),
-      ).resolves.toBe(input);
-      expect(f.ctx.ui.custom).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(["\u001b", "\r"])(
-    "retry cancellation or empty input preserves the pending request",
-    async (key) => {
-      const f = await fixture();
-      cleanups.push(f.bare.cleanup);
-      f.ctx.ui.custom = approvalUI((component) => component.handleInput?.(key));
-      const step: StepRunner = async (_definition, value, run) =>
-        run({} as never, value);
-      const runtime = {
-        manifest: f.manifest,
-        wf: { ctx: f.ctx, step, signal: new AbortController().signal },
-      } as unknown as Runtime;
-      await expect(
-        resolveBlocker(
-          runtime,
-          {
-            id: "spec-0",
-            phase: "Specification",
-            reason: "Missing discovery",
-            context: rejected,
-          },
-          { direct: true },
-        ),
-      ).rejects.toBeInstanceOf(ResolutionPending);
+      await expect(resolveBlocker(runtime, request)).rejects.toBeInstanceOf(
+        ResolutionPending,
+      );
+      const [pending] = pendingResolutions(f.manifest);
+      expect(pending.context).toEqual(request.context);
+      expect(pending.requestDigest).toBe(digest({ version: 1, ...request }));
       expect(view(f.manifest).resolutions).toHaveLength(1);
+      const answer = {
+        requestId: pending.id,
+        requestDigest: pending.requestDigest,
+        resolution: input,
+      };
+      expect(() =>
+        saveResolution(f.manifest, { ...answer, requestDigest: "stale" }),
+      ).toThrow("stale");
+      expect(() =>
+        saveResolution(f.manifest, { ...answer, resolution: " " }),
+      ).toThrow("required");
+      saveResolution(f.manifest, answer);
+      saveResolution(f.manifest, answer);
+      expect(() =>
+        saveResolution(f.manifest, { ...answer, resolution: "different" }),
+      ).toThrow("different correction");
+      await expect(resolveBlocker(runtime, request)).resolves.toBe(input);
+      expect(view(f.manifest).resolutions).toEqual([]);
+      expect(() => saveResolution(f.manifest, answer)).toThrow(
+        "no longer pending",
+      );
+      expect(f.ctx.ui.input).not.toHaveBeenCalled();
+      expect(f.ctx.ui.custom).not.toHaveBeenCalled();
       expect(
-        fs.existsSync(
-          path.join(f.manifest.directory, "resolutions/spec-0.response.json"),
+        fs.readFileSync(
+          path.join(f.manifest.directory, "resolutions/retry-0.md"),
+          "utf8",
         ),
-      ).toBe(false);
+      ).toContain(content.requirements[0].text);
+      await expect(
+        resolveBlocker(runtime, { ...request, reason: "Changed" }),
+      ).rejects.toThrow("Resolution request changed");
     },
   );
 
   it("reuses an answer saved before its checkpoint could acknowledge completion", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    f.ctx.ui.input = vi.fn(async () => input);
-    let interrupted = false;
-    const step: StepRunner = async (definition, value, run) => {
-      if (!interrupted) {
-        interrupted = true;
-        await run({} as never, value);
-        throw new Error("Lost checkpoint acknowledgment");
-      }
+    const direct: StepRunner = async (_definition, value, run) =>
+      run({} as never, value);
+    const runtime = {
+      manifest: f.manifest,
+      wf: { ctx: f.ctx, step: direct, signal: new AbortController().signal },
+    } as unknown as Runtime;
+    const request = {
+      id: "spec-0",
+      phase: "Specification" as const,
+      reason: "Missing discovery",
+      context: rejected,
+    };
+    await expect(resolveBlocker(runtime, request)).rejects.toBeInstanceOf(
+      ResolutionPending,
+    );
+    saveResolution(f.manifest, correction(f));
+    runtime.wf.step = async (_definition, value, run) => {
+      await run({} as never, value);
+      throw new Error("Lost checkpoint acknowledgment");
+    };
+    await expect(resolveBlocker(runtime, request)).rejects.toThrow(
+      "Lost checkpoint acknowledgment",
+    );
+    expect(
+      events(f.manifest.directory).some(
+        (e) => e.type === "resolution-provided",
+      ),
+    ).toBe(false);
+    runtime.wf.step = async (definition, value) => {
       if (definition.recovery?.kind !== "reconcile")
         throw new Error("Expected reconciliation");
       const decision = await definition.recovery.reconcile({} as never, value, {
@@ -163,30 +158,8 @@ describe("human resolution of feature contract blockers", () => {
         throw new Error("Answer was not recovered");
       return decision.value;
     };
-    const runtime = {
-      manifest: f.manifest,
-      wf: { ctx: f.ctx, step, signal: new AbortController().signal },
-    } as unknown as Runtime;
-    const request = {
-      id: "spec-0",
-      phase: "Specification" as const,
-      reason: "Missing discovery",
-      context: rejected,
-    };
-    await expect(resolveBlocker(runtime, request)).rejects.toThrow(
-      "Lost checkpoint acknowledgment",
-    );
-    expect(
-      events(f.manifest.directory).some(
-        (e) => e.type === "resolution-provided",
-      ),
-    ).toBe(false);
     await expect(resolveBlocker(runtime, request)).resolves.toBe(input);
-    expect(f.ctx.ui.input).toHaveBeenCalledOnce();
     expect(view(f.manifest).resolutions).toEqual([]);
-    await expect(
-      resolveBlocker(runtime, { ...request, reason: "Changed request" }),
-    ).rejects.toThrow("Resolution request changed");
   });
 
   it("resumes a legacy spec-blocked report without discarding its checkpoints", async () => {
@@ -230,20 +203,15 @@ describe("human resolution of feature contract blockers", () => {
       report: path.join(f.manifest.directory, "report.md"),
     });
     expect(view(f.manifest).status).toBe("finished");
-    const correction = vi.fn(
-      approvalUI((component) => {
-        expect(component.render(120).join("\n")).toContain("Your correction");
-        component.handleInput?.(input);
-        component.handleInput?.("\r");
-      }),
-    );
-    f.ctx.ui.custom = correction as typeof f.ctx.ui.custom;
-    const reopened = controller.start(f.ctx, f.repo, f.manifest, {
-      resolvePending: true,
-    });
-    const result = await reopened.handle.wait();
+    const reopened = controller.start(f.ctx, f.repo, f.manifest);
     await reopened.done;
-    expect(correction).toHaveBeenCalledOnce();
+    expect(view(f.manifest).status).toBe("awaiting-resolution");
+    expect(generated).toBe(1);
+    const resumed = controller.start(f.ctx, f.repo, f.manifest, {
+      resolution: correction(f),
+    });
+    const result = await resumed.handle.wait();
+    await resumed.done;
     expect(result, JSON.stringify(result)).toMatchObject({
       status: "completed",
       value: { status: "complete" },
@@ -274,17 +242,8 @@ describe("human resolution of feature contract blockers", () => {
     cleanups.push(f.bare.cleanup);
     let generated = 0;
     let reviewed = 0;
-    f.ctx.ui.input = vi.fn(async (title: string) => {
-      expect(title).toContain(rejected.blockers[0]);
-      expect(title).toContain(rejected.coverage[0].evidence);
-      const current = fs.readFileSync(
-        path.join(f.manifest.directory, "spec.md"),
-        "utf8",
-      );
-      expect(current).toContain("Draft — pending validation and review");
-      expect(current).toContain(`Correction ${generated}`);
-      return input;
-    });
+    f.ctx.ui.input = vi.fn();
+    f.ctx.ui.custom = vi.fn();
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
@@ -305,7 +264,23 @@ describe("human resolution of feature contract blockers", () => {
         if (request.stage === "implement") expect(reviewed).toBe(3);
       }),
     });
-    const run = controller.start(f.ctx, f.repo, f.manifest);
+    let run = controller.start(f.ctx, f.repo, f.manifest);
+    for (let revision = 0; revision < 2; revision++) {
+      await run.done;
+      expect(generated).toBe(revision + 1);
+      expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(
+        false,
+      );
+      const current = fs.readFileSync(
+        path.join(f.manifest.directory, "spec.md"),
+        "utf8",
+      );
+      expect(current).toContain("Draft — pending validation and review");
+      expect(current).toContain(`Correction ${generated}`);
+      run = controller.start(f.ctx, f.repo, f.manifest, {
+        resolution: correction(f),
+      });
+    }
     const result = await run.handle.wait();
     await run.done;
     expect(result, JSON.stringify(result)).toMatchObject({
@@ -321,7 +296,8 @@ describe("human resolution of feature contract blockers", () => {
     expect(current).not.toContain("Correction 2");
     expect(current).not.toContain("Draft — pending validation and review");
     expect(fs.existsSync(path.join(f.manifest.directory, "specs"))).toBe(false);
-    expect(f.ctx.ui.input).toHaveBeenCalledTimes(2);
+    expect(f.ctx.ui.input).not.toHaveBeenCalled();
+    expect(f.ctx.ui.custom).not.toHaveBeenCalled();
     expect(view(f.manifest).resolutions).toEqual([]);
     const history = events(f.manifest.directory);
     expect(
@@ -344,9 +320,7 @@ describe("human resolution of feature contract blockers", () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const notify = vi.spyOn(f.ctx.ui, "notify");
-    f.ctx.ui.custom = approvalUI((component) =>
-      component.handleInput?.("\u001b"),
-    );
+    f.ctx.ui.custom = vi.fn();
     const answers = vi.fn(async () => input);
     f.ctx.ui.input = answers;
     let generated = 0;
@@ -393,12 +367,13 @@ describe("human resolution of feature contract blockers", () => {
     expect(
       events(f.manifest.directory).some((e) => e.type === "terminal"),
     ).toBe(false);
-    f.ctx.ui.custom = approvalUI();
-    const second = controller.start(f.ctx, f.repo, f.manifest);
+    const second = controller.start(f.ctx, f.repo, f.manifest, {
+      resolution: correction(f),
+    });
     await entered;
     second.cancel();
     await second.done;
-    expect(answers).toHaveBeenCalledOnce();
+    expect(answers).not.toHaveBeenCalled();
     expect(view(f.manifest).resolutions).toEqual([]);
     f.ctx.ui.input = async () => {
       throw new Error("Must reuse the saved answer");
@@ -412,7 +387,7 @@ describe("human resolution of feature contract blockers", () => {
     });
     expect(generated).toBe(3); // original, interrupted revision, resumed revision
     expect(reviewed).toBe(2);
-    expect(answers).toHaveBeenCalledOnce();
+    expect(answers).not.toHaveBeenCalled();
     expect(
       events(f.manifest.directory).filter(
         (e) => e.type === "resolution-required",
@@ -439,9 +414,12 @@ describe("human resolution of feature contract blockers", () => {
     await paused.done;
     expect(view(f.manifest).status).toBe("awaiting-resolution");
     expect(calls).toBe(8); // two items, two revisions, two stage attempts
-    f.ctx.ui.input = async () =>
-      "Service restored; retry the plans against the same spec.";
-    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    const resumed = controller.start(f.ctx, f.repo, f.manifest, {
+      resolution: correction(
+        f,
+        "Service restored; retry the plans against the same spec.",
+      ),
+    });
     const result = await resumed.handle.wait();
     await resumed.done;
     expect(result, JSON.stringify(result)).toMatchObject({
@@ -476,19 +454,31 @@ describe("human resolution of feature contract blockers", () => {
         if (request.stage === "implement") expect(planned).toBe(6);
       }),
     });
-    const run = controller.start(f.ctx, f.repo, f.manifest);
+    const paused = controller.start(f.ctx, f.repo, f.manifest);
+    await paused.done;
+    const frozen = fs.readFileSync(
+      path.join(f.manifest.directory, "spec.json"),
+      "utf8",
+    );
+    expect(pendingResolutions(f.manifest)[0].reason).toContain(
+      "W1: Interface needs clarification",
+    );
+    const run = controller.start(f.ctx, f.repo, f.manifest, {
+      resolution: correction(
+        f,
+        "Clarify the existing interfaces without changing the spec.",
+      ),
+    });
     const result = await run.handle.wait();
     await run.done;
+    expect(
+      fs.readFileSync(path.join(f.manifest.directory, "spec.json"), "utf8"),
+    ).toBe(frozen);
     expect(result, JSON.stringify(result)).toMatchObject({
       status: "completed",
       value: { status: "complete" },
     });
-    expect(f.ctx.ui.input).toHaveBeenCalledOnce();
-    expect(f.ctx.ui.input).toHaveBeenCalledWith(
-      expect.stringContaining("W1: Interface needs clarification"),
-      expect.any(String),
-      expect.any(Object),
-    );
+    expect(f.ctx.ui.input).not.toHaveBeenCalled();
     expect(
       events(f.manifest.directory).find((e) => e.type === "resolution-required")
         ?.data,

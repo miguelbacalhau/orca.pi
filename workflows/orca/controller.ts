@@ -43,7 +43,12 @@ import {
   reviewAndCommit,
   verifyReceipt,
 } from "./pipeline.ts";
-import { ResolutionPending, resolveBlocker } from "./resolution.ts";
+import {
+  type ResolutionAnswer,
+  ResolutionPending,
+  resolveBlocker,
+  saveResolution,
+} from "./resolution.ts";
 import { Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
@@ -136,16 +141,20 @@ const plansSchema = Type.Array(
 export interface ControllerDeps {
   agent?: StageRunner;
   preflight?: (ctx: ExtensionContext, manifest: Manifest) => Promise<void>;
+  onResolution?: (
+    ctx: ExtensionContext,
+    repo: Repository,
+    manifest: Manifest,
+  ) => void;
 }
 export interface StartOptions {
-  resolvePending?: boolean;
+  resolution?: ResolutionAnswer;
   /** Launch only: hold before child execution until the session handoff cancels and drains this owner. */
   onWorktreeReady?: (cwd: string, signal: AbortSignal) => Promise<void>;
 }
 export function workflow(
   manifest: Manifest,
   deps: ControllerDeps = {},
-  resolveRequestId?: string,
   onWorktreeReady?: StartOptions["onWorktreeReady"],
 ) {
   return defineWorkflow({
@@ -379,19 +388,15 @@ export function workflow(
               const reason = assessment
                 ? assessmentReason(assessment) || String(failure)
                 : String(failure);
-              const resolution = await resolveBlocker(
-                runtime,
-                {
-                  id: `spec-${revision}`,
-                  phase: "Specification",
-                  reason,
-                  context: {
-                    spec: generated,
-                    ...(assessment ? { assessment } : {}),
-                  },
+              const resolution = await resolveBlocker(runtime, {
+                id: `spec-${revision}`,
+                phase: "Specification",
+                reason,
+                context: {
+                  spec: generated,
+                  ...(assessment ? { assessment } : {}),
                 },
-                { direct: resolveRequestId === `spec-${revision}` },
-              );
+              });
               humanResolution = resolution;
               feedback = JSON.stringify({
                 resolution,
@@ -544,16 +549,12 @@ export function workflow(
                   ]
                     .filter(Boolean)
                     .join("\n\n") || String(error);
-                const resolution = await resolveBlocker(
-                  runtime,
-                  {
-                    id: `plans-${revision}`,
-                    phase: "Planning",
-                    reason,
-                    context: { spec, assessment, plans },
-                  },
-                  { direct: resolveRequestId === `plans-${revision}` },
-                );
+                const resolution = await resolveBlocker(runtime, {
+                  id: `plans-${revision}`,
+                  phase: "Planning",
+                  reason,
+                  context: { spec, assessment, plans },
+                });
                 feedback = { assessment, plans, reason, resolution };
               }
             }
@@ -810,9 +811,6 @@ export class OrcaController {
     let handle: WorkflowHandle<Report>;
     try {
       const history = events(manifest.directory);
-      let resolveRequestId = options.resolvePending
-        ? view(manifest).resolutions[0]?.id
-        : undefined;
       const terminal = terminalEvent(history);
       if (terminal) {
         const saved = readJson(
@@ -853,11 +851,6 @@ export class OrcaController {
             "Only specification-blocked runs with no implementation can be reopened for resolution",
           );
         const generatedData = generated.data as { key: string; digest: string };
-        if (options.resolvePending)
-          resolveRequestId ??= generatedData.key.replace(
-            "spec/revision-",
-            "spec-",
-          );
         const candidate = readJson(
           path.join(
             manifest.directory,
@@ -959,16 +952,12 @@ export class OrcaController {
             );
         }
       }
+      if (options.resolution) saveResolution(manifest, options.resolution);
       event(manifest.directory, "owner", { token: owner.token });
       handle = runWorkflow(
         this.pi,
         ctx,
-        workflow(
-          manifest,
-          this.deps,
-          resolveRequestId,
-          options.onWorktreeReady,
-        ),
+        workflow(manifest, this.deps, options.onWorktreeReady),
         null,
         {
           cwd: manifest.repository,
@@ -1090,6 +1079,17 @@ export class OrcaController {
       } finally {
         clearInterval(poll);
         this.active.delete(manifest.id);
+        if (
+          !cancelling &&
+          !fs.existsSync(path.join(manifest.directory, "owner")) &&
+          view(manifest).resolutions.length
+        ) {
+          try {
+            this.deps.onResolution?.(ctx, repo, manifest);
+          } catch {
+            /* observer only */
+          }
+        }
         try {
           ctx.ui.setStatus(
             "orca:execution",
