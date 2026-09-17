@@ -109,8 +109,11 @@ bun run demo:full # launch the actual orca.pi extension
 extension and packaged skills, with fullscreen mode, normal sessions, and model access
 enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, and `/feature`,
 plus the git view on `g` from normal mode. Start a feature interview with
-`/skill:feature <idea>`. Loading only `-e index.ts` omits the packaged skills; Pi passes
-unknown skill commands through to the model as plain text.
+`/feature <idea>`. The command loads saved work and workflow instructions directly
+into the main conversation; no separate skill installation or expansion is needed.
+The chat shows a short context-loaded indicator instead of the full injected text.
+Use `/feature` without arguments to review existing runs and briefs, including work
+that needs recovery.
 
 This repository commits `.pi/extensions` as a relative symlink to `..` (the repository root), so
 running `pi` at the repository root loads the repository's own extension in place: Pi reads the

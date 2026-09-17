@@ -215,7 +215,7 @@ export function reserveRun(
     const current = loadBrief(repo, brief.id);
     if (current.reservation)
       throw new Error(
-        `Brief reserved by ${current.reservation.runId}; use /feature resume`,
+        `Brief reserved by ${current.reservation.runId}; open /feature`,
       );
     if (
       briefDigest(current) !== briefDigest(brief) ||
@@ -291,7 +291,7 @@ const payloadSchemas: Record<string, TSchema> = {
   phase: Type.Object({ phase: string }),
   "spec-intent": Type.Object({
     digest: string,
-    revision: Type.Integer({ minimum: 0, maximum: 1 }),
+    revision: Type.Integer({ minimum: 0 }),
   }),
   contract: Type.Object({
     digest: string,
@@ -370,6 +370,18 @@ const payloadSchemas: Record<string, TSchema> = {
     status: Type.Union([Type.Literal("failed"), Type.Literal("aborted")]),
   }),
   "report-ready": Type.Object({ digest: string }),
+  "resolution-required": Type.Object({
+    id: string,
+    phase: string,
+    reason: string,
+    file: string,
+  }),
+  "resolution-provided": Type.Object({
+    id: string,
+    response: string,
+    digest: string,
+  }),
+  "resolution-reopened": Type.Object({ reportDigest: string, archive: string }),
 };
 function validateEvent(value: unknown, label: string): FeatureEvent {
   const entry = validate(eventSchema, value, label);
@@ -467,12 +479,20 @@ export const controlSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export function terminalEvent(
+  history: FeatureEvent[],
+): FeatureEvent | undefined {
+  const reopened = history.findLastIndex(
+    (e) => e.type === "resolution-reopened",
+  );
+  return history.slice(reopened + 1).findLast((e) => e.type === "terminal");
+}
+
 export function requestCancellation(manifest: Manifest): string {
-  if (events(manifest.directory).some((e) => e.type === "terminal"))
-    return "Run already finished";
+  if (terminalEvent(events(manifest.directory))) return "Run already finished";
   const ownerFile = path.join(manifest.directory, "owner", "owner.jsonl");
   if (!fs.existsSync(ownerFile))
-    return "No active owner; use /feature resume or inspect recovery evidence";
+    return "No active owner; open /feature to continue the run or inspect recovery evidence";
   const records = readDurableLines(ownerFile);
   const owner = validate(
     Type.Object(
@@ -498,7 +518,21 @@ export function requestCancellation(manifest: Manifest): string {
 }
 export function view(manifest: Manifest) {
   const history = events(manifest.directory);
-  const terminal = history.findLast((e) => e.type === "terminal");
+  const terminal = terminalEvent(history);
+  const resolutions = history
+    .filter((e) => e.type === "resolution-required")
+    .map(
+      (e) =>
+        e.data as { id: string; phase: string; reason: string; file: string },
+    )
+    .filter(
+      (request) =>
+        !history.some(
+          (e) =>
+            e.type === "resolution-provided" &&
+            (e.data as { id: string }).id === request.id,
+        ),
+    );
   const owner = fs.existsSync(path.join(manifest.directory, "owner"));
   let latestOwner = history.findLast((e) => e.type === "owner")?.data as
     | { token: string }
@@ -615,13 +649,17 @@ export function view(manifest: Manifest) {
       )?.phase ?? "Setup",
     items: [...items.values()],
     agents: path.join(manifest.directory, "agents"),
+    resolutions,
     status: terminal
       ? "finished"
-      : owner
-        ? recent
-          ? "running-recently-observed"
-          : "owned-or-uncertain"
-        : "interrupted",
+      : resolutions.length
+        ? "awaiting-resolution"
+        : owner
+          ? recent
+            ? "running-recently-observed"
+            : "owned-or-uncertain"
+          : "interrupted",
+    owned: owner,
     owner: latestOwner,
     cancellation:
       cancelling && (!drained || drained.at < cancelling.at)

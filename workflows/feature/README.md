@@ -6,12 +6,23 @@ The application workflow lives in `workflows/feature/` and composes the reusable
 them to the workflow contracts; other callers can import the same definitions
 and call `spawnAgent()` directly.
 
-`/feature [idea]` enters the packaged `feature` skill through Pi's supported skill
-command expansion. The main conversation conducts the interview. Typed tools save
-durable drafts and present extension-owned approval dialogs. `/feature briefs`
-discovers queued briefs and drafts; an explicit new idea never selects existing work.
-`/feature status [run]`, `/feature resume [run]`, and `/feature cancel [run]` inspect
-and control execution from any worktree of the same repository.
+`/feature [request]` reads saved briefs, runs, ownership, model defaults and statuses
+from disk, then injects that snapshot and `conversation.md` into the main chat.
+There is one command entry point, with no separate feature skill or picker. An empty
+request asks the main agent to list saved work (including blocked and completed runs)
+and offer a new idea. The conversation gathers the user's selection and interview
+answers; an explicit new idea never selects unrelated saved work.
+
+Typed tools own durable actions. `feature_discover` refreshes stale snapshots;
+`feature_run` reloads the selected run for status, continuation/recovery, or cancellation.
+Continuation retains the saved manifest and the controller's ownership/recovery checks.
+`feature_approve` presents extension-owned brief and launch approvals; resolution and
+optional spec approvals also remain in the controller. Injecting the prompt itself
+never starts a run or grants approval. Context is sent as a persistent custom message,
+without skill or prompt-template expansion, and works when loading the extension
+entry directly. The model receives the full instructions and snapshot; the chat
+renderer shows only “Feature context loaded” with run and brief counts, including
+when revisiting the session. Sending the message triggers the main agent's next turn.
 
 The module requires the repository's supported shared bare layout. Data lives under
 `<parent-of-canonical-git-common-dir>/.orca/pi/`. No feature artifacts are written
@@ -41,9 +52,9 @@ file ownership. Work items use stable IDs W1, W2, and so on to avoid collisions 
 controller step names. Ownership uses exact relative file names, not directories or globs;
 combine inseparable shared-file changes before freezing the graph. A fresh semantic
 audit must preserve every approved requirement and the ability to pass project checks
-after each integration. All items are planned before implementation, with one plan
-revision round. Item-local planning failures block those items and their descendants;
-global contract reconciliation failures prevent implementation.
+after each integration. Specification validation/review findings pause for human
+resolution before implementation. All items are planned before implementation, with
+one automatic plan revision; unresolved planning findings then pause for human resolution.
 
 The completion-driven scheduler admits dependents only after prerequisite publication
 receipts. Each item uses its own branch/worktree, revalidates its plan against its
@@ -64,7 +75,7 @@ Final acceptance runs after dispatch drains. Coverage and branch verification ar
 separate results: passing checks cannot make omitted or undelivered requirements
 complete. Final fixes use an owned repair branch and the same review/publication path,
 followed by verification of the new immutable tip. `report.json` is durable;
-`/feature status` can regenerate `report.md`. Failed/uncertain work remains discoverable.
+`feature_run` with action `status` can regenerate `report.md`. Failed/uncertain work remains discoverable.
 
 ## Project prerequisites and access
 
@@ -84,10 +95,42 @@ additional caller contract: **do not externally check out or register this targe
 a Git worktree until the run has drained**. Git ref writers are handled with CAS;
 Orca locks cannot fence arbitrary external checkout clients. Occupied targets stop
 publication. User worktrees, their indexes, working files and active session stay put.
-After drain the completion message offers `/worktree add feature/<slug>`; merging into
+After successful completion the message offers `/worktree add feature/<slug>`; merging into
 the base and opening a pull request remain separate user actions.
 
 ## Cancellation and recovery
+
+Specification and planning blockers open a scrollable **Resolve / Pause** dialog,
+including in `straight-through` mode. Resolve collects the user's correction and
+authorizes one new revision with the pinned models and per-stage attempt limits.
+The revised spec or plans must pass validation and independent review. Each additional
+failed revision asks again; an answer never waives a requirement or a failing check.
+Planning resolutions preserve the frozen spec. Changes to the approved scope or
+execution settings still require an amended brief and a new launch approval.
+
+Pause, an empty response, or a session without interactive UI leaves the run
+`awaiting-resolution`, drains owned processes, and releases ownership. The controller
+does not create a terminal blocked report for this state. The injected snapshot and
+`feature_run` status expose the pending findings. Ask to continue that run in the
+`/feature` conversation to reopen its resolution request after drain. While
+the original session has the dialog open, it retains ownership and handles cancellation.
+
+`resolutions/<id>.json` and `.md` preserve the request and its exact context;
+`<id>.response.json` binds the human answer to the request digest. Workflow checkpoints
+reuse recorded answers on resume, including an interruption after saving an answer
+but before acknowledging its checkpoint. `spec.md` is the single current specification,
+updated in place as corrections are generated and labeled as a draft until validation
+and review pass. `spec.json` stores the validated contract. Existing stage outputs in
+`verification/` retain the immutable data needed to reconcile checkpoints; no separate
+directory of specification candidates is created. Markdown edits do not change workflow
+inputs: provide corrections through the resolution or specification feedback dialog.
+The same continuation tool also recovers an older terminal specification-blocked run,
+provided it has a saved rejected candidate and no frozen execution graph or implementation.
+It archives the old report under `reports/`, records the reopening, and reuses the
+original manifest, model attempts, and workflow lineage. The rejected candidate is
+replayed into the resolution checkpoint before any new model revision. The root
+report remains the previous outcome until a new terminal report replaces it.
+Resume does not reopen successful or partially implemented terminal runs.
 
 This is an in-process controller, not a detached service. Session switching, forking,
 reload/shutdown cancel and drain owned work. An abrupt host exit can leave evidence
@@ -99,13 +142,13 @@ then cancels. `cancelling` and `drained` are distinct events. Old requests do no
 a new owner. Requesting sessions never acquire/remove ownership or signal a recorded
 PID. No acknowledgment means cancellation has not been established.
 
-Normal drained interruptions resume with `/feature resume <run>`, using the original
+Normal drained interruptions and pending resolutions continue through the `/feature` conversation, using the original
 manifest, workflow lineage, completed checkpoints and attempt counts. Specification,
 approval, implementation, repair and commit checkpoints are reconciled. Missing or
 changed worktrees, changed reviewed content, unresolved integration preparation,
 corrupt/truncated journals, incompatible record versions, or surviving process groups
-stop automatic recovery. A completed blocked run is terminal; this release does not
-provide a retry/follow-up workflow or silently change its execution contract.
+stop automatic recovery. Other completed blocked runs remain terminal; this release
+does not provide a general retry/follow-up workflow or silently change its execution contract.
 
 For manual recovery:
 
@@ -119,7 +162,7 @@ For manual recovery:
    reuse previous verification for changed content, or stage leftovers into a salvage
    commit. Retain the evidence needed to explain any operator action.
 4. Only after proving quiescence may an operator remove the corresponding ownership
-   directories and retry `/feature resume`. The extension never steals stale locks.
+   directories and continue the run from `/feature`. The extension never steals stale locks.
    If a checkpoint cannot reconcile, preserve the run and start a separately approved
    brief instead of modifying its frozen inputs or resetting its attempt counters.
 
@@ -152,7 +195,7 @@ choice. Decline is selected initially. Escape declines, and a declined specifica
 offers a feedback prompt. The decision controls remain visible as the terminal resizes.
 
 Differences from the original Orca flow follow the plan: static graph with an all-item
-planning barrier; no automatic scope cuts, dependency amendments, finished-run retries,
+planning barrier; no automatic scope cuts, dependency amendments, general finished-run retries,
 codebase-map/decision caches, knowledge promotion, external editor review, automatic
 landing, PR creation, legacy journal import or hard token budget. Usage is reported as
 unavailable. Stage/tool restrictions, Pi-native model/auth probing and typed durable

@@ -4,13 +4,13 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   acquireOwnership,
   ExecutionScope,
   scopedExec,
 } from "../../core/execution/api.ts";
-import { pick } from "../../core/picker/api.ts";
 import {
   registerAgentStorage,
   withExecutionScope,
@@ -146,117 +146,87 @@ export default function featureExtension(
       },
     };
   };
-  const enter = (idea: string) =>
-    pi.sendUserMessage(`/skill:feature ${idea}`, {
-      expandPromptTemplates: true,
-      deliverAs: "followUp",
-    });
+  pi.registerMessageRenderer<{ runs: number; briefs: number }>(
+    "orca:feature-context",
+    (message, _options, theme) =>
+      new Text(
+        theme.fg(
+          "muted",
+          `Feature context loaded · ${message.details?.runs ?? 0} runs · ${message.details?.briefs ?? 0} briefs`,
+        ),
+        0,
+        0,
+      ),
+  );
   pi.registerCommand("feature", {
     description:
-      "Research, queue, run, inspect, resume or cancel an approved feature",
+      "Manage feature runs or research a new idea in the main conversation",
     handler: async (args, ctx) => {
-      const [command, key] = args.trim().split(/\s+/);
-      if (["status", "resume", "cancel"].includes(command)) {
-        const repo = await repository(pi, ctx.cwd);
-        const runs = manifests(repo);
-        const chosen =
-          key ??
-          (runs.length === 1
-            ? runs[0].id
-            : (
-                await pick(ctx, {
-                  title: `Feature ${command}`,
-                  options: runs.map((run) => ({
-                    value: run.id,
-                    label: run.id,
-                    description: view(run).status,
-                  })),
-                })
-              )?.value);
-        if (!chosen) return;
-        const manifest = loadManifest(repo, chosen);
-        if (command === "cancel")
-          ctx.ui.notify(requestCancellation(manifest), "info");
-        else if (command === "resume") {
-          const run = controller.start(ctx, repo, manifest);
-          ctx.ui.notify(
-            `Resuming ${run.manifest.id} with its pinned configuration`,
-            "info",
-          );
-        } else {
-          const file = path.join(manifest.directory, "report.json");
-          if (fs.existsSync(file))
-            atomicText(
-              path.join(manifest.directory, "report.md"),
-              renderReport(readJson(file, reportSchema)),
-            );
-          ctx.ui.notify(JSON.stringify(view(manifest), null, 2), "info");
-        }
-        return;
-      }
-      if (args.trim() && command !== "briefs") {
-        enter(args.trim());
-        return;
-      }
-      const found = await discover(ctx);
-      const choices = [
-        ...(command === "briefs"
-          ? []
-          : found.runs
-              .filter((run) => run.status !== "finished")
-              .sort(
-                (a, b) =>
-                  Number(b.status === "interrupted") -
-                  Number(a.status === "interrupted"),
-              )
-              .map((run) => ({
-                value: `run:${run.id}`,
-                label: run.id,
-                description: run.status,
-              }))),
-        ...found.briefs
-          .filter((brief) => brief.status !== "reserved")
-          .sort(
-            (a, b) =>
-              Number(b.status === "queued") - Number(a.status === "queued"),
-          )
-          .map((brief) => ({
-            value: `brief:${brief.id}`,
-            label: brief.content.title,
-            description: `${brief.status} · ${brief.updatedAt}`,
-          })),
+      const snapshot = await discover(ctx);
+      const instructions = fs.readFileSync(
+        new URL("./conversation.md", import.meta.url),
+        "utf8",
+      );
+      pi.sendMessage(
         {
-          value: "new",
-          label: "Start a new idea",
-          description: "Research and interview",
+          customType: "orca:feature-context",
+          content: `${instructions.trim()}\n\n## Current request and repository snapshot\n\n${JSON.stringify({ request: args.trim(), capturedAt: new Date().toISOString(), ...snapshot }, null, 2)}`,
+          display: true,
+          details: {
+            runs: snapshot.runs.length,
+            briefs: snapshot.briefs.length,
+          },
         },
-      ];
-      const selected = await pick(ctx, {
-        title: "Feature workflow",
-        options: choices,
-      });
-      if (!selected) return;
-      if (selected.value.startsWith("run:")) {
-        ctx.ui.notify(
-          JSON.stringify(
-            found.runs.find((run) => run.id === selected.value.slice(4)),
-            null,
-            2,
-          ),
-          "info",
-        );
-        ctx.ui.notify(
-          `Use /feature resume ${selected.value.slice(4)} or /feature cancel ${selected.value.slice(4)}`,
-          "info",
-        );
-      } else if (selected.value.startsWith("brief:"))
-        enter(
-          `Continue saved brief ${selected.value.slice(6)}. Use feature_discover to read the exact revision and restate its age and research commit before any execution.`,
-        );
-      else {
-        const idea = await ctx.ui.input("Feature idea");
-        if (idea?.trim()) enter(idea);
+        { triggerTurn: true, deliverAs: "followUp" },
+      );
+    },
+  });
+  pi.registerTool({
+    name: "feature_run",
+    label: "Manage feature run",
+    description:
+      "Inspect, continue/recover, or cancel the user's selected existing run. Reloads durable state; continuation preserves approved settings and all recovery checks. Use only after the user has chosen the action and run.",
+    parameters: Type.Object(
+      {
+        runId: identifier,
+        action: Type.Union([
+          Type.Literal("status"),
+          Type.Literal("continue"),
+          Type.Literal("cancel"),
+        ]),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const repo = await repository(pi, ctx.cwd);
+      currentRepo = repo;
+      const manifest = loadManifest(repo, params.runId);
+      if (params.action === "continue") {
+        requireUI(ctx);
+        signal?.throwIfAborted();
+        const active = controller.start(ctx, repo, manifest);
+        return result({
+          status: "started",
+          runId: active.manifest.id,
+          directory: manifest.directory,
+        });
       }
+      if (params.action === "cancel")
+        return result({
+          message: requestCancellation(manifest),
+          run: view(manifest),
+        });
+      const file = path.join(manifest.directory, "report.json");
+      const report = fs.existsSync(file)
+        ? readJson(file, reportSchema)
+        : undefined;
+      if (report)
+        atomicText(
+          path.join(manifest.directory, "report.md"),
+          renderReport(report),
+        );
+      return result({ run: view(manifest), report });
     },
   });
   pi.registerTool({

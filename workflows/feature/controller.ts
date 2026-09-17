@@ -43,6 +43,7 @@ import {
   reviewAndCommit,
   verifyReceipt,
 } from "./pipeline.ts";
+import { ResolutionPending, resolveBlocker } from "./resolution.ts";
 import { Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
@@ -55,6 +56,7 @@ import {
   materialize,
   type Repository,
   readJson,
+  terminalEvent,
   view,
   writeJson,
 } from "./store.ts";
@@ -104,6 +106,15 @@ function renderSpec(spec: Spec): string {
   return `# Execution contract\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.command} ${c.args.join(" ")}`).join("; ")}\nIntegration checks: ${i.integrationChecks.join(", ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
 }
 
+function assessmentReason(assessment: Static<typeof assessmentSchema>): string {
+  return [
+    ...assessment.blockers,
+    ...assessment.coverage
+      .filter((entry) => !entry.preserved)
+      .map((entry) => `${entry.briefId}: ${entry.evidence}`),
+  ].join("\n\n");
+}
+
 const phaseNames = [
   "Preflight",
   "Specification",
@@ -113,6 +124,12 @@ const phaseNames = [
 ];
 const phases = phaseNames.map((name) =>
   declarePhase(name, Type.Null(), Type.Unknown()),
+);
+const plansSchema = Type.Array(
+  Type.Union([
+    Type.Object({ id: Type.String(), plan: planSchema }),
+    Type.Object({ id: Type.String(), failure: Type.String() }),
+  ]),
 );
 
 export interface ControllerDeps {
@@ -146,9 +163,16 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             "spec.json differs from the recorded immutable execution contract",
           );
       }
-      const ready = events(manifest.directory).findLast(
-        (e) => e.type === "report-ready",
-      )?.data as { digest: string } | undefined;
+      const historyAtStart = events(manifest.directory);
+      const ready = historyAtStart
+        .slice(
+          historyAtStart.findLastIndex(
+            (e) => e.type === "resolution-reopened",
+          ) + 1,
+        )
+        .findLast((e) => e.type === "report-ready")?.data as
+        | { digest: string }
+        | undefined;
       if (ready) {
         const saved = readJson(
           path.join(manifest.directory, "report.json"),
@@ -294,7 +318,8 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         });
         const spec = await runPhase(1, async () => {
           let feedback = "";
-          for (let revision = 0; revision < 2; revision++) {
+          let humanResolution: string | undefined;
+          for (let revision = 0; ; revision++) {
             const generated = await runtime.stage(
               "spec",
               `spec/revision-${revision}`,
@@ -302,23 +327,63 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               { options: manifest.options, feedback },
               specSchema,
             );
-            const contract = validateSpec(
-              generated,
-              manifest.brief.content,
-              manifest.options,
+            atomicText(
+              path.join(manifest.directory, "spec.md"),
+              `> Draft — pending validation and review.\n\n${renderSpec(generated)}`,
             );
-            const assessment = await runtime.stage(
-              "reconcile",
-              `spec/coverage-${revision}`,
-              snapshot,
-              {
-                spec: contract,
-                instructions:
-                  "Check semantic coverage and intermediate integration feasibility before approval.",
-              },
-              assessmentSchema,
-            );
-            assertAssessment(assessment, manifest.brief.content);
+            let contract = generated;
+            let assessment: Static<typeof assessmentSchema> | undefined;
+            let failure: unknown;
+            try {
+              contract = validateSpec(
+                generated,
+                manifest.brief.content,
+                manifest.options,
+              );
+            } catch (error) {
+              failure = error;
+            }
+            if (!failure) {
+              assessment = await runtime.stage(
+                "reconcile",
+                `spec/coverage-${revision}`,
+                snapshot,
+                {
+                  spec: contract,
+                  ...(humanResolution ? { resolution: humanResolution } : {}),
+                  instructions:
+                    "Check semantic coverage and intermediate integration feasibility before approval.",
+                },
+                assessmentSchema,
+              );
+              try {
+                assertAssessment(assessment, manifest.brief.content);
+              } catch (error) {
+                failure = error;
+              }
+            }
+            if (failure) {
+              wf.signal.throwIfAborted();
+              const reason = assessment
+                ? assessmentReason(assessment) || String(failure)
+                : String(failure);
+              const resolution = await resolveBlocker(runtime, {
+                id: `spec-${revision}`,
+                phase: "Specification",
+                reason,
+                context: {
+                  spec: generated,
+                  ...(assessment ? { assessment } : {}),
+                },
+              });
+              humanResolution = resolution;
+              feedback = JSON.stringify({
+                resolution,
+                reason,
+                previousSpec: generated,
+              });
+              continue;
+            }
             event(manifest.directory, "spec-intent", {
               revision,
               digest: digest(contract),
@@ -373,9 +438,6 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             );
             if (!feedback) return contract;
           }
-          throw new Error(
-            "Breakdown revision limit exhausted; proposed amendment retained",
-          );
         });
         event(manifest.directory, "contract", {
           digest: digest(spec),
@@ -386,32 +448,57 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         });
         const plans = await runPhase(2, async () => {
           let feedback: unknown = null;
-          for (let revision = 0; revision < 2; revision++) {
-            const outcomes = await runGraph({
-              nodes: spec.items.map((item) => ({ ...item, dependencies: [] })),
-              concurrency: manifest.options.concurrency,
-              signal: wf.signal,
-              run: (item) =>
-                runtime.stage(
-                  "plan",
-                  `${item.id}/plan-${revision}`,
-                  snapshot,
-                  { spec, item, feedback },
-                  planSchema,
-                ),
-            });
-            const plans = [...outcomes].map(([id, outcome]) => ({
-              id,
-              ...(outcome.status === "succeeded"
-                ? { plan: outcome.value }
-                : {
-                    failure: String(
-                      outcome.status === "failed"
-                        ? outcome.error
-                        : outcome.status,
+          for (let revision = 0; ; revision++) {
+            const plans = await wf.step(
+              {
+                id: `plans/barrier-${revision}`,
+                version: VERSION,
+                input: Type.Unknown(),
+                output: plansSchema,
+                maxAttempts: Number.MAX_SAFE_INTEGER,
+                recovery: {
+                  kind: "reconcile",
+                  reconcile: async (_p, _input, previous) =>
+                    previous.status === "completed"
+                      ? {
+                          action: "completed",
+                          value: previous.output as Static<typeof plansSchema>,
+                        }
+                      : { action: "restart" },
+                },
+              },
+              { spec, feedback },
+              async () => {
+                const outcomes = await runGraph({
+                  nodes: spec.items.map((item) => ({
+                    ...item,
+                    dependencies: [],
+                  })),
+                  concurrency: manifest.options.concurrency,
+                  signal: wf.signal,
+                  run: (item) =>
+                    runtime.stage(
+                      "plan",
+                      `${item.id}/plan-${revision}`,
+                      snapshot,
+                      { spec, item, feedback },
+                      planSchema,
                     ),
-                  }),
-            }));
+                });
+                return [...outcomes].map(([id, outcome]) => ({
+                  id,
+                  ...(outcome.status === "succeeded"
+                    ? { plan: outcome.value }
+                    : {
+                        failure: String(
+                          outcome.status === "failed"
+                            ? outcome.error
+                            : outcome.status,
+                        ),
+                      }),
+                }));
+              },
+            );
             const assessment = await runtime.stage(
               "reconcile",
               `plans/reconcile-${revision}`,
@@ -421,20 +508,36 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             );
             try {
               assertAssessment(assessment, manifest.brief.content);
-              if (
-                revision === 0 &&
-                plans.some((p) => "failure" in p || p.plan.blockers.length)
-              )
+              if (plans.some((p) => "failure" in p || p.plan.blockers.length))
                 throw new Error("Item planning blockers");
               return plans;
             } catch (error) {
               feedback = { assessment, plans, reason: String(error) };
               event(manifest.directory, "plan-amendment", feedback);
+              if (revision > 0) {
+                const reason =
+                  [
+                    assessmentReason(assessment),
+                    ...plans.flatMap((p) =>
+                      "failure" in p
+                        ? [`${p.id}: ${p.failure}`]
+                        : p.plan.blockers.map(
+                            (blocker) => `${p.id}: ${blocker}`,
+                          ),
+                    ),
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n") || String(error);
+                const resolution = await resolveBlocker(runtime, {
+                  id: `plans-${revision}`,
+                  phase: "Planning",
+                  reason,
+                  context: { spec, assessment, plans },
+                });
+                feedback = { assessment, plans, reason, resolution };
+              }
             }
           }
-          throw new Error(
-            `Planning reconciliation failed; contract frozen: ${JSON.stringify(feedback)}`,
-          );
         });
         const queue = new PublicationQueue();
         await runPhase(3, async () => {
@@ -613,7 +716,12 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             throw new ManualRecovery("Feature tip changed after verification");
         });
       } catch (error) {
-        if (wf.signal.aborted || error instanceof ManualRecovery) throw error;
+        if (
+          wf.signal.aborted ||
+          error instanceof ManualRecovery ||
+          error instanceof ResolutionPending
+        )
+          throw error;
         report.blockers.push(String(error));
         report.commit = await runtime.git
           .resolve(manifest.targetRef)
@@ -669,11 +777,6 @@ export class FeatureController {
     if (this.active.has(manifest.id))
       throw new Error("Run already owned by this session");
     materialize(repo, manifest);
-    const history = events(manifest.directory);
-    if (history.some((e) => e.type === "terminal"))
-      throw new Error(
-        "Finished runs cannot resume; retry/follow-up is a separate capability",
-      );
     const owner = acquireOwnership(path.join(manifest.directory, "owner"));
     let access: ReturnType<typeof reserveUnoccupiedTarget>;
     try {
@@ -685,6 +788,116 @@ export class FeatureController {
     event(manifest.directory, "owner", { token: owner.token });
     let handle: WorkflowHandle<Report>;
     try {
+      const history = events(manifest.directory);
+      const terminal = terminalEvent(history);
+      if (terminal) {
+        const saved = readJson(
+          path.join(manifest.directory, "report.json"),
+          reportSchema,
+        );
+        const ready = history.findLast((e) => e.type === "report-ready")
+          ?.data as { digest: string } | undefined;
+        const phase = history.findLast((e) => e.type === "phase")?.data as
+          | { phase: string }
+          | undefined;
+        const generated = history.findLast(
+          (e) =>
+            e.type === "stage-completed" &&
+            /^spec\/revision-\d+$/.test((e.data as { key: string }).key),
+        );
+        if (
+          (terminal.data as { status: string }).status !== "blocked" ||
+          saved.status !== "blocked" ||
+          saved.runId !== manifest.id ||
+          saved.branch !== manifest.targetRef ||
+          saved.commit !== manifest.baseCommit ||
+          saved.items.length ||
+          ready?.digest !== digest(saved) ||
+          phase?.phase !== "Specification" ||
+          !generated ||
+          history.some((e) =>
+            [
+              "contract",
+              "item",
+              "committed",
+              "integration",
+              "delivered",
+            ].includes(e.type),
+          )
+        )
+          throw new Error(
+            "Only specification-blocked runs with no implementation can be reopened for resolution",
+          );
+        const generatedData = generated.data as { key: string; digest: string };
+        const candidate = readJson(
+          path.join(
+            manifest.directory,
+            "verification",
+            `${generatedData.key.replaceAll("/", "-")}.json`,
+          ),
+          specSchema,
+        );
+        if (digest(candidate) !== generatedData.digest)
+          throw new ManualRecovery("Rejected specification artifact changed");
+        let rejected = false;
+        try {
+          validateSpec(candidate, manifest.brief.content, manifest.options);
+        } catch {
+          rejected = true;
+        }
+        if (!rejected) {
+          const key = generatedData.key.replace("revision-", "coverage-");
+          const reviewed = history.findLast(
+            (e) =>
+              e.type === "stage-completed" &&
+              (e.data as { key: string }).key === key,
+          );
+          if (reviewed) {
+            const assessment = readJson(
+              path.join(
+                manifest.directory,
+                "verification",
+                `${key.replaceAll("/", "-")}.json`,
+              ),
+              assessmentSchema,
+            );
+            if (
+              digest(assessment) !==
+              (reviewed.data as { digest: string }).digest
+            )
+              throw new ManualRecovery(
+                "Specification assessment artifact changed",
+              );
+            try {
+              assertAssessment(assessment, manifest.brief.content);
+            } catch {
+              rejected = true;
+            }
+          }
+        }
+        if (!rejected)
+          throw new Error(
+            "No rejected specification to resolve; inspect the operational failure in the report",
+          );
+        // Preserve the terminal report and all old checkpoints. Replaying the
+        // rejected candidate asks for a resolution before any new model revision.
+        const archive = path.join(
+          manifest.directory,
+          "reports",
+          `blocked-${digest(saved)}`,
+        );
+        if (
+          fs.existsSync(`${archive}.json`) &&
+          digest(readJson(`${archive}.json`, reportSchema)) !== digest(saved)
+        )
+          throw new ManualRecovery("Archived blocked report changed");
+        writeJson(`${archive}.json`, saved);
+        atomicText(`${archive}.md`, renderReport(saved));
+        event(manifest.directory, "resolution-reopened", {
+          reportDigest: digest(saved),
+          archive: `${archive}.json`,
+        });
+      }
       const prior = history.findLast((e) => e.type === "workflow")?.data as
         | { journalFile: string }
         | undefined;
@@ -778,7 +991,7 @@ export class FeatureController {
           [...this.active.values()]
             .map((run) => {
               const state = view(run.manifest);
-              return `feature ${run.manifest.options.slug}: ${state.cancellation === "cancelling" ? "cancelling" : state.phase} · ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length} delivered`;
+              return `feature ${run.manifest.options.slug}: ${state.cancellation === "cancelling" ? "cancelling" : state.resolutions.length ? "awaiting your resolution" : state.phase} · ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length} delivered`;
             })
             .join(" · "),
         );
@@ -819,8 +1032,10 @@ export class FeatureController {
         try {
           ctx.ui.notify(
             result.status === "completed"
-              ? `Feature ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md\nCheckout after drain with /worktree add feature/${manifest.options.slug}`
-              : `Feature interrupted: /feature resume ${manifest.id}`,
+              ? `Feature ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
+              : view(manifest).resolutions.length
+                ? `Feature needs your resolution: /feature and select ${manifest.id}\n${view(manifest).resolutions[0].file}`
+                : `Feature interrupted: /feature and select ${manifest.id}`,
             "info",
           );
         } catch {

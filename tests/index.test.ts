@@ -17,6 +17,9 @@ describe("orca.pi extension root entry", () => {
       registerCommand: (name: string) => {
         calls.push(["registerCommand", name]);
       },
+      registerMessageRenderer: (name: string) => {
+        calls.push(["registerMessageRenderer", name]);
+      },
       registerTool: (tool: { name: string }) => {
         calls.push(["registerTool", tool.name]);
       },
@@ -42,7 +45,9 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["registerMessageRenderer", "orca:feature-context"],
       ["registerCommand", "feature"],
+      ["registerTool", "feature_run"],
       ["registerTool", "feature_discover"],
       ["registerTool", "feature_research"],
       ["registerTool", "feature_save_draft"],

@@ -92,7 +92,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
       },
     });
   }, 30000);
-  it("rejects omitted and weakened approved requirements before implementation", async () => {
+  it("pauses omitted and weakened requirements for resolution before implementation", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const contract = spec();
@@ -100,9 +100,19 @@ describe("feature controller with real Git and deterministic stage agents", () =
     contract.requirements.pop();
     const { result } = await complete(f, fakeAgent(contract));
     expect(result).toMatchObject({
-      status: "completed",
-      value: { status: "blocked", items: [] },
+      status: "failed",
+      error: expect.stringContaining("Waiting for your resolution"),
     });
+    expect(view(f.manifest).status).toBe("awaiting-resolution");
+    expect(fs.existsSync(path.join(f.manifest.directory, "report.json"))).toBe(
+      false,
+    );
+    expect(
+      fs.readFileSync(path.join(f.manifest.directory, "spec.md"), "utf8"),
+    ).toContain("Draft — pending validation and review");
+    expect(fs.existsSync(path.join(f.manifest.directory, "spec.json"))).toBe(
+      false,
+    );
     expect(
       events(f.manifest.directory).some(
         (e) =>
@@ -157,7 +167,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
     await resumed.done;
     expect(requestCancellation(f.manifest)).toBe("Run already finished");
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
-      "Finished",
+      "Only specification-blocked",
     );
   }, 30000);
   it("cancels an optional checkpoint and requires approval again on resume", async () => {

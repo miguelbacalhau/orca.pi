@@ -15,6 +15,7 @@ export function createApprovalComponent(params: {
   title: string;
   document: string;
   signal?: AbortSignal;
+  labels?: { accept: string; decline: string };
   done: (approved: boolean) => void;
 }): Component & { dispose(): void } {
   const { tui, theme, title, document, signal, done } = params;
@@ -43,14 +44,18 @@ export function createApprovalComponent(params: {
       const height = Math.max(1, tui.terminal.rows - 2);
       const lines = body.render(width);
       lineCount = lines.length;
-      const actions = approved ? "[Approve]  Decline" : " Approve  [Decline]";
+      const accept = params.labels?.accept ?? "Approve";
+      const decline = params.labels?.decline ?? "Decline";
+      const actions = approved
+        ? `[${accept}]  ${decline}`
+        : ` ${accept}  [${decline}]`;
       const footer = [
         theme.fg("accent", actions),
         theme.fg(
           "dim",
           width < 40
             ? "Tab choose · Enter OK"
-            : "Tab choose · Enter confirm · Esc decline",
+            : `Tab choose · Enter confirm · Esc ${decline.toLowerCase()}`,
         ),
         theme.fg(
           "dim",
@@ -107,7 +112,10 @@ export async function approveDocument(
   ctx: ExtensionContext,
   title: string,
   document: string,
-  options: { signal?: AbortSignal } = {},
+  options: {
+    signal?: AbortSignal;
+    labels?: { accept: string; decline: string };
+  } = {},
 ): Promise<boolean> {
   if (options.signal?.aborted) return false;
   if (ctx.mode !== "tui") return ctx.ui.confirm(title, document, options);

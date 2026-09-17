@@ -1,23 +1,36 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ToolDefinition,
+import {
+  convertToLlm,
+  type ExtensionAPI,
+  type ExtensionCommandContext,
+  type MessageRenderer,
+  type Theme,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { acquireOwnership } from "../../../core/execution/api.ts";
+import { FeatureController } from "../../../workflows/feature/controller.ts";
 import wireFeature from "../../../workflows/feature/index.ts";
 import { validateModels } from "../../../workflows/feature/runtime.ts";
 import type {
   AgentRequest,
   StageRunner,
 } from "../../../workflows/feature/stage-runner.ts";
-import { briefs, saveDraft } from "../../../workflows/feature/store.ts";
+import {
+  approveBrief,
+  briefDigest,
+  briefs,
+  event,
+  reserveRun,
+  saveDraft,
+} from "../../../workflows/feature/store.ts";
 import { approvalUI, content, fixture, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 async function harness(agent: StageRunner) {
@@ -30,6 +43,8 @@ async function harness(agent: StageRunner) {
   >();
   const hooks = new Map<string, () => Promise<void>>();
   const sendUserMessage = vi.fn();
+  const sendMessage = vi.fn();
+  const renderers = new Map<string, MessageRenderer>();
   const pi = {
     ...f.pi,
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
@@ -40,6 +55,9 @@ async function harness(agent: StageRunner) {
     on: (event: string, handler: () => Promise<void>) =>
       hooks.set(event, handler),
     sendUserMessage,
+    sendMessage,
+    registerMessageRenderer: (name: string, renderer: MessageRenderer) =>
+      renderers.set(name, renderer),
   } as unknown as ExtensionAPI;
   wireFeature(pi, { agent });
   const call = async (name: string, params: unknown) => {
@@ -52,11 +70,205 @@ async function harness(agent: StageRunner) {
     call,
     commands,
     sendUserMessage,
+    sendMessage,
+    renderers,
     stop: () => hooks.get("session_shutdown")?.(),
   };
 }
 
 describe("feature conversation tools", () => {
+  it.each(["", "A separate idea\n/skill:unrelated"])(
+    "injects instructions and fresh repository data for request %j without starting work",
+    async (request) => {
+      const agent = vi.fn(async () => {
+        throw new Error("Unexpected agent");
+      });
+      const h = await harness(agent);
+      const ui = vi.spyOn(h.ctx.ui, "custom");
+      const start = vi.spyOn(FeatureController.prototype, "start");
+      try {
+        const draft = saveDraft(h.repo, { ...content, title: "Finished run" });
+        const brief = approveBrief(h.repo, draft.id, briefDigest(draft));
+        const finished = reserveRun(
+          h.repo,
+          brief,
+          { ...options(), slug: "finished-run" },
+          h.manifest.baseCommit,
+        );
+        event(finished.directory, "terminal", {
+          status: "complete",
+          commit: finished.baseCommit,
+          report: "report.md",
+        });
+        const pendingDraft = saveDraft(h.repo, {
+          ...content,
+          title: "Saved idea",
+        });
+        for (const state of [
+          "interrupted",
+          "awaiting-resolution",
+          "blocked",
+          "complete",
+        ]) {
+          if (state === "awaiting-resolution")
+            event(h.manifest.directory, "resolution-required", {
+              id: "spec-0",
+              phase: "Specification",
+              reason: "Missing coverage",
+              file: "resolution.md",
+            });
+          if (state === "blocked" || state === "complete") {
+            event(h.manifest.directory, "phase", { phase: "Specification" });
+            event(h.manifest.directory, "terminal", {
+              status: state,
+              commit: h.manifest.baseCommit,
+              report: "report.md",
+            });
+          }
+          await h.commands
+            .get("feature")
+            ?.handler(request, h.ctx as ExtensionCommandContext);
+          const [message, sendOptions] = h.sendMessage.mock.lastCall ?? [];
+          expect(sendOptions).toEqual({
+            triggerTurn: true,
+            deliverAs: "followUp",
+          });
+          expect(message.display).toBe(true);
+          const prompt = message.content;
+          const storedMessage = {
+            ...message,
+            role: "custom" as const,
+            timestamp: 0,
+          };
+          expect(convertToLlm([storedMessage])[0].content).toEqual([
+            { type: "text", text: prompt },
+          ]);
+          for (const expanded of [false, true]) {
+            const component = h.renderers.get(message.customType)?.(
+              storedMessage,
+              { expanded, outputPad: 1 },
+              { fg: (_color: string, text: string) => text } as Theme,
+            );
+            const lines = component?.render(120);
+            expect(lines).toHaveLength(1);
+            expect(lines?.[0]).toContain(
+              "Feature context loaded · 2 runs · 3 briefs",
+            );
+            expect(lines?.[0]).not.toContain("# Feature conversation");
+            expect(lines?.[0]).not.toContain(h.manifest.id);
+          }
+          const [instructions, json] = prompt.split(
+            "## Current request and repository snapshot\n\n",
+          );
+          expect(instructions.trim()).toBe(
+            fs
+              .readFileSync(
+                new URL(
+                  "../../../workflows/feature/conversation.md",
+                  import.meta.url,
+                ),
+                "utf8",
+              )
+              .trim(),
+          );
+          const snapshot = JSON.parse(json);
+          expect(snapshot.request).toBe(request);
+          expect(snapshot.repository).toEqual(h.repo);
+          expect(snapshot.runs).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                id: h.manifest.id,
+                status: ["blocked", "complete"].includes(state)
+                  ? "finished"
+                  : state,
+                owned: false,
+              }),
+              expect.objectContaining({
+                id: finished.id,
+                outcome: expect.objectContaining({ status: "complete" }),
+              }),
+            ]),
+          );
+          expect(snapshot.briefs).toContainEqual(
+            expect.objectContaining({ id: pendingDraft.id, status: "draft" }),
+          );
+          expect(snapshot.defaults).toMatchObject({ concurrency: 2 });
+        }
+        expect(ui).not.toHaveBeenCalled();
+        expect(h.sendUserMessage).not.toHaveBeenCalled();
+        expect(agent).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+      } finally {
+        await h.stop();
+      }
+    },
+  );
+  it("continues the selected run with its saved manifest through the controller", async () => {
+    const h = await harness(
+      vi.fn(async () => {
+        throw new Error("Unexpected agent");
+      }),
+    );
+    const start = vi
+      .spyOn(FeatureController.prototype, "start")
+      .mockReturnValue({ manifest: h.manifest } as ReturnType<
+        FeatureController["start"]
+      >);
+    try {
+      const output = await h.call("feature_run", {
+        runId: h.manifest.id,
+        action: "continue",
+      });
+      expect(output.content[0]).toMatchObject({
+        text: expect.stringContaining(h.manifest.id),
+      });
+      expect(start).toHaveBeenCalledWith(h.ctx, h.repo, h.manifest);
+      start.mockClear();
+      await expect(
+        h.call("feature_run", { runId: "unknown-run", action: "continue" }),
+      ).rejects.toThrow("Unknown reserved run");
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("rechecks ownership after the injected snapshot and exposes current status and cancellation", async () => {
+    const h = await harness(
+      vi.fn(async () => {
+        throw new Error("Unexpected agent");
+      }),
+    );
+    let owner: ReturnType<typeof acquireOwnership> | undefined;
+    try {
+      await h.commands
+        .get("feature")
+        ?.handler("", h.ctx as ExtensionCommandContext);
+      owner = acquireOwnership(path.join(h.manifest.directory, "owner"));
+      await expect(
+        h.call("feature_run", { runId: h.manifest.id, action: "continue" }),
+      ).rejects.toThrow("ownership exists");
+      const status = await h.call("feature_run", {
+        runId: h.manifest.id,
+        action: "status",
+      });
+      expect(status.content[0]).toMatchObject({
+        text: expect.stringContaining('"owned": true'),
+      });
+      const cancellation = await h.call("feature_run", {
+        runId: h.manifest.id,
+        action: "cancel",
+      });
+      expect(cancellation.content[0]).toMatchObject({
+        text: expect.stringContaining("Cancellation requested"),
+      });
+      expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
+        true,
+      );
+    } finally {
+      owner?.release();
+      await h.stop();
+    }
+  });
   it("queues through human approval without running any agents", async () => {
     const agent = vi.fn(async () => {
       throw new Error("Unexpected agent");
@@ -149,24 +361,6 @@ describe("feature conversation tools", () => {
     },
     15000,
   );
-  it("routes an explicit new idea directly into the skill", async () => {
-    const h = await harness(
-      vi.fn(async () => {
-        throw new Error("Unexpected agent");
-      }),
-    );
-    try {
-      await h.commands
-        .get("feature")
-        ?.handler("A separate idea", h.ctx as ExtensionCommandContext);
-      expect(h.sendUserMessage).toHaveBeenCalledWith(
-        "/skill:feature A separate idea",
-        { expandPromptTemplates: true, deliverAs: "followUp" },
-      );
-    } finally {
-      await h.stop();
-    }
-  });
   it("refuses unavailable pinned reviewers without substitution", async () => {
     const h = await harness(
       vi.fn(async () => {
