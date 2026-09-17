@@ -1,18 +1,14 @@
 import * as path from "node:path";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import type { ModeContext, ModeDefinition } from "../../core/modal/api.ts";
-import {
-  refreshWorktrees,
-  type WorktreeSnapshot,
-} from "../../core/worktree/api.ts";
+import type { ModeContext, ModeDefinition } from "../modal/api.ts";
+import { refreshWorktrees, type WorktreeSnapshot } from "../worktree/api.ts";
+import { renderPanel } from "./panel.ts";
+
+export { renderPanel } from "./panel.ts";
 
 /** How many commits the log section shows. */
 const LOG_DEPTH = 10;
-/** How many status lines the status column shows before eliding. */
-const STATUS_DEPTH = 12;
-/** Share of the width the worktree column takes. */
-const WORKTREE_COLUMN = 0.6;
 
 /** Everything the panel draws, read in one go when the mode opens or refreshes. */
 export interface GitPanel {
@@ -27,7 +23,7 @@ export interface GitPanel {
  * What the mode needs from the world: a panel reader and a way to send a
  * `/worktree …` line into the session. A mode only holds the plain
  * `ExtensionContext`, which cannot send user messages, and the modal
- * registry outlives this harness's evaluation (a worktree switch re-imports
+ * registry outlives this module's evaluation (a worktree switch re-imports
  * every extension), so the registered mode reads a live host from a
  * `globalThis` anchor instead of closing over a `pi` that goes stale.
  */
@@ -36,7 +32,7 @@ export interface GitModeHost {
   dispatch(line: string): void;
 }
 
-const HOST_KEY: unique symbol = Symbol.for("orca.pi/worktree-demo-git-host");
+const HOST_KEY: unique symbol = Symbol.for("orca.pi/git-host");
 
 export function installGitModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, GitModeHost | undefined>;
@@ -71,6 +67,32 @@ async function gitLines(
   return text === "" ? [] : text.split("\n");
 }
 
+/** Probe unborn HEAD explicitly; failures from a real log always propagate. */
+async function gitLog(pi: ExtensionAPI, cwd: string): Promise<string[]> {
+  const head = await pi.exec(
+    "git",
+    ["rev-parse", "--verify", "--quiet", "HEAD"],
+    { cwd },
+  );
+  if (head.code === 0) {
+    return gitLines(pi, cwd, ["log", "--oneline", `-${LOG_DEPTH}`]);
+  }
+  if (head.code === 1) {
+    const branch = await pi.exec("git", ["symbolic-ref", "--quiet", "HEAD"], {
+      cwd,
+    });
+    if (branch.code === 0 && branch.stdout.trim().startsWith("refs/heads/")) {
+      const ref = await pi.exec(
+        "git",
+        ["show-ref", "--verify", "--quiet", branch.stdout.trim()],
+        { cwd },
+      );
+      if (ref.code === 1) return [];
+    }
+  }
+  throw new Error(head.stderr.trim() || "git could not resolve HEAD");
+}
+
 /** Reads the snapshot through the module's api and the two per-worktree lists itself. */
 export async function readPanel(
   pi: ExtensionAPI,
@@ -82,116 +104,65 @@ export async function readPanel(
   }
   const [status, log] = await Promise.all([
     gitLines(pi, snapshot.active, ["status", "--porcelain"]),
-    gitLines(pi, snapshot.active, ["log", "--oneline", `-${LOG_DEPTH}`]),
+    gitLog(pi, snapshot.active),
   ]);
   return { snapshot, status, log };
 }
 
-function padTo(text: string, width: number): string {
-  return text.length >= width ? text.slice(0, width) : text.padEnd(width);
-}
-
 /**
- * The panel's lines for `width` columns: worktrees on the left with the
- * cursor row marked, the active worktree's status on the right, and its
- * log below. Pure, so it is unit-tested on fixed panels.
- */
-export function renderPanel(
-  panel: GitPanel | undefined,
-  cursor: number,
-  width: number,
-  theme: Theme,
-): string[] {
-  if (panel === undefined) return ["loading…"];
-  const { snapshot } = panel;
-  if (snapshot === undefined) return ["not in a bare-repo worktree layout"];
-
-  const leftWidth = Math.max(20, Math.floor(width * WORKTREE_COLUMN));
-  const activeName =
-    snapshot.active === undefined ? undefined : path.basename(snapshot.active);
-  const status =
-    panel.status.length === 0
-      ? [snapshot.active === undefined ? "" : "clean"]
-      : panel.status.length > STATUS_DEPTH
-        ? [
-            ...panel.status.slice(0, STATUS_DEPTH),
-            `… ${panel.status.length - STATUS_DEPTH} more`,
-          ]
-        : panel.status;
-
-  const nameWidth = Math.max(4, ...snapshot.entries.map((e) => e.name.length));
-  const left = snapshot.entries.map((entry, index) => {
-    const marker = index === cursor ? "›" : " ";
-    const branch = entry.branch ?? "(detached)";
-    const tag = entry.path === snapshot.default ? "default" : "";
-    return `${marker} ${padTo(entry.name, nameWidth)}  ${padTo(branch, 16)} ${tag}`;
-  });
-
-  const rows = Math.max(left.length, status.length);
-  const lines = [
-    `${padTo(theme.fg("dim", "Worktrees"), leftWidth + theme.fg("dim", "").length)}Status${activeName === undefined ? "" : ` (${activeName})`}`,
-  ];
-  for (let i = 0; i < rows; i++) {
-    const l = padTo(left[i] ?? "", leftWidth);
-    const r = status[i] ?? "";
-    const line = `${l}${r}`;
-    lines.push(
-      i === cursor && i < left.length ? theme.fg("accent", line) : line,
-    );
-  }
-  lines.push("");
-  lines.push(
-    theme.fg("dim", `Log${activeName === undefined ? "" : ` (${activeName})`}`),
-  );
-  lines.push(...(panel.log.length === 0 ? ["(no commits)"] : panel.log));
-  lines.push("");
-  lines.push(
-    theme.fg(
-      "dim",
-      "j/k move  enter switch  d default  a add  x remove  m merge into active  c commit  r refresh  esc back",
-    ),
-  );
-  return lines;
-}
-
-/**
- * The `git` mode: entered with `g` from normal mode, it replaces the input
- * region with the panel and turns keys into `/worktree …` dispatches. The
+ * The `git` mode: entered with `g` from normal mode, it shows the panel above
+ * the input and turns keys into `/worktree …` dispatches. The
  * panel is read when the mode opens and on `r`; every action pops back to
  * normal so the command's own notifications are visible. It never runs git
  * itself: the host does.
  */
 export function createGitMode(
   getHost: () => GitModeHost = gitModeHost,
-): ModeDefinition {
+): ModeDefinition & { reset(): void } {
   let panel: GitPanel | undefined;
-  let cursor = 0;
+  let focused = false;
+  let selectedPath: string | undefined;
+  let request = 0;
 
-  /** Reads the panel; on entry the cursor starts on the active worktree. */
-  const load = (mode: ModeContext, entering = false): void => {
+  // Also called by session_start: the registry outlives the editor and host.
+  const reset = (): void => {
+    request++;
+    panel = undefined;
+    focused = false;
+    selectedPath = undefined;
+  };
+
+  /** Only the newest read in this visit and session may touch the view. */
+  const load = (mode: ModeContext): void => {
+    const current = ++request;
+    const host = getHost();
+    const isCurrent = () => current === request && host === getHost();
     panel = undefined;
     mode.requestRender();
-    getHost()
+    host
       .readPanel(mode.ctx.cwd)
       .then((next) => {
+        if (!isCurrent()) return;
         panel = next;
-        const entries = next.snapshot?.entries ?? [];
-        const active = entries.findIndex(
-          (e) => e.path === next.snapshot?.active,
-        );
-        cursor =
-          entering && active >= 0
-            ? active
-            : Math.min(cursor, Math.max(0, entries.length - 1));
+        // Read the live selection: Escape or w may have changed it while waiting.
+        if (
+          !next.snapshot?.entries.some((entry) => entry.path === selectedPath)
+        ) {
+          selectedPath = undefined;
+        }
         mode.requestRender();
       })
       .catch((error: unknown) => {
+        if (!isCurrent()) return;
         mode.ctx.ui.notify(String(error), "error");
         mode.switchTo("normal");
       });
   };
 
-  const highlighted = () => panel?.snapshot?.entries[cursor];
+  const highlighted = () =>
+    focused
+      ? panel?.snapshot?.entries.find((entry) => entry.path === selectedPath)
+      : undefined;
   const activeName = () => {
     const active = panel?.snapshot?.active;
     return active === undefined ? undefined : path.basename(active);
@@ -201,21 +172,47 @@ export function createGitMode(
     name: "git",
     entryKey: "g",
     color: "accent",
-    onEnter: (mode) => load(mode, true),
+    reset,
+    onEnter: (mode) => {
+      reset();
+      load(mode);
+    },
+    onExit: reset,
+    onEscape: (mode) => {
+      if (!focused) return false;
+      focused = false;
+      selectedPath = undefined;
+      mode.requestRender();
+      return true;
+    },
     handleInput(data, mode) {
       const entries = panel?.snapshot?.entries ?? [];
       const act = (line: string): void => {
         getHost().dispatch(line);
         mode.switchTo("normal");
       };
-      if (data === "j" || matchesKey(data, "down")) {
-        if (entries.length > 0) cursor = (cursor + 1) % entries.length;
+      if (data === "w") {
+        focused = true;
+        selectedPath =
+          entries.find((entry) => entry.path === panel?.snapshot?.active)
+            ?.path ?? entries[0]?.path;
         mode.requestRender();
         return;
       }
-      if (data === "k" || matchesKey(data, "up")) {
-        if (entries.length > 0)
-          cursor = (cursor - 1 + entries.length) % entries.length;
+      const down = data === "j" || matchesKey(data, "down");
+      const up = data === "k" || matchesKey(data, "up");
+      if (down || up) {
+        if (!focused || entries.length === 0) return;
+        const cursor = entries.findIndex(
+          (entry) => entry.path === selectedPath,
+        );
+        const next =
+          cursor < 0
+            ? down
+              ? 0
+              : entries.length - 1
+            : (cursor + (down ? 1 : -1) + entries.length) % entries.length;
+        selectedPath = entries[next]?.path;
         mode.requestRender();
         return;
       }
@@ -253,10 +250,10 @@ export function createGitMode(
             : `/worktree merge ${entry.name} into ${into}`,
         );
       }
-      // Anything else is swallowed; Esc never reaches a mode.
+      // Anything else is swallowed; Escape uses the separate modal hook.
     },
-    render(width, theme) {
-      return renderPanel(panel, cursor, width, theme);
+    renderAbove(width, theme) {
+      return renderPanel(panel, { focused, selectedPath }, width, theme);
     },
   };
 }

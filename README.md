@@ -33,6 +33,15 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
   `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
   `deleteBranch()`, and `isDirty()` primitives for orchestration code.
+- `core/git` — press `g` in normal mode for the worktree list, active checkout's status, and
+  last ten commits in separate bordered sections above the input, which keeps its draft.
+  A colored `*` marks the active worktree; worktree names and branches use distinct colors.
+  The view opens without selection: `w` focuses Worktrees and selects the active checkout;
+  `j`/`k` or arrows move, and Enter
+  switches. `d` sets default, `x` removes, and `m` merges the selection into the active
+  checkout. `a` adds, `c` commits, and `r` refreshes without needing a selection. Status
+  and Log always describe the active checkout. `esc` clears Worktrees focus, then leaves
+  git mode on a second press. Requires a bare-repo worktree layout.
 - `core/workflow` — typed workflows: `declarePhase()`, `implementPhase()`, `defineWorkflow()`,
   and `runWorkflow()` for strictly typed, programmatic orchestration in TypeScript, with phase
   contracts validated at every boundary, a per-run journal and sidecar under `.pi/workflows/`,
@@ -51,7 +60,7 @@ The extension is composed of core modules, one per subdirectory of `core/`:
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, `modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
+then `worktree`, then `git`, `modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
 relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
@@ -81,7 +90,12 @@ in it.
 bun install
 bun run ci      # typecheck + lint + test
 bun run demo    # launch Pi with the picker demo harness loaded
+bun run demo:full # launch the actual orca.pi extension
 ```
+
+`demo:full` runs the root `index.ts` extension in this checkout with fullscreen mode, normal
+sessions, and model access enabled. It includes the modal editor, `/agents`, `/worktree`, and
+`/commit`, plus the git view on `g` from normal mode.
 
 This repository commits `.pi/extensions` as a relative symlink to `..` (the repository root), so
 running `pi` at the repository root loads the repository's own extension in place: Pi reads the

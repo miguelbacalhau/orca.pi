@@ -50,12 +50,19 @@ export interface ModeDefinition {
    *  Omitted → the label renders dim. Never a literal ANSI code. */
   color?: ThemeColor;
   onEnter?(mode: ModeContext): void;
+  /** Called before leaving this mode, including a fresh entry into itself. */
+  onExit?(mode: ModeContext): void;
+  /** Return true to consume Escape; otherwise the editor returns to normal. */
+  onEscape?(mode: ModeContext): boolean;
   handleInput(data: string, mode: ModeContext): void;
   /** Content lines drawn inside the editor-style chrome to the right of the
    *  mode box; `width` is the usable content width inside that chrome, and
    *  longer lines are truncated by the editor. Omit to render the stock
    *  editor buffer as the content. */
   render?(width: number, theme: Theme): string[];
+  /** Full-width content above the input, outside its chrome. The input remains
+   *  visible; omit render to keep the stock editor and its current draft. */
+  renderAbove?(width: number, theme: Theme): string[];
   /**
    * Rows to float above the input while this mode is active, drawn by the
    * editor as a bordered box aligned with the input region, over the

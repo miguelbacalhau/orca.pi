@@ -18,6 +18,7 @@
     "test": "vitest run",
     "ci": "bun run typecheck && bun run lint && bun run test",
     "demo": "bun run demo:picker",
+    "demo:full": "pi --tui-mode fullscreen --approve --no-extensions -e index.ts",
     "demo:picker": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/picker-demo/index.ts",
     "demo:subagents": "pi --tui-mode fullscreen --approve --no-extensions --no-session -e core/subagents/index.ts -e demo/subagents-demo/index.ts",
     "demo:menu": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts",

@@ -19,6 +19,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createGitMode } from "../../../core/git/api.ts";
 import { createCmdMode } from "../../../core/modal/cmdline.ts";
 import {
   createInsertMode,
@@ -423,6 +424,48 @@ describe("mode entry", () => {
 });
 
 describe("the Esc contract", () => {
+  it("lets git clear focus before leaving, without invoking stock Escape or abort", async () => {
+    const host = {
+      readPanel: async () => ({ snapshot: undefined, status: [], log: [] }),
+      dispatch: vi.fn(),
+    };
+    const git = createGitMode(() => host);
+    const exit = vi.spyOn(git, "onExit");
+    registerMode(git);
+    const { editor } = createEditor();
+    const abort = vi.fn();
+    const stockEscape = vi.fn();
+    (editor as CustomEditor).onAction("app.interrupt", abort);
+    (editor as CustomEditor).onEscape = stockEscape;
+    send(editor, "g");
+    await flush();
+    send(editor, "w");
+    send(editor, ESC);
+    expect(editor.render(80).join("\n")).toMatch(/│ +GIT +│/);
+    expect(exit).not.toHaveBeenCalled();
+    send(editor, ESC);
+    expect(labelRow(editor)).toContain("│ NORMAL │");
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(abort).not.toHaveBeenCalled();
+    expect(stockEscape).not.toHaveBeenCalled();
+  });
+
+  it("calls the exit hook when a mode switches directly to another mode", () => {
+    const onExit = vi.fn();
+    registerMode({
+      name: "first",
+      entryKey: "f",
+      onExit,
+      handleInput: (_data, mode) => mode.switchTo("second"),
+    });
+    registerMode({ name: "second", handleInput: vi.fn() });
+    const { editor } = createEditor();
+    send(editor, "f");
+    send(editor, "x");
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(labelRow(editor)).toContain("│ SECOND │");
+  });
+
   it("pops insert to normal in one keystroke", () => {
     const { editor } = insertingEditor();
     send(editor, "a");
@@ -478,6 +521,53 @@ describe("the Esc contract", () => {
 });
 
 describe("the mode box", () => {
+  it.each([25, 80, 120])(
+    "keeps the git panel above the draft and input chrome at width %i",
+    async (width) => {
+      const host = {
+        readPanel: async () => ({
+          snapshot: {
+            root: "/r",
+            commonDir: "/r/.bare",
+            active: "/r/main",
+            default: "/r/main",
+            entries: [
+              {
+                path: "/r/main",
+                name: "main",
+                branch: "topic",
+                head: "abc",
+                locked: false,
+                lockedReason: undefined,
+              },
+            ],
+          },
+          status: [" M file.ts"],
+          log: ["abc1234 subject"],
+        }),
+        dispatch: vi.fn(),
+      };
+      registerMode(createGitMode(() => host));
+      const { editor } = createEditor();
+      editor.setText("draft stays here");
+      send(editor, "g");
+      await flush();
+      const lines = editor.render(width);
+      expect(lines[0]).toMatch(/^┌ Worktree/);
+      const panelEnd = lines.findIndex((line) => line.startsWith("└"));
+      const inputStart = lines.findIndex((line) => line.startsWith("╭"));
+      expect(inputStart).toBeGreaterThan(panelEnd);
+      expect(lines.slice(inputStart).join("\n")).toContain("draft stays here");
+      expect(lines.slice(0, inputStart).join("\n")).not.toContain("GIT");
+      expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+      send(editor, "w");
+      send(editor, ESC);
+      send(editor, ESC);
+      expect(editor.getText()).toBe("draft stays here");
+      expect(editor.render(width).join("\n")).not.toContain("Worktrees");
+    },
+  );
+
   it("draws a mode's surface as content inside editor-style chrome", () => {
     const render = vi.fn((): string[] => ["surface"]);
     registerMode({

@@ -30,7 +30,7 @@ directory and then starts pi *there*:
 ```
 
 pi runs with `--no-extensions` (the repository's own extension stays out) and
-three explicit `-e` loads: `core/worktree/index.ts`, `core/modal/index.ts` for
+four explicit `-e` loads: `core/worktree/index.ts`, `core/git/index.ts`, `core/modal/index.ts` for
 the `:wt` alias, and this harness. Sessions are real, because the switch is a
 session replacement, so they land under your normal `~/.pi/agent/sessions/`
 partitioned by the scratch paths; when pi exits the launcher deletes the
@@ -40,36 +40,55 @@ it removed. Nothing else in `~/.pi` is touched. Auth is your usual auth, so
 
 ## Git mode
 
-The harness also registers the `git` mode from the plan's UI notes, as a
-prototype living here rather than in the module. Press `g` in normal mode:
-the input region becomes a panel — worktrees on the left with the active one
-highlighted and the default tagged, the active checkout's `git status` on the
-right, its last ten commits below — and the mode box reads `GIT`. Keys:
+The launcher loads `core/git`, the same git mode shipped by the root extension
+and available through `bun run demo:full`. Press `g` in normal mode:
+three bordered sections appear above the input, which stays visible with its
+draft: Worktrees on the left,
+Status above Log on the right. The titles use a distinct heading color. Status
+and Log always describe the active checkout, even while another worktree is selected. Active and default
+markers remain visible independently of selection: a colored `*` for active, and a
+`default` badge. Worktree names use the text color; branches use the accent color.
+The mode box reads `GIT`.
 
-- `j` / `k` move over the worktrees; `enter` dispatches `/worktree switch`
-  for the highlighted one, `d` `/worktree default`, `x` `/worktree remove`,
-  `m` `/worktree merge <highlighted> into <active>`, `c` `/commit`;
-- `a` asks for a branch name and dispatches `/worktree add`;
-- `r` re-reads the panel; `esc` returns to normal mode.
+- The view opens without focus or a selected row, including on re-entry.
+- `w` focuses Worktrees and selects the active checkout (the first row at the
+  bare root). `j` / `k` or Down / Up then move with wraparound.
+- With a row selected, `enter` dispatches `/worktree switch`, `d` sets default,
+  `x` removes, and `m` dispatches `/worktree merge <selected> into <active>`.
+- `a` asks for a branch name and adds a worktree, `c` commits the active checkout,
+  and `r` re-reads the panel. These need no row selection.
+- `esc` clears Worktrees focus and selection while staying in git mode; another
+  `esc` returns to normal. Status and Log have no focus or navigation bindings.
+
+Status preserves Git's two-column notation (including leading spaces, `AM`,
+and rename paths), with semantic colors for each position and conflict pairs.
+The view shows up to twelve status lines and ten commits. Refresh preserves the
+selected path when it survives; if it disappears, use `w` or navigation to select
+again. An unborn branch shows its status and “no commits”.
 
 Every action pops back to normal mode first so the command's own
 notifications and dialogs are visible. The panel is read when the mode opens
-and on `r`, through a host the harness installs on a `globalThis` anchor at
-each wiring: the modal registry outlives a worktree switch, so the mode
+and on `r`, through a host `core/git` installs on a `globalThis` anchor at
+each interactive session start: the modal registry outlives a worktree switch, so the mode
 registered by the first evaluation keeps working in the re-imported instance.
-The editor grows to the panel's height, which answers the open question in
-the plan's notes: no `core/modal` change was needed.
+The panel occupies its own rows above the input; the `GIT` mode box stays beside
+the input. Git keybindings remain active while the draft is visible.
 
 ## Expected observations
 
 - Startup: the header says pi started, the footer's cwd ends in `/main`, and the
   line under the editor reads `⎇ main · default · 3 worktrees`. That is the
   startup switch: pi was launched at the bare root and moved itself.
-- `g` opens the git mode with the cursor on `main`; `k` moves it to
-  `feature-greeting` and `enter` switches there. `g` again in the new
-  instance shows `Status (feature-greeting)`; `k` `k` onto `main` and `m`
-  reports the conflict of merging `main` into `feature-greeting`
-  (`! git merge --abort` clears it). `x` on the default is refused.
+- `g` opens git mode with no cursor. `w` selects `main`; `k` moves to
+  `feature-greeting`. Status and Log still show `main`'s data. `esc` clears focus;
+  `esc` again leaves. Reopen with `g`, then `w`, `k`, and `enter` to switch.
+  `g` in the new instance shows the active checkout's status and no selection;
+  `w`, `k`, `k` selects `main`, and `m` reports the conflict of merging `main`
+  into `feature-greeting` (`! git merge --abort` clears it). `x` on the default
+  is refused.
+- At widths such as 80 and 120 columns, all three borders stay within the terminal
+  width above the input, and selecting a worktree styles only its left-hand row. Narrow widths
+  retain two columns with truncated content.
 - `/worktree` opens the picker with `feature-greeting`, `feature-clash`, and
   `main` (marked `active` and `default`). Choosing `feature-greeting` shows
   "Switched to feature-greeting", the footer cwd changes, and the status line

@@ -10,7 +10,7 @@
  * and every render — so a sibling may register before or after the substrate's
  * own `session_start` wiring runs.
  */
-export { registerCommand, registerMode } from "./registry.ts";
+export { modeByName, registerCommand, registerMode } from "./registry.ts";
 export type {
   CommandDefinition,
   ModeContext,

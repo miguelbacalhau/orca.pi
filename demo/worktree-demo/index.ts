@@ -1,11 +1,9 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerMode } from "../../core/modal/api.ts";
 import {
   refreshWorktrees,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
-import { createGitMode, installGitModeHost } from "./git-mode.ts";
 
 /** The widget key under the editor; setting it again replaces the line. */
 const WIDGET_KEY = "worktree-demo";
@@ -48,28 +46,15 @@ export function statusLine(snapshot: WorktreeSnapshot | undefined): string {
   return `⎇ ${parts.join("  ·  ")}`;
 }
 
-/** Registers the `git` mode, tolerating the registration an earlier evaluation left behind. */
-function registerGitMode(): void {
-  try {
-    registerMode(createGitMode());
-  } catch {
-    // Already registered by an earlier evaluation of this harness in the
-    // same process; that definition reads the live host from the anchor.
-  }
-}
-
 /**
  * Harness for `core/worktree`. `/worktree-demo` prints the walkthrough, the
  * `session_start` hook draws a status line under the editor from the
- * snapshot, and the `git` mode (`g` from normal mode) is a panel over the
- * same data with keys that dispatch `/worktree …` lines. The harness reads
+ * snapshot. The `core/git` module supplies the git mode separately. The harness reads
  * that snapshot itself: pi gives every `-e` extension its own load graph,
  * so the `worktrees` store the module fills is a different instance from
  * the one this file imports.
  */
 export default function worktreeDemoExtension(pi: ExtensionAPI): void {
-  installGitModeHost(pi);
-  registerGitMode();
   pi.registerCommand("worktree-demo", {
     description: "Print the worktree walkthrough",
     handler: async (_args, ctx) => {

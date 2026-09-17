@@ -160,6 +160,8 @@ function menuRule(direction: "↑" | "↓", hidden: number, width: number): stri
 
 /** The geometry of the last frame the editor drew. */
 interface EditorLayout {
+  /** Rows above the input inside this component, including its separating gap. */
+  inputTop: number;
   /** Column of the input region's left edge within the editor's width. */
   inputLeft: number;
   /** Outer width of the input region. */
@@ -209,7 +211,12 @@ class ModalEditor extends CustomEditor {
   private readonly menuOptions: OverlayOptions;
   /** Bumped by every `render()`; the placement memo is keyed on it. */
   private frame = 0;
-  private layout: EditorLayout = { inputLeft: 0, inputWidth: 0, height: 0 };
+  private layout: EditorLayout = {
+    inputTop: 0,
+    inputLeft: 0,
+    inputWidth: 0,
+    height: 0,
+  };
   private placement: { frame: number; editorTop: number } | undefined;
 
   constructor(
@@ -367,18 +374,19 @@ class ModalEditor extends CustomEditor {
   }
 
   private switchTo(name: string): void {
+    const def = name === NORMAL ? undefined : modeByName(name);
+    if (name !== NORMAL && def === undefined) {
+      throw new Error(`unknown mode "${name}"`);
+    }
+    modeByName(this.modeName)?.onExit?.(this.modeContext);
     if (name === NORMAL) {
       this.modeName = NORMAL;
       this.syncMenu();
       this.tui.requestRender();
       return;
     }
-    const def = modeByName(name);
-    if (def === undefined) {
-      throw new Error(`unknown mode "${name}"`);
-    }
     this.modeName = name;
-    def.onEnter?.(this.modeContext);
+    def?.onEnter?.(this.modeContext);
     this.syncMenu();
     this.tui.requestRender();
   }
@@ -472,8 +480,13 @@ class ModalEditor extends CustomEditor {
 
   handleInput(data: string): void {
     // The Esc contract is the editor's, applied before any mode handler sees
-    // the keystroke: Esc always pops to normal, and never aborts.
+    // the keystroke: a mode may consume Esc; otherwise it pops to normal.
+    // Neither path ever aborts an agent.
     if (this.kb.matches(data, "app.interrupt")) {
+      if (modeByName(this.modeName)?.onEscape?.(this.modeContext) === true) {
+        this.tui.requestRender();
+        return;
+      }
       if (this.modeName === "insert" && this.isShowingAutocomplete()) {
         // With a popup open, the stock editor routes Esc to dismissal rather
         // than to the abort handler, so forwarding is safe and both effects
@@ -528,6 +541,11 @@ class ModalEditor extends CustomEditor {
     // Normal is built into the editor and never registered, so this is
     // undefined for it — as it is for a mode that left the registry.
     const def = modeByName(this.modeName);
+    const above = (def?.renderAbove?.(width, this.ctx.ui.theme) ?? []).map(
+      (line) => truncateToWidth(line, Math.max(0, width), ""),
+    );
+    if (above.length > 0) above.push("");
+    this.layout.inputTop = above.length;
     const boxWidth = width < MIN_WIDTH ? 0 : BOX_WIDTH;
     const inputWidth = boxWidth === 0 ? width : width - boxWidth - 1;
     this.layout.inputLeft = boxWidth === 0 ? 0 : boxWidth + 1;
@@ -546,7 +564,7 @@ class ModalEditor extends CustomEditor {
           );
 
     if (boxWidth === 0) {
-      return input;
+      return [...above, ...input];
     }
 
     const box = this.modeBox(
@@ -562,7 +580,7 @@ class ModalEditor extends CustomEditor {
       const right = input[i];
       out.push(right === undefined ? left : `${left} ${right}`);
     }
-    return out;
+    return [...above, ...out];
   }
 
   /**
@@ -658,7 +676,10 @@ class ModalEditor extends CustomEditor {
    */
   private placeMenu(): { frame: number; editorTop: number } {
     if (this.placement?.frame !== this.frame) {
-      this.placement = { frame: this.frame, editorTop: this.editorTop() };
+      this.placement = {
+        frame: this.frame,
+        editorTop: this.editorTop() + this.layout.inputTop,
+      };
     }
     return this.placement;
   }
