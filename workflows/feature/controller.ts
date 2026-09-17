@@ -1030,11 +1030,12 @@ export class FeatureController {
         access.release();
         owner.release();
         try {
+          const pending = view(manifest).resolutions;
           ctx.ui.notify(
             result.status === "completed"
               ? `Feature ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
-              : view(manifest).resolutions.length
-                ? `Feature needs your resolution: /feature and select ${manifest.id}\n${view(manifest).resolutions[0].file}`
+              : pending.length
+                ? `Feature needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nContinue with /feature and select ${manifest.options.slug}`
                 : `Feature interrupted: /feature and select ${manifest.id}`,
             "info",
           );

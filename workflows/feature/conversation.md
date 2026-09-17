@@ -55,6 +55,9 @@ revision and invalidate old approval. Drafts are not ready work. Owned or uncert
 runs are not automatically resumable. Use the `owned` field to distinguish current
 ownership from past owner evidence; offer status or cancellation while ownership
 remains. A run marked `awaiting-resolution` has saved findings in `resolutions/`.
+Explain the pending resolution reasons from the run snapshot before asking the user
+to resolve or continue. Describe what failed and what needs clarification; a status
+label or a path to the findings is not a problem description.
 After the user chooses to continue a drained run, call `feature_run` with action
 `continue` to reopen its resolution dialog. Do not restart the interview or create
 a replacement run just because a resolution is pending.

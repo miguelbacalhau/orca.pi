@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -57,10 +58,60 @@ import {
   view,
 } from "./store.ts";
 
-const result = (value: unknown) => ({
+const result = (value: unknown, summary: string) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
-  details: {},
+  details: { summary },
 });
+
+function toolPresentation(
+  label: string,
+): Pick<ToolDefinition, "renderCall" | "renderResult"> {
+  return {
+    renderCall: (_args, theme) =>
+      new Text(theme.fg("toolTitle", theme.bold(label)), 0, 0),
+    renderResult: (output, { isPartial }, theme, context) => {
+      const details = output.details as { summary?: string } | undefined;
+      const content = () =>
+        output.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+      const text = context.isError
+        ? content()
+        : isPartial
+          ? "Working…"
+          : (details?.summary ?? content());
+      return new Text(
+        theme.fg(context.isError ? "error" : "muted", text),
+        0,
+        0,
+      );
+    },
+  };
+}
+
+function runSummary(run: ReturnType<typeof view>): string {
+  const outcome = run.outcome as { status?: string } | undefined;
+  const statuses: Record<string, string> = {
+    finished: `Feature ${outcome?.status ?? "finished"}`,
+    "awaiting-resolution": "Feature needs your input",
+    "running-recently-observed": "Feature running",
+    "owned-or-uncertain": "Feature ownership needs checking",
+    interrupted: "Feature interrupted",
+  };
+  const cancellation: Record<string, string> = {
+    requested: "Cancellation requested; awaiting acknowledgment and drain",
+    cancelling: "Cancelling; waiting for work to drain",
+    drained: "Work drained",
+  };
+  return [
+    `${statuses[run.status]} · ${run.phase}`,
+    cancellation[run.cancellation],
+    ...run.resolutions.map((resolution) => resolution.reason),
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 function requireUI(ctx: ExtensionContext): void {
   if (!ctx.hasUI)
     throw new Error(
@@ -184,6 +235,7 @@ export default function featureExtension(
   pi.registerTool({
     name: "feature_run",
     label: "Manage feature run",
+    ...toolPresentation("Feature run"),
     description:
       "Inspect, continue/recover, or cancel the user's selected existing run. Reloads durable state; continuation preserves approved settings and all recovery checks. Use only after the user has chosen the action and run.",
     parameters: Type.Object(
@@ -206,17 +258,28 @@ export default function featureExtension(
         requireUI(ctx);
         signal?.throwIfAborted();
         const active = controller.start(ctx, repo, manifest);
-        return result({
-          status: "started",
-          runId: active.manifest.id,
-          directory: manifest.directory,
-        });
+        return result(
+          {
+            status: "started",
+            runId: active.manifest.id,
+            directory: manifest.directory,
+          },
+          "Feature run started",
+        );
       }
-      if (params.action === "cancel")
-        return result({
-          message: requestCancellation(manifest),
-          run: view(manifest),
-        });
+      if (params.action === "cancel") {
+        const message = requestCancellation(manifest);
+        return result(
+          {
+            message,
+            run: view(manifest),
+          },
+          message.replace(
+            /Cancellation requested \([^)]*\)/,
+            "Cancellation requested",
+          ),
+        );
+      }
       const file = path.join(manifest.directory, "report.json");
       const report = fs.existsSync(file)
         ? readJson(file, reportSchema)
@@ -226,21 +289,29 @@ export default function featureExtension(
           path.join(manifest.directory, "report.md"),
           renderReport(report),
         );
-      return result({ run: view(manifest), report });
+      const run = view(manifest);
+      return result({ run, report }, runSummary(run));
     },
   });
   pi.registerTool({
     name: "feature_discover",
     label: "Discover features",
+    ...toolPresentation("Discover features"),
     description:
       "Read durable drafts, queued briefs, run progress and model defaults from this shared repository.",
     parameters: Type.Object({}),
-    execute: async (_id, _params, _signal, _update, ctx) =>
-      result(await discover(ctx)),
+    execute: async (_id, _params, _signal, _update, ctx) => {
+      const snapshot = await discover(ctx);
+      return result(
+        snapshot,
+        `Found ${snapshot.runs.length} runs · ${snapshot.briefs.length} briefs`,
+      );
+    },
   });
   pi.registerTool({
     name: "feature_research",
     label: "Research feature",
+    ...toolPresentation("Research feature"),
     description:
       "Create an interview draft and research an isolated recorded commit before substantive interviewing. Research failure is non-fatal and disclosed.",
     parameters: Type.Object({
@@ -324,12 +395,18 @@ export default function featureExtension(
               : detail,
         },
       );
-      return result({ brief, research: detail });
+      return result(
+        { brief, research: detail },
+        status === "completed"
+          ? "Feature research completed · draft saved"
+          : "Feature research unavailable · draft saved; continue from your intent",
+      );
     },
   });
   pi.registerTool({
     name: "feature_save_draft",
     label: "Save feature draft",
+    ...toolPresentation("Save feature draft"),
     description:
       "Save a new brief revision with stable requirement IDs. Every edit invalidates earlier approval; drafts never launch agents.",
     parameters: Type.Object({
@@ -338,18 +415,19 @@ export default function featureExtension(
         Type.Object({ id: identifier, revision: Type.Integer({ minimum: 1 }) }),
       ),
     }),
-    execute: async (_id, params, _signal, _update, ctx) =>
-      result(
-        saveDraft(
-          await repository(pi, ctx.cwd),
-          params.content,
-          params.existing,
-        ),
-      ),
+    execute: async (_id, params, _signal, _update, ctx) => {
+      const brief = saveDraft(
+        await repository(pi, ctx.cwd),
+        params.content,
+        params.existing,
+      );
+      return result(brief, `Feature draft saved · revision ${brief.revision}`);
+    },
   });
   pi.registerTool({
     name: "feature_approve",
     label: "Approve or launch feature",
+    ...toolPresentation("Approve feature"),
     description:
       "Present the exact saved brief to the human. Queueing requires brief approval and runs no agents; run-now combines brief and immutable launch-option approval into one dialog. No model-supplied approval is accepted.",
     parameters: Type.Object(
@@ -369,7 +447,7 @@ export default function featureExtension(
         throw new Error("Brief revision changed or already reserved");
       const expected = briefDigest(brief);
       if (params.action === "queue" && brief.approval?.digest === expected)
-        return result({ status: "queued", brief });
+        return result({ status: "queued", brief }, "Feature brief queued");
       let baseCommit: string | undefined;
       if (params.action === "run") {
         if (!params.options)
@@ -386,24 +464,33 @@ export default function featureExtension(
       );
       signal?.throwIfAborted();
       if (!approved)
-        return result({ status: "draft", reason: "Human declined" });
+        return result(
+          { status: "draft", reason: "Human declined" },
+          "Approval declined · brief remains a draft",
+        );
       const current = approveBrief(repo, brief.id, expected);
       if (params.action === "queue")
-        return result({ status: "queued", brief: current });
+        return result(
+          { status: "queued", brief: current },
+          "Feature brief queued",
+        );
       if (!params.options || !baseCommit)
         throw new Error("Missing confirmed execution configuration");
       const manifest = reserveRun(repo, current, params.options, baseCommit);
       const active = controller.start(ctx, repo, manifest);
-      return result({
-        status: "started",
-        runId: active.manifest.id,
-        launchDigest: digest({
-          brief: expected,
-          options: params.options,
-          baseCommit,
-        }),
-        directory: manifest.directory,
-      });
+      return result(
+        {
+          status: "started",
+          runId: active.manifest.id,
+          launchDigest: digest({
+            brief: expected,
+            options: params.options,
+            baseCommit,
+          }),
+          directory: manifest.directory,
+        },
+        "Feature run started",
+      );
     },
   });
   pi.on("session_start", async (_event, ctx) => {

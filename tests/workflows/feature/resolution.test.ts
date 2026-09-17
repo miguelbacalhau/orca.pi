@@ -159,7 +159,9 @@ describe("human resolution of feature contract blockers", () => {
     cleanups.push(f.bare.cleanup);
     let generated = 0;
     let reviewed = 0;
-    f.ctx.ui.input = vi.fn(async () => {
+    f.ctx.ui.input = vi.fn(async (title: string) => {
+      expect(title).toContain(rejected.blockers[0]);
+      expect(title).toContain(rejected.coverage[0].evidence);
       const current = fs.readFileSync(
         path.join(f.manifest.directory, "spec.md"),
         "utf8",
@@ -226,6 +228,7 @@ describe("human resolution of feature contract blockers", () => {
   it("pauses, resumes to ask, and retains the answer across another interruption", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
+    const notify = vi.spyOn(f.ctx.ui, "notify");
     f.ctx.ui.custom = approvalUI((component) =>
       component.handleInput?.("\u001b"),
     );
@@ -267,6 +270,10 @@ describe("human resolution of feature contract blockers", () => {
     await paused.done;
     expect(view(f.manifest).status).toBe("awaiting-resolution");
     expect(view(f.manifest).cancellation).toBe("drained");
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining(rejected.blockers[0]),
+      "info",
+    );
     expect(answers).not.toHaveBeenCalled();
     expect(
       events(f.manifest.directory).some((e) => e.type === "terminal"),
@@ -362,6 +369,11 @@ describe("human resolution of feature contract blockers", () => {
       value: { status: "complete" },
     });
     expect(f.ctx.ui.input).toHaveBeenCalledOnce();
+    expect(f.ctx.ui.input).toHaveBeenCalledWith(
+      expect.stringContaining("W1: Interface needs clarification"),
+      expect.any(String),
+      expect.any(Object),
+    );
     expect(
       events(f.manifest.directory).find((e) => e.type === "resolution-required")
         ?.data,

@@ -24,6 +24,11 @@ entry directly. The model receives the full instructions and snapshot; the chat
 renderer shows only “Feature context loaded” with run and brief counts, including
 when revisiting the session. Sending the message triggers the main agent's next turn.
 
+Feature tools also render short action summaries in chat, omitting raw arguments,
+run IDs, storage paths, and JSON records. Full structured results remain available
+to the model. Status summaries retain pending decisions and cancellation progress;
+tool errors remain visible. Expanding a tool keeps the summary concise.
+
 The module requires the repository's supported shared bare layout. Data lives under
 `<parent-of-canonical-git-common-dir>/.orca/pi/`. No feature artifacts are written
 under `.pi`. This namespace deliberately excludes legacy Orca journals. Drafts are
@@ -101,8 +106,11 @@ the base and opening a pull request remain separate user actions.
 ## Cancellation and recovery
 
 Specification and planning blockers open a scrollable **Resolve / Pause** dialog,
-including in `straight-through` mode. Resolve collects the user's correction and
-authorizes one new revision with the pinned models and per-stage attempt limits.
+including in `straight-through` mode. Resolve collects the user's correction while
+keeping the problem description in the input prompt. Paused-run messages and the
+`/feature` conversation also explain the pending problem before asking for action.
+The correction authorizes one new revision with the pinned models and per-stage
+attempt limits.
 The revised spec or plans must pass validation and independent review. Each additional
 failed revision asks again; an answer never waives a requirement or a failing check.
 Planning resolutions preserve the frozen spec. Changes to the approved scope or

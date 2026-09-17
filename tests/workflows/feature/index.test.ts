@@ -29,6 +29,38 @@ import {
 import { approvalUI, content, fixture, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
+type ToolRenderContext = Parameters<
+  NonNullable<ToolDefinition["renderResult"]>
+>[3];
+const theme = {
+  fg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
+} as Theme;
+
+function expectSummary(
+  tool: ToolDefinition | undefined,
+  output: Awaited<ReturnType<ToolDefinition["execute"]>>,
+  expected: string,
+  isError = false,
+) {
+  // Persisted results should render just as compactly when revisiting a session.
+  const saved = JSON.parse(JSON.stringify(output));
+  for (const expanded of [false, true]) {
+    const rendered = tool?.renderResult?.(
+      saved,
+      { expanded, isPartial: false },
+      theme,
+      { isError } as ToolRenderContext,
+    );
+    expect(
+      rendered
+        ?.render(200)
+        .map((line) => line.trimEnd())
+        .join("\n"),
+    ).toBe(expected);
+  }
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -72,11 +104,81 @@ async function harness(agent: StageRunner) {
     sendUserMessage,
     sendMessage,
     renderers,
+    tools,
     stop: () => hooks.get("session_shutdown")?.(),
   };
 }
 
 describe("feature conversation tools", () => {
+  it("renders concise actions while preserving model data, errors, and pending decisions", async () => {
+    const h = await harness(vi.fn());
+    try {
+      for (const tool of h.tools.values()) {
+        const call = tool.renderCall?.(
+          { runId: h.manifest.id, content },
+          theme,
+          {} as ToolRenderContext,
+        );
+        expect(call).toBeDefined();
+        expect(call?.render(200).join("\n")).not.toContain(h.manifest.id);
+        expectSummary(
+          tool,
+          {
+            content: [{ type: "text", text: "Brief revision changed" }],
+            details: {},
+          },
+          "Brief revision changed",
+          true,
+        );
+      }
+      const discovery = await h.call("feature_discover", {});
+      expectSummary(
+        h.tools.get("feature_discover"),
+        discovery,
+        "Found 1 runs · 1 briefs",
+      );
+      expect(discovery.content[0]).toMatchObject({
+        text: expect.stringContaining(h.manifest.directory),
+      });
+      const draft = await h.call("feature_save_draft", { content });
+      expectSummary(
+        h.tools.get("feature_save_draft"),
+        draft,
+        "Feature draft saved · revision 1",
+      );
+      event(h.manifest.directory, "resolution-required", {
+        id: "spec-0",
+        phase: "Specification",
+        reason: "Missing coverage",
+        file: "resolution.md",
+      });
+      const status = await h.call("feature_run", {
+        runId: h.manifest.id,
+        action: "status",
+      });
+      expectSummary(
+        h.tools.get("feature_run"),
+        status,
+        "Feature needs your input · Setup\nMissing coverage",
+      );
+      h.ctx.ui.custom = approvalUI((component) =>
+        component.handleInput?.("\r"),
+      );
+      const brief = JSON.parse((draft.content[0] as { text: string }).text);
+      const declined = await h.call("feature_approve", {
+        briefId: brief.id,
+        revision: brief.revision,
+        action: "queue",
+      });
+      expectSummary(
+        h.tools.get("feature_approve"),
+        declined,
+        "Approval declined · brief remains a draft",
+      );
+    } finally {
+      await h.stop();
+    }
+  });
   it.each(["", "A separate idea\n/skill:unrelated"])(
     "injects instructions and fresh repository data for request %j without starting work",
     async (request) => {
@@ -222,6 +324,7 @@ describe("feature conversation tools", () => {
       expect(output.content[0]).toMatchObject({
         text: expect.stringContaining(h.manifest.id),
       });
+      expectSummary(h.tools.get("feature_run"), output, "Feature run started");
       expect(start).toHaveBeenCalledWith(h.ctx, h.repo, h.manifest);
       start.mockClear();
       await expect(
@@ -261,6 +364,11 @@ describe("feature conversation tools", () => {
       expect(cancellation.content[0]).toMatchObject({
         text: expect.stringContaining("Cancellation requested"),
       });
+      expectSummary(
+        h.tools.get("feature_run"),
+        cancellation,
+        "Cancellation requested; awaiting owner acknowledgment and drain",
+      );
       expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
         true,
       );
@@ -277,11 +385,16 @@ describe("feature conversation tools", () => {
     try {
       const draft = saveDraft(h.repo, content);
       const confirm = vi.spyOn(h.ctx.ui, "custom");
-      await h.call("feature_approve", {
+      const output = await h.call("feature_approve", {
         briefId: draft.id,
         revision: draft.revision,
         action: "queue",
       });
+      expectSummary(
+        h.tools.get("feature_approve"),
+        output,
+        "Feature brief queued",
+      );
       expect(confirm).toHaveBeenCalledOnce();
       expect(agent).not.toHaveBeenCalled();
       const found = briefs(h.repo).find((b) => b.id === draft.id);
@@ -348,6 +461,13 @@ describe("feature conversation tools", () => {
           baseRef: "main",
         });
         expect(output.content[0]).toMatchObject({ type: "text" });
+        expectSummary(
+          h.tools.get("feature_research"),
+          output,
+          succeeds
+            ? "Feature research completed · draft saved"
+            : "Feature research unavailable · draft saved; continue from your intent",
+        );
         const draft = briefs(h.repo).find(
           (b) => b.content.title === "A new feature",
         );

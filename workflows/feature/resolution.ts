@@ -112,7 +112,7 @@ export async function resolveBlocker(
       wf.signal.throwIfAborted();
       if (!resolve) throw new ResolutionPending(markdown);
       const input = await wf.ctx.ui.input(
-        "Your resolution (Enter authorizes a new revision; empty pauses)",
+        `${request.phase} problem:\n${request.reason}\n\nYour resolution (Enter authorizes a new revision; empty pauses)`,
         "Describe the correction or clarify the requirement",
         { signal: wf.signal },
       );
