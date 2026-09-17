@@ -1,0 +1,370 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Static, type TSchema, Type } from "typebox";
+import { ManualRecovery } from "../../core/execution/api.ts";
+import type { WorkflowContext } from "../../core/workflow/api.ts";
+import { type Exec, integrationGit } from "../../core/worktree/api.ts";
+import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
+import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
+import { digest, event, events, type Manifest, writeJson } from "./store.ts";
+
+export async function validateModels(
+  ctx: ExtensionContext,
+  manifest: Pick<Manifest, "options">,
+): Promise<void> {
+  const available = ctx.modelRegistry.getAvailable();
+  for (const [stage, choice] of Object.entries(manifest.options.models)) {
+    const model = available.find(
+      (m) => `${m.provider}/${m.id}` === choice.model,
+    );
+    if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
+      throw new Error(
+        `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
+      );
+  }
+}
+export class Runtime {
+  readonly git;
+  readonly identity: string;
+  stageFinished(key: string): boolean {
+    return events(this.manifest.directory).some(
+      (e) =>
+        e.type === "stage-completed" &&
+        (e.data as { key?: string }).key === key,
+    );
+  }
+  constructor(
+    readonly wf: WorkflowContext,
+    readonly manifest: Manifest,
+    readonly agent: StageRunner,
+  ) {
+    this.git = integrationGit(wf.pi, manifest.repository);
+    this.identity = digest(manifest);
+  }
+  async stage<T extends TSchema>(
+    stage: Stage,
+    key: string,
+    cwd: string,
+    context: unknown,
+    schema: T,
+    mutating = false,
+  ): Promise<Static<T>> {
+    const m = this.manifest;
+    const input = {
+      manifest: this.identity,
+      cwd,
+      context,
+      model: m.options.models[stage],
+      schema,
+    };
+    let failure: unknown;
+    for (let retry = 0; retry < m.options.agentAttempts; retry++) {
+      try {
+        return await this.wf.step(
+          {
+            id: key,
+            version: VERSION,
+            input: Type.Unknown(),
+            output: schema,
+            maxAttempts: m.options.agentAttempts,
+            recovery: {
+              kind: "reconcile",
+              reconcile: async (_p, _input, previous) =>
+                previous.status === "completed"
+                  ? {
+                      action: "completed",
+                      value: validate(schema, previous.output, key),
+                    }
+                  : { action: "restart" },
+            },
+          },
+          input,
+          async () => {
+            event(m.directory, "stage", { key, stage, cwd });
+            const value = validate(
+              schema,
+              await this.agent({
+                stage,
+                schema,
+                prompt: JSON.stringify({
+                  brief: m.brief.content,
+                  ...{ context },
+                }),
+                options: {
+                  prompt: "",
+                  cwd,
+                  storageRoot: path.join(m.directory, "agents"),
+                  ...m.options.models[stage],
+                  tools: mutating ? writeTools : readTools,
+                  noExtensions: true,
+                  approve: true,
+                },
+              }),
+              key,
+            );
+            writeJson(
+              path.join(
+                m.directory,
+                mutating
+                  ? "plans"
+                  : stage === "review"
+                    ? "reviews"
+                    : "verification",
+                `${key.replaceAll("/", "-")}.json`,
+              ),
+              value,
+            );
+            event(m.directory, "stage-completed", {
+              key,
+              digest: digest(value),
+            });
+            return value;
+          },
+        );
+      } catch (error) {
+        failure = error;
+        if (
+          this.wf.signal.aborted ||
+          error instanceof ManualRecovery ||
+          String(error).includes("attempt limit")
+        )
+          throw error;
+      }
+    }
+    throw failure;
+  }
+  async snapshot(
+    key: string,
+    commit: string,
+    branch?: string,
+  ): Promise<string> {
+    const directory = path.join(
+      this.manifest.root,
+      `orca-${this.manifest.id}-${key}`,
+    );
+    return this.wf.step(
+      {
+        id: `${key}/worktree`,
+        version: VERSION,
+        input: Type.Unknown(),
+        output: Type.String(),
+        metadata: Type.Unknown(),
+        maxAttempts: 2,
+        recovery: {
+          kind: "reconcile",
+          reconcile: async (_p, _i, previous) => {
+            if (fs.existsSync(directory)) {
+              const actual = await this.git.run(
+                ["rev-parse", "HEAD"],
+                directory,
+              );
+              const ref = await this.git
+                .run(["symbolic-ref", "-q", "HEAD"], directory)
+                .catch(() => "");
+              if (ref !== (branch ? `refs/heads/${branch}` : ""))
+                return {
+                  action: "manual",
+                  reason: `Worktree branch changed: ${directory}`,
+                };
+              if (!branch && actual !== commit)
+                return {
+                  action: "manual",
+                  reason: `Snapshot commit changed: ${directory}`,
+                };
+              if (
+                branch &&
+                actual !== commit &&
+                previous.status !== "completed"
+              )
+                return {
+                  action: "manual",
+                  reason: `Unexpected setup commit: ${directory}`,
+                };
+              return { action: "completed", value: directory };
+            }
+            if (previous.status === "completed")
+              return {
+                action: "manual",
+                reason: `Recorded worktree missing: ${directory}`,
+              };
+            return { action: "restart" };
+          },
+        },
+      },
+      { manifest: this.identity, commit, branch: branch ?? null, directory },
+      async (p) => {
+        p.intent({ directory, commit, branch: branch ?? null });
+        await this.git.run([
+          "worktree",
+          "add",
+          ...(branch ? ["-b", branch] : ["--detach"]),
+          directory,
+          commit,
+        ]);
+        event(this.manifest.directory, "retained-worktree", {
+          key,
+          cwd: directory,
+          commit,
+          branch: branch ?? null,
+        });
+        return directory;
+      },
+    );
+  }
+  async captureTip(key: string): Promise<string> {
+    return this.wf.step(
+      {
+        id: key,
+        version: VERSION,
+        input: Type.String(),
+        output: Type.String(),
+        maxAttempts: 2,
+        recovery: {
+          kind: "reconcile",
+          reconcile: async (_p, _i, previous) => {
+            if (previous.status !== "completed") return { action: "restart" };
+            const commit = validate(Type.String(), previous.output, key);
+            await this.git.resolve(commit);
+            return { action: "completed", value: commit };
+          },
+        },
+      },
+      this.identity,
+      () => this.git.resolve(this.manifest.targetRef),
+    );
+  }
+  async commands(
+    exec: Exec,
+    cwd: string,
+    commands: readonly Command[],
+    key: string,
+  ): Promise<Array<{ id: string; ok: boolean; detail: string }>> {
+    const evidence = [];
+    for (const command of commands) {
+      this.wf.signal.throwIfAborted();
+      const result = await exec.exec(command.command, command.args, {
+        cwd,
+        timeout: command.timeout,
+        signal: this.wf.signal,
+      });
+      evidence.push({
+        id: command.id,
+        ok: result.code === 0 && !result.killed,
+        detail: `${result.stdout}\n${result.stderr}`,
+      });
+    }
+    writeJson(
+      path.join(
+        this.manifest.directory,
+        "verification",
+        `${key.replaceAll("/", "-")}.json`,
+      ),
+      evidence,
+    );
+    return evidence;
+  }
+  async verifySnapshot(
+    cwd: string,
+    commit: string,
+    commands: readonly Command[],
+    key: string,
+  ) {
+    const schema = Type.Array(
+      Type.Object({
+        id: Type.String(),
+        ok: Type.Boolean(),
+        detail: Type.String(),
+      }),
+    );
+    const tree = await this.git.tree(commit);
+    const assertSnapshot = async () => {
+      if (!(await this.git.candidateMatches(cwd, commit, tree)))
+        throw new ManualRecovery(`Verification snapshot changed: ${cwd}`);
+    };
+    return this.wf.step(
+      {
+        id: `${key}/checks`,
+        version: VERSION,
+        input: Type.Unknown(),
+        output: schema,
+        maxAttempts: 2,
+        recovery: {
+          kind: "reconcile",
+          reconcile: async (_p, _i, previous) => {
+            await assertSnapshot();
+            return previous.status === "completed"
+              ? {
+                  action: "completed",
+                  value: validate(schema, previous.output, key),
+                }
+              : { action: "restart" };
+          },
+        },
+      },
+      { manifest: this.identity, cwd, commit, commands },
+      async () => {
+        await assertSnapshot();
+        const bytes = await this.git.trackedDigest(cwd);
+        await this.setup(cwd, key);
+        let evidence: Static<typeof schema>;
+        try {
+          evidence = await this.commands(this.wf.pi, cwd, commands, key);
+        } finally {
+          await this.cleanup(cwd, key);
+        }
+        await assertSnapshot();
+        if ((await this.git.trackedDigest(cwd)) !== bytes)
+          throw new ManualRecovery("Verification changed tracked contents");
+        return evidence;
+      },
+    );
+  }
+  async checks(
+    exec: Exec,
+    cwd: string,
+    commands: readonly Command[],
+    key: string,
+  ) {
+    const evidence = await this.commands(exec, cwd, commands, key);
+    if (evidence.some((c) => !c.ok))
+      throw new Error(`Checks failed: ${key}; ${JSON.stringify(evidence)}`);
+    return evidence;
+  }
+  async setup(cwd: string, key: string): Promise<void> {
+    await this.environment(cwd, key, "setup");
+  }
+  async cleanup(cwd: string, key: string): Promise<void> {
+    await this.environment(cwd, key, "cleanup");
+  }
+  private async environment(
+    cwd: string,
+    key: string,
+    kind: "setup" | "cleanup",
+  ): Promise<void> {
+    const commands = this.manifest.options[kind];
+    if (!commands.length) return;
+    // Launch explicitly requires repeatable setup/cleanup in owned worktrees.
+    // Repeating an interrupted verification consumes another persisted attempt.
+    await this.wf.step(
+      {
+        id: `${key}/${kind}`,
+        version: VERSION,
+        input: Type.Unknown(),
+        output: Type.Null(),
+        metadata: Type.Unknown(),
+        maxAttempts: this.manifest.options.agentAttempts,
+        recovery: {
+          kind: "reconcile",
+          reconcile: async () => ({ action: "restart" }),
+        },
+      },
+      { manifest: this.identity, cwd, commands },
+      async (p) => {
+        p.intent({ cwd, commands });
+        await this.checks({ exec: p.exec }, cwd, commands, `${key}-${kind}`);
+        return null;
+      },
+    );
+  }
+}

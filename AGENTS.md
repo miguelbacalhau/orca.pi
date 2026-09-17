@@ -22,6 +22,11 @@ bun installs dependencies and runs scripts:
 
 The root `index.ts` is the orca.pi extension's only entry; `package.json`'s `pi.extensions` names
 that one file and nothing else. `core/` holds the extension's core modules, one per subdirectory.
+`workflows/` holds application workflows, one per subdirectory; `agents/` holds reusable
+subagent definitions, one per file. Workflow policy belongs in `workflows/`, not `core/`.
+Agents export `AgentDefinition` objects and must not depend on workflows. Workflows consume
+core primitives through `../../core/<name>/api.ts` and agents through `../../agents/<name>.ts`.
+Read each directory's `README.md` before adding to it. These are not Pi discovery directories.
 `skills/`, `prompts/`, and `themes/` are the package directories Pi auto-discovers. Each of these
 four directories holds a short `README.md` saying what belongs in it; read it before adding
 anything.
@@ -52,9 +57,14 @@ base, so any future module that installs an editor must be wired before it. `tes
 the exact call sequence through a recording `pi` stub and must be extended whenever a wiring line
 is added.
 
+Registering application workflows follow the same explicit wiring convention at
+`workflows/<name>/index.ts`, called by the root entry after their core dependencies and before
+modal. Other callers use their `api.ts`; workflow tests may import their own internals.
+
 Tests live under `tests/`, mirroring the source tree: `tests/core/<name>/*.test.ts` for a core
 module, `tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` for the root
 entry. A test file imports the code under test by relative path (`../../../core/<name>/<file>.ts`).
+Workflow tests live under `tests/workflows/<name>/` and import `../../../workflows/<name>/<file>.ts`.
 Nothing under `tests/` is part of the shipped extension.
 
 `demo/` holds manual demo and verification harnesses, one per subdirectory. It is deliberately not

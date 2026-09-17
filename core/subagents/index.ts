@@ -1,9 +1,10 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { listAgents, subagentsDir } from "./store.ts";
+import { agentStorageDirectories, listAgents, subagentsDir } from "./store.ts";
 import { createAgentsViewerComponent } from "./viewer.ts";
 
 /** Fast enough to read as live, slow enough to cost nothing. */
@@ -30,7 +31,14 @@ export default function subagentsExtension(pi: ExtensionAPI): void {
         );
       }
       const dir = subagentsDir(ctx.cwd);
-      const agents = listAgents(dir);
+      const agents = agentStorageDirectories(dir)
+        .flatMap((directory) =>
+          listAgents(directory).map((agent) => ({
+            ...agent,
+            outputFile: path.join(directory, `${agent.id}.txt`),
+          })),
+        )
+        .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
       await ctx.ui.custom<undefined>((tui, theme, _keybindings, done) =>
         createAgentsViewerComponent({
           tui,

@@ -62,17 +62,24 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   to unoccupied branches, with durable intent, recoverable receipts, and separate cleanup results.
   Checked-out targets are refused. `bun run demo:execution` exercises all three primitives.
 
+Application workflows live in [`workflows/`](workflows/README.md). The
+[`feature` workflow](workflows/feature/README.md) registers `/feature` and the tools for
+interviewing, queueing, execution, review, integration, and recovery. Its reusable subagents
+live in [`agents/`](agents/README.md), one definition per file, and can be spawned by other callers.
+
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, then `git`, `modal` last. There is no runtime discovery of `core/*`. Pure library modules have no `index.ts`
+then `worktree`, `git`, `footer`, the feature workflow, and `modal` last. There is no runtime
+discovery of `core/*` or `workflows/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
 relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
 own tests are inside the boundary and import its internals directly.
 
 Tests live under `tests/`, mirroring the source tree: `tests/core/<name>/*.test.ts` for a core
-module, `tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` pinning the
+module, `tests/workflows/<name>/*.test.ts` for an application workflow,
+`tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` pinning the
 wiring order.
 
 ## Adding a core module
@@ -98,9 +105,12 @@ bun run demo    # launch Pi with the picker demo harness loaded
 bun run demo:full # launch the actual orca.pi extension
 ```
 
-`demo:full` runs the root `index.ts` extension in this checkout with fullscreen mode, normal
-sessions, and model access enabled. It includes the modal editor, `/agents`, `/worktree`, and
-`/commit`, plus the git view on `g` from normal mode.
+`demo:full` loads this checkout as a Pi package (`-e .`), including its root `index.ts`
+extension and packaged skills, with fullscreen mode, normal sessions, and model access
+enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, and `/feature`,
+plus the git view on `g` from normal mode. Start a feature interview with
+`/skill:feature <idea>`. Loading only `-e index.ts` omits the packaged skills; Pi passes
+unknown skill commands through to the model as plain text.
 
 This repository commits `.pi/extensions` as a relative symlink to `..` (the repository root), so
 running `pi` at the repository root loads the repository's own extension in place: Pi reads the

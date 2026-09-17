@@ -67,6 +67,8 @@ export interface IntegrationStore {
 export interface IntegrationOptions {
   operationId: string;
   cwd: string;
+  /** Parent for detached candidates; defaults to the repository's integration directory. */
+  candidateRoot?: string;
   /** Only full refs/heads/... targeting an unoccupied branch are supported. */
   targetRef: string;
   /** Caller excludes checkout/branch switches and worktree registration during publication.
@@ -76,6 +78,8 @@ export interface IntegrationOptions {
   checks: readonly IntegrationCheck[];
   store: IntegrationStore;
   signal?: AbortSignal;
+  /** Called only after this operation's children drained and its ownership was released. */
+  onDrained?(): void;
   /** Fault injection/observation, awaited at durable protocol boundaries. */
   onProgress?(
     point: "prepared" | "intent" | "before-cas" | "after-cas" | "receipt",
@@ -124,6 +128,9 @@ const receiptSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+
+export { receiptSchema as integrationReceiptSchema };
+
 const recordSchema = Type.Object(
   {
     operationId: Type.String(),
@@ -251,7 +258,10 @@ export async function integrate(
       identities.some((check) => !Check(identitySchema, check))
     )
       throw new Error("check identities must be valid and unique");
-    const candidatePath = path.join(root, `candidate-${options.operationId}`);
+    const candidatePath = path.join(
+      options.candidateRoot ? fs.realpathSync(options.candidateRoot) : root,
+      `candidate-${options.operationId}`,
+    );
     const candidateRef = `refs/orca/integration/${options.operationId}`;
     const saved = options.store.read();
     if (saved !== undefined && !Check(recordSchema, saved))
@@ -484,5 +494,6 @@ export async function integrate(
     await scope.drain();
     publicationOwner?.release();
     owner.release();
+    options.onDrained?.();
   }
 }

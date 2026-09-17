@@ -1,0 +1,492 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { ManualRecovery } from "../../../core/execution/api.ts";
+import { currentExecutionScope } from "../../../core/subagents/api.ts";
+import { FeatureController } from "../../../workflows/feature/controller.ts";
+import {
+  events,
+  requestCancellation,
+  view,
+  writeJson,
+} from "../../../workflows/feature/store.ts";
+import { git } from "../../core/worktree/fixture.ts";
+import { approvalUI, content, fakeAgent, fixture, spec } from "./fixture.ts";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+async function complete(
+  f: Awaited<ReturnType<typeof fixture>>,
+  agent = fakeAgent(),
+) {
+  const controller = new FeatureController(f.pi, {
+    agent,
+    preflight: async () => {},
+  });
+  const run = controller.start(f.ctx, f.repo, f.manifest);
+  const result = await run.handle.wait();
+  await run.done;
+  return { controller, result };
+}
+
+describe("feature controller with real Git and deterministic stage agents", () => {
+  it("delivers parallel work only after checked integration and leaves user files unchanged", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    fs.writeFileSync(
+      path.join(f.bare.main, "user.txt"),
+      "unfinished user work",
+    );
+    const head = git(f.bare.main, "rev-parse", "HEAD");
+    const { result } = await complete(f);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete", branchVerified: true },
+    });
+    expect(git(f.bare.main, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(f.bare.main, "user.txt"), "utf8")).toBe(
+      "unfinished user work",
+    );
+    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:a.txt`)).toBe(
+      "a.txt",
+    );
+    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:b.txt`)).toBe(
+      "b.txt",
+    );
+    expect(
+      events(f.manifest.directory).filter((e) => e.type === "delivered"),
+    ).toHaveLength(2);
+    expect(view(f.manifest).status).toBe("finished");
+    expect(fs.existsSync(path.join(f.bare.main, ".pi"))).toBe(false);
+  }, 30000);
+  it("preserves independent progress and blocks descendants after a malformed review", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const contract = spec();
+    contract.items.push({
+      ...contract.items[0],
+      id: "W3",
+      files: ["c.txt"],
+      dependencies: ["W1"],
+      acceptance: [
+        { ...contract.items[0].acceptance[0], id: "A3", args: ["-f", "c.txt"] },
+      ],
+    });
+    const agent = fakeAgent(contract, async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "review" && input.item?.id === "W1")
+        return { success: true };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        items: [
+          { id: "W1", status: "failed" },
+          { id: "W2", status: "succeeded" },
+          { id: "W3", status: "blocked" },
+        ],
+      },
+    });
+  }, 30000);
+  it("rejects omitted and weakened approved requirements before implementation", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const contract = spec();
+    contract.items.pop();
+    contract.requirements.pop();
+    const { result } = await complete(f, fakeAgent(contract));
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { status: "blocked", items: [] },
+    });
+    expect(
+      events(f.manifest.directory).some(
+        (e) =>
+          e.type === "stage" &&
+          (e.data as { stage: string }).stage === "implement",
+      ),
+    ).toBe(false);
+  }, 30000);
+  it("acknowledges cross-session cancellation during a long stage, drains, and resumes pinned work", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let enter: () => void = () => {};
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    let first = true;
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage === "spec" && first) {
+        first = false;
+        enter();
+        const scope = currentExecutionScope();
+        await new Promise<void>((_resolve, reject) =>
+          scope?.signal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled")),
+            { once: true },
+          ),
+        );
+      }
+    });
+    const controller = new FeatureController(f.pi, {
+      agent,
+      preflight: async () => {},
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await entered;
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "already owned",
+    );
+    expect(requestCancellation(f.manifest)).toContain("awaiting owner");
+    await run.done;
+    const history = events(f.manifest.directory);
+    expect(history.some((e) => e.type === "cancel-acknowledged")).toBe(true);
+    expect(history.some((e) => e.type === "drained")).toBe(true);
+    expect(view(f.manifest).status).toBe("interrupted");
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    const resumedResult = await resumed.handle.wait();
+    expect(resumedResult, JSON.stringify(resumedResult)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    await resumed.done;
+    expect(requestCancellation(f.manifest)).toBe("Run already finished");
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "Finished",
+    );
+  }, 30000);
+  it("cancels an optional checkpoint and requires approval again on resume", async () => {
+    const f = await fixture({ ...content, checkpoint: "review-once" });
+    cleanups.push(f.bare.cleanup);
+    let enter: () => void = () => {};
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    f.ctx.ui.custom = approvalUI(() => {
+      enter();
+    });
+    const controller = new FeatureController(f.pi, {
+      agent: fakeAgent(),
+      preflight: async () => {},
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await entered;
+    requestCancellation(f.manifest);
+    await run.done;
+    expect(
+      events(f.manifest.directory).some(
+        (e) =>
+          e.type === "stage" &&
+          (e.data as { stage: string }).stage === "implement",
+      ),
+    ).toBe(false);
+    f.ctx.ui.custom = approvalUI();
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    const resumedResult = await resumed.handle.wait();
+    expect(resumedResult, JSON.stringify(resumedResult)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    await resumed.done;
+  }, 30000);
+  it("leaves unacknowledged cancellation and ownership evidence for an unreachable owner", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    fs.mkdirSync(path.join(f.manifest.directory, "owner"));
+    fs.writeFileSync(
+      path.join(f.manifest.directory, "owner", "owner.jsonl"),
+      `${JSON.stringify({ type: "owner", token: "unreachable", pid: 999999 })}\n`,
+    );
+    expect(requestCancellation(f.manifest)).toContain("awaiting");
+    expect(view(f.manifest).status).toBe("owned-or-uncertain");
+    const controller = new FeatureController(f.pi);
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "ownership exists",
+    );
+    expect(events(f.manifest.directory)).toHaveLength(0);
+    writeJson(path.join(f.manifest.directory, "control", "stale.json"), {
+      id: "stale",
+      runId: f.manifest.id,
+      owner: "another-owner",
+      at: "now",
+    });
+    expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(true);
+  });
+});
+
+describe("feature review and recovery boundaries", () => {
+  it("resumes an interrupted repair without reusing the old review for changed contents", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let entered: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let repairCalls = 0;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (
+        request.stage === "review" &&
+        input.item?.id === "W1" &&
+        !input.previous.findings.length
+      )
+        return {
+          findings: [
+            {
+              id: "F1",
+              severity: "high",
+              location: "a.txt:1",
+              rationale: "Needs repair",
+              disposition: "open",
+              evidence: "current diff",
+            },
+          ],
+        };
+      if (
+        request.stage === "repair" &&
+        input.item?.id === "W1" &&
+        ++repairCalls === 1
+      ) {
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "partial repair\n",
+        );
+        entered();
+        await new Promise<void>((_resolve, reject) =>
+          currentExecutionScope()?.signal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled")),
+            { once: true },
+          ),
+        );
+      }
+    });
+    const controller = new FeatureController(f.pi, {
+      agent,
+      preflight: async () => {},
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await started;
+    requestCancellation(f.manifest);
+    await run.done;
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    const resumedResult = await resumed.handle.wait();
+    expect(resumedResult, JSON.stringify(resumedResult)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    await resumed.done;
+    expect(repairCalls).toBe(2);
+    expect(
+      events(f.manifest.directory).filter(
+        (e) => e.type === "review" && (e.data as { key: string }).key === "W1",
+      ),
+    ).toHaveLength(2);
+  }, 30000);
+  it("repairs whole-feature verification and verifies the new immutable tip again", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let verifications = 0;
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage === "verify" && ++verifications === 1)
+        return {
+          coverage: content.requirements.map((r) => ({
+            briefId: r.id,
+            met: false,
+            evidence: "Needs final repair",
+          })),
+          blockers: ["Repair final acceptance"],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(verifications).toBe(2);
+    expect(
+      events(f.manifest.directory).filter((e) => e.type === "delivered"),
+    ).toHaveLength(3);
+  }, 30000);
+  it("keeps passing branch checks separate from unmet coverage", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage === "verify")
+        return {
+          coverage: [{ briefId: "R1", met: true, evidence: "a.txt exists" }],
+          blockers: [],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        branchVerified: true,
+        coverage: [
+          { briefId: "R1", met: true },
+          { briefId: "R2", met: false },
+        ],
+      },
+    });
+  }, 30000);
+  it("rejects a reviewer that mutates reviewed content", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "review" && input.item?.id === "W1")
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "changed during review\n",
+        );
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        items: [
+          {
+            id: "W1",
+            status: "failed",
+            detail: "Error: Reviewed content changed during review",
+          },
+          { id: "W2", status: "succeeded" },
+        ],
+      },
+    });
+  }, 30000);
+});
+
+describe("feature publication evidence", () => {
+  it("repairs conflicts in a separate worktree while retaining the failed candidate", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let moved = false;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "review" && input.item?.id === "W1" && !moved) {
+        moved = true;
+        const external = path.join(f.bare.root, "external-writer");
+        git(
+          f.bare.commonDir,
+          "worktree",
+          "add",
+          "--detach",
+          external,
+          f.manifest.targetRef,
+        );
+        fs.writeFileSync(path.join(external, "a.txt"), "competing content\n");
+        git(external, "add", "a.txt");
+        git(external, "commit", "-m", "test: concurrent ref writer");
+        git(
+          f.bare.commonDir,
+          "update-ref",
+          f.manifest.targetRef,
+          git(external, "rev-parse", "HEAD"),
+        );
+        git(f.bare.commonDir, "worktree", "remove", external);
+      }
+    });
+    const { result } = await complete(f, agent);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(
+      events(f.manifest.directory).some(
+        (e) =>
+          e.type === "review" &&
+          (e.data as { key: string }).key.includes("conflict"),
+      ),
+    ).toBe(true);
+    expect(
+      fs
+        .readdirSync(f.bare.root)
+        .some((name) => name.startsWith(`candidate-${f.manifest.id}-W1-`)),
+    ).toBe(true);
+  }, 30000);
+  it("does not revoke successful delivery when worktree cleanup fails", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "review" && input.item?.id === "W1")
+        git(
+          f.bare.commonDir,
+          "worktree",
+          "lock",
+          request.options.cwd as string,
+        );
+    });
+    const { result } = await complete(f, agent);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    if (result.status === "completed") {
+      expect(result.value.cleanupErrors).toHaveLength(1);
+      expect(result.value.retained.some((cwd) => cwd.endsWith("-W1"))).toBe(
+        true,
+      );
+    }
+  }, 30000);
+  it("blocks publication when an external client occupies the deliverable", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let occupied = false;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "review" && input.item?.id && !occupied) {
+        occupied = true;
+        git(
+          f.bare.commonDir,
+          "worktree",
+          "add",
+          path.join(f.bare.root, "external-checkout"),
+          f.manifest.targetRef.replace("refs/heads/", ""),
+        );
+      }
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { status: "blocked" },
+    });
+    expect(
+      events(f.manifest.directory).filter((e) => e.type === "delivered"),
+    ).toHaveLength(0);
+  }, 30000);
+});
+
+describe("nested ownership recovery", () => {
+  it("retains feature ownership and target exclusion when a nested operation cannot establish drain", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const controller = new FeatureController(f.pi, {
+      agent: fakeAgent(),
+      preflight: async () => {
+        throw new ManualRecovery("nested process group still exists");
+      },
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await expect(run.done).rejects.toThrow("nested process group still exists");
+    expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(true);
+    expect(events(f.manifest.directory).some((e) => e.type === "drained")).toBe(
+      false,
+    );
+    expect(
+      events(f.manifest.directory).some((e) => e.type === "recovery-required"),
+    ).toBe(true);
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "ownership exists",
+    );
+  });
+});

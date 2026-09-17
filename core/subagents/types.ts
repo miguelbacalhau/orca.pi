@@ -20,6 +20,14 @@ export interface AgentDefinition {
 export interface SpawnOptions {
   prompt: string;
   cwd?: string;
+  /** Explicit transcript directory, independent of the child's working directory. */
+  storageRoot?: string;
+  /** Built-in tool allowlist; an empty list disables tools. */
+  tools?: readonly string[];
+  /** Disable discovered extensions in isolated stage agents. */
+  noExtensions?: boolean;
+  /** Trust the selected snapshot for this child only. */
+  approve?: boolean;
   model?: string;
   thinking?: ThinkingLevel;
 }
@@ -74,6 +82,8 @@ export interface StructuredSubagentHandle<V> {
 
 /** Shape of the `<id>.json` sidecar written next to each `<id>.txt` output file. */
 export interface AgentMetadata {
+  /** Viewer-only location when combining independent storage roots. */
+  outputFile?: string;
   id: string;
   name: string;
   description: string;

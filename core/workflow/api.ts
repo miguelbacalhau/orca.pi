@@ -15,7 +15,9 @@
  * Nothing is registered or discovered: a workflow runs because the user's own
  * extension code registered a command (or a tool) that imports it and calls
  * `runWorkflow`. Each run leaves `<id>.jsonl` (the journal) and `<id>.json`
- * (the sidecar) under `<ctx.cwd>/.pi/workflows/`.
+ * (the sidecar) under `<ctx.cwd>/.pi/workflows/`, or `opts.storageRoot`.
+ * `onAllocated` and `onLineage` let an owner link both identities durably before
+ * execution effects. Working directory and journal storage are independent.
  *
  * The runner is silent: it never touches `ctx.ui`, so by default a run prints
  * nothing to the chat, the status line, or anywhere else. `wf.log` and

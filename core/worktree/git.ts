@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { reserveUnoccupiedTarget } from "./access.ts";
 import { parseWorktreeList, slugForBranch } from "./porcelain.ts";
 import type {
   CommitOptions,
@@ -213,6 +214,23 @@ async function branchExists(
  * `from` when given and from HEAD of the bare repo otherwise.
  */
 export async function addWorktree(
+  exec: Exec,
+  snapshot: Pick<WorktreeSnapshot, "root" | "commonDir">,
+  branch: string,
+  from?: string,
+): Promise<WorktreeEntry> {
+  const access = reserveUnoccupiedTarget(
+    snapshot.commonDir,
+    `refs/heads/${branch}`,
+  );
+  try {
+    return await addWorktreeWithAccess(exec, snapshot, branch, from);
+  } finally {
+    access.release();
+  }
+}
+
+async function addWorktreeWithAccess(
   exec: Exec,
   snapshot: Pick<WorktreeSnapshot, "root" | "commonDir">,
   branch: string,

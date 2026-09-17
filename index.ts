@@ -4,13 +4,15 @@ import wireGit from "./core/git/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireSubagents from "./core/subagents/index.ts";
 import wireWorktree from "./core/worktree/index.ts";
+import wireFeature from "./workflows/feature/index.ts";
 
 /**
  * The orca.pi extension: the one entry pi loads for this repository. Every
  * core module that registers something with pi exposes a wiring function
  * (`core/<name>/index.ts`, default export `(pi: ExtensionAPI) => void`), and
- * this entry calls each one explicitly, in a fixed order. There is no runtime
- * discovery of `core/*`. Pure library modules (`core/picker`, `core/menu`)
+ * this entry calls each one explicitly, in a fixed order. Application workflows
+ * register through `workflows/<name>/index.ts` after their core dependencies.
+ * There is no runtime discovery of either directory. Pure library modules (`core/picker`, `core/menu`)
  * have no wiring function and appear nowhere here; they are reached only
  * through their `api.ts`.
  *
@@ -26,5 +28,6 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireWorktree(pi);
   wireGit(pi);
   wireFooter(pi);
+  wireFeature(pi);
   wireModal(pi);
 }

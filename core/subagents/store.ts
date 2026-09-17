@@ -3,6 +3,23 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { AgentMetadata } from "./types.ts";
 
+const storageProviders = new Set<() => readonly string[]>();
+/** Register dynamic transcript discovery without coupling the viewer to a workflow. */
+export function registerAgentStorage(
+  provider: () => readonly string[],
+): () => void {
+  storageProviders.add(provider);
+  return () => storageProviders.delete(provider);
+}
+export function agentStorageDirectories(defaultDirectory: string): string[] {
+  return [
+    ...new Set([
+      defaultDirectory,
+      ...[...storageProviders].flatMap((provider) => provider()),
+    ]),
+  ];
+}
+
 /** The project-local directory holding every spawn's output file and sidecar. */
 export function subagentsDir(parentCwd: string): string {
   return path.join(parentCwd, ".pi", "subagents");

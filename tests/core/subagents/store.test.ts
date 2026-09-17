@@ -257,3 +257,18 @@ describe("listAgents", () => {
     expect(listAgents(path.join(dir, "never-created"))).toEqual([]);
   });
 });
+
+describe("external transcript discovery", () => {
+  it("refreshes dynamic storage roots and can unregister a replaced session", async () => {
+    const { agentStorageDirectories, registerAgentStorage } = await import(
+      "../../../core/subagents/store.ts"
+    );
+    let roots = ["/shared/one/agents"];
+    const unregister = registerAgentStorage(() => roots);
+    expect(agentStorageDirectories("/local")).toEqual(["/local", ...roots]);
+    roots = [...roots, "/shared/two/agents"];
+    expect(agentStorageDirectories("/local")).toEqual(["/local", ...roots]);
+    unregister();
+    expect(agentStorageDirectories("/local")).toEqual(["/local"]);
+  });
+});

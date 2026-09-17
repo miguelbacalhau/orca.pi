@@ -232,4 +232,6 @@ export async function commit(
   }
 }
 
+export { reserveUnoccupiedTarget } from "./access.ts";
+export { locateRepo } from "./git.ts";
 export { integrationGit } from "./integration-git.ts";

@@ -1,5 +1,7 @@
-Core modules of the orca.pi extension, one per subdirectory. Not a Pi package
-directory and never scanned by Pi: the root `index.ts` is the extension's only
+Reusable core modules of the orca.pi extension, one per subdirectory. Application
+workflows live under `workflows/`, with reusable agent definitions under `agents/`.
+Core holds their shared primitives. This is not a Pi package directory and is never
+scanned by Pi: the root `index.ts` is the extension's only
 entry and wires each registering module explicitly, in a fixed order. A module
 that registers something with Pi has `core/<name>/index.ts` default-exporting
 `(pi: ExtensionAPI) => void`; a pure library module has no `index.ts`. The root

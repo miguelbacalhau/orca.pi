@@ -72,9 +72,10 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
 ): WorkflowHandle<Static<Result>> {
   const cwd = opts.cwd ?? ctx.cwd;
   const { id, journalFile, metadataFile } = createRunPaths(
-    workflowsDir(ctx.cwd),
+    opts.storageRoot ?? workflowsDir(ctx.cwd),
     definition.name,
   );
+  opts.onAllocated?.({ id, journalFile, metadataFile });
   const lineage = opts.previousJournal
     ? resumedLineage(opts.previousJournal)
     : (() => {
@@ -87,6 +88,7 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
         durableDirectory(directory);
         return { id: lineageId, directory: fs.realpathSync(directory) };
       })();
+  opts.onLineage?.(lineage);
   let ownership: Ownership | undefined;
   let startupError: unknown;
   try {

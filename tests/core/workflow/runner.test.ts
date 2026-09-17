@@ -727,3 +727,65 @@ describe("runWorkflow", () => {
     ]);
   });
 });
+
+describe("explicit workflow storage and durable launch linkage", () => {
+  it("links allocation and lineage before body effects and keeps journals outside cwd", async () => {
+    const h = harness();
+    const storageRoot = makeTempDir();
+    const order: string[] = [];
+    const definition = defineWorkflow({
+      name: "storage",
+      description: "test",
+      args: Type.Null(),
+      result: Type.Null(),
+      phases: [],
+      run: async () => {
+        order.push("effect");
+        return null;
+      },
+    });
+    const handle = runWorkflow(h.pi, h.ctx, definition, null, {
+      storageRoot,
+      onAllocated: (paths) => {
+        expect(path.dirname(paths.journalFile)).toBe(storageRoot);
+        order.push("allocated");
+      },
+      onLineage: (lineage) => {
+        expect(fs.existsSync(path.join(lineage.directory, "owner"))).toBe(
+          false,
+        );
+        order.push("lineage");
+      },
+    });
+    expect(order).toEqual(["allocated", "lineage"]);
+    expect(await handle.wait()).toMatchObject({ status: "completed" });
+    await handle.drain();
+    expect(order).toEqual(["allocated", "lineage", "effect"]);
+    expect(fs.existsSync(path.join(h.cwd, ".pi"))).toBe(false);
+  });
+  it("cannot execute when launch registration fails", async () => {
+    const h = harness();
+    const effect = vi.fn();
+    const definition = defineWorkflow({
+      name: "storage-failure",
+      description: "test",
+      args: Type.Null(),
+      result: Type.Null(),
+      phases: [],
+      run: async () => {
+        effect();
+        return null;
+      },
+    });
+    expect(() =>
+      runWorkflow(h.pi, h.ctx, definition, null, {
+        storageRoot: makeTempDir(),
+        onAllocated: () => {
+          throw new Error("link failure");
+        },
+      }),
+    ).toThrow("link failure");
+    await Promise.resolve();
+    expect(effect).not.toHaveBeenCalled();
+  });
+});

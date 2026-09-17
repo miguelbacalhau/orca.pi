@@ -168,7 +168,7 @@ export function runSubagent(
   // The store owns ids and file naming end to end; outputFile is already
   // reserved (empty) by this call, so it is only ever appended to from here on.
   const { id, outputFile, metadataFile } = createAgentPaths(
-    subagentsDir(parentCwd),
+    opts.storageRoot ?? subagentsDir(parentCwd),
     definition.name,
   );
 
@@ -211,6 +211,16 @@ export function runSubagent(
     thinking,
     promptFile: promptFile?.file,
   });
+  const flags: string[] = [];
+  if (opts.noExtensions) flags.push("--no-extensions");
+  if (opts.approve) flags.push("--approve");
+  if (opts.tools !== undefined)
+    flags.push(
+      ...(opts.tools.length
+        ? ["--tools", opts.tools.join(",")]
+        : ["--no-tools"]),
+    );
+  args.splice(args.length - 1, 0, ...flags);
 
   function cleanUpPromptFile(): void {
     if (promptFile) fs.rmSync(promptFile.dir, { recursive: true, force: true });

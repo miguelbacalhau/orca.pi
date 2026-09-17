@@ -13,6 +13,7 @@ export {
   withExecutionScope,
   withSpawnScope,
 } from "./scope.ts";
+export { registerAgentStorage } from "./store.ts";
 export type {
   AgentDefinition,
   AgentMetadata,
@@ -33,8 +34,9 @@ export type {
  * Model and thinking level resolve `opts` → `definition` → the parent session,
  * and are omitted entirely (letting the child use its own defaults) when no
  * source supplies them. The child runs in `opts.cwd`, but its output file and
- * sidecar always land under the spawning session's `.pi/subagents/`, so one
- * project directory stays the single record of what ran.
+ * sidecar default to the spawning session's `.pi/subagents/`. `storageRoot`
+ * supplies an independent transcript directory; `registerAgentStorage` makes
+ * external directories discoverable by `/agents`.
  *
  * Works in every mode: it never touches `ctx.ui` and has no mode guard.
  *

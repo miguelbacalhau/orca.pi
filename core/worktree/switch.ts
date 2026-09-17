@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { assertCheckoutAllowed } from "./access.ts";
 import {
   type PreparedSession,
   prepareSession,
@@ -69,6 +70,8 @@ export async function switchToWorktree(
     );
   }
 
+  if (entry.branch)
+    assertCheckoutAllowed(snapshot.commonDir, `refs/heads/${entry.branch}`);
   const prepared = deps.prepare(ctx.sessionManager, entry.path);
   const result = await ctx.switchSession(prepared.file, {
     withSession: async (next) => {

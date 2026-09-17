@@ -84,8 +84,18 @@ export interface WorkflowDefinition<
 }
 
 export interface RunWorkflowOptions {
+  /** Journal directory independent of the working directory. */
+  storageRoot?: string;
+  /** Synchronous durable linkage, called before ownership or any workflow effects. */
+  onAllocated?(paths: {
+    id: string;
+    journalFile: string;
+    metadataFile: string;
+  }): void;
   /** The run's working directory; defaults to `ctx.cwd`. */
   cwd?: string;
+  /** Synchronous durable linkage before acquiring lineage ownership. */
+  onLineage?(lineage: { id: string; directory: string }): void;
   /** Explicit predecessor; all resumptions retain the same exclusive lineage. */
   previousJournal?: string;
   signal?: AbortSignal;

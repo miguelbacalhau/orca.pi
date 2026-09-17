@@ -84,7 +84,14 @@ describe("spawnAgent types without a schema", () => {
       "status" | "output" | "exitCode" | "errorMessage"
     >();
     expectTypeOf<keyof SpawnOptions>().toEqualTypeOf<
-      "prompt" | "cwd" | "model" | "thinking"
+      | "prompt"
+      | "cwd"
+      | "model"
+      | "thinking"
+      | "storageRoot"
+      | "tools"
+      | "noExtensions"
+      | "approve"
     >();
     expectTypeOf<keyof SubagentHandle>().toEqualTypeOf<
       "id" | "outputFile" | "metadataFile" | "wait" | "kill"

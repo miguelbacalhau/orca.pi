@@ -633,3 +633,32 @@ describe("runSubagent structured output", () => {
     );
   });
 });
+
+describe("explicit stage storage and child capabilities", () => {
+  it("keeps transcripts outside child/session worktrees and restricts argv", async () => {
+    const storageRoot = makeTempDir();
+    const childCwd = makeTempDir();
+    const f = run({
+      opts: {
+        cwd: childCwd,
+        storageRoot,
+        tools: ["read", "grep"],
+        noExtensions: true,
+        approve: true,
+      },
+    });
+    expect(path.dirname(f.handle.outputFile)).toBe(storageRoot);
+    expect(f.call.options.cwd).toBe(childCwd);
+    expect(f.call.args).toEqual(
+      expect.arrayContaining([
+        "--tools",
+        "read,grep",
+        "--no-extensions",
+        "--approve",
+      ]),
+    );
+    expect(fs.existsSync(path.join(f.parentCwd, ".pi"))).toBe(false);
+    f.child.emitClose(0);
+    await f.handle.wait();
+  });
+});

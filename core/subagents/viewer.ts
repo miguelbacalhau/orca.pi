@@ -127,7 +127,7 @@ export function createAgentsViewerComponent(params: {
   };
 
   const outputFileFor = (agent: AgentMetadata): string =>
-    path.join(dir, `${agent.id}.txt`);
+    agent.outputFile ?? path.join(dir, `${agent.id}.txt`);
 
   const stopPolling = (): void => {
     if (pollTimer !== null) {
