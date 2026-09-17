@@ -18,6 +18,12 @@ bun installs dependencies and runs scripts:
 - `bun run test` — Vitest on the Node runtime; passes with zero test files
 - `bun run ci` — typecheck + lint + test, the same aggregate CI runs
 
+## Commits
+
+- Use Conventional Commits: `<type>(<optional scope>): <description>`, for example
+  `feat(modal): add command completion` or `docs: update project defaults`.
+- Do not add co-authors or `Co-Authored-By` trailers to commits.
+
 ## Layout
 
 The root `index.ts` is the orca.pi extension's only entry; `package.json`'s `pi.extensions` names
