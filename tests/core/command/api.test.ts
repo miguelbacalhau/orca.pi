@@ -141,6 +141,19 @@ describe("defineCommand", () => {
       ]);
     });
 
+    it("lists the notes after the verbs, aligned with them", () => {
+      const spec = prLike();
+      spec.notes = [["#123 <verb>", "the same verbs against a number"]];
+      const { usage } = defineCommand(spec);
+      expect(usage.split("\n")).toEqual([
+        "/p show              the pull request",
+        "/p create [--ready]  open one",
+        "/p slow              rejects asynchronously",
+        "/p #123 <verb>       the same verbs against a number",
+        "/p                   this help",
+      ]);
+    });
+
     it("carries the name and description through for registration", () => {
       const command = defineCommand(prLike());
       expect(command.name).toBe("p");

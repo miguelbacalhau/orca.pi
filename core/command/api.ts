@@ -58,6 +58,13 @@ export interface CommandSpec<Ctx> {
    * usage carries this description.
    */
   bare?: Bare<Ctx>;
+  /**
+   * Extra usage rows for forms the verb table does not own — a prefix the
+   * caller peels off before dispatch, such as `/pr #123 <verb>`. Each is
+   * the syntax after `/name` and its description, listed after the verbs
+   * and aligned with them.
+   */
+  notes?: Array<[syntax: string, description: string]>;
 }
 
 /** A slash command as `defineCommand` builds it: what `pi.registerCommand` takes, plus the usage. */
@@ -137,7 +144,7 @@ function table(rows: Array<[syntax: string, description: string]>): string {
 export function defineCommand<Ctx>(
   spec: CommandSpec<Ctx>,
 ): DefinedCommand<Ctx> {
-  const { name, verbs, bare } = spec;
+  const { name, verbs, bare, notes = [] } = spec;
   if (Object.hasOwn(verbs, HELP)) {
     throw new Error(
       `command "/${name}" declares a "${HELP}" verb, which is built in`,
@@ -152,6 +159,9 @@ export function defineCommand<Ctx>(
       def.description,
     ],
   );
+  for (const [syntax, description] of notes) {
+    rows.push([`/${name} ${syntax}`, description]);
+  }
   if (bare === undefined) {
     rows.push([`/${name}`, "this help"]);
   } else {
