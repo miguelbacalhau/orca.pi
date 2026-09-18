@@ -13,7 +13,7 @@ export {
   withExecutionScope,
   withSpawnScope,
 } from "./scope.ts";
-export { registerAgentStorage } from "./store.ts";
+export { listAgents, registerAgentStorage } from "./store.ts";
 export type {
   AgentDefinition,
   AgentMetadata,

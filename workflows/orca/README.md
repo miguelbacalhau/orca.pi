@@ -21,7 +21,9 @@ appear as discoverable briefs or runs.
 `/orca list` opens the core picker over this shared repository's non-archived runs,
 including running, completed, blocked and interrupted outcomes across worktrees.
 Attention comes first, then recent activity with stable ID ordering for ties.
-Duplicate titles include short IDs. Escape changes nothing. Selection switches the
+Duplicate titles include short IDs. Escape changes nothing. `/orca list <id>` skips the
+picker and selects that run directly, with the same worktree switch and context load;
+an unknown or archived id is reported and changes nothing. Selection switches the
 Pi session to the run's recorded base worktree, carrying saved conversation history
 and persisting the selection in the replacement session. This is the shared workspace
 used for specification and planning; individual agents have separate worktrees. A

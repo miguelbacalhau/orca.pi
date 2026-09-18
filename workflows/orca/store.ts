@@ -612,8 +612,16 @@ export function view(manifest: Manifest) {
       dependencies: string[];
       findings: number;
       blocker: string;
+      /** The item's latest retained worktree, or "" before one exists. */
+      worktree: string;
+      /** That worktree's branch, or "" when detached or absent. */
+      branch: string;
     }
   >();
+  // Stage and worktree keys are `<item>`, `<item>/<stage>`, or
+  // `<item>-conflict-<n>/…`; all of them belong to `<item>`.
+  const itemOf = (key: string) =>
+    items.get(key.split("/")[0].split("-conflict-")[0]);
   for (const entry of history) {
     if (entry.type === "contract")
       for (const item of (
@@ -625,12 +633,26 @@ export function view(manifest: Manifest) {
             stage: "planned",
             findings: 0,
             blocker: "",
+            worktree: "",
+            branch: "",
           });
       }
     if (entry.type === "stage") {
       const stage = entry.data as { key: string; stage: string };
-      const item = items.get(stage.key.split("/")[0].split("-conflict-")[0]);
+      const item = itemOf(stage.key);
       if (item) item.stage = stage.stage;
+    }
+    if (entry.type === "retained-worktree") {
+      const retained = entry.data as {
+        key: string;
+        cwd: string;
+        branch: string | null;
+      };
+      const item = itemOf(retained.key);
+      if (item) {
+        item.worktree = retained.cwd;
+        item.branch = retained.branch ?? "";
+      }
     }
     if (entry.type === "item") {
       const update = entry.data as {

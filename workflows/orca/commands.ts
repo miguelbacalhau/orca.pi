@@ -159,25 +159,33 @@ export function createOrcaCommand(
           );
         },
       },
-      list: noArgs({
-        usage: "",
-        description: "pick a run, switch to its worktree, and load its context",
-        run: async (_rest, ctx) => {
+      list: {
+        usage: "[id]",
+        description:
+          "pick a run (or take <id>), switch to its worktree, and load its context",
+        run: async (rest, ctx) => {
+          if (rest.length > 1) throw new UsageError("takes at most a run id");
           const repo = await getRepo(ctx);
-          const choices = runChoices(repo, activeRun(ctx, repo)?.id);
-          if (!choices.length) {
-            ctx.ui.notify(
-              "No runs. Use /orca new <description> to start new work.",
-              "info",
-            );
-            return;
+          // An explicit id skips the picker: the orca mode's run list sends
+          // one for the row the user chose there.
+          let chosen = rest[0];
+          if (chosen === undefined) {
+            const choices = runChoices(repo, activeRun(ctx, repo)?.id);
+            if (!choices.length) {
+              ctx.ui.notify(
+                "No runs. Use /orca new <description> to start new work.",
+                "info",
+              );
+              return;
+            }
+            const picked = await pick(ctx, {
+              title: "Orca runs",
+              options: choices,
+            });
+            if (!picked) return;
+            chosen = picked.value;
           }
-          const chosen = await pick(ctx, {
-            title: "Orca runs",
-            options: choices,
-          });
-          if (!chosen) return;
-          const run = manifests(repo).find((run) => run.id === chosen.value);
+          const run = manifests(repo).find((run) => run.id === chosen);
           if (!run || archived(run)) {
             ctx.ui.notify(
               "That run is no longer available. Open /orca list again.",
@@ -243,7 +251,7 @@ export function createOrcaCommand(
             `Orca run selected · ${manifest.brief.content.title}`,
           );
         },
-      }),
+      },
       status: noArgs({
         usage: "",
         description: "report the active run's status",

@@ -22,3 +22,4 @@ export {
   requestCancellation,
   view,
 } from "./store.ts";
+export { runWorktree } from "./worktree.ts";

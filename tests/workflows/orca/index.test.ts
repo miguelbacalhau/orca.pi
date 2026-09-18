@@ -237,9 +237,9 @@ describe("Orca commands and conversation tools", () => {
         expect.stringMatching(/^unknown verb "bogus"\n/),
         "error",
       );
-      await h.orca("list", "extra");
+      await h.orca("list", "one two");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringMatching(/^list: takes no arguments\n/),
+        expect.stringMatching(/^list: takes at most a run id\n/),
         "error",
       );
       expect(h.exec).not.toHaveBeenCalled();
@@ -684,6 +684,41 @@ describe("Orca commands and conversation tools", () => {
       await h.start();
       expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
       expect(start).not.toHaveBeenCalled();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("selects a run by id without the picker and reports an unknown or archived id", async () => {
+    const h = await harness();
+    const start = stubStart();
+    try {
+      const picker = vi.fn();
+      h.ctx.ui.custom = picker as unknown as ExtensionContext["ui"]["custom"];
+      await h.orca("list", h.manifest.id);
+      expect(picker).not.toHaveBeenCalled();
+      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
+        content.outcome,
+      );
+      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
+      expect(start).not.toHaveBeenCalled();
+      const sent = h.sendMessage.mock.calls.length;
+      await h.orca("list", "run-nope");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("no longer available"),
+        "info",
+      );
+      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(h.sendMessage).toHaveBeenCalledTimes(sent);
+      selectRun(h.pi, h.repo, null);
+      archiveRun(h.manifest);
+      await h.orca("list", h.manifest.id);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("no longer available"),
+        "info",
+      );
+      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(picker).not.toHaveBeenCalled();
     } finally {
       await h.stop();
     }

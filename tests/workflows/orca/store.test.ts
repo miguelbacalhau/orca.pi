@@ -117,4 +117,47 @@ describe("feature progress projection", () => {
       { id: "W2", stage: "blocked", dependencies: ["W1"], blocker: "W1" },
     ]);
   });
+  it("keeps each item's latest retained worktree and branch, never the run's", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    event(f.manifest.directory, "retained-worktree", {
+      key: "base",
+      cwd: "/wt/base",
+      commit: f.manifest.baseCommit,
+      branch: null,
+    });
+    event(f.manifest.directory, "contract", {
+      digest: "spec",
+      items: [
+        { id: "W1", dependencies: [] },
+        { id: "W2", dependencies: [] },
+      ],
+    });
+    expect(view(f.manifest).items.map((item) => item.worktree)).toEqual([
+      "",
+      "",
+    ]);
+    event(f.manifest.directory, "retained-worktree", {
+      key: "W1",
+      cwd: "/wt/W1",
+      commit: f.manifest.baseCommit,
+      branch: `orca/${f.manifest.id}/W1`,
+    });
+    event(f.manifest.directory, "retained-worktree", {
+      key: "W1-conflict-0",
+      cwd: "/wt/W1-conflict-0",
+      commit: f.manifest.baseCommit,
+      branch: null,
+    });
+    event(f.manifest.directory, "retained-worktree", {
+      key: "verification-0",
+      cwd: "/wt/verification-0",
+      commit: f.manifest.baseCommit,
+      branch: null,
+    });
+    expect(view(f.manifest).items).toMatchObject([
+      { id: "W1", worktree: "/wt/W1-conflict-0", branch: "" },
+      { id: "W2", worktree: "", branch: "" },
+    ]);
+  });
 });
