@@ -172,8 +172,12 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * agent's transcript tail. The panel is read when the mode opens and on
  * `r`; between reads it follows the `progress` store the workflow publishes
  * at one hertz or better, keeping the last entry it saw when a publish
- * omits the run. Without a selected run it lists the runs instead. It
- * never runs git, reads a directory on a timer, or calls the controller.
+ * omits the run. Without a selected run it lists the runs instead. Keys
+ * that act turn into `/orca …` and `/worktree …` lines sent through the
+ * host, and the mode pops back to normal so the command's own dialogs and
+ * notifications are visible. It never runs git, reads a directory on a
+ * timer, or calls the controller; cancellation stays with the `orca_run`
+ * tool in the conversation.
  */
 export function createOrcaMode(
   getHost: () => OrcaModeHost = orcaModeHost,
@@ -447,6 +451,39 @@ export function createOrcaMode(
       if (matchesKey(data, "tab")) {
         cycle(mode);
         return;
+      }
+      const act = (line: string): void => {
+        getHost().dispatch(line);
+        mode.switchTo("normal");
+      };
+      if (data === "l") {
+        act("/orca list");
+        return;
+      }
+      if (data === "a") {
+        if (panel?.run !== undefined) act("/orca archive");
+        return;
+      }
+      if (!matchesKey(data, "enter") || panel === undefined) return;
+      if (panel.run === undefined) {
+        // Selecting a run is the same selection `/orca list` makes, id given.
+        if (focus === "runs" && selectedRun !== undefined) {
+          act(`/orca list ${selectedRun}`);
+        }
+        return;
+      }
+      if (focus === "items") {
+        const item = items().find((entry) => entry.id === selectedItem);
+        if (item !== undefined && item.worktree !== "") {
+          act(`/worktree switch ${path.basename(item.worktree)}`);
+        }
+        return;
+      }
+      if (focus === "agents" && selectedAgent !== undefined) {
+        band = "transcript";
+        transcript = undefined;
+        loadTail(mode);
+        mode.requestRender();
       }
       // Anything else is swallowed; Escape uses the separate modal hook.
     },

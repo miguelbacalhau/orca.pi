@@ -75,7 +75,14 @@ describe("orca mode wiring", () => {
       expect(readPanel).toHaveBeenCalledOnce();
       expect(subscribe).toHaveBeenCalledOnce();
       expect(mode?.renderAbove?.(100, theme).join("\n")).toContain("Two files");
+      mode?.handleInput("l", ctx);
+      expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        "/orca list",
+        { expandPromptTemplates: true },
+      );
     }
+    expect(first.sendUserMessage).not.toHaveBeenCalled();
+    expect(ctx.switchTo).toHaveBeenCalledWith("normal");
   });
 
   it("reports a conflicting mode instead of silently leaving orca unavailable", () => {

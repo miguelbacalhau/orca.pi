@@ -114,7 +114,7 @@ describe("orca cursor and bands", () => {
     expect(drawn).not.toContain("›");
     expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx);
     expect(t.subscribe).toHaveBeenCalledOnce();
-    for (const key of ["\r", "l", "a", "x", "q"]) t.send(key);
+    for (const key of ["\r", "x", "q", "c", "d"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
@@ -225,6 +225,86 @@ describe("orca cursor and bands", () => {
     release[1]?.(["plan output"]);
     await flush();
     expect(t.render()).toContain("plan output");
+  });
+});
+
+describe("actions", () => {
+  it("opens the selected agent's transcript on Enter", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("\r");
+    expect(t.render()).toContain("Agents");
+    t.send("j");
+    t.send("j");
+    t.send("\r");
+    expect(t.render()).toContain("Transcript · plan");
+    await flush();
+    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(planFile, 12);
+    expect(t.render()).toContain("line one");
+    expect(t.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("switches to the selected item's worktree on Enter, when it has one", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("i");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      `/worktree switch orca-${RUN_ID}-W1`,
+    );
+    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    await t.enter();
+    t.send("i");
+    t.send("j");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledTimes(1);
+    expect(t.mode.switchTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects the highlighted run on Enter in the empty state", async () => {
+    const t = setup(runList());
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/orca list other-run-0000000000ab",
+    );
+    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    const empty = setup({ runs: [] });
+    await empty.enter();
+    empty.send("\r");
+    expect(empty.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("opens the picker with l anywhere, and archives with a only on a run", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("l");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/orca list");
+    await t.enter();
+    t.send("a");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
+    expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
+    const list = setup(runList());
+    await list.enter();
+    list.send("a");
+    expect(list.dispatch).not.toHaveBeenCalled();
+    list.send("l");
+    expect(list.dispatch).toHaveBeenCalledExactlyOnceWith("/orca list");
+  });
+
+  it("ignores Enter while loading", async () => {
+    const t = setup();
+    const pending = deferred();
+    t.readPanel.mockReturnValueOnce(pending.promise);
+    t.def.onEnter?.(t.mode);
+    t.send("\r");
+    t.send("i");
+    t.send("\r");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    pending.resolve(panel());
+    await flush();
+    expect(t.render()).toContain("Two files");
   });
 });
 
