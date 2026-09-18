@@ -3,11 +3,19 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { UsageError } from "../../../core/command/api.ts";
 import {
   refreshIndex,
   registerPullRequestContext,
 } from "../../../core/github/api.ts";
-import { parsePrArgs, runPrCommand } from "../../../core/github/commands.ts";
+import {
+  commentsOptions,
+  createOptions,
+  leadingNumber,
+  PR_USAGE,
+  prArgumentCompletions,
+  runPrCommand,
+} from "../../../core/github/commands.ts";
 import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
 import { worktrees } from "../../../core/worktree/api.ts";
 import {
@@ -36,73 +44,106 @@ vi.mock("../../../core/subagents/api.ts", () => ({
   },
 }));
 
-describe("parsePrArgs", () => {
-  it("parses every verb, with and without a number", () => {
-    expect(parsePrArgs("show")).toEqual({ kind: "show", number: undefined });
-    expect(parsePrArgs("#123")).toEqual({ kind: "show", number: 123 });
-    expect(parsePrArgs("#123 show")).toEqual({ kind: "show", number: 123 });
-    expect(parsePrArgs("123 web")).toEqual({ kind: "web", number: 123 });
-    expect(parsePrArgs("comments")).toEqual({
-      kind: "comments",
-      number: undefined,
-      all: false,
-    });
-    expect(parsePrArgs("#7 comments --all")).toEqual({
-      kind: "comments",
-      number: 7,
-      all: true,
-    });
-    expect(parsePrArgs("checks")).toEqual({
-      kind: "checks",
-      number: undefined,
-    });
-    expect(parsePrArgs("refresh")).toEqual({
-      kind: "refresh",
-      number: undefined,
-    });
-    expect(parsePrArgs("ready")).toEqual({ kind: "ready", number: undefined });
-    expect(parsePrArgs("create")).toEqual({
-      kind: "create",
-      ready: false,
-      base: undefined,
-    });
-    expect(parsePrArgs("create --ready --base develop")).toEqual({
-      kind: "create",
+describe("the argument parsers", () => {
+  it("peels a leading number off, with or without the hash", () => {
+    const plain = ["show"];
+    expect(leadingNumber(plain)).toBeUndefined();
+    expect(plain).toEqual(["show"]);
+    const hashed = ["#123", "web"];
+    expect(leadingNumber(hashed)).toBe(123);
+    expect(hashed).toEqual(["web"]);
+    const bare = ["123"];
+    expect(leadingNumber(bare)).toBe(123);
+    expect(bare).toEqual([]);
+    expect(leadingNumber([])).toBeUndefined();
+    expect(leadingNumber(["#x"])).toBeUndefined();
+  });
+
+  it("parses comments [--all] and nothing else", () => {
+    expect(commentsOptions([])).toEqual({ all: false });
+    expect(commentsOptions(["--all"])).toEqual({ all: true });
+    expect(() => commentsOptions(["--bots"])).toThrow(UsageError);
+    expect(() => commentsOptions(["--all", "--all"])).toThrow(
+      "usage: comments [--all]",
+    );
+  });
+
+  it("parses create's options and says what was wrong", () => {
+    expect(createOptions([])).toEqual({ ready: false, base: undefined });
+    expect(createOptions(["--ready", "--base", "develop"])).toEqual({
       ready: true,
       base: "develop",
     });
+    expect(() => createOptions(["--base"])).toThrow("--base needs a ref");
+    expect(() => createOptions(["--amend"])).toThrow(
+      'unknown option "--amend"',
+    );
+    // A flag is a forgotten ref, not a branch called `--ready`.
+    expect(() => createOptions(["--base", "--ready"])).toThrow(
+      "--base needs a ref",
+    );
+    expect(() => createOptions(["--base", "-x"])).toThrow("--base needs a ref");
   });
 
-  it("returns help rather than throwing, and says what was wrong", () => {
-    expect(parsePrArgs("help")).toEqual({ kind: "help", error: undefined });
-    // A bare line names nothing, so it explains rather than acts.
-    expect(parsePrArgs("")).toEqual({ kind: "help", error: undefined });
-    expect(parsePrArgs("  ")).toEqual({ kind: "help", error: undefined });
-    expect(parsePrArgs("show now")).toMatchObject({ kind: "help" });
-    expect(parsePrArgs("merge")).toEqual({
-      kind: "help",
-      error: 'unknown subcommand "merge"',
-    });
-    expect(parsePrArgs("checks now")).toMatchObject({ kind: "help" });
-    expect(parsePrArgs("comments --bots")).toMatchObject({ kind: "help" });
-    expect(parsePrArgs("create --base")).toEqual({
-      kind: "help",
-      error: "--base needs a ref",
-    });
-    expect(parsePrArgs("create --amend")).toEqual({
-      kind: "help",
-      error: 'unknown option "--amend"',
-    });
-    // A flag is a forgotten ref, not a branch called `--ready`.
-    expect(parsePrArgs("create --base --ready")).toEqual({
-      kind: "help",
-      error: "--base needs a ref",
-    });
-    expect(parsePrArgs("create --base -x")).toEqual({
-      kind: "help",
-      error: "--base needs a ref",
-    });
-    expect(parsePrArgs("#12 create")).toMatchObject({ kind: "help" });
+  it("lists every verb and the numbered form in the usage", () => {
+    expect(PR_USAGE.split("\n")).toEqual([
+      "/pr show                             the active worktree's pull request",
+      "/pr comments [--all]                 unresolved review threads (--all: resolved and bots too)",
+      "/pr checks                           every check, with its link",
+      "/pr web                              open it in the browser",
+      "/pr refresh                          refetch the index and this pull request",
+      "/pr create [--ready] [--base <ref>]  push, draft, and open one (draft unless --ready)",
+      "/pr ready                            take it out of draft",
+      "/pr #123 <verb>                      the same verbs against an explicit number",
+      "/pr                                  this help",
+    ]);
+  });
+});
+
+describe("prArgumentCompletions", () => {
+  const values = async (prefix: string) =>
+    (await prArgumentCompletions(prefix)).map((item) => item.value);
+
+  it("offers the verbs, and carries a leading number through", async () => {
+    expect(await values("")).toEqual([
+      "show",
+      "comments",
+      "checks",
+      "web",
+      "refresh",
+      "create",
+      "ready",
+      "help",
+    ]);
+    expect(await values("co")).toEqual(["comments"]);
+    expect(await values("#123 co")).toEqual(["#123 comments"]);
+    expect(await values("123 ")).toContain("123 web");
+    expect(
+      (await prArgumentCompletions("#123 co")).map((item) => item.label),
+    ).toEqual(["comments"]);
+  });
+
+  it("offers nothing for a number still being typed", async () => {
+    expect(await values("#12")).toEqual([]);
+    expect(await values("12")).toEqual([]);
+    expect(await values("#")).toEqual([]);
+  });
+
+  it("offers the flags a verb still accepts", async () => {
+    expect(await values("comments -")).toEqual(["comments --all"]);
+    expect(await values("comments --all ")).toEqual([]);
+    expect(await values("create --")).toEqual([
+      "create --ready",
+      "create --base",
+    ]);
+    expect(await values("create --ready --")).toEqual([
+      "create --ready --base",
+    ]);
+    expect(await values("create --base ")).toEqual([]);
+    expect(await values("#123 create --")).toEqual([
+      "#123 create --ready",
+      "#123 create --base",
+    ]);
   });
 });
 
@@ -217,6 +258,48 @@ describe("runPrCommand", () => {
       "merge",
     );
     expect(notify.mock.calls.at(-1)?.[1]).toBe("error");
+    expect(String(notify.mock.calls.at(-1)?.[0])).toMatch(
+      /^unknown verb "merge"\n/,
+    );
+  });
+
+  it("rejects bad arguments under the verb's name before touching git", async () => {
+    const exec = pi(() => undefined);
+    const { ctx, notify } = fakeCtx();
+    const lines = [
+      ["show now", "show: takes no arguments"],
+      ["#123 checks now", "checks: takes no arguments"],
+      ["#7 comments --bots", "comments: usage: comments [--all]"],
+      ["create --base", "create: --base needs a ref"],
+      ["create --amend", 'create: unknown option "--amend"'],
+      ["#12 create", "create: opens a new pull request, so it takes no number"],
+    ];
+    for (const [line, error] of lines) {
+      await runPrCommand(exec, ctx, line);
+      expect(notify.mock.calls.at(-1)?.[0], line).toMatch(
+        new RegExp(`^${error.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n`),
+      );
+      expect(notify.mock.calls.at(-1)?.[1], line).toBe("error");
+    }
+    expect(exec.calls).toEqual([]);
+  });
+
+  it("shows an explicitly numbered pull request, verb or no verb", async () => {
+    const exec = pi((command, args) =>
+      command === "gh" && args[1] === "list"
+        ? { stdout: JSON.stringify([prRow()]) }
+        : undefined,
+    );
+    const { ctx, notify } = fakeCtx();
+    await runPrCommand(exec, ctx, "#128");
+    expect(said(notify)).toContain("#128 feat: add auth");
+    await runPrCommand(exec, ctx, "128 show");
+    expect(notify).toHaveBeenCalledTimes(2);
+    await runPrCommand(exec, ctx, "#9");
+    expect(notify.mock.calls.at(-1)).toEqual([
+      "/pr: no open pull request #9",
+      "warning",
+    ]);
   });
 
   it("shows the pull request the active branch resolves to", async () => {

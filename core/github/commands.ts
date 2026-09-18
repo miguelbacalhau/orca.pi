@@ -2,8 +2,10 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { prDrafterAgent } from "../../agents/pr-drafter.ts";
+import { defineCommand, noArgs, UsageError, words } from "../command/api.ts";
 import { spawnAgent } from "../subagents/api.ts";
 import { refreshWorktrees } from "../worktree/api.ts";
 import {
@@ -71,114 +73,59 @@ function prDraftPrompt(
   );
 }
 
-/** The parsed form of `/pr <args>`. */
-export type PrCommand =
-  | { kind: "show"; number: number | undefined }
-  | { kind: "comments"; number: number | undefined; all: boolean }
-  | { kind: "checks"; number: number | undefined }
-  | { kind: "web"; number: number | undefined }
-  | { kind: "refresh"; number: number | undefined }
-  | { kind: "create"; ready: boolean; base: string | undefined }
-  | { kind: "ready"; number: number | undefined }
-  | { kind: "help"; error: string | undefined };
-
-export const PR_USAGE = [
-  "/pr show                        the active worktree's pull request",
-  "/pr comments [--all]            unresolved review threads (--all: resolved and bots too)",
-  "/pr checks                      every check, with its link",
-  "/pr web                         open it in the browser",
-  "/pr refresh                     refetch the index and this pull request",
-  "/pr create [--ready] [--base <ref>]  push, draft, and open one (draft unless --ready)",
-  "/pr ready                       take it out of draft",
-  "/pr #123 <verb>                 the same verbs against an explicit number",
-  "/pr                             this help",
-].join("\n");
-
 /**
- * Splits `/pr` arguments into a command; never throws. Every verb takes an
- * optional leading `#123`, which is the escape hatch out of implicit
- * resolution — `create` is the exception, since there is nothing to name yet.
- * A bare `/pr` is the help, not a verb: nothing here acts without a verb or
- * a number naming what to act on, and `create` is the only line that opens
- * anything.
+ * One `/pr` invocation: the session plus the number that came before the
+ * verb. Every verb but `create` takes an optional leading `#123`, which is
+ * the escape hatch out of implicit resolution; it is peeled off before
+ * dispatch, because the verb table knows nothing about numbers.
  */
-export function parsePrArgs(args: string): PrCommand {
-  const words = args
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word !== "");
-  const help = (error?: string): PrCommand => ({ kind: "help", error });
+export interface PrInvocation {
+  pi: ExtensionAPI;
+  ctx: ExtensionCommandContext;
+  /** The `#123` (or `123`) before the verb, when one was given. */
+  number: number | undefined;
+}
 
-  let number: number | undefined;
-  const leading = words[0] === undefined ? null : /^#?(\d+)$/.exec(words[0]);
-  if (leading !== null) {
-    number = Number.parseInt(leading[1] ?? "", 10);
-    words.shift();
-  }
+/** The leading `#123` or `123`, shifted off `list` when it is there. */
+export function leadingNumber(list: string[]): number | undefined {
+  const match = list[0] === undefined ? null : /^#?(\d+)$/.exec(list[0]);
+  if (match === null) return undefined;
+  list.shift();
+  return Number.parseInt(match[1] ?? "", 10);
+}
 
-  const [verb, ...rest] = words;
-  switch (verb) {
-    case undefined:
-      // `/pr #123` names one explicitly, which is enough to show it; a bare
-      // `/pr` names nothing and gets the help.
-      return number === undefined ? help() : { kind: "show", number };
-    case "show":
-      return rest.length === 0
-        ? { kind: "show", number }
-        : help("show takes no arguments");
-    case "comments": {
-      if (rest.length === 0) return { kind: "comments", number, all: false };
-      if (rest.length === 1 && rest[0] === "--all") {
-        return { kind: "comments", number, all: true };
+/** `comments [--all]`; anything else is a usage error. */
+export function commentsOptions(rest: string[]): { all: boolean } {
+  if (rest.length === 0) return { all: false };
+  if (rest.length === 1 && rest[0] === "--all") return { all: true };
+  throw new UsageError("usage: comments [--all]");
+}
+
+/** `create [--ready] [--base <ref>]`; an unknown option or a missing ref is a usage error. */
+export function createOptions(rest: string[]): {
+  ready: boolean;
+  base: string | undefined;
+} {
+  let ready = false;
+  let base: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i];
+    if (word === "--ready") {
+      ready = true;
+    } else if (word === "--base") {
+      const value = rest[i + 1];
+      // `--base --ready` means somebody forgot the ref, not that the
+      // branch is called `--ready`.
+      if (value === undefined || value.startsWith("-")) {
+        throw new UsageError("--base needs a ref");
       }
-      return help("usage: comments [--all]");
+      base = value;
+      i++;
+    } else {
+      throw new UsageError(`unknown option "${word}"`);
     }
-    case "checks":
-      return rest.length === 0
-        ? { kind: "checks", number }
-        : help("checks takes no arguments");
-    case "web":
-      return rest.length === 0
-        ? { kind: "web", number }
-        : help("web takes no arguments");
-    case "refresh":
-      return rest.length === 0
-        ? { kind: "refresh", number }
-        : help("refresh takes no arguments");
-    case "ready":
-      return rest.length === 0
-        ? { kind: "ready", number }
-        : help("ready takes no arguments");
-    case "create": {
-      if (number !== undefined) {
-        return help("create opens a new pull request, so it takes no number");
-      }
-      let ready = false;
-      let base: string | undefined;
-      for (let i = 0; i < rest.length; i++) {
-        const word = rest[i];
-        if (word === "--ready") {
-          ready = true;
-        } else if (word === "--base") {
-          const value = rest[i + 1];
-          // `--base --ready` means somebody forgot the ref, not that the
-          // branch is called `--ready`.
-          if (value === undefined || value.startsWith("-")) {
-            return help("--base needs a ref");
-          }
-          base = value;
-          i++;
-        } else {
-          return help(`unknown option "${word}"`);
-        }
-      }
-      return { kind: "create", ready, base };
-    }
-    case "help":
-      return help();
-    default:
-      return help(`unknown subcommand "${verb}"`);
   }
+  return { ready, base };
 }
 
 /**
@@ -305,112 +252,226 @@ function requireRepo(): RepoRef {
   return capability.repo;
 }
 
+/** The candidates among `options` for the partial `word`, as completion items. */
+function flags(options: string[], word: string): AutocompleteItem[] {
+  return options
+    .filter((option) => option.startsWith(word))
+    .map((option) => ({ value: option, label: option }));
+}
+
+/**
+ * The worktree snapshot and the pull request this invocation resolves to,
+ * or undefined after saying why nothing could be resolved. The `worktrees`
+ * store is what resolution reads, and `/pr` may be the first thing a
+ * session runs after a checkout changed underneath it, so the snapshot is
+ * refreshed from git first.
+ */
+async function locate(inv: PrInvocation): Promise<
+  | {
+      commonDir: string | undefined;
+      resolution: Exclude<PrResolution, { kind: "unknown" }>;
+    }
+  | undefined
+> {
+  const layout = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+  const resolution = await resolvePullRequest(inv.pi, { number: inv.number });
+  if (resolution.kind === "unknown") {
+    inv.ctx.ui.notify(`/pr: ${resolution.reason}`, "warning");
+    return undefined;
+  }
+  return { commonDir: layout?.commonDir, resolution };
+}
+
+/** The pull request's detail, or undefined after saying the repository is unreachable. */
+async function detailOf(
+  inv: PrInvocation,
+  pr: PullRequest,
+): Promise<PullRequestDetail | undefined> {
+  const detail = await ensureDetail(inv.pi, pr.number);
+  if (detail === undefined) {
+    inv.ctx.ui.notify(`/pr: ${requireRepo().slug} is unreachable`, "warning");
+  }
+  return detail;
+}
+
 /**
  * `/pr`: everything this session knows about the active worktree's pull
  * request. Every verb resolves from that worktree's branch rather than from
  * a stored pointer or a panel cursor, so exactly one pull request can ever
  * be meant; `#123` names another explicitly. Writes revalidate first and
  * refuse while local commits are unpushed, because a review that has not
- * seen your last commit is not a review of your branch.
+ * seen your last commit is not a review of your branch. Nothing here acts
+ * without a verb or a number naming what to act on, and `create` is the
+ * only verb that opens anything.
+ */
+const command = defineCommand<PrInvocation>({
+  name: "pr",
+  description: "Show, refresh, create, and publish the branch's pull request",
+  help: (text, inv, error) => {
+    inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
+  },
+  notes: [["#123 <verb>", "the same verbs against an explicit number"]],
+  verbs: {
+    show: noArgs({
+      usage: "",
+      description: "the active worktree's pull request",
+      run: async (_rest, inv) => {
+        const at = await locate(inv);
+        if (at === undefined) return;
+        const { resolution } = at;
+        if (resolution.kind === "none") {
+          inv.ctx.ui.notify(
+            `No open pull request for ${resolution.branch}. /pr create opens one.`,
+            "info",
+          );
+          return;
+        }
+        const note = aheadNote(resolution);
+        inv.ctx.ui.notify(
+          [headline(resolution.pr), resolution.pr.url, note]
+            .filter((line) => line !== "")
+            .join("\n"),
+          note === "" ? "info" : "warning",
+        );
+      },
+    }),
+    comments: {
+      usage: "[--all]",
+      description: "unresolved review threads (--all: resolved and bots too)",
+      complete: (done, word) =>
+        done.length === 0 ? flags(["--all"], word) : [],
+      run: async (rest, inv) => {
+        const { all } = commentsOptions(rest);
+        const at = await locate(inv);
+        if (at === undefined) return;
+        const { pr } = requirePr(at.resolution);
+        const detail = await detailOf(inv, pr);
+        if (detail === undefined) return;
+        inv.ctx.ui.notify(
+          `${headline(pr)}\n${describeComments(detail, all)}`,
+          "info",
+        );
+      },
+    },
+    checks: noArgs({
+      usage: "",
+      description: "every check, with its link",
+      run: async (_rest, inv) => {
+        const at = await locate(inv);
+        if (at === undefined) return;
+        const { pr } = requirePr(at.resolution);
+        const detail = await detailOf(inv, pr);
+        if (detail === undefined) return;
+        inv.ctx.ui.notify(`${headline(pr)}\n${describeChecks(detail)}`, "info");
+      },
+    }),
+    web: noArgs({
+      usage: "",
+      description: "open it in the browser",
+      run: async (_rest, inv) => {
+        const at = await locate(inv);
+        if (at === undefined) return;
+        const { pr } = requirePr(at.resolution);
+        await openInBrowser(inv.pi, requireRepo(), pr.number);
+        inv.ctx.ui.notify(`Opened #${pr.number} in the browser`, "info");
+      },
+    }),
+    refresh: noArgs({
+      usage: "",
+      description: "refetch the index and this pull request",
+      run: async (_rest, inv) => {
+        const at = await locate(inv);
+        if (at === undefined) return;
+        if (at.commonDir !== undefined) {
+          await refreshIndex(inv.pi, at.commonDir, { force: true });
+        }
+        const fresh = await resolvePullRequest(inv.pi, { number: inv.number });
+        if (fresh.kind !== "pr") {
+          inv.ctx.ui.notify(
+            fresh.kind === "none"
+              ? `No open pull request for ${fresh.branch}`
+              : fresh.reason,
+            "info",
+          );
+          return;
+        }
+        inv.ctx.ui.notify(`Refreshed ${headline(fresh.pr)}`, "info");
+      },
+    }),
+    create: {
+      usage: "[--ready] [--base <ref>]",
+      description: "push, draft, and open one (draft unless --ready)",
+      complete: (done, word) =>
+        done.at(-1) === "--base"
+          ? []
+          : flags(
+              ["--ready", "--base"].filter((flag) => !done.includes(flag)),
+              word,
+            ),
+      run: async (rest, inv) => {
+        if (inv.number !== undefined) {
+          throw new UsageError(
+            "opens a new pull request, so it takes no number",
+          );
+        }
+        const { ready, base } = createOptions(rest);
+        const layout = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+        await runCreate(inv.pi, inv.ctx, layout?.commonDir, base, ready);
+      },
+    },
+    ready: noArgs({
+      usage: "",
+      description: "take it out of draft",
+      run: async (_rest, inv) => {
+        const at = await locate(inv);
+        if (at === undefined) return;
+        await runReady(inv.pi, inv.ctx, at.commonDir, inv.number);
+      },
+    }),
+  },
+});
+
+export const PR_USAGE = command.usage;
+
+/** What pi's command list says about `/pr`. */
+export const PR_DESCRIPTION = command.description;
+
+/**
+ * Runs `/pr <args>`. The leading number comes before the verb, where the
+ * verb table would take it for an unknown verb, so it is peeled off here
+ * and carried on the invocation; a number with no verb shows that pull
+ * request, and a bare `/pr` is the help.
  */
 export async function runPrCommand(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   args: string,
 ): Promise<void> {
-  const command = parsePrArgs(args);
-  if (command.kind === "help") {
-    ctx.ui.notify(
-      command.error === undefined ? PR_USAGE : `${command.error}\n${PR_USAGE}`,
-      command.error === undefined ? "info" : "error",
-    );
+  const list = words(args);
+  const number = leadingNumber(list);
+  const inv: PrInvocation = { pi, ctx, number };
+  if (list.length === 0 && number !== undefined) {
+    await command.handler("show", inv);
     return;
   }
+  await command.handler(list.join(" "), inv);
+}
 
-  // The `worktrees` store is what resolution reads, and `/pr` may be the
-  // first thing a session runs after a checkout changed underneath it.
-  const layout = await refreshWorktrees(pi, ctx.cwd);
-
-  if (command.kind === "create") {
-    await runCreate(pi, ctx, layout?.commonDir, command.base, command.ready);
-    return;
-  }
-
-  const resolution = await resolvePullRequest(pi, { number: command.number });
-  if (resolution.kind === "unknown") {
-    ctx.ui.notify(`/pr: ${resolution.reason}`, "warning");
-    return;
-  }
-
-  switch (command.kind) {
-    case "show": {
-      if (resolution.kind === "none") {
-        ctx.ui.notify(
-          `No open pull request for ${resolution.branch}. /pr create opens one.`,
-          "info",
-        );
-        return;
-      }
-      const note = aheadNote(resolution);
-      ctx.ui.notify(
-        [headline(resolution.pr), resolution.pr.url, note]
-          .filter((line) => line !== "")
-          .join("\n"),
-        note === "" ? "info" : "warning",
-      );
-      return;
-    }
-    case "comments": {
-      const { pr } = requirePr(resolution);
-      const detail = await ensureDetail(pi, pr.number);
-      if (detail === undefined) {
-        ctx.ui.notify(`/pr: ${requireRepo().slug} is unreachable`, "warning");
-        return;
-      }
-      ctx.ui.notify(
-        `${headline(pr)}\n${describeComments(detail, command.all)}`,
-        "info",
-      );
-      return;
-    }
-    case "checks": {
-      const { pr } = requirePr(resolution);
-      const detail = await ensureDetail(pi, pr.number);
-      if (detail === undefined) {
-        ctx.ui.notify(`/pr: ${requireRepo().slug} is unreachable`, "warning");
-        return;
-      }
-      ctx.ui.notify(`${headline(pr)}\n${describeChecks(detail)}`, "info");
-      return;
-    }
-    case "web": {
-      const { pr } = requirePr(resolution);
-      await openInBrowser(pi, requireRepo(), pr.number);
-      ctx.ui.notify(`Opened #${pr.number} in the browser`, "info");
-      return;
-    }
-    case "refresh": {
-      if (layout !== undefined) {
-        await refreshIndex(pi, layout.commonDir, { force: true });
-      }
-      const fresh = await resolvePullRequest(pi, { number: command.number });
-      if (fresh.kind !== "pr") {
-        ctx.ui.notify(
-          fresh.kind === "none"
-            ? `No open pull request for ${fresh.branch}`
-            : `/pr: ${fresh.reason}`,
-          "info",
-        );
-        return;
-      }
-      await ensureDetail(pi, fresh.pr.number, { force: true });
-      ctx.ui.notify(`Refreshed ${headline(fresh.pr)}`, "info");
-      return;
-    }
-    case "ready":
-      await runReady(pi, ctx, layout?.commonDir, command.number);
-      return;
-  }
+/**
+ * Argument completion for `/pr`. A leading number followed by a space is
+ * stripped before the verb table is asked and put back on every value, so
+ * the whole argument string pi replaces still carries it; a number still
+ * being typed gets nothing.
+ */
+export async function prArgumentCompletions(
+  prefix: string,
+): Promise<AutocompleteItem[]> {
+  if (/^\s*#?\d+$/.test(prefix)) return [];
+  const match = /^\s*(#?\d+)\s+([\s\S]*)$/.exec(prefix);
+  if (match === null) return command.getArgumentCompletions(prefix);
+  const number = match[1] ?? "";
+  const items = await command.getArgumentCompletions(match[2] ?? "");
+  return items.map((item) => ({ ...item, value: `${number} ${item.value}` }));
 }
 
 /**

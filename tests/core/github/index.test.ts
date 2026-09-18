@@ -5,7 +5,7 @@ import { registerCommand } from "../../../core/modal/api.ts";
 import type { CommandDefinition } from "../../../core/modal/types.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
-const DISPATCH_KEY = Symbol.for("orca.pi/github-dispatch");
+const DISPATCH_KEY = Symbol.for("orca.pi/alias/pr");
 
 /** A recording `pi`, so the wiring's registrations can be read back. */
 function fakePi() {
@@ -71,6 +71,6 @@ describe("github wiring", () => {
   it("fails loudly when :pr runs with no dispatcher installed", () => {
     fakePi();
     delete (globalThis as Record<symbol, unknown>)[DISPATCH_KEY];
-    expect(() => prCommand().execute("", {} as never)).toThrow(/not installed/);
+    expect(() => prCommand().execute("", {} as never)).toThrow(/no dispatcher/);
   });
 });
