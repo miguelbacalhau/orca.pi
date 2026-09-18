@@ -1,4 +1,14 @@
-/** Immutable, completion-driven dependency scheduling. Input order breaks ready ties. */
+/**
+ * `runGraph` validates unique IDs, dependencies, and cycles before calling any
+ * node, then runs the graph completion-driven with bounded concurrency: a node
+ * starts as soon as its prerequisites finish, and input order breaks ties
+ * among ready nodes. The result maps every node, in input order, to
+ * `succeeded`, `failed`, `blocked` (a prerequisite failed), or `cancelled`.
+ * Failures block their dependents while independent branches continue;
+ * `failFast` and caller cancellation stop dispatch, signal active callbacks,
+ * and wait for them to settle. Callbacks must cooperate with the supplied
+ * signal. Persistence, retries, Git locks, and replanning belong to callers.
+ */
 export interface GraphNode {
   readonly id: string;
   readonly dependencies?: readonly string[];

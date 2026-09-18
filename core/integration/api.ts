@@ -1,3 +1,39 @@
+/**
+ * `integrate(options)` prepares, verifies, and conditionally publishes a merge.
+ * Registers nothing with Pi and does not use the session worktree store.
+ *
+ * Callers provide a stable `operationId`, the repository `cwd`, a full
+ * `targetRef`, an immutable source commit, versioned checks with JSON inputs,
+ * and an `IntegrationStore` (`fileIntegrationStore` is an fsynced append
+ * journal). Resume with the same operation, source, check identities, and
+ * store; a mutable source ref that moved is rejected.
+ *
+ * Only unoccupied branch refs are supported: `targetAccess:
+ * "exclusive-unoccupied"` is the caller's assertion that no external checkout
+ * or worktree registration touches the target during publication. Checked-out
+ * and symbolic targets are refused before any mutation.
+ *
+ * Preparation merges the source into a detached candidate retained under
+ * `refs/orca/integration/<operationId>`, runs the checks there with an owned
+ * exec and cancellation signal, and verifies commit, tree, tracked and
+ * untracked files, and a digest of tracked bytes and modes before publishing.
+ * Conflicts and failed checks leave the target untouched and keep the
+ * candidate for inspection. Publication takes a lock keyed by the Git common
+ * directory and target ref, writes durable intent, then performs Git's
+ * expected-value `update-ref`; a moved target returns `stale-target` and needs
+ * a newly prepared operation.
+ *
+ * After an interruption, an intent whose target is still at the expected
+ * commit continues from the retained candidate, and a target already at the
+ * candidate reconstructs the receipt without repeating merge or checks.
+ * Anything else raises `ManualRecovery`; unresolved intent and candidate refs
+ * must never be discarded to get around it. Success returns a receipt and a
+ * separate cleanup outcome; a missing receipt is not evidence that publication
+ * failed, and a published commit is never rolled back. Git runs with
+ * `core.fsync=all` so retained objects and refs share the durability boundary.
+ * `onProgress` is a fault-injection hook at the prepared, intent, before-CAS,
+ * after-CAS, and receipt boundaries.
+ */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";

@@ -25,6 +25,27 @@
  * logging surface, in the command or tool that starts it: tail the journal
  * (`readJournal`) into a widget, a status entry, a custom component, or
  * nothing at all. `demo/workflow-demo` shows one such surface.
+ *
+ * `wf.step` and `p.step` are checkpointed operations with stable IDs that are
+ * independent of titles and call order. Inputs, results, and metadata must be
+ * lossless JSON conforming to their schemas, and a changed input or version
+ * for an existing ID is an error. `step.intent(...)` records durable intent
+ * before an effect. `recovery: { kind: "reuse" }` reuses a completed result
+ * but never retries an interrupted attempt; `recovery: { kind: "reconcile" }`
+ * receives the validated input and persisted attempt and returns `completed`,
+ * `restart` (bounded by `maxAttempts`, default one), or `manual`. Without a
+ * recovery contract an existing attempt requires manual recovery.
+ *
+ * Pass `previousJournal` to `runWorkflow` to resume. The first journal names a
+ * lineage directory that every successor shares; ownership of that lineage is
+ * acquired before the checkpoint journal is loaded, so an older journal still
+ * sees the latest evidence. `journalCheckpointStore` fsyncs records and their
+ * directory, retains a truncated final line in `.truncated`, and validates
+ * every record. Custom `CheckpointStore`s must be crash-durable and accessed
+ * under the same ownership. `kill()` and `wait()` report cancellation at once;
+ * await `drain()` before treating owned work as stopped. Exec methods use the
+ * owned POSIX process runner from `core/execution`; never detach effects from
+ * callbacks or spawn unmanaged children.
  */
 
 export { ExecutionScope, ManualRecovery } from "../execution/api.ts";
