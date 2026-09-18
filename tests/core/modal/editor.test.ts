@@ -20,7 +20,6 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createGitMode } from "../../../core/git/api.ts";
 import { createCmdMode } from "../../../core/modal/cmdline.ts";
 import {
   createInsertMode,
@@ -39,6 +38,42 @@ const PASTE = `${ESC}[200~pasted${ESC}[201~`;
 
 /** Lets every pending microtask and timer-less continuation run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * A stand-in for a real panel mode such as `modes/git`: `w` focuses a
+ * worktree list, the first Escape only clears that focus, the second leaves,
+ * and a bordered panel is drawn above the input.
+ */
+function worktreePanelMode(): ModeDefinition {
+  let focused = false;
+  return {
+    name: "git",
+    entryKey: "g",
+    color: "accent",
+    onExit() {
+      focused = false;
+    },
+    onEscape(mode) {
+      if (!focused) return false;
+      focused = false;
+      mode.requestRender();
+      return true;
+    },
+    handleInput(data) {
+      if (data === "w") focused = true;
+    },
+    renderAbove(width) {
+      const inner = Math.max(0, width - 2);
+      const box = (text: string) => `│${text.padEnd(inner).slice(0, inner)}│`;
+      return [
+        `┌ Worktrees ${"─".repeat(Math.max(0, inner - 11))}┐`,
+        box(focused ? " > main" : " * main"),
+        box(" M file.ts"),
+        `└${"─".repeat(inner)}┘`,
+      ];
+    },
+  };
+}
 
 // The registry is anchored on globalThis, so it outlives module reloads and
 // leaks between tests unless the anchor itself is cleared.
@@ -524,14 +559,8 @@ describe("mode entry", () => {
 });
 
 describe("the Esc contract", () => {
-  it("lets git clear focus before leaving, without invoking stock Escape or abort", async () => {
-    const host = {
-      readPanel: async () => ({ snapshot: undefined, status: [], log: [] }),
-      readPullRequests: async () => undefined,
-      readDetail: async () => undefined,
-      dispatch: vi.fn(),
-    };
-    const git = createGitMode(() => host);
+  it("lets a mode clear focus before leaving, without invoking stock Escape or abort", () => {
+    const git = worktreePanelMode();
     const exit = vi.spyOn(git, "onExit");
     registerMode(git);
     const { editor } = createEditor();
@@ -540,7 +569,6 @@ describe("the Esc contract", () => {
     (editor as CustomEditor).onAction("app.interrupt", abort);
     (editor as CustomEditor).onEscape = stockEscape;
     send(editor, "g");
-    await flush();
     send(editor, "w");
     send(editor, ESC);
     expect(editor.render(80).join("\n")).toMatch(/│ +GIT +│/);
@@ -624,38 +652,12 @@ describe("the Esc contract", () => {
 
 describe("the mode box", () => {
   it.each([25, 80, 120])(
-    "keeps the git panel above the draft and input chrome at width %i",
-    async (width) => {
-      const host = {
-        readPanel: async () => ({
-          snapshot: {
-            root: "/r",
-            commonDir: "/r/.bare",
-            active: "/r/main",
-            default: "/r/main",
-            entries: [
-              {
-                path: "/r/main",
-                name: "main",
-                branch: "topic",
-                head: "abc",
-                locked: false,
-                lockedReason: undefined,
-              },
-            ],
-          },
-          status: [" M file.ts"],
-          log: ["abc1234 subject"],
-        }),
-        readPullRequests: async () => undefined,
-        readDetail: async () => undefined,
-        dispatch: vi.fn(),
-      };
-      registerMode(createGitMode(() => host));
+    "keeps a mode's panel above the draft and input chrome at width %i",
+    (width) => {
+      registerMode(worktreePanelMode());
       const { editor } = createEditor();
       editor.setText("draft stays here");
       send(editor, "g");
-      await flush();
       const lines = editor.render(width);
       expect(lines[0]).toMatch(/^┌ Worktree/);
       const panelEnd = lines.findIndex((line) => line.startsWith("└"));

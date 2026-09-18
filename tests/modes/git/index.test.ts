@@ -5,13 +5,13 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import gitExtension from "../../../core/git/index.ts";
-import { gitModeHost } from "../../../core/git/mode.ts";
 import {
   type ModeContext,
   modeByName,
   registerMode,
 } from "../../../core/modal/api.ts";
+import gitExtension from "../../../modes/git/index.ts";
+import { gitModeHost } from "../../../modes/git/mode.ts";
 
 beforeEach(() => {
   const holder = globalThis as Record<symbol, unknown>;

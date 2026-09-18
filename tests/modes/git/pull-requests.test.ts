@@ -1,9 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readPullRequests } from "../../../core/git/mode.ts";
 import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
 import { worktrees } from "../../../core/worktree/api.ts";
-import { prRow, readyRepo, resetGithubStore } from "../github/fixture.ts";
+import { readPullRequests } from "../../../modes/git/mode.ts";
+import {
+  prRow,
+  readyRepo,
+  resetGithubStore,
+} from "../../core/github/fixture.ts";
 
 const entry = (name: string, branch: string | undefined, head: string) => ({
   path: `/r/${name}`,

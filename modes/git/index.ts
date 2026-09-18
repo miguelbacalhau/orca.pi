@@ -1,5 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type ModeDefinition, modeByName, registerMode } from "../modal/api.ts";
+import {
+  type ModeDefinition,
+  modeByName,
+  registerMode,
+} from "../../core/modal/api.ts";
 import { createGitMode, installGitModeHost } from "./mode.ts";
 
 const GIT_MODE: unique symbol = Symbol.for("orca.pi/git-mode");

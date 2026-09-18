@@ -7,13 +7,13 @@ import {
   type PullRequestDetail,
   pullRequestFor,
   refreshIndex,
-} from "../github/api.ts";
-import type { ModeContext, ModeDefinition } from "../modal/api.ts";
+} from "../../core/github/api.ts";
+import type { ModeContext, ModeDefinition } from "../../core/modal/api.ts";
 import {
   refreshWorktrees,
   type WorktreeSnapshot,
   worktrees,
-} from "../worktree/api.ts";
+} from "../../core/worktree/api.ts";
 import {
   type Band,
   type PullRequestIndex,

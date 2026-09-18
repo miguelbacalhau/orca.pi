@@ -3,12 +3,12 @@
  * not collect it; tsc and Biome check it like any `.ts`.
  */
 
-import type { PullRequestIndex } from "../../../core/git/mode.ts";
 import type {
   PullRequest,
   PullRequestDetail,
   ReviewThread,
 } from "../../../core/github/api.ts";
+import type { PullRequestIndex } from "../../../modes/git/mode.ts";
 
 export const pullRequest: PullRequest = {
   number: 128,

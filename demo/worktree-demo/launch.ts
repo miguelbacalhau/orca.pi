@@ -34,7 +34,7 @@ const child = spawn(
     "fullscreen",
     "--no-extensions",
     ...extension("core/worktree/index.ts"),
-    ...extension("core/git/index.ts"),
+    ...extension("modes/git/index.ts"),
     ...extension("core/modal/index.ts"),
     ...extension("demo/worktree-demo/index.ts"),
   ],

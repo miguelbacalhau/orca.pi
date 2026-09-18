@@ -2,14 +2,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readPanel } from "../../../core/git/mode.ts";
+import { readPanel } from "../../../modes/git/mode.ts";
 import {
   type BareRepo,
   commitFile,
   createBareRepo,
   exec,
   git,
-} from "../worktree/fixture.ts";
+} from "../../core/worktree/fixture.ts";
 
 let repo: BareRepo;
 const pi = exec as ExtensionAPI;

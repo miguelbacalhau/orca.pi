@@ -49,7 +49,7 @@ export function statusLine(snapshot: WorktreeSnapshot | undefined): string {
 /**
  * Harness for `core/worktree`. `/worktree-demo` prints the walkthrough, the
  * `session_start` hook draws a status line under the editor from the
- * snapshot. The `core/git` module supplies the git mode separately. The harness reads
+ * snapshot. The `modes/git` module supplies the git mode separately. The harness reads
  * that snapshot itself: pi gives every `-e` extension its own load graph,
  * so the `worktrees` store the module fills is a different instance from
  * the one this file imports.

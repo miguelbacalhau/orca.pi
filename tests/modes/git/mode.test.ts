@@ -1,15 +1,15 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModeContext } from "../../../core/modal/api.ts";
+import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
 import {
   createGitMode,
   type GitModeHost,
   type GitPanel,
   gitModeHost,
   type PullRequestIndex,
-} from "../../../core/git/mode.ts";
-import type { ModeContext } from "../../../core/modal/api.ts";
-import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
+} from "../../../modes/git/mode.ts";
 import { detail, index } from "./fixture.ts";
 
 const theme = {

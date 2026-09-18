@@ -13,8 +13,11 @@ import {
   pullRequestFor,
   type ReviewThread,
   unresolvedThreads,
-} from "../github/api.ts";
-import type { WorktreeEntry, WorktreeSnapshot } from "../worktree/api.ts";
+} from "../../core/github/api.ts";
+import type {
+  WorktreeEntry,
+  WorktreeSnapshot,
+} from "../../core/worktree/api.ts";
 import type { GitPanel } from "./mode.ts";
 
 const STATUS_DEPTH = 12;
