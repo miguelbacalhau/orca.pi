@@ -13,13 +13,29 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Exec } from "../../../core/worktree/types.ts";
 
+/** Committer identity so commits work in a clean environment. */
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+};
+
+/**
+ * Runs the code under test's git with the same test identity the fixture's
+ * own `git()` uses, so commits and merges work on a machine with no global
+ * git config, such as a CI runner.
+ */
 export const exec: Exec = {
   exec: (command, args, options) =>
     new Promise((resolve) => {
       execFile(
         command,
         args,
-        { cwd: options?.cwd, encoding: "utf8" },
+        { cwd: options?.cwd, encoding: "utf8", env: GIT_ENV },
         (error, stdout, stderr) => {
           const code =
             error === null
@@ -31,17 +47,6 @@ export const exec: Exec = {
         },
       );
     }),
-};
-
-/** Committer identity so commits work in a clean environment. */
-const GIT_ENV = {
-  ...process.env,
-  GIT_AUTHOR_NAME: "test",
-  GIT_AUTHOR_EMAIL: "test@example.com",
-  GIT_COMMITTER_NAME: "test",
-  GIT_COMMITTER_EMAIL: "test@example.com",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_SYSTEM: "/dev/null",
 };
 
 export function git(cwd: string, ...args: string[]): string {
