@@ -4,8 +4,10 @@ import {
   ensureDetail,
   github,
   hiddenThreadCount,
+  pullRequestContext,
   pullRequestFor,
   refreshIndex,
+  registerPullRequestContext,
   resolvePullRequest,
   unresolvedThreads,
 } from "../../../core/github/api.ts";
@@ -528,5 +530,45 @@ describe("unresolvedThreads", () => {
       "t2",
       "t3",
     ]);
+  });
+});
+
+describe("pull request context providers", () => {
+  it("collects answers in registration order, skips silence and failures, and forgets the unregistered", async () => {
+    const errors: string[] = [];
+    const ctx =
+      {} as import("@earendil-works/pi-coding-agent").ExtensionContext;
+    const first = registerPullRequestContext(async () => ({
+      label: "first",
+      markdown: "one",
+    }));
+    const quiet = registerPullRequestContext(async () => undefined);
+    const broken = registerPullRequestContext(async () => {
+      throw new Error("down");
+    });
+    const second = registerPullRequestContext(async (_ctx, branch) => ({
+      label: "second",
+      markdown: branch,
+    }));
+    try {
+      const found = await pullRequestContext(ctx, "feature/x", (error) =>
+        errors.push(String(error)),
+      );
+      expect(found).toEqual([
+        { label: "first", markdown: "one" },
+        { label: "second", markdown: "feature/x" },
+      ]);
+      expect(errors).toEqual(["Error: down"]);
+      first();
+      expect(await pullRequestContext(ctx, "feature/x")).toEqual([
+        { label: "second", markdown: "feature/x" },
+      ]);
+    } finally {
+      first();
+      quiet();
+      broken();
+      second();
+    }
+    expect(await pullRequestContext(ctx, "feature/x")).toEqual([]);
   });
 });

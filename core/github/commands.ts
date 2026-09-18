@@ -11,6 +11,8 @@ import {
   ensureDetail,
   github,
   hiddenThreadCount,
+  type PullRequestContext,
+  pullRequestContext,
   refreshIndex,
   resolvePullRequest,
   unresolvedThreads,
@@ -41,12 +43,31 @@ const pullRequestDraftSchema = Type.Object({
   body: Type.String(),
 });
 
-/** The prompt for one drafting run over `base..HEAD` on `branch`. */
-function prDraftPrompt(base: string, branch: string): string {
-  return (
+/**
+ * The prompt for one drafting run over `base..HEAD` on `branch`. Any
+ * context a provider supplied follows the range, each document under its
+ * label, with the instruction that it describes intent and verified outcome
+ * where the diff only shows what changed.
+ */
+function prDraftPrompt(
+  base: string,
+  branch: string,
+  context: readonly PullRequestContext[] = [],
+): string {
+  const range =
     `Draft the pull request for branch ${branch}, which merges into ${base}. ` +
     `Its commits are \`git log ${base}..HEAD\` and its change is ` +
-    `\`git diff ${base}...HEAD\`.`
+    `\`git diff ${base}...HEAD\`.`;
+  if (context.length === 0) return range;
+  const documents = context
+    .map((c) => `## ${c.label}\n\n${c.markdown.trim()}`)
+    .join("\n\n");
+  return (
+    `${range}\n\n` +
+    "The following documents describe what this branch set out to do and " +
+    "what was verified. Take the intent and the outcome from them, and use " +
+    "the diff to check and complete the picture; say so where they " +
+    `disagree.\n\n${documents}`
   );
 }
 
@@ -62,7 +83,7 @@ export type PrCommand =
   | { kind: "help"; error: string | undefined };
 
 export const PR_USAGE = [
-  "/pr                             show the active worktree's pull request",
+  "/pr show                        the active worktree's pull request",
   "/pr comments [--all]            unresolved review threads (--all: resolved and bots too)",
   "/pr checks                      every check, with its link",
   "/pr web                         open it in the browser",
@@ -70,12 +91,16 @@ export const PR_USAGE = [
   "/pr create [--ready] [--base <ref>]  push, draft, and open one (draft unless --ready)",
   "/pr ready                       take it out of draft",
   "/pr #123 <verb>                 the same verbs against an explicit number",
+  "/pr                             this help",
 ].join("\n");
 
 /**
  * Splits `/pr` arguments into a command; never throws. Every verb takes an
  * optional leading `#123`, which is the escape hatch out of implicit
  * resolution — `create` is the exception, since there is nothing to name yet.
+ * A bare `/pr` is the help, not a verb: nothing here acts without a verb or
+ * a number naming what to act on, and `create` is the only line that opens
+ * anything.
  */
 export function parsePrArgs(args: string): PrCommand {
   const words = args
@@ -94,7 +119,13 @@ export function parsePrArgs(args: string): PrCommand {
   const [verb, ...rest] = words;
   switch (verb) {
     case undefined:
-      return { kind: "show", number };
+      // `/pr #123` names one explicitly, which is enough to show it; a bare
+      // `/pr` names nothing and gets the help.
+      return number === undefined ? help() : { kind: "show", number };
+    case "show":
+      return rest.length === 0
+        ? { kind: "show", number }
+        : help("show takes no arguments");
     case "comments": {
       if (rest.length === 0) return { kind: "comments", number, all: false };
       if (rest.length === 1 && rest[0] === "--all") {
@@ -469,9 +500,20 @@ async function runCreate(
   let commits = await countAhead(pi, ctx.cwd, `origin/${base}`);
   if (commits < 0) commits = await countAhead(pi, ctx.cwd, base);
 
-  ctx.ui.notify("Drafting the pull request…", "info");
+  const context = await pullRequestContext(ctx, branch, (error) => {
+    ctx.ui.notify(
+      `Drafting without context: ${error instanceof Error ? error.message : String(error)}`,
+      "warning",
+    );
+  });
+  ctx.ui.notify(
+    context.length === 0
+      ? "Drafting the pull request…"
+      : `Drafting the pull request from ${context.map((c) => c.label).join(", ")}…`,
+    "info",
+  );
   const handle = spawnAgent(ctx, prDrafterAgent, {
-    prompt: prDraftPrompt(base, branch),
+    prompt: prDraftPrompt(base, branch, context),
     outputSchema: pullRequestDraftSchema,
   });
   const result = await handle.wait();

@@ -13,6 +13,7 @@ import {
   ExecutionScope,
   scopedExec,
 } from "../../core/execution/api.ts";
+import { registerPullRequestContext } from "../../core/github/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import {
   registerAgentStorage,
@@ -48,6 +49,7 @@ import {
   handoffCommand,
   handoffToken,
 } from "./launch-handoff.ts";
+import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
 import { validateModels } from "./runtime.ts";
 import {
@@ -201,6 +203,9 @@ export default function orcaExtension(
       ),
     );
   });
+  const unregisterContext = registerPullRequestContext(
+    orcaPullRequestContext(pi),
+  );
   const getRepo = async (ctx: ExtensionContext) => {
     currentRepo = await repository(pi, ctx.cwd);
     return currentRepo;
@@ -1009,5 +1014,6 @@ export default function orcaExtension(
   pi.on("session_shutdown", async () => {
     await stop();
     unregister();
+    unregisterContext();
   });
 }

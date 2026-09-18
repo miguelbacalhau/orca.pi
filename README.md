@@ -38,10 +38,12 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
   `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
   `deleteBranch()`, and `isDirty()` primitives for orchestration code.
-- `core/github` — the active worktree's pull request, through `gh`: `/pr` (show, comments, checks,
-  web, refresh, create, ready), the modal `:pr` alias, the `github` cache store, and the
-  `resolvePullRequest()`, `refreshIndex()`, `ensureDetail()`, and `unresolvedThreads()` primitives.
-  `/pr create` drafts the title and body with the `agents/pr-drafter.ts` subagent before pushing.
+- `core/github` — the active worktree's pull request, through `gh`: `/pr <verb>` (show, comments,
+  checks, web, refresh, create, ready; a bare `/pr` prints the help), the modal `:pr` alias, the
+  `github` cache store, and the `resolvePullRequest()`, `refreshIndex()`, `ensureDetail()`, and
+  `unresolvedThreads()` primitives. Only `/pr create` opens a pull request: it drafts the title and
+  body with the `agents/pr-drafter.ts` subagent before pushing, and `registerPullRequestContext()`
+  lets a workflow hand that draft extra documents about the branch.
   A pull request is always resolved from the active worktree's branch, never from a stored pointer,
   and everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing. Nothing here
   runs at startup.

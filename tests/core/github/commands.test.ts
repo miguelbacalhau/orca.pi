@@ -3,7 +3,10 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { refreshIndex } from "../../../core/github/api.ts";
+import {
+  refreshIndex,
+  registerPullRequestContext,
+} from "../../../core/github/api.ts";
 import { parsePrArgs, runPrCommand } from "../../../core/github/commands.ts";
 import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
 import { worktrees } from "../../../core/worktree/api.ts";
@@ -20,20 +23,24 @@ import {
  * `pi`. The drafting is not what these tests are about, and no test may
  * spawn anything, so the one boundary is replaced with a fixed answer.
  */
+const drafts = vi.hoisted(() => ({ prompts: [] as string[] }));
 vi.mock("../../../core/subagents/api.ts", () => ({
-  spawnAgent: () => ({
-    wait: async () => ({
-      status: "completed",
-      value: { title: "feat: add auth", body: "why it changed" },
-    }),
-  }),
+  spawnAgent: (_ctx: unknown, _agent: unknown, opts: { prompt: string }) => {
+    drafts.prompts.push(opts.prompt);
+    return {
+      wait: async () => ({
+        status: "completed",
+        value: { title: "feat: add auth", body: "why it changed" },
+      }),
+    };
+  },
 }));
 
 describe("parsePrArgs", () => {
   it("parses every verb, with and without a number", () => {
-    expect(parsePrArgs("")).toEqual({ kind: "show", number: undefined });
-    expect(parsePrArgs("  ")).toEqual({ kind: "show", number: undefined });
+    expect(parsePrArgs("show")).toEqual({ kind: "show", number: undefined });
     expect(parsePrArgs("#123")).toEqual({ kind: "show", number: 123 });
+    expect(parsePrArgs("#123 show")).toEqual({ kind: "show", number: 123 });
     expect(parsePrArgs("123 web")).toEqual({ kind: "web", number: 123 });
     expect(parsePrArgs("comments")).toEqual({
       kind: "comments",
@@ -68,6 +75,10 @@ describe("parsePrArgs", () => {
 
   it("returns help rather than throwing, and says what was wrong", () => {
     expect(parsePrArgs("help")).toEqual({ kind: "help", error: undefined });
+    // A bare line names nothing, so it explains rather than acts.
+    expect(parsePrArgs("")).toEqual({ kind: "help", error: undefined });
+    expect(parsePrArgs("  ")).toEqual({ kind: "help", error: undefined });
+    expect(parsePrArgs("show now")).toMatchObject({ kind: "help" });
     expect(parsePrArgs("merge")).toEqual({
       kind: "help",
       error: 'unknown subcommand "merge"',
@@ -169,13 +180,17 @@ function fakeCtx() {
 const said = (notify: ReturnType<typeof vi.fn>) =>
   notify.mock.calls.map((call) => String(call[0])).join("\n");
 
+const unregisters: Array<() => void> = [];
+
 beforeEach(() => {
   resetGithubStore();
   worktrees.set(snapshot);
+  drafts.prompts.length = 0;
 });
 
 afterEach(() => {
   worktrees.set(undefined);
+  for (const unregister of unregisters.splice(0)) unregister();
 });
 
 describe("runPrCommand", () => {
@@ -211,7 +226,7 @@ describe("runPrCommand", () => {
         : undefined,
     );
     const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "");
+    await runPrCommand(exec, ctx, "show");
     expect(said(notify)).toContain("#128 feat: add auth");
     expect(said(notify)).toContain("feature/x → main");
     expect(said(notify)).toContain("https://github.com/o/r/pull/128");
@@ -222,7 +237,7 @@ describe("runPrCommand", () => {
       command === "gh" && args[1] === "list" ? { stdout: "[]" } : undefined,
     );
     const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "");
+    await runPrCommand(exec, ctx, "show");
     expect(said(notify)).toContain("No open pull request for feature/x");
   });
 
@@ -230,7 +245,7 @@ describe("runPrCommand", () => {
     worktrees.set({ ...snapshot, entries: [entry("/r/feature-x", undefined)] });
     const exec = pi(() => undefined);
     const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "");
+    await runPrCommand(exec, ctx, "show");
     expect(said(notify)).toContain("detached HEAD");
     expect(notify.mock.calls.at(-1)?.[1]).toBe("warning");
   });
@@ -242,7 +257,7 @@ describe("runPrCommand", () => {
         : worktreeCalls(command, args),
     ) as unknown as ExtensionAPI;
     const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "");
+    await runPrCommand(exec, ctx, "show");
     expect(said(notify)).toContain("the gh CLI is not installed");
   });
 
@@ -471,6 +486,71 @@ describe("runPrCommand", () => {
     // And the confirm must have said that agreeing would push.
     expect(String(confirm.mock.calls[0]?.[1])).toContain("pushes feature/x");
     expect(String(confirm.mock.calls[0]?.[1])).toContain("4 commits");
+  });
+
+  /** A repo with no pull request yet, so `create` reaches the drafter. */
+  const creatable = () =>
+    pi((command, args) => {
+      if (command === "gh" && args[1] === "list") return { stdout: "[]" };
+      if (command === "gh" && args[0] === "repo") {
+        return {
+          stdout: JSON.stringify({ defaultBranchRef: { name: "main" } }),
+        };
+      }
+      if (command === "git" && args[0] === "rev-list") return { stdout: "2" };
+      return undefined;
+    });
+
+  it("prints the help for a bare /pr instead of acting", async () => {
+    const exec = pi(() => undefined);
+    const { ctx, notify } = fakeCtx();
+    await runPrCommand(exec, ctx, "");
+    expect(said(notify)).toContain("/pr create");
+    expect(exec.calls.some((call) => call.args[1] === "list")).toBe(false);
+  });
+
+  it("drafts from the range alone when no provider has context", async () => {
+    const { ctx, notify, confirm } = fakeCtx();
+    confirm.mockResolvedValue(false);
+    await runPrCommand(creatable(), ctx, "create");
+    expect(drafts.prompts).toHaveLength(1);
+    expect(drafts.prompts[0]).toContain("git diff main...HEAD");
+    expect(drafts.prompts[0]).not.toContain("documents");
+    expect(said(notify)).toContain("Drafting the pull request…");
+  });
+
+  it("hands the drafter every provider's context and says where it came from", async () => {
+    const asked: string[] = [];
+    unregisters.push(
+      registerPullRequestContext(async (_ctx, branch) => {
+        asked.push(branch);
+        return { label: "Orca run report", markdown: "# Orca complete\n" };
+      }),
+      registerPullRequestContext(async () => undefined),
+    );
+    const { ctx, notify, confirm } = fakeCtx();
+    confirm.mockResolvedValue(false);
+    await runPrCommand(creatable(), ctx, "create");
+    expect(asked).toEqual(["feature/x"]);
+    const prompt = drafts.prompts[0] ?? "";
+    expect(prompt).toContain("git log main..HEAD");
+    expect(prompt).toContain("## Orca run report");
+    expect(prompt).toContain("# Orca complete");
+    expect(said(notify)).toContain("from Orca run report…");
+  });
+
+  it("keeps drafting when a context provider fails", async () => {
+    unregisters.push(
+      registerPullRequestContext(async () => {
+        throw new Error("no orca storage");
+      }),
+    );
+    const { ctx, notify, confirm } = fakeCtx();
+    confirm.mockResolvedValue(false);
+    await runPrCommand(creatable(), ctx, "create");
+    expect(drafts.prompts).toHaveLength(1);
+    expect(said(notify)).toContain("Drafting without context: no orca storage");
+    expect(confirm).toHaveBeenCalled();
   });
 
   it("force-refreshes the index before deciding a branch has no pull request", async () => {

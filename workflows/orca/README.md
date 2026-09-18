@@ -147,7 +147,9 @@ a Git worktree until the run has drained**. Git ref writers are handled with CAS
 Orca locks cannot fence arbitrary external checkout clients. Occupied targets stop
 publication. User worktrees, their indexes, working files and active session stay put.
 After successful completion the message offers `/worktree add feature/<slug>`; merging into
-the base and opening a pull request remain separate user actions.
+the base and opening a pull request remain separate user actions. `/pr create` on that branch,
+while the run is the session's selected run, drafts the pull request from the run's report as
+well as the diff.
 
 ## Cancellation and recovery
 
