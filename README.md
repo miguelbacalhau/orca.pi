@@ -89,6 +89,18 @@ workflow primitives and owns no command, tool, or store of its own.
   box with the selected worktree's unresolved review threads (the active checkout's when
   nothing is selected); `A` includes resolved and bot threads, `o` opens that pull request in
   the browser, and `p` refetches the index. Without GitHub the panel is exactly the one above.
+- `modes/orca` — press `o` in normal mode for the selected Orca run: a Run header (title,
+  short id, status, phase, cancellation, pending resolutions, target branch, base commit,
+  base worktree, and the launch options and models), a Work items table (stage,
+  dependencies, findings, blocker, worktree), and one full-width band that `Tab` cycles
+  between the agents (running first, with elapsed time), the recent Orca events, and the
+  selected agent's transcript tail. `j`/`k` or arrows move the agent cursor and Enter opens
+  its transcript; `i` focuses Work items, where Enter switches to the item's worktree;
+  `l` opens `/orca list`, `a` archives, and `r` reads everything again. `esc` clears focus,
+  then leaves. The view follows the workflow's live progress while open, and an agent whose
+  sidecar still says running is drawn as stale unless the run is owned and heartbeating.
+  Without a selected run it lists the runs instead: `j`/`k` move and Enter selects one
+  (`/orca list <id>`). Cancellation stays with the `orca_run` tool in the conversation.
 
 Application workflows live in [`workflows/`](workflows/README.md). The
 [`Orca` workflow](workflows/orca/README.md) registers `/orca` — with the verbs `new`,
@@ -99,7 +111,8 @@ live in [`agents/`](agents/README.md), one definition per file, and can be spawn
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, `github`, `footer`, the Orca workflow, the `git` mode, and `modal` last. There is
+then `worktree`, `github`, `footer`, the Orca workflow, the `git` and `orca` modes, and `modal`
+last. There is
 no runtime discovery of `core/*`, `workflows/*`, or `modes/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
@@ -142,16 +155,17 @@ bun run demo:full # launch the actual orca.pi extension
 `demo:full` loads this checkout as a Pi package (`-e .`), including its root `index.ts`
 extension and packaged skills, with fullscreen mode, normal sessions, and model access
 enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, `/pr`, and the Orca
-commands, plus the git view on `g` from normal mode. A bare `/orca` prints the verbs and
+commands, plus the git view on `g` and the Orca run view on `o` from normal mode. A bare
+`/orca` prints the verbs and
 `/orca ` (or `:orca `) completes them. Start with
 `/orca new <description>`: research and interviewing happen in the main conversation.
 Preparation remains internal until one final launch approval creates an approved
 brief and run, activates it, and starts execution. There is no approve-and-queue path.
 Once the run's base worktree is created, the session moves there automatically and
 the approved run continues from its saved checkpoint before any child agent starts.
-Use `/orca list` to select any non-archived run across the repository's worktrees;
-selection switches the session to the run's retained base worktree and loads its
-context without starting execution. `/orca status` reports the active run's phase,
+Use `/orca list` to select any non-archived run across the repository's worktrees
+(`/orca list <id>` skips the picker); selection switches the session to the run's
+retained base worktree and loads its context without starting execution. `/orca status` reports the active run's phase,
 status, and pending blockers without a model turn. `/orca retry` discusses supported spec or
 planning blockers in normal chat, explains solutions, and runs research or an audit
 when needed. An explicit instruction to apply a correction resumes the same run.
