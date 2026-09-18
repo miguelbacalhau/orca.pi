@@ -117,6 +117,19 @@ describe("feature progress projection", () => {
       { id: "W2", stage: "blocked", dependencies: ["W1"], blocker: "W1" },
     ]);
   });
+  it("keeps heartbeats out of the recent transitions but not the raw tail", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    event(f.manifest.directory, "owner", { token: "t" });
+    event(f.manifest.directory, "phase", { phase: "Specification" });
+    for (let i = 0; i < 12; i++)
+      event(f.manifest.directory, "heartbeat", { token: "t" });
+    const state = view(f.manifest);
+    expect(state.latest.map((e) => e.type)).toEqual(
+      Array(12).fill("heartbeat"),
+    );
+    expect(state.recent.map((e) => e.type)).toEqual(["owner", "phase"]);
+  });
   it("keeps each item's latest retained worktree and branch, never the run's", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);

@@ -1,0 +1,416 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModeContext } from "../../../core/modal/api.ts";
+import {
+  createOrcaMode,
+  type OrcaModeHost,
+  type OrcaPanel,
+  orcaModeHost,
+  type RunState,
+  readTail,
+} from "../../../modes/orca/mode.ts";
+import { agents, NOW, panel, RUN_ID, runList, state } from "./fixture.ts";
+
+const theme = {
+  fg: (_: string, text: string) => text,
+  inverse: (text: string) => text,
+} as unknown as Theme;
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+function deferred() {
+  let resolve!: (panel: OrcaPanel) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<OrcaPanel>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+function setup(initial: OrcaPanel = panel()) {
+  const dispatch = vi.fn();
+  const readPanel = vi.fn(async (_ctx: ExtensionContext) => initial);
+  const listAgents = vi.fn((_dir: string) => agents());
+  const readTail = vi.fn(async (_file: string, _lines: number) => [
+    "line one",
+    "line two",
+  ]);
+  const listeners = new Set<(states: RunState[]) => void>();
+  const subscribe = vi.fn((listener: (states: RunState[]) => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  });
+  let host: OrcaModeHost = {
+    dispatch,
+    readPanel,
+    listAgents,
+    readTail,
+    subscribe,
+  };
+  const def = createOrcaMode(() => host);
+  const notify = vi.fn();
+  const mode: ModeContext = {
+    ctx: { cwd: "/r", ui: { notify } } as unknown as ExtensionContext,
+    switchTo: vi.fn(() => def.onExit?.(mode)),
+    passthrough: vi.fn(),
+    requestRender: vi.fn(),
+    submit: vi.fn(),
+    autocomplete: undefined,
+  };
+  const send = (key: string) => def.handleInput(key, mode);
+  const render = () => def.renderAbove?.(100, theme).join("\n") ?? "";
+  const enter = async () => {
+    def.onEnter?.(mode);
+    await flush();
+  };
+  const publish = (states: RunState[]) => {
+    for (const listener of listeners) listener(states);
+  };
+  return {
+    def,
+    mode,
+    send,
+    render,
+    enter,
+    publish,
+    listeners,
+    dispatch,
+    readPanel,
+    listAgents,
+    readTail,
+    subscribe,
+    notify,
+    replaceHost: () => {
+      host = { dispatch, readPanel, listAgents, readTail, subscribe };
+    },
+  };
+}
+const implementFile = `/r/.orca/pi/runs/${RUN_ID}/agents/20260901-100000-implement-abc123.txt`;
+const planFile = `/r/.orca/pi/runs/${RUN_ID}/agents/20260901-095000-plan-def456.txt`;
+
+beforeEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[
+    Symbol.for("orca.pi/orca-host")
+  ];
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("orca cursor and bands", () => {
+  it("opens on the run without a cursor, subscribed to the store", async () => {
+    const t = setup();
+    expect(t.def.entryKey).toBe("o");
+    await t.enter();
+    const drawn = t.render();
+    expect(drawn).toContain("Two files");
+    expect(drawn).toContain("Work items");
+    expect(drawn).toContain("Agents");
+    expect(drawn).toContain("running 3m12s");
+    expect(drawn).not.toContain("›");
+    expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx);
+    expect(t.subscribe).toHaveBeenCalledOnce();
+    for (const key of ["\r", "l", "a", "x", "q"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+  });
+
+  it("moves the agent cursor with j/k and arrows, i focuses items, Escape clears then leaves", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("j");
+    expect(t.render()).toContain("› implement");
+    t.send("j");
+    expect(t.render()).toContain("› plan");
+    t.send("j");
+    expect(t.render()).toContain("› implement");
+    t.send("\x1b[A");
+    expect(t.render()).toContain("› plan");
+    t.send("\x1b[B");
+    expect(t.render()).toContain("› implement");
+    t.send("i");
+    expect(t.render()).toContain("› W1");
+    expect(t.render()).not.toContain("› implement");
+    t.send("j");
+    expect(t.render()).toContain("› W2");
+    t.send("k");
+    expect(t.render()).toContain("› W1");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).not.toContain("›");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+    // The agent selection was kept behind the items focus; i returns to W1.
+    t.send("i");
+    expect(t.render()).toContain("› W1");
+  });
+
+  it("cycles agents, events, and, once an agent is selected, its transcript", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("\t");
+    expect(t.render()).toContain("Events");
+    expect(t.render()).toContain("W1/implement in w1");
+    expect(t.render()).not.toContain("Agents");
+    t.send("\t");
+    expect(t.render()).toContain("Agents");
+    t.send("j");
+    t.send("\t");
+    t.send("\t");
+    expect(t.render()).toContain("Transcript · implement");
+    expect(t.render()).toContain("loading…");
+    await flush();
+    expect(t.render()).toContain("line one");
+    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 12);
+    // The cursor keeps moving under the transcript, which follows it.
+    t.send("j");
+    expect(t.render()).toContain("Transcript · plan");
+    await flush();
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
+    t.send("\t");
+    expect(t.render()).toContain("Agents");
+    expect(t.render()).toContain("› plan");
+  });
+
+  it("does nothing on j/k in the events band, which has no cursor", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("\t");
+    t.send("j");
+    t.send("k");
+    expect(t.render()).not.toContain("›");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("keeps the events band as a preference but never reopens a transcript", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("\t");
+    t.def.onExit?.(t.mode);
+    await t.enter();
+    expect(t.render()).toContain("Events");
+    t.send("\t");
+    t.send("j");
+    t.send("\t");
+    t.send("\t");
+    expect(t.render()).toContain("Transcript");
+    t.def.onExit?.(t.mode);
+    await t.enter();
+    expect(t.render()).toContain("Agents");
+    expect(t.render()).not.toContain("›");
+  });
+
+  it("drops a tail that lands for an agent the cursor has left and reads the new one", async () => {
+    const t = setup();
+    await t.enter();
+    const release: Array<(lines: string[]) => void> = [];
+    t.readTail.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release.push(resolve);
+        }),
+    );
+    t.send("j");
+    t.send("\t");
+    t.send("\t");
+    t.send("j");
+    expect(t.readTail).toHaveBeenCalledTimes(1);
+    release[0]?.(["implement output"]);
+    await flush();
+    expect(t.render()).not.toContain("implement output");
+    expect(t.readTail).toHaveBeenCalledTimes(2);
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
+    release[1]?.(["plan output"]);
+    await flush();
+    expect(t.render()).toContain("plan output");
+  });
+});
+
+describe("live updates", () => {
+  it("follows the run's publishes and keeps the last state when one omits it", async () => {
+    const t = setup();
+    await t.enter();
+    t.listAgents.mockClear();
+    t.publish([state({ phase: "Verification" })]);
+    expect(t.render()).toContain("Verification");
+    expect(t.listAgents).toHaveBeenCalledExactlyOnceWith(
+      `/r/.orca/pi/runs/${RUN_ID}/agents`,
+    );
+    t.publish([state({ id: "other-run-0000000000ab", phase: "Setup" })]);
+    expect(t.render()).toContain("Verification");
+    expect(t.render()).not.toContain("Setup");
+    t.publish([state({ status: "owned-or-uncertain" })]);
+    expect(t.render()).toContain("stale 3m12s");
+    expect(t.render()).toContain("unobserved");
+  });
+
+  it("clears a vanished agent selection and leaves the transcript band", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("j");
+    t.send("\t");
+    t.send("\t");
+    await flush();
+    expect(t.render()).toContain("Transcript");
+    t.listAgents.mockReturnValue([]);
+    t.publish([state()]);
+    expect(t.render()).toContain("Agents");
+    expect(t.render()).toContain("(no agents yet)");
+    expect(t.render()).not.toContain("›");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("re-reads the tail on a publish while the transcript is up, one read at a time", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("j");
+    t.send("\t");
+    t.send("\t");
+    await flush();
+    expect(t.readTail).toHaveBeenCalledTimes(1);
+    t.publish([state()]);
+    t.publish([state()]);
+    expect(t.readTail).toHaveBeenCalledTimes(2);
+    await flush();
+    t.send("\t");
+    t.publish([state()]);
+    expect(t.readTail).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears a vanished item selection without moving it", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("i");
+    t.send("j");
+    expect(t.render()).toContain("› W2");
+    t.publish([state({ items: [state().items[0] as RunState["items"][0]] })]);
+    expect(t.render()).not.toContain("›");
+    t.send("i");
+    expect(t.render()).toContain("› W1");
+  });
+
+  it("r reads again and replaces the subscription", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("r");
+    expect(t.render()).toBe("loading…");
+    await flush();
+    expect(t.readPanel).toHaveBeenCalledTimes(2);
+    expect(t.subscribe).toHaveBeenCalledTimes(2);
+    expect(t.listeners.size).toBe(1);
+    t.def.onExit?.(t.mode);
+    expect(t.listeners.size).toBe(0);
+  });
+});
+
+describe("empty state and lifecycle", () => {
+  it("lists the runs with the cursor on the first, wrapping with j/k", async () => {
+    const t = setup(runList());
+    await t.enter();
+    expect(t.render()).toContain("Orca runs");
+    expect(t.render()).toContain("› Two files");
+    t.send("j");
+    expect(t.render()).toContain("› Other run");
+    t.send("j");
+    expect(t.render()).toContain("› Two files");
+    t.send("k");
+    expect(t.render()).toContain("› Other run");
+    expect(t.subscribe).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+    t.send("i");
+    t.send("\t");
+    expect(t.render()).toContain("› Other run");
+  });
+
+  it("says so when there are no runs at all", async () => {
+    const t = setup({ runs: [] });
+    await t.enter();
+    expect(t.render()).toContain("No runs.");
+    t.send("j");
+    expect(t.render()).not.toContain("›");
+  });
+
+  it("reports a current failure and leaves the mode", async () => {
+    const t = setup();
+    t.readPanel.mockRejectedValue(new Error("boom"));
+    await t.enter();
+    expect(t.notify).toHaveBeenCalledWith("Error: boom", "error");
+    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+  });
+
+  for (const event of ["refresh", "exit", "reentry", "session"] as const) {
+    it.each(["success", "failure"])(
+      `ignores stale %s after ${event}`,
+      async (outcome) => {
+        const t = setup();
+        const old = deferred();
+        t.readPanel.mockReturnValueOnce(old.promise);
+        t.def.onEnter?.(t.mode);
+        if (event === "refresh") {
+          t.send("r");
+          await flush();
+        }
+        if (event === "exit" || event === "reentry") t.def.onExit?.(t.mode);
+        if (event === "session") {
+          t.def.reset();
+          t.replaceHost();
+        }
+        if (event === "reentry" || event === "session") await t.enter();
+        const before = t.render();
+        const subscriptions = t.subscribe.mock.calls.length;
+        if (outcome === "success") old.resolve(panel({ worktree: "/stale" }));
+        else old.reject(new Error("stale failure"));
+        await flush();
+        expect(t.render()).toBe(before);
+        expect(t.subscribe).toHaveBeenCalledTimes(subscriptions);
+        expect(t.notify).not.toHaveBeenCalled();
+        expect(t.mode.switchTo).not.toHaveBeenCalled();
+      },
+    );
+  }
+
+  it("ignores a publish from a subscription the session replaced", async () => {
+    const t = setup();
+    await t.enter();
+    const before = t.render();
+    t.def.reset();
+    t.replaceHost();
+    t.publish([state({ phase: "Verification" })]);
+    expect(t.render()).toBe("loading…");
+    expect(before).toContain("Implementation");
+  });
+
+  it("throws when no host is installed", () => {
+    expect(() => orcaModeHost()).toThrow(/not installed/);
+  });
+});
+
+describe("readTail", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-tail-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("returns the last lines of a file, an empty tail for a missing one", async () => {
+    const file = path.join(dir, "agent.txt");
+    fs.writeFileSync(file, "one\ntwo\nthree\nfour\n");
+    expect(await readTail(file, 3)).toEqual(["two", "three", "four"]);
+    expect(await readTail(file, 10)).toEqual(["one", "two", "three", "four"]);
+    expect(await readTail(path.join(dir, "missing.txt"), 3)).toEqual([]);
+  });
+
+  it("reads only the end of a large transcript and drops its partial first line", async () => {
+    const file = path.join(dir, "large.txt");
+    const lines = Array.from({ length: 5000 }, (_, i) => `line ${i}`);
+    fs.writeFileSync(file, `${lines.join("\n")}\n`);
+    expect(await readTail(file, 2)).toEqual(["line 4998", "line 4999"]);
+    const tail = await readTail(file, 5000);
+    expect(tail.length).toBeLessThan(5000);
+    expect(tail[0]).toMatch(/^line \d+$/);
+  });
+});
