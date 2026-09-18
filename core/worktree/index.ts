@@ -1,68 +1,32 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerCommand } from "../modal/api.ts";
+import { registerSlashAlias } from "../modal/api.ts";
 import { refreshWorktrees } from "./api.ts";
-import { runCommitCommand, runWorktreeCommand } from "./commands.ts";
+import {
+  runCommitCommand,
+  runWorktreeCommand,
+  WORKTREE_DESCRIPTION,
+  worktreeArgumentCompletions,
+} from "./commands.ts";
 import { autoSwitchEnabled, locateRepo } from "./git.ts";
-
-/**
- * Anchor for the function that dispatches a `/worktree …` line into the
- * current session. The modal registry outlives this module's evaluation
- * (it lives on `globalThis`, and a worktree switch re-imports the
- * extension), so the `:wt` command registered by an earlier evaluation
- * survives with a stale `pi` in its closure. It reads the dispatcher from
- * here at execute time instead, and every wiring pass installs the live one
- * before anything else it does.
- */
-const DISPATCH_KEY: unique symbol = Symbol.for("orca.pi/worktree-dispatch");
-
-type Dispatch = (line: string) => void;
-
-function installDispatcher(pi: ExtensionAPI): void {
-  const holder = globalThis as Record<symbol, Dispatch | undefined>;
-  holder[DISPATCH_KEY] = (line) => {
-    pi.sendUserMessage(line, { expandPromptTemplates: true });
-  };
-}
-
-function dispatch(line: string): void {
-  const holder = globalThis as Record<symbol, Dispatch | undefined>;
-  const send = holder[DISPATCH_KEY];
-  if (send === undefined) {
-    throw new Error("worktree dispatcher is not installed");
-  }
-  send(line);
-}
-
-/** Registers `:wt`, tolerating the registration an earlier evaluation left behind. */
-function registerModalCommand(): void {
-  try {
-    registerCommand({
-      name: "wt",
-      description: "Worktrees: :wt [switch|default|add|remove|merge] …",
-      execute: (args) => {
-        dispatch(args.trim() === "" ? "/worktree" : `/worktree ${args.trim()}`);
-      },
-    });
-  } catch {
-    // Already registered by an earlier evaluation of this module in the same
-    // process; that definition dispatches through the anchor too.
-  }
-}
 
 /**
  * Core module of the orca.pi extension: bare-repo worktrees as a first-class
  * citizen. Registers `/worktree` (picker, switch, default, add, remove,
- * merge), `/commit`, the modal `:wt` alias, the `--worktree <name>` flag,
- * and the `session_start` hook that fills the `worktrees` store from git
- * and, at startup only, lands the session in a worktree when pi was
- * launched at the bare root.
+ * merge), `/commit`, the modal `:worktree` alias and its short form `:wt`,
+ * the `--worktree <name>` flag, and the `session_start` hook that fills the
+ * `worktrees` store from git and, at startup only, lands the session in a
+ * worktree when pi was launched at the bare root.
+ *
+ * `:worktree` gets argument completion for free, because pi's provider looks
+ * the `/` command up by the name typed on the `:` line; `:wt` is there for
+ * typing speed and completes nothing after its name.
  */
 export default function worktreeExtension(pi: ExtensionAPI): void {
-  installDispatcher(pi);
   pi.registerCommand("worktree", {
-    description: "Switch, add, remove, and merge bare-repo worktrees",
+    description: WORKTREE_DESCRIPTION,
     handler: (args, ctx) => runWorktreeCommand(pi, ctx, args),
+    getArgumentCompletions: worktreeArgumentCompletions,
   });
   pi.registerCommand("commit", {
     description:
@@ -73,7 +37,10 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
     description: "Land in this worktree of the bare repo at startup",
     type: "string",
   });
-  registerModalCommand();
+  const description =
+    "Worktrees: :worktree [switch|default|add|remove|merge] …";
+  registerSlashAlias(pi, { name: "worktree", description });
+  registerSlashAlias(pi, { name: "wt", target: "worktree", description });
 
   pi.on("session_start", async (event, ctx) => {
     const location = await locateRepo(pi, ctx.cwd);
@@ -112,7 +79,7 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
     const pending = line;
     setTimeout(() => {
       try {
-        dispatch(pending);
+        pi.sendUserMessage(pending, { expandPromptTemplates: true });
       } catch {
         // stale runtime
       }

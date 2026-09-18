@@ -35,7 +35,8 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   other core modules to read, write, and subscribe to. Recreated at their initial value by every
   session replacement (`/reload`, `/new`, `/resume`, `/fork`, a worktree switch). Pure library.
 - `core/worktree` — bare-repo worktrees as a first-class citizen: `/worktree` (picker, switch,
-  default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
+  default, add, remove, merge; `/worktree ` completes the verbs and then worktree names),
+  `/commit`, the modal `:worktree` alias and its short form `:wt`, `pi --worktree <name>`, the
   `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
   `deleteBranch()`, and `isDirty()` primitives for orchestration code.
 - `core/github` — the active worktree's pull request, through `gh`: `/pr <verb>` (show, comments,

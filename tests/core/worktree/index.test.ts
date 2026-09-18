@@ -21,7 +21,7 @@ import worktreeExtension from "../../../core/worktree/index.ts";
 import { type BareRepo, createBareRepo, exec, git } from "./fixture.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
-const DISPATCH_KEY = Symbol.for("orca.pi/worktree-dispatch");
+const DISPATCH_KEY = Symbol.for("orca.pi/alias/wt");
 
 type SessionStartHandler = (
   event: SessionStartEvent,
@@ -60,23 +60,25 @@ function fakePi(flag?: string) {
 const ctxAt = (cwd: string): ExtensionContext =>
   ({ cwd, mode: "tui" }) as unknown as ExtensionContext;
 
-/** The `:wt` command as the modal registry holds it. */
-function wtCommand(): CommandDefinition {
+/** The `:name` command as the modal registry holds it. */
+function modalCommand(name: string): CommandDefinition {
   const registry = (
     globalThis as Record<
       symbol,
       { commands: Map<string, CommandDefinition> } | undefined
     >
   )[REGISTRY_KEY];
-  const command = registry?.commands.get("wt");
-  if (command === undefined) throw new Error(":wt is not registered");
+  const command = registry?.commands.get(name);
+  if (command === undefined) throw new Error(`:${name} is not registered`);
   return command;
 }
+const wtCommand = () => modalCommand("wt");
 
 beforeEach(() => {
   const holder = globalThis as Record<symbol, unknown>;
   delete holder[REGISTRY_KEY];
   delete holder[DISPATCH_KEY];
+  delete holder[Symbol.for("orca.pi/alias/worktree")];
   vi.useFakeTimers();
 });
 
@@ -86,16 +88,23 @@ afterEach(() => {
 });
 
 describe("worktree wiring", () => {
-  it("registers the commands, the flag, the session_start hook, and :wt", () => {
-    const { calls } = fakePi();
+  it("registers the commands, the flag, the session_start hook, :worktree, and :wt", () => {
+    const { calls, sendUserMessage } = fakePi();
     expect(calls).toEqual([
       ["registerCommand", "worktree"],
       ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
       ["on", "session_start"],
     ]);
-    expect(() => registerCommand({ name: "wt", execute: () => {} })).toThrow(
-      /already registered/,
+    for (const name of ["worktree", "wt"]) {
+      expect(() => registerCommand({ name, execute: () => {} })).toThrow(
+        /already registered/,
+      );
+    }
+    modalCommand("worktree").execute("switch main", ctxAt("/x"));
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      "/worktree switch main",
+      { expandPromptTemplates: true },
     );
   });
 
@@ -119,7 +128,7 @@ describe("worktree wiring", () => {
   it("fails loudly when :wt runs with no dispatcher installed", () => {
     fakePi();
     delete (globalThis as Record<symbol, unknown>)[DISPATCH_KEY];
-    expect(() => wtCommand().execute("", ctxAt("/x"))).toThrow(/not installed/);
+    expect(() => wtCommand().execute("", ctxAt("/x"))).toThrow(/no dispatcher/);
   });
 });
 

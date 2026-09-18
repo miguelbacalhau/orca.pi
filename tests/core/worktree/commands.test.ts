@@ -5,10 +5,12 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -16,8 +18,9 @@ import {
 } from "vitest";
 import { worktrees } from "../../../core/worktree/api.ts";
 import {
-  parseWorktreeArgs,
   runWorktreeCommand,
+  WORKTREE_USAGE,
+  worktreeArgumentCompletions,
 } from "../../../core/worktree/commands.ts";
 import { sessionDirFor } from "../../../core/worktree/session.ts";
 import type { ReplacedSessionContext } from "../../../core/worktree/switch.ts";
@@ -29,73 +32,129 @@ import {
   git,
 } from "./fixture.ts";
 
-describe("parseWorktreeArgs", () => {
-  it("parses every subcommand", () => {
-    expect(parseWorktreeArgs("")).toEqual({ kind: "pick" });
-    expect(parseWorktreeArgs("  ")).toEqual({ kind: "pick" });
-    expect(parseWorktreeArgs("switch main")).toEqual({
-      kind: "switch",
-      target: "main",
-    });
-    expect(parseWorktreeArgs("default")).toEqual({
-      kind: "default",
-      target: undefined,
-    });
-    expect(parseWorktreeArgs("default main")).toEqual({
-      kind: "default",
-      target: "main",
-    });
-    expect(parseWorktreeArgs("add feat/x")).toEqual({
-      kind: "add",
-      branch: "feat/x",
-      from: undefined,
-    });
-    expect(parseWorktreeArgs("add feat/x from main")).toEqual({
-      kind: "add",
-      branch: "feat/x",
-      from: "main",
-    });
-    expect(parseWorktreeArgs("remove")).toEqual({
-      kind: "remove",
-      target: undefined,
-    });
-    expect(parseWorktreeArgs("remove feat")).toEqual({
-      kind: "remove",
-      target: "feat",
-    });
-    expect(parseWorktreeArgs("merge feat")).toEqual({
-      kind: "merge",
-      source: "feat",
-      into: undefined,
-    });
-    expect(parseWorktreeArgs("merge feat into main")).toEqual({
-      kind: "merge",
-      source: "feat",
-      into: "main",
-    });
-    expect(parseWorktreeArgs("help")).toEqual({
-      kind: "help",
-      error: undefined,
+describe("worktreeArgumentCompletions", () => {
+  const entry = (p: string, branch: string | undefined) => ({
+    path: p,
+    name: p.slice(p.lastIndexOf("/") + 1),
+    head: "aaa111",
+    branch,
+    locked: false,
+    lockedReason: undefined,
+  });
+
+  beforeEach(() => {
+    worktrees.set({
+      root: "/r",
+      commonDir: "/r/.bare",
+      active: "/r/feature",
+      default: "/r/main",
+      entries: [
+        entry("/r/main", "main"),
+        entry("/r/feature", "feature/x"),
+        entry("/r/topic-a", undefined),
+      ],
     });
   });
 
-  it("reports malformed input as help with an error", () => {
-    for (const line of [
+  afterEach(() => {
+    worktrees.set(undefined);
+  });
+
+  const values = async (prefix: string) =>
+    (await worktreeArgumentCompletions(prefix)).map((item) => item.value);
+
+  /** The whole line after pi's provider applies each suggestion. */
+  async function completed(line: string): Promise<string[]> {
+    const provider = new CombinedAutocompleteProvider(
+      [
+        {
+          name: "worktree",
+          getArgumentCompletions: worktreeArgumentCompletions,
+        },
+      ],
+      process.cwd(),
+    );
+    const suggestions = await provider.getSuggestions([line], 0, line.length, {
+      signal: new AbortController().signal,
+    });
+    if (suggestions === null) return [];
+    return suggestions.items.map(
+      (item) =>
+        provider.applyCompletion(
+          [line],
+          0,
+          line.length,
+          item,
+          suggestions.prefix,
+        ).lines[0] ?? "",
+    );
+  }
+
+  it("lists the usage with the picker as the bare form", () => {
+    expect(WORKTREE_USAGE.split("\n")).toEqual([
+      "/worktree switch <name>               switch to a worktree",
+      "/worktree default [<name>]            show or set the default worktree",
+      "/worktree add <branch> [from <ref>]   add a worktree for a branch",
+      "/worktree remove [<name>]             remove a worktree",
+      "/worktree merge <name> [into <name>]  merge a worktree's branch",
+      "/worktree                             pick a worktree to switch to",
+      "/worktree help                        this help",
+    ]);
+  });
+
+  it("offers the verbs, then worktree names from the store", async () => {
+    expect(await values("")).toEqual([
       "switch",
-      "switch a b",
-      "default a b",
+      "default",
       "add",
-      "add x to y",
-      "add x from",
-      "remove a b",
+      "remove",
       "merge",
-      "merge a onto b",
-      "bogus",
-    ]) {
-      const parsed = parseWorktreeArgs(line);
-      expect(parsed.kind, line).toBe("help");
-      if (parsed.kind === "help") expect(parsed.error, line).toBeDefined();
-    }
+      "help",
+    ]);
+    expect(await values("switch ")).toEqual([
+      "switch main",
+      "switch feature",
+      "switch topic-a",
+    ]);
+    expect(await worktreeArgumentCompletions("switch ma")).toEqual([
+      { value: "switch main", label: "main", description: "main · default" },
+    ]);
+    expect(await worktreeArgumentCompletions("remove f")).toEqual([
+      {
+        value: "remove feature",
+        label: "feature",
+        description: "feature/x · active",
+      },
+    ]);
+    expect(await values("default t")).toEqual(["default topic-a"]);
+    expect(await values("switch main ")).toEqual([]);
+  });
+
+  it("offers the keyword and then a name for merge and add", async () => {
+    expect(await values("merge feature ")).toEqual(["merge feature into"]);
+    expect(await values("merge feature into ma")).toEqual([
+      "merge feature into main",
+    ]);
+    expect(await values("merge feature onto ma")).toEqual([]);
+    expect(await values("merge feature into main ")).toEqual([]);
+    expect(await values("add topic/b ")).toEqual(["add topic/b from"]);
+    expect(await values("add topic/b from ma")).toEqual([
+      "add topic/b from main",
+    ]);
+  });
+
+  it("offers nothing when the store is empty", async () => {
+    worktrees.set(undefined);
+    expect(await values("switch ")).toEqual([]);
+  });
+
+  it("completes the whole line through pi's own applyCompletion", async () => {
+    expect(await completed("/worktree switch ma")).toEqual([
+      "/worktree switch main",
+    ]);
+    expect(await completed("/worktree merge feature into ma")).toEqual([
+      "/worktree merge feature into main",
+    ]);
   });
 });
 
@@ -164,15 +223,26 @@ describe("runWorktreeCommand", () => {
   it("prints usage for help and for malformed input without touching git", async () => {
     const { ctx, notify } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "help");
-    expect(notify).toHaveBeenLastCalledWith(
-      expect.stringContaining("/worktree switch <name>"),
-      "info",
-    );
-    await runWorktreeCommand(pi, ctx, "switch");
-    expect(notify).toHaveBeenLastCalledWith(
-      expect.stringContaining("exactly one"),
-      "error",
-    );
+    expect(notify).toHaveBeenLastCalledWith(WORKTREE_USAGE, "info");
+    expect(WORKTREE_USAGE).toContain("/worktree switch <name>");
+    for (const [line, error] of [
+      ["switch", "switch: takes exactly one worktree name"],
+      ["switch a b", "switch: takes exactly one worktree name"],
+      ["default a b", "default: takes at most one worktree name"],
+      ["add", "add: needs a branch name"],
+      ["add x to y", "add: usage: add <branch> [from <ref>]"],
+      ["add x from", "add: usage: add <branch> [from <ref>]"],
+      ["remove a b", "remove: takes at most one worktree name"],
+      ["merge", "merge: needs a source worktree"],
+      ["merge a onto b", "merge: usage: merge <name> [into <name>]"],
+      ["bogus", 'unknown verb "bogus"'],
+    ]) {
+      await runWorktreeCommand(pi, ctx, line);
+      expect(notify, line).toHaveBeenLastCalledWith(
+        `${error}\n${WORKTREE_USAGE}`,
+        "error",
+      );
+    }
     expect(worktrees.get()).toBeUndefined();
   });
 
