@@ -11,6 +11,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defineCommand } from "../../../core/command/api.ts";
 import { builtinCommands, createCmdMode } from "../../../core/modal/cmdline.ts";
 import { registerCommand } from "../../../core/modal/registry.ts";
 import type { ModeContext } from "../../../core/modal/types.ts";
@@ -842,6 +843,41 @@ describe("cmd mode keys", () => {
     mode.handleInput(TAB, mc);
 
     expect(mode.render?.(80, theme)).toEqual([`model anthropic/opus${CURSOR}`]);
+  });
+
+  it("applies a core/command verb completion to the : line", async () => {
+    const command = defineCommand<unknown>({
+      name: "x",
+      description: "verbs",
+      verbs: {
+        merge: {
+          usage: "<name> [into <name>]",
+          description: "merge",
+          run: () => {},
+          complete: (_done, word) =>
+            ["main", "feature"]
+              .filter((name) => name.startsWith(word))
+              .map((name) => ({ value: name, label: name })),
+        },
+      },
+      help: () => {},
+    });
+    const provider = piProvider([
+      { name: "x", getArgumentCompletions: command.getArgumentCompletions },
+    ]);
+    const { mode, mc } = await entered(provider);
+
+    type(mode, "x merge feature into ma", mc);
+    await flush();
+    expect(labels(mode)).toEqual(["main"]);
+    mode.handleInput(TAB, mc);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `x merge feature into main${CURSOR}`,
+    ]);
+    mode.handleInput(ENTER, mc);
+    await flush();
+    expect(mc.submitted).toEqual(["/x merge feature into main"]);
   });
 
   it("commits the displayed line before a printable edits it", async () => {

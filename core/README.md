@@ -9,3 +9,8 @@ entry is the only importer of a wiring `index.ts` from outside the module that
 owns it; the module's own tests under `tests/core/<name>/` import it too. Everything else
 consumes either kind only through `core/<name>/api.ts` (`../<name>/api.ts` from
 a sibling module, `../../core/<name>/api.ts` from a demo harness).
+
+`command` is a pure library module: `defineCommand` builds a verb-dispatching slash
+command (`/name <verb> …`) with generated usage and argument completion, so that a
+registering module or workflow declares its verbs once and gets dispatch, help,
+and completion from the same table.

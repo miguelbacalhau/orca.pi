@@ -1,0 +1,228 @@
+import type { AutocompleteItem } from "@earendil-works/pi-tui";
+
+/**
+ * One verb of a slash command: `/name <verb> …`. The library splits the verb
+ * off and hands the verb the remaining words; whatever grammar those words
+ * follow — flags, `from <ref>`, a free-text description — is the verb's own
+ * business, inside `run`.
+ */
+export interface Verb<Ctx> {
+  /**
+   * The argument syntax after the verb, for the usage line: `<description>`,
+   * `[--all]`, `<name> [into <name>]`. Empty for a verb without arguments.
+   */
+  usage: string;
+  /** One line: what the verb does. Shown in the usage and next to the verb in completion. */
+  description: string;
+  /**
+   * Runs the verb. `rest` is every word after the verb, empty when there is
+   * none. Throw a `UsageError` to have the usage printed under its message;
+   * any other rejection surfaces to the caller untouched.
+   */
+  run(rest: string[], ctx: Ctx): void | Promise<void>;
+  /**
+   * Optional completion for the verb's arguments. `done` is every completed
+   * word after the verb; `word` is the partial word under the cursor, empty
+   * right after a space. Returns candidates for `word` alone: the library
+   * rebuilds the full argument string (see `defineCommand`), so a candidate
+   * never contains the verb or the words before it.
+   */
+  complete?(
+    done: string[],
+    word: string,
+  ): AutocompleteItem[] | Promise<AutocompleteItem[]>;
+}
+
+/** What bare invocation, `/name` with no verb, does. */
+export interface Bare<Ctx> {
+  /** One line, for the `/name` usage row. */
+  description: string;
+  run(ctx: Ctx): void | Promise<void>;
+}
+
+export interface CommandSpec<Ctx> {
+  /** The slash command's name, without the slash. */
+  name: string;
+  /** One line for pi's command list. */
+  description: string;
+  /** The verbs, in the order the usage lists them. `help` is reserved. */
+  verbs: Record<string, Verb<Ctx>>;
+  /**
+   * Prints help. `text` is the usage, with `error` on a line above it when
+   * the invocation was wrong: an unknown verb, or a `UsageError` a verb threw.
+   */
+  help(text: string, ctx: Ctx, error?: string): void;
+  /**
+   * What bare invocation does. Without it, bare `/name` prints the usage;
+   * with it, `/name help` is the way to the usage and the bare row of the
+   * usage carries this description.
+   */
+  bare?: Bare<Ctx>;
+}
+
+/** A slash command as `defineCommand` builds it: what `pi.registerCommand` takes, plus the usage. */
+export interface DefinedCommand<Ctx> {
+  name: string;
+  description: string;
+  /** The generated usage: one row per verb, then the bare and help rows. */
+  usage: string;
+  handler(args: string, ctx: Ctx): Promise<void>;
+  getArgumentCompletions(prefix: string): Promise<AutocompleteItem[]>;
+}
+
+/**
+ * Thrown by a verb's `run` to reject its arguments: the library prints the
+ * message, prefixed with the verb's name, above the usage, through the
+ * spec's `help`. Anything else a verb throws is not a usage problem and is
+ * left to the caller.
+ */
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UsageError";
+  }
+}
+
+/** Splits an argument string into words; whitespace-only input gives none. */
+export function words(args: string): string[] {
+  return args.split(/\s+/).filter((word) => word !== "");
+}
+
+/**
+ * The verb, with `run` refusing any argument: `/name verb extra` prints
+ * `verb: takes no arguments` above the usage instead of running.
+ */
+export function noArgs<Ctx>(verb: Verb<Ctx>): Verb<Ctx> {
+  return {
+    ...verb,
+    run(rest, ctx) {
+      if (rest.length > 0) throw new UsageError("takes no arguments");
+      return verb.run([], ctx);
+    },
+  };
+}
+
+const HELP = "help";
+
+/** Rows aligned on the description column: `syntax  description`. */
+function table(rows: Array<[syntax: string, description: string]>): string {
+  const width = Math.max(0, ...rows.map(([syntax]) => syntax.length));
+  return rows
+    .map(([syntax, description]) => `${syntax.padEnd(width)}  ${description}`)
+    .join("\n");
+}
+
+/**
+ * Builds a slash command out of verbs. The result is what `pi.registerCommand`
+ * takes — a `handler` and a `getArgumentCompletions` — plus the generated
+ * `usage`, so one call gives a command its dispatch, its help, and its
+ * argument completion.
+ *
+ * Dispatch: the first word is the verb, the rest go to that verb's `run`.
+ * `help` is built in and prints the usage; a spec that declares a `help` verb
+ * of its own is a programming error and throws here. An unknown verb prints
+ * `unknown verb "x"` above the usage. Bare invocation runs `bare` when the
+ * spec has one and prints the usage otherwise.
+ *
+ * Completion follows pi's replacement contract. Pi hands
+ * `getArgumentCompletions` everything after the command name and, when a
+ * suggestion is applied, deletes exactly that text and inserts the item's
+ * `value` — so a value is the whole argument string, not the word under the
+ * cursor. Without a space in the prefix the candidates are the verbs, `help`
+ * included, filtered by prefix. With one, the verb's `complete` is asked for
+ * candidates for the partial last word, and each candidate's `value` is
+ * rebuilt as `verb done… candidate` while its `label` stays the short name
+ * the menu shows. A verb without `complete` offers nothing.
+ */
+export function defineCommand<Ctx>(
+  spec: CommandSpec<Ctx>,
+): DefinedCommand<Ctx> {
+  const { name, verbs, bare } = spec;
+  if (Object.hasOwn(verbs, HELP)) {
+    throw new Error(
+      `command "/${name}" declares a "${HELP}" verb, which is built in`,
+    );
+  }
+  const verb = (word: string): Verb<Ctx> | undefined =>
+    Object.hasOwn(verbs, word) ? verbs[word] : undefined;
+
+  const rows: Array<[string, string]> = Object.entries(verbs).map(
+    ([key, def]) => [
+      `/${name} ${key}${def.usage === "" ? "" : ` ${def.usage}`}`,
+      def.description,
+    ],
+  );
+  if (bare === undefined) {
+    rows.push([`/${name}`, "this help"]);
+  } else {
+    rows.push(
+      [`/${name}`, bare.description],
+      [`/${name} ${HELP}`, "this help"],
+    );
+  }
+  const usage = table(rows);
+
+  const showHelp = (ctx: Ctx, error?: string): void => {
+    spec.help(error === undefined ? usage : `${error}\n${usage}`, ctx, error);
+  };
+
+  const handler = async (args: string, ctx: Ctx): Promise<void> => {
+    const [first, ...rest] = words(args);
+    if (first === undefined) {
+      if (bare === undefined) showHelp(ctx);
+      else await bare.run(ctx);
+      return;
+    }
+    if (first === HELP) {
+      showHelp(ctx);
+      return;
+    }
+    const def = verb(first);
+    if (def === undefined) {
+      showHelp(ctx, `unknown verb "${first}"`);
+      return;
+    }
+    try {
+      await def.run(rest, ctx);
+    } catch (error) {
+      if (!(error instanceof UsageError)) throw error;
+      showHelp(ctx, `${first}: ${error.message}`);
+    }
+  };
+
+  const verbItems = (partial: string): AutocompleteItem[] =>
+    [
+      ...Object.entries(verbs).map(([key, def]) => [key, def.description]),
+      [HELP, "this help"],
+    ]
+      .filter(([key]) => key.startsWith(partial))
+      .map(([key, description]) => ({ value: key, label: key, description }));
+
+  const getArgumentCompletions = async (
+    prefix: string,
+  ): Promise<AutocompleteItem[]> => {
+    const text = prefix.trimStart();
+    const space = text.indexOf(" ");
+    if (space === -1) return verbItems(text);
+    const first = text.slice(0, space);
+    const def = verb(first);
+    if (def?.complete === undefined) return [];
+    const argText = text.slice(space + 1);
+    const lastSpace = argText.lastIndexOf(" ");
+    const done = words(argText.slice(0, lastSpace + 1));
+    const word = argText.slice(lastSpace + 1);
+    const items = await def.complete(done, word);
+    return items.map((item) => ({
+      ...item,
+      value: [first, ...done, item.value].join(" "),
+    }));
+  };
+
+  return {
+    name,
+    description: spec.description,
+    usage,
+    handler,
+    getArgumentCompletions,
+  };
+}
