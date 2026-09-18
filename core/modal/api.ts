@@ -9,7 +9,13 @@
  * Registrations are live — the editor consults the registry on every keypress
  * and every render — so a sibling may register before or after the substrate's
  * own `session_start` wiring runs.
+ *
+ * `registerSlashAlias` is the one helper built on top of the registry: it
+ * registers a `:` command that dispatches to a `/` command of pi's, surviving
+ * the extension re-import a worktree switch causes.
  */
+export type { SlashAlias } from "./alias.ts";
+export { registerSlashAlias } from "./alias.ts";
 export { modeByName, registerCommand, registerMode } from "./registry.ts";
 export type {
   CommandDefinition,
