@@ -38,10 +38,7 @@ Modes are the layer above workflows: a mode imports `../../core/<name>/api.ts` a
 included, imports anything under `modes/`. The substrate's own normal, insert, and cmd modes
 stay inside `core/modal`.
 Read each directory's `README.md` before adding to it. These are not Pi discovery directories.
-`skills/`, `prompts/`, and `themes/` are the package directories Pi auto-discovers. Each of these
-four directories holds a short `README.md` saying what belongs in it; read it before adding
-anything. `plans/` holds implementation plans for changes that span more than one commit, one
-Markdown file per plan, with its own `README.md`; a plan is deleted by the change that lands it.
+`themes/` is the one package directory Pi auto-discovers.
 
 A core module is one of two kinds:
 

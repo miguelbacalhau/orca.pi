@@ -2,7 +2,7 @@
 
 A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package repository. It
 ships one extension — the orca.pi extension, entered through the root `index.ts` — alongside the
-`skills/`, `prompts/`, and `themes/` package directories, with the scaffolding (package manifest,
+`themes/` package directory, with the scaffolding (package manifest,
 typecheck, lint/format, tests, CI, release) that keeps all of it typechecked, linted, and tested
 with no build step.
 
@@ -151,9 +151,7 @@ and `tests/index.test.ts` pinning the wiring order.
   mode consumes one.
 
 Either way the module is typechecked, linted, and test-collected with zero edits to
-`package.json`, `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any workflow file. The same
-holds for `skills/`, `prompts/`, and `themes/` — each directory's `README.md` states what belongs
-in it.
+`package.json`, `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any workflow file.
 
 ## Local development
 
