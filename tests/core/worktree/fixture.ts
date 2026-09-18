@@ -11,7 +11,7 @@ import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Exec } from "../../../core/worktree/types.ts";
+import type { Exec } from "../../../src/core/worktree/types.ts";
 
 /** Committer identity so commits work in a clean environment. */
 const GIT_ENV = {

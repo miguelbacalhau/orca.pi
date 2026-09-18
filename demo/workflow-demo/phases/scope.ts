@@ -1,4 +1,4 @@
-import { implementPhase } from "../../../core/workflow/api.ts";
+import { implementPhase } from "../../../src/core/workflow/api.ts";
 import { scope } from "../contracts.ts";
 
 /** How many files the demo reviews at most, so a run stays cheap. */

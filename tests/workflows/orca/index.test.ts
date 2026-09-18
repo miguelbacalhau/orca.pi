@@ -9,19 +9,19 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireOwnership } from "../../../core/execution/api.ts";
-import { currentExecutionScope } from "../../../core/subagents/api.ts";
-import { stages } from "../../../workflows/orca/contracts.ts";
-import { OrcaController } from "../../../workflows/orca/controller.ts";
-import wireOrca from "../../../workflows/orca/index.ts";
-import { pendingResolutions } from "../../../workflows/orca/resolution.ts";
-import * as runtime from "../../../workflows/orca/runtime.ts";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import { stages } from "../../../src/workflows/orca/contracts.ts";
+import { OrcaController } from "../../../src/workflows/orca/controller.ts";
+import wireOrca from "../../../src/workflows/orca/index.ts";
+import { pendingResolutions } from "../../../src/workflows/orca/resolution.ts";
+import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   activeRun,
   currentPreparation,
   selectRun,
-} from "../../../workflows/orca/session.ts";
-import type { StageRunner } from "../../../workflows/orca/stage-runner.ts";
+} from "../../../src/workflows/orca/session.ts";
+import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   archived,
   archiveRun,
@@ -33,7 +33,7 @@ import {
   preparationDir,
   savePreparation,
   writeJson,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
   approvalUI,

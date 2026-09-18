@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { routeNormal } from "../../../core/modal/router.ts";
-import type { ModeDefinition } from "../../../core/modal/types.ts";
+import { routeNormal } from "../../../src/core/modal/router.ts";
+import type { ModeDefinition } from "../../../src/core/modal/types.ts";
 
 const insert: ModeDefinition = { name: "insert", handleInput: () => {} };
 

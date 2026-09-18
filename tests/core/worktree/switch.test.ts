@@ -4,8 +4,8 @@ import {
   type ReplacedSessionContext,
   type SwitchDeps,
   switchToWorktree,
-} from "../../../core/worktree/switch.ts";
-import type { WorktreeSnapshot } from "../../../core/worktree/types.ts";
+} from "../../../src/core/worktree/switch.ts";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/types.ts";
 
 const snapshot: WorktreeSnapshot = {
   root: "/repo",

@@ -1,5 +1,5 @@
-import { spawnAgent } from "../../../core/subagents/api.ts";
-import { batch, implementPhase } from "../../../core/workflow/api.ts";
+import { spawnAgent } from "../../../src/core/subagents/api.ts";
+import { batch, implementPhase } from "../../../src/core/workflow/api.ts";
 import { fileReviewer } from "../agent.ts";
 import { review, reviewOutputSchema } from "../contracts.ts";
 

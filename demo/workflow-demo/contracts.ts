@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox";
-import { declarePhase } from "../../core/workflow/api.ts";
+import { declarePhase } from "../../src/core/workflow/api.ts";
 
 /**
  * The demo's phase contracts, and the worked example of the contract model: a

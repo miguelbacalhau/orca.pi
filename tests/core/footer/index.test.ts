@@ -7,8 +7,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import { createFooter } from "../../../core/footer/component.ts";
-import wireFooter from "../../../core/footer/index.ts";
+import { createFooter } from "../../../src/core/footer/component.ts";
+import wireFooter from "../../../src/core/footer/index.ts";
 
 function fixture() {
   const usage = { input: 100, output: 20, cacheRead: 50, cacheWrite: 10 };

@@ -6,8 +6,8 @@ import {
   describeSchemaFailure,
   GateFailed,
   implementPhase,
-} from "../../../core/workflow/contracts.ts";
-import type { WorkflowContext } from "../../../core/workflow/types.ts";
+} from "../../../src/core/workflow/contracts.ts";
+import type { WorkflowContext } from "../../../src/core/workflow/types.ts";
 
 const scope = declarePhase(
   "Scope",

@@ -6,17 +6,17 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   runSubagent,
   type SpawnedChild,
-} from "../../../core/subagents/runner.ts";
+} from "../../../src/core/subagents/runner.ts";
 import {
   currentSpawnScope,
   withSpawnScope,
-} from "../../../core/subagents/scope.ts";
+} from "../../../src/core/subagents/scope.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
   SpawnScope,
   SubagentHandle,
-} from "../../../core/subagents/types.ts";
+} from "../../../src/core/subagents/types.ts";
 
 /** A child that never does anything; enough for the runner to build a handle. */
 class IdleChild implements SpawnedChild {

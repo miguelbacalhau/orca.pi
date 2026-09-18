@@ -9,9 +9,9 @@ import {
   type ModeContext,
   modeByName,
   registerMode,
-} from "../../../core/modal/api.ts";
-import orcaModeExtension from "../../../modes/orca/index.ts";
-import { orcaModeHost } from "../../../modes/orca/mode.ts";
+} from "../../../src/core/modal/api.ts";
+import orcaModeExtension from "../../../src/modes/orca/index.ts";
+import { orcaModeHost } from "../../../src/modes/orca/mode.ts";
 import { panel } from "./fixture.ts";
 
 beforeEach(() => {

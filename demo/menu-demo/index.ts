@@ -7,7 +7,7 @@ import {
   type MenuDefinition,
   openMenu,
   setSetting,
-} from "../../core/menu/api.ts";
+} from "../../src/core/menu/api.ts";
 
 const DEMO_MENU: MenuDefinition = {
   title: "Menu demo settings",

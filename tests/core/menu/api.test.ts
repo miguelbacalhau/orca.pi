@@ -9,10 +9,10 @@ import {
   openMenu,
   setSetting,
   storedSetting,
-} from "../../../core/menu/api.ts";
-import type { MenuOutcome } from "../../../core/menu/component.ts";
-import { settingsFilePath } from "../../../core/menu/store.ts";
-import type { MenuDefinition } from "../../../core/menu/types.ts";
+} from "../../../src/core/menu/api.ts";
+import type { MenuOutcome } from "../../../src/core/menu/component.ts";
+import { settingsFilePath } from "../../../src/core/menu/store.ts";
+import type { MenuDefinition } from "../../../src/core/menu/types.ts";
 
 const ESC = "\u001b";
 const CR = "\r";

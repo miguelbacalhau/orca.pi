@@ -9,9 +9,9 @@ import {
   type ModeContext,
   modeByName,
   registerMode,
-} from "../../../core/modal/api.ts";
-import gitExtension from "../../../modes/git/index.ts";
-import { gitModeHost } from "../../../modes/git/mode.ts";
+} from "../../../src/core/modal/api.ts";
+import gitExtension from "../../../src/modes/git/index.ts";
+import { gitModeHost } from "../../../src/modes/git/mode.ts";
 
 beforeEach(() => {
   const holder = globalThis as Record<symbol, unknown>;

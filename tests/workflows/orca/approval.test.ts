@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   approveDocument,
   createApprovalComponent,
-} from "../../../workflows/orca/approval.ts";
+} from "../../../src/workflows/orca/approval.ts";
 import { approvalUI } from "./fixture.ts";
 
 const theme = {

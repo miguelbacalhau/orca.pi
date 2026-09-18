@@ -10,8 +10,8 @@ import {
   probe,
   pushBranch,
   resolveRepo,
-} from "../../../core/github/gh.ts";
-import type { RepoRef } from "../../../core/github/types.ts";
+} from "../../../src/core/github/gh.ts";
+import type { RepoRef } from "../../../src/core/github/types.ts";
 import { detailPayload, prRow, readyRepo, stubExec } from "./fixture.ts";
 
 const repo: RepoRef = {

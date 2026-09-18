@@ -1,19 +1,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { currentExecutionScope } from "../../../core/subagents/api.ts";
-import type { StepRunner } from "../../../core/workflow/api.ts";
+import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import type { StepRunner } from "../../../src/core/workflow/api.ts";
 import {
   OrcaController,
   type Report,
-} from "../../../workflows/orca/controller.ts";
+} from "../../../src/workflows/orca/controller.ts";
 import {
   pendingResolutions,
   ResolutionPending,
   resolveBlocker,
   saveResolution,
-} from "../../../workflows/orca/resolution.ts";
-import type { Runtime } from "../../../workflows/orca/runtime.ts";
+} from "../../../src/workflows/orca/resolution.ts";
+import type { Runtime } from "../../../src/workflows/orca/runtime.ts";
 import {
   digest,
   event,
@@ -21,7 +21,7 @@ import {
   requestCancellation,
   view,
   writeJson,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { content, fakeAgent, fixture, spec } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   createMenuComponent,
   type MenuOutcome,
-} from "../../../core/menu/component.ts";
-import type { MenuProperty } from "../../../core/menu/types.ts";
+} from "../../../src/core/menu/component.ts";
+import type { MenuProperty } from "../../../src/core/menu/types.ts";
 
 const ESC = "\u001b";
 const CTRL_C = "\u0003";

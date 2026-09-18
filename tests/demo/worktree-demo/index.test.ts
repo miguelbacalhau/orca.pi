@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { sessionDirFor } from "../../../core/worktree/api.ts";
 import worktreeDemoExtension, {
   statusLine,
 } from "../../../demo/worktree-demo/index.ts";
@@ -11,6 +10,7 @@ import {
   cleanupScratchRepo,
   createScratchRepo,
 } from "../../../demo/worktree-demo/scratch.ts";
+import { sessionDirFor } from "../../../src/core/worktree/api.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 

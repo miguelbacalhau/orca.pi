@@ -23,18 +23,18 @@ Formatting is Biome with 2-space indentation, repository-wide.
 
 ## Layout
 
-- `index.ts` — the extension's only entry; `package.json`'s `pi.extensions` names it and nothing
-  else.
-- `core/<name>/` — core modules, one per subdirectory.
-- `workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
-- `agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
+- `src/` — everything that ships. `src/index.ts` is the extension's only entry; `package.json`'s
+  `pi.extensions` names it and nothing else.
+- `src/core/<name>/` — core modules, one per subdirectory.
+- `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
+- `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
   import workflows or register anything with Pi.
-- `modes/<name>/` — modal-editor modes, the layer above workflows. The substrate's own normal,
-  insert, and cmd modes stay inside `core/modal`.
+- `src/modes/<name>/` — modal-editor modes, the layer above workflows. The substrate's own
+  normal, insert, and cmd modes stay inside `core/modal`.
 - `themes/` — the one package directory Pi auto-discovers.
 - `demo/<name>/` — manual harnesses, loaded only by a `demo:<name>` script; never reached from
   the entry.
-- `tests/` — Vitest suites mirroring the source tree: `tests/core/<name>/`,
+- `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
   `tests/workflows/<name>/`, `tests/modes/<name>/`, `tests/demo/<name>/`, and
   `tests/index.test.ts` for the entry. Nothing under `tests/` or `demo/` ships.
 
@@ -50,7 +50,8 @@ A core module is one of two kinds:
 
 Across a module boundary, a module is consumed only through its `api.ts`, by relative path with
 an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`, `../../core/<name>/api.ts`
-from a workflow, mode, or demo). Never import `component.ts`, `store.ts`, `types.ts`,
+from a workflow or mode, `../../src/core/<name>/api.ts` from a demo, `../../../src/core/<name>/…`
+from a test). Never import `component.ts`, `store.ts`, `types.ts`,
 `registry.ts`, or any other internal file across a boundary. The one exception is the root entry,
 which imports wiring functions from `index.ts` files. Inside a module the boundary does not
 apply: a module's own tests import its `index.ts` and internals directly.
@@ -75,22 +76,22 @@ through a recording `pi` stub; extend it whenever a wiring line is added.
 
 - Adding a core module, workflow, or mode must require zero edits to `package.json`,
   `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any other module. A registering module is
-  one import-and-call line in the root `index.ts` plus the matching line in
+  one import-and-call line in `src/index.ts` plus the matching line in
   `tests/index.test.ts`; a pure library module touches the entry not at all. If a change seems
   to need a configuration edit, that is a bug in the configuration, not a reason to edit it ad hoc.
 - A module that owns a `core/state` store populates it from a durable source (git, a file, pi's
   session) inside `session_start`, never only at import scope, and never treats the store as the
   sole home of a fact. Every session replacement — `/reload`, `/new`, `/resume`, `/fork`, a
   worktree switch — re-imports the extension and recreates every store at its initial value.
-- Never add `core`, `modes`, `workflows`, or any other directory to `pi.extensions`, and never
-  point `.pi/extensions` at them. The `index.ts` files there are discovery-shaped: anything that
+- Never add `src`, `src/core`, `src/modes`, `src/workflows`, or any other directory to
+  `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files there are discovery-shaped: anything that
   makes Pi scan those directories loads `subagents`, `modal`, or `git` as separate extensions
   again, double-registering `/agents`, re-seeding the modal registry, or registering a second
   `g` mode.
 - `.pi/extensions` is a committed relative symlink to `..` used for dogfooding: Pi finds the root
-  `package.json` through it and loads the root `index.ts` as exactly one extension. Never add
+  `package.json` through it and loads `src/index.ts` as exactly one extension. Never add
   real files under `.pi/`; every tool config excludes that directory so files are not seen twice
   via the symlink.
 - Demo scripts pass `--no-extensions` so a demo runs against exactly the harness, plus a
-  registering module loaded on its own with a second `-e core/<name>/index.ts` when the
+  registering module loaded on its own with a second `-e src/core/<name>/index.ts` when the
   walk-through needs its commands.

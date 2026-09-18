@@ -1,7 +1,7 @@
 # orca.pi
 
 A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package: one extension,
-entered through the root `index.ts`, plus a `terminal` theme. There is no build step; Pi loads
+entered through `src/index.ts`, plus a `terminal` theme. There is no build step; Pi loads
 the TypeScript directly.
 
 ## Install
@@ -117,10 +117,10 @@ and a tool failure rendered by the generic result renderer is distinguished only
 
 ## How it is built
 
-The extension is a set of modules under `core/` (the modal editor, worktrees, GitHub, subagents,
+Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub, subagents,
 footer, and the pure libraries behind them: picker, menu, command, state, workflow, execution,
 scheduler, integration), one workflow under `workflows/orca`, its subagent definitions under
-`agents/`, and two modes under `modes/`. The root `index.ts` wires them in a fixed order; nothing
+`agents/`, and two modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
 is discovered at runtime, and each module is consumed only through its `api.ts`. The rules are
 in `AGENTS.md`. Tests live under `tests/`, mirroring the source tree.
 

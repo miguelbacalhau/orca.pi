@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   createPickerComponent,
   type PickerOutcome,
-} from "../../../core/picker/component.ts";
-import type { PickItem } from "../../../core/picker/types.ts";
+} from "../../../src/core/picker/component.ts";
+import type { PickItem } from "../../../src/core/picker/types.ts";
 
 const ESC = "\u001b";
 const CR = "\r";

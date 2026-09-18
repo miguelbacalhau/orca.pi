@@ -11,10 +11,13 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { defineCommand } from "../../../core/command/api.ts";
-import { builtinCommands, createCmdMode } from "../../../core/modal/cmdline.ts";
-import { registerCommand } from "../../../core/modal/registry.ts";
-import type { ModeContext } from "../../../core/modal/types.ts";
+import { defineCommand } from "../../../src/core/command/api.ts";
+import {
+  builtinCommands,
+  createCmdMode,
+} from "../../../src/core/modal/cmdline.ts";
+import { registerCommand } from "../../../src/core/modal/registry.ts";
+import type { ModeContext } from "../../../src/core/modal/types.ts";
 
 const ENTER = "\r";
 const BACKSPACE = "\x7f";

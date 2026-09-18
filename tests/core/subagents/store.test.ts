@@ -8,8 +8,8 @@ import {
   listAgents,
   subagentsDir,
   writeMetadata,
-} from "../../../core/subagents/store.ts";
-import type { AgentMetadata } from "../../../core/subagents/types.ts";
+} from "../../../src/core/subagents/store.ts";
+import type { AgentMetadata } from "../../../src/core/subagents/types.ts";
 
 /** Suffixes the mocked randomBytes hands out, in order, before going random. */
 const seededSuffixes = vi.hoisted(() => [] as string[]);
@@ -261,7 +261,7 @@ describe("listAgents", () => {
 describe("external transcript discovery", () => {
   it("refreshes dynamic storage roots and can unregister a replaced session", async () => {
     const { agentStorageDirectories, registerAgentStorage } = await import(
-      "../../../core/subagents/store.ts"
+      "../../../src/core/subagents/store.ts"
     );
     let roots = ["/shared/one/agents"];
     const unregister = registerAgentStorage(() => roots);

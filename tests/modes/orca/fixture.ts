@@ -3,13 +3,13 @@
  * vitest does not collect it; tsc and Biome check it like any `.ts`.
  */
 
-import type { AgentMetadata } from "../../../core/subagents/api.ts";
+import type { AgentMetadata } from "../../../src/core/subagents/api.ts";
 import type {
   OrcaPanel,
   RunPanel,
   RunState,
-} from "../../../modes/orca/mode.ts";
-import type { Manifest } from "../../../workflows/orca/api.ts";
+} from "../../../src/modes/orca/mode.ts";
+import type { Manifest } from "../../../src/workflows/orca/api.ts";
 
 export const RUN_ID = "two-files-0123456789ab";
 const AGENTS_DIR = `/r/.orca/pi/runs/${RUN_ID}/agents`;

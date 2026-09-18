@@ -10,10 +10,10 @@ import {
   registerPullRequestContext,
   resolvePullRequest,
   unresolvedThreads,
-} from "../../../core/github/api.ts";
-import type { PullRequest } from "../../../core/github/types.ts";
-import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
-import { worktrees } from "../../../core/worktree/api.ts";
+} from "../../../src/core/github/api.ts";
+import type { PullRequest } from "../../../src/core/github/types.ts";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
+import { worktrees } from "../../../src/core/worktree/api.ts";
 import {
   detailPayload,
   prRow,

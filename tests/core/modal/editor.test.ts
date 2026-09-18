@@ -20,14 +20,17 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createCmdMode } from "../../../core/modal/cmdline.ts";
+import { createCmdMode } from "../../../src/core/modal/cmdline.ts";
 import {
   createInsertMode,
   type EditorFactory,
   modalEditorFactory,
-} from "../../../core/modal/editor.ts";
-import { registerMode } from "../../../core/modal/registry.ts";
-import type { ModeContext, ModeDefinition } from "../../../core/modal/types.ts";
+} from "../../../src/core/modal/editor.ts";
+import { registerMode } from "../../../src/core/modal/registry.ts";
+import type {
+  ModeContext,
+  ModeDefinition,
+} from "../../../src/core/modal/types.ts";
 
 const ESC = "\x1b";
 const CTRL_P = "\x10";

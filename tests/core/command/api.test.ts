@@ -11,7 +11,7 @@ import {
   UsageError,
   type Verb,
   words,
-} from "../../../core/command/api.ts";
+} from "../../../src/core/command/api.ts";
 
 /** The context the specs under test are handed: a notifier to read back. */
 interface Ctx {

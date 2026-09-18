@@ -14,7 +14,7 @@ import {
   reserveRun,
   saveDraft,
   view,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
 import { content, fixture, options } from "./fixture.ts";
 

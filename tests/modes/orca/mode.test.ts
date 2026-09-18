@@ -7,7 +7,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModeContext } from "../../../core/modal/api.ts";
+import type { ModeContext } from "../../../src/core/modal/api.ts";
 import {
   createOrcaMode,
   type OrcaModeHost,
@@ -16,7 +16,7 @@ import {
   type RunState,
   readPanel,
   readTail,
-} from "../../../modes/orca/mode.ts";
+} from "../../../src/modes/orca/mode.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
 import { agents, NOW, panel, RUN_ID, runList, state } from "./fixture.ts";
 

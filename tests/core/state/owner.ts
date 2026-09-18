@@ -6,7 +6,7 @@
  * vitest does not collect it, tsc and Biome check it like any other `.ts`.
  */
 
-import { defineStore } from "../../../core/state/api.ts";
+import { defineStore } from "../../../src/core/state/api.ts";
 
 /** Inferred from the initial value: `Store<number>`. */
 export const counter = defineStore(0);

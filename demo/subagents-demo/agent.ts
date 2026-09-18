@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import type { AgentDefinition } from "../../core/subagents/api.ts";
+import type { AgentDefinition } from "../../src/core/subagents/api.ts";
 
 /**
  * The demo's sample agent, and the worked example of the definition model: an

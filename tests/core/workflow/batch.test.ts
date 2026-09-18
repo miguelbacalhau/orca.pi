@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batch } from "../../../core/workflow/batch.ts";
+import { batch } from "../../../src/core/workflow/batch.ts";
 
 /** A promise the test resolves by hand. */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {

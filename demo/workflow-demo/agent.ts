@@ -1,4 +1,4 @@
-import type { AgentDefinition } from "../../core/subagents/api.ts";
+import type { AgentDefinition } from "../../src/core/subagents/api.ts";
 
 /**
  * The reviewer each `Review` child runs as. Like the subagents demo's agents

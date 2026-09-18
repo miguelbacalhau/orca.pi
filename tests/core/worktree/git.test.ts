@@ -17,7 +17,7 @@ import {
   setDefaultWorktree,
   setSharedConfig,
   stagedFiles,
-} from "../../../core/worktree/git.ts";
+} from "../../../src/core/worktree/git.ts";
 import {
   type BareRepo,
   commitFile,

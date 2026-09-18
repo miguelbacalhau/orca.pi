@@ -10,8 +10,8 @@ import {
   readJournal,
   workflowsDir,
   writeMetadata,
-} from "../../../core/workflow/store.ts";
-import type { WorkflowMetadata } from "../../../core/workflow/types.ts";
+} from "../../../src/core/workflow/store.ts";
+import type { WorkflowMetadata } from "../../../src/core/workflow/types.ts";
 
 /** Suffixes the mocked randomBytes hands out, in order, before going random. */
 const seededSuffixes = vi.hoisted(() => [] as string[]);

@@ -16,14 +16,14 @@ import {
   it,
   vi,
 } from "vitest";
-import { worktrees } from "../../../core/worktree/api.ts";
+import { worktrees } from "../../../src/core/worktree/api.ts";
 import {
   runWorktreeCommand,
   WORKTREE_USAGE,
   worktreeArgumentCompletions,
-} from "../../../core/worktree/commands.ts";
-import { sessionDirFor } from "../../../core/worktree/session.ts";
-import type { ReplacedSessionContext } from "../../../core/worktree/switch.ts";
+} from "../../../src/core/worktree/commands.ts";
+import { sessionDirFor } from "../../../src/core/worktree/session.ts";
+import type { ReplacedSessionContext } from "../../../src/core/worktree/switch.ts";
 import {
   type BareRepo,
   createAgentDir,

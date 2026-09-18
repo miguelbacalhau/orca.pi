@@ -1,8 +1,8 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
-import { type PickItem, pick } from "../../../core/picker/api.ts";
-import type { PickerOutcome } from "../../../core/picker/component.ts";
+import { type PickItem, pick } from "../../../src/core/picker/api.ts";
+import type { PickerOutcome } from "../../../src/core/picker/component.ts";
 
 const CR = "\r";
 

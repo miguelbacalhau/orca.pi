@@ -1,15 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManualRecovery } from "../../../core/execution/api.ts";
-import { currentExecutionScope } from "../../../core/subagents/api.ts";
-import { OrcaController } from "../../../workflows/orca/controller.ts";
+import { ManualRecovery } from "../../../src/core/execution/api.ts";
+import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import {
   events,
   requestCancellation,
   view,
   writeJson,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { approvalUI, content, fakeAgent, fixture, spec } from "./fixture.ts";
 

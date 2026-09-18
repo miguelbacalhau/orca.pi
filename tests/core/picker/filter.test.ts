@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { filterItems } from "../../../core/picker/filter.ts";
-import type { PickItem } from "../../../core/picker/types.ts";
+import { filterItems } from "../../../src/core/picker/filter.ts";
+import type { PickItem } from "../../../src/core/picker/types.ts";
 
 const items: PickItem[] = [
   { value: "alpha", label: "Option A", description: "the first choice" },

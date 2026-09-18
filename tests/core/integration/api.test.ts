@@ -8,7 +8,7 @@ import {
   type IntegrationRecord,
   type IntegrationStore,
   integrate,
-} from "../../../core/integration/api.ts";
+} from "../../../src/core/integration/api.ts";
 import { commitFile, createBareRepo, git } from "../worktree/fixture.ts";
 
 const repos: ReturnType<typeof createBareRepo>[] = [];
@@ -341,7 +341,7 @@ describe("verified integration", { timeout: 15000 }, () => {
     async (point) => {
       const h = harness();
       const before = h.target();
-      const api = path.resolve("core/integration/api.ts");
+      const api = path.resolve("src/core/integration/api.ts");
       const code = `import { integrate, fileIntegrationStore } from ${JSON.stringify(api)};
       await integrate({ operationId: 'op1', cwd: ${JSON.stringify(h.repo.main)}, targetAccess: 'exclusive-unoccupied', targetRef: 'refs/heads/integration', source: ${JSON.stringify(h.options.source)}, checks: [{ id: 'test', version: 1, input: {}, run: async () => ({ ok: true }) }], store: fileIntegrationStore(${JSON.stringify(h.file)}), onProgress: async (at) => { if (at === ${JSON.stringify(point)}) process.kill(process.pid, 'SIGKILL'); } });`;
       const child = spawn("bun", ["-e", code], {

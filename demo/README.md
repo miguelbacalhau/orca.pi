@@ -1,6 +1,6 @@
 Manual demo harnesses, one per subdirectory. Nothing here is part of the orca.pi
-extension or reached from the root `index.ts`; each harness imports the module it
-exercises through `../../core/<name>/api.ts` and is loaded explicitly by a
+extension or reached from `src/index.ts`; each harness imports the module it
+exercises through `../../src/core/<name>/api.ts` and is loaded explicitly by a
 `demo:<name>` script in `package.json`, with `--no-extensions` so the session holds
 exactly the harness. Every harness also has a test under `tests/demo/<name>/`.
 

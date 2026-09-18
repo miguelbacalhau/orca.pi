@@ -12,7 +12,7 @@ import {
   preparationDir,
   preparationLaunch,
   savePreparation,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { content, fixture, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];

@@ -13,11 +13,11 @@ import {
   it,
   vi,
 } from "vitest";
-import { registerCommand } from "../../../core/modal/api.ts";
-import type { CommandDefinition } from "../../../core/modal/types.ts";
-import { worktrees } from "../../../core/worktree/api.ts";
-import { setSharedConfig } from "../../../core/worktree/git.ts";
-import worktreeExtension from "../../../core/worktree/index.ts";
+import { registerCommand } from "../../../src/core/modal/api.ts";
+import type { CommandDefinition } from "../../../src/core/modal/types.ts";
+import { worktrees } from "../../../src/core/worktree/api.ts";
+import { setSharedConfig } from "../../../src/core/worktree/git.ts";
+import worktreeExtension from "../../../src/core/worktree/index.ts";
 import { type BareRepo, createBareRepo, exec, git } from "./fixture.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");

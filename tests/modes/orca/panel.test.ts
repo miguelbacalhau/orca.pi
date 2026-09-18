@@ -7,7 +7,7 @@ import {
   type PanelView,
   renderPanel,
   statusWord,
-} from "../../../modes/orca/panel.ts";
+} from "../../../src/modes/orca/panel.ts";
 import {
   agent,
   event,

@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   assertCheckoutAllowed,
   reserveUnoccupiedTarget,
-} from "../../../core/worktree/access.ts";
-import { addWorktree } from "../../../core/worktree/git.ts";
+} from "../../../src/core/worktree/access.ts";
+import { addWorktree } from "../../../src/core/worktree/git.ts";
 import { createBareRepo, exec } from "./fixture.ts";
 
 describe("unoccupied publication reservations", () => {

@@ -8,7 +8,7 @@ import {
   ExecutionScope,
   gatedCommand,
   scopedExec,
-} from "../../../core/execution/api.ts";
+} from "../../../src/core/execution/api.ts";
 
 const directories: string[] = [];
 function temp() {
@@ -125,7 +125,7 @@ it("a surviving child blocks takeover after its owner process crashes", async ()
   const dir = temp();
   const lock = path.join(dir, "owner");
   const marker = path.join(dir, "started");
-  const module = path.resolve("core/execution/api.ts");
+  const module = path.resolve("src/core/execution/api.ts");
   const script = `import { acquireOwnership, ExecutionScope, scopedExec } from ${JSON.stringify(module)};
     const owner = acquireOwnership(${JSON.stringify(lock)});
     const scope = new ExecutionScope(owner);

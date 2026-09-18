@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   refreshWorktrees,
   type WorktreeSnapshot,
-} from "../../core/worktree/api.ts";
+} from "../../src/core/worktree/api.ts";
 
 /** The widget key under the editor; setting it again replaces the line. */
 const WIDGET_KEY = "worktree-demo";

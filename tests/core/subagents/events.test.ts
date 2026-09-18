@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTranscriber } from "../../../core/subagents/events.ts";
+import { createTranscriber } from "../../../src/core/subagents/events.ts";
 
 /** Serialize events the way the child's `--mode json` stdout does: one JSON object per line. */
 const jsonl = (...events: unknown[]) =>

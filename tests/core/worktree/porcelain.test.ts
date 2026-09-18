@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   parseWorktreeList,
   slugForBranch,
-} from "../../../core/worktree/porcelain.ts";
+} from "../../../src/core/worktree/porcelain.ts";
 
 const OUTPUT = [
   "worktree /repo/.bare",

@@ -7,8 +7,8 @@ import type {
   PullRequest,
   PullRequestDetail,
   ReviewThread,
-} from "../../../core/github/api.ts";
-import type { PullRequestIndex } from "../../../modes/git/mode.ts";
+} from "../../../src/core/github/api.ts";
+import type { PullRequestIndex } from "../../../src/modes/git/mode.ts";
 
 export const pullRequest: PullRequest = {
   number: 128,

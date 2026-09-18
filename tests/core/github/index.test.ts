@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import githubExtension from "../../../core/github/index.ts";
-import { registerCommand } from "../../../core/modal/api.ts";
-import type { CommandDefinition } from "../../../core/modal/types.ts";
+import githubExtension from "../../../src/core/github/index.ts";
+import { registerCommand } from "../../../src/core/modal/api.ts";
+import type { CommandDefinition } from "../../../src/core/modal/types.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const DISPATCH_KEY = Symbol.for("orca.pi/alias/pr");

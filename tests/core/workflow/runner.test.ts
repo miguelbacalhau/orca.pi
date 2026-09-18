@@ -8,24 +8,24 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnAgent } from "../../../core/subagents/api.ts";
-import type { AgentMetadata } from "../../../core/subagents/types.ts";
-import { batch } from "../../../core/workflow/batch.ts";
+import { spawnAgent } from "../../../src/core/subagents/api.ts";
+import type { AgentMetadata } from "../../../src/core/subagents/types.ts";
+import { batch } from "../../../src/core/workflow/batch.ts";
 import {
   declarePhase,
   defineWorkflow,
   GateFailed,
   implementPhase,
-} from "../../../core/workflow/contracts.ts";
+} from "../../../src/core/workflow/contracts.ts";
 import {
   PHASE_ALREADY_OPEN,
   runWorkflow,
-} from "../../../core/workflow/runner.ts";
-import { readJournal } from "../../../core/workflow/store.ts";
+} from "../../../src/core/workflow/runner.ts";
+import { readJournal } from "../../../src/core/workflow/store.ts";
 import type {
   JournalEvent,
   WorkflowMetadata,
-} from "../../../core/workflow/types.ts";
+} from "../../../src/core/workflow/types.ts";
 
 /**
  * Every child the subagents runner spawns during this file, so a phase can
@@ -78,9 +78,11 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../core/execution/process.ts", async (importOriginal) => {
+vi.mock("../../../src/core/execution/process.ts", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("../../../core/execution/process.ts")>();
+    await importOriginal<
+      typeof import("../../../src/core/execution/process.ts")
+    >();
   return {
     ...actual,
     scopedExec:

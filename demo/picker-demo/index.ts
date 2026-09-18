@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
-import { type PickItem, pick } from "../../core/picker/api.ts";
+import { type PickItem, pick } from "../../src/core/picker/api.ts";
 
 const FRUITS: PickItem[] = [
   { value: "apple", label: "Apple", description: "crisp and sweet" },

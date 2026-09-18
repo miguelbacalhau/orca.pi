@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineStore } from "../../../core/state/api.ts";
+import { defineStore } from "../../../src/core/state/api.ts";
 
 describe("get and set", () => {
   it("returns the initial value before any set", () => {

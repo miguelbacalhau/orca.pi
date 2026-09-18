@@ -9,12 +9,12 @@ import {
   runSubagent,
   type SpawnChildOptions,
   type SpawnedChild,
-} from "../../../core/subagents/runner.ts";
+} from "../../../src/core/subagents/runner.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
   SpawnOptions,
-} from "../../../core/subagents/types.ts";
+} from "../../../src/core/subagents/types.ts";
 
 /** A child process stand-in the tests drive by hand; no real pi is ever spawned. */
 class FakeChild implements SpawnedChild {

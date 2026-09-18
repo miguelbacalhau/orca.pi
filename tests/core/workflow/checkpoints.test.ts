@@ -7,15 +7,15 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExecutionScope } from "../../../core/execution/api.ts";
-import { journalCheckpointStore } from "../../../core/workflow/checkpoint-store.ts";
+import { ExecutionScope } from "../../../src/core/execution/api.ts";
+import { journalCheckpointStore } from "../../../src/core/workflow/checkpoint-store.ts";
 import {
   type Checkpoint,
   createStepRunner,
-} from "../../../core/workflow/checkpoints.ts";
-import { runWorkflow } from "../../../core/workflow/runner.ts";
-import { readJournal } from "../../../core/workflow/store.ts";
-import type { WorkflowContext } from "../../../core/workflow/types.ts";
+} from "../../../src/core/workflow/checkpoints.ts";
+import { runWorkflow } from "../../../src/core/workflow/runner.ts";
+import { readJournal } from "../../../src/core/workflow/store.ts";
+import type { WorkflowContext } from "../../../src/core/workflow/types.ts";
 
 const dirs: string[] = [];
 function temp() {

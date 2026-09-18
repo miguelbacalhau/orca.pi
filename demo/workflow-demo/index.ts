@@ -3,7 +3,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { defineWorkflow, runWorkflow } from "../../core/workflow/api.ts";
+import { defineWorkflow, runWorkflow } from "../../src/core/workflow/api.ts";
 import { review, scope } from "./contracts.ts";
 import reviewImpl from "./phases/review.ts";
 import scopeImpl from "./phases/scope.ts";

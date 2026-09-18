@@ -3,12 +3,12 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { registerSlashAlias } from "../../../core/modal/alias.ts";
-import * as api from "../../../core/modal/api.ts";
+import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import * as api from "../../../src/core/modal/api.ts";
 import {
   commandByName,
   registerCommand,
-} from "../../../core/modal/registry.ts";
+} from "../../../src/core/modal/registry.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const anchor = (name: string) => Symbol.for(`orca.pi/alias/${name}`);

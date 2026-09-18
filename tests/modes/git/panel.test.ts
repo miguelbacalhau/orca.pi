@@ -1,8 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import type { GitPanel } from "../../../modes/git/mode.ts";
-import { type PanelView, renderPanel } from "../../../modes/git/panel.ts";
+import type { GitPanel } from "../../../src/modes/git/mode.ts";
+import { type PanelView, renderPanel } from "../../../src/modes/git/panel.ts";
 import { detail, index, thread } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {

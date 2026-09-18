@@ -4,8 +4,8 @@ import type {
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { modeByName } from "../core/modal/api.ts";
-import orcaExtension from "../index.ts";
+import { modeByName } from "../src/core/modal/api.ts";
+import orcaExtension from "../src/index.ts";
 
 describe("orca.pi extension root entry", () => {
   it("wires subagents, worktree, github, footer, orca, git, orca mode, then modal last", () => {

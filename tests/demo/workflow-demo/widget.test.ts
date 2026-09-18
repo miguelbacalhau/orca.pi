@@ -3,12 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { appendJournal } from "../../../core/workflow/store.ts";
-import type {
-  JournalEvent,
-  WorkflowHandle,
-  WorkflowResult,
-} from "../../../core/workflow/types.ts";
 import type { ReviewResult } from "../../../demo/workflow-demo/contracts.ts";
 import {
   describeEvent,
@@ -18,6 +12,12 @@ import {
   WIDGET_KEY,
   watchRun,
 } from "../../../demo/workflow-demo/widget.ts";
+import { appendJournal } from "../../../src/core/workflow/store.ts";
+import type {
+  JournalEvent,
+  WorkflowHandle,
+  WorkflowResult,
+} from "../../../src/core/workflow/types.ts";
 
 const tempDirs: string[] = [];
 

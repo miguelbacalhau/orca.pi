@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { locateRepo, readSnapshot } from "../../../core/worktree/git.ts";
+import { locateRepo, readSnapshot } from "../../../src/core/worktree/git.ts";
 import {
   type CheckoutReport,
   cleanupConversion,
@@ -12,7 +12,7 @@ import {
   inspectCheckout,
   leftovers,
   repositoryNameFromUrl,
-} from "../../../core/worktree/init.ts";
+} from "../../../src/core/worktree/init.ts";
 import {
   type ConventionalRepo,
   commitFile,

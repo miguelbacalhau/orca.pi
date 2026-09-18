@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { setSetting } from "../../../core/menu/api.ts";
+import { setSetting } from "../../../src/core/menu/api.ts";
 import {
   configDefinition,
   configDirectory,
@@ -12,9 +12,9 @@ import {
   resolveModels,
   stageKeys,
   thinkingLevels,
-} from "../../../workflows/orca/config.ts";
-import { stages } from "../../../workflows/orca/contracts.ts";
-import type { Repository } from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/config.ts";
+import { stages } from "../../../src/workflows/orca/contracts.ts";
+import type { Repository } from "../../../src/workflows/orca/store.ts";
 
 const tempDirs: string[] = [];
 afterEach(() => {

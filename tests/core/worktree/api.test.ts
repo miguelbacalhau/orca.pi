@@ -9,8 +9,8 @@ import {
   refreshWorktrees,
   removeWorktree,
   worktrees,
-} from "../../../core/worktree/api.ts";
-import { setDefaultWorktree } from "../../../core/worktree/git.ts";
+} from "../../../src/core/worktree/api.ts";
+import { setDefaultWorktree } from "../../../src/core/worktree/git.ts";
 import { type BareRepo, createBareRepo, exec, git } from "./fixture.ts";
 
 let repo: BareRepo;

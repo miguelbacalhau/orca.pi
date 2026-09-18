@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runGraph } from "../../../core/scheduler/api.ts";
+import { runGraph } from "../../../src/core/scheduler/api.ts";
 
 function deferred() {
   let resolve = () => {};

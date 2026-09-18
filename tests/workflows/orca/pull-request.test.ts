@@ -5,10 +5,10 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Report } from "../../../workflows/orca/controller.ts";
-import { orcaPullRequestContext } from "../../../workflows/orca/pull-request.ts";
-import { selectRun } from "../../../workflows/orca/session.ts";
-import { writeJson } from "../../../workflows/orca/store.ts";
+import type { Report } from "../../../src/workflows/orca/controller.ts";
+import { orcaPullRequestContext } from "../../../src/workflows/orca/pull-request.ts";
+import { selectRun } from "../../../src/workflows/orca/session.ts";
+import { writeJson } from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 

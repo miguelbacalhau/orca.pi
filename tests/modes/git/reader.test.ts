@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readPanel } from "../../../modes/git/mode.ts";
+import { readPanel } from "../../../src/modes/git/mode.ts";
 import {
   type BareRepo,
   commitFile,

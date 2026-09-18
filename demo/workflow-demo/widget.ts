@@ -5,7 +5,7 @@ import {
   readJournal,
   type WorkflowHandle,
   type WorkflowResult,
-} from "../../core/workflow/api.ts";
+} from "../../src/core/workflow/api.ts";
 import type { ReviewResult } from "./contracts.ts";
 
 /**

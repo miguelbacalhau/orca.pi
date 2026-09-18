@@ -3,11 +3,11 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UsageError } from "../../../core/command/api.ts";
+import { UsageError } from "../../../src/core/command/api.ts";
 import {
   refreshIndex,
   registerPullRequestContext,
-} from "../../../core/github/api.ts";
+} from "../../../src/core/github/api.ts";
 import {
   commentsOptions,
   createOptions,
@@ -15,9 +15,9 @@ import {
   PR_USAGE,
   prArgumentCompletions,
   runPrCommand,
-} from "../../../core/github/commands.ts";
-import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
-import { worktrees } from "../../../core/worktree/api.ts";
+} from "../../../src/core/github/commands.ts";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
+import { worktrees } from "../../../src/core/worktree/api.ts";
 import {
   detailPayload,
   prRow,
@@ -32,7 +32,7 @@ import {
  * spawn anything, so the one boundary is replaced with a fixed answer.
  */
 const drafts = vi.hoisted(() => ({ prompts: [] as string[] }));
-vi.mock("../../../core/subagents/api.ts", () => ({
+vi.mock("../../../src/core/subagents/api.ts", () => ({
   spawnAgent: (_ctx: unknown, _agent: unknown, opts: { prompt: string }) => {
     drafts.prompts.push(opts.prompt);
     return {

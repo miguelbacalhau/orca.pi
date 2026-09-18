@@ -6,7 +6,7 @@ import {
   readSettings,
   settingsFilePath,
   writeSetting,
-} from "../../../core/menu/store.ts";
+} from "../../../src/core/menu/store.ts";
 
 const tempDirs: string[] = [];
 

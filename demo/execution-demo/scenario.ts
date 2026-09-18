@@ -11,13 +11,13 @@ import {
   fileIntegrationStore,
   type IntegrationOptions,
   integrate,
-} from "../../core/integration/api.ts";
-import { runGraph } from "../../core/scheduler/api.ts";
+} from "../../src/core/integration/api.ts";
+import { runGraph } from "../../src/core/scheduler/api.ts";
 import {
   defineWorkflow,
   runWorkflow,
   type WorkflowHandle,
-} from "../../core/workflow/api.ts";
+} from "../../src/core/workflow/api.ts";
 
 /** Deterministic scratch-repository walkthrough; no model calls or project mutations. */
 export async function runExecutionDemo(pi: ExtensionAPI): Promise<{

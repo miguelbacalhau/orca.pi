@@ -6,8 +6,8 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { acquireOwnership } from "../../../core/execution/api.ts";
-import { OrcaController } from "../../../workflows/orca/controller.ts";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import {
   activeRun,
   currentPreparation,
@@ -16,7 +16,7 @@ import {
   runChoices,
   selectPreparation,
   selectRun,
-} from "../../../workflows/orca/session.ts";
+} from "../../../src/workflows/orca/session.ts";
 import {
   archived,
   archiveRun,
@@ -27,7 +27,7 @@ import {
   manifests,
   repository,
   savePreparation,
-} from "../../../workflows/orca/store.ts";
+} from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
 import { content, fixture, options } from "./fixture.ts";
 
