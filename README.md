@@ -96,7 +96,7 @@ workflow primitives and owns no command, tool, or store of its own.
   between the agents (running first, with elapsed time), the recent Orca events, and the
   selected agent's transcript tail. `j`/`k` or arrows move the agent cursor and Enter opens
   its transcript; `i` focuses Work items, where Enter switches to the item's worktree;
-  `l` opens `/orca list`, `a` archives, and `r` reads everything again. `esc` clears focus,
+  `l` opens `/orca list`, `a` archives, `c` opens `/orca config`, and `r` reads everything again. `esc` clears focus,
   then leaves. The view follows the workflow's live progress while open, and an agent whose
   sidecar still says running is drawn as stale unless the run is owned and heartbeating.
   Without a selected run it lists the runs instead: `j`/`k` move and Enter selects one

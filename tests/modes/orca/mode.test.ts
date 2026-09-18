@@ -114,7 +114,7 @@ describe("orca cursor and bands", () => {
     expect(drawn).not.toContain("›");
     expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx);
     expect(t.subscribe).toHaveBeenCalledOnce();
-    for (const key of ["\r", "x", "q", "c", "d"]) t.send(key);
+    for (const key of ["\r", "x", "q", "z", "d"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
@@ -276,7 +276,7 @@ describe("actions", () => {
     expect(empty.dispatch).not.toHaveBeenCalled();
   });
 
-  it("opens the picker with l anywhere, and archives with a only on a run", async () => {
+  it("opens the picker with l and the config with c anywhere, and archives with a only on a run", async () => {
     const t = setup();
     await t.enter();
     t.send("l");
@@ -284,13 +284,20 @@ describe("actions", () => {
     await t.enter();
     t.send("a");
     expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
-    expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
+    await t.enter();
+    t.send("c");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/orca config");
+    expect(t.mode.switchTo).toHaveBeenCalledTimes(3);
     const list = setup(runList());
     await list.enter();
     list.send("a");
     expect(list.dispatch).not.toHaveBeenCalled();
     list.send("l");
-    expect(list.dispatch).toHaveBeenCalledExactlyOnceWith("/orca list");
+    expect(list.dispatch).toHaveBeenLastCalledWith("/orca list");
+    await list.enter();
+    list.send("c");
+    expect(list.dispatch).toHaveBeenLastCalledWith("/orca config");
+    expect(list.dispatch).toHaveBeenCalledTimes(2);
   });
 
   it("ignores Enter while loading", async () => {

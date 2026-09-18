@@ -1,7 +1,9 @@
 Modal-editor modes of the orca.pi extension, one per subdirectory. A mode is a view
 entered from the modal substrate's normal mode (`modes/git` is `g`, `modes/orca` is `o`): it draws a panel,
 handles its own keys, and hands work back to the session through commands and tools that
-`core/` and `workflows/` already register. A mode owns no command, tool, or store of its own.
+`core/` and `workflows/` already register (`modes/orca` sends `/orca list [id]` on `l` and
+Enter, `/orca archive` on `a`, `/orca config` on `c`, and `/worktree switch` on an item's
+Enter). A mode owns no command, tool, or store of its own.
 
 Modes are the layer above `workflows/`. A mode may import `../../core/<name>/api.ts` and
 `../../workflows/<name>/api.ts` (`modes/orca` reads the Orca workflow's records and its

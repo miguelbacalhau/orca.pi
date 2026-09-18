@@ -44,7 +44,7 @@ action reports, without a tool call, a model turn, or the `report.md` the tool r
 The same facts, plus the work items, agents, recent events, and transcript tails, are
 drawn live by the `o` mode in [`modes/orca`](../../modes/README.md), which reads this
 workflow only through its `api.ts` and the `progress` store, and acts only by sending
-`/orca list [id]`, `/orca archive`, and `/worktree switch` lines.
+`/orca list [id]`, `/orca archive`, `/orca config`, and `/worktree switch` lines.
 
 `/orca retry` starts a normal chat discussion of the active run's specification or
 planning blocker, including eligible older specification-blocked runs. The assistant

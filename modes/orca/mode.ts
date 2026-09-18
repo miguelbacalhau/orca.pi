@@ -464,6 +464,10 @@ export function createOrcaMode(
         if (panel?.run !== undefined) act("/orca archive");
         return;
       }
+      if (data === "c") {
+        act("/orca config");
+        return;
+      }
       if (!matchesKey(data, "enter") || panel === undefined) return;
       if (panel.run === undefined) {
         // Selecting a run is the same selection `/orca list` makes, id given.
