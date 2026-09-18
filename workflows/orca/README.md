@@ -115,7 +115,9 @@ fails remains discoverable for status and explicit continuation. An interruption
 before the transaction commits may leave a lock requiring manual recovery; no
 approval is inferred from an unfinished dialog.
 
-The module requires the supported shared bare layout. Data lives under
+The module requires the supported shared bare layout; outside it every `/orca` verb
+reports the reason, which for a conventional checkout names `/worktree init`, the
+`core/worktree` verb that converts it in place. Data lives under
 `<parent-of-canonical-git-common-dir>/.orca/pi/`, never under `.pi`. Existing brief/run
 paths, IDs, `feature/<slug>` branches, workflow names and checkpoint keys are retained.
 Old drafts and queued briefs remain on disk but do not appear in the picker or new

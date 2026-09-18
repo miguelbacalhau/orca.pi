@@ -40,10 +40,19 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   other core modules to read, write, and subscribe to. Recreated at their initial value by every
   session replacement (`/reload`, `/new`, `/resume`, `/fork`, a worktree switch). Pure library.
 - `core/worktree` — bare-repo worktrees as a first-class citizen: `/worktree` (picker, switch,
-  default, add, remove, merge; `/worktree ` completes the verbs and then worktree names),
-  `/commit`, the modal `:worktree` alias and its short form `:wt`, `pi --worktree <name>`, the
-  `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
-  `deleteBranch()`, and `isDirty()` primitives for orchestration code.
+  default, add, remove, merge, init; `/worktree ` completes the verbs and then worktree names),
+  `/commit`, the modal `:worktree` alias and its short form `:wt` (so `:wt init` works too),
+  `pi --worktree <name>`, the `worktrees` store, and the `mergeWorktree()`, `commit()`,
+  `addWorktree()`, `removeWorktree()`, `deleteBranch()`, and `isDirty()` primitives for
+  orchestration code. `/worktree init` gives a repository the layout: run at the top level of a
+  conventional checkout it moves `.git` to `.bare`, checks the branch out as `<root>/<slug>`
+  with every untracked file (ignored ones included) moved in, makes it the default worktree,
+  and then offers to delete the old checkout's files; run outside a repository with a URL
+  (`/worktree init <url> [<path>]`) it clones into `<path>/.bare` with a worktree for the
+  default branch. Every mutating step is a confirm, a failed step names the commands that
+  reverse it, and both forms end by offering the switch into the new worktree. Outside the
+  layout every other verb, and `/orca`, says to run it. The `inspectCheckout()`,
+  `convertToBare()`, `leftovers()`, `cleanupConversion()`, and `cloneBare()` primitives back it.
 - `core/github` — the active worktree's pull request, through `gh`: `/pr <verb>` (show, comments,
   checks, web, refresh, create, ready; a bare `/pr` prints the help), the modal `:pr` alias, the
   `github` cache store, and the `resolvePullRequest()`, `refreshIndex()`, `ensureDetail()`, and
@@ -100,7 +109,10 @@ workflow primitives and owns no command, tool, or store of its own.
   then leaves. The view follows the workflow's live progress while open, and an agent whose
   sidecar still says running is drawn as stale unless the run is owned and heartbeating.
   Without a selected run it lists the runs instead: `j`/`k` move and Enter selects one
-  (`/orca list <id>`). Cancellation stays with the `orca_run` tool in the conversation.
+  (`/orca list <id>`). Entered in a conventional checkout rather than the layout, it sends
+  `/worktree init` and returns to normal, so that verb's confirm is the offer to convert and
+  declining leaves the checkout untouched; outside a repository it reports the reason instead.
+  Cancellation stays with the `orca_run` tool in the conversation.
 
 Application workflows live in [`workflows/`](workflows/README.md). The
 [`Orca` workflow](workflows/orca/README.md) registers `/orca` — with the verbs `new`,
