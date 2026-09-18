@@ -13,9 +13,9 @@ import wireOrca from "./workflows/orca/index.ts";
  * (`core/<name>/index.ts`, default export `(pi: ExtensionAPI) => void`), and
  * this entry calls each one explicitly, in a fixed order. Application workflows
  * register through `workflows/<name>/index.ts` after their core dependencies.
- * There is no runtime discovery of either directory. Pure library modules (`core/picker`, `core/menu`)
- * have no wiring function and appear nowhere here; they are reached only
- * through their `api.ts`.
+ * There is no runtime discovery of either directory. Pure library modules (`core/picker`,
+ * `core/menu`, `core/command`) have no wiring function and appear nowhere here; they are
+ * reached only through their `api.ts`.
  *
  * Ordering rule: modules that only register commands, tools, or handlers go
  * first; the modal substrate goes last, because its `session_start` wiring

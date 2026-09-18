@@ -24,7 +24,12 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   the `:` commands the registry holds — with a completion menu floating above the input; insert
   mode refuses `/` and `!` lines. The block caret blinks only in focused text-entry
   modes (insert and cmd); normal and navigation modes keep a steady block.
-  Other modules add modes and commands through its `api.ts`.
+  Other modules add modes and commands through its `api.ts`; `registerSlashAlias()` there
+  registers a `:` command that dispatches to a `/` command and survives the extension
+  re-import a worktree switch causes.
+- `core/command` — `defineCommand()`: a slash command built from a table of verbs, with
+  dispatch, generated usage, a built-in `help` verb, and argument completion that follows pi's
+  replacement contract. `/orca`, `/pr`, and `/worktree` are built on it. Pure library.
 - `core/footer` — a single themed status line with directory, branch, session name,
   token totals, and model/thinking level. Narrow terminals shorten the path and hide
   secondary details. Context/compaction and cost/subscription indicators are omitted.

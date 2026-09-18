@@ -35,7 +35,8 @@ core primitives through `../../core/<name>/api.ts` and agents through `../../age
 Read each directory's `README.md` before adding to it. These are not Pi discovery directories.
 `skills/`, `prompts/`, and `themes/` are the package directories Pi auto-discovers. Each of these
 four directories holds a short `README.md` saying what belongs in it; read it before adding
-anything.
+anything. `plans/` holds implementation plans for changes that span more than one commit, one
+Markdown file per plan, with its own `README.md`; a plan is deleted by the change that lands it.
 
 A core module is one of two kinds:
 
@@ -43,7 +44,7 @@ A core module is one of two kinds:
   registers the `session_start` handler that takes over the editor slot). It has
   `core/<name>/index.ts` default-exporting a wiring function `(pi: ExtensionAPI) => void`, which
   the root entry imports and calls.
-- A **pure library module** (`picker`, `menu`) registers nothing and has no `index.ts` at all. Its
+- A **pure library module** (`picker`, `menu`, `command`) registers nothing and has no `index.ts` at all. Its
   value is its `api.ts`.
 
 Every core module's functionality is consumed across a module boundary only through its `api.ts`,
