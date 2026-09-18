@@ -221,7 +221,7 @@ export function reserveRun(
     const current = loadBrief(repo, brief.id);
     if (current.reservation)
       throw new Error(
-        `Brief reserved by ${current.reservation.runId}; open /orca:list`,
+        `Brief reserved by ${current.reservation.runId}; open /orca list`,
       );
     if (
       briefDigest(current) !== briefDigest(brief) ||
@@ -506,7 +506,7 @@ export function requestCancellation(manifest: Manifest): string {
   if (terminalEvent(events(manifest.directory))) return "Run already finished";
   const ownerFile = path.join(manifest.directory, "owner", "owner.jsonl");
   if (!fs.existsSync(ownerFile))
-    return "No active owner; open /orca:list to continue the run or inspect recovery evidence";
+    return "No active owner; open /orca list to continue the run or inspect recovery evidence";
   const records = readDurableLines(ownerFile);
   const owner = validate(
     Type.Object(

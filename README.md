@@ -78,9 +78,9 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   Checked-out targets are refused. `bun run demo:execution` exercises all three primitives.
 
 Application workflows live in [`workflows/`](workflows/README.md). The
-[`Orca` workflow](workflows/orca/README.md) registers `/orca:new`, `/orca:list`,
-`/orca:retry`, and `/orca:archive` for research, interviewing, execution, review,
-integration, and recovery. Its reusable subagents
+[`Orca` workflow](workflows/orca/README.md) registers `/orca` — with the verbs `new`,
+`list`, `status`, `retry`, and `archive`, and `:orca` as its modal alias — for research,
+interviewing, execution, review, integration, and recovery. Its reusable subagents
 live in [`agents/`](agents/README.md), one definition per file, and can be spawned by other callers.
 
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
@@ -124,19 +124,21 @@ bun run demo:full # launch the actual orca.pi extension
 `demo:full` loads this checkout as a Pi package (`-e .`), including its root `index.ts`
 extension and packaged skills, with fullscreen mode, normal sessions, and model access
 enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, `/pr`, and the Orca
-commands, plus the git view on `g` from normal mode. Start with
-`/orca:new <description>`: research and interviewing happen in the main conversation.
+commands, plus the git view on `g` from normal mode. A bare `/orca` prints the verbs and
+`/orca ` (or `:orca `) completes them. Start with
+`/orca new <description>`: research and interviewing happen in the main conversation.
 Preparation remains internal until one final launch approval creates an approved
 brief and run, activates it, and starts execution. There is no approve-and-queue path.
 Once the run's base worktree is created, the session moves there automatically and
 the approved run continues from its saved checkpoint before any child agent starts.
-Use `/orca:list` to select any non-archived run across the repository's worktrees;
+Use `/orca list` to select any non-archived run across the repository's worktrees;
 selection switches the session to the run's retained base worktree and loads its
-context without starting execution. `/orca:retry` discusses supported spec or
+context without starting execution. `/orca status` reports the active run's phase,
+status, and pending blockers without a model turn. `/orca retry` discusses supported spec or
 planning blockers in normal chat, explains solutions, and runs research or an audit
 when needed. An explicit instruction to apply a correction resumes the same run.
 Normal drained interruptions can continue through the conversation; terminal implementation/integration/verification retries
-are unsupported. `/orca:archive` hides a drained run and clears selection while
+are unsupported. `/orca archive` hides a drained run and clears selection while
 retaining its evidence. Completion does not archive automatically.
 
 Selection is scoped to the Pi session and repository; it is independent of execution

@@ -101,7 +101,7 @@ export function requirePreparation(
   const preparation = currentPreparation(ctx, repo);
   if (!preparation || preparation.id !== id)
     throw new Error(
-      "Preparation is not the current conversation target; use /orca:new <description>",
+      "Preparation is not the current conversation target; use /orca new <description>",
     );
   return preparation;
 }

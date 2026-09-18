@@ -14,7 +14,7 @@ import {
   scopedExec,
 } from "../../core/execution/api.ts";
 import { registerPullRequestContext } from "../../core/github/api.ts";
-import { pick } from "../../core/picker/api.ts";
+import { registerSlashAlias } from "../../core/modal/api.ts";
 import {
   registerAgentStorage,
   withExecutionScope,
@@ -25,6 +25,7 @@ import {
   switchToWorktree,
 } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
+import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import {
   contentSchema,
   identifier,
@@ -47,7 +48,6 @@ import {
   dropHandoff,
   getHandoff,
   handoffCommand,
-  handoffToken,
 } from "./launch-handoff.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
@@ -58,15 +58,12 @@ import {
   footerStatus,
   requirePreparation,
   restoreTargets,
-  runChoices,
   runSelectionMessage,
   selectPreparation,
   selectRun,
 } from "./session.ts";
 import { readTools, stageRunner } from "./stage-runner.ts";
 import {
-  archived,
-  archiveRun,
   atomicText,
   briefDigest,
   digest,
@@ -120,32 +117,6 @@ function toolPresentation(
   };
 }
 
-function runSummary(run: ReturnType<typeof view>): string {
-  const outcome = run.outcome as { status?: string } | undefined;
-  const statuses: Record<string, string> = {
-    finished: `Orca ${outcome?.status ?? "finished"}`,
-    "awaiting-resolution": "Orca needs your input",
-    "running-recently-observed": "Orca running",
-    "owned-or-uncertain": "Orca ownership needs checking",
-    interrupted: "Orca interrupted",
-  };
-  const cancellation: Record<string, string> = {
-    requested: "Cancellation requested; awaiting acknowledgment and drain",
-    cancelling: "Cancelling; waiting for work to drain",
-    drained: "Work drained",
-  };
-  return [
-    `${statuses[run.status]} · ${run.phase}`,
-    cancellation[run.cancellation],
-    ...run.resolutions.map((resolution) => resolution.reason),
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-function requireUI(ctx: ExtensionContext): void {
-  if (!ctx.hasUI)
-    throw new Error("Orca approval requires an extension-owned interactive UI");
-}
 async function preflight(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -302,7 +273,7 @@ export default function orcaExtension(
     const handoff = getHandoff(token);
     if (!handoff || handoff.sessionId !== ctx.sessionManager.getSessionId())
       throw new Error(
-        "This launch handoff is no longer available; select the run with /orca:list.",
+        "This launch handoff is no longer available; select the run with /orca list.",
       );
     if (handoff.stage !== "waiting" && handoff.stage !== "start") return;
     const starting = handoff.stage === "start";
@@ -385,7 +356,7 @@ export default function orcaExtension(
       source?.cancel();
       await source?.done;
       live.ui.notify(
-        `Orca launch handoff failed: ${String(error)}. Select the saved run with /orca:list and ask to continue.`,
+        `Orca launch handoff failed: ${String(error)}. Select the saved run with /orca list and ask to continue.`,
         "error",
       );
     } finally {
@@ -393,196 +364,31 @@ export default function orcaExtension(
       launchHandoffs.delete(token);
     }
   };
-  pi.registerCommand("orca:new", {
-    description: "Research and interview a new idea: /orca:new <description>",
-    handler: async (args, ctx) => {
-      const description = args.trim();
-      const token = handoffToken(description);
-      if (token !== undefined) {
-        await enterLaunchedRun(token, ctx);
-        return;
-      }
-      if (!description) {
-        ctx.ui.notify("Usage: /orca:new <description>", "info");
-        return;
-      }
-      const repo = await getRepo(ctx);
-      const preparation = savePreparation(repo, {
-        title: description,
-        outcome: description,
-        requirements: [{ id: "R1", text: description }],
-        nonGoals: [],
-        direction: [],
-        inputs: [],
-        outputs: [],
-        constraints: [],
-        doubtRule: "prefer-smaller-scope",
-        checkpoint: "straight-through",
-      });
-      selectPreparation(pi, repo, preparation.id);
-      loadContext(
-        ctx,
-        repo,
-        "New preparation: research this idea, then interview in this conversation.",
-        true,
-        "Orca interview started",
-      );
-    },
+  const orca = createOrcaCommand({
+    pi,
+    controller,
+    getRepo,
+    refresh,
+    contextMessage,
+    loadContext,
+    discussResolution,
+    enterLaunchedRun,
   });
-  pi.registerCommand("orca:list", {
-    description:
-      "Select an Orca run, switch to its worktree, and load its context",
-    handler: async (_args, ctx) => {
-      const repo = await getRepo(ctx);
-      const choices = runChoices(repo, activeRun(ctx, repo)?.id);
-      if (!choices.length) {
-        ctx.ui.notify(
-          "No runs. Use /orca:new <description> to start new work.",
-          "info",
-        );
-        return;
-      }
-      const chosen = await pick(ctx, { title: "Orca runs", options: choices });
-      if (!chosen) return;
-      const run = manifests(repo).find((run) => run.id === chosen.value);
-      if (!run || archived(run)) {
-        ctx.ui.notify(
-          "That run is no longer available. Open /orca:list again.",
-          "info",
-        );
-        return;
-      }
-      await ctx.waitForIdle();
-      const manifest = loadManifest(repo, run.id);
-      if (archived(manifest)) {
-        ctx.ui.notify("That run was archived. Open /orca:list again.", "info");
-        return;
-      }
-      const worktrees = await refreshWorktrees(pi, ctx.cwd);
-      if (!worktrees)
-        throw new Error("Cannot locate this repository's worktrees");
-      const destination = runWorktree(manifest, worktrees);
-      const request =
-        "Orca run selected. Context only; selection does not authorize execution or continuation.";
-      if (destination) {
-        const outcome = await switchToWorktree(
-          ctx,
-          worktrees,
-          destination.path,
-          async (next) => {
-            // Only the replacement context is live after switching. The old pi and stores are stale.
-            await next.sendMessage(runSelectionMessage(repo, manifest.id), {
-              triggerTurn: false,
-            });
-            next.ui.setStatus(
-              "orca:selection",
-              footerStatus(manifests(repo), manifest.id),
-            );
-            await next.sendMessage(
-              contextMessage(
-                next,
-                repo,
-                request,
-                `Orca run selected · ${manifest.brief.content.title}`,
-              ),
-              { triggerTurn: false, deliverAs: "followUp" },
-            );
-          },
-        );
-        if (outcome !== "already-there") return;
-      } else {
-        ctx.ui.notify(
-          "This run has no worktree yet. Selected it in the current session for status or recovery.",
-          "info",
-        );
-      }
-      selectRun(pi, repo, manifest.id);
-      refresh(ctx, repo);
-      loadContext(
-        ctx,
-        repo,
-        request,
-        false,
-        `Orca run selected · ${manifest.brief.content.title}`,
-      );
-    },
+  pi.registerCommand(orca.name, {
+    description: orca.description,
+    handler: orca.handler,
+    getArgumentCompletions: orca.getArgumentCompletions,
   });
-  pi.registerCommand("orca:retry", {
-    description:
-      "Discuss a specification or planning blocker and possible solutions in chat",
-    handler: async (_args, ctx) => {
-      const repo = await getRepo(ctx);
-      const run = activeRun(ctx, repo);
-      if (!run) {
-        ctx.ui.notify("No active run. Select one with /orca:list.", "info");
-        return;
-      }
-      const state = view(run);
-      const olderSpecBlock =
-        state.status === "finished" &&
-        (state.outcome as { status?: string } | undefined)?.status ===
-          "blocked" &&
-        state.phase === "Specification";
-      if (
-        (!state.resolutions.length || state.status === "finished") &&
-        !olderSpecBlock
-      ) {
-        ctx.ui.notify(
-          `Orca ${state.status} · ${state.phase}. No eligible escalation. ${state.status === "finished" ? "Retry of terminal implementation, integration, or verification outcomes is unsupported; inspect the report." : "Ask for status, cancellation, or continuation of a drained interruption in this conversation."}`,
-          "info",
-        );
-        return;
-      }
-      try {
-        if (state.owned)
-          throw new Error(
-            "Run ownership exists; wait for it to drain before retry discussion.",
-          );
-        if (olderSpecBlock) {
-          // Replay the saved rejected candidate into a pending request, without a new revision.
-          await controller.start(ctx, repo, run).done;
-        } else discussResolution(ctx, repo);
-      } catch (error) {
-        ctx.ui.notify(`Orca retry could not start: ${String(error)}`, "error");
-      }
-    },
-  });
-  pi.registerCommand("orca:archive", {
-    description: "Archive the active drained run while retaining its evidence",
-    handler: async (_args, ctx) => {
-      const repo = await getRepo(ctx);
-      const run = activeRun(ctx, repo);
-      if (!run) {
-        ctx.ui.notify("No active run. Select one with /orca:list.", "info");
-        return;
-      }
-      requireUI(ctx);
-      if (
-        !(await approveDocument(
-          ctx,
-          "Archive Orca run",
-          `Archive ${run.brief.content.title}? Reports, journals, briefs, and worktrees are retained. The run must have drained and have no unresolved owner.`,
-        ))
-      )
-        return;
-      archiveRun(loadManifest(repo, run.id));
-      selectRun(pi, repo, null);
-      refresh(ctx, repo);
-      loadContext(
-        ctx,
-        repo,
-        "Orca run archived. There is no active run.",
-        false,
-        "Orca run archived",
-      );
-    },
+  registerSlashAlias(pi, {
+    name: "orca",
+    description: "Orca: :orca [new|list|status|retry|archive] …",
   });
   pi.registerTool({
     name: "orca_run",
     label: "Manage Orca run",
     ...toolPresentation("Orca run"),
     description:
-      "Inspect, continue/recover, or cancel the active run by exact ID. Continuation requires the user's instruction and preserves saved settings and recovery checks. Select runs with /orca:list.",
+      "Inspect, continue/recover, or cancel the active run by exact ID. Continuation requires the user's instruction and preserves saved settings and recovery checks. Select runs with /orca list.",
     parameters: Type.Object(
       {
         runId: identifier,
@@ -599,7 +405,7 @@ export default function orcaExtension(
       const repo = await getRepo(ctx);
       const manifest = activeRun(ctx, repo);
       if (!manifest || manifest.id !== params.runId)
-        throw new Error("Run is not active. Select it with /orca:list.");
+        throw new Error("Run is not active. Select it with /orca list.");
       if (params.action === "continue") {
         requireUI(ctx);
         controller.start(ctx, repo, manifest);
@@ -658,7 +464,7 @@ export default function orcaExtension(
       const repo = await getRepo(ctx);
       const manifest = activeRun(ctx, repo);
       if (!manifest || manifest.id !== params.runId)
-        throw new Error("Run is not active. Select it with /orca:list.");
+        throw new Error("Run is not active. Select it with /orca list.");
       const investigation = await investigateResolution(
         ctx,
         repo,
@@ -679,7 +485,7 @@ export default function orcaExtension(
     label: "Apply Orca correction",
     ...toolPresentation("Apply Orca correction"),
     description:
-      "Save the correction explicitly chosen by the user in chat and authorize one revision of the exact pending blocker. Call only after the user asks to apply it and retry; questions, investigation findings and /orca:retry alone are not authorization. Preserves the approved brief, frozen planning spec, validation, review and limits.",
+      "Save the correction explicitly chosen by the user in chat and authorize one revision of the exact pending blocker. Call only after the user asks to apply it and retry; questions, investigation findings and /orca retry alone are not authorization. Preserves the approved brief, frozen planning spec, validation, review and limits.",
     parameters: Type.Object(
       {
         runId: identifier,
@@ -694,7 +500,7 @@ export default function orcaExtension(
       const repo = await getRepo(ctx);
       const manifest = activeRun(ctx, repo);
       if (!manifest || manifest.id !== params.runId)
-        throw new Error("Run is not active. Select it with /orca:list.");
+        throw new Error("Run is not active. Select it with /orca list.");
       if (view(manifest).status === "finished")
         throw new Error("No eligible pending resolution");
       controller.start(ctx, repo, manifest, {
@@ -867,7 +673,7 @@ export default function orcaExtension(
           activeRun(ctx, repo)?.id !== previous.id
         )
           throw new Error(
-            "Launch is not the current conversation target. Use /orca:list.",
+            "Launch is not the current conversation target. Use /orca list.",
           );
         selectRun(pi, repo, previous.id);
         if (preparation?.id === params.preparationId)
@@ -988,7 +794,7 @@ export default function orcaExtension(
         } catch {
           ctx.ui.setStatus(
             "orca:selection",
-            "Orca state unavailable; inspect with /orca:list",
+            "Orca state unavailable; inspect with /orca list",
           );
         }
       }, 1000);

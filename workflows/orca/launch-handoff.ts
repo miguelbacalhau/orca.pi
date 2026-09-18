@@ -29,7 +29,7 @@ export function createHandoff(value: LaunchHandoff): string {
   return token;
 }
 export function handoffCommand(token: string): string {
-  return `/orca:new ${prefix}${token}`;
+  return `/orca new ${prefix}${token}`;
 }
 export function handoffToken(args: string): string | undefined {
   return args.startsWith(prefix) ? args.slice(prefix.length) : undefined;

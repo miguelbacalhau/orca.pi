@@ -6,14 +6,19 @@ The application workflow lives in `workflows/orca/` and composes the reusable
 them to the workflow contracts; other callers can import the same definitions
 and call `spawnAgent()` directly.
 
-`/orca:new <description>` starts fresh research and an interview in the main
+The workflow registers one slash command, `/orca`, built with `core/command`: the
+verbs are `new`, `list`, `status`, `retry`, and `archive`, a bare `/orca` or `/orca help`
+prints them, `/orca ` completes them, and `:orca` is the modal alias of the same command
+(`core/modal`'s `registerSlashAlias`), so `:orca ` completes the verbs too.
+
+`/orca new <description>` starts fresh research and an interview in the main
 conversation. A nonempty description is required, and repeated descriptions create
 independent preparations. Research uses an isolated recorded repository commit;
 failure is disclosed and the interview can continue from intent. Preparations are
 internal recovery state, with identities separate from eventual runs. They never
 appear as discoverable briefs or runs.
 
-`/orca:list` opens the core picker over this shared repository's non-archived runs,
+`/orca list` opens the core picker over this shared repository's non-archived runs,
 including running, completed, blocked and interrupted outcomes across worktrees.
 Attention comes first, then recent activity with stable ID ordering for ties.
 Duplicate titles include short IDs. Escape changes nothing. Selection switches the
@@ -31,7 +36,11 @@ run and status plus other owned work. Selection and preparation are restored fro
 the session branch at session start, revalidated against repository records.
 Missing, archived or different-repository selections cannot receive actions.
 
-`/orca:retry` starts a normal chat discussion of the active run's specification or
+`/orca status` prints the active run's title, phase, status, cancellation state, and
+pending resolutions as a notification: the same facts the `orca_run` tool's `status`
+action reports, without a tool call, a model turn, or the `report.md` the tool renders.
+
+`/orca retry` starts a normal chat discussion of the active run's specification or
 planning blocker, including eligible older specification-blocked runs. The assistant
 explains the problem and affected requirements, proposes corrections with tradeoffs
 and a recommendation, and automatically runs research or an independent audit when
@@ -40,11 +49,11 @@ The run stays paused during discussion. An explicit instruction such as "use the
 recommended fix and retry" binds the correction to the saved request and authorizes
 one revision. Checks, review and limits still apply.
 General retry of terminal implementation, integration or verification failures is
-unsupported. Select another run with `/orca:list` first when needed. Status,
+unsupported. Select another run with `/orca list` first when needed. Status,
 cancellation and continuation of drained interruptions remain available through the
 conversation and `orca_run` with the exact active run ID.
 
-`/orca:archive` confirms archival and verifies drain and ownership under the same
+`/orca archive` confirms archival and verifies drain and ownership under the same
 lock used by controller startup. It clears selection but retains reports, journals,
 briefs and worktrees. Archive metadata is mutable and separate from the frozen
 manifest; absent metadata means unarchived. Completion never auto-archives. There
@@ -156,7 +165,7 @@ well as the diff.
 Specification and planning blockers save their evidence and leave the run
 `awaiting-resolution`, including in `straight-through` mode. Owned processes drain and
 ownership is released before the selected run opens a discussion in the main chat.
-Other sessions can select the run and use `/orca:retry`; session restoration loads
+Other sessions can select the run and use `/orca retry`; session restoration loads
 context without starting execution or a discussion turn.
 
 `orca_investigate` researches codebase questions or audits rejected specifications and
@@ -222,7 +231,7 @@ For manual recovery:
    reuse previous verification for changed content, or stage leftovers into a salvage
    commit. Retain the evidence needed to explain any operator action.
 4. Only after proving quiescence may an operator remove the corresponding ownership
-   directories, select the run with `/orca:list`, and ask to continue. The extension never steals stale locks.
+   directories, select the run with `/orca list`, and ask to continue. The extension never steals stale locks.
    If a checkpoint cannot reconcile, preserve the run and start a separately approved
    run instead of modifying its frozen inputs or resetting its attempt counters.
 
@@ -240,11 +249,11 @@ Existing execution/scheduler/integration suites cover process drain, candidate/r
 races, conflict evidence, immutable checks and authoritative receipt reconciliation.
 
 For paid interactive acceptance, use a disposable bare repository with a small project:
-start `/orca:new <two-file idea>`, research and interview, choose `review-once`,
+start `/orca new <two-file idea>`, research and interview, choose `review-once`,
 approve launch, approve the spec, observe two independent item agents, and inspect the
-verified deliverable/report. Select it with `/orca:list` in another session and verify
+verified deliverable/report. Select it with `/orca list` in another session and verify
 that selection alone does not execute. Pause a spec or planning escalation, then
-discuss solutions with `/orca:retry` and explicitly request the chosen correction;
+discuss solutions with `/orca retry` and explicitly request the chosen correction;
 archive only after drain. Repeat with cancellation during implementation, wait for drain, resume from another session and confirm prior attempts and receipts remain.
 Also exit the host abruptly and confirm recovery refuses to steal unresolved locks.
 This exercise requires configured models/auth and explicit authorization to run a

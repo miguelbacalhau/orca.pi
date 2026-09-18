@@ -1069,8 +1069,8 @@ export class OrcaController {
               : handingOff
                 ? "Orca worktree ready · moving session"
                 : pending.length
-                  ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca:list, then use /orca:retry`
-                  : `Orca interrupted: select ${manifest.id} with /orca:list and ask to continue`,
+                  ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca list, then use /orca retry`
+                  : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
             "info",
           );
         } catch {
