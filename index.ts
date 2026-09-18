@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import wireFooter from "./core/footer/index.ts";
 import wireGit from "./core/git/index.ts";
+import wireGithub from "./core/github/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireSubagents from "./core/subagents/index.ts";
 import wireWorktree from "./core/worktree/index.ts";
@@ -26,6 +27,7 @@ import wireOrca from "./workflows/orca/index.ts";
 export default function orcaExtension(pi: ExtensionAPI): void {
   wireSubagents(pi);
   wireWorktree(pi);
+  wireGithub(pi);
   wireGit(pi);
   wireFooter(pi);
   wireOrca(pi);

@@ -38,6 +38,13 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   default, add, remove, merge), `/commit`, the modal `:wt` alias, `pi --worktree <name>`, the
   `worktrees` store, and the `mergeWorktree()`, `commit()`, `addWorktree()`, `removeWorktree()`,
   `deleteBranch()`, and `isDirty()` primitives for orchestration code.
+- `core/github` — the active worktree's pull request, through `gh`: `/pr` (show, comments, checks,
+  web, refresh, create, ready), the modal `:pr` alias, the `github` cache store, and the
+  `resolvePullRequest()`, `refreshIndex()`, `ensureDetail()`, and `unresolvedThreads()` primitives.
+  `/pr create` drafts the title and body with the `agents/pr-drafter.ts` subagent before pushing.
+  A pull request is always resolved from the active worktree's branch, never from a stored pointer,
+  and everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing. Nothing here
+  runs at startup.
 - `core/git` — press `g` in normal mode for the worktree list, active checkout's status, and
   last ten commits in separate bordered sections above the input, which keeps its draft.
   A colored `*` marks the active worktree; worktree names and branches use distinct colors.
@@ -71,7 +78,7 @@ live in [`agents/`](agents/README.md), one definition per file, and can be spawn
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, `git`, `footer`, the Orca workflow, and `modal` last. There is no runtime
+then `worktree`, `github`, `git`, `footer`, the Orca workflow, and `modal` last. There is no runtime
 discovery of `core/*` or `workflows/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
@@ -108,7 +115,7 @@ bun run demo:full # launch the actual orca.pi extension
 
 `demo:full` loads this checkout as a Pi package (`-e .`), including its root `index.ts`
 extension and packaged skills, with fullscreen mode, normal sessions, and model access
-enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, and the Orca
+enabled. It includes the modal editor, `/agents`, `/worktree`, `/commit`, `/pr`, and the Orca
 commands, plus the git view on `g` from normal mode. Start with
 `/orca:new <description>`: research and interviewing happen in the main conversation.
 Preparation remains internal until one final launch approval creates an approved
