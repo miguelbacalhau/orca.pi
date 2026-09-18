@@ -11,6 +11,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../core/execution/api.ts";
 import { currentExecutionScope } from "../../../core/subagents/api.ts";
+import { stages } from "../../../workflows/orca/contracts.ts";
 import { OrcaController } from "../../../workflows/orca/controller.ts";
 import wireOrca from "../../../workflows/orca/index.ts";
 import { pendingResolutions } from "../../../workflows/orca/resolution.ts";
@@ -232,6 +233,12 @@ describe("Orca commands and conversation tools", () => {
         expect.stringContaining("/orca status"),
         "info",
       );
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining(
+          "/orca config [<stage>|all|default <provider/id> [<thinking>]]",
+        ),
+        "info",
+      );
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(/^unknown verb "bogus"\n/),
@@ -260,12 +267,110 @@ describe("Orca commands and conversation tools", () => {
         "status",
         "retry",
         "archive",
+        "config",
         "help",
       ]);
       expect((await complete("st"))?.map((item) => item.value)).toEqual([
         "status",
       ]);
       expect(await complete("new some idea")).toEqual([]);
+      // config completes stages, then models (once a session has started),
+      // then thinking levels; each value is the rebuilt argument string.
+      expect((await complete("config re"))?.map((item) => item.value)).toEqual([
+        "config research",
+        "config reconcile",
+        "config review",
+        "config repair",
+      ]);
+      expect(await complete("config research fa")).toEqual([]);
+      await h.start();
+      expect(
+        (await complete("config research fa"))?.map((item) => item.value),
+      ).toEqual(["config research fake/model", "config research fake/other"]);
+      expect(
+        (await complete("config default "))?.map((item) => item.label),
+      ).toEqual(["session", "fake/model", "fake/other"]);
+      expect(
+        (await complete("config all fake/model hi"))?.map((item) => item.value),
+      ).toEqual(["config all fake/model high"]);
+      expect(await complete("config all fake/model high x")).toEqual([]);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("writes model defaults from /orca config arguments and reports the resolved table", async () => {
+    const h = await harness();
+    const file = path.join(h.repo.root, ".orca", "configs", "orca.json");
+    const stored = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    const said = () =>
+      String(
+        (h.ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0],
+      );
+    try {
+      await h.orca("config", "research fake/other high");
+      expect(stored()).toEqual({
+        "research.model": "fake/other",
+        "research.thinking": "high",
+      });
+      expect(said()).toContain("research   fake/other · high");
+      expect(said()).toContain("spec       fake/model · off");
+      await h.orca("config", "default fake/other");
+      expect(stored()["default.model"]).toBe("fake/other");
+      expect(said()).toContain("spec       fake/other · off");
+      await h.orca("config", "all inherit inherit");
+      const everyStageInherits = {
+        "default.model": "fake/other",
+        ...Object.fromEntries(
+          stages.flatMap((stage) => [
+            [`${stage}.model`, "inherit"],
+            [`${stage}.thinking`, "inherit"],
+          ]),
+        ),
+      };
+      expect(stored()).toEqual(everyStageInherits);
+      expect(said()).toContain("research   fake/other · off");
+      for (const [args, message] of [
+        ["bogus fake/model", 'config: unknown stage "bogus"'],
+        ["research", "config: needs a provider/id model"],
+        ["research nope/model", 'config: unknown model "nope/model"'],
+        ["research fake/model deep", 'config: unknown thinking level "deep"'],
+        ["research fake/model high extra", "config: takes at most three words"],
+      ]) {
+        await h.orca("config", args);
+        expect(said()).toMatch(
+          new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+        );
+      }
+      expect(stored()).toEqual(everyStageInherits);
+      expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
+      expect(h.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("opens the models menu for a bare /orca config and prints the table on close", async () => {
+    const h = await harness();
+    try {
+      h.ctx.ui.custom = approvalUI((component) => {
+        // Right cycles the first row, Default model, to the first model.
+        component.handleInput?.("\x1b[C");
+        component.handleInput?.("\x1b");
+      });
+      await h.orca("config");
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(h.repo.root, ".orca", "configs", "orca.json"),
+            "utf8",
+          ),
+        ),
+      ).toEqual({ "default.model": "fake/model" });
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("verify     fake/model · off"),
+        "info",
+      );
+      Object.assign(h.ctx, { mode: "print" });
+      await expect(h.orca("config")).rejects.toThrow('"print"');
     } finally {
       await h.stop();
     }

@@ -1,0 +1,215 @@
+import * as path from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  getSetting,
+  type MenuDefinition,
+  type MenuOption,
+  type MenuProperty,
+  storedSetting,
+} from "../../core/menu/api.ts";
+import { type Stage, stages } from "./contracts.ts";
+import type { Repository } from "./store.ts";
+
+/** The thinking levels a run contract accepts: `modelSchema.thinking`'s literals. */
+export const thinkingLevels = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
+export type Thinking = (typeof thinkingLevels)[number];
+
+/** A stage row's default: take the default row's value. */
+export const INHERIT = "inherit";
+/** The default row's default: take the parent session's value. */
+export const SESSION = "session";
+
+/** The two settings keys of one stage. */
+export function stageKeys(stage: Stage): { model: string; thinking: string } {
+  return { model: `${stage}.model`, thinking: `${stage}.thinking` };
+}
+/** The two settings keys every stage inherits from. */
+export const defaultKeys = {
+  model: "default.model",
+  thinking: "default.thinking",
+} as const;
+
+/**
+ * Where the repository's orca settings live: beside `.orca/pi/`, under the
+ * directory holding the bare repository's common dir, so every worktree of
+ * the repository reads and writes the same file.
+ */
+export function configDirectory(repo: Repository): string {
+  return path.join(repo.root, ".orca", "configs");
+}
+
+/** Every available model as the exact `provider/id` a run contract pins. */
+export function availableModels(ctx: ExtensionContext): string[] {
+  return [
+    ...new Set(
+      ctx.modelRegistry
+        .getAvailable()
+        .map((model) => `${model.provider}/${model.id}`),
+    ),
+  ];
+}
+
+function capitalize(word: string): string {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+const thinkingOptions: MenuOption[] = thinkingLevels.map((level) => ({
+  value: level,
+  label: level,
+}));
+
+/**
+ * The `Orca models` menu: two default rows, then a model row and a thinking
+ * row per stage. Built per call because the registry decides the model
+ * option lists at open time. Stage rows default to `inherit`; default rows
+ * default to `session`.
+ */
+export function configDefinition(
+  ctx: ExtensionContext,
+  repo: Repository,
+): MenuDefinition {
+  const modelOptions: MenuOption[] = availableModels(ctx).map((model) => ({
+    value: model,
+    label: model,
+  }));
+  const rows = (
+    label: string,
+    keys: { model: string; thinking: string },
+    fallback: MenuOption,
+  ): MenuProperty[] => [
+    {
+      key: keys.model,
+      label: `${label} model`,
+      options: [fallback, ...modelOptions],
+      default: fallback.value,
+    },
+    {
+      key: keys.thinking,
+      label: `${label} thinking`,
+      options: [fallback, ...thinkingOptions],
+      default: fallback.value,
+    },
+  ];
+  const session: MenuOption = {
+    value: SESSION,
+    label: SESSION,
+    description: "the session's current value",
+  };
+  const inherit: MenuOption = {
+    value: INHERIT,
+    label: INHERIT,
+    description: "the default row's value",
+  };
+  return {
+    title: "Orca models",
+    file: "orca",
+    directory: configDirectory(repo),
+    properties: [
+      ...rows("Default", defaultKeys, session),
+      ...stages.flatMap((stage) =>
+        rows(capitalize(stage), stageKeys(stage), inherit),
+      ),
+    ],
+  };
+}
+
+/**
+ * One stage's resolved choice. `null` means the session supplies nothing
+ * usable: no model is selected, or its thinking level is one the run
+ * contract does not accept.
+ */
+export interface StageModel {
+  model: string | null;
+  thinking: Thinking | null;
+}
+export type StageModels = Record<Stage, StageModel>;
+
+export interface ResolvedModels {
+  models: StageModels;
+  /** Rows whose stored value was no longer an option and so fell back. */
+  fallbacks: string[];
+}
+
+/**
+ * The per-stage defaults the interview and pre-launch research start from,
+ * read fresh from the settings file. A stage row set to `inherit`, unset,
+ * or holding a value that is no longer an option takes the default row; a
+ * default row set to `session`, unset, or stale takes the parent session's
+ * model and thinking level. Every row that held a value and lost it is
+ * named in `fallbacks`, so the silent read stays visible in output.
+ */
+export function resolveModels(
+  ctx: ExtensionContext,
+  repo: Repository,
+): ResolvedModels {
+  const def = configDefinition(ctx, repo);
+  const fallbacks: string[] = [];
+  const read = (key: string): string => {
+    const stored = storedSetting(ctx, def, key);
+    const effective = getSetting(ctx, def, key);
+    if (stored !== undefined && stored !== effective) fallbacks.push(key);
+    return effective;
+  };
+  const sessionThinking = ctx.thinkingLevel;
+  const defaults: StageModel = {
+    model: fromSession(
+      read(defaultKeys.model),
+      ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+    ),
+    thinking: fromSession(
+      read(defaultKeys.thinking),
+      isThinking(sessionThinking) ? sessionThinking : null,
+    ) as Thinking | null,
+  };
+  const models = Object.fromEntries(
+    stages.map((stage): [Stage, StageModel] => {
+      const keys = stageKeys(stage);
+      const model = read(keys.model);
+      const thinking = read(keys.thinking);
+      return [
+        stage,
+        {
+          model: model === INHERIT ? defaults.model : model,
+          thinking:
+            thinking === INHERIT ? defaults.thinking : (thinking as Thinking),
+        },
+      ];
+    }),
+  ) as StageModels;
+  return { models, fallbacks };
+}
+
+function fromSession<T extends string>(
+  value: string,
+  session: T | null,
+): T | null {
+  return value === SESSION ? session : (value as T);
+}
+
+export function isThinking(value: unknown): value is Thinking {
+  return (thinkingLevels as readonly unknown[]).includes(value);
+}
+
+/**
+ * The resolved table as `/orca config` prints it: one line per stage, then
+ * the rows that fell back, if any.
+ */
+export function renderModels(resolved: ResolvedModels): string {
+  const width = Math.max(...stages.map((stage) => stage.length));
+  const lines = stages.map((stage) => {
+    const { model, thinking } = resolved.models[stage];
+    return `${stage.padEnd(width)}  ${model ?? "(no session model)"} · ${thinking ?? "(no session thinking)"}`;
+  });
+  if (resolved.fallbacks.length)
+    lines.push(
+      `Ignored stored values no longer offered: ${resolved.fallbacks.join(", ")}`,
+    );
+  return lines.join("\n");
+}

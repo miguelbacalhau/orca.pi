@@ -7,9 +7,9 @@ them to the workflow contracts; other callers can import the same definitions
 and call `spawnAgent()` directly.
 
 The workflow registers one slash command, `/orca`, built with `core/command`: the
-verbs are `new`, `list`, `status`, `retry`, and `archive`, a bare `/orca` or `/orca help`
-prints them, `/orca ` completes them, and `:orca` is the modal alias of the same command
-(`core/modal`'s `registerSlashAlias`), so `:orca ` completes the verbs too.
+verbs are `new`, `list`, `status`, `retry`, `archive`, and `config`, a bare `/orca` or
+`/orca help` prints them, `/orca ` completes them, and `:orca` is the modal alias of the
+same command (`core/modal`'s `registerSlashAlias`), so `:orca ` completes the verbs too.
 
 `/orca new <description>` starts fresh research and an interview in the main
 conversation. A nonempty description is required, and repeated descriptions create
@@ -64,6 +64,22 @@ lock used by controller startup. It clears selection but retains reports, journa
 briefs and worktrees. Archive metadata is mutable and separate from the frozen
 manifest; absent metadata means unarchived. Completion never auto-archives. There
 is no restore interface in this release.
+
+`/orca config` chooses, per stage, which model and thinking level the stage's agent
+runs on. Bare `/orca config` opens a `core/menu` settings menu (TUI only): two default
+rows, `default.model` and `default.thinking`, then a model row and a thinking row for
+each of the eight stages in `contracts.ts`. Model options are the exact `provider/id`
+values the session's model registry offers at open time; thinking options are the six
+levels a run contract accepts. A stage row defaults to `inherit`, the default row's
+value, and a default row defaults to `session`, the parent session's model and thinking
+level. `/orca config <stage>|all|default <provider/id> [<thinking>]` writes the named
+rows without opening the menu; `all` writes every stage row and `default` the default
+rows, and the first word, the model, and the thinking level complete. Either form ends
+by printing the resolved table. The settings live in `<root>/.orca/configs/orca.json`,
+beside `.orca/pi/`, so every worktree of the repository, including the run worktree
+`/orca list` switches into, reads and writes the same file. A stored value the registry
+no longer offers falls back to the next row up at read time and stays on disk; the
+printed table names every row that fell back.
 
 The typed tools are `orca_context`, `orca_research`, `orca_save_preparation`,
 `orca_launch`, `orca_run`, `orca_investigate`, and `orca_resolve`. Preparation tools

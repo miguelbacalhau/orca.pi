@@ -9,9 +9,21 @@ import {
   noArgs,
   UsageError,
 } from "../../core/command/api.ts";
+import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import { refreshWorktrees, switchToWorktree } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
+import {
+  configDefinition,
+  defaultKeys,
+  INHERIT,
+  renderModels,
+  resolveModels,
+  SESSION,
+  stageKeys,
+  thinkingLevels,
+} from "./config.ts";
+import { stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
 import { handoffToken } from "./launch-handoff.ts";
 import { pendingResolutions } from "./resolution.ts";
@@ -60,6 +72,12 @@ export interface OrcaCommandDeps {
   discussResolution(ctx: ExtensionContext, repo: Repository): void;
   /** Continue a launch approval that crossed a worktree switch. */
   enterLaunchedRun(token: string, ctx: ExtensionCommandContext): Promise<void>;
+  /**
+   * The models the current session can pin, as `provider/id`, for argument
+   * completion, which gets no context of its own. Empty before a session
+   * starts.
+   */
+  availableModels(): string[];
 }
 
 export const NO_ACTIVE_RUN = "No active run. Select one with /orca list.";
@@ -93,12 +111,29 @@ export function requireUI(ctx: ExtensionContext): void {
     throw new Error("Orca approval requires an extension-owned interactive UI");
 }
 
+/** The first word of `/orca config <target> …`: one stage, every stage, or the default rows. */
+const configTargets = [...stages, "all", "default"] as const;
+type ConfigTarget = (typeof configTargets)[number];
+function isConfigTarget(word: string): word is ConfigTarget {
+  return (configTargets as readonly string[]).includes(word);
+}
+/** The settings keys `/orca config <target>` writes. */
+function configKeys(target: ConfigTarget): Array<{
+  model: string;
+  thinking: string;
+}> {
+  if (target === "default") return [defaultKeys];
+  if (target === "all") return stages.map(stageKeys);
+  return [stageKeys(target)];
+}
+
 /**
  * `/orca`: the workflow's one slash command. `new` starts research and an
  * interview, `list` selects a run and moves the session to its worktree,
  * `status` reports on the active run, `retry` opens the blocker discussion,
- * and `archive` hides a drained run. Execution never starts from here: every
- * verb either edits conversation targets or loads context, and the
+ * `archive` hides a drained run, and `config` chooses the per-stage model
+ * and thinking defaults. Execution never starts from here: every verb
+ * either edits conversation targets, settings, or loads context, and the
  * controller is reached only through the `orca_*` tools.
  */
 export function createOrcaCommand(
@@ -113,12 +148,13 @@ export function createOrcaCommand(
     loadContext,
     discussResolution,
     enterLaunchedRun,
+    availableModels,
   } = deps;
 
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
-      "Start, select, inspect, retry, and archive Orca runs: /orca <verb>",
+      "Start, select, inspect, retry, archive, and configure Orca runs: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
@@ -354,6 +390,69 @@ export function createOrcaCommand(
           );
         },
       }),
+      config: {
+        usage: "[<stage>|all|default <provider/id> [<thinking>]]",
+        description:
+          "choose the per-stage model and thinking defaults (bare: open the menu)",
+        run: async (rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const def = configDefinition(ctx, repo);
+          if (rest.length === 0) {
+            // TUI only: openMenu rejects elsewhere, naming the mode.
+            await openMenu(ctx, def);
+          } else {
+            const [target, model, thinking, ...extra] = rest;
+            if (!isConfigTarget(target))
+              throw new UsageError(
+                `unknown stage "${target}"; expected one of ${configTargets.join(", ")}`,
+              );
+            if (model === undefined)
+              throw new UsageError("needs a provider/id model");
+            if (extra.length) throw new UsageError("takes at most three words");
+            const keys = configKeys(target);
+            const option = (key: string, value: string) =>
+              def.properties
+                .find((property) => property.key === key)
+                ?.options.some((candidate) => candidate.value === value);
+            // Every row of the target accepts the same options, so the first
+            // row's check covers the write to all of them.
+            if (!option(keys[0].model, model))
+              throw new UsageError(
+                `unknown model "${model}"; expected ${target === "default" ? SESSION : INHERIT} or an available provider/id`,
+              );
+            if (thinking !== undefined && !option(keys[0].thinking, thinking))
+              throw new UsageError(
+                `unknown thinking level "${thinking}"; expected ${target === "default" ? SESSION : INHERIT} or one of ${thinkingLevels.join(", ")}`,
+              );
+            for (const row of keys) {
+              setSetting(ctx, def, row.model, model);
+              if (thinking !== undefined)
+                setSetting(ctx, def, row.thinking, thinking);
+            }
+          }
+          ctx.ui.notify(renderModels(resolveModels(ctx, repo)), "info");
+        },
+        complete: (done, word) => {
+          const target = done[0];
+          const candidates: readonly string[] =
+            done.length === 0
+              ? configTargets
+              : done.length === 1
+                ? [
+                    target === "default" ? SESSION : INHERIT,
+                    ...availableModels(),
+                  ]
+                : done.length === 2
+                  ? [
+                      target === "default" ? SESSION : INHERIT,
+                      ...thinkingLevels,
+                    ]
+                  : [];
+          return candidates
+            .filter((candidate) => candidate.startsWith(word))
+            .map((candidate) => ({ value: candidate, label: candidate }));
+        },
+      },
     },
   });
 }

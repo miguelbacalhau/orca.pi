@@ -134,7 +134,15 @@ export async function fixture(briefContent = structuredClone(content)) {
     cwd: bare.main,
     hasUI: true,
     mode: "tui",
+    model: { provider: "fake", id: "model" },
     thinkingLevel: "off",
+    modelRegistry: {
+      getAvailable: () => [
+        { provider: "fake", id: "model" },
+        { provider: "fake", id: "other" },
+      ],
+      getApiKeyAndHeaders: async () => ({ ok: true }),
+    },
     ui: {
       notify() {},
       setStatus() {},

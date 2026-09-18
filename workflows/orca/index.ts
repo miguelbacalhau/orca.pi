@@ -26,6 +26,7 @@ import {
 } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
+import { availableModels } from "./config.ts";
 import {
   contentSchema,
   identifier,
@@ -164,6 +165,8 @@ export default function orcaExtension(
   const researchScopes = new Set<ExecutionScope>();
   const launchHandoffs = new Set<string>();
   let currentRepo: Repository | undefined;
+  // Completion has no context of its own; the session's last one stands in.
+  let currentCtx: ExtensionContext | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   const unregister = registerAgentStorage(() => {
     const repo = currentRepo;
@@ -373,6 +376,7 @@ export default function orcaExtension(
     loadContext,
     discussResolution,
     enterLaunchedRun,
+    availableModels: () => (currentCtx ? availableModels(currentCtx) : []),
   });
   pi.registerCommand(orca.name, {
     description: orca.description,
@@ -381,7 +385,7 @@ export default function orcaExtension(
   });
   registerSlashAlias(pi, {
     name: "orca",
-    description: "Orca: :orca [new|list|status|retry|archive] …",
+    description: "Orca: :orca [new|list|status|retry|archive|config] …",
   });
   pi.registerTool({
     name: "orca_run",
@@ -769,6 +773,7 @@ export default function orcaExtension(
   pi.on("session_start", async (_event, ctx) => {
     if (refreshTimer) clearInterval(refreshTimer);
     currentRepo = undefined;
+    currentCtx = ctx;
     progress.set([]);
     ctx.ui.setStatus("orca:selection", undefined);
     try {
