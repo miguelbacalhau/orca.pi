@@ -84,6 +84,18 @@ describe("settingsFilePath", () => {
       );
     },
   );
+
+  it("resolves under the given directory instead of the cwd", () => {
+    expect(
+      settingsFilePath("/some/project", "prefs", "/elsewhere/configs"),
+    ).toBe(path.join("/elsewhere/configs", "prefs.json"));
+  });
+
+  it("validates the name the same way under a custom directory", () => {
+    expect(() =>
+      settingsFilePath("/some/project", "../evil", "/elsewhere/configs"),
+    ).toThrow(/invalid settings file name/);
+  });
 });
 
 describe("readSettings", () => {
@@ -155,6 +167,22 @@ describe("writeSetting", () => {
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
       theme: "dark",
     });
+    expect(readSettings(file)).toEqual({ theme: "dark" });
+  });
+
+  it("creates a custom directory on first write and reads back from it", () => {
+    const tmp = makeTempDir();
+    const directory = path.join(tmp, "shared", "configs");
+    const file = settingsFilePath(
+      path.join(tmp, "unrelated"),
+      "prefs",
+      directory,
+    );
+
+    writeSetting(file, "theme", "dark");
+
+    expect(file).toBe(path.join(directory, "prefs.json"));
+    expect(fs.existsSync(path.join(tmp, "unrelated"))).toBe(false);
     expect(readSettings(file)).toEqual({ theme: "dark" });
   });
 

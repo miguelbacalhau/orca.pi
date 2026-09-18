@@ -34,7 +34,7 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   token totals, and model/thinking level. Narrow terminals shorten the path and hide
   secondary details. Context/compaction and cost/subscription indicators are omitted.
 - `core/picker` — `pick()`, an interactive filterable single- or multi-select list. Pure library.
-- `core/menu` — `openMenu()`, `getSetting()`, and `setSetting()`: a persisted settings menu.
+- `core/menu` — `openMenu()`, `getSetting()`, `storedSetting()`, and `setSetting()`: a persisted settings menu, per project or in a caller-chosen directory.
   Pure library.
 - `core/state` — `defineStore()`, typed in-memory stores a module exports from its `api.ts` for
   other core modules to read, write, and subscribe to. Recreated at their initial value by every

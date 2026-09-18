@@ -5,18 +5,23 @@ import * as path from "node:path";
 const FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
- * The project-scoped settings file a caller-named definition resolves to.
- * Invalid names throw rather than being sanitized, so two callers can never
- * collide through sanitization.
+ * The settings file a caller-named definition resolves to: `file` under
+ * `directory` when one is given, else under the project-scoped
+ * `<cwd>/.pi/settings/`. Invalid names throw rather than being sanitized, so
+ * two callers can never collide through sanitization.
  */
-export function settingsFilePath(cwd: string, file: string): string {
+export function settingsFilePath(
+  cwd: string,
+  file: string,
+  directory?: string,
+): string {
   if (!FILE_NAME_PATTERN.test(file)) {
     throw new Error(
       `invalid settings file name "${file}": must match ${FILE_NAME_PATTERN} (no path separators, no leading dot)`,
     );
   }
   const name = file.endsWith(".json") ? file : `${file}.json`;
-  return path.join(cwd, ".pi", "settings", name);
+  return path.join(directory ?? path.join(cwd, ".pi", "settings"), name);
 }
 
 /** ENOENT and ENOTDIR both mean no settings file exists at that path. */
@@ -75,8 +80,8 @@ export function readSettings(filePath: string): Record<string, string> {
 let tempFileCounter = 0;
 
 /**
- * Set one key and rewrite the file whole, creating `.pi/settings/` on first
- * write. The replacement lands via a same-directory temp file plus rename, so
+ * Set one key and rewrite the file whole, creating the settings directory on
+ * first write. The replacement lands via a same-directory temp file plus rename, so
  * a reader sees either the previous file or the new one, never a truncated
  * one. Keys the caller does not declare are read back and preserved.
  *

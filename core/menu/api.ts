@@ -35,7 +35,7 @@ export async function openMenu(
     );
   }
   validateDefinition(def);
-  const filePath = settingsFilePath(ctx.cwd, def.file);
+  const filePath = settingsFile(ctx, def);
   // The component renders what it is handed verbatim, so it gets the complete
   // effective-value map — never the raw stored record, which may miss keys or
   // hold values the declaration has since dropped.
@@ -55,6 +55,11 @@ export async function openMenu(
   if (outcome.kind === "error") {
     throw outcome.error;
   }
+}
+
+/** Where `def`'s settings live for this session: its own directory or the cwd's. */
+function settingsFile(ctx: ExtensionContext, def: MenuDefinition): string {
+  return settingsFilePath(ctx.cwd, def.file, def.directory);
 }
 
 /** The declared property for `key`, or a throw naming the unknown key. */
@@ -78,10 +83,23 @@ export function getSetting(
   key: string,
 ): string {
   const prop = declaredProperty(def, key);
-  return effectiveValue(
-    prop,
-    readSettings(settingsFilePath(ctx.cwd, def.file)),
-  );
+  return effectiveValue(prop, readSettings(settingsFile(ctx, def)));
+}
+
+/**
+ * The raw string stored for `key`, or `undefined` when the file is missing or
+ * the key unset — without the option check `getSetting` applies, so a caller
+ * can tell a stale value the declaration no longer offers from a real
+ * default. Throws on an undeclared key. Works in every mode; no TUI needed.
+ */
+export function storedSetting(
+  ctx: ExtensionContext,
+  def: MenuDefinition,
+  key: string,
+): string | undefined {
+  declaredProperty(def, key);
+  const stored = readSettings(settingsFile(ctx, def));
+  return Object.hasOwn(stored, key) ? stored[key] : undefined;
 }
 
 /**
@@ -99,5 +117,5 @@ export function setSetting(
   if (!prop.options.some((option) => option.value === value)) {
     throw new Error(`value "${value}" is not a declared option of "${key}"`);
   }
-  writeSetting(settingsFilePath(ctx.cwd, def.file), key, value);
+  writeSetting(settingsFile(ctx, def), key, value);
 }

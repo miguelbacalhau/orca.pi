@@ -15,3 +15,10 @@ a sibling module, `../../core/<name>/api.ts` from a demo harness).
 command (`/name <verb> …`) with generated usage and argument completion, so that a
 registering module or workflow declares its verbs once and gets dispatch, help,
 and completion from the same table.
+
+`menu` is a pure library module: `openMenu` shows a settings menu for a `MenuDefinition`
+(fixed string-valued properties in one JSON file, written atomically on every change),
+and `getSetting`, `storedSetting`, and `setSetting` read and write the same file without
+a TUI. The file is a base name resolved under `<cwd>/.pi/settings/`, or under the
+definition's optional absolute `directory` for settings that must be shared across a
+repository's worktrees.

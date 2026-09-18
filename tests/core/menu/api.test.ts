@@ -4,7 +4,12 @@ import * as path from "node:path";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
-import { getSetting, openMenu, setSetting } from "../../../core/menu/api.ts";
+import {
+  getSetting,
+  openMenu,
+  setSetting,
+  storedSetting,
+} from "../../../core/menu/api.ts";
 import type { MenuOutcome } from "../../../core/menu/component.ts";
 import { settingsFilePath } from "../../../core/menu/store.ts";
 import type { MenuDefinition } from "../../../core/menu/types.ts";
@@ -147,13 +152,16 @@ function tuiCtx(cwd: string): {
  * it synchronously with the fake `custom`, but the wait matches the picker's
  * api test and keeps the helper robust.
  */
-async function open(cwd: string): Promise<{
+async function open(
+  cwd: string,
+  definition: MenuDefinition = def,
+): Promise<{
   result: Promise<void>;
   component: Component;
   view: () => string;
 }> {
   const { ctx, component } = tuiCtx(cwd);
-  const result = openMenu(ctx, def);
+  const result = openMenu(ctx, definition);
   await new Promise((r) => setTimeout(r, 0));
   return {
     result,
@@ -280,6 +288,86 @@ describe("openMenu save-per-change", () => {
     component.handleInput?.(ESC);
     await expect(result).resolves.toBeUndefined();
     expect(fs.existsSync(settingsFilePath(cwd, def.file))).toBe(false);
+  });
+});
+
+describe("custom directory", () => {
+  /** `def` anchored at `<tmp>/shared/configs`, away from any cwd. */
+  function sharedDef(tmp: string): { def: MenuDefinition; file: string } {
+    const directory = path.join(tmp, "shared", "configs");
+    return {
+      def: { ...def, directory },
+      file: path.join(directory, `${def.file}.json`),
+    };
+  }
+
+  it("reads and writes there from the menu, creating it on first write", async () => {
+    const tmp = makeTempDir();
+    const cwd = path.join(tmp, "worktree-a");
+    fs.mkdirSync(cwd);
+    const shared = sharedDef(tmp);
+    const { result, component, view } = await open(cwd, shared.def);
+
+    component.handleInput?.(RIGHT);
+
+    expect(view()).toContain("Color: green");
+    expect(JSON.parse(fs.readFileSync(shared.file, "utf8"))).toEqual({
+      color: "green",
+    });
+    expect(fs.existsSync(path.join(cwd, ".pi"))).toBe(false);
+
+    component.handleInput?.(ESC);
+    await expect(result).resolves.toBeUndefined();
+  });
+
+  it("is the same file whatever the cwd, for getSetting and setSetting", () => {
+    const tmp = makeTempDir();
+    const shared = sharedDef(tmp);
+    const a = plainCtx(path.join(tmp, "worktree-a"));
+    const b = plainCtx(path.join(tmp, "worktree-b"));
+
+    setSetting(a, shared.def, "sound", "off");
+
+    expect(getSetting(b, shared.def, "sound")).toBe("off");
+    expect(storedSetting(b, shared.def, "sound")).toBe("off");
+    expect(fs.existsSync(path.join(tmp, "worktree-a"))).toBe(false);
+    expect(fs.existsSync(path.join(tmp, "worktree-b"))).toBe(false);
+  });
+
+  it("keeps the .pi/settings path for a definition without one", () => {
+    const cwd = makeTempDir();
+
+    setSetting(plainCtx(cwd), def, "sound", "off");
+
+    expect(storedSettings(cwd)).toEqual({ sound: "off" });
+  });
+});
+
+describe("storedSetting", () => {
+  it("returns undefined with no settings file and for an unset key", () => {
+    const cwd = makeTempDir();
+
+    expect(storedSetting(plainCtx(cwd), def, "color")).toBeUndefined();
+
+    seedSettings(cwd, '{"sound":"off"}');
+
+    expect(storedSetting(plainCtx(cwd), def, "color")).toBeUndefined();
+    expect(storedSetting(plainCtx(cwd), def, "sound")).toBe("off");
+  });
+
+  it("returns a stored value that is no longer a declared option", () => {
+    const cwd = makeTempDir();
+    seedSettings(cwd, '{"color":"chartreuse"}');
+
+    // The pair is what lets a caller tell a stale value from a real default.
+    expect(storedSetting(plainCtx(cwd), def, "color")).toBe("chartreuse");
+    expect(getSetting(plainCtx(cwd), def, "color")).toBe("red");
+  });
+
+  it("throws on an undeclared key", () => {
+    expect(() => storedSetting(plainCtx(makeTempDir()), def, "nope")).toThrow(
+      /unknown setting key/,
+    );
   });
 });
 
