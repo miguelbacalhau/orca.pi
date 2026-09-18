@@ -1,6 +1,7 @@
 Reusable core modules of the orca.pi extension, one per subdirectory. Application
 workflows live under `workflows/`, with reusable agent definitions under `agents/`.
-Core holds their shared primitives. This is not a Pi package directory and is never
+Core holds their shared primitives; views over those primitives, such as the git panel on
+`g`, live in `modes/`. This is not a Pi package directory and is never
 scanned by Pi: the root `index.ts` is the extension's only
 entry and wires each registering module explicitly, in a fixed order. A module
 that registers something with Pi has `core/<name>/index.ts` default-exporting

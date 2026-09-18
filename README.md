@@ -53,21 +53,6 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   A pull request is always resolved from the active worktree's branch, never from a stored pointer,
   and everything degrades to silence when `gh`, auth, or a GitHub `origin` is missing. Nothing here
   runs at startup.
-- `core/git` — press `g` in normal mode for the worktree list, active checkout's status, and
-  last ten commits in separate bordered sections above the input, which keeps its draft.
-  A colored `*` marks the active worktree; worktree names and branches use distinct colors.
-  The view opens without selection: `w` focuses Worktrees and selects the active checkout;
-  `j`/`k` or arrows move, and Enter
-  switches. `d` sets default, `x` removes, and `m` merges the selection into the active
-  checkout. `a` adds, `c` commits, and `r` refreshes without needing a selection. Status
-  and Log always describe the active checkout. `esc` clears Worktrees focus, then leaves
-  git mode on a second press. Requires a bare-repo worktree layout.
-  When `core/github` can reach GitHub, each worktree row ends with its pull request: a
-  clickable number, the check verdict (or `↑n` while local commits are unpushed), and the
-  review decision, as the width allows. `Tab` swaps the Log box for a full-width Pull request
-  box with the selected worktree's unresolved review threads (the active checkout's when
-  nothing is selected); `A` includes resolved and bot threads, `o` opens that pull request in
-  the browser, and `p` refetches the index. Without GitHub the panel is exactly the one above.
 - `core/workflow` — typed workflows: `declarePhase()`, `implementPhase()`, `defineWorkflow()`,
   and `runWorkflow()` for strictly typed, programmatic orchestration in TypeScript, with phase
   contracts validated at every boundary, a per-run journal and sidecar under `.pi/workflows/`,
@@ -83,6 +68,28 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   to unoccupied branches, with durable intent, recoverable receipts, and separate cleanup results.
   Checked-out targets are refused. `bun run demo:execution` exercises all three primitives.
 
+## Modes
+
+Modal-editor modes live in [`modes/`](modes/README.md), one per subdirectory, as the layer
+above workflows: a mode is a view entered from normal mode that draws a panel over core and
+workflow primitives and owns no command, tool, or store of its own.
+
+- `modes/git` — press `g` in normal mode for the worktree list, active checkout's status, and
+  last ten commits in separate bordered sections above the input, which keeps its draft.
+  A colored `*` marks the active worktree; worktree names and branches use distinct colors.
+  The view opens without selection: `w` focuses Worktrees and selects the active checkout;
+  `j`/`k` or arrows move, and Enter
+  switches. `d` sets default, `x` removes, and `m` merges the selection into the active
+  checkout. `a` adds, `c` commits, and `r` refreshes without needing a selection. Status
+  and Log always describe the active checkout. `esc` clears Worktrees focus, then leaves
+  git mode on a second press. Requires a bare-repo worktree layout.
+  When `core/github` can reach GitHub, each worktree row ends with its pull request: a
+  clickable number, the check verdict (or `↑n` while local commits are unpushed), and the
+  review decision, as the width allows. `Tab` swaps the Log box for a full-width Pull request
+  box with the selected worktree's unresolved review threads (the active checkout's when
+  nothing is selected); `A` includes resolved and bot threads, `o` opens that pull request in
+  the browser, and `p` refetches the index. Without GitHub the panel is exactly the one above.
+
 Application workflows live in [`workflows/`](workflows/README.md). The
 [`Orca` workflow](workflows/orca/README.md) registers `/orca` — with the verbs `new`,
 `list`, `status`, `retry`, and `archive`, and `:orca` as its modal alias — for research,
@@ -92,8 +99,8 @@ live in [`agents/`](agents/README.md), one definition per file, and can be spawn
 The root `index.ts` is the extension's only entry. It imports the wiring function of every core
 module that registers something with Pi (`core/<name>/index.ts`, a default export
 `(pi: ExtensionAPI) => void`) and calls each one explicitly, in a fixed order: `subagents` first,
-then `worktree`, `github`, `git`, `footer`, the Orca workflow, and `modal` last. There is no runtime
-discovery of `core/*` or `workflows/*`. Pure library modules have no `index.ts`
+then `worktree`, `github`, `footer`, the Orca workflow, the `git` mode, and `modal` last. There is
+no runtime discovery of `core/*`, `workflows/*`, or `modes/*`. Pure library modules have no `index.ts`
 and appear nowhere in the entry. Apart from those wiring imports in the root entry, every module —
 library or not — is reached from outside itself only through its `core/<name>/api.ts`, imported by
 relative path with an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`); a module's
@@ -101,8 +108,8 @@ own tests are inside the boundary and import its internals directly.
 
 Tests live under `tests/`, mirroring the source tree: `tests/core/<name>/*.test.ts` for a core
 module, `tests/workflows/<name>/*.test.ts` for an application workflow,
-`tests/demo/<name>/index.test.ts` for a demo harness, and `tests/index.test.ts` pinning the
-wiring order.
+`tests/modes/<name>/*.test.ts` for a mode, `tests/demo/<name>/index.test.ts` for a demo harness,
+and `tests/index.test.ts` pinning the wiring order.
 
 ## Adding a core module
 
@@ -112,6 +119,11 @@ wiring order.
   `AGENTS.md` — and extend `tests/index.test.ts`'s expected call log. Nothing else changes.
 - A pure library module: create `core/<name>/` with an `api.ts` and no `index.ts`. The root entry
   is not touched at all.
+- A mode: create `modes/<name>/` with an `index.ts` default-exporting `(pi: ExtensionAPI) => void`
+  that registers the mode inside `session_start` through `core/modal/api.ts`, then add one
+  import-and-call line to the root `index.ts` after the last workflow and before `wireModal(pi)`,
+  and extend `tests/index.test.ts`'s expected call log. No `api.ts` unless something outside the
+  mode consumes one.
 
 Either way the module is typechecked, linted, and test-collected with zero edits to
 `package.json`, `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any workflow file. The same

@@ -30,7 +30,7 @@ directory and then starts pi *there*:
 ```
 
 pi runs with `--no-extensions` (the repository's own extension stays out) and
-four explicit `-e` loads: `core/worktree/index.ts`, `core/git/index.ts`, `core/modal/index.ts` for
+four explicit `-e` loads: `core/worktree/index.ts`, `modes/git/index.ts`, `core/modal/index.ts` for
 the `:wt` alias, and this harness. Sessions are real, because the switch is a
 session replacement, so they land under your normal `~/.pi/agent/sessions/`
 partitioned by the scratch paths; when pi exits the launcher deletes the
@@ -40,7 +40,7 @@ it removed. Nothing else in `~/.pi` is touched. Auth is your usual auth, so
 
 ## Git mode
 
-The launcher loads `core/git`, the same git mode shipped by the root extension
+The launcher loads `modes/git`, the same git mode shipped by the root extension
 and available through `bun run demo:full`. Press `g` in normal mode:
 three bordered sections appear above the input, which stays visible with its
 draft: Worktrees on the left,
@@ -68,7 +68,7 @@ again. An unborn branch shows its status and “no commits”.
 
 Every action pops back to normal mode first so the command's own
 notifications and dialogs are visible. The panel is read when the mode opens
-and on `r`, through a host `core/git` installs on a `globalThis` anchor at
+and on `r`, through a host `modes/git` installs on a `globalThis` anchor at
 each interactive session start: the modal registry outlives a worktree switch, so the mode
 registered by the first evaluation keeps working in the re-imported instance.
 The panel occupies its own rows above the input; the `GIT` mode box stays beside
