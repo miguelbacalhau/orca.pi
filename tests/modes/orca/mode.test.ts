@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModeContext } from "../../../core/modal/api.ts";
 import {
@@ -10,8 +14,10 @@ import {
   type OrcaPanel,
   orcaModeHost,
   type RunState,
+  readPanel,
   readTail,
 } from "../../../modes/orca/mode.ts";
+import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
 import { agents, NOW, panel, RUN_ID, runList, state } from "./fixture.ts";
 
 const theme = {
@@ -425,6 +431,31 @@ describe("empty state and lifecycle", () => {
     await t.enter();
     expect(t.notify).toHaveBeenCalledWith("Error: boom", "error");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    expect(t.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("offers the conversion in a conventional checkout and dispatches nothing outside a repository", async () => {
+    const convertible = setup({ runs: [], convertible: true });
+    await convertible.enter();
+    expect(convertible.dispatch).toHaveBeenCalledExactlyOnceWith(
+      "/worktree init",
+    );
+    expect(convertible.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
+    expect(convertible.notify).not.toHaveBeenCalled();
+    expect(convertible.subscribe).not.toHaveBeenCalled();
+    expect(convertible.render()).toBe("loading…");
+
+    const outside = setup();
+    outside.readPanel.mockRejectedValue(
+      new Error("not inside a git repository"),
+    );
+    await outside.enter();
+    expect(outside.dispatch).not.toHaveBeenCalled();
+    expect(outside.notify).toHaveBeenCalledWith(
+      "Error: not inside a git repository",
+      "error",
+    );
+    expect(outside.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
   });
 
   for (const event of ["refresh", "exit", "reentry", "session"] as const) {
@@ -499,5 +530,33 @@ describe("readTail", () => {
     const tail = await readTail(file, 5000);
     expect(tail.length).toBeLessThan(5000);
     expect(tail[0]).toMatch(/^line \d+$/);
+  });
+});
+
+describe("readPanel outside the layout", () => {
+  const pi = exec as unknown as ExtensionAPI;
+  const ctxFor = (cwd: string) => ({ cwd }) as ExtensionContext;
+
+  it("reads a conventional checkout as convertible", async () => {
+    const repo = createConventionalRepo();
+    try {
+      expect(await readPanel(pi, ctxFor(repo.root))).toEqual({
+        runs: [],
+        convertible: true,
+      });
+    } finally {
+      repo.cleanup();
+    }
+  });
+
+  it("throws the reason outside a repository", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-nogit-"));
+    try {
+      await expect(readPanel(pi, ctxFor(dir))).rejects.toThrow(
+        "not inside a git repository",
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

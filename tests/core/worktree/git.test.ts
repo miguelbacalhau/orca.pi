@@ -62,6 +62,7 @@ describe("locateRepo", () => {
       expect(await locateRepo(exec, dir)).toEqual({
         kind: "none",
         reason: "not inside a git repository",
+        convertible: false,
       });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -83,6 +84,7 @@ describe("locateRepo", () => {
             kind: "none",
             reason:
               "not a bare-repository worktree layout; run /worktree init to convert it",
+            convertible: true,
           });
         }
       } finally {
@@ -105,6 +107,7 @@ describe("locateRepo", () => {
       expect(location.kind).toBe("none");
       if (location.kind === "none") {
         expect(location.reason).toContain("extensions.worktreeConfig");
+        expect(location.convertible).toBe(false);
       }
     } finally {
       git(

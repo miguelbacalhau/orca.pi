@@ -100,11 +100,19 @@ export async function locateRepo(
     { cwd },
   );
   if (probe.code !== 0) {
-    return { kind: "none", reason: "not inside a git repository" };
+    return {
+      kind: "none",
+      reason: "not inside a git repository",
+      convertible: false,
+    };
   }
   const [commonDirLine, isBareLine] = probe.stdout.trim().split("\n");
   if (commonDirLine === undefined || isBareLine === undefined) {
-    return { kind: "none", reason: "unexpected git rev-parse output" };
+    return {
+      kind: "none",
+      reason: "unexpected git rev-parse output",
+      convertible: false,
+    };
   }
   const commonDir = path.resolve(cwd, commonDirLine);
   const root = path.dirname(commonDir);
@@ -118,6 +126,7 @@ export async function locateRepo(
       kind: "none",
       reason:
         "not a bare-repository worktree layout; run /worktree init to convert it",
+      convertible: true,
     };
   }
   if (
@@ -130,6 +139,7 @@ export async function locateRepo(
       kind: "none",
       reason:
         "extensions.worktreeConfig is enabled, so worktrees do not share one config",
+      convertible: false,
     };
   }
 

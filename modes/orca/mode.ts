@@ -8,7 +8,7 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import type { ModeContext, ModeDefinition } from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import { type AgentMetadata, listAgents } from "../../core/subagents/api.ts";
-import { worktrees } from "../../core/worktree/api.ts";
+import { locateRepo, worktrees } from "../../core/worktree/api.ts";
 import {
   activeRun,
   type Manifest,
@@ -64,6 +64,11 @@ export interface OrcaPanel {
   run?: RunPanel;
   /** The selectable runs, drawn instead of a run while none is selected. */
   runs: PickItem[];
+  /**
+   * The session is in a conventional checkout rather than the bare layout,
+   * so there is nothing to draw and `/worktree init` could convert it.
+   */
+  convertible?: boolean;
 }
 
 /**
@@ -113,13 +118,19 @@ export function orcaModeHost(): OrcaModeHost {
  * Reads the selected run through the workflow's api: the manifest the
  * session branch names, its projection, its base worktree resolved against
  * the `worktrees` store, and its agent sidecars. Without a selected run it
- * reads the same attention-first list the picker offers. Everything here
- * already exists on disk or in a store; nothing is written.
+ * reads the same attention-first list the picker offers. A conventional
+ * checkout reads as convertible instead of failing, so the mode can offer
+ * the conversion; anywhere else outside the layout throws the reason.
+ * Everything here already exists on disk or in a store; nothing is written.
  */
 export async function readPanel(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
 ): Promise<OrcaPanel> {
+  const location = await locateRepo(pi, ctx.cwd);
+  if (location.kind === "none" && location.convertible) {
+    return { runs: [], convertible: true };
+  }
   const repo = await repository(pi, ctx.cwd);
   const manifest = activeRun(ctx, repo);
   if (manifest === undefined) return { runs: runChoices(repo) };
@@ -172,7 +183,9 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * agent's transcript tail. The panel is read when the mode opens and on
  * `r`; between reads it follows the `progress` store the workflow publishes
  * at one hertz or better, keeping the last entry it saw when a publish
- * omits the run. Without a selected run it lists the runs instead. Keys
+ * omits the run. Without a selected run it lists the runs instead; in a
+ * conventional checkout it sends `/worktree init` and leaves, so the verb's
+ * confirm is the offer to convert. Keys
  * that act turn into `/orca …` and `/worktree …` lines sent through the
  * host, and the mode pops back to normal so the command's own dialogs and
  * notifications are visible. It never runs git, reads a directory on a
@@ -313,6 +326,13 @@ export function createOrcaMode(
       .readPanel(mode.ctx)
       .then((next) => {
         if (!isCurrent()) return;
+        if (next.convertible) {
+          // The verb's own before/after confirm is the prompt: consent stays
+          // in one place, and declining leaves the checkout untouched.
+          host.dispatch("/worktree init");
+          mode.switchTo("normal");
+          return;
+        }
         panel = next;
         settle();
         if (next.run === undefined) {

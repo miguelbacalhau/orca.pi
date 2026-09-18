@@ -43,6 +43,8 @@ export type RepoLocation =
       /** Not in a bare-repo layout: an ordinary repository, or no repository. */
       kind: "none";
       reason: string;
+      /** Inside a conventional checkout that `/worktree init` could convert. */
+      convertible: boolean;
     };
 
 /** The read model: everything the UI and the orchestration primitives render or resolve against. */
