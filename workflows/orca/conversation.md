@@ -32,10 +32,15 @@ revision. Restate the final brief and incorporate corrections.
 
 Before launch, establish the base ref, fresh `feature/<slug>` deliverable, per-stage
 provider/model and thinking choices, independent reviewer, integration and final
-checks, dependency setup/cleanup policy and limits. Preserve explicitly selected
-reviewers; do not substitute unavailable ones. Defaults: concurrency 2, two repair
-rounds, two total attempts per stage and two publication attempts. Models use exact
-`provider/id` values. Checks use executables and argument arrays, unique IDs and
+checks, dependency setup/cleanup policy and limits. The per-stage models default to
+`defaults.models` in the context, the table the user chose with `/orca config`
+resolved against this session; propose that table without asking and change an entry
+only when the user asks. `defaults.modelFallbacks` names rows whose stored choice is
+no longer available; mention them. The launch dialog remains the single binding
+approval of whatever table is sent. Preserve explicitly selected reviewers; do not
+substitute unavailable ones. Defaults: concurrency 2, two repair rounds, two total
+attempts per stage and two publication attempts. Models use exact `provider/id`
+values. Checks use executables and argument arrays, unique IDs and
 millisecond timeouts. Setup/cleanup must be repeatable; verification candidates must
 remain unchanged. Keep dependencies, outputs and credentials outside tracked changes,
 untracked candidate leftovers and review artifacts. Ask about missing prerequisites.

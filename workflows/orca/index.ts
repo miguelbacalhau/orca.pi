@@ -26,7 +26,7 @@ import {
 } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
-import { availableModels } from "./config.ts";
+import { availableModels, resolveModels } from "./config.ts";
 import {
   contentSchema,
   identifier,
@@ -198,6 +198,7 @@ export default function orcaExtension(
   };
   const snapshot = (ctx: ExtensionContext, repo: Repository) => {
     const active = activeRun(ctx, repo);
+    const configured = resolveModels(ctx, repo);
     return {
       repository: repo,
       activeRun: active
@@ -217,6 +218,10 @@ export default function orcaExtension(
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       thinking: ctx.thinkingLevel,
       defaults: {
+        // The per-stage table /orca config chose, resolved against this
+        // session; the launch dialog still pins whatever the interview sends.
+        models: configured.models,
+        modelFallbacks: configured.fallbacks,
         concurrency: 2,
         repairRounds: 2,
         agentAttempts: 2,
@@ -562,6 +567,9 @@ export default function orcaExtension(
       let detail = "";
       let status: "completed" | "failed" = "failed";
       const cwd = path.join(repo.root, `orca-research-${id("snapshot")}`);
+      // Research runs before any manifest exists, so it takes the configured
+      // research model rather than inheriting the session's.
+      const research = resolveModels(ctx, repo).models.research;
       try {
         commit = await integrationGit(
           { exec: scopedExec(scope) },
@@ -583,6 +591,10 @@ export default function orcaExtension(
               prompt: brief.content.outcome,
               cwd,
               storageRoot: path.join(directory, "agents"),
+              ...(research.model === null ? {} : { model: research.model }),
+              ...(research.thinking === null
+                ? {}
+                : { thinking: research.thinking }),
               tools: readTools,
               noExtensions: true,
               approve: true,

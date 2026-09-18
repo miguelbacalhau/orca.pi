@@ -88,6 +88,15 @@ keeps the selected run and its execution intact. Research output and meaningful
 interview revisions are saved for restoration. Context messages and tool results
 render compact summaries while retaining full structured data for the main agent.
 
+The `/orca config` table is where the interview's model proposal comes from: the
+context snapshot's `defaults.models` carries it, resolved against the session that
+loads the context, and `defaults.modelFallbacks` names the rows that fell back.
+Pre-launch research spawns its agent on the table's `research` entry rather than on
+the session's model. Nothing else reads the settings: a run's manifest pins the exact
+`options.models` the launch dialog approved, and running, blocked, and completed runs,
+investigation and retry included, keep reading that manifest whatever the settings
+file says afterwards.
+
 Finishing the interview establishes the exact brief revision, base, models/thinking,
 reviewer, checks, environment policy and limits. One extension-owned launch approval
 binds them all. Declining keeps the preparation unfinished and creates no brief or

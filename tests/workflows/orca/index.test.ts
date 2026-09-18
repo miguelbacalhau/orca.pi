@@ -348,6 +348,61 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("carries the configured table in the context snapshot and spawns research on its research entry", async () => {
+    const agent = vi.fn<StageRunner>(async (request) => research(request));
+    const h = await harness(agent as StageRunner);
+    try {
+      await h.orca("config", "default fake/other low");
+      await h.orca("config", "research fake/model high");
+      const context = data(await h.call("orca_context", {}));
+      expect(context.defaults.models.research).toEqual({
+        model: "fake/model",
+        thinking: "high",
+      });
+      expect(context.defaults.models.implement).toEqual({
+        model: "fake/other",
+        thinking: "low",
+      });
+      expect(context.defaults.modelFallbacks).toEqual([]);
+      expect(context.model).toBe("fake/model");
+      await prepare(h);
+      expect(agent).toHaveBeenCalledOnce();
+      expect(agent.mock.calls[0][0].options).toMatchObject({
+        model: "fake/model",
+        thinking: "high",
+      });
+      // The context message /orca new sends carries the same table.
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
+        '"modelFallbacks": []',
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+  it("lets research inherit the session when nothing is configured", async () => {
+    const agent = vi.fn<StageRunner>(async (request) => research(request));
+    const h = await harness(agent as StageRunner);
+    try {
+      await prepare(h);
+      // Session model and thinking are the fixture's: passing them through
+      // is the same as inheriting, and the spawn option stays explicit.
+      expect(agent.mock.calls[0][0].options).toMatchObject({
+        model: "fake/model",
+        thinking: "off",
+      });
+      Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
+      await h.orca("new", "Another idea");
+      const prep = currentPreparation(h.ctx, h.repo);
+      await h.call("orca_research", { preparationId: prep?.id });
+      expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
+      expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
+      expect(
+        data(await h.call("orca_context", {})).defaults.models.spec,
+      ).toEqual({ model: null, thinking: null });
+    } finally {
+      await h.stop();
+    }
+  });
   it("opens the models menu for a bare /orca config and prints the table on close", async () => {
     const h = await harness();
     try {
