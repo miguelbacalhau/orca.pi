@@ -234,4 +234,20 @@ export async function commit(
 
 export { reserveUnoccupiedTarget } from "./access.ts";
 export { locateRepo } from "./git.ts";
+export type {
+  CheckoutInspection,
+  CheckoutReport,
+  CloneResult,
+  ConversionResult,
+  Leftovers,
+} from "./init.ts";
+export {
+  cleanupConversion,
+  cloneBare,
+  cloneTarget,
+  convertToBare,
+  inspectCheckout,
+  leftovers,
+  repositoryNameFromUrl,
+} from "./init.ts";
 export { integrationGit } from "./integration-git.ts";

@@ -19,7 +19,7 @@ export const AUTO_SWITCH_KEY = "orca.worktree.autoSwitch";
 /** `git config --get` exits 1 for an unset key; anything higher is a real failure. */
 const CONFIG_UNSET = 1;
 
-class GitError extends Error {
+export class GitError extends Error {
   constructor(args: string[], result: { stderr: string; code: number }) {
     const detail = result.stderr.trim();
     super(
@@ -30,7 +30,11 @@ class GitError extends Error {
 }
 
 /** Runs git and returns trimmed stdout; throws on a non-zero exit. */
-async function git(exec: Exec, cwd: string, args: string[]): Promise<string> {
+export async function git(
+  exec: Exec,
+  cwd: string,
+  args: string[],
+): Promise<string> {
   const result = await exec.exec("git", args, { cwd });
   if (result.code !== 0) {
     throw new GitError(args, result);

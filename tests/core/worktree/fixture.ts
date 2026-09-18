@@ -113,3 +113,36 @@ export function createAgentDir(): { dir: string; cleanup(): void } {
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
 }
+
+export interface ConventionalRepo {
+  /** The checkout's top level. */
+  root: string;
+  /** Relative paths of the untracked entries, ignored one included. */
+  untracked: string[];
+  cleanup(): void;
+}
+
+/**
+ * An ordinary checkout on `main` with a tracked README and `.gitignore`,
+ * an untracked file, an ignored file, and a nested untracked path with a
+ * space in its name: what `/worktree init` converts.
+ */
+export function createConventionalRepo(branch = "main"): ConventionalRepo {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-plain-")),
+  );
+  git(root, "init", "-q", "-b", branch);
+  fs.writeFileSync(path.join(root, ".gitignore"), "*.log\n");
+  fs.mkdirSync(path.join(root, "src"));
+  fs.writeFileSync(path.join(root, "src", "index.ts"), "export {};\n");
+  commitFile(root, "README.md", "# plain\n", "initial");
+  fs.writeFileSync(path.join(root, "notes.txt"), "untracked\n");
+  fs.writeFileSync(path.join(root, "debug.log"), "ignored\n");
+  fs.mkdirSync(path.join(root, "scratch", "my notes"), { recursive: true });
+  fs.writeFileSync(path.join(root, "scratch", "my notes", "todo.txt"), "x\n");
+  return {
+    root,
+    untracked: ["debug.log", "notes.txt", "scratch/my notes/todo.txt"],
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
