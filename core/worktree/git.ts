@@ -114,7 +114,11 @@ export async function locateRepo(
     false,
   );
   if (!bare) {
-    return { kind: "none", reason: "not a bare-repository worktree layout" };
+    return {
+      kind: "none",
+      reason:
+        "not a bare-repository worktree layout; run /worktree init to convert it",
+    };
   }
   if (
     gitBoolean(

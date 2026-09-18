@@ -78,8 +78,13 @@ describe("locateRepo", () => {
       const linked = path.join(dir, "..", `${path.basename(dir)}-linked`);
       git(dir, "worktree", "add", "-q", linked, "-b", "other");
       try {
-        expect((await locateRepo(exec, dir)).kind).toBe("none");
-        expect((await locateRepo(exec, linked)).kind).toBe("none");
+        for (const cwd of [dir, linked]) {
+          expect(await locateRepo(exec, cwd)).toEqual({
+            kind: "none",
+            reason:
+              "not a bare-repository worktree layout; run /worktree init to convert it",
+          });
+        }
       } finally {
         git(dir, "worktree", "remove", "--force", linked);
       }
