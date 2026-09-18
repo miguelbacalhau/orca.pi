@@ -2,7 +2,8 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { GitPanel } from "../../../core/git/mode.ts";
-import { renderPanel } from "../../../core/git/panel.ts";
+import { type PanelView, renderPanel } from "../../../core/git/panel.ts";
+import { detail, index, thread } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {
   const fg = vi.fn((_role: string, text: string) =>
@@ -191,6 +192,191 @@ describe("git sections", () => {
           /Worktrees.*Status/,
         );
         expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
+      }
+    },
+  );
+});
+
+describe("the pull-request cell", () => {
+  /** The row as the terminal shows it, with the link escapes taken out. */
+  const row = (view: PanelView, width: number, name = "feature") => {
+    const { theme } = themeWithSpies();
+    return stripTerminalSequences(
+      renderPanel(panel, view, width, theme).find((line) =>
+        line.includes(` ${name}`),
+      ) ?? "",
+    );
+  };
+
+  it("is blank with no index, a dim ellipsis while one is in flight", () => {
+    expect(row(overview, 100)).not.toContain("#");
+    expect(row({ ...overview, prsPending: true }, 100)).toContain("…");
+    // The worktree with no pull request never gets a placeholder once the
+    // index has landed.
+    expect(row({ ...overview, prs: index() }, 100, "main")).not.toContain("#");
+    expect(row({ ...overview, prs: index() }, 100, "main")).not.toContain("…");
+  });
+
+  it("shows the number and verdict, and the decision when the width allows", () => {
+    expect(row({ ...overview, prs: index() }, 100)).toContain(
+      "#128 ✓ ●approved",
+    );
+    const narrow = row({ ...overview, prs: index() }, 70);
+    expect(narrow).toContain("#128 ✓");
+    expect(narrow).not.toContain("approved");
+    // Below four columns the cell is dropped, not stubbed.
+    expect(row({ ...overview, prs: index() }, 60)).not.toContain("#");
+  });
+
+  it("replaces the verdict with an ahead marker when the head is unpushed", () => {
+    expect(row({ ...overview, prs: index(2) }, 100)).toContain("#128 ↑2");
+    expect(row({ ...overview, prs: index(-1) }, 100)).toContain("#128 ↑?");
+  });
+
+  it("wraps the number in an OSC 8 hyperlink and dims a draft", () => {
+    const { theme, fg } = themeWithSpies();
+    const lines = renderPanel(
+      panel,
+      { ...overview, prs: index(0, { isDraft: true }) },
+      100,
+      theme,
+    );
+    const link =
+      "\x1b]8;;https://github.com/o/r/pull/128\x1b\\#128\x1b]8;;\x1b\\";
+    expect(lines.some((line) => line.includes(link))).toBe(true);
+    expect(fg).toHaveBeenCalledWith("dim", link);
+  });
+});
+
+describe("the review band", () => {
+  const banded: PanelView = {
+    focused: true,
+    selectedPath: "/r/feature",
+    band: "pr",
+    prs: index(),
+  };
+
+  it("replaces the log with a full-width box under the columns", () => {
+    const { theme, fg } = themeWithSpies();
+    const lines = renderPanel(
+      panel,
+      { ...banded, detail: detail() },
+      100,
+      theme,
+    );
+    expect(lines[0]).toMatch(/^┌ Worktrees .*┐ ┌ Status .*┐$/);
+    expect(fg).not.toHaveBeenCalledWith("mdHeading", " Log ");
+    const box = lines.findIndex((line) => line.startsWith("┌ Pull request"));
+    expect(box).toBeGreaterThan(0);
+    expect(lines[box - 1]).toMatch(/^└.*┘ └.*┘$/);
+    expect(lines.at(-1)).toMatch(/^└─+┘$/);
+    const text = lines.slice(box).join("\n");
+    expect(text).toContain("#128 feat: add auth");
+    expect(text).toContain("feature/x → main");
+    expect(text).toContain("src/auth.ts");
+    expect(text).toContain("@@ -40,6 +40,9 @@");
+    expect(text).toContain(":42  bob");
+    expect(text).toContain("Handle the null case here.");
+    expect(text).toContain("Reviews");
+    expect(text).toContain("bob  changes-requested");
+  });
+
+  it("describes the active checkout when nothing is selected", () => {
+    const { theme } = themeWithSpies();
+    // `main` is active and has no pull request.
+    expect(
+      renderPanel(
+        panel,
+        { focused: false, band: "pr", prs: index() },
+        100,
+        theme,
+      ).join("\n"),
+    ).toContain("No pull request for this worktree");
+    const active = {
+      ...panel,
+      snapshot: { ...panel.snapshot, active: "/r/feature" },
+    } as GitPanel;
+    expect(
+      renderPanel(
+        active,
+        { focused: false, band: "pr", prs: index(), detail: detail() },
+        100,
+        theme,
+      ).join("\n"),
+    ).toContain("#128 feat: add auth");
+  });
+
+  it("waits for the detail, and says when GitHub has more than one page", () => {
+    const { theme } = themeWithSpies();
+    expect(renderPanel(panel, banded, 100, theme).join("\n")).toContain(
+      "│ loading…",
+    );
+    expect(
+      renderPanel(
+        panel,
+        { ...banded, detail: detail({ truncated: true }) },
+        100,
+        theme,
+      ).join("\n"),
+    ).toContain("more on GitHub than one page shows");
+  });
+
+  it("hides resolved and bot threads until A, and counts what it hid", () => {
+    const { theme } = themeWithSpies();
+    const hidden = detail({
+      threads: [
+        thread({ id: "T_2", isResolved: true }),
+        thread({
+          id: "T_3",
+          path: "src/bot.ts",
+          comments: [
+            {
+              author: "dependabot[bot]",
+              isBot: true,
+              body: "Bumped.",
+              createdAt: "2026-09-01T00:00:00Z",
+              url: "https://github.com/o/r/pull/128#discussion_r2",
+            },
+          ],
+        }),
+      ],
+    });
+    const quiet = renderPanel(
+      panel,
+      { ...banded, detail: hidden },
+      100,
+      theme,
+    ).join("\n");
+    expect(quiet).toContain("No unresolved review threads");
+    expect(quiet).toContain("2 resolved or from bots (A to show)");
+    const loud = renderPanel(
+      panel,
+      { ...banded, detail: hidden, showAll: true },
+      100,
+      theme,
+    ).join("\n");
+    // `A` must unhide both kinds. Showing bots while resolved threads stay
+    // invisible is what makes the key look broken.
+    expect(loud).toContain("src/bot.ts");
+    expect(loud).toContain("src/auth.ts");
+    expect(loud).not.toContain("(A to show)");
+  });
+
+  it.each([0, 4, 30, 60, 80, 120])(
+    "keeps every line inside %i columns, links and colours included",
+    (width) => {
+      const { theme } = themeWithSpies(true);
+      for (const view of [
+        { ...overview, prs: index(3) },
+        { ...banded, detail: detail() },
+      ]) {
+        const lines = renderPanel(panel, view, width, theme);
+        expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+        if (width >= 60) {
+          expect(lines.every((line) => visibleWidth(line) === width)).toBe(
+            true,
+          );
+        }
       }
     },
   );

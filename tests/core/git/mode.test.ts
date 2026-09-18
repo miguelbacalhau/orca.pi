@@ -1,13 +1,16 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createGitMode,
   type GitModeHost,
   type GitPanel,
   gitModeHost,
+  type PullRequestIndex,
 } from "../../../core/git/mode.ts";
 import type { ModeContext } from "../../../core/modal/api.ts";
 import type { WorktreeSnapshot } from "../../../core/worktree/api.ts";
+import { detail, index } from "./fixture.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -43,10 +46,17 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
-function setup() {
+function setup(prs: PullRequestIndex | undefined = undefined) {
   const dispatch = vi.fn();
   const readPanel = vi.fn(async () => panel);
-  let host: GitModeHost = { dispatch, readPanel };
+  const readPullRequests = vi.fn(async (_opts?: { force?: boolean }) => prs);
+  /** Every signal handed to `readDetail`, for the abort assertions. */
+  const signals: AbortSignal[] = [];
+  const readDetail = vi.fn(async (number: number, signal: AbortSignal) => {
+    signals.push(signal);
+    return detail({ number });
+  });
+  let host: GitModeHost = { dispatch, readPanel, readPullRequests, readDetail };
   const def = createGitMode(() => host);
   const notify = vi.fn();
   const input = vi.fn(async () => " topic/new ");
@@ -75,10 +85,13 @@ function setup() {
     enter,
     dispatch,
     readPanel,
+    readPullRequests,
+    readDetail,
+    signals,
     notify,
     input,
     replaceHost: () => {
-      host = { dispatch, readPanel };
+      host = { dispatch, readPanel, readPullRequests, readDetail };
     },
   };
 }
@@ -104,7 +117,7 @@ describe("git focus and actions", () => {
       "m",
       "s",
       "l",
-      "\t",
+      "o",
     ])
       t.send(key);
     expect(t.render()).not.toContain("›");
@@ -325,5 +338,198 @@ describe("refresh and lifecycle", () => {
     await t.enter();
     expect(t.notify).toHaveBeenCalledWith("Error: boom", "error");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+  });
+});
+
+describe("pull requests", () => {
+  /** #128 on `feature-x`, whose branch this file names after the worktree. */
+  const prIndex = () => index(0, { branch: "feature-x" });
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** Lets host promises and zero-delay timers settle without the debounce. */
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    // The index follows the panel through two promise hops; drain them.
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+  };
+  const open = async (t: ReturnType<typeof setup>) => {
+    t.def.onEnter?.(t.mode);
+    await settle();
+  };
+  const row = (t: ReturnType<typeof setup>, name: string) =>
+    stripTerminalSequences(
+      t.def
+        .renderAbove?.(100, theme)
+        .find((line) => line.includes(` ${name}`)) ?? "",
+    );
+
+  it("lays the index over the rows once it lands, and again on p", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    expect(row(t, "feature-x")).toContain("#128 ✓ ●approved");
+    expect(row(t, "main")).not.toContain("#");
+    expect(t.readPullRequests).toHaveBeenCalledExactlyOnceWith({
+      force: false,
+    });
+    t.send("p");
+    expect(t.readPullRequests).toHaveBeenLastCalledWith({ force: true });
+    await settle();
+    expect(row(t, "feature-x")).toContain("#128");
+  });
+
+  it("stays exactly as it was when GitHub is unavailable", async () => {
+    const t = setup(undefined);
+    await open(t);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(t.render()).not.toContain("#");
+    expect(t.render()).toContain("Log");
+    expect(t.readDetail).not.toHaveBeenCalled();
+    expect(t.notify).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+  });
+
+  it.each(["empty", "throwing"])(
+    "clears stale cells when a refresh comes back %s",
+    async (outcome) => {
+      const t = setup(prIndex());
+      await open(t);
+      expect(row(t, "feature-x")).toContain("#128");
+      // GitHub went away between refreshes: the panel must fall back to what
+      // it renders without the feature, not keep last minute's columns beside
+      // this minute's local rows.
+      if (outcome === "empty")
+        t.readPullRequests.mockResolvedValueOnce(undefined);
+      else
+        t.readPullRequests.mockRejectedValueOnce(new Error("connection reset"));
+      t.send("p");
+      await settle();
+      expect(row(t, "feature-x")).not.toContain("#128");
+      expect(t.notify).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets only the newest of two index loads land", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    const release: Array<(value: PullRequestIndex | undefined) => void> = [];
+    t.readPullRequests.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release.push(resolve);
+        }),
+    );
+    t.send("p");
+    t.send("p");
+    release[1]?.(prIndex());
+    await settle();
+    release[0]?.(undefined);
+    await settle();
+    // The stale `undefined` must not wipe the newer index.
+    expect(row(t, "feature-x")).toContain("#128");
+  });
+
+  it("fires nothing after the mode is left mid-read", async () => {
+    const t = setup(prIndex());
+    const pending = deferred();
+    t.readPanel.mockReturnValueOnce(pending.promise);
+    t.def.onEnter?.(t.mode);
+    await settle();
+    t.send("c");
+    const renders = (t.mode.requestRender as ReturnType<typeof vi.fn>).mock
+      .calls.length;
+    pending.resolve(panel);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.readPullRequests).not.toHaveBeenCalled();
+    expect(t.readDetail).not.toHaveBeenCalled();
+    expect(
+      (t.mode.requestRender as ReturnType<typeof vi.fn>).mock.calls.length,
+    ).toBe(renders);
+  });
+
+  it("warms the active checkout's pull request only once the cursor settles", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.readDetail).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(t.readDetail).toHaveBeenCalledTimes(1);
+    expect(t.readDetail.mock.calls[0]?.[0]).toBe(128);
+    // Selecting the same row warms nothing new; six keypresses over two rows
+    // cost one warm, not six: only the row the cursor came to rest on is
+    // fetched, and it is the one whose detail was dropped on leaving it.
+    t.send("w");
+    for (let i = 0; i < 6; i++) t.send(i % 2 === 0 ? "j" : "k");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.readDetail).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(t.readDetail).toHaveBeenCalledTimes(2);
+  });
+
+  it("aborts a warm the cursor moved off, and a reset cancels a pending one", async () => {
+    const t = setup(prIndex());
+    t.readDetail.mockImplementation(
+      (number, signal) =>
+        new Promise((resolve) => {
+          t.signals.push(signal);
+          setTimeout(() => resolve(detail({ number })), 1000);
+        }),
+    );
+    await open(t);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(t.signals).toHaveLength(1);
+    expect(t.signals[0]?.aborted).toBe(false);
+    // Onto `main`, which has no pull request: the in-flight fetch is not
+    // merely ignored, it is cancelled through `ExecOptions.signal`.
+    t.send("w");
+    t.send("j");
+    expect(t.signals[0]?.aborted).toBe(true);
+    t.send("k");
+    await vi.advanceTimersByTimeAsync(100);
+    t.def.reset();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.signals).toHaveLength(1);
+  });
+
+  it("toggles the review band, the comment filter, and opens the subject row", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(t.render()).toContain("Log");
+    t.send("\t");
+    const banded = t.render();
+    expect(banded).toContain("Pull request");
+    expect(banded).toContain("src/auth.ts");
+    expect(banded).not.toContain("Log");
+    t.send("A");
+    expect(t.render()).toContain("Pull request");
+    // Unfocused, the subject is the active checkout.
+    t.send("o");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #128 web");
+    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+    // The band is a preference: it is still up on the next visit.
+    await open(t);
+    expect(t.render()).toContain("Pull request");
+    t.send("\t");
+    expect(t.render()).toContain("Log");
+  });
+
+  it("describes the selection when focused, and does nothing for a row without one", async () => {
+    const t = setup(prIndex());
+    await open(t);
+    t.send("\t");
+    t.send("w");
+    t.send("j");
+    expect(t.render()).toContain("No pull request for this worktree");
+    t.send("o");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Escape clears the selection, so the band goes back to the checkout.
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(t.render()).toContain("src/auth.ts");
   });
 });

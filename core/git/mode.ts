@@ -1,14 +1,43 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
+import {
+  countAhead,
+  ensureDetail,
+  type PullRequestDetail,
+  pullRequestFor,
+  refreshIndex,
+} from "../github/api.ts";
 import type { ModeContext, ModeDefinition } from "../modal/api.ts";
-import { refreshWorktrees, type WorktreeSnapshot } from "../worktree/api.ts";
-import { renderPanel } from "./panel.ts";
+import {
+  refreshWorktrees,
+  type WorktreeSnapshot,
+  worktrees,
+} from "../worktree/api.ts";
+import {
+  type Band,
+  type PullRequestIndex,
+  pullRequestOf,
+  renderPanel,
+} from "./panel.ts";
 
-export { renderPanel } from "./panel.ts";
+export {
+  type Band,
+  type PanelView,
+  type PullRequestIndex,
+  pullRequestOf,
+  renderPanel,
+} from "./panel.ts";
 
 /** How many commits the log section shows. */
 const LOG_DEPTH = 10;
+
+/**
+ * How long the cursor must sit still before the highlighted row's pull
+ * request is fetched. Holding `j` down the list must cost one call, not one
+ * per row, and the previous call is aborted rather than merely ignored.
+ */
+const WARM_DELAY_MS = 200;
 
 /** Everything the panel draws, read in one go when the mode opens or refreshes. */
 export interface GitPanel {
@@ -20,15 +49,25 @@ export interface GitPanel {
 }
 
 /**
- * What the mode needs from the world: a panel reader and a way to send a
- * `/worktree …` line into the session. A mode only holds the plain
- * `ExtensionContext`, which cannot send user messages, and the modal
- * registry outlives this module's evaluation (a worktree switch re-imports
- * every extension), so the registered mode reads a live host from a
- * `globalThis` anchor instead of closing over a `pi` that goes stale.
+ * What the mode needs from the world: the local reader, the two GitHub
+ * readers, and a way to send a `/worktree …` or `/pr …` line into the
+ * session. A mode only holds the plain `ExtensionContext`, which cannot send
+ * user messages, and the modal registry outlives this module's evaluation (a
+ * worktree switch re-imports every extension), so the registered mode reads
+ * a live host from a `globalThis` anchor instead of closing over a `pi` that
+ * goes stale.
  */
 export interface GitModeHost {
   readPanel(cwd: string): Promise<GitPanel>;
+  /** Undefined when GitHub is unavailable; the panel then draws without it. */
+  readPullRequests(opts?: {
+    force?: boolean;
+  }): Promise<PullRequestIndex | undefined>;
+  readDetail(
+    number: number,
+    signal: AbortSignal,
+    opts?: { force?: boolean },
+  ): Promise<PullRequestDetail | undefined>;
   dispatch(line: string): void;
 }
 
@@ -38,6 +77,9 @@ export function installGitModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, GitModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (cwd) => readPanel(pi, cwd),
+    readPullRequests: (opts) => readPullRequests(pi, opts),
+    readDetail: (number, signal, opts) =>
+      ensureDetail(pi, number, { ...opts, signal }),
     dispatch: (line) => {
       pi.sendUserMessage(line, { expandPromptTemplates: true });
     },
@@ -93,7 +135,11 @@ async function gitLog(pi: ExtensionAPI, cwd: string): Promise<string[]> {
   throw new Error(head.stderr.trim() || "git could not resolve HEAD");
 }
 
-/** Reads the snapshot through the module's api and the two per-worktree lists itself. */
+/**
+ * Reads the snapshot through the module's api and the two per-worktree lists
+ * itself. Local git only: the panel must draw before anything has spoken to
+ * GitHub, so the index arrives separately through `readPullRequests`.
+ */
 export async function readPanel(
   pi: ExtensionAPI,
   cwd: string,
@@ -110,11 +156,49 @@ export async function readPanel(
 }
 
 /**
+ * The pull-request index, joined to the checkouts by branch name. This is
+ * the only place that join happens: `core/worktree` never learns what a
+ * pull request is, and `core/github` resolves from the active worktree
+ * rather than from this panel's cursor. Undefined when GitHub is
+ * unavailable, which every caller treats as "draw the panel without it".
+ */
+export async function readPullRequests(
+  pi: ExtensionAPI,
+  opts: { force?: boolean } = {},
+): Promise<PullRequestIndex | undefined> {
+  const snapshot = worktrees.get();
+  if (snapshot === undefined) return undefined;
+  const prs = await refreshIndex(pi, snapshot.commonDir, opts);
+  if (prs === undefined) return undefined;
+
+  const ahead = new Map<number, number>();
+  await Promise.all(
+    snapshot.entries.map(async (entry) => {
+      if (entry.branch === undefined) return;
+      const pr = pullRequestFor(prs, entry.branch);
+      if (pr === undefined) return;
+      // The common case needs no process at all: the checkout is on the very
+      // commit the pull request points at.
+      ahead.set(
+        pr.number,
+        entry.head === pr.headOid
+          ? 0
+          : await countAhead(pi, entry.path, pr.headOid),
+      );
+    }),
+  );
+  return { prs, ahead };
+}
+
+/**
  * The `git` mode: entered with `g` from normal mode, it shows the panel above
- * the input and turns keys into `/worktree …` dispatches. The
- * panel is read when the mode opens and on `r`; every action pops back to
- * normal so the command's own notifications are visible. It never runs git
- * itself: the host does.
+ * the input and turns keys into `/worktree …` and `/pr …` dispatches. Local
+ * git is read when the mode opens and on `r`; the pull-request index lands
+ * on top of it whenever it arrives, and the highlighted row's review is
+ * warmed as the cursor settles. The rows draw immediately either way, and
+ * every GitHub failure is silent, because a panel that works without GitHub
+ * must keep working when GitHub does not. It never runs git or `gh` itself:
+ * the host does.
  */
 export function createGitMode(
   getHost: () => GitModeHost = gitModeHost,
@@ -123,20 +207,141 @@ export function createGitMode(
   let focused = false;
   let selectedPath: string | undefined;
   let request = 0;
+  let prs: PullRequestIndex | undefined;
+  let prsPending = false;
+  let detail: PullRequestDetail | undefined;
+  /** Bumped per index load, so a slow first `p` cannot overwrite a fast second. */
+  let indexLoad = 0;
+  let warmTimer: ReturnType<typeof setTimeout> | undefined;
+  let warming: AbortController | undefined;
+  // The band and the comment filter are preferences: they survive a visit.
+  let band: Band = "log";
+  let showAll = false;
+
+  const cancelWarm = (): void => {
+    clearTimeout(warmTimer);
+    warmTimer = undefined;
+    warming?.abort();
+    warming = undefined;
+  };
 
   // Also called by session_start: the registry outlives the editor and host.
   const reset = (): void => {
     request++;
+    cancelWarm();
     panel = undefined;
     focused = false;
     selectedPath = undefined;
+    prs = undefined;
+    prsPending = false;
+    detail = undefined;
   };
 
   /** Only the newest read in this visit and session may touch the view. */
-  const load = (mode: ModeContext): void => {
-    const current = ++request;
+  const guard = () => {
+    const current = request;
     const host = getHost();
-    const isCurrent = () => current === request && host === getHost();
+    return {
+      host,
+      isCurrent: () => current === request && host === getHost(),
+    };
+  };
+
+  const entries = () => panel?.snapshot?.entries ?? [];
+  const highlighted = () =>
+    focused
+      ? entries().find((entry) => entry.path === selectedPath)
+      : undefined;
+  /** The row the review band describes: the selection, else the active checkout. */
+  const subject = () =>
+    highlighted() ??
+    (focused
+      ? undefined
+      : entries().find((entry) => entry.path === panel?.snapshot?.active));
+  const subjectPr = () => {
+    const entry = subject();
+    return entry === undefined ? undefined : pullRequestOf(prs, entry);
+  };
+  const activeName = () => {
+    const active = panel?.snapshot?.active;
+    return active === undefined ? undefined : path.basename(active);
+  };
+
+  /**
+   * Warms the subject row's detail, debounced and cancelling whatever was
+   * in flight. A detail that lands for a row the cursor has left — or for a
+   * visit that has ended — is dropped: the store keeps it cached, so
+   * returning is free.
+   */
+  const warm = (mode: ModeContext): void => {
+    cancelWarm();
+    const pr = subjectPr();
+    if (pr === undefined) {
+      if (detail !== undefined) {
+        detail = undefined;
+        mode.requestRender();
+      }
+      return;
+    }
+    if (detail?.number === pr.number) return;
+    const { host, isCurrent } = guard();
+    warmTimer = setTimeout(() => {
+      warmTimer = undefined;
+      if (!isCurrent()) return;
+      const controller = new AbortController();
+      warming = controller;
+      host
+        .readDetail(pr.number, controller.signal)
+        .then((next) => {
+          if (controller.signal.aborted || !isCurrent()) return;
+          if (next !== undefined && subjectPr()?.number === pr.number) {
+            detail = next;
+            mode.requestRender();
+          }
+        })
+        .catch(() => {
+          // A pull request that will not load is a blank band, never a toast.
+        });
+    }, WARM_DELAY_MS);
+  };
+
+  /**
+   * Lays the pull-request index over whatever local rows are already drawn.
+   * An unavailable or failed read *clears* the cells rather than leaving the
+   * last ones up: the promise is that the panel degrades to exactly what it
+   * was before this feature, and stale pull-request columns beside fresh
+   * local rows are not that.
+   */
+  const loadPrs = (mode: ModeContext, force = false): void => {
+    if (panel === undefined) return;
+    const { host, isCurrent } = guard();
+    const load = ++indexLoad;
+    prsPending = true;
+    mode.requestRender();
+    host
+      .readPullRequests({ force })
+      .then((next) => {
+        if (!isCurrent() || load !== indexLoad) return;
+        prs = next;
+        prsPending = false;
+        detail = undefined;
+        mode.requestRender();
+        warm(mode);
+      })
+      .catch(() => {
+        if (!isCurrent() || load !== indexLoad) return;
+        prs = undefined;
+        prsPending = false;
+        detail = undefined;
+        mode.requestRender();
+      });
+  };
+
+  /** Reads local git; the index follows once the rows are up. */
+  const load = (mode: ModeContext): void => {
+    request++;
+    cancelWarm();
+    const { host, isCurrent } = guard();
     panel = undefined;
     mode.requestRender();
     host
@@ -151,21 +356,13 @@ export function createGitMode(
           selectedPath = undefined;
         }
         mode.requestRender();
+        loadPrs(mode);
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
         mode.ctx.ui.notify(String(error), "error");
         mode.switchTo("normal");
       });
-  };
-
-  const highlighted = () =>
-    focused
-      ? panel?.snapshot?.entries.find((entry) => entry.path === selectedPath)
-      : undefined;
-  const activeName = () => {
-    const active = panel?.snapshot?.active;
-    return active === undefined ? undefined : path.basename(active);
   };
 
   return {
@@ -183,10 +380,11 @@ export function createGitMode(
       focused = false;
       selectedPath = undefined;
       mode.requestRender();
+      warm(mode);
       return true;
     },
     handleInput(data, mode) {
-      const entries = panel?.snapshot?.entries ?? [];
+      const rows = entries();
       const act = (line: string): void => {
         getHost().dispatch(line);
         mode.switchTo("normal");
@@ -194,30 +392,52 @@ export function createGitMode(
       if (data === "w") {
         focused = true;
         selectedPath =
-          entries.find((entry) => entry.path === panel?.snapshot?.active)
-            ?.path ?? entries[0]?.path;
+          rows.find((entry) => entry.path === panel?.snapshot?.active)?.path ??
+          rows[0]?.path;
         mode.requestRender();
+        warm(mode);
         return;
       }
       const down = data === "j" || matchesKey(data, "down");
       const up = data === "k" || matchesKey(data, "up");
       if (down || up) {
-        if (!focused || entries.length === 0) return;
-        const cursor = entries.findIndex(
-          (entry) => entry.path === selectedPath,
-        );
+        if (!focused || rows.length === 0) return;
+        const cursor = rows.findIndex((entry) => entry.path === selectedPath);
         const next =
           cursor < 0
             ? down
               ? 0
-              : entries.length - 1
-            : (cursor + (down ? 1 : -1) + entries.length) % entries.length;
-        selectedPath = entries[next]?.path;
+              : rows.length - 1
+            : (cursor + (down ? 1 : -1) + rows.length) % rows.length;
+        selectedPath = rows[next]?.path;
         mode.requestRender();
+        warm(mode);
         return;
       }
       if (data === "r") {
         load(mode);
+        return;
+      }
+      if (data === "p") {
+        loadPrs(mode, true);
+        return;
+      }
+      if (matchesKey(data, "tab")) {
+        band = band === "log" ? "pr" : "log";
+        mode.requestRender();
+        warm(mode);
+        return;
+      }
+      if (data === "A") {
+        showAll = !showAll;
+        mode.requestRender();
+        return;
+      }
+      if (data === "o") {
+        // The keyboard path to the same place the row's OSC 8 link goes,
+        // for terminals that swallow the escape rather than linking it.
+        const pr = subjectPr();
+        if (pr !== undefined) act(`/pr #${pr.number} web`);
         return;
       }
       if (data === "c") {
@@ -253,7 +473,12 @@ export function createGitMode(
       // Anything else is swallowed; Escape uses the separate modal hook.
     },
     renderAbove(width, theme) {
-      return renderPanel(panel, { focused, selectedPath }, width, theme);
+      return renderPanel(
+        panel,
+        { focused, selectedPath, prs, prsPending, detail, band, showAll },
+        width,
+        theme,
+      );
     },
   };
 }

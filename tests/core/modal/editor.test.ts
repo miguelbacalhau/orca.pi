@@ -527,6 +527,8 @@ describe("the Esc contract", () => {
   it("lets git clear focus before leaving, without invoking stock Escape or abort", async () => {
     const host = {
       readPanel: async () => ({ snapshot: undefined, status: [], log: [] }),
+      readPullRequests: async () => undefined,
+      readDetail: async () => undefined,
       dispatch: vi.fn(),
     };
     const git = createGitMode(() => host);
@@ -645,6 +647,8 @@ describe("the mode box", () => {
           status: [" M file.ts"],
           log: ["abc1234 subject"],
         }),
+        readPullRequests: async () => undefined,
+        readDetail: async () => undefined,
         dispatch: vi.fn(),
       };
       registerMode(createGitMode(() => host));

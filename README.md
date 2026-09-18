@@ -56,6 +56,12 @@ The extension is composed of core modules, one per subdirectory of `core/`:
   checkout. `a` adds, `c` commits, and `r` refreshes without needing a selection. Status
   and Log always describe the active checkout. `esc` clears Worktrees focus, then leaves
   git mode on a second press. Requires a bare-repo worktree layout.
+  When `core/github` can reach GitHub, each worktree row ends with its pull request: a
+  clickable number, the check verdict (or `↑n` while local commits are unpushed), and the
+  review decision, as the width allows. `Tab` swaps the Log box for a full-width Pull request
+  box with the selected worktree's unresolved review threads (the active checkout's when
+  nothing is selected); `A` includes resolved and bot threads, `o` opens that pull request in
+  the browser, and `p` refetches the index. Without GitHub the panel is exactly the one above.
 - `core/workflow` — typed workflows: `declarePhase()`, `implementPhase()`, `defineWorkflow()`,
   and `runWorkflow()` for strictly typed, programmatic orchestration in TypeScript, with phase
   contracts validated at every boundary, a per-run journal and sidecar under `.pi/workflows/`,
