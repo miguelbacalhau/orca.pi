@@ -28,6 +28,7 @@ import {
   type BareRepo,
   createAgentDir,
   createBareRepo,
+  createConventionalRepo,
   exec,
   git,
 } from "./fixture.ts";
@@ -97,6 +98,7 @@ describe("worktreeArgumentCompletions", () => {
       "/worktree add <branch> [from <ref>]   add a worktree for a branch",
       "/worktree remove [<name>]             remove a worktree",
       "/worktree merge <name> [into <name>]  merge a worktree's branch",
+      "/worktree init [<url> [<path>]]       convert this checkout, or clone a url, into the layout",
       "/worktree                             pick a worktree to switch to",
       "/worktree help                        this help",
     ]);
@@ -109,8 +111,10 @@ describe("worktreeArgumentCompletions", () => {
       "add",
       "remove",
       "merge",
+      "init",
       "help",
     ]);
+    expect(await values("init ")).toEqual([]);
     expect(await values("switch ")).toEqual([
       "switch main",
       "switch feature",
@@ -189,7 +193,9 @@ describe("runWorktreeCommand", () => {
   /** A TUI command context over `cwd` whose dialogs answer from `answers`. */
   function fakeCtx(cwd: string, answers: boolean[] = []) {
     const notify = vi.fn();
-    const confirm = vi.fn(async () => answers.shift() ?? false);
+    const confirm = vi.fn(
+      async (_title: string, _message: string) => answers.shift() ?? false,
+    );
     const nextNotify = vi.fn();
     const nextSend = vi.fn(async () => {});
     const switchSession = vi.fn(
@@ -235,6 +241,7 @@ describe("runWorktreeCommand", () => {
       ["remove a b", "remove: takes at most one worktree name"],
       ["merge", "merge: needs a source worktree"],
       ["merge a onto b", "merge: usage: merge <name> [into <name>]"],
+      ["init a b c", "init: usage: init [<url> [<path>]]"],
       ["bogus", 'unknown verb "bogus"'],
     ]) {
       await runWorktreeCommand(pi, ctx, line);
@@ -400,11 +407,212 @@ describe("runWorktreeCommand", () => {
     expect(fs.existsSync(repo.feature)).toBe(true);
   });
 
-  it("rejects the picker outside TUI mode", async () => {
+  it("rejects the picker and init outside TUI mode", async () => {
     const { ctx } = fakeCtx(repo.main);
     (ctx as { mode: string }).mode = "print";
     await expect(runWorktreeCommand(pi, ctx, "")).rejects.toThrow(
       /requires TUI mode/,
     );
+    await expect(runWorktreeCommand(pi, ctx, "init")).rejects.toThrow(
+      /\/worktree init requires TUI mode/,
+    );
+  });
+
+  describe("init", () => {
+    const cleanups: Array<() => void> = [];
+    afterEach(() => {
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    });
+
+    function plain() {
+      const plainRepo = createConventionalRepo();
+      cleanups.push(plainRepo.cleanup);
+      return plainRepo;
+    }
+
+    function tempDir(): string {
+      const dir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), "orca-init-")),
+      );
+      cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+      return dir;
+    }
+
+    it("says so inside the layout already", async () => {
+      const { ctx, notify, confirm } = fakeCtx(repo.main);
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(notify).toHaveBeenLastCalledWith(
+        `/worktree init: ${repo.root} is already a bare-repository worktree layout`,
+        "info",
+      );
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("relays an inspection refusal and rejects a url inside a repository", async () => {
+      const plainRepo = plain();
+      const { ctx, notify, confirm } = fakeCtx(plainRepo.root);
+      await runWorktreeCommand(pi, ctx, "init https://example.com/x.git");
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^init: inside a repository: init converts it/),
+        "error",
+      );
+      git(plainRepo.root, "checkout", "-q", "--detach");
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(notify).toHaveBeenLastCalledWith(
+        "/worktree init: HEAD is detached; check out a branch",
+        "warning",
+      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(plainRepo.root, ".git", "HEAD"))).toBe(
+        true,
+      );
+    });
+
+    it("leaves the checkout untouched when the conversion is declined", async () => {
+      const plainRepo = plain();
+      const before = fs.readdirSync(plainRepo.root).sort();
+      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root, [
+        false,
+      ]);
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        "Convert to bare layout",
+        expect.stringContaining(
+          `${plainRepo.root} is a conventional checkout on main with 3 untracked files.`,
+        ),
+      );
+      expect(confirm.mock.calls[0]?.[1]).toContain(`${plainRepo.root}/main`);
+      expect(notify).toHaveBeenLastCalledWith(
+        "Conversion cancelled; nothing changed",
+        "info",
+      );
+      expect(fs.readdirSync(plainRepo.root).sort()).toEqual(before);
+      expect(switchSession).not.toHaveBeenCalled();
+      expect(worktrees.get()).toBeUndefined();
+    });
+
+    it("converts, keeps the old checkout when the cleanup is declined, and stays put", async () => {
+      const plainRepo = plain();
+      const { ctx, notify, confirm, switchSession } = fakeCtx(plainRepo.root, [
+        true,
+        false,
+        false,
+      ]);
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(confirm.mock.calls.map((call) => call[0])).toEqual([
+        "Convert to bare layout",
+        "Delete the old checkout",
+        "Switch worktree",
+      ]);
+      expect(confirm.mock.calls[1]?.[1]).toContain("  README.md");
+      expect(notify.mock.calls.map((call) => call[0])).toEqual([
+        "Converted: main is a clean checkout of main with 3 untracked files moved in",
+        "Old checkout kept at the root",
+      ]);
+      expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
+        ".bare",
+        ".git",
+        ".gitignore",
+        "README.md",
+        "main",
+        "scratch",
+        "src",
+      ]);
+      expect(switchSession).not.toHaveBeenCalled();
+      expect(worktrees.get()?.default).toBe(path.join(plainRepo.root, "main"));
+    });
+
+    it("converts, cleans up, and switches when everything is accepted", async () => {
+      const plainRepo = plain();
+      const { ctx, notify, switchSession } = fakeCtx(plainRepo.root, [
+        true,
+        true,
+        true,
+      ]);
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(notify.mock.calls.map((call) => call[0])).toEqual([
+        "Converted: main is a clean checkout of main with 3 untracked files moved in",
+        "Deleted .gitignore, README.md, scratch, src",
+      ]);
+      expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
+        ".bare",
+        ".git",
+        "main",
+      ]);
+      expect(switchSession).toHaveBeenCalledOnce();
+      expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(
+        path.join(plainRepo.root, "main"),
+      );
+      expect(
+        fs.existsSync(path.join(plainRepo.root, "main", "scratch", "my notes")),
+      ).toBe(true);
+    });
+
+    it("skips the cleanup when a stray entry appeared", async () => {
+      const plainRepo = plain();
+      const { ctx, notify, confirm } = fakeCtx(plainRepo.root, [true, false]);
+      confirm.mockImplementationOnce(async () => {
+        fs.writeFileSync(path.join(plainRepo.root, "stray.txt"), "");
+        return true;
+      });
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(confirm.mock.calls.map((call) => call[0])).toEqual([
+        "Convert to bare layout",
+        "Switch worktree",
+      ]);
+      expect(notify).toHaveBeenCalledWith(
+        expect.stringMatching(/^Cleanup skipped: stray\.txt/),
+        "warning",
+      );
+      expect(fs.existsSync(path.join(plainRepo.root, "README.md"))).toBe(true);
+    });
+
+    it("needs a url outside a repository and clones when confirmed", async () => {
+      const dir = tempDir();
+      const declined = fakeCtx(dir, [false]);
+      await runWorktreeCommand(pi, declined.ctx, "init");
+      expect(declined.notify).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /^init: not inside a repository: init needs a url/,
+        ),
+        "error",
+      );
+      await runWorktreeCommand(
+        pi,
+        declined.ctx,
+        `init ${repo.commonDir} declined`,
+      );
+      expect(declined.confirm).toHaveBeenCalledExactlyOnceWith(
+        "Clone into bare layout",
+        `Clone ${repo.commonDir} into ${path.join(dir, "declined")}/.bare with a worktree for its default branch?`,
+      );
+      expect(declined.notify).toHaveBeenLastCalledWith(
+        "Clone cancelled; nothing changed",
+        "info",
+      );
+      expect(fs.readdirSync(dir)).toEqual([]);
+
+      const accepted = fakeCtx(dir, [true, true]);
+      await runWorktreeCommand(
+        pi,
+        accepted.ctx,
+        `init ${repo.commonDir} cloned`,
+      );
+      const root = path.join(dir, "cloned");
+      expect(accepted.confirm.mock.calls.map((call) => call[0])).toEqual([
+        "Clone into bare layout",
+        "Switch worktree",
+      ]);
+      expect(accepted.notify).toHaveBeenCalledWith(
+        `Cloned into ${root}: main checks out main, the default`,
+        "info",
+      );
+      expect(fs.existsSync(path.join(root, "main", "README.md"))).toBe(true);
+      expect(worktrees.get()?.root).toBe(root);
+      expect(accepted.switchSession).toHaveBeenCalledOnce();
+      expect(
+        headerCwd(accepted.switchSession.mock.calls[0]?.[0] as string),
+      ).toBe(path.join(root, "main"));
+    });
   });
 });

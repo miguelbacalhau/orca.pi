@@ -13,7 +13,7 @@ import { autoSwitchEnabled, locateRepo } from "./git.ts";
 /**
  * Core module of the orca.pi extension: bare-repo worktrees as a first-class
  * citizen. Registers `/worktree` (picker, switch, default, add, remove,
- * merge), `/commit`, the modal `:worktree` alias and its short form `:wt`,
+ * merge, init), `/commit`, the modal `:worktree` alias and its short form `:wt`,
  * the `--worktree <name>` flag, and the `session_start` hook that fills the
  * `worktrees` store from git and, at startup only, lands the session in a
  * worktree when pi was launched at the bare root.
@@ -38,7 +38,7 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
     type: "string",
   });
   const description =
-    "Worktrees: :worktree [switch|default|add|remove|merge] …";
+    "Worktrees: :worktree [switch|default|add|remove|merge|init] …";
   registerSlashAlias(pi, { name: "worktree", description });
   registerSlashAlias(pi, { name: "wt", target: "worktree", description });
 

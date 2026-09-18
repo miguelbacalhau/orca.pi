@@ -29,6 +29,15 @@ import {
   setDefaultWorktree,
   stagedFiles,
 } from "./git.ts";
+import {
+  type CheckoutReport,
+  cleanupConversion,
+  cloneBare,
+  cloneTarget,
+  convertToBare,
+  inspectCheckout,
+  leftovers,
+} from "./init.ts";
 import { removeSessionDir } from "./session.ts";
 import type {
   MergeResult,
@@ -150,6 +159,114 @@ const keywordThenName =
     return done.length === 2 && done[1] === keyword ? nameItems(word) : [];
   };
 
+/** Refuses a verb whose dialogs need the TUI. */
+function requireTui(ctx: ExtensionCommandContext, what: string): void {
+  if (ctx.mode !== "tui") {
+    throw new Error(
+      `${what} requires TUI mode, but the current mode is "${ctx.mode}"`,
+    );
+  }
+}
+
+/** Refreshes the store from the layout at `root` and offers the switch into `worktree`. */
+async function offerSwitch(
+  inv: WorktreeInvocation,
+  root: string,
+  worktree: string,
+): Promise<void> {
+  const snapshot = await refreshWorktrees(inv.pi, root);
+  if (snapshot === undefined) {
+    throw new Error(`${root} does not read as a bare-repo layout after all`);
+  }
+  const go = await inv.ctx.ui.confirm(
+    "Switch worktree",
+    `Switch the session into ${path.basename(worktree)}?`,
+  );
+  if (go) {
+    await switchTo(inv.ctx, snapshot, worktree);
+  }
+}
+
+/** Converts the checkout `report` describes, one confirm per mutating step. */
+async function convertCheckout(
+  inv: WorktreeInvocation,
+  report: CheckoutReport,
+): Promise<void> {
+  const { pi, ctx } = inv;
+  const { root, branch, slug, untracked } = report;
+  const files = `${untracked.length} untracked ${untracked.length === 1 ? "file" : "files"}`;
+  const go = await ctx.ui.confirm(
+    "Convert to bare layout",
+    [
+      `${root} is a conventional checkout on ${branch} with ${files}.`,
+      "After conversion:",
+      `  ${root}/.bare   the repository (today's .git)`,
+      `  ${root}/.git    pointer file to .bare`,
+      `  ${root}/${slug}${" ".repeat(Math.max(1, 7 - slug.length))}worktree of ${branch}, the default, with the ${files} moved in`,
+      "The old checkout's files stay at the root until the cleanup step. Convert?",
+    ].join("\n"),
+  );
+  if (!go) {
+    ctx.ui.notify("Conversion cancelled; nothing changed", "info");
+    return;
+  }
+  const result = await convertToBare(pi, report);
+  const problems = [
+    ...(result.clean ? [] : [`${slug} has changes against ${branch}`]),
+    ...result.missing.map((entry) => `${entry} did not arrive in ${slug}`),
+  ];
+  ctx.ui.notify(
+    problems.length === 0
+      ? `Converted: ${slug} is a clean checkout of ${branch} with ${result.moved} untracked ${result.moved === 1 ? "file" : "files"} moved in`
+      : `Converted with problems:\n${problems.join("\n")}`,
+    problems.length === 0 ? "info" : "warning",
+  );
+
+  const rest = leftovers(report);
+  if (rest.refused.length > 0) {
+    ctx.ui.notify(
+      `Cleanup skipped: ${rest.refused.join(", ")} at ${root} ${rest.refused.length === 1 ? "is" : "are"} neither tracked content nor a moved entry; delete the old checkout by hand`,
+      "warning",
+    );
+  } else if (rest.deletable.length > 0) {
+    const clean = await ctx.ui.confirm(
+      "Delete the old checkout",
+      `Delete from ${root}:\n${rest.deletable.map((name) => `  ${name}`).join("\n")}\nEverything is in ${slug} already.`,
+    );
+    if (clean) {
+      const deleted = cleanupConversion(report);
+      ctx.ui.notify(`Deleted ${deleted.join(", ")}`, "info");
+    } else {
+      ctx.ui.notify("Old checkout kept at the root", "info");
+    }
+  }
+  await offerSwitch(inv, root, result.worktree);
+}
+
+/** Clones `url` into a fresh layout at `target` (or the URL's name under the cwd). */
+async function cloneCheckout(
+  inv: WorktreeInvocation,
+  url: string,
+  target: string | undefined,
+): Promise<void> {
+  const { pi, ctx } = inv;
+  const root = cloneTarget(ctx.cwd, url, target);
+  const go = await ctx.ui.confirm(
+    "Clone into bare layout",
+    `Clone ${url} into ${root}/.bare with a worktree for its default branch?`,
+  );
+  if (!go) {
+    ctx.ui.notify("Clone cancelled; nothing changed", "info");
+    return;
+  }
+  const result = await cloneBare(pi, url, root);
+  ctx.ui.notify(
+    `Cloned into ${root}: ${result.slug} checks out ${result.branch}, the default`,
+    "info",
+  );
+  await offerSwitch(inv, root, result.worktree);
+}
+
 /**
  * `/worktree`: the one slash command that owns every switch. Modal
  * `:worktree` and `:wt` and the startup hook dispatch to it through
@@ -159,7 +276,8 @@ const keywordThenName =
  */
 const command = defineCommand<WorktreeInvocation>({
   name: "worktree",
-  description: "Switch, add, remove, and merge bare-repo worktrees",
+  description:
+    "Switch, add, remove, and merge bare-repo worktrees, or init the layout",
   help: (text, inv, error) => {
     inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
   },
@@ -167,11 +285,7 @@ const command = defineCommand<WorktreeInvocation>({
     description: "pick a worktree to switch to",
     run: async (inv) => {
       const { ctx } = inv;
-      if (ctx.mode !== "tui") {
-        throw new Error(
-          `/worktree picker requires TUI mode, but the current mode is "${ctx.mode}"`,
-        );
-      }
+      requireTui(ctx, "/worktree picker");
       const at = await locate(inv);
       if (at === undefined) return;
       const { snapshot } = at;
@@ -365,6 +479,47 @@ const command = defineCommand<WorktreeInvocation>({
           describeMerge(result, source.name, into.name),
           result.status === "conflict" ? "warning" : "info",
         );
+      },
+    },
+    init: {
+      usage: "[<url> [<path>]]",
+      description: "convert this checkout, or clone a url, into the layout",
+      complete: () => [],
+      run: async (rest, inv) => {
+        if (rest.length > 2) {
+          throw new UsageError("usage: init [<url> [<path>]]");
+        }
+        const [url, target] = rest;
+        const { pi, ctx } = inv;
+        requireTui(ctx, "/worktree init");
+        const location = await locateRepo(pi, ctx.cwd);
+        if (location.kind !== "none") {
+          ctx.ui.notify(
+            `/worktree init: ${location.root} is already a bare-repository worktree layout`,
+            "info",
+          );
+          return;
+        }
+        const inspection = await inspectCheckout(pi, ctx.cwd);
+        if (inspection.kind === "none") {
+          if (url === undefined) {
+            throw new UsageError(
+              "not inside a repository: init needs a url to clone",
+            );
+          }
+          await cloneCheckout(inv, url, target);
+          return;
+        }
+        if (url !== undefined) {
+          throw new UsageError(
+            "inside a repository: init converts it and takes no url",
+          );
+        }
+        if (inspection.kind === "refused") {
+          ctx.ui.notify(`/worktree init: ${inspection.reason}`, "warning");
+          return;
+        }
+        await convertCheckout(inv, inspection.report);
       },
     },
   },
