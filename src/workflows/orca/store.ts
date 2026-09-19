@@ -708,7 +708,8 @@ export function view(manifest: Manifest) {
     latest: history.slice(-12),
     // The last business transitions: heartbeats are liveness evidence, already
     // folded into `status`, and would otherwise be all a long stage shows.
-    recent: history.filter((e) => e.type !== "heartbeat").slice(-12),
+    // Deep enough to fill a screen; the mode shows as many as fit.
+    recent: history.filter((e) => e.type !== "heartbeat").slice(-200),
     pendingCancellation: terminal ? [] : pending.map((request) => request.id),
     outcome: terminal?.data,
   };

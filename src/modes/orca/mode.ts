@@ -5,7 +5,13 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import type { ModeContext, ModeDefinition } from "../../core/modal/api.ts";
+import {
+  createScreenMode,
+  type ModeContext,
+  type ModeDefinition,
+  type Screen,
+  type ScreenStack,
+} from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import { type AgentMetadata, listAgents } from "../../core/subagents/api.ts";
 import { locateRepo, worktrees } from "../../core/worktree/api.ts";
@@ -19,16 +25,15 @@ import {
   view,
 } from "../../workflows/orca/api.ts";
 import {
-  type Band,
   type Focus,
   orderedAgents,
   type PanelView,
-  renderPanel,
-  TAIL_LINES,
+  renderEvents,
+  renderOverview,
+  renderTranscript,
 } from "./panel.ts";
 
 export {
-  type Band,
   elapsed,
   eventDetail,
   type Focus,
@@ -36,9 +41,10 @@ export {
   liveness,
   orderedAgents,
   type PanelView,
-  renderPanel,
+  renderEvents,
+  renderOverview,
+  renderTranscript,
   statusWord,
-  TAIL_LINES,
 } from "./panel.ts";
 
 /** One run's projection, as `view()` builds it and the `progress` store carries it. */
@@ -46,6 +52,9 @@ export type RunState = ReturnType<typeof view>;
 
 /** How much of a transcript's end is read for its tail. */
 const TAIL_BYTES = 32 * 1024;
+
+/** Lines read for a transcript tail before the first frame has said how tall it is. */
+const DEFAULT_TAIL_LINES = 40;
 
 /** The selected run: its frozen manifest, its live projection, and its agents. */
 export interface RunPanel {
@@ -177,24 +186,24 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 }
 
 /**
- * The `orca` mode: entered with `o` from normal mode, it shows the selected
- * run above the input: identity and worktree, one row per work item, and
- * one band cycled with Tab between the agents, the Orca events, and an
- * agent's transcript tail. The panel is read when the mode opens and on
- * `r`; between reads it follows the `progress` store the workflow publishes
- * at one hertz or better, keeping the last entry it saw when a publish
- * omits the run. Without a selected run it lists the runs instead; in a
- * conventional checkout it sends `/worktree init` and leaves, so the verb's
- * confirm is the offer to convert. Keys
- * that act turn into `/orca …` and `/worktree …` lines sent through the
- * host, and the mode pops back to normal so the command's own dialogs and
- * notifications are visible. It never runs git, reads a directory on a
- * timer, or calls the controller; cancellation stays with the `orca_run`
- * tool in the conversation.
+ * The `orca` mode: entered with `o` from normal mode, it fills the screen
+ * with the selected run: identity and worktree, one row per work item, and
+ * the agents taking the rest. Enter on an agent pushes its transcript tail
+ * and `e` pushes the run's recent events; Escape pops back, and from the
+ * root leaves. The panel is read when the mode opens and on `r`; between
+ * reads it follows the `progress` store the workflow publishes at one hertz
+ * or better, keeping the last entry it saw when a publish omits the run.
+ * Without a selected run it lists the runs instead; in a conventional
+ * checkout it sends `/worktree init` and leaves, so the verb's confirm is
+ * the offer to convert. Keys that act turn into `/orca …` and `/worktree …`
+ * lines sent through the host, and the mode pops back to normal so the
+ * command's own dialogs and notifications are visible. It never runs git,
+ * reads a directory on a timer, or calls the controller; cancellation stays
+ * with the `orca_run` tool in the conversation.
  */
 export function createOrcaMode(
   getHost: () => OrcaModeHost = orcaModeHost,
-): ModeDefinition & { reset(): void } {
+): ModeDefinition & { screens: ScreenStack; reset(): void } {
   let panel: OrcaPanel | undefined;
   let focus: Focus | undefined;
   let selectedItem: string | undefined;
@@ -202,10 +211,12 @@ export function createOrcaMode(
   let selectedRun: string | undefined;
   let transcript: PanelView["transcript"];
   let tailPending = false;
+  /** Whether the transcript detail is up, which is what keeps the tail read. */
+  let tailOpen = false;
+  /** How many lines the last transcript frame could show. */
+  let tailLines = DEFAULT_TAIL_LINES;
   let request = 0;
   let unsubscribe: (() => void) | undefined;
-  // The band is a preference: it survives a visit.
-  let band: Band = "agents";
 
   // Also called by session_start: the registry outlives the editor, host, and store.
   const reset = (): void => {
@@ -239,41 +250,29 @@ export function createOrcaMode(
   const runs = () => panel?.runs ?? [];
   const agentFile = (run: RunPanel, agent: AgentMetadata): string =>
     agent.outputFile ?? path.join(run.state.agents, `${agent.id}.txt`);
-
-  /** A selection whose row vanished is cleared, never moved to a neighbour. */
-  const settle = (): void => {
-    if (!items().some((item) => item.id === selectedItem)) {
-      selectedItem = undefined;
-      if (focus === "items") focus = undefined;
-    }
-    if (!agents().some((agent) => agent.id === selectedAgent)) {
-      selectedAgent = undefined;
-      transcript = undefined;
-      if (focus === "agents") focus = undefined;
-      if (band === "transcript") band = "agents";
-    }
-    if (!runs().some((run) => run.value === selectedRun)) {
-      selectedRun = undefined;
-      if (focus === "runs") focus = undefined;
-    }
-  };
+  const view = (): PanelView => ({
+    focus,
+    selectedItem,
+    selectedAgent,
+    selectedRun,
+    transcript,
+    now: Date.now(),
+  });
 
   /**
-   * Reads the selected agent's tail when the transcript band shows it. One
-   * read at a time: a result for an agent the cursor has left is dropped
+   * Reads the selected agent's tail while the transcript detail shows it.
+   * One read at a time: a result for an agent the cursor has left is dropped
    * and the read is issued again for the one it is on.
    */
   const loadTail = (mode: ModeContext): void => {
     const run = panel?.run;
     const agent = agents().find((entry) => entry.id === selectedAgent);
-    if (run === undefined || agent === undefined || band !== "transcript") {
-      return;
-    }
+    if (run === undefined || agent === undefined || !tailOpen) return;
     if (tailPending) return;
     const { host, isCurrent } = guard();
     tailPending = true;
     host
-      .readTail(agentFile(run, agent), TAIL_LINES)
+      .readTail(agentFile(run, agent), tailLines)
       .then((lines) => {
         if (!isCurrent()) return;
         tailPending = false;
@@ -285,9 +284,30 @@ export function createOrcaMode(
         }
       })
       .catch(() => {
-        // An unreadable transcript is a blank band, never a toast.
+        // An unreadable transcript is a blank screen, never a toast.
         if (isCurrent()) tailPending = false;
       });
+  };
+
+  /**
+   * A selection whose row vanished is cleared, never moved to a neighbour;
+   * a transcript whose agent vanished is popped, back to the overview.
+   */
+  const settle = (mode: ModeContext): void => {
+    if (!items().some((item) => item.id === selectedItem)) {
+      selectedItem = undefined;
+      if (focus === "items") focus = undefined;
+    }
+    if (!agents().some((agent) => agent.id === selectedAgent)) {
+      selectedAgent = undefined;
+      transcript = undefined;
+      if (focus === "agents") focus = undefined;
+      if (tailOpen) definition.screens.pop(mode);
+    }
+    if (!runs().some((run) => run.value === selectedRun)) {
+      selectedRun = undefined;
+      if (focus === "runs") focus = undefined;
+    }
   };
 
   /** Follows the workflow's publishes for the selected run, for this visit. */
@@ -306,7 +326,7 @@ export function createOrcaMode(
         ...panel,
         run: { ...run, state: next, agents: host.listAgents(next.agents) },
       };
-      settle();
+      settle(mode);
       loadTail(mode);
       mode.requestRender();
     });
@@ -334,7 +354,7 @@ export function createOrcaMode(
           return;
         }
         panel = next;
-        settle();
+        settle(mode);
         if (next.run === undefined) {
           // The run list is all there is: the cursor starts on its first row.
           if (selectedRun === undefined) selectedRun = next.runs[0]?.value;
@@ -364,11 +384,27 @@ export function createOrcaMode(
     return ids[(cursor + delta + ids.length) % ids.length];
   };
 
+  /** Moves the agent cursor; the transcript, when up, follows it. */
+  const moveAgent = (delta: 1 | -1, mode: ModeContext): void => {
+    const next = step(
+      agents().map((agent) => agent.id),
+      selectedAgent,
+      delta,
+    );
+    if (next === undefined) return;
+    focus = "agents";
+    if (next !== selectedAgent) {
+      selectedAgent = next;
+      transcript = undefined;
+      loadTail(mode);
+    }
+    mode.requestRender();
+  };
+
   /**
    * Moves the cursor in whichever list can take it: the run list while no
    * run is selected, the items table while it has focus, otherwise the
-   * agents (also from the transcript band, which then follows the cursor).
-   * The events band has no cursor.
+   * agents.
    */
   const move = (delta: 1 | -1, mode: ModeContext): void => {
     if (panel === undefined) return;
@@ -381,76 +417,70 @@ export function createOrcaMode(
       if (next === undefined) return;
       focus = "runs";
       selectedRun = next;
+      mode.requestRender();
     } else if (focus === "items") {
       selectedItem = step(
         items().map((item) => item.id),
         selectedItem,
         delta,
       );
+      mode.requestRender();
     } else {
-      if (band === "events") return;
-      const next = step(
-        agents().map((agent) => agent.id),
-        selectedAgent,
-        delta,
-      );
-      if (next === undefined) return;
-      focus = "agents";
-      if (next !== selectedAgent) {
-        selectedAgent = next;
-        transcript = undefined;
-        loadTail(mode);
-      }
+      moveAgent(delta, mode);
     }
-    mode.requestRender();
   };
 
-  /** Agents → events → transcript (once an agent is selected) → agents. */
-  const cycle = (mode: ModeContext): void => {
-    if (panel?.run === undefined) return;
-    const order: Band[] =
-      selectedAgent === undefined
-        ? ["agents", "events"]
-        : ["agents", "events", "transcript"];
-    band = order[(order.indexOf(band) + 1) % order.length] ?? "agents";
-    if (band === "transcript") {
+  const isDown = (data: string) => data === "j" || matchesKey(data, "down");
+  const isUp = (data: string) => data === "k" || matchesKey(data, "up");
+
+  /** The selected agent's transcript tail, following the cursor. */
+  const transcriptScreen = (): Screen => ({
+    onEnter(mode) {
+      tailOpen = true;
       transcript = undefined;
       loadTail(mode);
-    }
-    mode.requestRender();
-  };
-
-  return {
-    name: "orca",
-    entryKey: "o",
-    color: "accent",
-    reset,
-    onEnter: (mode) => {
-      reset();
-      // The selection is gone with the visit, so a transcript cannot be up.
-      if (band === "transcript") band = "agents";
-      load(mode);
     },
-    onExit: reset,
-    onEscape: (mode) => {
+    onExit() {
+      tailOpen = false;
+      transcript = undefined;
+    },
+    handleInput(data, mode) {
+      if (isDown(data)) moveAgent(1, mode);
+      else if (isUp(data)) moveAgent(-1, mode);
+      else if (data === "r") load(mode);
+    },
+    render(width, height, theme) {
+      tailLines = Math.max(1, Math.floor(height));
+      return renderTranscript(panel, view(), width, height, theme);
+    },
+  });
+
+  /** The run's recent transitions; no cursor, so only `r` does anything. */
+  const eventsScreen = (): Screen => ({
+    handleInput(data, mode) {
+      if (data === "r") load(mode);
+    },
+    render(width, height, theme) {
+      return renderEvents(panel, view(), width, height, theme);
+    },
+  });
+
+  const overview = (): Screen => ({
+    onEscape(mode) {
       // The run list is the whole empty state: Escape leaves the mode.
       if (focus === undefined || focus === "runs") return false;
       if (focus === "items") selectedItem = undefined;
-      if (focus === "agents") {
-        selectedAgent = undefined;
-        transcript = undefined;
-        if (band === "transcript") band = "agents";
-      }
+      if (focus === "agents") selectedAgent = undefined;
       focus = undefined;
       mode.requestRender();
       return true;
     },
     handleInput(data, mode) {
-      if (data === "j" || matchesKey(data, "down")) {
+      if (isDown(data)) {
         move(1, mode);
         return;
       }
-      if (data === "k" || matchesKey(data, "up")) {
+      if (isUp(data)) {
         move(-1, mode);
         return;
       }
@@ -468,8 +498,10 @@ export function createOrcaMode(
         mode.requestRender();
         return;
       }
-      if (matchesKey(data, "tab")) {
-        cycle(mode);
+      if (data === "e") {
+        if (panel?.run !== undefined) {
+          definition.screens.push(eventsScreen(), mode);
+        }
         return;
       }
       const act = (line: string): void => {
@@ -504,28 +536,25 @@ export function createOrcaMode(
         return;
       }
       if (focus === "agents" && selectedAgent !== undefined) {
-        band = "transcript";
-        transcript = undefined;
-        loadTail(mode);
-        mode.requestRender();
+        definition.screens.push(transcriptScreen(), mode);
       }
       // Anything else is swallowed; Escape uses the separate modal hook.
     },
-    renderAbove(width, theme) {
-      return renderPanel(
-        panel,
-        {
-          focus,
-          selectedItem,
-          selectedAgent,
-          selectedRun,
-          band,
-          transcript,
-          now: Date.now(),
-        },
-        width,
-        theme,
-      );
+    render(width, height, theme) {
+      return renderOverview(panel, view(), width, height, theme);
     },
-  };
+  });
+
+  const definition = createScreenMode({
+    name: "orca",
+    entryKey: "o",
+    color: "accent",
+    root: overview,
+    onEnter: (mode) => {
+      reset();
+      load(mode);
+    },
+    onExit: reset,
+  });
+  return Object.assign(definition, { reset });
 }

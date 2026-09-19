@@ -22,6 +22,7 @@ export default function orcaModeExtension(pi: ExtensionAPI): void {
     // Keep the registered identity, but refresh its callbacks on reload too.
     if (existing?.[ORCA_MODE]) {
       delete existing.render;
+      delete existing.renderAbove;
       Object.assign(existing, createOrcaMode());
       return;
     }

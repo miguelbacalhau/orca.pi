@@ -67,7 +67,9 @@ function setup(initial: OrcaPanel = panel()) {
     autocomplete: undefined,
   };
   const send = (key: string) => def.handleInput(key, mode);
-  const render = () => def.renderAbove?.(100, theme).join("\n") ?? "";
+  /** The screen at 100×40, its blank fill rows trimmed away. */
+  const render = () =>
+    def.renderScreen?.(100, 40, theme).join("\n").trimEnd() ?? "";
   const enter = async () => {
     def.onEnter?.(mode);
     await flush();
@@ -107,7 +109,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("orca cursor and bands", () => {
+describe("orca cursor and screens", () => {
   it("opens on the run without a cursor, subscribed to the store", async () => {
     const t = setup();
     expect(t.def.entryKey).toBe("o");
@@ -153,54 +155,100 @@ describe("orca cursor and bands", () => {
     expect(t.render()).toContain("› W1");
   });
 
-  it("cycles agents, events, and, once an agent is selected, its transcript", async () => {
+  it("opens the transcript on Enter and pops it on Escape", async () => {
     const t = setup();
     await t.enter();
-    t.send("\t");
-    expect(t.render()).toContain("Events");
-    expect(t.render()).toContain("W1/implement in w1");
-    expect(t.render()).not.toContain("Agents");
-    t.send("\t");
-    expect(t.render()).toContain("Agents");
     t.send("j");
-    t.send("\t");
-    t.send("\t");
+    t.send("\r");
+    expect(t.def.screens.depth).toBe(2);
     expect(t.render()).toContain("Transcript · implement");
     expect(t.render()).toContain("loading…");
+    expect(t.render()).not.toContain("Work items");
     await flush();
     expect(t.render()).toContain("line one");
-    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 12);
-    // The cursor keeps moving under the transcript, which follows it.
-    t.send("j");
-    expect(t.render()).toContain("Transcript · plan");
-    await flush();
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
-    t.send("\t");
+    // The tail is read as tall as the last frame, 40 rows here.
+    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 40);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
-    expect(t.render()).toContain("› plan");
-  });
-
-  it("does nothing on j/k in the events band, which has no cursor", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("\t");
-    t.send("j");
-    t.send("k");
+    expect(t.render()).toContain("› implement");
+    // The next Escape clears the cursor on the overview, the one after leaves.
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
-  it("keeps the events band as a preference but never reopens a transcript", async () => {
+  it("reads the tail as tall as the last transcript frame", async () => {
     const t = setup();
     await t.enter();
-    t.send("\t");
+    t.send("j");
+    t.send("\r");
+    t.def.renderScreen?.(100, 12, theme);
+    await flush();
+    t.send("j");
+    await flush();
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
+  });
+
+  it("j/k in the transcript move the agent, and the transcript follows", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    t.send("j");
+    expect(t.render()).toContain("Transcript · plan");
+    expect(t.render()).toContain("loading…");
+    await flush();
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
+    expect(t.render()).toContain("line one");
+    t.send("\x1b[A");
+    expect(t.render()).toContain("Transcript · implement");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("› implement");
+  });
+
+  it("opens the events on e and pops them on Escape", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("e");
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain("Events");
+    expect(t.render()).toContain("W1/implement in w1");
+    expect(t.render()).not.toContain("Agents");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("Agents");
+    expect(t.render()).not.toContain("Events");
+    // Without a run there are no events to open.
+    const list = setup(runList());
+    await list.enter();
+    list.send("e");
+    expect(list.def.screens.depth).toBe(1);
+  });
+
+  it("does nothing on j/k in the events screen, which has no cursor", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("e");
+    t.send("j");
+    t.send("k");
+    t.send("\r");
+    expect(t.render()).not.toContain("›");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("starts every visit on the overview, whatever was open", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("e");
     t.def.onExit?.(t.mode);
     await t.enter();
-    expect(t.render()).toContain("Events");
-    t.send("\t");
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("Agents");
     t.send("j");
-    t.send("\t");
-    t.send("\t");
+    t.send("\r");
     expect(t.render()).toContain("Transcript");
     t.def.onExit?.(t.mode);
     await t.enter();
@@ -219,15 +267,14 @@ describe("orca cursor and bands", () => {
         }),
     );
     t.send("j");
-    t.send("\t");
-    t.send("\t");
+    t.send("\r");
     t.send("j");
     expect(t.readTail).toHaveBeenCalledTimes(1);
     release[0]?.(["implement output"]);
     await flush();
     expect(t.render()).not.toContain("implement output");
     expect(t.readTail).toHaveBeenCalledTimes(2);
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
     release[1]?.(["plan output"]);
     await flush();
     expect(t.render()).toContain("plan output");
@@ -245,7 +292,7 @@ describe("actions", () => {
     t.send("\r");
     expect(t.render()).toContain("Transcript · plan");
     await flush();
-    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(planFile, 12);
+    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(planFile, 40);
     expect(t.render()).toContain("line one");
     expect(t.dispatch).not.toHaveBeenCalled();
   });
@@ -339,16 +386,16 @@ describe("live updates", () => {
     expect(t.render()).toContain("unobserved");
   });
 
-  it("clears a vanished agent selection and leaves the transcript band", async () => {
+  it("clears a vanished agent selection and pops its transcript", async () => {
     const t = setup();
     await t.enter();
     t.send("j");
-    t.send("\t");
-    t.send("\t");
+    t.send("\r");
     await flush();
     expect(t.render()).toContain("Transcript");
     t.listAgents.mockReturnValue([]);
     t.publish([state()]);
+    expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
     expect(t.render()).toContain("(no agents yet)");
     expect(t.render()).not.toContain("›");
@@ -359,15 +406,14 @@ describe("live updates", () => {
     const t = setup();
     await t.enter();
     t.send("j");
-    t.send("\t");
-    t.send("\t");
+    t.send("\r");
     await flush();
     expect(t.readTail).toHaveBeenCalledTimes(1);
     t.publish([state()]);
     t.publish([state()]);
     expect(t.readTail).toHaveBeenCalledTimes(2);
     await flush();
-    t.send("\t");
+    t.def.onEscape?.(t.mode);
     t.publish([state()]);
     expect(t.readTail).toHaveBeenCalledTimes(2);
   });
@@ -412,8 +458,10 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("› Other run");
     expect(t.subscribe).not.toHaveBeenCalled();
     expect(t.def.onEscape?.(t.mode)).toBe(false);
+    // Neither items nor events exist without a run: the keys do nothing.
     t.send("i");
-    t.send("\t");
+    t.send("e");
+    expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("› Other run");
   });
 

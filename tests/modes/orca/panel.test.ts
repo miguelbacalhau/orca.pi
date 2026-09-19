@@ -5,7 +5,9 @@ import {
   elapsed,
   eventDetail,
   type PanelView,
-  renderPanel,
+  renderEvents,
+  renderOverview,
+  renderTranscript,
   statusWord,
 } from "../../../src/modes/orca/panel.ts";
 import {
@@ -28,17 +30,50 @@ function themeWithSpies(ansi = false) {
   );
   return { theme: { fg, inverse } as unknown as Theme, fg, inverse };
 }
-const overview: PanelView = { band: "agents", now: NOW };
-const draw = (view: Partial<PanelView>, over = panel(), width = 100) => {
+const overview: PanelView = { now: NOW };
+/** The screen is a fixed 40 rows unless a test is about its height. */
+const HEIGHT = 40;
+const draw = (
+  view: Partial<PanelView>,
+  over = panel(),
+  width = 100,
+  height = HEIGHT,
+) => {
   const { theme } = themeWithSpies();
-  return renderPanel(over, { ...overview, ...view }, width, theme).join("\n");
+  return renderOverview(
+    over,
+    { ...overview, ...view },
+    width,
+    height,
+    theme,
+  ).join("\n");
 };
+const drawEvents = (over = panel(), width = 100, height = HEIGHT) =>
+  renderEvents(over, overview, width, height, themeWithSpies().theme).join(
+    "\n",
+  );
+const drawTranscript = (
+  view: Partial<PanelView>,
+  over = panel(),
+  width = 100,
+  height = HEIGHT,
+) =>
+  renderTranscript(
+    over,
+    { ...overview, ...view },
+    width,
+    height,
+    themeWithSpies().theme,
+  ).join("\n");
 
 describe("orca sections", () => {
   it("stacks Run, Work items, and Agents with the header facts", () => {
     const { theme, fg, inverse } = themeWithSpies();
-    const lines = renderPanel(panel(), overview, 100, theme);
+    const lines = renderOverview(panel(), overview, 100, HEIGHT, theme);
+    expect(lines).toHaveLength(HEIGHT);
     expect(lines[0]).toMatch(/^┌ Run .*┐$/);
+    // The agents box takes every row that is left.
+    expect(lines.at(-1)).toMatch(/^└─+┘$/);
     const text = lines.join("\n");
     expect(text).toContain(
       "Two files  ·  456789ab  ·  running  ·  Implementation",
@@ -71,10 +106,11 @@ describe("orca sections", () => {
 
   it("draws the cursor and accent border only in the focused section", () => {
     const { theme, fg, inverse } = themeWithSpies(true);
-    const lines = renderPanel(
+    const lines = renderOverview(
       panel(),
       { ...overview, focus: "items", selectedItem: "W2", selectedAgent: "x" },
       100,
+      HEIGHT,
       theme,
     );
     expect(inverse).toHaveBeenCalledTimes(1);
@@ -147,10 +183,11 @@ describe("orca sections", () => {
 
   it("draws a sidecar that still says running as stale once the run is unobserved", () => {
     const { theme, fg } = themeWithSpies();
-    const text = renderPanel(
+    const text = renderOverview(
       panel({ state: state({ status: "interrupted" }) }),
       overview,
       100,
+      HEIGHT,
       theme,
     ).join("\n");
     expect(text).toContain("implement  stale 3m12s");
@@ -169,38 +206,105 @@ describe("orca sections", () => {
       }),
     );
     const { theme, inverse } = themeWithSpies();
-    const lines = renderPanel(
+    // Run (8 rows) and Work items (4) leave a 14-row agents box: 12 rows.
+    const lines = renderOverview(
       panel({ agents: many }),
       { ...overview, focus: "agents", selectedAgent: "a-5" },
       100,
+      26,
       theme,
     );
+    expect(lines).toHaveLength(26);
     const band = lines.slice(
       lines.findIndex((line) => line.includes("Agents")),
     );
-    // Fifteen rows, the running one first: the window of ten starts one
-    // row in, so the cursor sits mid-window, and four rows follow it.
+    expect(band).toHaveLength(14);
+    // Fifteen rows, the running one first: a window of ten starts one row
+    // in, so the cursor sits mid-window, four rows follow it, and the two
+    // elision rows fit inside the box.
     expect(band[1]).toContain("… 1 more");
     expect(band.at(-2)).toContain("… 4 more");
     expect(band.join("\n")).toContain("› agent-5");
     expect(inverse).toHaveBeenCalledOnce();
     expect(inverse.mock.calls[0]?.[0]).toContain("› agent-5");
-    const top = renderPanel(panel({ agents: many }), overview, 100, theme);
+    const top = renderOverview(
+      panel({ agents: many }),
+      overview,
+      100,
+      HEIGHT,
+      theme,
+    );
     const first = top.find((line) => line.includes("agent-"));
     expect(first).toContain("agent-14  running");
-    expect(top.join("\n")).not.toContain("…  more");
+    // Forty rows hold all fifteen, so nothing is elided.
+    expect(top.join("\n")).not.toContain("more");
     expect(draw({}, panel({ agents: [] }))).toContain("(no agents yet)");
   });
 
+  it("elides only the side that needs it, widening the window by that row", () => {
+    const many = Array.from({ length: 15 }, (_, i) =>
+      agent({
+        id: `a-${i}`,
+        name: `agent-${i}`,
+        status: "completed",
+        startedAt: "2026-09-01T09:00:00.000Z",
+        endedAt: "2026-09-01T10:00:00.000Z",
+      }),
+    );
+    const { theme } = themeWithSpies();
+    const band = renderOverview(
+      panel({ agents: many }),
+      { ...overview, focus: "agents", selectedAgent: "a-0" },
+      100,
+      26,
+      theme,
+    ).slice(-14);
+    // Cursor at the top: eleven rows, then the four left over.
+    expect(band[1]).toContain("› agent-0");
+    expect(band[11]).toContain("agent-10");
+    expect(band[12]).toContain("… 4 more");
+    const bottom = renderOverview(
+      panel({ agents: many }),
+      { ...overview, focus: "agents", selectedAgent: "a-14" },
+      100,
+      26,
+      theme,
+    ).slice(-14);
+    expect(bottom[1]).toContain("… 4 more");
+    expect(bottom[12]).toContain("› agent-14");
+  });
+
   it("lists the recent events oldest first with their details", () => {
-    const text = draw({ band: "events" });
+    const text = drawEvents();
     expect(text).toContain("Events");
     expect(text).not.toContain("Agents");
     expect(text).toContain("10:00:00  phase  Implementation");
     expect(text).toContain("10:20:30  stage  W1/implement in w1");
-    expect(
-      draw({ band: "events" }, panel({ state: state({ recent: [] }) })),
-    ).toContain("(no events yet)");
+    expect(drawEvents(panel({ state: state({ recent: [] }) }))).toContain(
+      "(no events yet)",
+    );
+    expect(drawEvents({ runs: [] }).trimEnd()).toBe("loading…");
+  });
+
+  it("keeps the newest events when the screen is shorter than the log", () => {
+    const recent = Array.from({ length: 30 }, (_, i) =>
+      event(
+        "phase",
+        { phase: `Phase ${i}` },
+        `2026-09-01T10:${String(i).padStart(2, "0")}:00.000Z`,
+      ),
+    );
+    const lines = renderEvents(
+      panel({ state: state({ recent }) }),
+      overview,
+      100,
+      12,
+      themeWithSpies().theme,
+    );
+    expect(lines).toHaveLength(12);
+    expect(lines[1]).toContain("Phase 20");
+    expect(lines[10]).toContain("Phase 29");
+    expect(lines.join("\n")).not.toContain("Phase 19");
   });
 
   it("summarizes each event type in a few words", () => {
@@ -237,23 +341,22 @@ describe("orca sections", () => {
     expect(eventDetail(event("something-new", { x: 1 }))).toBe("");
   });
 
-  it("waits for the tail, says when it is empty, and wraps it to the band", () => {
+  it("waits for the tail, says when it is empty, and wraps it to the screen", () => {
     const view: Partial<PanelView> = {
-      band: "transcript",
       focus: "agents",
       selectedAgent: "20260901-100000-implement-abc123",
     };
-    expect(draw(view)).toContain("Transcript · implement");
-    expect(draw(view)).toContain("loading…");
+    expect(drawTranscript(view)).toContain("Transcript · implement");
+    expect(drawTranscript(view)).toContain("loading…");
     expect(
-      draw({ ...view, transcript: { agent: "other", lines: ["x"] } }),
+      drawTranscript({ ...view, transcript: { agent: "other", lines: ["x"] } }),
     ).toContain("loading…");
     const agentId = "20260901-100000-implement-abc123";
     expect(
-      draw({ ...view, transcript: { agent: agentId, lines: [] } }),
+      drawTranscript({ ...view, transcript: { agent: agentId, lines: [] } }),
     ).toContain("(empty)");
     const long = "word ".repeat(40).trim();
-    const lines = renderPanel(
+    const lines = renderTranscript(
       panel(),
       {
         ...overview,
@@ -261,15 +364,42 @@ describe("orca sections", () => {
         transcript: { agent: agentId, lines: [long, "", "end"] },
       },
       60,
+      HEIGHT,
       themeWithSpies().theme,
     );
+    expect(lines).toHaveLength(HEIGHT);
     expect(
       lines.filter((line) => line.includes("word")).length,
     ).toBeGreaterThan(3);
-    expect(lines.at(-2)).toContain("end");
+    expect(
+      lines[lines.findIndex((line) => line.includes("end"))],
+    ).toBeDefined();
     for (const line of lines) expect(visibleWidth(line)).toBe(60);
-    // Without a selected agent the transcript band is the agents band.
-    expect(draw({ band: "transcript" })).toContain("Agents");
+    // Without a selected agent the screen says so; without a run it loads.
+    expect(drawTranscript({})).toContain("No agent selected");
+    expect(drawTranscript({}, { runs: [] }).trimEnd()).toBe("loading…");
+  });
+
+  it("keeps the end of a tail that is taller than the screen", () => {
+    const agentId = "20260901-100000-implement-abc123";
+    const lines = renderTranscript(
+      panel(),
+      {
+        ...overview,
+        selectedAgent: agentId,
+        transcript: {
+          agent: agentId,
+          lines: Array.from({ length: 50 }, (_, i) => `line ${i}`),
+        },
+      },
+      100,
+      10,
+      themeWithSpies().theme,
+    );
+    expect(lines).toHaveLength(10);
+    expect(lines[1]).toContain("line 42");
+    expect(lines[8]).toContain("line 49");
+    expect(lines[9]).toMatch(/^└─+┘$/);
   });
 
   it("lists the runs in the empty state, and says when there are none", () => {
@@ -282,26 +412,82 @@ describe("orca sections", () => {
     expect(draw({}, { runs: [] })).toContain(
       "No runs. /orca new <description> starts one.",
     );
-    expect(
-      renderPanel(undefined, overview, 80, themeWithSpies().theme),
-    ).toEqual(["loading…"]);
+    const loading = renderOverview(
+      undefined,
+      overview,
+      80,
+      5,
+      themeWithSpies().theme,
+    );
+    expect(loading).toHaveLength(5);
+    expect(loading[0]?.trimEnd()).toBe("loading…");
+    // The run list fills the screen on its own.
+    const listed = renderOverview(
+      runList(),
+      overview,
+      80,
+      HEIGHT,
+      themeWithSpies().theme,
+    );
+    expect(listed).toHaveLength(HEIGHT);
+    expect(listed.at(-1)).toMatch(/^└─+┘$/);
   });
 
+  const agentId = "20260901-100000-implement-abc123";
+  const views: PanelView[] = [
+    overview,
+    { ...overview, focus: "items", selectedItem: "W1" },
+    { ...overview, focus: "agents", selectedAgent: agentId },
+    {
+      ...overview,
+      selectedAgent: agentId,
+      transcript: { agent: agentId, lines: ["a", "b", "c"] },
+    },
+  ];
+  const renderers = [renderOverview, renderTranscript, renderEvents];
+
   it.each([0, 1, 4, 10, 30, 60, 80, 120])(
-    "fills exactly %d columns on every line",
+    "fills exactly %d columns on every line of every screen",
     (width) => {
       const { theme } = themeWithSpies(true);
-      for (const view of [
-        overview,
-        { ...overview, band: "events" as const },
-        { ...overview, focus: "items" as const, selectedItem: "W1" },
-      ]) {
-        for (const line of renderPanel(panel(), view, width, theme)) {
+      for (const render of renderers) {
+        for (const view of views) {
+          for (const line of render(panel(), view, width, HEIGHT, theme)) {
+            expect(visibleWidth(line)).toBe(width);
+          }
+        }
+        for (const line of render(runList(), overview, width, HEIGHT, theme)) {
+          expect(visibleWidth(line)).toBe(width);
+        }
+        for (const line of render(undefined, overview, width, HEIGHT, theme)) {
           expect(visibleWidth(line)).toBe(width);
         }
       }
-      for (const line of renderPanel(runList(), overview, width, theme)) {
-        expect(visibleWidth(line)).toBe(width);
+    },
+  );
+
+  it.each([0, 1, 2, 3, 8, 13, 20, 41, 100])(
+    "fills exactly %d rows on every screen",
+    (height) => {
+      const { theme } = themeWithSpies(true);
+      const tall = panel({
+        agents: Array.from({ length: 30 }, (_, i) =>
+          agent({ id: `a-${i}`, name: `agent-${i}` }),
+        ),
+        state: state({
+          recent: Array.from({ length: 30 }, (_, i) =>
+            event("phase", { phase: `P${i}` }),
+          ),
+        }),
+      });
+      for (const render of renderers) {
+        for (const over of [panel(), tall, runList(), undefined]) {
+          for (const view of views) {
+            const lines = render(over, view, 100, height, theme);
+            expect(lines).toHaveLength(height);
+            for (const line of lines) expect(visibleWidth(line)).toBe(100);
+          }
+        }
       }
     },
   );

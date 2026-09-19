@@ -74,7 +74,9 @@ describe("orca mode wiring", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(readPanel).toHaveBeenCalledOnce();
       expect(subscribe).toHaveBeenCalledOnce();
-      expect(mode?.renderAbove?.(100, theme).join("\n")).toContain("Two files");
+      expect(mode?.renderScreen?.(100, 40, theme).join("\n")).toContain(
+        "Two files",
+      );
       mode?.handleInput("l", ctx);
       expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
         "/orca list",
@@ -100,6 +102,7 @@ describe("orca mode wiring", () => {
       entryKey: "o",
       handleInput: vi.fn(),
       render: () => ["old input replacement"],
+      renderAbove: () => ["old panel"],
       [Symbol.for("orca.pi/orca-mode")]: true,
     };
     registerMode(old);
@@ -108,7 +111,8 @@ describe("orca mode wiring", () => {
     expect(modeByName("orca")?.onEscape).toBeTypeOf("function");
     expect(modeByName("orca")?.onExit).toBeTypeOf("function");
     expect(modeByName("orca")?.render).toBeUndefined();
-    expect(modeByName("orca")?.renderAbove).toBeTypeOf("function");
+    expect(modeByName("orca")?.renderAbove).toBeUndefined();
+    expect(modeByName("orca")?.renderScreen).toBeTypeOf("function");
   });
 
   it.each(["reload", "new", "resume", "fork"] as const)(
@@ -139,7 +143,7 @@ describe("orca mode wiring", () => {
       expect(notify).not.toHaveBeenCalled();
       expect(switchTo).not.toHaveBeenCalled();
       expect(def?.onEscape?.(mode)).toBe(false);
-      expect(def?.renderAbove?.(80, theme)[0]).toBe("loading…");
+      expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
       // A subscription made in the old session would be to a dead store.
       Object.assign(orcaModeHost(), {
         readPanel: async () => panel(),

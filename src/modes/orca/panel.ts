@@ -9,15 +9,8 @@ import type { PickItem } from "../../core/picker/api.ts";
 import type { AgentMetadata } from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
-/** How many agent rows the band draws at once; the window follows the cursor. */
-const AGENT_DEPTH = 10;
-/** How many transcript lines the band draws, after wrapping. */
-export const TAIL_LINES = 12;
 /** The stage column, wide enough for `implement` and `integrate`. */
 const STAGE_WIDTH = 10;
-
-/** The full-width section under the items table. */
-export type Band = "agents" | "events" | "transcript";
 
 /** Which list the cursor is in; `runs` exists only while no run is selected. */
 export type Focus = "items" | "agents" | "runs";
@@ -28,7 +21,6 @@ export interface PanelView {
   selectedItem?: string;
   selectedAgent?: string;
   selectedRun?: string;
-  band: Band;
   /** The tail of the selected agent's transcript, once it has been read. */
   transcript?: { agent: string; lines: string[] };
   /** The clock elapsed times are measured against. */
@@ -74,7 +66,11 @@ function padTo(text: string, width: number): string {
   return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
 }
 
-/** A section owns all of its styling, including its selected row. */
+/**
+ * A section owns all of its styling, including its selected row. Given a
+ * `height` it is exactly that tall: rows past it are clipped, missing ones
+ * are blank.
+ */
 function section(
   title: string,
   rows: string[],
@@ -82,6 +78,7 @@ function section(
   theme: Theme,
   focused = false,
   selected = -1,
+  height = rows.length + 2,
 ): string[] {
   const inner = Math.max(0, width - 2);
   const border = (text: string) =>
@@ -92,16 +89,30 @@ function section(
       theme.fg("mdHeading", label) +
       border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
   ];
-  rows.forEach((text, index) => {
-    const row = padTo(` ${text}`, inner);
+  for (let index = 0; index < height - 2; index++) {
+    const row = padTo(` ${rows[index] ?? ""}`, inner);
     lines.push(
       border("│") +
         (index === selected ? theme.inverse(row) : row) +
         border("│"),
     );
-  });
+  }
   lines.push(border(`└${"─".repeat(inner)}┘`));
   return lines.map((line) => padTo(line, width));
+}
+
+/** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */
+function fill(lines: string[], width: number, height: number): string[] {
+  const out = lines
+    .slice(0, Math.max(0, height))
+    .map((line) => padTo(line, width));
+  while (out.length < height) out.push(" ".repeat(width));
+  return out;
+}
+
+/** The screen's shape, normalised once per render. */
+function shape(width: number, height: number): [number, number] {
+  return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];
 }
 
 /** The status word and its color: what the footer says, in one word. */
@@ -244,10 +255,15 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
   });
 }
 
-/** One row per agent, running first, with how long each has been at it. */
+/**
+ * One row per agent, running first, with how long each has been at it. The
+ * list is windowed to `depth` rows around the cursor, and what is elided on
+ * either side is counted on a row of its own inside that depth.
+ */
 function agentRows(
   run: RunPanel,
   view: PanelView,
+  depth: number,
   theme: Theme,
 ): { rows: string[]; selected: number } {
   const agents = orderedAgents(run.agents, run.state);
@@ -282,20 +298,26 @@ function agentRows(
   const cursor = focused
     ? agents.findIndex((agent) => agent.id === view.selectedAgent)
     : -1;
-  if (all.length <= AGENT_DEPTH) return { rows: all, selected: cursor };
+  if (all.length <= depth) return { rows: all, selected: cursor };
   // Window the list around the cursor, saying what is elided either side.
-  const start = Math.min(
-    Math.max(0, cursor - Math.floor(AGENT_DEPTH / 2)),
-    all.length - AGENT_DEPTH,
-  );
-  const rows = all.slice(start, start + AGENT_DEPTH);
-  if (start > 0) rows.unshift(theme.fg("dim", `… ${start} more`));
-  const after = all.length - start - AGENT_DEPTH;
-  if (after > 0) rows.push(theme.fg("dim", `… ${after} more`));
-  return {
-    rows,
-    selected: cursor < 0 ? -1 : cursor - start + (start > 0 ? 1 : 0),
-  };
+  // An elision row costs one of the depth, so the window shrinks by one for
+  // each side that needs one: the widest window that still fits wins.
+  for (let size = depth - 1; size >= 1; size--) {
+    const start = Math.min(
+      Math.max(0, cursor - Math.floor(size / 2)),
+      all.length - size,
+    );
+    const after = all.length - start - size;
+    if (size + (start > 0 ? 1 : 0) + (after > 0 ? 1 : 0) > depth) continue;
+    const rows = all.slice(start, start + size);
+    if (start > 0) rows.unshift(theme.fg("dim", `… ${start} more`));
+    if (after > 0) rows.push(theme.fg("dim", `… ${after} more`));
+    return {
+      rows,
+      selected: cursor < 0 ? -1 : cursor - start + (start > 0 ? 1 : 0),
+    };
+  }
+  return { rows: [], selected: -1 };
 }
 
 /** What one business event says beyond its type, in a few words. */
@@ -349,22 +371,23 @@ export function eventDetail(event: RunState["recent"][number]): string {
   }
 }
 
-/** The last business transitions, oldest first, so the band reads like a log. */
-function eventRows(state: RunState, theme: Theme): string[] {
+/** The last `depth` business transitions, oldest first, so it reads like a log. */
+function eventRows(state: RunState, depth: number, theme: Theme): string[] {
   if (state.recent.length === 0) {
     return [theme.fg("dim", "(no events yet)")];
   }
-  return state.recent.map((event) => {
+  return state.recent.slice(-Math.max(0, depth)).map((event) => {
     const detail = eventDetail(event);
     return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg("accent", event.type)}${detail === "" ? "" : `  ${detail}`}`;
   });
 }
 
-/** The selected agent's transcript tail, wrapped to the band. */
+/** The selected agent's transcript tail, wrapped to the screen's last `depth` rows. */
 function transcriptRows(
   view: PanelView,
   agent: AgentMetadata | undefined,
   width: number,
+  depth: number,
   theme: Theme,
 ): string[] {
   if (agent === undefined) {
@@ -380,7 +403,7 @@ function transcriptRows(
     .flatMap((line) =>
       line === "" ? [""] : wrapTextWithAnsi(line, Math.max(8, width)),
     )
-    .slice(-TAIL_LINES);
+    .slice(-Math.max(0, depth));
 }
 
 /** The empty state: the runs the picker would offer, with a cursor. */
@@ -400,32 +423,39 @@ function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
 }
 
 /**
- * Two fixed sections, the run header and the work items table, then one
- * full-width band the mode cycles with Tab: the agents, the Orca events, or
- * the selected agent's transcript tail. Without a selected run the panel is
- * the run list instead. Pure, so it is unit-tested on fixed panels.
+ * The root screen: the run header and the work items table, then the agents
+ * taking every row that is left, windowed around the cursor. Without a
+ * selected run the screen is the run list instead, and before the read
+ * lands it says so. Exactly `height` rows of `width` columns, always. Pure,
+ * so it is unit-tested on fixed panels.
  */
-export function renderPanel(
+export function renderOverview(
   panel: OrcaPanel | undefined,
   view: PanelView,
   width: number,
+  height: number,
   theme: Theme,
 ): string[] {
-  width = Math.max(0, Math.floor(width));
-  if (panel === undefined) return [truncateToWidth("loading…", width, "")];
+  [width, height] = shape(width, height);
+  if (panel === undefined) return fill(["loading…"], width, height);
   const run = panel.run;
   if (run === undefined) {
     const selected =
       view.focus === "runs"
         ? panel.runs.findIndex((entry) => entry.value === view.selectedRun)
         : -1;
-    return section(
-      "Orca runs",
-      runRows(panel.runs, view, theme),
+    return fill(
+      section(
+        "Orca runs",
+        runRows(panel.runs, view, theme),
+        width,
+        theme,
+        view.focus === "runs",
+        selected,
+        height,
+      ),
       width,
-      theme,
-      view.focus === "runs",
-      selected,
+      height,
     );
   }
   const items = run.state.items;
@@ -433,7 +463,7 @@ export function renderPanel(
     view.focus === "items"
       ? items.findIndex((item) => item.id === view.selectedItem)
       : -1;
-  const lines = [
+  const fixed = [
     ...section("Run", headerRows(run, theme), width, theme),
     ...section(
       "Work items",
@@ -444,12 +474,12 @@ export function renderPanel(
       selectedItem,
     ),
   ];
-  const agent = run.agents.find((entry) => entry.id === view.selectedAgent);
-  const band =
-    view.band === "transcript" && agent === undefined ? "agents" : view.band;
-  if (band === "agents") {
-    const { rows, selected } = agentRows(run, view, theme);
-    lines.push(
+  // The agents box is whatever is left, never less than one row of agents.
+  const agentsHeight = Math.max(3, height - fixed.length);
+  const { rows, selected } = agentRows(run, view, agentsHeight - 2, theme);
+  return fill(
+    [
+      ...fixed,
       ...section(
         "Agents",
         rows,
@@ -457,19 +487,66 @@ export function renderPanel(
         theme,
         view.focus === "agents",
         selected,
+        agentsHeight,
       ),
-    );
-  } else if (band === "events") {
-    lines.push(...section("Events", eventRows(run.state, theme), width, theme));
-  } else {
-    lines.push(
-      ...section(
-        `Transcript · ${agent?.name ?? ""}`,
-        transcriptRows(view, agent, Math.max(0, width - 3), theme),
-        width,
-        theme,
-      ),
-    );
-  }
-  return lines;
+    ],
+    width,
+    height,
+  );
+}
+
+/**
+ * The transcript detail: the selected agent's tail, wrapped to the box and
+ * cut to its last rows so the newest output is always on screen.
+ */
+export function renderTranscript(
+  panel: OrcaPanel | undefined,
+  view: PanelView,
+  width: number,
+  height: number,
+  theme: Theme,
+): string[] {
+  [width, height] = shape(width, height);
+  const run = panel?.run;
+  if (run === undefined) return fill(["loading…"], width, height);
+  const agent = run.agents.find((entry) => entry.id === view.selectedAgent);
+  return fill(
+    section(
+      `Transcript · ${agent?.name ?? ""}`,
+      transcriptRows(view, agent, Math.max(0, width - 3), height - 2, theme),
+      width,
+      theme,
+      false,
+      -1,
+      height,
+    ),
+    width,
+    height,
+  );
+}
+
+/** The events detail: the run's recent transitions, oldest first, as many as fit. */
+export function renderEvents(
+  panel: OrcaPanel | undefined,
+  _view: PanelView,
+  width: number,
+  height: number,
+  theme: Theme,
+): string[] {
+  [width, height] = shape(width, height);
+  const run = panel?.run;
+  if (run === undefined) return fill(["loading…"], width, height);
+  return fill(
+    section(
+      "Events",
+      eventRows(run.state, height - 2, theme),
+      width,
+      theme,
+      false,
+      -1,
+      height,
+    ),
+    width,
+    height,
+  );
 }
