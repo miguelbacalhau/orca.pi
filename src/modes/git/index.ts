@@ -20,6 +20,7 @@ export default function gitExtension(pi: ExtensionAPI): void {
     // Keep the registered identity, but refresh its callbacks on reload too.
     if (existing?.[GIT_MODE]) {
       delete existing.render;
+      delete existing.renderAbove;
       Object.assign(existing, createGitMode());
       return;
     }

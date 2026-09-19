@@ -21,7 +21,7 @@ afterAll(() => {
 });
 
 describe("git panel reader", () => {
-  it("reads the active checkout with the existing log limit and exact status prefixes", async () => {
+  it("reads the active checkout's whole recent log and exact status prefixes", async () => {
     for (let index = 0; index < 11; index++)
       commitFile(repo.main, "tracked.txt", `${index}\n`);
     fs.writeFileSync(path.join(repo.main, "tracked.txt"), "modified\n");
@@ -36,7 +36,8 @@ describe("git panel reader", () => {
       " M tracked.txt",
       "?? untracked.txt",
     ]);
-    expect(panel.log).toHaveLength(10);
+    // Eleven commits on top of the fixture's one: the screen clips, not the read.
+    expect(panel.log).toHaveLength(12);
     const feature = await readPanel(pi, repo.feature);
     expect(feature.status).toEqual([]);
     expect(feature.log[0]).toContain("feat: add feature file");

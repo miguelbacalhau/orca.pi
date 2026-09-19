@@ -20,12 +20,9 @@ import type {
 } from "../../core/worktree/api.ts";
 import type { GitPanel } from "./mode.ts";
 
-const STATUS_DEPTH = 12;
 const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 /** Below this the pull-request cell is dropped rather than shown as a stub. */
 const PR_CELL_MIN = 4;
-/** How many review threads the review section draws before eliding. */
-const THREAD_DEPTH = 8;
 
 /** The open pull requests of the layout, joined to the local checkouts. */
 export interface PullRequestIndex {
@@ -37,9 +34,6 @@ export interface PullRequestIndex {
    */
   ahead: ReadonlyMap<number, number>;
 }
-
-/** The full-width section under the columns: local history, or the review. */
-export type Band = "log" | "pr";
 
 /** What the mode, rather than the world, decides about the drawing. */
 export interface PanelView {
@@ -55,7 +49,6 @@ export interface PanelView {
   prsPending?: boolean;
   /** The subject row's pull request, warmed as the cursor settles. */
   detail?: PullRequestDetail;
-  band?: Band;
   /** Whether the review keeps resolved and outdated threads, and bots. */
   showAll?: boolean;
 }
@@ -184,7 +177,11 @@ function prCell(
   return candidates.find((cell) => visibleWidth(cell) <= width) ?? "";
 }
 
-/** A section owns all of its styling, including its selected row. */
+/**
+ * A section owns all of its styling, including its selected row. Given a
+ * `height` it is exactly that tall: rows past it are clipped, missing ones
+ * are blank.
+ */
 function section(
   title: string,
   rows: string[],
@@ -213,6 +210,27 @@ function section(
   }
   lines.push(border(`└${"─".repeat(inner)}┘`));
   return lines.map((line) => padTo(line, width));
+}
+
+/** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */
+function fill(lines: string[], width: number, height: number): string[] {
+  const out = lines
+    .slice(0, Math.max(0, height))
+    .map((line) => padTo(line, width));
+  while (out.length < height) out.push(" ".repeat(width));
+  return out;
+}
+
+/** The screen's shape, normalised once per render. */
+function shape(width: number, height: number): [number, number] {
+  return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];
+}
+
+/** The loading and unsupported states every screen shares, or nothing. */
+function placeholder(panel: GitPanel | undefined): string | undefined {
+  if (panel === undefined) return "loading…";
+  if (panel.snapshot === undefined) return "not in a bare-repo worktree layout";
+  return undefined;
 }
 
 /**
@@ -275,16 +293,15 @@ function threadLines(
 }
 
 /**
- * The review: unresolved threads by file, then the submitted reviews, then
- * a footer naming what was elided. It gets the full width because a review
- * comment is prose, which is also why it lives below the columns rather
- * than displacing the status box — that box is local `git status`, and
- * network data never displaces local truth.
+ * The review: unresolved threads by file, as many as fit in `depth` rows,
+ * then the submitted reviews, then a footer naming what was elided. It gets
+ * the full screen because a review comment is prose.
  */
 function reviewRows(
   view: PanelView,
   subject: PullRequest | undefined,
   width: number,
+  depth: number,
   theme: Theme,
 ): string[] {
   if (subject === undefined) {
@@ -313,13 +330,16 @@ function reviewRows(
     includeBots: showAll,
     includeResolved: showAll,
   });
+  // A thread is drawn whole or not at all, and the last row is kept for
+  // the count of what did not fit.
   let drawn = 0;
   for (const group of groups) {
     lines.push("", theme.fg("dim", group.path));
     for (const thread of group.threads) {
-      if (drawn >= THREAD_DEPTH) continue;
+      const block = threadLines(thread, width, theme);
+      if (lines.length + block.length > depth - 1) continue;
       drawn++;
-      lines.push(...threadLines(thread, width, theme));
+      lines.push(...block);
     }
   }
   const total = groups.reduce((sum, group) => sum + group.threads.length, 0);
@@ -355,42 +375,44 @@ function reviewRows(
 }
 
 /**
- * Worktrees on the left, with the Status box on the right and, in the log
- * band, the Log box under it. In the review band the log gives way to a
- * full-width Pull request box under the columns, describing the selected
- * worktree's pull request, or the active checkout's when nothing is
- * selected. Pure, so it is unit-tested on fixed panels.
+ * The root screen: worktrees on the left for the whole height; on the
+ * right the Status box, up to half the column and saying how many lines
+ * it left out, with the Log box taking the rest. Exactly `height` rows of
+ * `width` columns. Pure, so it is unit-tested on fixed panels.
  */
-export function renderPanel(
+export function renderOverview(
   panel: GitPanel | undefined,
   view: PanelView,
   width: number,
+  height: number,
   theme: Theme,
 ): string[] {
-  width = Math.max(0, Math.floor(width));
-  const state =
-    panel === undefined
-      ? "loading…"
-      : panel.snapshot === undefined
-        ? "not in a bare-repo worktree layout"
-        : undefined;
-  if (state !== undefined) return [truncateToWidth(state, width, "")];
+  [width, height] = shape(width, height);
+  const state = placeholder(panel);
+  if (state !== undefined) return fill([state], width, height);
   const snapshot = panel?.snapshot;
-  if (snapshot === undefined || panel === undefined) return [];
+  if (snapshot === undefined || panel === undefined)
+    return fill([], width, height);
 
-  const status =
-    snapshot.active === undefined
-      ? [theme.fg("dim", "(no active checkout)")]
-      : panel.status.length === 0
-        ? [theme.fg("dim", "clean")]
-        : panel.status
-            .slice(0, STATUS_DEPTH)
-            .map((line) => statusLine(line, theme));
-  if (panel.status.length > STATUS_DEPTH) {
-    status.push(
-      theme.fg("dim", `… ${panel.status.length - STATUS_DEPTH} more`),
-    );
+  // The gap row between the boxes, then at most half the rest for status,
+  // never less than one line of it.
+  const statusMax = Math.max(3, Math.floor((height - 1) / 2));
+  let status: string[];
+  if (snapshot.active === undefined) {
+    status = [theme.fg("dim", "(no active checkout)")];
+  } else if (panel.status.length === 0) {
+    status = [theme.fg("dim", "clean")];
+  } else if (panel.status.length <= statusMax - 2) {
+    status = panel.status.map((line) => statusLine(line, theme));
+  } else {
+    const shown = Math.max(0, statusMax - 3);
+    status = panel.status
+      .slice(0, shown)
+      .map((line) => statusLine(line, theme));
+    status.push(theme.fg("dim", `… ${panel.status.length - shown} more`));
   }
+  const statusHeight = Math.min(status.length + 2, statusMax);
+  const logHeight = height - 1 - statusHeight;
   const log =
     snapshot.active === undefined
       ? [theme.fg("dim", "(no active checkout)")]
@@ -414,43 +436,68 @@ export function renderPanel(
   );
   if (worktrees.length === 0) worktrees.push(theme.fg("dim", "(no worktrees)"));
 
-  const review = view.band === "pr";
-  const right = review
-    ? section("Status", status, rightWidth, theme)
-    : [
-        ...section("Status", status, rightWidth, theme),
-        padTo("", rightWidth),
-        ...section("Log", log, rightWidth, theme),
-      ];
-  const left = section(
-    "Worktrees",
-    worktrees,
+  const right = fill(
+    [
+      ...section("Status", status, rightWidth, theme, false, -1, statusHeight),
+      padTo("", rightWidth),
+      ...section("Log", log, rightWidth, theme, false, -1, logHeight),
+    ],
+    rightWidth,
+    height,
+  );
+  const left = fill(
+    section(
+      "Worktrees",
+      worktrees,
+      leftWidth,
+      theme,
+      view.focused,
+      selected,
+      height,
+    ),
     leftWidth,
-    theme,
-    view.focused,
-    selected,
-    Math.max(worktrees.length + 2, right.length),
+    height,
   );
-  const lines = left.map(
-    (line, index) =>
-      line + " ".repeat(gap) + (right[index] ?? padTo("", rightWidth)),
+  return left.map(
+    (line, index) => line + " ".repeat(gap) + (right[index] ?? ""),
   );
-  if (!review) return lines;
+}
 
+/**
+ * The review screen: the subject row's pull request, the selection when a
+ * row is focused and the active checkout otherwise, filling the screen
+ * with its unresolved threads.
+ */
+export function renderReview(
+  panel: GitPanel | undefined,
+  view: PanelView,
+  width: number,
+  height: number,
+  theme: Theme,
+): string[] {
+  [width, height] = shape(width, height);
+  const state = placeholder(panel);
+  if (state !== undefined) return fill([state], width, height);
+  const snapshot = panel?.snapshot;
+  if (snapshot === undefined) return fill([], width, height);
   const subjectEntry = view.focused
-    ? snapshot.entries[selected]
+    ? snapshot.entries.find((entry) => entry.path === view.selectedPath)
     : snapshot.entries.find((entry) => entry.path === snapshot.active);
   const subject =
     subjectEntry === undefined
       ? undefined
       : pullRequestOf(view.prs, subjectEntry);
-  lines.push(
-    ...section(
+  return fill(
+    section(
       "Pull request",
-      reviewRows(view, subject, Math.max(0, width - 3), theme),
+      reviewRows(view, subject, Math.max(0, width - 3), height - 2, theme),
       width,
       theme,
+      false,
+      -1,
+      height,
     ),
+    width,
+    height,
   );
-  return lines;
 }

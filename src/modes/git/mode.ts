@@ -8,29 +8,35 @@ import {
   pullRequestFor,
   refreshIndex,
 } from "../../core/github/api.ts";
-import type { ModeContext, ModeDefinition } from "../../core/modal/api.ts";
+import {
+  createScreenMode,
+  type ModeContext,
+  type ModeDefinition,
+  type Screen,
+  type ScreenStack,
+} from "../../core/modal/api.ts";
 import {
   refreshWorktrees,
   type WorktreeSnapshot,
   worktrees,
 } from "../../core/worktree/api.ts";
 import {
-  type Band,
   type PullRequestIndex,
   pullRequestOf,
-  renderPanel,
+  renderOverview,
+  renderReview,
 } from "./panel.ts";
 
 export {
-  type Band,
   type PanelView,
   type PullRequestIndex,
   pullRequestOf,
-  renderPanel,
+  renderOverview,
+  renderReview,
 } from "./panel.ts";
 
-/** How many commits the log section shows. */
-const LOG_DEPTH = 10;
+/** How many commits are read for the log; the screen shows as many as fit. */
+const LOG_DEPTH = 100;
 
 /**
  * How long the cursor must sit still before the highlighted row's pull
@@ -191,18 +197,20 @@ export async function readPullRequests(
 }
 
 /**
- * The `git` mode: entered with `g` from normal mode, it shows the panel above
- * the input and turns keys into `/worktree …` and `/pr …` dispatches. Local
- * git is read when the mode opens and on `r`; the pull-request index lands
- * on top of it whenever it arrives, and the highlighted row's review is
- * warmed as the cursor settles. The rows draw immediately either way, and
- * every GitHub failure is silent, because a panel that works without GitHub
- * must keep working when GitHub does not. It never runs git or `gh` itself:
- * the host does.
+ * The `git` mode: entered with `g` from normal mode, it fills the screen
+ * with the worktrees, the active checkout's status, and its log, and turns
+ * keys into `/worktree …` and `/pr …` dispatches. `v` pushes the subject
+ * row's pull-request review; Escape pops it, and from the overview leaves.
+ * Local git is read when the mode opens and on `r`; the pull-request index
+ * lands on top of it whenever it arrives, and the highlighted row's review
+ * is warmed as the cursor settles. The rows draw immediately either way,
+ * and every GitHub failure is silent, because a screen that works without
+ * GitHub must keep working when GitHub does not. It never runs git or `gh`
+ * itself: the host does.
  */
 export function createGitMode(
   getHost: () => GitModeHost = gitModeHost,
-): ModeDefinition & { reset(): void } {
+): ModeDefinition & { screens: ScreenStack; reset(): void } {
   let panel: GitPanel | undefined;
   let focused = false;
   let selectedPath: string | undefined;
@@ -214,8 +222,7 @@ export function createGitMode(
   let indexLoad = 0;
   let warmTimer: ReturnType<typeof setTimeout> | undefined;
   let warming: AbortController | undefined;
-  // The band and the comment filter are preferences: they survive a visit.
-  let band: Band = "log";
+  // The comment filter is a preference: it survives a visit.
   let showAll = false;
 
   const cancelWarm = (): void => {
@@ -252,7 +259,7 @@ export function createGitMode(
     focused
       ? entries().find((entry) => entry.path === selectedPath)
       : undefined;
-  /** The row the review band describes: the selection, else the active checkout. */
+  /** The row the review describes: the selection, else the active checkout. */
   const subject = () =>
     highlighted() ??
     (focused
@@ -266,14 +273,22 @@ export function createGitMode(
     const active = panel?.snapshot?.active;
     return active === undefined ? undefined : path.basename(active);
   };
+  const view = () => ({
+    focused,
+    selectedPath,
+    prs,
+    prsPending,
+    detail,
+    showAll,
+  });
 
   /**
-   * Warms the subject row's detail, debounced and cancelling whatever was
-   * in flight. A detail that lands for a row the cursor has left — or for a
-   * visit that has ended — is dropped: the store keeps it cached, so
-   * returning is free.
+   * Warms the subject row's detail, debounced unless `immediate`, and
+   * cancelling whatever was in flight. A detail that lands for a row the
+   * cursor has left — or for a visit that has ended — is dropped: the store
+   * keeps it cached, so returning is free.
    */
-  const warm = (mode: ModeContext): void => {
+  const warm = (mode: ModeContext, immediate = false): void => {
     cancelWarm();
     const pr = subjectPr();
     if (pr === undefined) {
@@ -285,7 +300,7 @@ export function createGitMode(
     }
     if (detail?.number === pr.number) return;
     const { host, isCurrent } = guard();
-    warmTimer = setTimeout(() => {
+    const fetch = () => {
       warmTimer = undefined;
       if (!isCurrent()) return;
       const controller = new AbortController();
@@ -300,15 +315,17 @@ export function createGitMode(
           }
         })
         .catch(() => {
-          // A pull request that will not load is a blank band, never a toast.
+          // A pull request that will not load is a blank screen, never a toast.
         });
-    }, WARM_DELAY_MS);
+    };
+    if (immediate) fetch();
+    else warmTimer = setTimeout(fetch, WARM_DELAY_MS);
   };
 
   /**
    * Lays the pull-request index over whatever local rows are already drawn.
    * An unavailable or failed read *clears* the cells rather than leaving the
-   * last ones up: the promise is that the panel degrades to exactly what it
+   * last ones up: the promise is that the screen degrades to exactly what it
    * was before this feature, and stale pull-request columns beside fresh
    * local rows are not that.
    */
@@ -365,17 +382,46 @@ export function createGitMode(
       });
   };
 
-  return {
-    name: "git",
-    entryKey: "g",
-    color: "accent",
-    reset,
-    onEnter: (mode) => {
-      reset();
+  const act = (line: string, mode: ModeContext): void => {
+    getHost().dispatch(line);
+    mode.switchTo("normal");
+  };
+
+  /** The keys the overview and the review share. */
+  const shared = (data: string, mode: ModeContext): boolean => {
+    if (data === "r") {
       load(mode);
+    } else if (data === "p") {
+      loadPrs(mode, true);
+    } else if (data === "A") {
+      showAll = !showAll;
+      mode.requestRender();
+    } else if (data === "o") {
+      // The keyboard path to the same place the row's OSC 8 link goes,
+      // for terminals that swallow the escape rather than linking it.
+      const pr = subjectPr();
+      if (pr !== undefined) act(`/pr #${pr.number} web`, mode);
+    } else {
+      return false;
+    }
+    return true;
+  };
+
+  /** The subject row's pull request, its threads filling the screen. */
+  const review = (): Screen => ({
+    onEnter(mode) {
+      warm(mode, true);
     },
-    onExit: reset,
-    onEscape: (mode) => {
+    handleInput(data, mode) {
+      shared(data, mode);
+    },
+    render(width, height, theme) {
+      return renderReview(panel, view(), width, height, theme);
+    },
+  });
+
+  const overview = (): Screen => ({
+    onEscape(mode) {
       if (!focused) return false;
       focused = false;
       selectedPath = undefined;
@@ -385,10 +431,6 @@ export function createGitMode(
     },
     handleInput(data, mode) {
       const rows = entries();
-      const act = (line: string): void => {
-        getHost().dispatch(line);
-        mode.switchTo("normal");
-      };
       if (data === "w") {
         focused = true;
         selectedPath =
@@ -414,34 +456,15 @@ export function createGitMode(
         warm(mode);
         return;
       }
-      if (data === "r") {
-        load(mode);
-        return;
-      }
-      if (data === "p") {
-        loadPrs(mode, true);
-        return;
-      }
-      if (matchesKey(data, "tab")) {
-        band = band === "log" ? "pr" : "log";
-        mode.requestRender();
-        warm(mode);
-        return;
-      }
-      if (data === "A") {
-        showAll = !showAll;
-        mode.requestRender();
-        return;
-      }
-      if (data === "o") {
-        // The keyboard path to the same place the row's OSC 8 link goes,
-        // for terminals that swallow the escape rather than linking it.
-        const pr = subjectPr();
-        if (pr !== undefined) act(`/pr #${pr.number} web`);
+      if (shared(data, mode)) return;
+      if (data === "v") {
+        if (subjectPr() !== undefined) {
+          definition.screens.push(review(), mode);
+        }
         return;
       }
       if (data === "c") {
-        act("/commit");
+        act("/commit", mode);
         return;
       }
       if (data === "a") {
@@ -457,28 +480,37 @@ export function createGitMode(
       const entry = highlighted();
       if (entry === undefined) return;
       if (matchesKey(data, "enter")) {
-        act(`/worktree switch ${entry.name}`);
+        act(`/worktree switch ${entry.name}`, mode);
       } else if (data === "d") {
-        act(`/worktree default ${entry.name}`);
+        act(`/worktree default ${entry.name}`, mode);
       } else if (data === "x") {
-        act(`/worktree remove ${entry.name}`);
+        act(`/worktree remove ${entry.name}`, mode);
       } else if (data === "m") {
         const into = activeName();
         act(
           into === undefined
             ? `/worktree merge ${entry.name}`
             : `/worktree merge ${entry.name} into ${into}`,
+          mode,
         );
       }
       // Anything else is swallowed; Escape uses the separate modal hook.
     },
-    renderAbove(width, theme) {
-      return renderPanel(
-        panel,
-        { focused, selectedPath, prs, prsPending, detail, band, showAll },
-        width,
-        theme,
-      );
+    render(width, height, theme) {
+      return renderOverview(panel, view(), width, height, theme);
     },
-  };
+  });
+
+  const definition = createScreenMode({
+    name: "git",
+    entryKey: "g",
+    color: "accent",
+    root: overview,
+    onEnter: (mode) => {
+      reset();
+      load(mode);
+    },
+    onExit: reset,
+  });
+  return Object.assign(definition, { reset });
 }

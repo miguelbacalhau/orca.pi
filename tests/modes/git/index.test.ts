@@ -81,6 +81,7 @@ describe("git wiring", () => {
       entryKey: "g",
       handleInput: vi.fn(),
       render: () => ["old input replacement"],
+      renderAbove: () => ["old panel"],
       [Symbol.for("orca.pi/git-mode")]: true,
     };
     registerMode(old);
@@ -89,7 +90,8 @@ describe("git wiring", () => {
     expect(modeByName("git")?.onEscape).toBeTypeOf("function");
     expect(modeByName("git")?.onExit).toBeTypeOf("function");
     expect(modeByName("git")?.render).toBeUndefined();
-    expect(modeByName("git")?.renderAbove).toBeTypeOf("function");
+    expect(modeByName("git")?.renderAbove).toBeUndefined();
+    expect(modeByName("git")?.renderScreen).toBeTypeOf("function");
   });
 
   it.each(["reload", "new", "resume", "fork"] as const)(
@@ -120,7 +122,7 @@ describe("git wiring", () => {
       const theme = {
         fg: (_role: string, text: string) => text,
       } as unknown as Theme;
-      expect(def?.renderAbove?.(80, theme)[0]).toBe("loading…");
+      expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
     },
   );
 });

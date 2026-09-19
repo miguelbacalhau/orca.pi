@@ -72,7 +72,9 @@ function setup(prs: PullRequestIndex | undefined = undefined) {
     autocomplete: undefined,
   };
   const send = (key: string) => def.handleInput(key, mode);
-  const render = () => def.renderAbove?.(100, theme).join("\n") ?? "";
+  /** The screen at 100×40, its blank fill rows trimmed away. */
+  const render = () =>
+    def.renderScreen?.(100, 40, theme).join("\n").trimEnd() ?? "";
   const enter = async () => {
     def.onEnter?.(mode);
     await flush();
@@ -363,7 +365,7 @@ describe("pull requests", () => {
   const row = (t: ReturnType<typeof setup>, name: string) =>
     stripTerminalSequences(
       t.def
-        .renderAbove?.(100, theme)
+        .renderScreen?.(100, 40, theme)
         .find((line) => line.includes(` ${name}`)) ?? "",
     );
 
@@ -495,41 +497,66 @@ describe("pull requests", () => {
     expect(t.signals).toHaveLength(1);
   });
 
-  it("toggles the review band, the comment filter, and opens the subject row", async () => {
+  it("v pushes the review, Escape pops it, and the next visit starts over", async () => {
     const t = setup(prIndex());
     await open(t);
     await vi.advanceTimersByTimeAsync(250);
     expect(t.render()).toContain("Log");
-    t.send("\t");
-    const banded = t.render();
-    expect(banded).toContain("Pull request");
-    expect(banded).toContain("src/auth.ts");
-    expect(banded).not.toContain("Log");
+    t.send("v");
+    expect(t.def.screens.depth).toBe(2);
+    const review = t.render();
+    expect(review).toContain("Pull request");
+    expect(review).toContain("src/auth.ts");
+    expect(review).not.toContain("Log");
+    expect(review).not.toContain("Worktrees");
     t.send("A");
     expect(t.render()).toContain("Pull request");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("Log");
     // Unfocused, the subject is the active checkout.
     t.send("o");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #128 web");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
-    // The band is a preference: it is still up on the next visit.
     await open(t);
-    expect(t.render()).toContain("Pull request");
-    t.send("\t");
+    expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Log");
   });
 
-  it("describes the selection when focused, and does nothing for a row without one", async () => {
+  it("fetches the review as soon as it opens, without the cursor debounce", async () => {
     const t = setup(prIndex());
     await open(t);
-    t.send("\t");
+    expect(t.readDetail).not.toHaveBeenCalled();
+    t.send("v");
+    expect(t.readDetail).toHaveBeenCalledTimes(1);
+    expect(t.render()).toContain("loading…");
+    await settle();
+    expect(t.render()).toContain("src/auth.ts");
+    // The review keeps o, p, and r; a reload lands back on the review.
+    t.send("o");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #128 web");
+  });
+
+  it("opens the review for the selection only when it has a pull request", async () => {
+    const t = setup(prIndex());
+    await open(t);
     t.send("w");
     t.send("j");
-    expect(t.render()).toContain("No pull request for this worktree");
+    expect(t.render()).toContain("› main");
+    t.send("v");
+    expect(t.def.screens.depth).toBe(1);
     t.send("o");
     expect(t.dispatch).not.toHaveBeenCalled();
-    // Escape clears the selection, so the band goes back to the checkout.
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    await vi.advanceTimersByTimeAsync(250);
+    t.send("k");
+    t.send("v");
+    expect(t.def.screens.depth).toBe(2);
+    await settle();
     expect(t.render()).toContain("src/auth.ts");
+    // Escape pops the review; the selection is still there underneath.
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("› feature-x");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).not.toContain("›");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 });

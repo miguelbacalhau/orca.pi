@@ -2,7 +2,11 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { GitPanel } from "../../../src/modes/git/mode.ts";
-import { type PanelView, renderPanel } from "../../../src/modes/git/panel.ts";
+import {
+  type PanelView,
+  renderOverview,
+  renderReview,
+} from "../../../src/modes/git/panel.ts";
 import { detail, index, thread } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {
@@ -43,15 +47,28 @@ const panel: GitPanel = {
   log: ["abc1234 first commit", "def5678 second commit"],
 };
 const overview = { focused: false };
+/** The screen is a fixed 40 rows unless a test is about its height. */
+const HEIGHT = 40;
+const renderPanel = (
+  over: GitPanel | undefined,
+  view: PanelView,
+  width: number,
+  theme: Theme,
+  height = HEIGHT,
+) => renderOverview(over, view, width, height, theme);
 
 describe("git sections", () => {
   it("borders Worktrees on the left and Status above Log on the right", () => {
     const { theme, fg, inverse } = themeWithSpies();
     const lines = renderPanel(panel, overview, 100, theme);
+    expect(lines).toHaveLength(HEIGHT);
     expect(lines[0]).toMatch(/^┌ Worktrees .*┐ ┌ Status .*┐$/);
     expect(lines.find((line) => line.includes("Log"))).toMatch(
       /^│ +│ ┌ Log .*┐$/,
     );
+    // Two status lines: a four-row box, a gap, and the log takes the rest.
+    expect(lines[4]).toMatch(/^│ +│ +$/);
+    expect(lines[5]).toMatch(/^│ +│ ┌ Log .*┐$/);
     expect(lines[1]).toContain("main *  default");
     for (const title of ["Worktrees", "Status", "Log"]) {
       expect(fg).toHaveBeenCalledWith("mdHeading", ` ${title} `);
@@ -136,14 +153,16 @@ describe("git sections", () => {
 
   it("retains loading, unsupported, clean, no-commits, and elision states", () => {
     const { theme } = themeWithSpies();
-    expect(renderPanel(undefined, overview, 100, theme)[0]).toBe("loading…");
+    expect(renderPanel(undefined, overview, 100, theme)[0]?.trimEnd()).toBe(
+      "loading…",
+    );
     expect(
       renderPanel(
         { snapshot: undefined, status: [], log: [] },
         overview,
         100,
         theme,
-      )[0],
+      )[0]?.trimEnd(),
     ).toBe("not in a bare-repo worktree layout");
     const empty = renderPanel(
       { ...panel, status: [], log: [] },
@@ -154,16 +173,70 @@ describe("git sections", () => {
     expect(empty).toContain("clean");
     expect(empty).toContain("(no commits)");
     const status = Array.from({ length: 15 }, (_, index) => ` M f${index}.ts`);
+    // Forty rows hold all fifteen; thirty give status fourteen rows: eleven
+    // lines and the count of the rest.
+    expect(
+      renderPanel({ ...panel, status }, overview, 100, theme).join("\n"),
+    ).toContain("f14.ts");
     const limited = renderPanel(
       { ...panel, status },
       overview,
       100,
       theme,
+      30,
     ).join("\n");
-    expect(limited).toContain("f11.ts");
-    expect(limited).not.toContain("f12.ts");
-    expect(limited).toContain("… 3 more");
+    expect(limited).toContain("f10.ts");
+    expect(limited).not.toContain("f11.ts");
+    expect(limited).toContain("… 4 more");
   });
+
+  it("gives the log every row the status does not need", () => {
+    const { theme } = themeWithSpies();
+    const log = Array.from({ length: 60 }, (_, i) => `c${i} commit ${i}`);
+    const lines = renderPanel({ ...panel, log }, overview, 100, theme);
+    const first = lines.findIndex((line) => line.includes("┌ Log"));
+    // Status (4) + gap (1): the log box is rows 5..39, 33 commits inside.
+    expect(first).toBe(5);
+    expect(lines[6]).toContain("c0 commit 0");
+    expect(lines[38]).toContain("c32 commit 32");
+    expect(lines[39]).toMatch(/^└─+┘ └─+┘$/);
+    expect(lines.join("\n")).not.toContain("c33 ");
+  });
+
+  it.each([0, 1, 2, 3, 5, 8, 13, 41, 100])(
+    "fills exactly %d rows on both screens",
+    (height) => {
+      const { theme } = themeWithSpies(true);
+      const busy: GitPanel = {
+        ...panel,
+        status: Array.from({ length: 30 }, (_, i) => ` M f${i}.ts`),
+        log: Array.from({ length: 30 }, (_, i) => `c${i} commit`),
+      };
+      const views: PanelView[] = [
+        overview,
+        { focused: true, selectedPath: "/r/feature", prs: index() },
+        {
+          focused: true,
+          selectedPath: "/r/feature",
+          prs: index(),
+          detail: detail({
+            threads: Array.from({ length: 20 }, (_, i) =>
+              thread({ id: `T_${i}`, line: i }),
+            ),
+          }),
+        },
+      ];
+      for (const render of [renderOverview, renderReview]) {
+        for (const over of [panel, busy, undefined]) {
+          for (const view of views) {
+            const lines = render(over, view, 100, height, theme);
+            expect(lines).toHaveLength(height);
+            for (const line of lines) expect(visibleWidth(line)).toBe(100);
+          }
+        }
+      }
+    },
+  );
 
   it.each([0, 1, 4, 10, 30, 60, 80, 120])(
     "fits ANSI and Unicode content within %i columns without stacking",
@@ -248,29 +321,34 @@ describe("the pull-request cell", () => {
   });
 });
 
-describe("the review band", () => {
+describe("the review screen", () => {
   const banded: PanelView = {
     focused: true,
     selectedPath: "/r/feature",
-    band: "pr",
     prs: index(),
   };
+  const review = (
+    over: GitPanel | undefined,
+    view: PanelView,
+    width = 100,
+    height = HEIGHT,
+  ) => renderReview(over, view, width, height, themeWithSpies().theme);
 
-  it("replaces the log with a full-width box under the columns", () => {
+  it("is one full-screen box describing the selected worktree's pull request", () => {
     const { theme, fg } = themeWithSpies();
-    const lines = renderPanel(
+    const lines = renderReview(
       panel,
       { ...banded, detail: detail() },
       100,
+      HEIGHT,
       theme,
     );
-    expect(lines[0]).toMatch(/^┌ Worktrees .*┐ ┌ Status .*┐$/);
+    expect(lines).toHaveLength(HEIGHT);
+    expect(lines[0]).toMatch(/^┌ Pull request .*┐$/);
     expect(fg).not.toHaveBeenCalledWith("mdHeading", " Log ");
-    const box = lines.findIndex((line) => line.startsWith("┌ Pull request"));
-    expect(box).toBeGreaterThan(0);
-    expect(lines[box - 1]).toMatch(/^└.*┘ └.*┘$/);
+    expect(fg).not.toHaveBeenCalledWith("mdHeading", " Worktrees ");
     expect(lines.at(-1)).toMatch(/^└─+┘$/);
-    const text = lines.slice(box).join("\n");
+    const text = lines.join("\n");
     expect(text).toContain("#128 feat: add auth");
     expect(text).toContain("feature/x → main");
     expect(text).toContain("src/auth.ts");
@@ -282,43 +360,60 @@ describe("the review band", () => {
   });
 
   it("describes the active checkout when nothing is selected", () => {
-    const { theme } = themeWithSpies();
     // `main` is active and has no pull request.
     expect(
-      renderPanel(
-        panel,
-        { focused: false, band: "pr", prs: index() },
-        100,
-        theme,
-      ).join("\n"),
+      review(panel, { focused: false, prs: index() }).join("\n"),
     ).toContain("No pull request for this worktree");
     const active = {
       ...panel,
       snapshot: { ...panel.snapshot, active: "/r/feature" },
     } as GitPanel;
     expect(
-      renderPanel(
-        active,
-        { focused: false, band: "pr", prs: index(), detail: detail() },
-        100,
-        theme,
-      ).join("\n"),
+      review(active, { focused: false, prs: index(), detail: detail() }).join(
+        "\n",
+      ),
     ).toContain("#128 feat: add auth");
   });
 
   it("waits for the detail, and says when GitHub has more than one page", () => {
-    const { theme } = themeWithSpies();
-    expect(renderPanel(panel, banded, 100, theme).join("\n")).toContain(
-      "│ loading…",
-    );
+    expect(review(panel, banded).join("\n")).toContain("│ loading…");
     expect(
-      renderPanel(
-        panel,
-        { ...banded, detail: detail({ truncated: true }) },
-        100,
-        theme,
-      ).join("\n"),
+      review(panel, { ...banded, detail: detail({ truncated: true }) }).join(
+        "\n",
+      ),
     ).toContain("more on GitHub than one page shows");
+    expect(review(undefined, banded)[0]?.trimEnd()).toBe("loading…");
+    expect(
+      review(
+        { snapshot: undefined, status: [], log: [] },
+        banded,
+      )[0]?.trimEnd(),
+    ).toBe("not in a bare-repo worktree layout");
+  });
+
+  it("draws whole threads while they fit and counts the rest", () => {
+    const threads = Array.from({ length: 12 }, (_, i) =>
+      thread({ id: `T_${i}`, line: i }),
+    );
+    // Each thread is three rows; 20 rows hold the two header rows, the
+    // file row, and four threads.
+    const lines = review(
+      panel,
+      { ...banded, detail: detail({ threads }) },
+      100,
+      20,
+    );
+    expect(lines).toHaveLength(20);
+    const text = lines.join("\n");
+    expect(text).toContain(":3  bob");
+    expect(text).not.toContain(":4  bob");
+    expect(text).toContain("… 8 more threads");
+    // Taller, every thread is drawn.
+    expect(
+      review(panel, { ...banded, detail: detail({ threads }) }, 100, 60).join(
+        "\n",
+      ),
+    ).not.toContain("more threads");
   });
 
   it("hides resolved and bot threads until A, and counts what it hid", () => {
@@ -341,18 +436,20 @@ describe("the review band", () => {
         }),
       ],
     });
-    const quiet = renderPanel(
+    const quiet = renderReview(
       panel,
       { ...banded, detail: hidden },
       100,
+      HEIGHT,
       theme,
     ).join("\n");
     expect(quiet).toContain("No unresolved review threads");
     expect(quiet).toContain("2 resolved or from bots (A to show)");
-    const loud = renderPanel(
+    const loud = renderReview(
       panel,
       { ...banded, detail: hidden, showAll: true },
       100,
+      HEIGHT,
       theme,
     ).join("\n");
     // `A` must unhide both kinds. Showing bots while resolved threads stay
@@ -366,17 +463,13 @@ describe("the review band", () => {
     "keeps every line inside %i columns, links and colours included",
     (width) => {
       const { theme } = themeWithSpies(true);
-      for (const view of [
-        { ...overview, prs: index(3) },
-        { ...banded, detail: detail() },
-      ]) {
-        const lines = renderPanel(panel, view, width, theme);
-        expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
-        if (width >= 60) {
-          expect(lines.every((line) => visibleWidth(line) === width)).toBe(
-            true,
-          );
-        }
+      for (const [render, view] of [
+        [renderOverview, { ...overview, prs: index(3) }],
+        [renderReview, { ...banded, detail: detail() }],
+      ] as const) {
+        const lines = render(panel, view, width, HEIGHT, theme);
+        expect(lines).toHaveLength(HEIGHT);
+        expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
       }
     },
   );
