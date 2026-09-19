@@ -56,7 +56,6 @@ import { validateModels, worktreeName } from "./runtime.ts";
 import {
   activeRun,
   currentPreparation,
-  footerStatus,
   requirePreparation,
   restoreTargets,
   runSelectionMessage,
@@ -191,14 +190,10 @@ export default function orcaExtension(
     currentRepo = await repository(pi, ctx.cwd);
     return currentRepo;
   };
-  const refresh = (ctx: ExtensionContext, repo: Repository) => {
-    const runs = manifests(repo);
-    const active = activeRun(ctx, repo);
-    const states = runs.map(view);
-    const status = footerStatus(runs, active?.id);
+  const refresh = (repo: Repository) => {
+    const states = manifests(repo).map(view);
     try {
       progress.set(states);
-      ctx.ui.setStatus("orca:selection", status);
     } catch {
       // UI observers cannot prevent an approved run from starting.
     }
@@ -306,7 +301,7 @@ export default function orcaExtension(
         // Consume before starting: duplicate command delivery cannot restart this approval.
         dropHandoff(token);
         controller.start(ctx, repo, manifest);
-        refresh(ctx, repo);
+        refresh(repo);
         return;
       }
       await ctx.waitForIdle();
@@ -360,7 +355,7 @@ export default function orcaExtension(
       if (outcome === "already-there") {
         dropHandoff(token);
         controller.start(ctx, repo, manifest);
-        refresh(ctx, repo);
+        refresh(repo);
       } else if (outcome === "cancelled") {
         ctx.ui.notify(
           "Worktree switch cancelled. The run is saved; ask to continue when ready.",
@@ -526,7 +521,7 @@ export default function orcaExtension(
           resolution: params.resolution,
         },
       });
-      refresh(ctx, repo);
+      refresh(repo);
       return result(
         { runId: manifest.id, requestId: params.requestId, status: "started" },
         "Orca correction saved · revision started",
@@ -701,7 +696,7 @@ export default function orcaExtension(
         selectRun(pi, repo, previous.id);
         if (preparation?.id === params.preparationId)
           selectPreparation(pi, repo, null);
-        refresh(ctx, repo);
+        refresh(repo);
         return result(
           {
             status: "already-created",
@@ -740,7 +735,7 @@ export default function orcaExtension(
       );
       selectRun(pi, repo, manifest.id);
       selectPreparation(pi, repo, null);
-      refresh(ctx, repo);
+      refresh(repo);
       try {
         controller.start(ctx, repo, manifest, {
           onWorktreeReady: (cwd, signal) => {
@@ -794,11 +789,11 @@ export default function orcaExtension(
     currentRepo = undefined;
     currentCtx = ctx;
     progress.set([]);
-    ctx.ui.setStatus("orca:selection", undefined);
+    ctx.ui.setStatus("orca", undefined);
     try {
       const repo = await getRepo(ctx);
       const restored = restoreTargets(pi, ctx, repo);
-      refresh(ctx, repo);
+      refresh(repo);
       bindHandoffs(
         repo.commonDir,
         ctx.sessionManager.getSessionId(),
@@ -812,14 +807,15 @@ export default function orcaExtension(
           false,
           "Orca context restored",
         );
+      let unavailable = false;
       refreshTimer = setInterval(() => {
         try {
-          refresh(ctx, repo);
+          refresh(repo);
+          if (unavailable) ctx.ui.setStatus("orca", undefined);
+          unavailable = false;
         } catch {
-          ctx.ui.setStatus(
-            "orca:selection",
-            "Orca state unavailable; inspect with /orca list",
-          );
+          unavailable = true;
+          ctx.ui.setStatus("orca", "! orca state unavailable");
         }
       }, 1000);
       refreshTimer.unref();

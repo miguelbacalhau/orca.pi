@@ -29,7 +29,6 @@ import { handoffToken } from "./launch-handoff.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
-  footerStatus,
   runChoices,
   runSelectionMessage,
   selectPreparation,
@@ -51,8 +50,8 @@ export interface OrcaCommandDeps {
   pi: ExtensionAPI;
   controller: Pick<OrcaController, "start">;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
-  /** Republish the footer status and progress for `repo`. */
-  refresh(ctx: ExtensionContext, repo: Repository): void;
+  /** Republish run progress for `repo`. */
+  refresh(repo: Repository): void;
   /** The `orca:context` message for `request`, to send into a session. */
   contextMessage(
     ctx: ExtensionContext,
@@ -255,10 +254,6 @@ export function createOrcaCommand(
                 await next.sendMessage(runSelectionMessage(repo, manifest.id), {
                   triggerTurn: false,
                 });
-                next.ui.setStatus(
-                  "orca:selection",
-                  footerStatus(manifests(repo), manifest.id),
-                );
                 await next.sendMessage(
                   contextMessage(
                     next,
@@ -278,7 +273,7 @@ export function createOrcaCommand(
             );
           }
           selectRun(pi, repo, manifest.id);
-          refresh(ctx, repo);
+          refresh(repo);
           loadContext(
             ctx,
             repo,
@@ -380,7 +375,7 @@ export function createOrcaCommand(
             return;
           archiveRun(loadManifest(repo, run.id));
           selectRun(pi, repo, null);
-          refresh(ctx, repo);
+          refresh(repo);
           loadContext(
             ctx,
             repo,

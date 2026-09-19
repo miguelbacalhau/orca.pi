@@ -11,9 +11,9 @@ import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import {
   activeRun,
   currentPreparation,
-  footerStatus,
   restoreTargets,
   runChoices,
+  runIndicator,
   selectPreparation,
   selectRun,
 } from "../../../src/workflows/orca/session.ts";
@@ -126,29 +126,42 @@ describe("session selection, archive and footer", () => {
     expect(archived(f.manifest)).toBe(false);
     expect(manifests(f.repo)).toHaveLength(2);
   });
-  it("shows the active run and keeps other owned work visible in the footer", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const prep = savePreparation(f.repo, { ...content, title: "Other work" });
-    const other = launchPreparation(
-      f.repo,
-      prep.id,
-      briefDigest(prep),
-      options(),
-      f.manifest.baseCommit,
+  it("condenses the executing run into a short footer indicator", () => {
+    const state = (patch: object) =>
+      ({
+        phase: "Setup",
+        items: [],
+        resolutions: [],
+        cancellation: "none",
+        ...patch,
+      }) as unknown as Parameters<typeof runIndicator>[0];
+    expect(runIndicator(state({ phase: "Specification" }), 0)).toBe(
+      "⠋ orca spec",
     );
-    const owner = acquireOwnership(path.join(other.directory, "owner"));
-    try {
-      expect(footerStatus([f.manifest, other], f.manifest.id)).toContain(
-        "Two files · interrupted · Setup",
-      );
-      expect(footerStatus([f.manifest, other], f.manifest.id)).toContain(
-        "1 other owned run",
-      );
-      expect(footerStatus([f.manifest, other])).toBe("1 other owned run");
-    } finally {
-      owner.release();
-    }
+    expect(runIndicator(state({ phase: "Planning" }), 1)).toBe("⠙ orca plan");
+    expect(runIndicator(state({ phase: "Setup" }), 10)).toBe("⠋ orca setup");
+    expect(
+      runIndicator(
+        state({
+          phase: "Implementation",
+          items: [{ stage: "succeeded" }, { stage: "implement" }],
+        }),
+        0,
+      ),
+    ).toBe("⠋ orca build 1/2");
+    expect(
+      runIndicator(
+        state({
+          phase: "Planning",
+          resolutions: [{}],
+          cancellation: "cancelling",
+        }),
+        0,
+      ),
+    ).toBe("! orca needs you");
+    expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
+      "✕ orca cancelling",
+    );
   });
   it("requires established drain and no unresolved owners, and prevents archived execution", async () => {
     const f = await fixture();

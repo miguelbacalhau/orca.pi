@@ -57,21 +57,15 @@ describe("single-line footer", () => {
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });
 
-  it("renders active Orca selection alongside other executing work", () => {
+  it("keeps extension statuses after dropping the session name and usage", () => {
     const f = fixture();
-    f.data.getExtensionStatuses = () =>
-      new Map([
-        [
-          "orca:selection",
-          "Orca: Search · awaiting-resolution · Planning · 1 other owned run",
-        ],
-        ["orca:execution", "Orca background: Implementation · 1/2 delivered"],
-      ]);
+    f.data.getExtensionStatuses = () => new Map([["orca", "⠋ orca build 1/2"]]);
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    const text = stripTerminalSequences(footer.render(240)[0] ?? "");
-    expect(text).toContain("Orca: Search · awaiting-resolution · Planning");
-    expect(text).toContain("1 other owned run");
-    expect(text).toContain("Orca background: Implementation · 1/2 delivered");
+    const text = stripTerminalSequences(footer.render(50)[0] ?? "");
+    expect(text).toContain("orca · main · ⠋ orca build 1/2");
+    expect(text).not.toContain("Session name");
+    expect(text).not.toContain("↑");
+    expect(text).toContain("test-model · high");
     footer.dispose();
   });
 

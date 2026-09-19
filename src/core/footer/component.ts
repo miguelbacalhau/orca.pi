@@ -52,11 +52,14 @@ export function createFooter(
           branch ? theme.fg("success", singleLine(branch)) : "",
         ]);
       const session = ctx.sessionManager.getSessionName();
-      const extras = join([
-        session ? theme.fg("muted", singleLine(session)) : "",
-        ...Array.from(data.getExtensionStatuses().values(), (status) =>
+      const statuses = join(
+        Array.from(data.getExtensionStatuses().values(), (status) =>
           theme.fg("muted", singleLine(status)),
         ),
+      );
+      const extras = join([
+        session ? theme.fg("muted", singleLine(session)) : "",
+        statuses,
       ]);
 
       // Match Pi's session totals, including nested tools and compaction calls.
@@ -91,8 +94,10 @@ export function createFooter(
       let left = join([location(false), extras]);
       let right = join([tokens ? theme.fg("muted", tokens) : "", model]);
       const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
+      // Extension statuses outlast the session name and token totals: they
+      // are the only live signal of background work.
       if (!fits()) left = join([location(true), extras]);
-      if (!fits()) left = location(true);
+      if (!fits()) left = join([location(true), statuses]);
       if (!fits()) right = model;
       if (!fits()) {
         const available = width - visibleWidth(right) - 2;

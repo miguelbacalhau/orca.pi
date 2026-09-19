@@ -44,8 +44,10 @@ refetches). `esc` pops the review, clears focus, then leaves.
 **Subagents.** `/agents` lists every child agent the extension has spawned and tails its
 output. Each spawn leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
 
-**A status footer.** Directory, branch, session name, token totals, and model and thinking
-level, shortened on narrow terminals.
+**A status footer.** Directory, branch, session name, extension statuses, token totals, and
+model and thinking level. On a narrow terminal the session name and token totals give way
+first. While this session executes an Orca run, it shows a short indicator: `⠋ orca spec`,
+`⠋ orca build 3/7`, `! orca needs you`, or `✕ orca cancelling`.
 
 **Orca**, the feature workflow, described next.
 

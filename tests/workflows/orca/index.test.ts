@@ -988,10 +988,6 @@ describe("Orca commands and conversation tools", () => {
         await h.orca("list");
         expect(switchSession).toHaveBeenCalledOnce();
         expect(activeRun(next as Next, h.repo)?.id).toBe(h.manifest.id);
-        expect(next?.ui.setStatus).toHaveBeenCalledWith(
-          "orca:selection",
-          expect.stringContaining("Two files"),
-        );
         const context = sendMessage.mock.calls.at(-1);
         expect(context?.[0].content).toContain(h.manifest.id);
         expect(context?.[0].content).toContain(content.outcome);

@@ -148,22 +148,26 @@ export function runChoices(repo: Repository, activeId?: string): PickItem[] {
     description: `${(state.outcome as { status?: string } | undefined)?.status ?? state.status} · ${state.phase}`,
   }));
 }
-export function footerStatus(
-  runs: Manifest[],
-  activeId?: string,
-): string | undefined {
-  const active = runs.find((run) => run.id === activeId && !archived(run));
-  const parts: string[] = [];
-  if (active) {
-    const state = view(active);
-    parts.push(
-      `Orca: ${active.brief.content.title} · ${(state.outcome as { status?: string } | undefined)?.status ?? state.status} · ${state.phase}`,
-    );
-  }
-  const others = runs.filter((run) => run.id !== active?.id && view(run).owned);
-  if (others.length)
-    parts.push(
-      `${others.length} other owned run${others.length === 1 ? "" : "s"}`,
-    );
-  return parts.join(" · ") || undefined;
+const phaseLabels: Record<string, string> = {
+  Preflight: "preflight",
+  Specification: "spec",
+  Planning: "plan",
+  Implementation: "build",
+  Verification: "verify",
+};
+const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+/** The footer's short indicator for the run this session is executing. */
+export function runIndicator(
+  state: ReturnType<typeof view>,
+  frame: number,
+): string {
+  if (state.resolutions.length) return "! orca needs you";
+  if (state.cancellation === "cancelling" || state.cancellation === "requested")
+    return "✕ orca cancelling";
+  const label = phaseLabels[state.phase] ?? state.phase.toLowerCase();
+  const progress =
+    state.phase === "Implementation" && state.items.length
+      ? ` ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length}`
+      : "";
+  return `${spinner[frame % spinner.length]} orca ${label}${progress}`;
 }

@@ -50,6 +50,7 @@ import {
   saveResolution,
 } from "./resolution.ts";
 import { Runtime, validateModels, worktreeName } from "./runtime.ts";
+import { runIndicator } from "./session.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
   archived,
@@ -985,6 +986,7 @@ export class OrcaController {
     };
     const acknowledged = new Set<string>();
     let lastHeartbeat = 0;
+    let frame = 0;
     const poll = setInterval(() => {
       try {
         if (Date.now() - lastHeartbeat > 5000) {
@@ -1019,15 +1021,7 @@ export class OrcaController {
         progress.set(
           [...this.active.values()].map((run) => view(run.manifest)),
         );
-        ctx.ui.setStatus(
-          "orca:execution",
-          [...this.active.values()]
-            .map((run) => {
-              const state = view(run.manifest);
-              return `Orca ${run.manifest.options.slug}: ${state.cancellation === "cancelling" ? "cancelling" : state.resolutions.length ? "awaiting your resolution" : state.phase} · ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length} delivered`;
-            })
-            .join(" · "),
-        );
+        ctx.ui.setStatus("orca", runIndicator(view(manifest), frame++));
       } catch {
         /* UI observers cannot alter durable execution */
       }
@@ -1092,15 +1086,7 @@ export class OrcaController {
           }
         }
         try {
-          ctx.ui.setStatus(
-            "orca:execution",
-            [...this.active.values()]
-              .map(
-                (run) =>
-                  `Orca ${run.manifest.options.slug}: ${view(run.manifest).phase}`,
-              )
-              .join(" · ") || undefined,
-          );
+          ctx.ui.setStatus("orca", undefined);
         } catch {
           /* observer only */
         }
