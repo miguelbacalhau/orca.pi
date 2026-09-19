@@ -64,6 +64,16 @@ const MENU_COLUMN_GAP = 2;
 const MENU_PREFIX_WIDTH = 2;
 
 /**
+ * An input region's rows plus the index of its bottom rule, the row the mode
+ * box anchors to. A body passed through unboxed has no rule, so its last row
+ * stands in.
+ */
+interface InputRegion {
+  rows: string[];
+  anchor: number;
+}
+
+/**
  * A row of the stock editor's body is one of its horizontal border rules iff
  * its stripped text is non-empty and either consists solely of `─` or is a
  * `─── ↑|↓ N more ───` scroll border (pi-tui `components/editor.js` lines
@@ -562,8 +572,12 @@ class ModalEditor extends CustomEditor {
 
   /**
    * The mode box and the input region, joined line by line: the box's three
-   * rows sit left of the first three input rows, and every input row past them
-   * keeps its columns with a blank stand-in for the box.
+   * rows sit left of the input box's last three rows, ending on its bottom
+   * rule, and every other input row keeps its columns with a blank stand-in
+   * for the box. Pi pins the editor to the bottom of the screen, so a growing
+   * draft pushes the input's top edge up while its bottom rule stays put —
+   * anchoring the box there keeps the label on the same screen row.
+   * Autocomplete popup rows hang below the input box and never move it.
    *
    * The box is a fixed `BOX_WIDTH` columns wide, so the input region's width
    * and left edge never move as modes switch. Below `MIN_WIDTH` there is no
@@ -614,7 +628,7 @@ class ModalEditor extends CustomEditor {
     );
 
     const surface = def?.render;
-    const input =
+    const { rows: input, anchor } =
       surface !== undefined
         ? this.chromeAround(
             surface(innerWidth - padding * 2, this.ctx.ui.theme),
@@ -633,13 +647,18 @@ class ModalEditor extends CustomEditor {
 
     const box = this.modeBox(this.modeColor);
     const blank = " ".repeat(BOX_WIDTH);
-    const rows = Math.max(box.length, input.length);
+    // An input shorter than the box moves down so the box's last row still
+    // meets the anchor; the menu placement below tracks the same offset.
+    const offset = Math.max(0, box.length - 1 - anchor);
+    const boxTop = anchor + offset - (box.length - 1);
+    this.layout.inputTop += offset;
+    const rows = Math.max(input.length + offset, boxTop + box.length);
     // Never write into `input`: a wrapped editor may hand back an array it
     // keeps and reuses, so the joined output is always a fresh array.
     const out: string[] = [];
     for (let i = 0; i < rows; i++) {
-      const left = box[i] ?? blank;
-      const right = input[i];
+      const left = box[i - boxTop] ?? blank;
+      const right = input[i - offset];
       out.push(right === undefined ? left : `${left} ${right}`);
     }
     return [...above, ...out];
@@ -693,14 +712,14 @@ class ModalEditor extends CustomEditor {
    * second one, is emitted unmodified — up to two columns narrower than the
    * region, an accepted degradation rather than a throw.
    */
-  private boxAround(rows: string[]): string[] {
+  private boxAround(rows: string[]): InputRegion {
     const top = rows[0];
     if (top === undefined || !isRuleRow(top)) {
-      return rows;
+      return { rows, anchor: rows.length - 1 };
     }
     const bottom = rows.findIndex((row, index) => index > 0 && isRuleRow(row));
     if (bottom === -1) {
-      return rows;
+      return { rows, anchor: rows.length - 1 };
     }
     const rule = (line: string) =>
       this.inputBorder(stripTerminalSequences(line));
@@ -717,7 +736,7 @@ class ModalEditor extends CustomEditor {
     for (let i = bottom + 1; i < rows.length; i++) {
       out.push(` ${rows[i]}`);
     }
-    return out;
+    return { rows: out, anchor: bottom };
   }
 
   private get modeColor(): ThemeColor | undefined {
@@ -739,7 +758,7 @@ class ModalEditor extends CustomEditor {
     content: string[],
     innerWidth: number,
     padding: number,
-  ): string[] {
+  ): InputRegion {
     const rule = "─".repeat(innerWidth);
     const pipe = this.inputBorder("│");
     const gutter = " ".repeat(padding);
@@ -748,11 +767,12 @@ class ModalEditor extends CustomEditor {
       (line) =>
         `${pipe}${gutter}${truncateToWidth(line, contentWidth, "", true)}${gutter}${pipe}`,
     );
-    return [
+    const rows = [
       this.inputBorder(`╭${rule}╮`),
       ...body,
       this.inputBorder(`╰${rule}╯`),
     ];
+    return { rows, anchor: rows.length - 1 };
   }
 
   /**

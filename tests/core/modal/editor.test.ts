@@ -416,22 +416,24 @@ describe("normal mode", () => {
     expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
-  it("keeps the stock body beside a box that never stretches", () => {
+  it("keeps the stock body beside a box anchored to the bottom rule", () => {
     const { editor } = createEditor();
     editor.setText("one\ntwo");
     const lines = editor.render(80);
 
     // The box is 3 rows; the stock body is top rule + 2 draft lines + bottom,
     // and the editor wraps that body in corners and side gutters of its own.
+    // The box ends on the bottom rule, so a growing draft (which pi pushes
+    // upward from the bottom of the screen) leaves the label where it was.
     expect(lines).toHaveLength(4);
-    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+    // Rows above the box keep the input's columns with a blank stand-in.
+    expect(lines[0]).toBe(`${" ".repeat(11)}╭${"─".repeat(67)}╮`);
     // Content rows can carry the stock cursor's escape bytes, so match loosely.
-    expect(lines[1]?.startsWith("│ NORMAL │ │")).toBe(true);
+    expect(lines[1]?.startsWith("╭────────╮ │")).toBe(true);
     expect(lines[1]).toContain("one");
-    expect(lines[2]?.startsWith("╰────────╯ │")).toBe(true);
+    expect(lines[2]?.startsWith("│ NORMAL │ │")).toBe(true);
     expect(lines[2]).toContain("two");
-    // Rows past the box keep the input's columns with a blank stand-in.
-    expect(lines[3]).toBe(`${" ".repeat(11)}╰${"─".repeat(67)}╯`);
+    expect(lines[3]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
   });
 
   it("swallows printables and pasted text instead of entering them", () => {
@@ -727,11 +729,12 @@ describe("the mode box", () => {
 
     send(editor, "f");
 
-    // Two chrome rules against a 3-row box: the box's last row stands alone.
+    // Two chrome rules against a 3-row box: the box still ends on the bottom
+    // rule, so its first row stands alone above the chrome.
     expect(editor.render(80)).toEqual([
-      `╭────────╮ ╭${"─".repeat(67)}╮`,
-      `│  FAKE  │ ╰${"─".repeat(67)}╯`,
-      "╰────────╯",
+      "╭────────╮",
+      `│  FAKE  │ ╭${"─".repeat(67)}╮`,
+      `╰────────╯ ╰${"─".repeat(67)}╯`,
     ]);
   });
 
@@ -748,6 +751,8 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
+    // The box anchors to the input's bottom rule, not to the last row, so an
+    // opening popup never drags it down.
     expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
     expect(lines[1]).toBe(`│ NORMAL │ │${"body".padEnd(67, " ")}│`);
     expect(lines[2]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
@@ -809,8 +814,12 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    expect(lines[0]).toBe(`╭────────╮ ${"─".repeat(67)}`);
-    expect(lines[1]).toBe("│ NORMAL │ content");
+    // With no bottom rule to anchor to, the body's last row stands in.
+    expect(lines).toEqual([
+      "╭────────╮",
+      `│ NORMAL │ ${"─".repeat(67)}`,
+      "╰────────╯ content",
+    ]);
   });
 });
 
@@ -1127,7 +1136,7 @@ describe("wrapping a previously installed editor", () => {
     );
 
     send(editor, "f");
-    expect(editor.render(80)[1]).toBe("[│]  FAKE  [│] ────────");
+    expect(editor.render(80)[1]).toBe("[│]  FAKE  [│] base body");
   });
 
   it("lands the change handler on the base and the submit gate before pi's", () => {
@@ -1154,9 +1163,9 @@ describe("wrapping a previously installed editor", () => {
     const { editor } = createEditor(() => base);
 
     expect(editor.render(80)).toEqual([
-      "╭────────╮ base body",
-      "│ NORMAL │ ────────",
-      "╰────────╯",
+      "╭────────╮",
+      "│ NORMAL │ base body",
+      "╰────────╯ ────────",
     ]);
   });
 
@@ -1254,10 +1263,10 @@ describe("wrapping a previously installed editor", () => {
     base.render = () => body;
     const { editor } = createEditor(() => base);
 
-    expect(editor.render(80)[1]).toBe("│ NORMAL │ ────────");
+    expect(editor.render(80)[1]).toBe("│ NORMAL │ base body");
     send(editor, "i");
 
-    expect(editor.render(80)[1]).toBe("│ INSERT │ ────────");
+    expect(editor.render(80)[1]).toBe("│ INSERT │ base body");
     expect(body).toEqual(["base body", "────────"]);
   });
 });
