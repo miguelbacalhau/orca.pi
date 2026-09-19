@@ -32,13 +32,14 @@ every verb, and `/orca`, points at `/worktree init`.
 one, drafting its title and body with a subagent. Everything degrades to silence when `gh`,
 auth, or a GitHub `origin` is missing.
 
-**A git view on `g`.** Worktrees, the active checkout's status, and its last ten commits, drawn
-above the input. `w` focuses the worktree list; `j`/`k` move; Enter switches; `d` sets default,
-`x` removes, `m` merges the selection into the active checkout; `a` adds, `c` commits, `r`
-refreshes. With GitHub reachable each row ends with its pull request number, check verdict, and
-review decision, and `Tab` swaps the log for the selected pull request's unresolved threads
-(`A` includes resolved and bot threads, `o` opens it in the browser, `p` refetches). `esc`
-clears focus, then leaves.
+**A git view on `g`.** A screen in place of the chat: worktrees on the left, the active
+checkout's status and as much of its log as fits on the right, with the mode box and the input
+staying at the bottom. `w` focuses the worktree list; `j`/`k` move; Enter switches; `d` sets
+default, `x` removes, `m` merges the selection into the active checkout; `a` adds, `c` commits,
+`r` refreshes. With GitHub reachable each row ends with its pull request number, check verdict,
+and review decision, and `v` opens the selected pull request's review: its unresolved threads
+filling the screen (`A` includes resolved and bot threads, `o` opens it in the browser, `p`
+refetches). `esc` pops the review, clears focus, then leaves.
 
 **Subagents.** `/agents` lists every child agent the extension has spawned and tails its
 output. Each spawn leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
@@ -78,10 +79,11 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   `<root>/.orca/configs/orca.json`, shared by every worktree, and is only the interview's
   proposal: a run pins the models its launch dialog approved.
 
-The `o` view shows the selected run live: header, work items, and a band that `Tab` cycles
-between agents, recent events, and the selected agent's transcript. `i` focuses work items and
-Enter switches to an item's worktree; `l`, `a`, and `c` send `/orca list`, `archive`, and
-`config`. Without a selected run it lists the runs instead.
+The `o` view is a screen in place of the chat showing the selected run live: header, work
+items, and the agents taking the rest. `j`/`k` move the agent cursor and Enter opens that agent's
+transcript, which follows the cursor; `e` opens the run's recent events; `esc` pops back, then
+leaves. `i` focuses work items and Enter switches to an item's worktree; `l`, `a`, and `c` send
+`/orca list`, `archive`, and `config`. Without a selected run it lists the runs instead.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
 implementation; findings on either pause for you. Every item is planned before any is built. A
