@@ -172,6 +172,32 @@ function menuRule(direction: "↑" | "↓", hidden: number, width: number): stri
   return "─".repeat(width);
 }
 
+/**
+ * Every row of a screen truncated to `width`, padded with blank rows or
+ * clipped to exactly `height` rows: the screen owns all of them.
+ */
+function fitScreen(rows: string[], width: number, height: number): string[] {
+  const out = rows
+    .slice(0, height)
+    .map((row) => truncateToWidth(row, Math.max(0, width), ""));
+  while (out.length < height) out.push("");
+  return out;
+}
+
+/**
+ * The rows pi's own components take around this editor: `above` is what
+ * renders before it and `below` what renders after, the transcript excluded.
+ * `transcript` is pi's first child when the editor sits after it, left
+ * unrendered here because it can be arbitrarily long.
+ */
+interface Dock {
+  above: number;
+  below: number;
+  transcript: Component | undefined;
+  /** False when the editor is not among the TUI's children at all. */
+  found: boolean;
+}
+
 /** The geometry of the last frame the editor drew. */
 interface EditorLayout {
   /** Rows above the input inside this component, including its separating gap. */
@@ -233,6 +259,7 @@ class ModalEditor extends CustomEditor {
     height: 0,
   };
   private placement: { frame: number; editorTop: number } | undefined;
+  private dock: { frame: number; value: Dock } | undefined;
   private previousHardwareCursor: boolean | undefined;
   private inputPadding = MIN_INPUT_PADDING;
 
@@ -409,19 +436,39 @@ class ModalEditor extends CustomEditor {
     if (name !== NORMAL && def === undefined) {
       throw new Error(`unknown mode "${name}"`);
     }
-    modeByName(this.modeName)?.onExit?.(this.modeContext);
+    const leaving = modeByName(this.modeName);
+    leaving?.onExit?.(this.modeContext);
+    // Leaving a screen in regular mode shrinks the frame by the screen's
+    // height, and pi-tui's differential path would then leave the input at
+    // the top of the viewport with blank rows below and the chat only in
+    // scrollback. A forced render resets its frame state and re-emits the
+    // whole transcript with the input back at the bottom, as pi-tui does on
+    // resize and `/clear`. Fullscreen needs nothing: pi's layout root pins
+    // the dock to the bottom regardless.
+    const redraw =
+      leaving?.renderScreen !== undefined &&
+      def?.renderScreen === undefined &&
+      this.tui.mode === "regular";
     if (name === NORMAL) {
       this.modeName = NORMAL;
       this.syncCursor();
       this.syncMenu();
-      this.tui.requestRender();
+    } else {
+      this.modeName = name;
+      this.syncCursor();
+      def?.onEnter?.(this.modeContext);
+      this.syncMenu();
+    }
+    if (redraw) {
+      this.tui.requestRender(true);
       return;
     }
-    this.modeName = name;
-    this.syncCursor();
-    def?.onEnter?.(this.modeContext);
-    this.syncMenu();
     this.tui.requestRender();
+  }
+
+  /** Whether the active mode draws a full-height screen in place of the chat. */
+  private get screenActive(): boolean {
+    return modeByName(this.modeName)?.renderScreen !== undefined;
   }
 
   private get inputActive(): boolean {
@@ -611,11 +658,44 @@ class ModalEditor extends CustomEditor {
     // Normal is built into the editor and never registered, so this is
     // undefined for it — as it is for a mode that left the registry.
     const def = modeByName(this.modeName);
-    const above = (def?.renderAbove?.(width, this.ctx.ui.theme) ?? []).map(
-      (line) => truncateToWidth(line, Math.max(0, width), ""),
+    const theme = this.ctx.ui.theme;
+    const { rows: region, offset } = this.renderInputRegion(def, width);
+    if (def?.renderScreen !== undefined) {
+      // The screen replaces the chat: it takes every row the terminal has
+      // left once pi's dock and the input region are out. Fullscreen keeps
+      // one row back because pi's transcript ScrollView has `minSize` 1 and
+      // would otherwise overflow the frame and push the dock off the bottom.
+      // No separator row: the screen owns all of its rows.
+      const { above, below } = this.dockRows();
+      const height =
+        this.tui.terminal.rows -
+        above -
+        below -
+        region.length -
+        (this.tui.mode === "fullscreen" ? 1 : 0);
+      const screen =
+        height > 0
+          ? fitScreen(def.renderScreen(width, height, theme), width, height)
+          : [];
+      this.layout.inputTop = screen.length + offset;
+      return [...screen, ...region];
+    }
+    const above = (def?.renderAbove?.(width, theme) ?? []).map((line) =>
+      truncateToWidth(line, Math.max(0, width), ""),
     );
     if (above.length > 0) above.push("");
-    this.layout.inputTop = above.length;
+    this.layout.inputTop = above.length + offset;
+    return [...above, ...region];
+  }
+
+  /**
+   * The input region with the mode box beside it, plus how many rows a
+   * short input moved down to meet the box (the menu placement tracks it).
+   */
+  private renderInputRegion(
+    def: ModeDefinition | undefined,
+    width: number,
+  ): { rows: string[]; offset: number } {
     const boxWidth = width < MIN_WIDTH ? 0 : BOX_WIDTH;
     const inputWidth = boxWidth === 0 ? width : width - boxWidth - 1;
     this.layout.inputLeft = boxWidth === 0 ? 0 : boxWidth + 1;
@@ -642,26 +722,25 @@ class ModalEditor extends CustomEditor {
           );
 
     if (boxWidth === 0) {
-      return [...above, ...input];
+      // Never hand back `input` itself: a wrapped editor may hand back an
+      // array it keeps and reuses, so the output is always a fresh array.
+      return { rows: [...input], offset: 0 };
     }
 
     const box = this.modeBox(this.modeColor);
     const blank = " ".repeat(BOX_WIDTH);
     // An input shorter than the box moves down so the box's last row still
-    // meets the anchor; the menu placement below tracks the same offset.
+    // meets the anchor; the menu placement tracks the same offset.
     const offset = Math.max(0, box.length - 1 - anchor);
     const boxTop = anchor + offset - (box.length - 1);
-    this.layout.inputTop += offset;
     const rows = Math.max(input.length + offset, boxTop + box.length);
-    // Never write into `input`: a wrapped editor may hand back an array it
-    // keeps and reuses, so the joined output is always a fresh array.
     const out: string[] = [];
     for (let i = 0; i < rows; i++) {
       const left = box[i - boxTop] ?? blank;
       const right = input[i - offset];
       out.push(right === undefined ? left : `${left} ${right}`);
     }
-    return [...above, ...out];
+    return { rows: out, offset };
   }
 
   /**
@@ -795,6 +874,44 @@ class ModalEditor extends CustomEditor {
 
   private editorTop(): number {
     const rows = this.tui.terminal.rows;
+    const { above, below, transcript, found } = this.dockRows();
+    const fromBottom = this.layout.height + below;
+    if (!found || this.tui.mode === "fullscreen" || this.screenActive) {
+      // In fullscreen the dock is pinned to the bottom by pi's layout root.
+      // A screen sizes itself so the frame ends exactly at the bottom too,
+      // whatever the transcript's length, so it is never rendered here.
+      return rows - fromBottom;
+    }
+    // Regular mode writes the frame from the top of the screen until the
+    // transcript fills it; from then on the bottom rows are the viewport.
+    const chat =
+      transcript === undefined
+        ? 0
+        : transcript.render(this.tui.terminal.columns).length;
+    return above + chat + fromBottom >= rows ? rows - fromBottom : above + chat;
+  }
+
+  /**
+   * Pi's dock measured once per frame from the public component tree: pi's
+   * tree is `[transcript, pendingMessages, status, widgetAbove,
+   * editorContainer, widgetBelow, footer]`, so `above` is everything from
+   * the second child up to this editor (siblings inside its own container
+   * included) and `below` everything after it. The first child is the
+   * transcript, which is returned unrendered. Their `render` is pure and
+   * their leaves cache by width, so re-rendering them out of band costs the
+   * frame nothing it has not already paid. When the editor is not among the
+   * children — another extension wrapped it in a component of its own — the
+   * two footer rows below are guessed, which holds in fullscreen mode and in
+   * a filled regular-mode screen.
+   */
+  private dockRows(): Dock {
+    if (this.dock?.frame !== this.frame) {
+      this.dock = { frame: this.frame, value: this.measureDock() };
+    }
+    return this.dock.value;
+  }
+
+  private measureDock(): Dock {
     const width = this.tui.terminal.columns;
     const children = this.tui.children;
     const index = children.findIndex(
@@ -802,10 +919,7 @@ class ModalEditor extends CustomEditor {
     );
     const held = children[index];
     if (held === undefined || !isContainer(held)) {
-      // Another extension wrapped the editor in a component of its own: guess
-      // the two footer rows below, which holds in fullscreen mode and in a
-      // filled regular-mode screen.
-      return rows - this.layout.height - 2;
+      return { above: 0, below: 2, transcript: undefined, found: false };
     }
     const mine = held.children.indexOf(this);
     const heightOf = (list: Component[]) =>
@@ -813,20 +927,16 @@ class ModalEditor extends CustomEditor {
         (total, component) => total + component.render(width).length,
         0,
       );
-    const fromBottom =
-      this.layout.height +
-      heightOf(held.children.slice(mine + 1)) +
-      heightOf(children.slice(index + 1));
-    if (this.tui.mode === "fullscreen") {
-      // The dock is pinned to the bottom by pi's layout root.
-      return rows - fromBottom;
-    }
-    // Regular mode writes the frame from the top of the screen until the
-    // transcript fills it; from then on the bottom rows are the viewport.
-    const above =
-      heightOf(children.slice(0, index)) +
-      heightOf(held.children.slice(0, mine));
-    return above + fromBottom >= rows ? rows - fromBottom : above;
+    return {
+      above:
+        heightOf(children.slice(1, index)) +
+        heightOf(held.children.slice(0, mine)),
+      below:
+        heightOf(held.children.slice(mine + 1)) +
+        heightOf(children.slice(index + 1)),
+      transcript: index > 0 ? children[0] : undefined,
+      found: true,
+    };
   }
 
   /**

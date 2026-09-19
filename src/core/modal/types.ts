@@ -67,6 +67,14 @@ export interface ModeDefinition {
    *  visible; omit render to keep the stock editor and its current draft. */
   renderAbove?(width: number, theme: Theme): string[];
   /**
+   * A full-height screen: content that fills every row above the input, in
+   * place of pi's chat. `height` is what the terminal has left once pi's own
+   * dock (status, widgets, footer) and the input region are taken out; the
+   * editor pads with blank rows or clips to it and truncates each row to
+   * `width`. Takes precedence over `renderAbove`, which is then never called.
+   */
+  renderScreen?(width: number, height: number, theme: Theme): string[];
+  /**
    * Rows to float above the input while this mode is active, drawn by the
    * editor as a bordered box aligned with the input region, over the
    * transcript rather than in the layout. Called on every frame; undefined or
@@ -81,4 +89,31 @@ export interface CommandDefinition {
   name: string;
   description?: string;
   execute(args: string, ctx: ExtensionContext): void | Promise<void>;
+}
+
+/**
+ * One view of a screen mode: the root view or a detail pushed from it. Only
+ * the input handler and the renderer are required; the hooks fire as the
+ * screen enters and leaves the stack.
+ */
+export interface Screen {
+  onEnter?(mode: ModeContext): void;
+  onExit?(mode: ModeContext): void;
+  /** Return true to keep the screen (it cleared a cursor, say); otherwise
+   *  the stack pops it, or the editor leaves the mode from the root. */
+  onEscape?(mode: ModeContext): boolean;
+  handleInput(data: string, mode: ModeContext): void;
+  render(width: number, height: number, theme: Theme): string[];
+}
+
+/** The screens of a screen mode, root first; the top one is drawn and keyed. */
+export interface ScreenStack {
+  readonly current: Screen;
+  readonly depth: number;
+  /** Pushes a detail and calls its `onEnter`. */
+  push(screen: Screen, mode: ModeContext): void;
+  /** Pops the top detail, calling its `onExit`; false at the root. */
+  pop(mode: ModeContext): boolean;
+  /** Unwinds every screen, `onExit` top-down, and enters a fresh root. */
+  reset(mode: ModeContext): void;
 }

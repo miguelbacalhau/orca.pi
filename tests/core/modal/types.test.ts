@@ -7,6 +7,7 @@ import type {
   ModeContext,
   ModeDefinition,
   ModeMenu,
+  Screen,
 } from "../../../src/core/modal/types.ts";
 
 const ctx = {} as unknown as ExtensionContext;
@@ -64,8 +65,40 @@ describe("ModeDefinition", () => {
     expect(minimal.entryKey).toBeUndefined();
     expect(minimal.onEnter).toBeUndefined();
     expect(minimal.render).toBeUndefined();
+    expect(minimal.renderAbove).toBeUndefined();
+    expect(minimal.renderScreen).toBeUndefined();
     expect(minimal.menu).toBeUndefined();
     expect(seen).toEqual(["a"]);
+  });
+
+  it("may draw a full-height screen sized by the editor", () => {
+    const screened: ModeDefinition = {
+      name: "screened",
+      handleInput: () => {},
+      renderScreen: (width, height) => [`${width}x${height}`],
+    };
+
+    expect(screened.renderScreen?.(80, 24, theme)).toEqual(["80x24"]);
+  });
+});
+
+describe("Screen", () => {
+  it("needs only handleInput and render", () => {
+    const seen: string[] = [];
+    const minimal: Screen = {
+      handleInput: (data) => {
+        seen.push(data);
+      },
+      render: (width, height) => [`${width}x${height}`],
+    };
+
+    minimal.handleInput("j", modeContext());
+
+    expect(minimal.onEnter).toBeUndefined();
+    expect(minimal.onExit).toBeUndefined();
+    expect(minimal.onEscape).toBeUndefined();
+    expect(seen).toEqual(["j"]);
+    expect(minimal.render(10, 2, theme)).toEqual(["10x2"]);
   });
 
   it("may float a menu: rows with optional descriptions and a selection", () => {

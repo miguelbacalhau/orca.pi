@@ -12,15 +12,20 @@
  *
  * `registerSlashAlias` is the one helper built on top of the registry: it
  * registers a `:` command that dispatches to a `/` command of pi's, surviving
- * the extension re-import a worktree switch causes.
+ * the extension re-import a worktree switch causes. `createScreenMode` builds
+ * a mode whose full-height view is a stack of screens: a root plus the
+ * details pushed from it, popped one at a time by Escape.
  */
 export type { SlashAlias } from "./alias.ts";
 export { registerSlashAlias } from "./alias.ts";
 export { modeByName, registerCommand, registerMode } from "./registry.ts";
+export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export type {
   CommandDefinition,
   ModeContext,
   ModeDefinition,
   ModeMenu,
   ModeMenuItem,
+  Screen,
+  ScreenStack,
 } from "./types.ts";

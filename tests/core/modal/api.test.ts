@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import * as api from "../../../src/core/modal/api.ts";
 import * as registry from "../../../src/core/modal/registry.ts";
+import * as screen from "../../../src/core/modal/screen.ts";
 
 // The registry is anchored on globalThis, so it outlives module reloads and
 // leaks between tests unless the anchor itself is cleared.
@@ -14,6 +15,10 @@ describe("the sibling-facing API", () => {
   it("re-exports the registry's own functions, not wrappers", () => {
     expect(api.registerMode).toBe(registry.registerMode);
     expect(api.registerCommand).toBe(registry.registerCommand);
+  });
+
+  it("re-exports the screen-mode builder itself", () => {
+    expect(api.createScreenMode).toBe(screen.createScreenMode);
   });
 
   it("registers a mode into the store the editor reads", () => {
