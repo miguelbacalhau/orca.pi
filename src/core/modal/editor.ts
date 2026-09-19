@@ -250,6 +250,13 @@ class ModalEditor extends CustomEditor {
   private menuOverlay: OverlayHandle | undefined;
   private readonly menuComponent: Component;
   private readonly menuOptions: OverlayOptions;
+  /**
+   * The full-height screen, shown exactly while the active mode declares
+   * `renderScreen`. It covers every row above pi's dock, the chat included.
+   */
+  private screenOverlay: OverlayHandle | undefined;
+  private readonly screenComponent: Component;
+  private readonly screenOptions: OverlayOptions;
   /** Bumped by every `render()`; the placement memo is keyed on it. */
   private frame = 0;
   private layout: EditorLayout = {
@@ -306,8 +313,21 @@ class ModalEditor extends CustomEditor {
       render: (width) => this.renderMenu(width),
       invalidate: () => {},
     };
+    this.screenComponent = {
+      render: (width) => this.renderScreen(width),
+      invalidate: () => {},
+    };
     // Evaluated by the compositor on every frame, after this editor's own
     // render has recorded where the input region sits.
+    this.screenOptions = {
+      row: 0,
+      col: 0,
+      width: "100%",
+      nonCapturing: true,
+      get maxHeight() {
+        return Math.max(0, editor.screenHeight());
+      },
+    };
     this.menuOptions = {
       anchor: "bottom-left",
       nonCapturing: true,
@@ -436,39 +456,21 @@ class ModalEditor extends CustomEditor {
     if (name !== NORMAL && def === undefined) {
       throw new Error(`unknown mode "${name}"`);
     }
-    const leaving = modeByName(this.modeName);
-    leaving?.onExit?.(this.modeContext);
-    // Leaving a screen in regular mode shrinks the frame by the screen's
-    // height, and pi-tui's differential path would then leave the input at
-    // the top of the viewport with blank rows below and the chat only in
-    // scrollback. A forced render resets its frame state and re-emits the
-    // whole transcript with the input back at the bottom, as pi-tui does on
-    // resize and `/clear`. Fullscreen needs nothing: pi's layout root pins
-    // the dock to the bottom regardless.
-    const redraw =
-      leaving?.renderScreen !== undefined &&
-      def?.renderScreen === undefined &&
-      this.tui.mode === "regular";
+    modeByName(this.modeName)?.onExit?.(this.modeContext);
+    // The screen syncs before the menu, so a newly shown menu stacks above it.
     if (name === NORMAL) {
       this.modeName = NORMAL;
       this.syncCursor();
+      this.syncScreen();
       this.syncMenu();
     } else {
       this.modeName = name;
       this.syncCursor();
       def?.onEnter?.(this.modeContext);
+      this.syncScreen();
       this.syncMenu();
     }
-    if (redraw) {
-      this.tui.requestRender(true);
-      return;
-    }
     this.tui.requestRender();
-  }
-
-  /** Whether the active mode draws a full-height screen in place of the chat. */
-  private get screenActive(): boolean {
-    return modeByName(this.modeName)?.renderScreen !== undefined;
   }
 
   private get inputActive(): boolean {
@@ -505,6 +507,43 @@ class ModalEditor extends CustomEditor {
       );
       return;
     }
+    this.menuOverlay?.hide();
+    this.menuOverlay = undefined;
+  }
+
+  /**
+   * Show the screen overlay iff the active mode declares `renderScreen`,
+   * under the same never-from-`render()` rule as `syncMenu`. The menu has to
+   * stay on top, and a handle's `focus()` would reorder the stack, so a menu
+   * already up is hidden and shown again above a newly shown screen.
+   */
+  private syncScreen(): void {
+    const wanted = modeByName(this.modeName)?.renderScreen !== undefined;
+    if (wanted === (this.screenOverlay !== undefined)) {
+      return;
+    }
+    if (!wanted) {
+      this.screenOverlay?.hide();
+      this.screenOverlay = undefined;
+      return;
+    }
+    this.screenOverlay = this.tui.showOverlay(
+      this.screenComponent,
+      this.screenOptions,
+    );
+    if (this.menuOverlay !== undefined) {
+      this.menuOverlay.hide();
+      this.menuOverlay = this.tui.showOverlay(
+        this.menuComponent,
+        this.menuOptions,
+      );
+    }
+  }
+
+  /** Hide both overlays, so a replaced editor leaves nothing on screen. */
+  hideOverlays(): void {
+    this.screenOverlay?.hide();
+    this.screenOverlay = undefined;
     this.menuOverlay?.hide();
     this.menuOverlay = undefined;
   }
@@ -610,6 +649,7 @@ class ModalEditor extends CustomEditor {
       // The active mode left the registry mid-session: degrade to the hub
       // rather than crash the input loop, and re-route the keystroke there.
       this.modeName = NORMAL;
+      this.syncScreen();
       this.syncMenu();
       this.handleInput(data);
       return;
@@ -661,24 +701,10 @@ class ModalEditor extends CustomEditor {
     const theme = this.ctx.ui.theme;
     const { rows: region, offset } = this.renderInputRegion(def, width);
     if (def?.renderScreen !== undefined) {
-      // The screen replaces the chat: it takes every row the terminal has
-      // left once pi's dock and the input region are out. Fullscreen keeps
-      // one row back because pi's transcript ScrollView has `minSize` 1 and
-      // would otherwise overflow the frame and push the dock off the bottom.
-      // No separator row: the screen owns all of its rows.
-      const { above, below } = this.dockRows();
-      const height =
-        this.tui.terminal.rows -
-        above -
-        below -
-        region.length -
-        (this.tui.mode === "fullscreen" ? 1 : 0);
-      const screen =
-        height > 0
-          ? fitScreen(def.renderScreen(width, height, theme), width, height)
-          : [];
-      this.layout.inputTop = screen.length + offset;
-      return [...screen, ...region];
+      // The screen is an overlay of its own over the chat; `renderAbove`
+      // stays unused beside it.
+      this.layout.inputTop = offset;
+      return region;
     }
     const above = (def?.renderAbove?.(width, theme) ?? []).map((line) =>
       truncateToWidth(line, Math.max(0, width), ""),
@@ -686,6 +712,30 @@ class ModalEditor extends CustomEditor {
     if (above.length > 0) above.push("");
     this.layout.inputTop = above.length + offset;
     return [...above, ...region];
+  }
+
+  /**
+   * Rows the screen overlay covers: everything above pi's dock and this
+   * editor's frame, the chat included. Read while the compositor runs, after
+   * this frame's `render()` has recorded the editor's height.
+   */
+  private screenHeight(): number {
+    const { above, below } = this.dockRows();
+    return this.tui.terminal.rows - above - this.layout.height - below;
+  }
+
+  /** The active mode's screen rows, fitted to the screen overlay's height. */
+  private renderScreen(width: number): string[] {
+    const def = modeByName(this.modeName);
+    const height = this.screenHeight();
+    if (def?.renderScreen === undefined || height <= 0) {
+      return [];
+    }
+    return fitScreen(
+      def.renderScreen(width, height, this.ctx.ui.theme),
+      width,
+      height,
+    );
   }
 
   /**
@@ -876,10 +926,8 @@ class ModalEditor extends CustomEditor {
     const rows = this.tui.terminal.rows;
     const { above, below, transcript, found } = this.dockRows();
     const fromBottom = this.layout.height + below;
-    if (!found || this.tui.mode === "fullscreen" || this.screenActive) {
+    if (!found || this.tui.mode === "fullscreen") {
       // In fullscreen the dock is pinned to the bottom by pi's layout root.
-      // A screen sizes itself so the frame ends exactly at the bottom too,
-      // whatever the transcript's length, so it is never rendered here.
       return rows - fromBottom;
     }
     // Regular mode writes the frame from the top of the screen until the
@@ -1144,7 +1192,10 @@ export function modalEditorFactory(
 ): EditorFactory & { dispose(): void } {
   let editor: ModalEditor | undefined;
   const dispose = () => {
-    if (editor) editor.focused = false;
+    if (editor) {
+      editor.focused = false;
+      editor.hideOverlays();
+    }
   };
   const factory: EditorFactory = (tui, theme, keybindings) => {
     dispose();

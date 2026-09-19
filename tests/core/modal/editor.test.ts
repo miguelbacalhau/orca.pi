@@ -123,10 +123,19 @@ function createEditor(
   const fg = vi.fn((_color: string, text: string) => text);
   const inverse = vi.fn((text: string) => text);
   const appTheme = { fg, inverse } as unknown as Theme;
+  // Every handle also reports to the shared `overlay`, so a test showing one
+  // overlay can assert on it directly; `handles` tells several apart.
   const overlay = { hide: vi.fn(), setHidden: vi.fn() };
+  const handles: { hide: ReturnType<typeof vi.fn> }[] = [];
   const showOverlay = vi.fn(
-    (_component: Component, _options?: OverlayOptions) =>
-      overlay as unknown as OverlayHandle,
+    (_component: Component, _options?: OverlayOptions) => {
+      const handle = {
+        hide: vi.fn(() => overlay.hide()),
+        setHidden: vi.fn((hidden: boolean) => overlay.setHidden(hidden)),
+      };
+      handles.push(handle);
+      return handle as unknown as OverlayHandle;
+    },
   );
   const children: Component[] = [];
   let hardwareCursor = false;
@@ -154,13 +163,12 @@ function createEditor(
   const ctx = {
     ui: { theme: appTheme, notify },
   } as unknown as ExtensionContext;
-  const editor = modalEditorFactory(ctx, previous)(
-    tui,
-    editorTheme,
-    makeKeybindings(),
-  );
+  const factory = modalEditorFactory(ctx, previous);
+  const editor = factory(tui, editorTheme, makeKeybindings());
   return {
     editor,
+    dispose: factory.dispose,
+    handles,
     tui,
     requestRender,
     fg,
@@ -241,15 +249,35 @@ function registerMenuMode(
   return menu;
 }
 
-/** The overlay component and options the editor showed. */
-function shownMenu(
+/** The component and options of the last overlay `pick` accepts. */
+function shownOverlay(
   showOverlay: ReturnType<typeof createEditor>["showOverlay"],
+  pick: (options: OverlayOptions) => boolean,
 ) {
-  const call = showOverlay.mock.calls[0];
-  if (call === undefined) throw new Error("no overlay was shown");
+  const call = showOverlay.mock.calls.findLast(
+    ([, options]) => options !== undefined && pick(options),
+  );
+  if (call === undefined) throw new Error("no such overlay was shown");
   const [component, options] = call;
   if (options === undefined) throw new Error("overlay shown without options");
   return { component, options };
+}
+
+/** The menu overlay: the one anchored to the input's bottom-left. */
+function shownMenu(
+  showOverlay: ReturnType<typeof createEditor>["showOverlay"],
+) {
+  return shownOverlay(
+    showOverlay,
+    (options) => options.anchor === "bottom-left",
+  );
+}
+
+/** The screen overlay: the one pinned to row 0. */
+function shownScreen(
+  showOverlay: ReturnType<typeof createEditor>["showOverlay"],
+) {
+  return shownOverlay(showOverlay, (options) => options.row === 0);
 }
 
 /** A provider that records what it is asked and answers with `items`. */
@@ -1954,10 +1982,12 @@ describe("a mode's screen", () => {
       Array.from({ length: height }, (_, i) => `row ${i}`),
     ),
     extra: Partial<ModeDefinition> = {},
+    name = "screen",
+    entryKey = "s",
   ) {
     registerMode({
-      name: "screen",
-      entryKey: "s",
+      name,
+      entryKey,
       handleInput: () => {},
       renderScreen,
       ...extra,
@@ -1965,123 +1995,138 @@ describe("a mode's screen", () => {
     return renderScreen;
   }
 
-  it("fills the rows above the input in place of a short regular-mode chat", () => {
-    const renderScreen = registerScreenMode();
-    const created = createEditor();
-    const { transcript } = mount(created, 5);
-    const { editor, appTheme } = created;
+  /** A fullscreen editor mounted under a 5-row chat, in the screen mode. */
+  function screenEditor() {
+    const created = createEditor(undefined, undefined, "fullscreen");
+    const mounted = mount(created, 5);
+    send(created.editor, "s");
+    return { ...created, ...mounted };
+  }
+
+  /**
+   * One frame as pi-tui draws it: the component tree first, then the
+   * overlays composited over it.
+   */
+  function drawFrame(created: ReturnType<typeof createEditor>, width = 80) {
+    const editor = created.editor.render(width);
+    const { component, options } = shownScreen(created.showOverlay);
+    return { editor, screen: component.render(width), options };
+  }
+
+  it("is one non-capturing, full-width overlay pinned to row 0", () => {
+    registerScreenMode();
+    const { editor, showOverlay, handles } = createEditor();
+
     send(editor, "s");
 
-    const lines = editor.render(80);
+    expect(showOverlay).toHaveBeenCalledOnce();
+    const { options } = shownScreen(showOverlay);
+    expect(options).toMatchObject({
+      row: 0,
+      col: 0,
+      width: "100%",
+      nonCapturing: true,
+    });
+    expect(handles[0]?.hide).not.toHaveBeenCalled();
 
-    // 30 rows, minus the widget below (1), the footer (2), and the input (3).
-    expect(renderScreen).toHaveBeenCalledExactlyOnceWith(80, 24, appTheme);
-    expect(lines).toHaveLength(27);
-    expect(lines[0]).toBe("row 0");
-    expect(lines[23]).toBe("row 23");
-    expect(lines[24]).toMatch(/^╭────────╮ ╭/);
-    expect(transcript.render).not.toHaveBeenCalled();
+    send(editor, ESC);
+
+    expect(handles[0]?.hide).toHaveBeenCalledOnce();
+    expect(showOverlay).toHaveBeenCalledOnce();
   });
 
-  it("takes the same rows however long the chat is", () => {
-    const renderScreen = registerScreenMode();
-    const created = createEditor();
-    const { transcript } = mount(created, 40);
-    send(created.editor, "s");
-
-    expect(created.editor.render(80)).toHaveLength(27);
-    expect(renderScreen).toHaveBeenCalledWith(80, 24, created.appTheme);
-    expect(transcript.render).not.toHaveBeenCalled();
-  });
-
-  it("keeps one row back in fullscreen for pi's transcript view", () => {
-    const renderScreen = registerScreenMode();
-    const created = createEditor(undefined, undefined, "fullscreen");
-    mount(created, 5);
-    send(created.editor, "s");
-
-    expect(created.editor.render(80)).toHaveLength(26);
-    expect(renderScreen).toHaveBeenCalledWith(80, 23, created.appTheme);
-  });
-
-  it("pads a short screen with blank rows up to the input's top rule", () => {
-    registerScreenMode(vi.fn(() => ["one", "two"]));
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "s");
-
-    const lines = created.editor.render(80);
-
-    expect(lines.slice(0, 2)).toEqual(["one", "two"]);
-    expect(lines.slice(2, 24).every((line) => line === "")).toBe(true);
-    expect(lines[24]).toMatch(/^╭────────╮ ╭/);
-    expect(lines).toHaveLength(27);
-  });
-
-  it("clips a tall screen to the rows it has", () => {
+  it("keeps the one overlay across a switch between two screen modes", () => {
+    let captured: ModeContext | undefined;
+    registerScreenMode();
     registerScreenMode(
-      vi.fn(() => Array.from({ length: 100 }, (_, i) => `row ${i}`)),
+      undefined,
+      {
+        onEnter: (mode) => {
+          captured = mode;
+        },
+      },
+      "other",
+      "o",
     );
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "s");
+    const { editor, showOverlay, overlay } = createEditor();
 
-    const lines = created.editor.render(80);
+    send(editor, "o");
+    captured?.switchTo("screen");
 
-    expect(lines).toHaveLength(27);
-    expect(lines[23]).toBe("row 23");
-    expect(lines[24]).toMatch(/^╭/);
+    expect(showOverlay).toHaveBeenCalledOnce();
+    expect(overlay.hide).not.toHaveBeenCalled();
   });
 
-  it("truncates a screen row to the width", () => {
-    registerScreenMode(vi.fn(() => ["x".repeat(200)]));
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "s");
+  it("hides it when the active mode leaves the registry", () => {
+    registerScreenMode();
+    const { editor, overlay } = createEditor();
+    send(editor, "s");
 
-    const lines = created.editor.render(80);
-
-    expect(visibleWidth(lines[0] ?? "")).toBe(80);
-  });
-
-  it("gives a growing draft its rows back from the screen", () => {
-    const renderScreen = registerScreenMode();
-    const created = createEditor();
-    mount(created, 5);
-    created.editor.setText("one\ntwo\nthree\nfour");
-    send(created.editor, "s");
-
-    const lines = created.editor.render(80);
-
-    expect(renderScreen).toHaveBeenCalledWith(80, 21, created.appTheme);
-    expect(lines).toHaveLength(27);
-  });
-
-  it("gives autocomplete popup rows their rows too, the input box anchored above them", () => {
-    const { base } = recordingBase();
-    base.render = () => [
-      "─".repeat(67),
-      "body".padEnd(67, " "),
-      "─".repeat(67),
-      "popup row",
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
     ];
-    const renderScreen = registerScreenMode();
-    const created = createEditor(() => base);
-    mount(created, 5);
-    send(created.editor, "s");
+    send(editor, "x");
+
+    expect(overlay.hide).toHaveBeenCalledOnce();
+  });
+
+  it("never touches the overlay stack from render()", () => {
+    registerScreenMode();
+    const created = screenEditor();
+
+    drawFrame(created);
+    drawFrame(created);
+
+    expect(created.showOverlay).toHaveBeenCalledOnce();
+    expect(created.overlay.hide).not.toHaveBeenCalled();
+  });
+
+  it("leaves the editor drawing only its input region", () => {
+    const renderAbove = vi.fn(() => ["never"]);
+    const renderScreen = registerScreenMode(undefined, { renderAbove });
+    const created = screenEditor();
 
     const lines = created.editor.render(80);
 
-    expect(renderScreen).toHaveBeenCalledWith(80, 23, created.appTheme);
-    expect(lines).toHaveLength(27);
-    expect(lines[23]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
-    expect(lines[25]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
-    expect(lines[26]).toBe(`${" ".repeat(12)}popup row`);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^╭────────╮ ╭/);
+    expect(renderScreen).not.toHaveBeenCalled();
+    expect(renderAbove).not.toHaveBeenCalled();
+  });
+
+  it("covers every row above the dock, the chat's included", () => {
+    const renderScreen = registerScreenMode();
+    const created = screenEditor();
+
+    const { screen, options } = drawFrame(created);
+
+    // 30 rows, minus the input (3), the widget below (1), and the footer (2).
+    expect(renderScreen).toHaveBeenCalledExactlyOnceWith(
+      80,
+      24,
+      created.appTheme,
+    );
+    expect(screen).toHaveLength(24);
+    expect(screen[0]).toBe("row 0");
+    expect(screen[23]).toBe("row 23");
+    expect(options.maxHeight).toBe(24);
+    expect(created.transcript.render).not.toHaveBeenCalled();
+  });
+
+  it("gives a widget above the editor its row", () => {
+    const renderScreen = registerScreenMode();
+    const created = screenEditor();
+    created.children.splice(1, 0, block(1));
+
+    const { options } = drawFrame(created);
+
+    expect(renderScreen).toHaveBeenLastCalledWith(80, 23, created.appTheme);
+    expect(options.maxHeight).toBe(23);
   });
 
   it("counts pi's dock rows above the editor, siblings in its container included", () => {
     const renderScreen = registerScreenMode();
-    const created = createEditor();
+    const created = createEditor(undefined, undefined, "fullscreen");
     const { editor } = created;
     created.children.push(
       block(5),
@@ -2091,7 +2136,7 @@ describe("a mode's screen", () => {
     );
     send(editor, "s");
 
-    editor.render(80);
+    drawFrame(created);
 
     // Above: 2 + 1 (never the first child). Below: 2. Input: 3.
     expect(renderScreen).toHaveBeenCalledWith(80, 22, created.appTheme);
@@ -2099,111 +2144,165 @@ describe("a mode's screen", () => {
 
   it("guesses two footer rows when the editor is not among the children", () => {
     const renderScreen = registerScreenMode();
-    const created = createEditor();
+    const created = createEditor(undefined, undefined, "fullscreen");
     created.children.push(block(5), block(2));
     send(created.editor, "s");
 
-    created.editor.render(80);
+    drawFrame(created);
 
     expect(renderScreen).toHaveBeenCalledWith(80, 25, created.appTheme);
   });
 
-  it("leaves renderAbove alone, and never calls it beside renderScreen", () => {
-    registerMode(worktreePanelMode());
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "g");
-    const panel = created.editor.render(80);
-    expect(panel[0]).toMatch(/^┌ Worktree/);
-    expect(panel).toHaveLength(8);
-    send(created.editor, ESC);
+  it("gives a growing draft its rows back from the screen", () => {
+    const renderScreen = registerScreenMode();
+    const created = screenEditor();
+    created.editor.setText("one\ntwo\nthree\nfour");
 
-    const renderAbove = vi.fn(() => ["never"]);
-    registerScreenMode(undefined, { renderAbove });
-    send(created.editor, "s");
-    const lines = created.editor.render(80);
+    const { editor, options } = drawFrame(created);
 
-    expect(renderAbove).not.toHaveBeenCalled();
-    expect(lines).toHaveLength(27);
-    expect(lines.join("\n")).not.toContain("never");
+    expect(editor).toHaveLength(6);
+    expect(renderScreen).toHaveBeenLastCalledWith(80, 21, created.appTheme);
+    expect(options.maxHeight).toBe(21);
   });
 
-  it("draws only the input when no row is left for the screen", () => {
+  it("gives autocomplete popup rows their rows too", () => {
+    const { base } = recordingBase();
+    base.render = () => [
+      "─".repeat(67),
+      "body".padEnd(67, " "),
+      "─".repeat(67),
+      "popup row",
+    ];
     const renderScreen = registerScreenMode();
-    const created = createEditor();
+    const created = createEditor(() => base, undefined, "fullscreen");
     mount(created, 5);
-    (created.tui.terminal as { rows: number }).rows = 5;
     send(created.editor, "s");
 
-    const lines = created.editor.render(80);
+    drawFrame(created);
 
-    expect(renderScreen).not.toHaveBeenCalled();
-    expect(lines).toHaveLength(3);
-    expect(lines[0]).toMatch(/^╭────────╮ ╭/);
+    expect(renderScreen).toHaveBeenCalledWith(80, 23, created.appTheme);
   });
 
   it("follows a resize on the next frame", () => {
     const renderScreen = registerScreenMode();
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "s");
-    created.editor.render(80);
+    const created = screenEditor();
+    drawFrame(created);
     expect(renderScreen).toHaveBeenLastCalledWith(80, 24, created.appTheme);
 
-    (created.tui.terminal as { rows: number }).rows = 40;
-    expect(created.editor.render(80)).toHaveLength(37);
-    expect(renderScreen).toHaveBeenLastCalledWith(80, 34, created.appTheme);
+    (created.tui.terminal as { rows: number }).rows = 20;
+    const { screen, options } = drawFrame(created);
+
+    expect(screen).toHaveLength(14);
+    expect(options.maxHeight).toBe(14);
+    expect(renderScreen).toHaveBeenLastCalledWith(80, 14, created.appTheme);
   });
 
-  it("places a screen mode's menu on the bottom rows without rendering the chat", () => {
-    registerScreenMode(undefined, {
-      menu: () => ({ items: [{ label: "x" }], selected: -1 }),
-    });
-    const created = createEditor();
-    const { transcript } = mount(created, 5);
-    const { editor, showOverlay } = created;
-    send(editor, "s");
-    editor.render(80);
-    const { options } = shownMenu(showOverlay);
+  it("pads a short screen with blank rows", () => {
+    registerScreenMode(vi.fn(() => ["one", "two"]));
+    const created = screenEditor();
 
-    expect(options.margin).toMatchObject({ bottom: 6 });
-    expect(options.maxHeight).toBe(24);
-    expect(transcript.render).not.toHaveBeenCalled();
+    const { screen } = drawFrame(created);
+
+    expect(screen).toHaveLength(24);
+    expect(screen.slice(0, 2)).toEqual(["one", "two"]);
+    expect(screen.slice(2).every((line) => line === "")).toBe(true);
+  });
+
+  it("clips a tall screen to the rows it has", () => {
+    registerScreenMode(
+      vi.fn(() => Array.from({ length: 100 }, (_, i) => `row ${i}`)),
+    );
+    const created = screenEditor();
+
+    const { screen } = drawFrame(created);
+
+    expect(screen).toHaveLength(24);
+    expect(screen[23]).toBe("row 23");
+  });
+
+  it("truncates a screen row to the width", () => {
+    registerScreenMode(vi.fn(() => ["x".repeat(200)]));
+    const created = screenEditor();
+
+    const { screen } = drawFrame(created);
+
+    expect(visibleWidth(screen[0] ?? "")).toBe(80);
+  });
+
+  it("draws nothing when no row is left for the screen", () => {
+    const renderScreen = registerScreenMode();
+    const created = screenEditor();
+    (created.tui.terminal as { rows: number }).rows = 5;
+
+    const { editor, screen } = drawFrame(created);
+
+    expect(renderScreen).not.toHaveBeenCalled();
+    expect(screen).toEqual([]);
+    expect(editor).toHaveLength(3);
   });
 
   it("renders the screen once per frame", () => {
     const renderScreen = registerScreenMode();
-    const created = createEditor();
-    mount(created, 5);
-    send(created.editor, "s");
+    const created = screenEditor();
 
-    created.editor.render(80);
-    created.editor.render(80);
+    drawFrame(created);
+    drawFrame(created);
 
     expect(renderScreen).toHaveBeenCalledTimes(2);
   });
 
-  it("forces a full redraw on leaving in regular mode, and not in fullscreen", () => {
-    registerScreenMode();
-    const regular = createEditor();
-    mount(regular, 5);
-    send(regular.editor, "s");
-    regular.editor.render(80);
-    expect(regular.requestRender).not.toHaveBeenCalledWith(true);
-    send(regular.editor, ESC);
-    expect(
-      regular.requestRender.mock.calls.filter(([force]) => force === true),
-    ).toHaveLength(1);
+  it("stacks a screen mode's menu above the screen, on the bottom rows", () => {
+    registerScreenMode(undefined, {
+      menu: () => ({ items: [{ label: "x" }], selected: -1 }),
+    });
+    const created = screenEditor();
+    const { showOverlay } = created;
+    drawFrame(created);
 
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("orca.pi/modal-registry")
-    ];
+    expect(showOverlay).toHaveBeenCalledTimes(2);
+    expect(showOverlay.mock.calls[0]?.[1]?.row).toBe(0);
+    const { options } = shownMenu(showOverlay);
+    expect(showOverlay.mock.calls[1]?.[1]).toBe(options);
+    expect(options.margin).toMatchObject({ bottom: 6 });
+    expect(options.maxHeight).toBe(24);
+    expect(created.transcript.render).not.toHaveBeenCalled();
+  });
+
+  it("re-shows a menu already up above a newly shown screen", () => {
+    let captured: ModeContext | undefined;
+    registerMenuMode([{ label: "abort" }]);
+    registerMode({
+      name: "picker",
+      entryKey: "p",
+      onEnter: (mode) => {
+        captured = mode;
+      },
+      handleInput: () => {},
+      menu: () => ({ items: [{ label: "x" }], selected: -1 }),
+    });
+    registerScreenMode(undefined, {
+      menu: () => ({ items: [{ label: "y" }], selected: -1 }),
+    });
+    const { editor, showOverlay, handles } = createEditor();
+
+    send(editor, "p");
+    captured?.switchTo("screen");
+
+    const shown = showOverlay.mock.calls.map(([, options]) =>
+      options?.row === 0 ? "screen" : "menu",
+    );
+    expect(shown).toEqual(["menu", "screen", "menu"]);
+    expect(handles[0]?.hide).toHaveBeenCalledOnce();
+    expect(handles[1]?.hide).not.toHaveBeenCalled();
+    expect(handles[2]?.hide).not.toHaveBeenCalled();
+  });
+
+  it("is hidden when the editor is disposed", () => {
     registerScreenMode();
-    const full = createEditor(undefined, undefined, "fullscreen");
-    mount(full, 5);
-    send(full.editor, "s");
-    full.editor.render(80);
-    send(full.editor, ESC);
-    expect(full.requestRender).not.toHaveBeenCalledWith(true);
+    const created = screenEditor();
+
+    created.dispose();
+
+    expect(created.handles[0]?.hide).toHaveBeenCalledOnce();
   });
 });

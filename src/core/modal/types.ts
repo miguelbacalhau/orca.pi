@@ -67,11 +67,12 @@ export interface ModeDefinition {
    *  visible; omit render to keep the stock editor and its current draft. */
   renderAbove?(width: number, theme: Theme): string[];
   /**
-   * A full-height screen: content that fills every row above the input, in
-   * place of pi's chat. `height` is what the terminal has left once pi's own
-   * dock (status, widgets, footer) and the input region are taken out; the
-   * editor pads with blank rows or clips to it and truncates each row to
-   * `width`. Takes precedence over `renderAbove`, which is then never called.
+   * A full-height screen, drawn as an overlay over pi's chat that fills every
+   * row above pi's dock and the input. `height` is what the terminal has left
+   * once pi's own dock (pending messages, status, widgets, footer) and the
+   * editor's frame are taken out, recomputed every frame; the editor pads with
+   * blank rows or clips to it and truncates each row to `width`. Takes
+   * precedence over `renderAbove`, which is then never called.
    */
   renderScreen?(width: number, height: number, theme: Theme): string[];
   /**
