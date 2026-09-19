@@ -52,7 +52,7 @@ import {
 } from "./launch-handoff.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
-import { validateModels } from "./runtime.ts";
+import { validateModels, worktreeName } from "./runtime.ts";
 import {
   activeRun,
   currentPreparation,
@@ -137,6 +137,13 @@ async function preflight(
     throw new Error(`Deliverable already exists: ${targetRef}`);
   if (await git.occupied(targetRef))
     throw new Error("Deliverable is checked out");
+  // Worktrees are named after the slug alone, so a finished run's retained base
+  // blocks the name until it is removed or the new run picks another slug.
+  const leftover = path.join(repo.root, worktreeName({ options }, "base"));
+  if (fs.existsSync(leftover))
+    throw new Error(
+      `Leftover worktree from a previous run: ${leftover}; remove it or pick another slug`,
+    );
   const base = await git.resolve(options.baseRef);
   fs.mkdirSync(repo.storage, { recursive: true });
   fs.accessSync(repo.storage, fs.constants.W_OK);

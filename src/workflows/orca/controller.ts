@@ -49,7 +49,7 @@ import {
   resolveBlocker,
   saveResolution,
 } from "./resolution.ts";
-import { Runtime, validateModels } from "./runtime.ts";
+import { Runtime, validateModels, worktreeName } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
   archived,
@@ -696,7 +696,7 @@ export function workflow(
             const repairCwd = await runtime.snapshot(
               key,
               tip,
-              `orca/${manifest.id}/${key}`,
+              runtime.branch(key),
             );
             if (!runtime.stageFinished(`${key}/repair`))
               await runtime.setup(repairCwd, key);
@@ -767,8 +767,9 @@ export function workflow(
         .readdirSync(manifest.root)
         .filter(
           (name) =>
-            name.startsWith(`orca-${manifest.id}-`) ||
-            name.startsWith(`candidate-${manifest.id}-`),
+            name === worktreeName(manifest, "base") ||
+            name.startsWith(`${worktreeName(manifest, "base")}-`) ||
+            name.startsWith(`candidate-${manifest.options.slug}-`),
         )
         .map((name) => path.join(manifest.root, name));
       saveReport(manifest, report);

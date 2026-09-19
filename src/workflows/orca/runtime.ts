@@ -24,6 +24,14 @@ export async function validateModels(
       );
   }
 }
+/** The directory name of a run worktree: `orca-<slug>` for the base, `orca-<slug>-<key>` otherwise. */
+export function worktreeName(
+  manifest: Pick<Manifest, "options">,
+  key: string,
+): string {
+  const slug = manifest.options.slug;
+  return key === "base" ? `orca-${slug}` : `orca-${slug}-${key}`;
+}
 export class Runtime {
   readonly git;
   readonly identity: string;
@@ -134,15 +142,25 @@ export class Runtime {
     }
     throw failure;
   }
+  /**
+   * Run worktrees sit beside the user's, named after the slug like the Claude
+   * plugin's: `orca-<slug>` for the base, `orca-<slug>-<key>` for everything
+   * else. Uniqueness comes from launch refusing a slug whose base is still on
+   * disk, not from an id in the name.
+   */
+  worktreePath(key: string): string {
+    return path.join(this.manifest.root, worktreeName(this.manifest, key));
+  }
+  /** Item branches use the neutral `feature/<slug>-<key>` namespace. */
+  branch(key: string): string {
+    return `${this.manifest.targetRef.replace(/^refs\/heads\//, "")}-${key}`;
+  }
   async snapshot(
     key: string,
     commit: string,
     branch?: string,
   ): Promise<string> {
-    const directory = path.join(
-      this.manifest.root,
-      `orca-${this.manifest.id}-${key}`,
-    );
+    const directory = this.worktreePath(key);
     return this.wf.step(
       {
         id: `${key}/worktree`,
@@ -195,17 +213,32 @@ export class Runtime {
       { manifest: this.identity, commit, branch: branch ?? null, directory },
       async (p) => {
         p.intent({ directory, commit, branch: branch ?? null });
-        await this.git.run([
-          "worktree",
-          "add",
-          ...(branch ? ["-b", branch] : ["--detach"]),
-          directory,
-          commit,
-        ]);
+        // A directory deleted by hand leaves its branch and a stale registration
+        // behind: prune, then resume on the branch instead of colliding on -b.
+        const survived =
+          branch !== undefined &&
+          (await this.git.resolve(`refs/heads/${branch}`).then(
+            () => true,
+            () => false,
+          ));
+        if (survived) {
+          await this.git.run(["worktree", "prune"]);
+          await this.git.run(["worktree", "add", directory, branch]);
+        } else
+          await this.git.run([
+            "worktree",
+            "add",
+            ...(branch ? ["-b", branch] : ["--detach"]),
+            directory,
+            commit,
+          ]);
+        const head = survived
+          ? await this.git.run(["rev-parse", "HEAD"], directory)
+          : commit;
         event(this.manifest.directory, "retained-worktree", {
           key,
           cwd: directory,
-          commit,
+          commit: head,
           branch: branch ?? null,
         });
         return directory;

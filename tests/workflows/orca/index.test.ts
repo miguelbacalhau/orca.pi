@@ -154,7 +154,7 @@ function stubStart() {
     );
 }
 function retainBase(h: Awaited<ReturnType<typeof harness>>) {
-  const cwd = path.join(h.repo.root, `orca-${h.manifest.id}-base`);
+  const cwd = path.join(h.repo.root, `orca-${h.manifest.options.slug}`);
   git(
     h.repo.commonDir,
     "worktree",
@@ -558,6 +558,29 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("refuses a slug whose base worktree is still on disk before asking for approval", async () => {
+    const h = await harness();
+    const start = stubStart();
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    try {
+      const prep = await prepare(h);
+      const confirm = vi.spyOn(h.ctx.ui, "custom");
+      const leftover = path.join(h.repo.root, `orca-${options().slug}`);
+      fs.mkdirSync(leftover);
+      await expect(
+        h.call("orca_launch", {
+          preparationId: prep.id,
+          revision: prep.revision,
+          options: options(),
+        }),
+      ).rejects.toThrow("Leftover worktree from a previous run");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      expect(manifests(h.repo)).toHaveLength(1);
+    } finally {
+      await h.stop();
+    }
+  });
   it("rejects an approval whose preparation changed while its dialog was open", async () => {
     const h = await harness();
     const start = stubStart();
@@ -673,7 +696,7 @@ describe("Orca commands and conversation tools", () => {
           const manager = SessionManager.open(file);
           const selected = activeRun(h.ctx, h.repo);
           expect(manager.getCwd()).toBe(
-            path.join(h.repo.root, `orca-${selected?.id}-base`),
+            path.join(h.repo.root, `orca-${selected?.options.slug}`),
           );
           expect(
             fs.existsSync(path.join(selected?.directory ?? "", "owner")),

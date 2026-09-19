@@ -154,7 +154,7 @@ describe("feature progress projection", () => {
       key: "W1",
       cwd: "/wt/W1",
       commit: f.manifest.baseCommit,
-      branch: `orca/${f.manifest.id}/W1`,
+      branch: "feature/two-files-W1",
     });
     event(f.manifest.directory, "retained-worktree", {
       key: "W1-conflict-0",

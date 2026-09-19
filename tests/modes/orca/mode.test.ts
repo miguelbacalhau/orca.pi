@@ -256,7 +256,7 @@ describe("actions", () => {
     t.send("i");
     t.send("\r");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
-      `/worktree switch orca-${RUN_ID}-W1`,
+      "/worktree switch orca-two-files-W1",
     );
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     await t.enter();

@@ -61,6 +61,10 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
 - `/orca list [<id>]` selects a run across the repository's worktrees and switches to its base
   worktree, loading its context without starting anything. Selection is per Pi session and is
   not execution ownership.
+- Run worktrees sit beside yours, named after the slug the way the Claude plugin names them:
+  `orca-<slug>` is the base, `orca-<slug>-W1` an item, and the item branches are
+  `feature/<slug>-W1`. The base is kept when the run finishes, so a new run with the same slug
+  is refused until you remove it or pick another slug.
 - `/orca status` prints the active run's phase, status, and pending blockers without a model
   turn.
 - `/orca retry` opens a chat discussion of a specification or planning blocker. The assistant

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManualRecovery } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
 import { OrcaController } from "../../../src/workflows/orca/controller.ts";
+import { Runtime, worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import {
   events,
   requestCancellation,
@@ -31,6 +32,60 @@ async function complete(
   return { controller, result };
 }
 
+describe("run worktree naming", () => {
+  it("names worktrees after the slug and re-adds a deleted item worktree on its surviving branch", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    // A workflow context that runs every step once, without a journal, so the
+    // executor's arrival logic is exercised directly.
+    const wf = {
+      pi: f.pi,
+      signal: new AbortController().signal,
+      step: async (
+        _definition: unknown,
+        _input: unknown,
+        run: (handle: { intent(value: unknown): void }) => Promise<unknown>,
+      ) => run({ intent() {} }),
+    } as unknown as ConstructorParameters<typeof Runtime>[0];
+    const runtime = new Runtime(wf, f.manifest, fakeAgent());
+    expect(worktreeName(f.manifest, "base")).toBe("orca-two-files");
+    expect(worktreeName(f.manifest, "W1")).toBe("orca-two-files-W1");
+    expect(runtime.branch("W1")).toBe("feature/two-files-W1");
+
+    const base = await runtime.snapshot("base", f.manifest.baseCommit);
+    expect(base).toBe(path.join(f.bare.root, "orca-two-files"));
+    expect(git(base, "rev-parse", "HEAD")).toBe(f.manifest.baseCommit);
+
+    const item = await runtime.snapshot(
+      "W1",
+      f.manifest.baseCommit,
+      runtime.branch("W1"),
+    );
+    expect(item).toBe(path.join(f.bare.root, "orca-two-files-W1"));
+    fs.writeFileSync(path.join(item, "wip.txt"), "kept\n");
+    git(item, "add", "wip.txt");
+    git(item, "commit", "-m", "wip");
+    const tip = git(item, "rev-parse", "HEAD");
+    // Deleted by hand: the branch and a stale registration survive.
+    fs.rmSync(item, { recursive: true, force: true });
+    expect(
+      await runtime.snapshot("W1", f.manifest.baseCommit, runtime.branch("W1")),
+    ).toBe(item);
+    expect(git(item, "rev-parse", "HEAD")).toBe(tip);
+    expect(git(item, "symbolic-ref", "HEAD")).toBe(
+      "refs/heads/feature/two-files-W1",
+    );
+    const retained = events(f.manifest.directory).filter(
+      (e) =>
+        e.type === "retained-worktree" &&
+        (e.data as { key: string }).key === "W1",
+    );
+    expect(retained.map((e) => (e.data as { commit: string }).commit)).toEqual([
+      f.manifest.baseCommit,
+      tip,
+    ]);
+  }, 30000);
+});
 describe("feature controller with real Git and deterministic stage agents", () => {
   it("delivers parallel work only after checked integration and leaves user files unchanged", async () => {
     const f = await fixture();
@@ -433,7 +488,7 @@ describe("feature publication evidence", () => {
     expect(
       fs
         .readdirSync(f.bare.root)
-        .some((name) => name.startsWith(`candidate-${f.manifest.id}-W1-`)),
+        .some((name) => name.startsWith("candidate-two-files-W1-")),
     ).toBe(true);
   }, 30000);
   it("does not revoke successful delivery when worktree cleanup fails", async () => {

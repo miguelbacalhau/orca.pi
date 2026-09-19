@@ -44,7 +44,7 @@ describe("orca sections", () => {
       "Two files  ·  456789ab  ·  running  ·  Implementation",
     );
     expect(text).toContain("target feature/two-files  ·  base 0b1a40e");
-    expect(text).toContain(`worktree /r/orca-${RUN_ID}-base`);
+    expect(text).toContain("worktree /r/orca-two-files");
     expect(text).toContain(
       "concurrency 2 · repair 2 · attempts 2 · publication 3 · checks 1",
     );
@@ -52,7 +52,7 @@ describe("orca sections", () => {
       "fake/model  research, spec, plan, reconcile, review, verify",
     );
     expect(text).toContain("fake/coder (high)  implement, repair");
-    expect(text).toMatch(/W1 {2}implement +orca\/.*\/W1/);
+    expect(text).toMatch(/W1 {2}implement +feature\/two-files-W1/);
     expect(text).toMatch(/W2 {2}planned +← W1/);
     expect(text).toContain(
       "implement  running 3m12s  fake/coder  Implementation",

@@ -81,8 +81,8 @@ export const item = (
   dependencies: [],
   findings: 0,
   blocker: "",
-  worktree: `/r/orca-${RUN_ID}-W1`,
-  branch: `orca/${RUN_ID}/W1`,
+  worktree: "/r/orca-two-files-W1",
+  branch: "feature/two-files-W1",
   ...over,
 });
 
@@ -157,7 +157,7 @@ export const agents = (): AgentMetadata[] => [
 export const runPanel = (over: Partial<RunPanel> = {}): RunPanel => ({
   manifest,
   state: state(),
-  worktree: `/r/orca-${RUN_ID}-base`,
+  worktree: "/r/orca-two-files",
   agents: agents(),
   ...over,
 });

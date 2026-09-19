@@ -474,7 +474,7 @@ export async function publish(
     attempt < runtime.manifest.options.publicationAttempts;
     attempt++
   ) {
-    const operationId = `${runtime.manifest.id}-${key}-${attempt}`;
+    const operationId = `${runtime.manifest.options.slug}-${key}-${attempt}`;
     const store = fileIntegrationStore(
       path.join(
         runtime.manifest.directory,
@@ -561,7 +561,7 @@ export async function publish(
     const cwd = await runtime.snapshot(
       repairKey,
       target,
-      `orca/${runtime.manifest.id}/${repairKey}`,
+      runtime.branch(repairKey),
     );
     await runtime.wf.step(
       {
@@ -667,11 +667,7 @@ export async function executeItem(
     await verifyReceipt(runtime, evidence);
   }
   const tip = await runtime.captureTip(`${item.id}/tip`);
-  const cwd = await runtime.snapshot(
-    item.id,
-    tip,
-    `orca/${runtime.manifest.id}/${item.id}`,
-  );
+  const cwd = await runtime.snapshot(item.id, tip, runtime.branch(item.id));
   const plan = await runtime.stage(
     "plan",
     `${item.id}/revalidate`,
