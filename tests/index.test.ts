@@ -8,7 +8,7 @@ import { modeByName } from "../src/core/modal/api.ts";
 import orcaExtension from "../src/index.ts";
 
 describe("orca.pi extension root entry", () => {
-  it("wires subagents, worktree, github, footer, orca, git, orca mode, then modal last", () => {
+  it("wires subagents, worktree, github, footer, header, orca, git, orca mode, then modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -45,6 +45,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["registerCommand", "pr"],
       ["on", "session_start"],
+      ["on", "session_start"],
       ["registerMessageRenderer", "orca:context"],
       ["registerCommand", "orca"],
       ["registerTool", "orca_run"],
@@ -64,11 +65,11 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[3]?.({ type: "session_start", reason: "startup" }, {
+    starts[4]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("git")?.entryKey).toBe("g");
-    starts[4]?.({ type: "session_start", reason: "startup" }, {
+    starts[5]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("orca")?.entryKey).toBe("o");
