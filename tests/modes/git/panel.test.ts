@@ -7,7 +7,7 @@ import {
   renderOverview,
   renderReview,
 } from "../../../src/modes/git/panel.ts";
-import { detail, index, thread } from "./fixture.ts";
+import { detail, index, pullRequest, thread } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {
   const fg = vi.fn((_role: string, text: string) =>
@@ -69,7 +69,7 @@ describe("git sections", () => {
     // Two status lines: a four-row box, a gap, and the log takes the rest.
     expect(lines[4]).toMatch(/^│ +│ +$/);
     expect(lines[5]).toMatch(/^│ +│ ┌ Log .*┐$/);
-    expect(lines[1]).toContain("main *  default");
+    expect(lines[1]).toContain("main *   main");
     for (const title of ["Worktrees", "Status", "Log"]) {
       expect(fg).toHaveBeenCalledWith("mdHeading", ` ${title} `);
     }
@@ -292,13 +292,94 @@ describe("the pull-request cell", () => {
 
   it("shows the number and verdict, and the decision when the width allows", () => {
     expect(row({ ...overview, prs: index() }, 100)).toContain(
-      "#128 ✓ ●approved",
+      "#128 ✓ approved",
     );
     const narrow = row({ ...overview, prs: index() }, 70);
     expect(narrow).toContain("#128 ✓");
     expect(narrow).not.toContain("approved");
     // Below four columns the cell is dropped, not stubbed.
     expect(row({ ...overview, prs: index() }, 60)).not.toContain("#");
+  });
+
+  it("lines every row up in columns, cutting names and branches only when crowded", () => {
+    const { theme } = themeWithSpies();
+    const entry = panel.snapshot?.entries[1];
+    if (entry === undefined) throw new Error("fixture");
+    const wide: GitPanel = {
+      ...panel,
+      snapshot: {
+        ...(panel.snapshot as NonNullable<GitPanel["snapshot"]>),
+        entries: [
+          ...(panel.snapshot?.entries ?? []),
+          { ...entry, path: "/r/fix", name: "fix", branch: "fix/y" },
+          {
+            ...entry,
+            path: "/r/long",
+            name: "a-very-long-worktree-name-indeed",
+            branch: "someone/an-extremely-long-branch-name-for-a-feature",
+          },
+          { ...entry, path: "/r/spike", name: "spike", branch: undefined },
+        ],
+      },
+    };
+    const prs: PanelView["prs"] = {
+      prs: [
+        { ...pullRequest, number: 7, branch: "fix/y", checks: "failing" },
+        pullRequest,
+      ],
+      ahead: new Map(),
+    };
+    const render = (width: number) => {
+      const lines = renderPanel(wide, { ...overview, prs }, width, theme).map(
+        stripTerminalSequences,
+      );
+      return ["main", "feature", "fix", "a-very", "spike"].map(
+        (name) => lines.find((l) => l.includes(` ${name}`)) ?? "",
+      );
+    };
+    // With room, nothing is cut.
+    const roomy = render(300)[3];
+    expect(roomy).toContain("a-very-long-worktree-name-indeed  ");
+    expect(roomy).toContain(
+      "someone/an-extremely-long-branch-name-for-a-feature",
+    );
+    // Crowded, the wider column gives up just enough for the pull request.
+    const crowded = render(200)[3];
+    expect(crowded).toContain("a-very-long-worktree-name-indeed  ");
+    expect(crowded).toContain("someone/an-extremely-long-branch-name-…");
+    // Cramped, the branch stops at its cap, the name gives up the rest, and
+    // the decision goes.
+    const cramped = render(160);
+    expect(cramped[3]).toContain("a-very-long-worktree-name-in…");
+    expect(cramped[3]).toContain("someone/an-extremely-long-branc…");
+    expect(cramped[1]).toContain("#128 ✓");
+    expect(cramped.join("\n")).not.toContain("approved");
+
+    const rows = render(200);
+    // Branches start in one column, even where they match the name.
+    const branchAt = rows.map((row, i) =>
+      row.indexOf(
+        ["main", "feature/x", "fix/y", "someone/", "(detached)"][i] ?? "",
+        6,
+      ),
+    );
+    expect(new Set(branchAt).size).toBe(1);
+    // Pull-request numbers, verdicts, and decisions share their columns.
+    expect(rows[1]?.indexOf("#128")).toBe(rows[2]?.indexOf("#7"));
+    expect(rows[1]?.indexOf("✓")).toBe(rows[2]?.indexOf("✗"));
+    expect(rows[1]).toContain("#128 ✓ approved");
+    expect(rows[2]).toContain("#7   ✗ approved");
+    expect(rows[0]).not.toContain("#");
+  });
+
+  it("drops the decision on every row when one row's does not fit", () => {
+    const lines = renderPanel(
+      panel,
+      { ...overview, prs: index() },
+      70,
+      themeWithSpies().theme,
+    ).map(stripTerminalSequences);
+    expect(lines.join("\n")).not.toContain("approved");
   });
 
   it("replaces the verdict with an ahead marker when the head is unpushed", () => {

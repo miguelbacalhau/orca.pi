@@ -372,7 +372,7 @@ describe("pull requests", () => {
   it("lays the index over the rows once it lands, and again on p", async () => {
     const t = setup(prIndex());
     await open(t);
-    expect(row(t, "feature-x")).toContain("#128 ✓ ●approved");
+    expect(row(t, "feature-x")).toContain("#128 ✓ approved");
     expect(row(t, "main")).not.toContain("#");
     expect(t.readPullRequests).toHaveBeenCalledExactlyOnceWith({
       force: false,

@@ -21,8 +21,15 @@ import type {
 import type { GitPanel } from "./mode.ts";
 
 const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
-/** Below this the pull-request cell is dropped rather than shown as a stub. */
-const PR_CELL_MIN = 4;
+/**
+ * How far a crowded row may cut the name column, active marker included,
+ * before the pull request gives up parts instead. A row with room is never cut.
+ */
+const NAME_MAX = 24;
+/** How far a crowded row may cut the branch column; see `NAME_MAX`. */
+const BRANCH_MAX = 32;
+/** Columns between the grid's columns; the pull-request parts sit one apart. */
+const COLUMN_GAP = "  ";
 
 /** The open pull requests of the layout, joined to the local checkouts. */
 export interface PullRequestIndex {
@@ -142,23 +149,21 @@ function decisionWord(pr: PullRequest): string {
 }
 
 /**
- * The row's pull-request cell, degraded to whatever fits: number, verdict,
- * and review decision; then number and verdict; then the number alone. The
- * number is an OSC 8 hyperlink, which pi maps to a click in the fullscreen
- * TUI and the terminal itself handles inline — either way it costs no
- * columns. A draft renders its number dim rather than in accent, so
- * "not finished" reads without a word for it.
+ * One row's pull-request parts, each styled and unpadded: the number, the
+ * verdict, and the review decision. The number is an OSC 8 hyperlink, which
+ * pi maps to a click in the fullscreen TUI and the terminal itself handles
+ * inline — either way it costs no columns. A draft renders its number dim
+ * rather than in accent, so "not finished" reads without a word for it.
  *
  * When the checkout is ahead of the pull request head the verdict is
  * replaced by a dim `↑n`: a green tick beside unpushed commits would be a
  * lie about which tree was tested.
  */
-function prCell(
+function prParts(
   pr: PullRequest,
   ahead: number | undefined,
-  width: number,
   theme: Theme,
-): string {
+): [string, string, string] {
   const number = theme.fg(
     pr.isDraft ? "dim" : "accent",
     hyperlink(`#${pr.number}`, pr.url),
@@ -167,14 +172,25 @@ function prCell(
     ahead === undefined || ahead === 0
       ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
       : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`);
-  const decision = theme.fg(decisionColor(pr), `●${decisionWord(pr)}`);
+  const word = decisionWord(pr);
+  const decision = word === "" ? "" : theme.fg(decisionColor(pr), word);
+  return [number, verdict, decision];
+}
 
-  const candidates = [
-    `${number} ${verdict} ${decision}`,
-    `${number} ${verdict}`,
-    number,
-  ];
-  return candidates.find((cell) => visibleWidth(cell) <= width) ?? "";
+/**
+ * Pad a cell by terminal columns without clipping it, so a hyperlink's
+ * escapes are never cut through.
+ */
+function padCell(cell: string, width: number): string {
+  return cell + " ".repeat(Math.max(0, width - visibleWidth(cell)));
+}
+
+/** The widest cell in a column. */
+function columnWidth(cells: string[]): number {
+  return cells.reduce(
+    (widest, cell) => Math.max(widest, visibleWidth(cell)),
+    0,
+  );
 }
 
 /**
@@ -234,10 +250,39 @@ function placeholder(panel: GitPanel | undefined): string | undefined {
 }
 
 /**
- * The worktree rows: name, markers, branch, and — when the index has one
- * and the box has room — the pull request. `rowWidth` is what a row can
- * fill inside its box, so the cell degrades to the columns that are left
- * after the local facts, which come first.
+ * Column widths summing to at most `room`: each column's full width when
+ * they fit, otherwise the widest cut first, none below its cap. Undefined
+ * when even the caps do not fit.
+ */
+function fitColumns(
+  full: number[],
+  caps: number[],
+  room: number,
+): number[] | undefined {
+  const widths = [...full];
+  let excess = widths.reduce((sum, w) => sum + w, 0) - room;
+  while (excess > 0) {
+    let widest = -1;
+    widths.forEach((w, i) => {
+      if (w > (caps[i] ?? 0) && (widest < 0 || w > (widths[widest] ?? 0)))
+        widest = i;
+    });
+    if (widest < 0) return undefined;
+    widths[widest] = (widths[widest] ?? 0) - 1;
+    excess--;
+  }
+  return widths;
+}
+
+/**
+ * The worktree rows as a grid: name and active marker, branch, then — when
+ * the index has one and the box has room — the pull request's number,
+ * verdict, and decision, each in its own column. `rowWidth` is what a row
+ * can fill inside its box. Names and branches keep their full width while
+ * everything fits; when it does not, they are cut — the wider first, never
+ * below their caps — before the pull-request columns degrade together,
+ * decision first, then verdict, then all of them, so every row shows the
+ * same parts.
  */
 function worktreeRows(
   snapshot: WorktreeSnapshot,
@@ -246,26 +291,74 @@ function worktreeRows(
   rowWidth: number,
   theme: Theme,
 ): string[] {
-  return snapshot.entries.map((entry, index) => {
-    const activeMarker =
-      entry.path === snapshot.active ? ` ${theme.fg("success", "*")}` : "";
-    const defaultBadge =
-      entry.path === snapshot.default ? `  ${theme.fg("dim", "default")}` : "";
-    const branch =
-      entry.branch === entry.name
-        ? ""
-        : `  ${theme.fg(entry.branch === undefined ? "dim" : "accent", entry.branch ?? "(detached)")}`;
-    const row = `${index === selected ? "›" : " "} ${theme.fg("text", entry.name)}${activeMarker}${defaultBadge}${branch}`;
-    const room = rowWidth - visibleWidth(row) - 2;
-    if (room < PR_CELL_MIN) return row;
+  const entries = snapshot.entries;
+  const marker = (entry: WorktreeEntry) =>
+    entry.path === snapshot.active ? " *" : "";
+  const branchText = (entry: WorktreeEntry) => entry.branch ?? "(detached)";
+  const fullName = columnWidth(entries.map((e) => e.name + marker(e)));
+  const fullBranch = columnWidth(entries.map(branchText));
+
+  const prs = entries.map((entry): [string, string, string] | undefined => {
     const pr = pullRequestOf(view.prs, entry);
-    const cell =
-      pr !== undefined
-        ? prCell(pr, view.prs?.ahead.get(pr.number), room, theme)
-        : view.prsPending === true && entry.branch !== undefined
-          ? theme.fg("dim", "…")
-          : "";
-    return cell === "" ? row : `${row}  ${cell}`;
+    if (pr !== undefined)
+      return prParts(pr, view.prs?.ahead.get(pr.number), theme);
+    return view.prsPending === true && entry.branch !== undefined
+      ? [theme.fg("dim", "…"), "", ""]
+      : undefined;
+  });
+  const drawn = prs.filter((parts) => parts !== undefined);
+  const widths = [0, 1, 2].map((part) =>
+    columnWidth(drawn.map((parts) => parts[part])),
+  );
+  // The richest pull request that fits beside the local columns cut at
+  // most to their caps, dropping a part nobody has; failing all of them,
+  // the caps, and the box clips what is left.
+  let parts = 0;
+  let nameWidth = Math.min(fullName, NAME_MAX);
+  let branchWidth = Math.min(fullBranch, BRANCH_MAX);
+  for (let count = 3; count >= 0; count--) {
+    if (count > 0 && (widths[count - 1] ?? 0) === 0) continue;
+    const pr =
+      count === 0
+        ? 0
+        : widths.slice(0, count).reduce((sum, w) => sum + w + 1, -1) +
+          COLUMN_GAP.length;
+    const fit = fitColumns(
+      [fullName, fullBranch],
+      [NAME_MAX, BRANCH_MAX],
+      rowWidth - 2 - COLUMN_GAP.length - pr,
+    );
+    if (fit !== undefined) {
+      [nameWidth, branchWidth] = fit;
+      parts = count;
+      break;
+    }
+  }
+
+  return entries.map((entry, index) => {
+    const mark = marker(entry);
+    const name = truncateToWidth(
+      entry.name,
+      Math.max(0, nameWidth - mark.length),
+      "…",
+    );
+    const nameCell =
+      theme.fg("text", name) +
+      (mark === "" ? "" : ` ${theme.fg("success", "*")}`);
+    const branch = truncateToWidth(branchText(entry), branchWidth, "…");
+    const branchCell = theme.fg(
+      entry.branch === undefined ? "dim" : "accent",
+      branch,
+    );
+    let row = `${index === selected ? "›" : " "} ${padCell(nameCell, nameWidth)}${COLUMN_GAP}${padCell(branchCell, branchWidth)}`;
+    const cells = prs[index];
+    if (parts > 0 && cells !== undefined) {
+      row += `${COLUMN_GAP}${cells
+        .slice(0, parts)
+        .map((cell, part) => padCell(cell, widths[part] ?? 0))
+        .join(" ")}`;
+    }
+    return row.trimEnd();
   });
 }
 
