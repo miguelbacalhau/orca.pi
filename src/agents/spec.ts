@@ -2,8 +2,8 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const specAgent: AgentDefinition = {
-  name: "feature-spec",
-  description: "Feature spec",
+  name: "orca-spec",
+  description: "Orca spec",
   systemPrompt: `
 Explore the code afresh and translate the approved brief into a complete execution
 contract. Preserve the substance of EVERY approved requirement and non-goal.

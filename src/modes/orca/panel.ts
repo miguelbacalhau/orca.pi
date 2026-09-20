@@ -9,8 +9,8 @@ import type { PickItem } from "../../core/picker/api.ts";
 import type { AgentMetadata } from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
-/** The stage column, wide enough for `implement` and `integrate`. */
-const STAGE_WIDTH = 10;
+/** The space between two columns of a table. */
+const COLUMN_GAP = "  ";
 
 /** Which list the cursor is in; `runs` exists only while no run is selected. */
 export type Focus = "items" | "agents" | "runs";
@@ -67,6 +67,28 @@ function padTo(text: string, width: number): string {
 }
 
 /**
+ * Rows of cells as a table: every column is as wide as its widest cell, the
+ * last is left ragged, and a column no row fills is dropped.
+ */
+function grid(rows: string[][]): string[] {
+  const widths = (rows[0] ?? []).map((_, column) =>
+    Math.max(...rows.map((row) => visibleWidth(row[column]))),
+  );
+  const last = widths.findLastIndex((width) => width > 0);
+  return rows.map((row) =>
+    row
+      .slice(0, last + 1)
+      .flatMap((cell, column) =>
+        widths[column] === 0
+          ? []
+          : [column === last ? cell : padTo(cell, widths[column])],
+      )
+      .join(COLUMN_GAP)
+      .trimEnd(),
+  );
+}
+
+/**
  * A section owns all of its styling, including its selected row. Given a
  * `height` it is exactly that tall: rows past it are clipped, missing ones
  * are blank.
@@ -93,7 +115,7 @@ function section(
     const row = padTo(` ${rows[index] ?? ""}`, inner);
     lines.push(
       border("│") +
-        (index === selected ? theme.inverse(row) : row) +
+        (index === selected ? theme.bg("selectedBg", row) : row) +
         border("│"),
     );
   }
@@ -224,35 +246,38 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
   return rows;
 }
 
-/** One row per work item: id, stage, dependencies, findings, blocker, worktree. */
+/** One row per work item: id, stage, title, dependencies, worktree, findings, blocker. */
 function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
   if (state.items.length === 0) {
     return [theme.fg("dim", "(no work items yet)")];
   }
   const focused = view.focus === "items";
-  const idWidth = Math.max(...state.items.map((item) => item.id.length));
-  return state.items.map((item) => {
-    const cursor = focused && item.id === view.selectedItem ? "›" : " ";
-    const where =
-      item.branch !== "" ? item.branch : path.basename(item.worktree);
-    return [
-      `${cursor} ${theme.fg("text", item.id.padEnd(idWidth))}`,
-      theme.fg(stageColor(item.stage), item.stage.padEnd(STAGE_WIDTH)),
-      item.dependencies.length > 0
-        ? theme.fg("dim", `← ${item.dependencies.join(",")}`)
-        : "",
-      item.findings > 0
-        ? theme.fg(
-            "warning",
-            `${item.findings} finding${item.findings === 1 ? "" : "s"}`,
-          )
-        : "",
-      item.blocker !== "" ? theme.fg("error", item.blocker) : "",
-      where === "" ? "" : theme.fg("dim", where),
-    ]
-      .filter((cell) => cell !== "")
-      .join("  ");
-  });
+  return grid(
+    state.items.map((item) => {
+      const cursor =
+        focused && item.id === view.selectedItem
+          ? theme.fg("accent", "›")
+          : " ";
+      const where =
+        item.branch !== "" ? item.branch : path.basename(item.worktree);
+      return [
+        `${cursor} ${theme.fg("text", item.id)}`,
+        theme.fg(stageColor(item.stage), item.stage),
+        theme.fg("text", item.title),
+        item.dependencies.length > 0
+          ? theme.fg("dim", `← ${item.dependencies.join(",")}`)
+          : "",
+        theme.fg("dim", where),
+        item.findings > 0
+          ? theme.fg(
+              "warning",
+              `${item.findings} finding${item.findings === 1 ? "" : "s"}`,
+            )
+          : "",
+        item.blocker !== "" ? theme.fg("error", item.blocker) : "",
+      ];
+    }),
+  );
 }
 
 /**
@@ -271,7 +296,6 @@ function agentRows(
     return { rows: [theme.fg("dim", "(no agents yet)")], selected: -1 };
   }
   const focused = view.focus === "agents";
-  const nameWidth = Math.max(...agents.map((agent) => agent.name.length));
   const colors: Record<Liveness, ThemeColor> = {
     running: "success",
     stale: "warning",
@@ -279,22 +303,27 @@ function agentRows(
     failed: "error",
     aborted: "error",
   };
-  const all = agents.map((agent) => {
-    const live = liveness(agent, run.state);
-    const started = Date.parse(agent.startedAt);
-    const ended =
-      agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
-    const time = Number.isNaN(started) ? "" : ` ${elapsed(ended - started)}`;
-    const cursor = focused && agent.id === view.selectedAgent ? "›" : " ";
-    return [
-      `${cursor} ${theme.fg("text", agent.name.padEnd(nameWidth))}`,
-      theme.fg(colors[live], `${live}${time}`),
-      agent.model === null ? "" : theme.fg("dim", agent.model),
-      agent.workflow === undefined ? "" : theme.fg("dim", agent.workflow.phase),
-    ]
-      .filter((cell) => cell !== "")
-      .join("  ");
-  });
+  const all = grid(
+    agents.map((agent) => {
+      const live = liveness(agent, run.state);
+      const started = Date.parse(agent.startedAt);
+      const ended =
+        agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
+      const cursor =
+        focused && agent.id === view.selectedAgent
+          ? theme.fg("accent", "›")
+          : " ";
+      return [
+        `${cursor} ${theme.fg("text", agent.name)}`,
+        theme.fg(colors[live], live),
+        Number.isNaN(started)
+          ? ""
+          : theme.fg(colors[live], elapsed(ended - started)),
+        theme.fg("dim", agent.model ?? ""),
+        theme.fg("dim", agent.workflow?.phase ?? ""),
+      ];
+    }),
+  );
   const cursor = focused
     ? agents.findIndex((agent) => agent.id === view.selectedAgent)
     : -1;
@@ -413,7 +442,8 @@ function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
   }
   const focused = view.focus === "runs";
   return runs.map((run) => {
-    const cursor = focused && run.value === view.selectedRun ? "›" : " ";
+    const cursor =
+      focused && run.value === view.selectedRun ? theme.fg("accent", "›") : " ";
     const description =
       run.description === undefined
         ? ""

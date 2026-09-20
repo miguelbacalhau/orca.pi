@@ -77,6 +77,7 @@ export const item = (
   over: Partial<RunState["items"][number]> = {},
 ): RunState["items"][number] => ({
   id: "W1",
+  title: "Write the first file",
   stage: "implement",
   dependencies: [],
   findings: 0,
@@ -102,6 +103,7 @@ export const state = (over: Partial<RunState> = {}): RunState => ({
     item(),
     item({
       id: "W2",
+      title: "Write the second file",
       stage: "planned",
       dependencies: ["W1"],
       worktree: "",

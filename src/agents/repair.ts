@@ -2,8 +2,8 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const repairAgent: AgentDefinition = {
-  name: "feature-repair",
-  description: "Feature repair",
+  name: "orca-repair",
+  description: "Orca repair",
   systemPrompt: `
 Repair only the assigned owned files, preserving the approved spec, graph and
 requirements. Resolve the supplied review findings, verification failures or

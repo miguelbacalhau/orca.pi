@@ -22,7 +22,7 @@ import { agents, NOW, panel, RUN_ID, runList, state } from "./fixture.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
-  inverse: (text: string) => text,
+  bg: (_role: string, text: string) => text,
 } as unknown as Theme;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 function deferred() {
@@ -118,7 +118,7 @@ describe("orca cursor and screens", () => {
     expect(drawn).toContain("Two files");
     expect(drawn).toContain("Work items");
     expect(drawn).toContain("Agents");
-    expect(drawn).toContain("running 3m12s");
+    expect(drawn).toContain("running    3m12s");
     expect(drawn).not.toContain("›");
     expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx);
     expect(t.subscribe).toHaveBeenCalledOnce();
@@ -382,7 +382,7 @@ describe("live updates", () => {
     expect(t.render()).toContain("Verification");
     expect(t.render()).not.toContain("Setup");
     t.publish([state({ status: "owned-or-uncertain" })]);
-    expect(t.render()).toContain("stale 3m12s");
+    expect(t.render()).toContain("stale      3m12s");
     expect(t.render()).toContain("unobserved");
   });
 

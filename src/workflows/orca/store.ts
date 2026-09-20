@@ -311,7 +311,12 @@ const payloadSchemas: Record<string, TSchema> = {
   contract: Type.Object({
     digest: string,
     items: Type.Array(
-      Type.Object({ id: identifier, dependencies: Type.Array(identifier) }),
+      Type.Object({
+        id: identifier,
+        // Absent in journals written before items carried a title.
+        title: Type.Optional(string),
+        dependencies: Type.Array(identifier),
+      }),
     ),
   }),
   stage: Type.Object({ key: string, stage: string, cwd: string }),
@@ -608,6 +613,8 @@ export function view(manifest: Manifest) {
     string,
     {
       id: string;
+      /** The spec's title for the item, or "" in a journal without one. */
+      title: string;
       stage: string;
       dependencies: string[];
       findings: number;
@@ -625,11 +632,14 @@ export function view(manifest: Manifest) {
   for (const entry of history) {
     if (entry.type === "contract")
       for (const item of (
-        entry.data as { items: Array<{ id: string; dependencies: string[] }> }
+        entry.data as {
+          items: Array<{ id: string; title?: string; dependencies: string[] }>;
+        }
       ).items) {
         if (!items.has(item.id))
           items.set(item.id, {
             ...item,
+            title: item.title ?? "",
             stage: "planned",
             findings: 0,
             blocker: "",

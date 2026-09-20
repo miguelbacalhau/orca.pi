@@ -2,8 +2,8 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const reviewAgent: AgentDefinition = {
-  name: "feature-review",
-  description: "Feature review",
+  name: "orca-review",
+  description: "Orca review",
   systemPrompt: `
 Review the ACTUAL diff or immutable tree in fresh context against the approved
 brief, spec, plan, checks and previous findings. Do not modify files.

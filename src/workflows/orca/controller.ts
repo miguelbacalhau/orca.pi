@@ -463,8 +463,9 @@ export function workflow(
         });
         event(manifest.directory, "contract", {
           digest: digest(spec),
-          items: spec.items.map(({ id, dependencies }) => ({
+          items: spec.items.map(({ id, title, dependencies }) => ({
             id,
+            title,
             dependencies,
           })),
         });

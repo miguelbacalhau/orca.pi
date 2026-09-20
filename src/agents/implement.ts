@@ -2,8 +2,8 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const implementAgent: AgentDefinition = {
-  name: "feature-implement",
-  description: "Feature implement",
+  name: "orca-implement",
+  description: "Orca implement",
   systemPrompt: `
 Implement only the assigned item and exact owned files in this isolated worktree.
 Follow repository instructions and the approved spec/plan. Run acceptance checks.

@@ -2,8 +2,8 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions } from "./instructions.ts";
 
 export const planAgent: AgentDefinition = {
-  name: "feature-plan",
-  description: "Feature plan",
+  name: "orca-plan",
+  description: "Orca plan",
   systemPrompt: `
 Plan the item against the contract and actual code.
 Revalidate dependent plans against the current integrated prerequisites.
