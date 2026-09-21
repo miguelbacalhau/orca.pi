@@ -57,11 +57,21 @@ describe("single-line footer", () => {
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });
 
+  it("keeps a one-column gutter at either end of the row", () => {
+    const f = fixture();
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    for (const width of [180, 52, 40]) {
+      const text = stripTerminalSequences(footer.render(width)[0] ?? "");
+      expect(visibleWidth(text)).toBe(width);
+      expect(text).toMatch(/^ \S.*\S $/u);
+    }
+  });
+
   it("keeps extension statuses after dropping the session name and usage", () => {
     const f = fixture();
     f.data.getExtensionStatuses = () => new Map([["orca", "⠋ orca build 1/2"]]);
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    const text = stripTerminalSequences(footer.render(50)[0] ?? "");
+    const text = stripTerminalSequences(footer.render(52)[0] ?? "");
     expect(text).toContain("orca · main · ⠋ orca build 1/2");
     expect(text).not.toContain("Session name");
     expect(text).not.toContain("↑");

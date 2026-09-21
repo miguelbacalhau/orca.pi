@@ -11,6 +11,9 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 
+/** Columns kept clear at either end of the row. */
+const PADDING_X = 1;
+
 const compact = (n: number): string =>
   n < 1000
     ? String(n)
@@ -33,8 +36,10 @@ export function createFooter(
   return {
     dispose: unsubscribe,
     invalidate() {},
-    render(width: number): string[] {
-      if (width <= 0) return [""];
+    render(outerWidth: number): string[] {
+      if (outerWidth <= 0) return [""];
+      const gutter = " ".repeat(outerWidth > PADDING_X * 2 ? PADDING_X : 0);
+      const width = outerWidth - gutter.length * 2;
       const divider = theme.fg("dim", " · ");
       const join = (parts: string[]) => parts.filter(Boolean).join(divider);
       const cwd = ctx.sessionManager.getCwd();
@@ -101,15 +106,19 @@ export function createFooter(
       if (!fits()) right = model;
       if (!fits()) {
         const available = width - visibleWidth(right) - 2;
-        if (available <= 0) return [truncateToWidth(right, width)];
+        if (available <= 0) {
+          return [gutter + truncateToWidth(right, width) + gutter];
+        }
         left = truncateToWidth(left, available);
       }
       return [
-        left +
+        gutter +
+          left +
           " ".repeat(
             Math.max(2, width - visibleWidth(left) - visibleWidth(right)),
           ) +
-          right,
+          right +
+          gutter,
       ];
     },
   };
