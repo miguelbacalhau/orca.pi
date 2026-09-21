@@ -951,3 +951,160 @@ describe("cmd mode keys", () => {
     });
   });
 });
+
+describe("cmd mode @ files", () => {
+  const PATHS = ["src/", "src/index.ts", "src/other.ts", "my file.ts"];
+
+  /**
+   * Pi's provider with its `@` branch answered from `PATHS` instead of `fd`,
+   * in pi's own item shape; every other branch, and `applyCompletion`, is
+   * pi's.
+   */
+  class FilesProvider extends CombinedAutocompleteProvider {
+    readonly asked: string[] = [];
+
+    override async getSuggestions(
+      lines: string[],
+      cursorLine: number,
+      cursorCol: number,
+      options: { signal: AbortSignal; force?: boolean },
+    ): Promise<AutocompleteSuggestions | null> {
+      const before = (lines[cursorLine] ?? "").slice(0, cursorCol);
+      this.asked.push(before);
+      const prefix = /(?:^|[ \t"'=])(@(?:"[^"]*|[^ \t"'=]*))$/.exec(
+        before,
+      )?.[1];
+      if (prefix === undefined) {
+        return super.getSuggestions(lines, cursorLine, cursorCol, options);
+      }
+      const quoted = prefix.startsWith('@"');
+      const raw = prefix.slice(quoted ? 2 : 1);
+      const items = PATHS.filter((path) => path.includes(raw)).map((path) => ({
+        value: quoted || path.includes(" ") ? `@"${path}"` : `@${path}`,
+        label: path.endsWith("/") ? path : (path.split("/").pop() ?? path),
+        description: path,
+      }));
+      return items.length === 0 ? null : { items, prefix };
+    }
+  }
+
+  async function typing(text: string) {
+    const provider = new FilesProvider(piCommands(), process.cwd());
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+    mode.onEnter?.(mc);
+    type(mode, text, mc);
+    await flush();
+    const line = () => (mode.render?.(80, theme)[0] ?? "").replace(CURSOR, "");
+    return { mode, mc, provider, line };
+  }
+
+  it("offers no files where a command name goes", async () => {
+    const { mode, line } = await typing("@src");
+
+    expect(labels(mode)).toEqual([]);
+    expect(mode.menu?.()?.selected).toBe(-1);
+    expect(line()).toBe("@src");
+  });
+
+  it("preselects the first file of a command argument, and Tab accepts it", async () => {
+    const { mode, mc, line } = await typing("model @ind");
+
+    expect(labels(mode)).toEqual(["index.ts"]);
+    expect(mode.menu?.()?.selected).toBe(0);
+    expect(line()).toBe("model @src/index.ts ");
+
+    mode.handleInput(TAB, mc);
+    await flush();
+
+    // Folded into the line, `@` kept as pi's own editor would have sent it.
+    expect(line()).toBe("model @src/index.ts ");
+    expect(mode.menu?.()?.selected).toBe(-1);
+    mode.handleInput(ENTER, mc);
+    await flush();
+    expect(mc.submitted).toEqual(["/model @src/index.ts"]);
+  });
+
+  it("runs the line with the preselected file applied on Enter", async () => {
+    const { mode, mc } = await typing("model @ind");
+
+    mode.handleInput(ENTER, mc);
+    await flush();
+
+    expect(mc.submitted).toEqual(["/model @src/index.ts"]);
+  });
+
+  it("continues into a directory: no trailing space, and asks again", async () => {
+    const { mode, mc, provider, line } = await typing("model @sr");
+    expect(labels(mode)).toEqual(["src/", "index.ts", "other.ts"]);
+
+    mode.handleInput(TAB, mc);
+    await flush();
+
+    expect(provider.asked.at(-1)).toBe("/model @src/");
+    expect(labels(mode)).toEqual(["src/", "index.ts", "other.ts"]);
+    expect(mode.menu?.()?.selected).toBe(0);
+    mode.handleInput(DOWN, mc);
+    expect(line()).toBe("model @src/index.ts ");
+  });
+
+  it("still moves the selection with Up and Down", async () => {
+    const { mode, mc, line } = await typing("model @sr");
+
+    mode.handleInput(DOWN, mc);
+    expect(mode.menu?.()?.selected).toBe(1);
+    mode.handleInput(UP, mc);
+    mode.handleInput(UP, mc);
+    expect(mode.menu?.()?.selected).toBe(2);
+    expect(line()).toBe("model @src/other.ts ");
+  });
+
+  it("drops a preselection on an edit instead of folding it in", async () => {
+    const { mode, mc, line } = await typing("model @sr");
+
+    type(mode, "c", mc);
+    expect(line()).toBe("model @src");
+    mode.handleInput(BACKSPACE, mc);
+    expect(line()).toBe("model @sr");
+    await flush();
+
+    // A selection the user moved to is folded, as any other is.
+    mode.handleInput(DOWN, mc);
+    type(mode, "x", mc);
+    expect(line()).toBe("model @src/index.ts x");
+  });
+
+  it("completes a bash line's file to a bare path", async () => {
+    const { mode, mc, provider, line } = await typing("!cat @ind");
+
+    // Asked for the text after `!`, with no `/` for the command branch.
+    expect(provider.asked.at(-1)).toBe("cat @ind");
+    expect(mode.menu?.()?.selected).toBe(0);
+
+    mode.handleInput(TAB, mc);
+    await flush();
+
+    expect(line()).toBe("!cat src/index.ts ");
+    mode.handleInput(ENTER, mc);
+    expect(mc.submitted).toEqual(["!cat src/index.ts"]);
+  });
+
+  it("keeps the quotes of a bash path that needs them", async () => {
+    const { mode, mc, line } = await typing("!cat @my");
+
+    mode.handleInput(TAB, mc);
+    await flush();
+
+    expect(line()).toBe('!cat "my file.ts" ');
+  });
+
+  it("never asks for a bash line whose last token has no @", async () => {
+    const { mode, provider } = await typing("!cat @ind x");
+
+    expect(provider.asked.filter((line) => line.endsWith(" x"))).toEqual([]);
+    expect(labels(mode)).toEqual([]);
+
+    const plain = await typing("!ls src");
+    expect(plain.provider.asked.filter((line) => line !== "/")).toEqual([]);
+  });
+});

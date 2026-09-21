@@ -26,17 +26,45 @@ function reportFailure(mode: ModeContext, error: unknown): void {
   mode.ctx.ui.notify(String(error), "error");
 }
 
+/** Whether `typed` is pi's bash line rather than a command line. */
+function isBashLine(typed: string): boolean {
+  return typed.startsWith("!");
+}
+
 /**
- * Ask pi's provider what it offers for `/` + `query` with the cursor at the
- * end. Its command branch does no I/O, so for a command name this settles in
- * a microtask; argument completions may take as long as the command needs.
+ * The line the provider is shown for `typed`. A command line goes as `/` +
+ * `typed`. A bash line goes as the text after its `!`, with no `/` in front,
+ * so the provider's command branch can never answer for it.
+ */
+function providerLine(typed: string): string {
+  return isBashLine(typed) ? typed.slice(1) : `/${typed}`;
+}
+
+/** The inverse of `providerLine`, for a line the provider completed. */
+function typedLine(line: string, bash: boolean): string {
+  return bash ? `!${line}` : line.slice(1);
+}
+
+/**
+ * Whether `text` ends in an `@` token, by the rule pi's completer uses
+ * (`extractAtPrefix`): an unclosed `@"…` at a token boundary, or a last token
+ * that starts with `@`.
+ */
+function endsInMention(text: string): boolean {
+  return /(?:^|[ \t"'=])@(?:"[^"]*|[^ \t"'=]*)$/.test(text);
+}
+
+/**
+ * Ask pi's provider what it offers for `query` with the cursor at the end.
+ * Its command branch does no I/O, so for a command name this settles in a
+ * microtask; files and argument completions may take as long as they need.
  */
 function askProvider(
   provider: AutocompleteProvider,
   query: string,
   signal: AbortSignal,
 ): Promise<{ items: AutocompleteItem[]; prefix: string } | null> {
-  const line = `/${query}`;
+  const line = providerLine(query);
   return provider.getSuggestions([line], 0, line.length, { signal });
 }
 
@@ -165,6 +193,11 @@ interface Suggestions {
 
 const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "" };
 
+/** Whether the suggestions are the provider's `@` file matches. */
+function areFiles(suggestions: Suggestions): boolean {
+  return suggestions.items.length > 0 && suggestions.prefix.startsWith("@");
+}
+
 /**
  * The `:` command line. Buffer state lives in the returned instance's closure,
  * so each created mode is independent, and `onEnter` clears it — re-entering
@@ -175,9 +208,16 @@ const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "" };
  * line, which is `typed` with the selected suggestion applied. Every change to
  * `typed` asks pi's provider for `/` + `typed` and merges the `:` registry in
  * front (fuzzy-filtered by the same function, registry names shadowing pi's,
- * and only while no argument has been started); a `!` line is pi's bash line
- * and never asks. The rows and the selection are published through `menu()`
- * for the editor to float above the input.
+ * and only while no argument has been started). A `!` line is pi's bash line
+ * and asks only while its last token is an `@` file reference. The rows and
+ * the selection are published through `menu()` for the editor to float above
+ * the input.
+ *
+ * `@` files differ from every other suggestion in how they are picked: pi
+ * sorts them by score, so the first is preselected and Tab accepts it —
+ * continuing into a directory — rather than cycling. A command argument keeps
+ * the `@` pi's completion produces, as pi's own editor would have sent it; a
+ * bash line drops it, bash having no equivalent of pi's `@` stripping.
  *
  * `render` returns one content line — the displayed line + the cursor
  * cell — drawn inside the editor's own chrome, an input-box look-alike. The
@@ -189,6 +229,11 @@ export function createCmdMode(): ModeDefinition {
   let typed = "";
   let suggestions = NO_SUGGESTIONS;
   let selected = -1;
+  /**
+   * Whether the user moved the selection. A preselected file that was never
+   * moved to is dropped by an edit rather than folded into `typed`.
+   */
+  let moved = false;
   /** The context of the last keypress, for `render`, which is handed none. */
   let host: ModeContext | undefined;
   /** Provider of the pending request, so a newer `typed` can abort it. */
@@ -204,7 +249,8 @@ export function createCmdMode(): ModeDefinition {
 
   const publish = (next: Suggestions) => {
     suggestions = next;
-    selected = -1;
+    selected = areFiles(next) ? 0 : -1;
+    moved = false;
   };
 
   /**
@@ -220,24 +266,32 @@ export function createCmdMode(): ModeDefinition {
     cancelRequest();
     const id = requestId;
     const query = typed;
-    if (query.startsWith("!")) {
+    const bash = isBashLine(query);
+    if (bash && !endsInMention(query.slice(1))) {
       publish(NO_SUGGESTIONS);
       return;
     }
-    const registry = query.includes(" ")
-      ? []
-      : fuzzyFilter(registryItems(), query, (item) => item.value);
+    const naming = !bash && !query.includes(" ");
+    const registry = naming
+      ? fuzzyFilter(registryItems(), query, (item) => item.value)
+      : [];
     const provider = mode.autocomplete;
     if (provider === undefined) {
       publish({ items: registry, prefix: `/${query}` });
       return;
     }
     selected = -1;
+    moved = false;
     const controller = new AbortController();
     pending = controller;
-    const settle = (result: Suggestions | null) => {
+    const settle = (answer: Suggestions | null) => {
       if (id !== requestId) return;
       pending = undefined;
+      // The provider answers an `@` token before anything else. Where a
+      // command name is being typed a file would be applied as the name, and
+      // a bash line takes nothing but files.
+      const files = answer?.prefix.startsWith("@") === true;
+      const result = (naming && files) || (bash && !files) ? null : answer;
       const names = new Set(registry.map((item) => item.value));
       const theirs = (result?.items ?? []).filter(
         (item) => !names.has(item.value),
@@ -253,33 +307,56 @@ export function createCmdMode(): ModeDefinition {
     );
   };
 
-  /** `typed` with the selected suggestion applied, or `typed` itself. */
-  const displayedLine = (): string => {
+  /**
+   * `typed` with the selected suggestion applied, or `typed` itself. With
+   * `toCursor` the line ends where the provider left the cursor, which for a
+   * quoted directory is inside the closing quote, so typing continues the path.
+   */
+  const displayedLine = (toCursor = false): string => {
     const item = suggestions.items[selected];
     if (item === undefined) return typed;
-    if (!typed.includes(" ")) {
+    const files = areFiles(suggestions);
+    if (!files && !typed.includes(" ")) {
       // A command name; built locally, so registry commands need no provider.
       return `${item.value} `;
     }
     const provider = host?.autocomplete;
     if (provider === undefined) return typed;
-    const line = `/${typed}`;
+    const bash = isBashLine(typed);
+    const line = providerLine(typed);
     const applied = provider.applyCompletion(
       [line],
       0,
       line.length,
-      item,
+      // Bash has no equivalent of pi's `@` stripping, so its token goes in bare.
+      bash && files ? { ...item, value: item.value.slice(1) } : item,
       suggestions.prefix,
     );
-    return (applied.lines[0] ?? line).slice(1);
+    const completed = applied.lines[0] ?? line;
+    return typedLine(
+      toCursor ? completed.slice(0, applied.cursorCol) : completed,
+      bash,
+    );
   };
 
-  /** Fold the selection into `typed` ahead of an edit. */
+  /**
+   * Fold the selection into `typed` ahead of an edit. A preselected file the
+   * user never moved to is dropped instead: folding it would put a path in
+   * front of every keystroke of the query.
+   */
   const commit = () => {
-    if (selected >= 0) {
+    if (selected >= 0 && moved) {
       typed = displayedLine();
-      selected = -1;
     }
+    selected = -1;
+    moved = false;
+  };
+
+  /** Tab on `@` files: fold the selected one into `typed` and ask again. */
+  const accept = (mode: ModeContext) => {
+    typed = displayedLine(true);
+    request(mode);
+    mode.requestRender();
   };
 
   const select = (mode: ModeContext, step: 1 | -1) => {
@@ -290,6 +367,7 @@ export function createCmdMode(): ModeDefinition {
     } else {
       selected = selected <= 0 ? count - 1 : selected - 1;
     }
+    moved = true;
     mode.requestRender();
   };
 
@@ -303,6 +381,7 @@ export function createCmdMode(): ModeDefinition {
       typed = "";
       suggestions = NO_SUGGESTIONS;
       selected = -1;
+      moved = false;
       request(mode);
       mode.requestRender();
     },
@@ -311,6 +390,10 @@ export function createCmdMode(): ModeDefinition {
       if (matchesKey(data, "enter")) {
         cancelRequest();
         executeLine(displayedLine(), mode);
+        return;
+      }
+      if (matchesKey(data, "tab") && areFiles(suggestions) && selected >= 0) {
+        accept(mode);
         return;
       }
       if (matchesKey(data, "down") || matchesKey(data, "tab")) {
