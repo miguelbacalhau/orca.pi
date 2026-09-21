@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import wireFooter from "./core/footer/index.ts";
 import wireGithub from "./core/github/index.ts";
 import wireHeader from "./core/header/index.ts";
+import wireMentions from "./core/mentions/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireSubagents from "./core/subagents/index.ts";
 import wireWorktree from "./core/worktree/index.ts";
@@ -34,6 +35,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireGithub(pi);
   wireFooter(pi);
   wireHeader(pi);
+  wireMentions(pi);
   wireOrca(pi);
   wireGit(pi);
   wireOrcaMode(pi);

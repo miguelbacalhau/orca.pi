@@ -8,7 +8,7 @@ import { modeByName } from "../src/core/modal/api.ts";
 import orcaExtension from "../src/index.ts";
 
 describe("orca.pi extension root entry", () => {
-  it("wires subagents, worktree, github, footer, header, orca, git, orca mode, then modal last", () => {
+  it("wires subagents, worktree, github, footer, header, mentions, orca, git, orca mode, then modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -46,6 +46,9 @@ describe("orca.pi extension root entry", () => {
       ["registerCommand", "pr"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["on", "input"],
+      ["on", "before_agent_start"],
+      ["registerMessageRenderer", "mentions"],
       ["registerMessageRenderer", "orca:context"],
       ["registerCommand", "orca"],
       ["registerTool", "orca_run"],
