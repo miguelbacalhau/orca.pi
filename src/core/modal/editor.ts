@@ -106,6 +106,59 @@ function showsAutocomplete(component: EditorComponent): boolean {
   return host.isShowingAutocomplete?.() === true;
 }
 
+/** Pi's trailing `(n/m)` row under a windowed popup (`select-list.js`). */
+const POPUP_SCROLL_INFO = /^\s*\((\d+)\/(\d+)\)\s*$/;
+
+/**
+ * The stock popup's rows, split into its item rows and how many items pi's
+ * own window hides past either edge. Pi windows with the formula `renderMenu`
+ * uses, so the `(n/m)` row and the item count give the window's start back. A
+ * last row that does not parse — or parses into an impossible window — stays
+ * an item row.
+ */
+function readPopup(
+  rows: string[],
+  maxVisible: number,
+): { items: string[]; above: number; below: number } {
+  const last = rows[rows.length - 1];
+  const info =
+    last === undefined
+      ? null
+      : POPUP_SCROLL_INFO.exec(stripTerminalSequences(last));
+  const position = Number(info?.[1]);
+  const total = Number(info?.[2]);
+  const count = rows.length - 1;
+  if (info === null || count < 1 || total <= count || position < 1) {
+    return { items: rows, above: 0, below: 0 };
+  }
+  const start = Math.max(
+    0,
+    Math.min(position - 1 - Math.floor(maxVisible / 2), total - count),
+  );
+  return {
+    items: rows.slice(0, count),
+    above: start,
+    below: total - start - count,
+  };
+}
+
+/** Whether a popup row carries pi's `→ ` selection prefix. */
+function isSelectedPopupRow(row: string): boolean {
+  return stripTerminalSequences(row).trimStart().startsWith("→ ");
+}
+
+/**
+ * Whether a mode draws the stock buffer and declares no menu of its own, so
+ * the stock editor's autocomplete popup floats in the menu box instead.
+ */
+function floatsPopup(def: ModeDefinition | undefined): boolean {
+  return (
+    def?.textInput === true &&
+    def.render === undefined &&
+    def.menu === undefined
+  );
+}
+
 /** Whether a mounted component holds children of its own, as pi's containers do. */
 function isContainer(component: Component): component is Container {
   return Array.isArray((component as Partial<Container>).children);
@@ -246,8 +299,16 @@ class ModalEditor extends CustomEditor {
   /** The provider pi installed, before the insert-mode gate wraps it. */
   private provider: AutocompleteProvider | undefined;
   private menuMaxVisible = DEFAULT_MENU_MAX_VISIBLE;
-  /** The floating menu, shown exactly while the active mode declares `menu`. */
+  /**
+   * The floating menu, shown while the active mode declares `menu` or floats
+   * the stock popup in it.
+   */
   private menuOverlay: OverlayHandle | undefined;
+  /**
+   * The stock popup's rows, lifted out of the last frame for the menu box to
+   * draw; replaced on every frame and empty when there are none.
+   */
+  private popupRows: string[] = [];
   private readonly menuComponent: Component;
   private readonly menuOptions: OverlayOptions;
   /**
@@ -491,12 +552,15 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
-   * Show the menu overlay iff the active mode declares `menu`. Never called
-   * from `render()`: the overlay stack is the renderer's, and a frame must
-   * not change it mid-composite.
+   * Show the menu overlay iff the active mode declares `menu` or floats the
+   * stock popup. The popup opens asynchronously, so its overlay stays mounted
+   * for the whole mode and draws nothing while there are no rows. Never
+   * called from `render()`: the overlay stack is the renderer's, and a frame
+   * must not change it mid-composite.
    */
   private syncMenu(): void {
-    const wanted = modeByName(this.modeName)?.menu !== undefined;
+    const def = modeByName(this.modeName);
+    const wanted = def?.menu !== undefined || floatsPopup(def);
     if (wanted === (this.menuOverlay !== undefined)) {
       return;
     }
@@ -664,7 +728,8 @@ class ModalEditor extends CustomEditor {
    * for the box. Pi pins the editor to the bottom of the screen, so a growing
    * draft pushes the input's top edge up while its bottom rule stays put —
    * anchoring the box there keeps the label on the same screen row.
-   * Autocomplete popup rows hang below the input box and never move it.
+   * Autocomplete popup rows never move it: they float in the menu box, or
+   * hang below the input where the active mode does not float them.
    *
    * The box is a fixed `BOX_WIDTH` columns wide, so the input region's width
    * and left edge never move as modes switch. Below `MIN_WIDTH` there is no
@@ -757,6 +822,7 @@ class ModalEditor extends CustomEditor {
       Math.max(0, Math.floor((innerWidth - 1) / 2)),
     );
 
+    this.popupRows = [];
     const surface = def?.render;
     const { rows: input, anchor } =
       surface !== undefined
@@ -769,6 +835,7 @@ class ModalEditor extends CustomEditor {
             this.base !== undefined
               ? this.base.render(innerWidth)
               : super.render(innerWidth),
+            floatsPopup(def),
           );
 
     if (boxWidth === 0) {
@@ -832,16 +899,18 @@ class ModalEditor extends CustomEditor {
 
   /**
    * Wrap the stock body's rows into a full box: the top and bottom rules gain
-   * corners, content rows gain side gutters, and autocomplete popup rows stay
-   * outside the box, indented by one column so their text lines up with the
-   * box's content column. Rules retain scroll indicators while taking the
-   * active input color, or the editor theme's muted border when inactive.
+   * corners and content rows gain side gutters. Autocomplete popup rows — every
+   * row after the bottom rule — leave the region for `popupRows` when
+   * `liftPopup` is set; otherwise they stay outside the box, indented by one
+   * column so their text lines up with the box's content column. Rules retain
+   * scroll indicators while taking the active input color, or the editor
+   * theme's muted border when inactive.
    *
    * A wrapped base whose output does not start with a rule row, or holds no
-   * second one, is emitted unmodified — up to two columns narrower than the
-   * region, an accepted degradation rather than a throw.
+   * second one, is emitted unmodified, popup included — up to two columns
+   * narrower than the region, an accepted degradation rather than a throw.
    */
-  private boxAround(rows: string[]): InputRegion {
+  private boxAround(rows: string[], liftPopup: boolean): InputRegion {
     const top = rows[0];
     if (top === undefined || !isRuleRow(top)) {
       return { rows, anchor: rows.length - 1 };
@@ -862,6 +931,10 @@ class ModalEditor extends CustomEditor {
     out.push(
       `${this.inputBorder("╰")}${rule(rows[bottom] ?? "")}${this.inputBorder("╯")}`,
     );
+    if (liftPopup) {
+      this.popupRows = rows.slice(bottom + 1);
+      return { rows: out, anchor: bottom };
+    }
     for (let i = bottom + 1; i < rows.length; i++) {
       out.push(` ${rows[i]}`);
     }
@@ -995,17 +1068,14 @@ class ModalEditor extends CustomEditor {
    */
   private renderMenu(width: number): string[] {
     const def = modeByName(this.modeName);
-    const menu = def?.menu?.();
+    if (def?.menu === undefined) {
+      return this.renderPopup(def, width);
+    }
+    const menu = def.menu();
     if (menu === undefined || menu.items.length === 0) {
       return [];
     }
-    // The box follows the mode box: a mode's color tints the border, so the
-    // menu reads as that mode's, and stands out from the input below it.
-    const color = def?.color;
-    const border =
-      color === undefined
-        ? this.borderColor
-        : (text: string) => this.ctx.ui.theme.fg(color, text);
+    const border = this.menuBorder(def);
     const inner = width - 2;
     // The box's two rules take rows of their own from the room above.
     const room = this.placeMenu().editorTop - 2;
@@ -1053,6 +1123,66 @@ class ModalEditor extends CustomEditor {
       rows.push(`${pipe}${row}${pad}${pipe}`);
     }
     rows.push(border(`╰${menuRule("↓", items.length - end, inner)}╯`));
+    return rows;
+  }
+
+  /**
+   * The box follows the mode box: a mode's color tints the border, so the
+   * menu reads as that mode's, and stands out from the input below it.
+   */
+  private menuBorder(
+    def: ModeDefinition | undefined,
+  ): (text: string) => string {
+    const color = def?.color;
+    return color === undefined
+      ? this.borderColor
+      : (text: string) => this.ctx.ui.theme.fg(color, text);
+  }
+
+  /**
+   * The same box around the stock popup's lifted rows, which pi has already
+   * styled, windowed, and padded to the input's content width. With less room
+   * than rows, the window kept is the one around pi's selected row.
+   */
+  private renderPopup(
+    def: ModeDefinition | undefined,
+    width: number,
+  ): string[] {
+    if (this.popupRows.length === 0) {
+      return [];
+    }
+    const { items, above, below } = readPopup(
+      this.popupRows,
+      this.menuMaxVisible,
+    );
+    const inner = width - 2;
+    const room = this.placeMenu().editorTop - 2;
+    const visible = Math.min(items.length, room);
+    if (visible <= 0 || inner < MENU_PREFIX_WIDTH + 1) {
+      return [];
+    }
+    const selected = items.findIndex(isSelectedPopupRow);
+    const start =
+      selected < 0
+        ? 0
+        : Math.max(
+            0,
+            Math.min(
+              selected - Math.floor(visible / 2),
+              items.length - visible,
+            ),
+          );
+    const end = start + visible;
+
+    const border = this.menuBorder(def);
+    const pipe = border("│");
+    const rows = [border(`╭${menuRule("↑", above + start, inner)}╮`)];
+    for (const item of items.slice(start, end)) {
+      const row = truncateToWidth(item, inner, "");
+      const pad = " ".repeat(Math.max(0, inner - visibleWidth(row)));
+      rows.push(`${pipe}${row}${pad}${pipe}`);
+    }
+    rows.push(border(`╰${menuRule("↓", below + items.length - end, inner)}╯`));
     return rows;
   }
 

@@ -778,7 +778,7 @@ describe("the mode box", () => {
     ]);
   });
 
-  it("keeps autocomplete popup rows outside the box, columns still aligned", () => {
+  it("keeps popup rows outside the box where the mode does not float them", () => {
     const { base } = recordingBase();
     const render = vi.fn(() => [
       "─".repeat(67),
@@ -1702,6 +1702,127 @@ describe("the menu overlay", () => {
     editor.render(80);
 
     expect(showOverlay).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the floating insert popup", () => {
+  const RULE = "─".repeat(67);
+  const BODY = "body".padEnd(67, " ");
+
+  /** An insert-mode editor over a base drawing `popup` under its input. */
+  function popupEditor(popup: string[], transcriptRows = 20) {
+    // Several editors per test: each starts from an empty registry.
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+    const { base } = recordingBase();
+    base.render = () => [RULE, BODY, RULE, ...popup];
+    const created = insertingEditor(() => base);
+    mount(created, transcriptRows);
+    const frame = created.editor.render(80);
+    const { component } = shownMenu(created.showOverlay);
+    return { ...created, frame, lines: component.render(69) };
+  }
+
+  const files = (names: string[], selected: number) =>
+    names.map((name, index) =>
+      ` ${index === selected ? "→ " : "  "}${name}`.padEnd(67, " "),
+    );
+
+  it("mounts the menu overlay for the whole of insert mode", () => {
+    const { editor, showOverlay, overlay } = insertingEditor();
+
+    expect(showOverlay).toHaveBeenCalledOnce();
+    expect(shownMenu(showOverlay).options.anchor).toBe("bottom-left");
+    // Nothing to show yet: a mounted, empty overlay draws nothing.
+    editor.render(80);
+    expect(shownMenu(showOverlay).component.render(69)).toEqual([]);
+
+    send(editor, ESC);
+
+    expect(overlay.hide).toHaveBeenCalledOnce();
+  });
+
+  it("lifts the popup rows out of the frame into the insert-colored box", () => {
+    const { frame, lines, fg } = popupEditor(files(["a.ts", "b.ts"], 0));
+
+    expect(frame).toEqual([
+      `╭────────╮ ╭${RULE}╮`,
+      `│ INSERT │ │${BODY}│`,
+      `╰────────╯ ╰${RULE}╯`,
+    ]);
+    expect(lines).toEqual([
+      `╭${RULE}╮`,
+      `│${" → a.ts".padEnd(67, " ")}│`,
+      `│${"   b.ts".padEnd(67, " ")}│`,
+      `╰${RULE}╯`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("accent", `╭${RULE}╮`);
+    expect(fg).toHaveBeenCalledWith("accent", "│");
+  });
+
+  it("leaves the editor's height alone, so the menu sits where it did", () => {
+    const closed = popupEditor([]);
+    const open = popupEditor(files(["a.ts", "b.ts"], 0));
+
+    expect(open.frame).toHaveLength(closed.frame.length);
+    expect(shownMenu(open.showOverlay).options.margin).toEqual(
+      shownMenu(closed.showOverlay).options.margin,
+    );
+  });
+
+  it("turns pi's scroll line into the rules' hidden counts", () => {
+    const five = ["a", "b", "c", "d", "e"];
+
+    const top = popupEditor([...files(five, 2), "   (3/20)"]).lines;
+    expect(top).toHaveLength(7);
+    expect(top[0]).toBe(`╭${RULE}╮`);
+    expect(top[6]).toBe(`╰─── ↓ 15 more ${"─".repeat(53)}╯`);
+
+    const middle = popupEditor([...files(five, 2), "   (10/20)"]).lines;
+    expect(middle[0]).toBe(`╭─── ↑ 7 more ${"─".repeat(54)}╮`);
+    expect(middle[6]).toBe(`╰─── ↓ 8 more ${"─".repeat(54)}╯`);
+  });
+
+  it("keeps a last row that is no scroll line", () => {
+    const { lines } = popupEditor([...files(["a", "b"], 0), "   (no/pe)"]);
+
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toBe(`╭${RULE}╮`);
+    expect(lines[3]).toBe(`│${"   (no/pe)".padEnd(67, " ")}│`);
+    expect(lines[4]).toBe(`╰${RULE}╯`);
+  });
+
+  it("windows around pi's selected row when the room is short", () => {
+    // Four transcript rows leave room for two rows plus the box's rules.
+    const { lines } = popupEditor(
+      [...files(["a", "b", "c", "d", "e"], 3), "   (9/20)"],
+      4,
+    );
+
+    expect(lines).toEqual([
+      `╭─── ↑ 8 more ${"─".repeat(54)}╮`,
+      `│${"   c".padEnd(67, " ")}│`,
+      `│${" → d".padEnd(67, " ")}│`,
+      `╰─── ↓ 10 more ${"─".repeat(53)}╯`,
+    ]);
+  });
+
+  it("fits rows of another width to the box", () => {
+    const { lines } = popupEditor([" → short", `   ${"x".repeat(90)}`]);
+
+    for (const line of lines) expect(visibleWidth(line)).toBe(69);
+  });
+
+  it("keeps the popup in the frame of a base without rule rows", () => {
+    const { base } = recordingBase();
+    base.render = () => ["base body", "popup row"];
+    const created = insertingEditor(() => base);
+
+    const frame = created.editor.render(80);
+
+    expect(frame.some((line) => line.includes("popup row"))).toBe(true);
+    expect(shownMenu(created.showOverlay).component.render(69)).toEqual([]);
   });
 });
 
