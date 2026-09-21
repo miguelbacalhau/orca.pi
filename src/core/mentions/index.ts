@@ -109,13 +109,14 @@ export default function mentionsExtension(pi: ExtensionAPI): void {
 
   pi.registerMessageRenderer<MentionsDetails>(
     MENTIONS,
-    (message, _options, theme) =>
+    // Padded as pi pads its own messages, so the lines sit under the prompt.
+    (message, options, theme) =>
       new Text(
         theme.fg(
           "dim",
           (message.details?.files ?? []).map(describeFile).join("\n"),
         ),
-        0,
+        options.outputPad,
         0,
       ),
   );

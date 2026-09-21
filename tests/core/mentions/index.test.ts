@@ -175,16 +175,17 @@ describe("mentions wiring", () => {
           ],
         },
       },
-      { expanded: true, outputPad: 0 },
+      { expanded: true, outputPad: 2 },
       theme,
     );
 
+    // Indented by pi's own output padding.
     const lines = component?.render(80).map((line) => line.trimEnd());
     expect(lines).toEqual([
-      "⎿ loaded src/index.ts (212 lines)",
-      "⎿ loaded big.log (2000 lines) (truncated)",
-      "⎿ loaded src/ (1 entry)",
-      "⎿ loaded shot.png (image)",
+      "  ⎿ loaded src/index.ts (212 lines)",
+      "  ⎿ loaded big.log (2000 lines) (truncated)",
+      "  ⎿ loaded src/ (1 entry)",
+      "  ⎿ loaded shot.png (image)",
     ]);
     expect(fg).toHaveBeenCalledWith("dim", expect.stringContaining("⎿ loaded"));
   });
