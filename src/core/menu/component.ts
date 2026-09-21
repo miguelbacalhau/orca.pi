@@ -9,6 +9,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { padTo } from "../layout/api.ts";
 import type { MenuProperty } from "./types.ts";
 import { type MenuPage, nextOption } from "./values.ts";
 
@@ -23,12 +24,6 @@ const TAB_HELP = "tab switch • ";
 const LIST_HELP = "↑↓ navigate • ←→/space cycle • enter edit • esc close";
 const GRID_HELP = "↑↓←→ navigate • space cycle • enter edit • esc close";
 const DRILL_HELP = "↑↓ navigate • enter choose • esc back";
-
-/** Pad by terminal columns, clipping what does not fit. */
-function padTo(text: string, width: number): string {
-  const clipped = truncateToWidth(text, Math.max(0, width), "");
-  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
-}
 
 /**
  * Builds the settings menu component handed to `ctx.ui.custom()`.

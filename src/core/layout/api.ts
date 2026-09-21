@@ -1,0 +1,174 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+
+/** The space between two columns of a grid. */
+export const COLUMN_GAP = "  ";
+
+/**
+ * Keep ANSI sequences and graphemes intact, and pad by terminal columns,
+ * clipping what does not fit. Nothing here is ever sized through
+ * `String.length`: an escape occupies no columns at all.
+ */
+export function padTo(text: string, width: number): string {
+  const clipped = truncateToWidth(text, Math.max(0, width), "");
+  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
+}
+
+/**
+ * Pad a cell by terminal columns without clipping it, so a hyperlink's
+ * escapes are never cut through.
+ */
+export function padCell(cell: string, width: number): string {
+  return cell + " ".repeat(Math.max(0, width - visibleWidth(cell)));
+}
+
+/** The widest cell of each column; the first row says how many there are. */
+export function columnWidths(rows: string[][]): number[] {
+  return (rows[0] ?? []).map((_, column) =>
+    rows.reduce(
+      (widest, row) => Math.max(widest, visibleWidth(row[column] ?? "")),
+      0,
+    ),
+  );
+}
+
+/**
+ * Column widths summing to at most `room`: each column's full width when
+ * they fit, otherwise the widest cut first, none below its cap. Undefined
+ * when even the caps do not fit.
+ */
+export function fitColumns(
+  full: number[],
+  caps: number[],
+  room: number,
+): number[] | undefined {
+  const widths = [...full];
+  let excess = widths.reduce((sum, w) => sum + w, 0) - room;
+  while (excess > 0) {
+    let widest = -1;
+    widths.forEach((w, i) => {
+      if (w > (caps[i] ?? 0) && (widest < 0 || w > (widths[widest] ?? 0)))
+        widest = i;
+    });
+    if (widest < 0) return undefined;
+    widths[widest] = (widths[widest] ?? 0) - 1;
+    excess--;
+  }
+  return widths;
+}
+
+/**
+ * Rows of cells as a table: every column is as wide as its widest cell, the
+ * last is left ragged, and a column no row fills is dropped. Cells are
+ * padded, never cut: a caller with a width to honour sizes its cells first,
+ * with `fitColumns`, and whatever draws the rows clips what is left.
+ */
+export function grid(rows: string[][], gap = COLUMN_GAP): string[] {
+  const widths = columnWidths(rows);
+  const last = widths.findLastIndex((width) => width > 0);
+  return rows.map((row) =>
+    row
+      .slice(0, last + 1)
+      .flatMap((cell, column) =>
+        widths[column] === 0
+          ? []
+          : [column === last ? cell : padCell(cell, widths[column] ?? 0)],
+      )
+      .join(gap)
+      .trimEnd(),
+  );
+}
+
+/**
+ * At most `depth` of `rows`, windowed around `cursor` with a `more` row for
+ * what is elided either side. An elision row costs one of the depth, so the
+ * window shrinks by one for each side that needs one: the widest window
+ * that still fits wins. `selected` is the cursor's place in what is
+ * returned, `-1` when there is no cursor.
+ */
+export function windowed(
+  rows: string[],
+  cursor: number,
+  depth: number,
+  more: (count: number) => string,
+): { rows: string[]; selected: number } {
+  if (rows.length <= depth) return { rows, selected: cursor };
+  for (let size = depth - 1; size >= 1; size--) {
+    const start = Math.min(
+      Math.max(0, cursor - Math.floor(size / 2)),
+      rows.length - size,
+    );
+    const after = rows.length - start - size;
+    if (size + (start > 0 ? 1 : 0) + (after > 0 ? 1 : 0) > depth) continue;
+    const shown = rows.slice(start, start + size);
+    if (start > 0) shown.unshift(more(start));
+    if (after > 0) shown.push(more(after));
+    return {
+      rows: shown,
+      selected: cursor < 0 ? -1 : cursor - start + (start > 0 ? 1 : 0),
+    };
+  }
+  return { rows: [], selected: -1 };
+}
+
+export interface SectionOptions {
+  /** Draws the border in the accent colour. */
+  focused?: boolean;
+  /** The highlighted row, `-1` for none. */
+  selected?: number;
+  /** Borders included. Default: as tall as its rows. */
+  height?: number;
+  /** How the selected row is marked. Default: the theme's `selectedBg`. */
+  highlight?: (row: string) => string;
+}
+
+/**
+ * A titled box. A section owns all of its styling, including its selected
+ * row. Given a `height` it is exactly that tall: rows past it are clipped,
+ * missing ones are blank.
+ */
+export function section(
+  title: string,
+  rows: string[],
+  width: number,
+  theme: Theme,
+  options: SectionOptions = {},
+): string[] {
+  const {
+    focused = false,
+    selected = -1,
+    height = rows.length + 2,
+    highlight = (row: string) => theme.bg("selectedBg", row),
+  } = options;
+  const inner = Math.max(0, width - 2);
+  const border = (text: string) =>
+    theme.fg(focused ? "borderAccent" : "borderMuted", text);
+  const label = truncateToWidth(` ${title} `, inner, "");
+  const lines = [
+    border("┌") +
+      theme.fg("mdHeading", label) +
+      border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
+  ];
+  for (let index = 0; index < height - 2; index++) {
+    const row = padTo(` ${rows[index] ?? ""}`, inner);
+    lines.push(
+      border("│") + (index === selected ? highlight(row) : row) + border("│"),
+    );
+  }
+  lines.push(border(`└${"─".repeat(inner)}┘`));
+  return lines.map((line) => padTo(line, width));
+}
+
+/** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */
+export function fill(lines: string[], width: number, height: number): string[] {
+  const out = lines
+    .slice(0, Math.max(0, height))
+    .map((line) => padTo(line, width));
+  while (out.length < height) out.push(" ".repeat(width));
+  return out;
+}
+
+/** A screen's shape, normalised once per render. */
+export function shape(width: number, height: number): [number, number] {
+  return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];
+}

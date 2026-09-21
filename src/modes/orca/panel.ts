@@ -1,16 +1,10 @@
 import * as path from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import {
-  truncateToWidth,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import type { AgentMetadata } from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
-
-/** The space between two columns of a table. */
-const COLUMN_GAP = "  ";
 
 /** Which list the cursor is in; `runs` exists only while no run is selected. */
 export type Focus = "items" | "agents" | "runs";
@@ -58,83 +52,6 @@ export function elapsed(ms: number): string {
   if (minutes < 60)
     return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
   return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
-}
-
-/** Keep ANSI sequences and graphemes intact, and pad by terminal columns. */
-function padTo(text: string, width: number): string {
-  const clipped = truncateToWidth(text, Math.max(0, width), "");
-  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
-}
-
-/**
- * Rows of cells as a table: every column is as wide as its widest cell, the
- * last is left ragged, and a column no row fills is dropped.
- */
-function grid(rows: string[][]): string[] {
-  const widths = (rows[0] ?? []).map((_, column) =>
-    Math.max(...rows.map((row) => visibleWidth(row[column]))),
-  );
-  const last = widths.findLastIndex((width) => width > 0);
-  return rows.map((row) =>
-    row
-      .slice(0, last + 1)
-      .flatMap((cell, column) =>
-        widths[column] === 0
-          ? []
-          : [column === last ? cell : padTo(cell, widths[column])],
-      )
-      .join(COLUMN_GAP)
-      .trimEnd(),
-  );
-}
-
-/**
- * A section owns all of its styling, including its selected row. Given a
- * `height` it is exactly that tall: rows past it are clipped, missing ones
- * are blank.
- */
-function section(
-  title: string,
-  rows: string[],
-  width: number,
-  theme: Theme,
-  focused = false,
-  selected = -1,
-  height = rows.length + 2,
-): string[] {
-  const inner = Math.max(0, width - 2);
-  const border = (text: string) =>
-    theme.fg(focused ? "borderAccent" : "borderMuted", text);
-  const label = truncateToWidth(` ${title} `, inner, "");
-  const lines = [
-    border("┌") +
-      theme.fg("mdHeading", label) +
-      border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
-  ];
-  for (let index = 0; index < height - 2; index++) {
-    const row = padTo(` ${rows[index] ?? ""}`, inner);
-    lines.push(
-      border("│") +
-        (index === selected ? theme.bg("selectedBg", row) : row) +
-        border("│"),
-    );
-  }
-  lines.push(border(`└${"─".repeat(inner)}┘`));
-  return lines.map((line) => padTo(line, width));
-}
-
-/** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */
-function fill(lines: string[], width: number, height: number): string[] {
-  const out = lines
-    .slice(0, Math.max(0, height))
-    .map((line) => padTo(line, width));
-  while (out.length < height) out.push(" ".repeat(width));
-  return out;
-}
-
-/** The screen's shape, normalised once per render. */
-function shape(width: number, height: number): [number, number] {
-  return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];
 }
 
 /** The status word and its color: what the footer says, in one word. */
@@ -327,26 +244,10 @@ function agentRows(
   const cursor = focused
     ? agents.findIndex((agent) => agent.id === view.selectedAgent)
     : -1;
-  if (all.length <= depth) return { rows: all, selected: cursor };
   // Window the list around the cursor, saying what is elided either side.
-  // An elision row costs one of the depth, so the window shrinks by one for
-  // each side that needs one: the widest window that still fits wins.
-  for (let size = depth - 1; size >= 1; size--) {
-    const start = Math.min(
-      Math.max(0, cursor - Math.floor(size / 2)),
-      all.length - size,
-    );
-    const after = all.length - start - size;
-    if (size + (start > 0 ? 1 : 0) + (after > 0 ? 1 : 0) > depth) continue;
-    const rows = all.slice(start, start + size);
-    if (start > 0) rows.unshift(theme.fg("dim", `… ${start} more`));
-    if (after > 0) rows.push(theme.fg("dim", `… ${after} more`));
-    return {
-      rows,
-      selected: cursor < 0 ? -1 : cursor - start + (start > 0 ? 1 : 0),
-    };
-  }
-  return { rows: [], selected: -1 };
+  return windowed(all, cursor, depth, (count) =>
+    theme.fg("dim", `… ${count} more`),
+  );
 }
 
 /** What one business event says beyond its type, in a few words. */
@@ -475,15 +376,11 @@ export function renderOverview(
         ? panel.runs.findIndex((entry) => entry.value === view.selectedRun)
         : -1;
     return fill(
-      section(
-        "Orca runs",
-        runRows(panel.runs, view, theme),
-        width,
-        theme,
-        view.focus === "runs",
+      section("Orca runs", runRows(panel.runs, view, theme), width, theme, {
+        focused: view.focus === "runs",
         selected,
         height,
-      ),
+      }),
       width,
       height,
     );
@@ -495,14 +392,10 @@ export function renderOverview(
       : -1;
   const fixed = [
     ...section("Run", headerRows(run, theme), width, theme),
-    ...section(
-      "Work items",
-      itemRows(run.state, view, theme),
-      width,
-      theme,
-      view.focus === "items",
-      selectedItem,
-    ),
+    ...section("Work items", itemRows(run.state, view, theme), width, theme, {
+      focused: view.focus === "items",
+      selected: selectedItem,
+    }),
   ];
   // The agents box is whatever is left, never less than one row of agents.
   const agentsHeight = Math.max(3, height - fixed.length);
@@ -510,15 +403,11 @@ export function renderOverview(
   return fill(
     [
       ...fixed,
-      ...section(
-        "Agents",
-        rows,
-        width,
-        theme,
-        view.focus === "agents",
+      ...section("Agents", rows, width, theme, {
+        focused: view.focus === "agents",
         selected,
-        agentsHeight,
-      ),
+        height: agentsHeight,
+      }),
     ],
     width,
     height,
@@ -546,9 +435,7 @@ export function renderTranscript(
       transcriptRows(view, agent, Math.max(0, width - 3), height - 2, theme),
       width,
       theme,
-      false,
-      -1,
-      height,
+      { height },
     ),
     width,
     height,
@@ -567,15 +454,9 @@ export function renderEvents(
   const run = panel?.run;
   if (run === undefined) return fill(["loading…"], width, height);
   return fill(
-    section(
-      "Events",
-      eventRows(run.state, height - 2, theme),
-      width,
-      theme,
-      false,
-      -1,
+    section("Events", eventRows(run.state, height - 2, theme), width, theme, {
       height,
-    ),
+    }),
     width,
     height,
   );
