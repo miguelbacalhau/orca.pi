@@ -1,16 +1,16 @@
 import { DynamicBorder, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
-  Container,
   Key,
   matchesKey,
   SelectList,
   type SelectListTheme,
-  Text,
   type TUI,
+  truncateToWidth,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { MenuProperty } from "./types.ts";
-import { nextOption } from "./values.ts";
+import { type MenuPage, nextOption } from "./values.ts";
 
 export type MenuOutcome =
   | { kind: "closed" }
@@ -19,106 +19,72 @@ export type MenuOutcome =
 const MAX_VISIBLE = 10;
 const MARK_ON = "[x]";
 const MARK_OFF = "[ ]";
-const MENU_HELP = "↑↓ navigate • ←→/space cycle • enter edit • esc close";
+const TAB_HELP = "tab switch • ";
+const LIST_HELP = "↑↓ navigate • ←→/space cycle • enter edit • esc close";
+const GRID_HELP = "↑↓←→ navigate • space cycle • enter edit • esc close";
 const DRILL_HELP = "↑↓ navigate • enter choose • esc back";
+
+/** Pad by terminal columns, clipping what does not fit. */
+function padTo(text: string, width: number): string {
+  const clipped = truncateToWidth(text, Math.max(0, width), "");
+  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
+}
 
 /**
  * Builds the settings menu component handed to `ctx.ui.custom()`.
  *
- * It holds two views in one component: the property list, where a value is
- * cycled in place, and a drill-in option list for the highlighted property.
- * Switching between them is internal state, never a second `ctx.ui.custom()`
- * session.
+ * It holds the pages, one per tab, and a drill-in option list for the
+ * highlighted property, in one component. Switching between them is internal
+ * state, never a second `ctx.ui.custom()` session. With more than one page
+ * a tab bar is drawn and tab / shift+tab switch pages, each keeping its own
+ * cursor. On a list page ←→ cycle the value; on a grid page they move
+ * between columns and only space cycles.
  *
  * `initialValues` is trusted to be complete — one entry per declared property,
  * each a declared option value — and is rendered as-is; the caller computes it.
  * Persistence lives entirely in `onChange`, which is called before a new value
- * reaches the display: if it throws, the change is discarded, input stops, and
- * the single outcome is `{ kind: "error" }`. Exactly one outcome is ever
- * delivered to `done`.
+ * reaches the display: if it throws or its promise rejects, the change is
+ * discarded, input stops, and the single outcome is `{ kind: "error" }`. Input
+ * arriving while an asynchronous write is pending is queued and replayed once
+ * it settles, so no keystroke is lost or applied to a stale value. Exactly
+ * one outcome is ever delivered to `done`.
  */
 export function createMenuComponent(params: {
   tui: TUI;
   theme: Theme;
   title: string;
-  properties: MenuProperty[];
+  pages: MenuPage[];
   initialValues: Record<string, string>;
-  onChange: (key: string, value: string) => void;
+  onChange: (key: string, value: string) => void | Promise<void>;
   done: (outcome: MenuOutcome) => void;
 }): Component & { dispose?(): void } {
-  const { tui, theme, title, properties, initialValues, onChange, done } =
-    params;
+  const { tui, theme, title, pages, initialValues, onChange, done } = params;
 
   const accent = (text: string) => theme.fg("accent", text);
   const muted = (text: string) => theme.fg("muted", text);
   const dim = (text: string) => theme.fg("dim", text);
 
   let finished = false;
+  let pending = false;
+  const queued: string[] = [];
   let view: "menu" | "drill" = "menu";
   // A Map, not a spread-cloned object: a property key like "__proto__" would
   // hit Object.prototype's setter instead of becoming an own entry.
   const values = new Map<string, string>(Object.entries(initialValues));
+  let page = 0;
+  const cursors = pages.map(() => ({ row: 0, column: 0 }));
   let drillProp: MenuProperty | null = null;
   let drillList: SelectList | null = null;
 
-  const container = new Container();
   const topBorder = new DynamicBorder(accent);
   const bottomBorder = new DynamicBorder(accent);
-  const titleText = new Text(accent(theme.bold(title)), 1, 0);
-  const drillTitleText = new Text("", 1, 0);
-  const menuHelpText = new Text(dim(MENU_HELP), 1, 0);
-  const drillHelpText = new Text(dim(DRILL_HELP), 1, 0);
 
   const listTheme: SelectListTheme = {
     selectedPrefix: accent,
     selectedText: accent,
     description: muted,
     scrollInfo: dim,
-    // SelectList's own empty-state string says "No matching commands", which
-    // is wrong here; option sets are never empty, so this only guards a menu
-    // over zero properties.
-    noMatch: () => theme.fg("warning", "  no properties"),
-  };
-
-  /**
-   * `SelectList` exposes no way to replace its items, so every value change
-   * builds a fresh instance and restores the highlight explicitly.
-   */
-  const buildMenuList = (highlightIndex: number): SelectList => {
-    const items = properties.map((prop) => ({
-      value: prop.key,
-      // The raw option value, not its label, and never a substitute of the
-      // component's own: the menu line shows the caller's entry for the key
-      // verbatim, so a caller that breaks the completeness contract sees that
-      // rather than an invented default or blank.
-      label: `${prop.label}: ${values.get(prop.key)}`,
-      description: prop.description,
-    }));
-    const list = new SelectList(items, MAX_VISIBLE, listTheme);
-    list.setSelectedIndex(highlightIndex);
-    return list;
-  };
-
-  let menuList = buildMenuList(0);
-
-  const rebuildContainer = (): void => {
-    container.clear();
-    container.addChild(topBorder);
-    container.addChild(titleText);
-    if (view === "drill" && drillList) {
-      container.addChild(drillTitleText);
-      container.addChild(drillList);
-      container.addChild(drillHelpText);
-    } else {
-      container.addChild(menuList);
-      container.addChild(menuHelpText);
-    }
-    container.addChild(bottomBorder);
-  };
-
-  const rebuildMenuList = (highlightIndex: number): void => {
-    menuList = buildMenuList(highlightIndex);
-    rebuildContainer();
+    noMatch: () => theme.fg("warning", "  no options"),
   };
 
   const finish = (outcome: MenuOutcome): void => {
@@ -129,57 +95,69 @@ export function createMenuComponent(params: {
     done(outcome);
   };
 
-  /**
-   * The highlighted property and its index. Menu items map 1:1 onto
-   * `properties` (there is no filtering), so the item's index is also the
-   * highlight index to restore after a rebuild.
-   */
-  const highlighted = (): { prop: MenuProperty; index: number } | null => {
-    const item = menuList.getSelectedItem();
-    if (!item) {
-      return null;
-    }
-    const index = properties.findIndex((prop) => prop.key === item.value);
-    const prop = properties[index];
-    return prop ? { prop, index } : null;
+  /** The highlighted property, or null on a page with no rows. */
+  const highlighted = (): MenuProperty | null => {
+    const { row, column } = cursors[page] ?? { row: 0, column: 0 };
+    return pages[page]?.rows[row]?.cells[column] ?? null;
   };
 
   /**
    * The write-failure contract: `onChange` persists first and the display only
-   * follows once it returns normally, so a failed write leaves the shown value
-   * on the last persisted one.
+   * follows once it returns normally or its promise resolves, so a failed
+   * write leaves the shown value on the last persisted one.
    */
-  const applyChange = (prop: MenuProperty, value: string): boolean => {
+  const applyChange = (
+    prop: MenuProperty,
+    value: string,
+    after: () => void = () => {},
+  ): void => {
+    let result: void | Promise<void>;
     try {
-      onChange(prop.key, value);
+      result = onChange(prop.key, value);
     } catch (error) {
       finish({ kind: "error", error });
-      return false;
+      return;
     }
-    values.set(prop.key, value);
-    return true;
+    const commit = () => {
+      values.set(prop.key, value);
+      after();
+    };
+    if (!(result instanceof Promise)) {
+      commit();
+      return;
+    }
+    pending = true;
+    result.then(
+      () => {
+        pending = false;
+        if (!finished) commit();
+        tui.requestRender();
+        replay();
+      },
+      (error: unknown) => {
+        pending = false;
+        finish({ kind: "error", error });
+        tui.requestRender();
+      },
+    );
   };
 
   const cycleHighlighted = (): void => {
-    const current = highlighted();
-    if (!current) {
+    const prop = highlighted();
+    if (!prop) {
       return;
     }
     // A missing entry only happens when the caller breaks the completeness
     // contract; `nextOption` already defines an unknown current as "yield the
     // first option", so cycling delegates that case to it.
-    const next = nextOption(current.prop, values.get(current.prop.key) ?? "");
-    if (applyChange(current.prop, next)) {
-      rebuildMenuList(current.index);
-    }
+    applyChange(prop, nextOption(prop, values.get(prop.key) ?? ""));
   };
 
   const enterDrill = (): void => {
-    const current = highlighted();
-    if (!current) {
+    const prop = highlighted();
+    if (!prop) {
       return;
     }
-    const { prop } = current;
     const value = values.get(prop.key);
     const items = prop.options.map((option) => ({
       value: option.value,
@@ -195,16 +173,13 @@ export function createMenuComponent(params: {
     );
     drillProp = prop;
     drillList = list;
-    drillTitleText.setText(muted(prop.label));
     view = "drill";
-    rebuildContainer();
   };
 
   const leaveDrill = (): void => {
     view = "menu";
     drillProp = null;
     drillList = null;
-    rebuildContainer();
   };
 
   const chooseDrilled = (): void => {
@@ -213,52 +188,193 @@ export function createMenuComponent(params: {
     if (!prop || !chosen) {
       return;
     }
-    const index = Math.max(0, properties.indexOf(prop));
     // Always persists, even when the chosen option is already the current one:
     // every drill-in choice is a save, and the write is idempotent.
-    if (!applyChange(prop, chosen.value)) {
-      return;
-    }
-    view = "menu";
-    drillProp = null;
-    drillList = null;
-    rebuildMenuList(index);
+    applyChange(prop, chosen.value, leaveDrill);
   };
 
-  rebuildContainer();
+  const moveRow = (delta: number): void => {
+    const rows = pages[page]?.rows.length ?? 0;
+    const cursor = cursors[page];
+    if (rows === 0 || !cursor) return;
+    cursor.row = (cursor.row + delta + rows) % rows;
+    const cells = pages[page]?.rows[cursor.row]?.cells.length ?? 1;
+    cursor.column = Math.min(cursor.column, cells - 1);
+  };
 
-  return {
-    render: (width) => container.render(width),
-    invalidate: () => container.invalidate(),
-    handleInput: (data: string) => {
-      if (finished) {
+  const moveColumn = (delta: number): void => {
+    const cursor = cursors[page];
+    const cells = pages[page]?.rows[cursor?.row ?? 0]?.cells.length ?? 0;
+    if (!cursor || cells === 0) return;
+    cursor.column = Math.max(0, Math.min(cells - 1, cursor.column + delta));
+  };
+
+  const tabBar = (width: number): string[] => {
+    if (pages.length < 2) return [];
+    const tabs = pages.map((entry, index) =>
+      index === page
+        ? accent(theme.bold(` ${entry.title} `))
+        : dim(` ${entry.title} `),
+    );
+    return [padTo(` ${tabs.join(dim("│"))}`, width)];
+  };
+
+  /** The rows of the current page, windowed to `MAX_VISIBLE` around the cursor. */
+  const pageLines = (width: number): string[] => {
+    const current = pages[page];
+    const cursor = cursors[page];
+    if (!current || !cursor || current.rows.length === 0) {
+      return [theme.fg("warning", "  no properties")];
+    }
+    const labelWidth = Math.max(
+      ...current.rows.map((row) => visibleWidth(row.label)),
+    );
+    // Size each column to its widest option so the grid does not shift as
+    // values change; the last column is not padded.
+    const columnWidths = (current.columns ?? []).map((heading, index) =>
+      Math.max(
+        visibleWidth(heading),
+        ...current.rows.flatMap(
+          (row) =>
+            row.cells[index]?.options.map((option) =>
+              visibleWidth(option.value),
+            ) ?? [],
+        ),
+      ),
+    );
+    const lines: string[] = [];
+    if (current.columns) {
+      lines.push(
+        dim(
+          `   ${" ".repeat(labelWidth)}  ${current.columns
+            .map((heading, index) => padTo(heading, columnWidths[index] ?? 0))
+            .join("  ")}`,
+        ),
+      );
+    }
+    const start = Math.max(
+      0,
+      Math.min(
+        cursor.row - Math.floor(MAX_VISIBLE / 2),
+        current.rows.length - MAX_VISIBLE,
+      ),
+    );
+    const shown = current.rows.slice(start, start + MAX_VISIBLE);
+    shown.forEach((row, offset) => {
+      const selected = start + offset === cursor.row;
+      const mark = selected ? accent("› ") : "  ";
+      // The raw option value, not its label, and never a substitute of the
+      // component's own: a caller that breaks the completeness contract sees
+      // its entry verbatim rather than an invented default or blank.
+      const value = (prop: MenuProperty) => String(values.get(prop.key));
+      if (!current.columns) {
+        const [prop] = row.cells;
+        const text = `${row.label}: ${prop ? value(prop) : ""}`;
+        lines.push(` ${mark}${selected ? accent(text) : text}`);
         return;
       }
-      const isCancel =
-        matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"));
-      if (view === "drill") {
-        // ESC is view-dependent: it backs out of drill-in rather than closing.
-        if (isCancel) {
-          leaveDrill();
-        } else if (matchesKey(data, Key.enter)) {
-          chooseDrilled();
-        } else {
-          drillList?.handleInput(data);
-        }
-      } else if (isCancel) {
-        finish({ kind: "closed" });
-      } else if (matchesKey(data, Key.enter)) {
-        enterDrill();
-      } else if (
-        matchesKey(data, Key.left) ||
-        matchesKey(data, Key.right) ||
-        matchesKey(data, Key.space)
-      ) {
-        cycleHighlighted();
-      } else {
-        menuList.handleInput(data);
-      }
-      tui.requestRender();
-    },
+      const cells = row.cells.map((prop, index) => {
+        const last = index === row.cells.length - 1;
+        const text = last
+          ? value(prop)
+          : padTo(value(prop), columnWidths[index] ?? 0);
+        return selected && index === cursor.column
+          ? theme.inverse(accent(text))
+          : text;
+      });
+      const label = padTo(row.label, labelWidth);
+      lines.push(
+        ` ${mark}${selected ? accent(label) : label}  ${cells.join("  ")}`,
+      );
+    });
+    if (current.rows.length > MAX_VISIBLE) {
+      lines.push(dim(`  (${cursor.row + 1}/${current.rows.length})`));
+    }
+    const description = highlighted()?.description;
+    if (description) lines.push(muted(`  ${description}`));
+    return lines.map((line) => truncateToWidth(line, width, ""));
   };
+
+  const help = (): string => {
+    const tabs = pages.length > 1 ? TAB_HELP : "";
+    return ` ${dim(tabs + (pages[page]?.columns ? GRID_HELP : LIST_HELP))}`;
+  };
+
+  return {
+    render: (width) => {
+      const body =
+        view === "drill" && drillList && drillProp
+          ? [
+              ` ${muted(drillProp.label)}`,
+              ...drillList.render(width),
+              ` ${dim(DRILL_HELP)}`,
+            ]
+          : [...tabBar(width), ...pageLines(width), help()];
+      return [
+        ...topBorder.render(width),
+        truncateToWidth(` ${accent(theme.bold(title))}`, width, ""),
+        ...body.map((line) => truncateToWidth(line, width, "")),
+        ...bottomBorder.render(width),
+      ];
+    },
+    invalidate: () => {
+      topBorder.invalidate();
+      bottomBorder.invalidate();
+      drillList?.invalidate();
+    },
+    handleInput,
+  };
+
+  /** Feed what arrived during a write, stopping if another write starts. */
+  function replay(): void {
+    while (!pending && queued.length > 0) {
+      handleInput(queued.shift() as string);
+    }
+  }
+
+  function handleInput(data: string): void {
+    if (finished) {
+      return;
+    }
+    if (pending) {
+      queued.push(data);
+      return;
+    }
+    const isCancel =
+      matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"));
+    const grid = pages[page]?.columns !== undefined;
+    if (view === "drill") {
+      // ESC is view-dependent: it backs out of drill-in rather than closing.
+      if (isCancel) {
+        leaveDrill();
+      } else if (matchesKey(data, Key.enter)) {
+        chooseDrilled();
+      } else {
+        drillList?.handleInput(data);
+      }
+    } else if (isCancel) {
+      finish({ kind: "closed" });
+    } else if (matchesKey(data, Key.enter)) {
+      enterDrill();
+    } else if (matchesKey(data, Key.shift("tab"))) {
+      page = (page - 1 + pages.length) % pages.length;
+    } else if (matchesKey(data, Key.tab)) {
+      page = (page + 1) % pages.length;
+    } else if (matchesKey(data, Key.up)) {
+      moveRow(-1);
+    } else if (matchesKey(data, Key.down)) {
+      moveRow(1);
+    } else if (grid && matchesKey(data, Key.left)) {
+      moveColumn(-1);
+    } else if (grid && matchesKey(data, Key.right)) {
+      moveColumn(1);
+    } else if (
+      matchesKey(data, Key.space) ||
+      matchesKey(data, Key.left) ||
+      matchesKey(data, Key.right)
+    ) {
+      cycleHighlighted();
+    }
+    tui.requestRender();
+  }
 }

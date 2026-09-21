@@ -76,7 +76,10 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   Implementation, integration, and verification failures are terminal.
 - `/orca archive` hides a drained run and clears selection, keeping its reports, journals, and
   worktrees. Completion never archives automatically.
-- `/orca config` chooses the model and thinking level per stage, in a menu or as
+- `/orca config` opens a tabbed menu (`tab` switches). General sets the default worktree, the
+  same setting as `/worktree default`; new runs branch from its branch unless the interview
+  is told otherwise. Models is a grid of model and thinking level per stage (`←→` pick the
+  column, `space` cycles), also settable as
   `/orca config <stage>|all|default <provider/id> [<thinking>]`. The table lives in
   `<root>/.orca/configs/orca.json`, shared by every worktree, and is only the interview's
   proposal: a run pins the models its launch dialog approved.

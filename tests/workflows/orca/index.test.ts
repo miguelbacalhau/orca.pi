@@ -11,6 +11,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import { refreshWorktrees, worktrees } from "../../../src/core/worktree/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
@@ -379,6 +380,29 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("bases context and research on the default worktree's branch", async () => {
+    const h = await harness();
+    try {
+      expect(data(await h.call("orca_context", {})).defaults.baseRef).toBe(
+        null,
+      );
+      git(h.bare.commonDir, "config", "orca.defaultWorktree", "feature");
+      await refreshWorktrees(h.pi, h.bare.main);
+      expect(data(await h.call("orca_context", {})).defaults.baseRef).toBe(
+        "feature/x",
+      );
+      await h.orca("new", "A new idea");
+      const prep = currentPreparation(h.ctx, h.repo);
+      if (!prep) throw new Error("No preparation");
+      await h.call("orca_research", { preparationId: prep.id });
+      expect(loadPreparation(h.repo, prep.id).research?.commit).toBe(
+        git(h.bare.feature, "rev-parse", "HEAD"),
+      );
+    } finally {
+      worktrees.set(undefined);
+      await h.stop();
+    }
+  });
   it("lets research inherit the session when nothing is configured", async () => {
     const agent = vi.fn<StageRunner>(async (request) => research(request));
     const h = await harness(agent as StageRunner);
@@ -403,12 +427,14 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("opens the models menu for a bare /orca config and prints the table on close", async () => {
+  it("opens the config menu for a bare /orca config and prints the table on close", async () => {
     const h = await harness();
     try {
       h.ctx.ui.custom = approvalUI((component) => {
-        // Right cycles the first row, Default model, to the first model.
-        component.handleInput?.("\x1b[C");
+        // Tab to Models; space cycles its first cell, Default model, to the
+        // first model.
+        component.handleInput?.("\t");
+        component.handleInput?.(" ");
         component.handleInput?.("\x1b");
       });
       await h.orca("config");

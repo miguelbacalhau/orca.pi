@@ -1,10 +1,22 @@
 import type { MenuDefinition, MenuProperty } from "./types.ts";
 
 /**
+ * One page as the component draws it: rows of resolved properties, with a
+ * heading per column when the page is a grid. A list page has one cell per
+ * row and no `columns`.
+ */
+export interface MenuPage {
+  title: string;
+  columns?: string[];
+  rows: Array<{ label: string; cells: MenuProperty[] }>;
+}
+
+/**
  * Throws when a definition could not drive a coherent menu: duplicate property
- * keys, a property with no options or with duplicate option values, or a
- * default that is not one of its options. File-name validity is not checked
- * here — `settingsFilePath` owns that.
+ * keys, a property with no options or with duplicate option values, a
+ * default that is not one of its options, or tabs that do not place every
+ * property exactly once. File-name validity is not checked here —
+ * `settingsFilePath` owns that.
  */
 export function validateDefinition(def: MenuDefinition): void {
   const seenKeys = new Set<string>();
@@ -15,6 +27,59 @@ export function validateDefinition(def: MenuDefinition): void {
     seenKeys.add(prop.key);
     validateProperty(prop);
   }
+  if (def.tabs !== undefined) validateTabs(def, seenKeys);
+}
+
+function validateTabs(def: MenuDefinition, declared: Set<string>): void {
+  if (def.tabs?.length === 0) throw new Error("tabs is empty");
+  const placed = new Set<string>();
+  for (const tab of def.tabs ?? []) {
+    const keys =
+      "keys" in tab
+        ? tab.keys
+        : tab.rows.flatMap((row) => {
+            if (row.keys.length !== tab.columns.length) {
+              throw new Error(
+                `row "${row.label}" of tab "${tab.title}" has ${row.keys.length} cells for ${tab.columns.length} columns`,
+              );
+            }
+            return row.keys;
+          });
+    if (keys.length === 0) throw new Error(`tab "${tab.title}" is empty`);
+    for (const key of keys) {
+      if (!declared.has(key)) {
+        throw new Error(`tab "${tab.title}" names undeclared key "${key}"`);
+      }
+      if (placed.has(key)) throw new Error(`key "${key}" is placed twice`);
+      placed.add(key);
+    }
+  }
+  for (const key of declared) {
+    if (!placed.has(key)) throw new Error(`key "${key}" is in no tab`);
+  }
+}
+
+/** The pages `def` lays out, its properties resolved; trusts a validated definition. */
+export function pagesFor(def: MenuDefinition): MenuPage[] {
+  const byKey = new Map(def.properties.map((prop) => [prop.key, prop]));
+  const at = (key: string) => byKey.get(key) as MenuProperty;
+  const list = (title: string, props: MenuProperty[]): MenuPage => ({
+    title,
+    rows: props.map((prop) => ({ label: prop.label, cells: [prop] })),
+  });
+  if (def.tabs === undefined) return [list("", def.properties)];
+  return def.tabs.map((tab) =>
+    "keys" in tab
+      ? list(tab.title, tab.keys.map(at))
+      : {
+          title: tab.title,
+          columns: tab.columns,
+          rows: tab.rows.map((row) => ({
+            label: row.label,
+            cells: row.keys.map(at),
+          })),
+        },
+  );
 }
 
 function validateProperty(prop: MenuProperty): void {
@@ -40,15 +105,15 @@ function validateProperty(prop: MenuProperty): void {
 }
 
 /**
- * The value to show and return for `prop`: the stored one when it is still a
- * declared option, else the default. An unset key and a stale value that the
+ * The value to show and return for `prop`: the stored one (or an external
+ * property's own) when it is still a declared option, else the default. An unset key and a stale value that the
  * declaration dropped are treated alike.
  */
 export function effectiveValue(
   prop: MenuProperty,
   stored: Record<string, string>,
 ): string {
-  const value = stored[prop.key];
+  const value = prop.external ? prop.external.value : stored[prop.key];
   const isDeclared = prop.options.some((option) => option.value === value);
   return isDeclared ? value : prop.default;
 }

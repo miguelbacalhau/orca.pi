@@ -212,6 +212,23 @@ export async function setDefaultWorktree(
   await setSharedConfig(exec, commonDir, DEFAULT_WORKTREE_KEY, name);
 }
 
+/** Leaves the repository with no default worktree; already none is not an error. */
+export async function clearDefaultWorktree(
+  exec: Exec,
+  commonDir: string,
+): Promise<void> {
+  const args = [
+    "config",
+    "--file",
+    sharedConfigFile(commonDir),
+    "--unset",
+    DEFAULT_WORKTREE_KEY,
+  ];
+  const result = await exec.exec("git", args, { cwd: commonDir });
+  // 5: the key was not set.
+  if (result.code !== 0 && result.code !== 5) throw new GitError(args, result);
+}
+
 async function branchExists(
   exec: Exec,
   commonDir: string,

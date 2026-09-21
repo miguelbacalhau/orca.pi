@@ -5,17 +5,26 @@ import type { MenuDefinition, MenuProperty } from "./types.ts";
 import {
   effectiveValue,
   effectiveValues,
+  pagesFor,
   validateDefinition,
 } from "./values.ts";
 
-export type { MenuDefinition, MenuOption, MenuProperty } from "./types.ts";
+export type {
+  MenuDefinition,
+  MenuExternal,
+  MenuOption,
+  MenuProperty,
+  MenuRow,
+  MenuTab,
+} from "./types.ts";
 
 /**
  * Opens the settings menu for `def` and resolves when the user closes it.
  *
  * Every in-menu change is persisted the moment it happens: the component's
- * `onChange` writes the settings file directly, so there is nothing to confirm
- * on exit. A failed write propagates into the component's write-failure
+ * `onChange` writes the settings file directly, or hands an external
+ * property's value to its own `write`, so there is nothing to confirm on
+ * exit. A failed write propagates into the component's write-failure
  * contract — the change is discarded, the menu closes, and this promise
  * rejects with that fs error, leaving the file on its pre-change value.
  *
@@ -46,9 +55,14 @@ export async function openMenu(
         tui,
         theme,
         title: def.title,
-        properties: def.properties,
+        pages: pagesFor(def),
         initialValues,
-        onChange: (key, value) => writeSetting(filePath, key, value),
+        onChange: (key, value) => {
+          const external = declaredProperty(def, key).external;
+          return external
+            ? external.write(value)
+            : writeSetting(filePath, key, value);
+        },
         done,
       }),
   );
@@ -71,6 +85,17 @@ function declaredProperty(def: MenuDefinition, key: string): MenuProperty {
   return prop;
 }
 
+/** Like `declaredProperty`, but refusing an external property: its caller owns it. */
+function fileProperty(def: MenuDefinition, key: string): MenuProperty {
+  const prop = declaredProperty(def, key);
+  if (prop.external) {
+    throw new Error(
+      `setting "${key}" is external; its caller reads and writes it`,
+    );
+  }
+  return prop;
+}
+
 /**
  * The current value of `key`, read fresh from the settings file every call —
  * the file is the state, so nothing is cached. Returns the property's default
@@ -82,7 +107,7 @@ export function getSetting(
   def: MenuDefinition,
   key: string,
 ): string {
-  const prop = declaredProperty(def, key);
+  const prop = fileProperty(def, key);
   return effectiveValue(prop, readSettings(settingsFile(ctx, def)));
 }
 
@@ -90,14 +115,14 @@ export function getSetting(
  * The raw string stored for `key`, or `undefined` when the file is missing or
  * the key unset — without the option check `getSetting` applies, so a caller
  * can tell a stale value the declaration no longer offers from a real
- * default. Throws on an undeclared key. Works in every mode; no TUI needed.
+ * default. Throws on an undeclared or external key. Works in every mode; no TUI needed.
  */
 export function storedSetting(
   ctx: ExtensionContext,
   def: MenuDefinition,
   key: string,
 ): string | undefined {
-  declaredProperty(def, key);
+  fileProperty(def, key);
   const stored = readSettings(settingsFile(ctx, def));
   return Object.hasOwn(stored, key) ? stored[key] : undefined;
 }
@@ -113,7 +138,7 @@ export function setSetting(
   key: string,
   value: string,
 ): void {
-  const prop = declaredProperty(def, key);
+  const prop = fileProperty(def, key);
   if (!prop.options.some((option) => option.value === value)) {
     throw new Error(`value "${value}" is not a declared option of "${key}"`);
   }

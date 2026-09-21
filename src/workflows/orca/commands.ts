@@ -11,7 +11,12 @@ import {
 } from "../../core/command/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { pick } from "../../core/picker/api.ts";
-import { refreshWorktrees, switchToWorktree } from "../../core/worktree/api.ts";
+import {
+  clearDefaultWorktree,
+  refreshWorktrees,
+  setDefaultWorktree,
+  switchToWorktree,
+} from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import {
   configDefinition,
@@ -388,13 +393,29 @@ export function createOrcaCommand(
       config: {
         usage: "[<stage>|all|default <provider/id> [<thinking>]]",
         description:
-          "choose the per-stage model and thinking defaults (bare: open the menu)",
+          "choose the default worktree and per-stage model and thinking defaults (bare: open the menu)",
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
           const def = configDefinition(ctx, repo);
           if (rest.length === 0) {
+            const snapshot = await refreshWorktrees(pi, ctx.cwd);
             // TUI only: openMenu rejects elsewhere, naming the mode.
-            await openMenu(ctx, def);
+            await openMenu(
+              ctx,
+              configDefinition(
+                ctx,
+                repo,
+                snapshot && {
+                  snapshot,
+                  write: async (name) => {
+                    await (name === null
+                      ? clearDefaultWorktree(pi, snapshot.commonDir)
+                      : setDefaultWorktree(pi, snapshot.commonDir, name));
+                    await refreshWorktrees(pi, ctx.cwd);
+                  },
+                },
+              ),
+            );
           } else {
             const [target, model, thinking, ...extra] = rest;
             if (!isConfigTarget(target))

@@ -7,6 +7,7 @@ import {
   effectiveValue,
   effectiveValues,
   nextOption,
+  pagesFor,
   validateDefinition,
 } from "../../../src/core/menu/values.ts";
 
@@ -144,5 +145,111 @@ describe("nextOption", () => {
     expect(nextOption(sizeProp, "small")).toBe("medium");
     expect(nextOption(sizeProp, "medium")).toBe("large");
     expect(nextOption(sizeProp, "large")).toBe("small");
+  });
+});
+
+describe("tabs", () => {
+  const tabbed = (tabs: MenuDefinition["tabs"]): MenuDefinition => ({
+    ...definition([prop(), sizeProp]),
+    tabs,
+  });
+
+  it("accepts tabs that place every property exactly once", () => {
+    expect(() =>
+      validateDefinition(
+        tabbed([
+          { title: "General", keys: ["sound"] },
+          {
+            title: "Grid",
+            columns: ["Size"],
+            rows: [{ label: "Row", keys: ["size"] }],
+          },
+        ]),
+      ),
+    ).not.toThrow();
+  });
+
+  it("throws on an undeclared, doubly placed, or unplaced key", () => {
+    expect(() =>
+      validateDefinition(tabbed([{ title: "A", keys: ["sound", "nope"] }])),
+    ).toThrow('tab "A" names undeclared key "nope"');
+    expect(() =>
+      validateDefinition(
+        tabbed([
+          { title: "A", keys: ["sound", "size"] },
+          { title: "B", keys: ["size"] },
+        ]),
+      ),
+    ).toThrow('key "size" is placed twice');
+    expect(() =>
+      validateDefinition(tabbed([{ title: "A", keys: ["sound"] }])),
+    ).toThrow('key "size" is in no tab');
+  });
+
+  it("throws on no tabs, an empty tab, or a row that does not fill the columns", () => {
+    expect(() => validateDefinition(tabbed([]))).toThrow("tabs is empty");
+    expect(() =>
+      validateDefinition(
+        tabbed([
+          { title: "A", keys: [] },
+          { title: "B", keys: ["sound", "size"] },
+        ]),
+      ),
+    ).toThrow('tab "A" is empty');
+    expect(() =>
+      validateDefinition(
+        tabbed([
+          {
+            title: "A",
+            columns: ["One", "Two"],
+            rows: [{ label: "Row", keys: ["sound", "size"] }],
+          },
+          {
+            title: "B",
+            columns: ["One", "Two"],
+            rows: [{ label: "Short", keys: [] }],
+          },
+        ]),
+      ),
+    ).toThrow('row "Short" of tab "B" has 0 cells for 2 columns');
+  });
+
+  it("resolves no tabs to one untitled list, and grid rows to their properties", () => {
+    expect(pagesFor(definition([prop(), sizeProp]))).toEqual([
+      {
+        title: "",
+        rows: [
+          { label: "Sound", cells: [prop()] },
+          { label: "Size", cells: [sizeProp] },
+        ],
+      },
+    ]);
+    const [grid] = pagesFor(
+      tabbed([
+        {
+          title: "Grid",
+          columns: ["A", "B"],
+          rows: [{ label: "Row", keys: ["size", "sound"] }],
+        },
+      ]),
+    );
+    expect(grid).toEqual({
+      title: "Grid",
+      columns: ["A", "B"],
+      rows: [{ label: "Row", cells: [sizeProp, prop()] }],
+    });
+  });
+});
+
+describe("external properties", () => {
+  it("take their value from the caller, not the stored record", () => {
+    const external = prop({ external: { value: "off", write: () => {} } });
+    expect(effectiveValue(external, { sound: "on" })).toBe("off");
+    expect(
+      effectiveValue(
+        prop({ external: { value: "gone", write: () => {} } }),
+        {},
+      ),
+    ).toBe("on");
   });
 });

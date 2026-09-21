@@ -7,6 +7,7 @@ import {
   type MenuProperty,
   storedSetting,
 } from "../../core/menu/api.ts";
+import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import { type Stage, stages } from "./contracts.ts";
 import type { Repository } from "./store.ts";
 
@@ -65,21 +66,72 @@ const thinkingOptions: MenuOption[] = thinkingLevels.map((level) => ({
   label: level,
 }));
 
+/** The General tab's row: the repository's default worktree. */
+export const defaultWorktreeKey = "worktree.default";
+/** The default-worktree option standing for none set. */
+export const NONE = "none";
+
 /**
- * The `Orca models` menu: two default rows, then a model row and a thinking
- * row per stage. Built per call because the registry decides the model
- * option lists at open time. Stage rows default to `inherit`; default rows
- * default to `session`.
+ * Where the default-worktree row reads and writes: the worktree layout it
+ * offers names from, and a writer for `orca.defaultWorktree` (`null` clears
+ * it) that refreshes the layout afterwards.
+ */
+export interface WorktreeSource {
+  snapshot: WorktreeSnapshot;
+  write: (name: string | null) => Promise<void>;
+}
+
+/**
+ * The default worktree as a menu property. Its home is the repository's git
+ * config, shared with `/worktree default`, so it is external to the menu's
+ * settings file. `none` is offered only when the menu opens with none set,
+ * so an existing default is replaced rather than cleared by a stray cycle.
+ */
+function defaultWorktreeProperty(source: WorktreeSource): MenuProperty {
+  const current = source.snapshot.entries.find(
+    (entry) => entry.path === source.snapshot.default,
+  );
+  const options: MenuOption[] = source.snapshot.entries.map((entry) => ({
+    value: entry.name,
+    label: entry.name,
+    description: entry.branch ?? "detached",
+  }));
+  if (current === undefined)
+    options.unshift({
+      value: NONE,
+      label: NONE,
+      description: "no default worktree",
+    });
+  return {
+    key: defaultWorktreeKey,
+    label: "Default worktree",
+    description: "new runs branch from its branch; also /worktree default",
+    options,
+    default: current?.name ?? NONE,
+    external: {
+      value: current?.name ?? NONE,
+      write: (value) => source.write(value === NONE ? null : value),
+    },
+  };
+}
+
+/**
+ * The `Orca config` menu. A General tab holding the default worktree, when
+ * `worktree` is given, and a Models tab: a grid with a model and a thinking
+ * cell for the default row and each stage. Built per call because the
+ * registry decides the model option lists at open time. Stage cells default
+ * to `inherit`; default cells default to `session`.
  */
 export function configDefinition(
   ctx: ExtensionContext,
   repo: Repository,
+  worktree?: WorktreeSource,
 ): MenuDefinition {
   const modelOptions: MenuOption[] = availableModels(ctx).map((model) => ({
     value: model,
     label: model,
   }));
-  const rows = (
+  const cells = (
     label: string,
     keys: { model: string; thinking: string },
     fallback: MenuOption,
@@ -107,17 +159,50 @@ export function configDefinition(
     label: INHERIT,
     description: "the default row's value",
   };
+  const rows = [
+    { label: "Default", keys: defaultKeys, fallback: session },
+    ...stages.map((stage) => ({
+      label: capitalize(stage),
+      keys: stageKeys(stage),
+      fallback: inherit,
+    })),
+  ];
+  const general = worktree ? [defaultWorktreeProperty(worktree)] : [];
   return {
-    title: "Orca models",
+    title: "Orca config",
     file: "orca",
     directory: configDirectory(repo),
     properties: [
-      ...rows("Default", defaultKeys, session),
-      ...stages.flatMap((stage) =>
-        rows(capitalize(stage), stageKeys(stage), inherit),
-      ),
+      ...general,
+      ...rows.flatMap((row) => cells(row.label, row.keys, row.fallback)),
+    ],
+    tabs: [
+      ...(general.length
+        ? [{ title: "General", keys: general.map((prop) => prop.key) }]
+        : []),
+      {
+        title: "Models",
+        columns: ["Model", "Thinking"],
+        rows: rows.map((row) => ({
+          label: row.label,
+          keys: [row.keys.model, row.keys.thinking],
+        })),
+      },
     ],
   };
+}
+
+/**
+ * The branch new runs start from: the default worktree's, or `null` when
+ * none is set or it is detached, leaving the session's `HEAD`.
+ */
+export function defaultBase(
+  snapshot: WorktreeSnapshot | undefined,
+): string | null {
+  return (
+    snapshot?.entries.find((entry) => entry.path === snapshot.default)
+      ?.branch ?? null
+  );
 }
 
 /**

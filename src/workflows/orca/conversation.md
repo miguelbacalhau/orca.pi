@@ -35,7 +35,9 @@ provider/model and thinking choices, independent reviewer, integration and final
 checks, dependency setup/cleanup policy and limits. The per-stage models default to
 `defaults.models` in the context, the table the user chose with `/orca config`
 resolved against this session; propose that table without asking and change an entry
-only when the user asks. `defaults.modelFallbacks` names rows whose stored choice is
+only when the user asks. The base ref defaults to `defaults.baseRef`, the default
+worktree's branch; propose it the same way, and only when it is null establish the base
+with the user. `defaults.modelFallbacks` names rows whose stored choice is
 no longer available; mention them. The launch dialog remains the single binding
 approval of whatever table is sent. Preserve explicitly selected reviewers; do not
 substitute unavailable ones. Defaults: concurrency 2, two repair rounds, two total

@@ -5,7 +5,11 @@ import {
   createMenuComponent,
   type MenuOutcome,
 } from "../../../src/core/menu/component.ts";
-import type { MenuProperty } from "../../../src/core/menu/types.ts";
+import type {
+  MenuDefinition,
+  MenuProperty,
+} from "../../../src/core/menu/types.ts";
+import { pagesFor } from "../../../src/core/menu/values.ts";
 
 const ESC = "\u001b";
 const CTRL_C = "\u0003";
@@ -15,6 +19,8 @@ const DOWN = `${ESC}[B`;
 const LEFT = `${ESC}[D`;
 const RIGHT = `${ESC}[C`;
 const SPACE = " ";
+const TAB = "\t";
+const SHIFT_TAB = `${ESC}[Z`;
 
 /**
  * Like the picker's component tests, this needs no terminal: a `requestRender`
@@ -26,6 +32,7 @@ const SPACE = " ";
 const theme = {
   fg: (_c: string, t: string) => t,
   bold: (t: string) => t,
+  inverse: (t: string) => `[${t}]`,
 } as unknown as Theme;
 const tui = { requestRender: () => {} } as unknown as TUI;
 
@@ -62,7 +69,7 @@ function openMenu(options?: {
     tui,
     theme,
     title: "Demo settings",
-    properties,
+    pages: pagesFor({ title: "Demo settings", file: "demo", properties }),
     initialValues: options?.initialValues ?? { color: "green", sound: "on" },
     onChange: (key, value) => {
       changes.push([key, value]);
@@ -242,5 +249,159 @@ describe("createMenuComponent", () => {
     const { menu, outcomes } = openMenu();
     menu.handleInput?.(CTRL_C);
     expect(outcomes).toEqual([{ kind: "closed" }]);
+  });
+});
+
+/** Two tabs: a list holding `sound`, and a grid of color and size cells. */
+const size: MenuProperty = {
+  key: "size",
+  label: "Size",
+  options: [
+    { value: "s", label: "S" },
+    { value: "m", label: "M" },
+  ],
+  default: "s",
+};
+const shade: MenuProperty = { ...properties[0], key: "shade", label: "Shade" };
+const tabbed: MenuDefinition = {
+  title: "Tabbed",
+  file: "tabbed",
+  properties: [...properties, size, shade],
+  tabs: [
+    { title: "General", keys: ["sound"] },
+    {
+      title: "Grid",
+      columns: ["Color", "Size"],
+      rows: [
+        { label: "First", keys: ["color", "size"] },
+        { label: "Second", keys: ["shade"] },
+      ],
+    },
+  ],
+};
+
+function openTabbed(
+  onChange: (key: string, value: string) => void | Promise<void> = () => {},
+) {
+  const changes: Array<[string, string]> = [];
+  const outcomes: MenuOutcome[] = [];
+  const renders: number[] = [];
+  const menu = createMenuComponent({
+    tui: {
+      requestRender: () => renders.push(1),
+    } as unknown as TUI,
+    theme,
+    title: "Tabbed",
+    pages: pagesFor(tabbed),
+    initialValues: { sound: "on", color: "green", size: "s", shade: "red" },
+    onChange: (key, value) => {
+      changes.push([key, value]);
+      return onChange(key, value);
+    },
+    done: (outcome) => outcomes.push(outcome),
+  });
+  const view = () => menu.render(80).join("\n");
+  return { menu, changes, outcomes, renders, view };
+}
+
+describe("createMenuComponent tabs and grids", () => {
+  it("draws a tab bar and switches pages with tab and shift+tab", () => {
+    const { menu, view } = openTabbed();
+    expect(view()).toContain("General │ Grid");
+    expect(view()).toContain("Sound: on");
+    expect(view()).not.toContain("First");
+
+    menu.handleInput?.(TAB);
+    expect(view()).toContain("Color");
+    expect(view()).toMatch(/First\s+\[green\]\s+s/);
+    expect(view()).not.toContain("Sound: on");
+
+    menu.handleInput?.(SHIFT_TAB);
+    expect(view()).toContain("Sound: on");
+    menu.handleInput?.(SHIFT_TAB);
+    expect(view()).toContain("First");
+  });
+
+  it("moves between grid columns with ←→ and cycles only with space", () => {
+    const { menu, changes, view } = openTabbed();
+    menu.handleInput?.(TAB);
+    menu.handleInput?.(RIGHT);
+    expect(changes).toEqual([]);
+    expect(view()).toMatch(/green\s+\[s\]/);
+
+    menu.handleInput?.(SPACE);
+    expect(changes).toEqual([["size", "m"]]);
+    expect(view()).toContain("[m]");
+
+    // Clamped at the last column; a shorter row clamps the column too.
+    menu.handleInput?.(RIGHT);
+    menu.handleInput?.(DOWN);
+    menu.handleInput?.(SPACE);
+    expect(changes.at(-1)).toEqual(["shade", "green"]);
+    menu.handleInput?.(LEFT);
+    menu.handleInput?.(UP);
+    menu.handleInput?.(CR);
+    expect(view()).toContain("[x] Green");
+  });
+
+  it("keeps each tab's cursor across switches", () => {
+    const { menu, changes } = openTabbed();
+    menu.handleInput?.(TAB);
+    menu.handleInput?.(DOWN);
+    menu.handleInput?.(TAB);
+    menu.handleInput?.(TAB);
+    menu.handleInput?.(SPACE);
+    expect(changes).toEqual([["shade", "green"]]);
+  });
+
+  it("shows an asynchronous write once it lands and replays input queued meanwhile", async () => {
+    let land: () => void = () => {};
+    const { menu, changes, outcomes, renders, view } = openTabbed(
+      () =>
+        new Promise<void>((resolve) => {
+          land = resolve;
+        }),
+    );
+    menu.handleInput?.(CR);
+    menu.handleInput?.(DOWN);
+    menu.handleInput?.(CR);
+    expect(changes).toEqual([["sound", "off"]]);
+    expect(view()).toContain("[x] On");
+
+    // Queued, not applied to the drill view the write is about to leave.
+    menu.handleInput?.(SPACE);
+    menu.handleInput?.(ESC);
+    expect(changes).toHaveLength(1);
+    expect(outcomes).toEqual([]);
+
+    const before = renders.length;
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(renders.length).toBeGreaterThan(before);
+    expect(view()).not.toContain("[x]");
+    // The queued space started a second write, which holds the esc back.
+    expect(changes).toEqual([
+      ["sound", "off"],
+      ["sound", "on"],
+    ]);
+    expect(view()).toContain("Sound: off");
+    expect(outcomes).toEqual([]);
+
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view()).toContain("Sound: on");
+    expect(outcomes).toEqual([{ kind: "closed" }]);
+  });
+
+  it("reports a rejected asynchronous write as the single error outcome", async () => {
+    const boom = new Error("boom");
+    const { menu, outcomes, view } = openTabbed(() => Promise.reject(boom));
+    menu.handleInput?.(SPACE);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(outcomes).toEqual([{ kind: "error", error: boom }]);
+    expect(view()).toContain("Sound: on");
   });
 });

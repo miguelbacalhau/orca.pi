@@ -23,10 +23,11 @@ import {
   integrationGit,
   refreshWorktrees,
   switchToWorktree,
+  worktrees,
 } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
-import { availableModels, resolveModels } from "./config.ts";
+import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
   contentSchema,
   identifier,
@@ -224,6 +225,8 @@ export default function orcaExtension(
         // session; the launch dialog still pins whatever the interview sends.
         models: configured.models,
         modelFallbacks: configured.fallbacks,
+        // The default worktree's branch; null leaves the base to this session.
+        baseRef: defaultBase(worktrees.get()),
         concurrency: 2,
         repairRounds: 2,
         agentAttempts: 2,
@@ -564,7 +567,7 @@ export default function orcaExtension(
       const scope = new ExecutionScope(owner, signal);
       researchScopes.add(scope);
       const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
-      const branch = params.baseRef ?? "HEAD";
+      const branch = params.baseRef ?? defaultBase(worktrees.get()) ?? "HEAD";
       let commit = "";
       let detail = "";
       let status: "completed" | "failed" = "failed";

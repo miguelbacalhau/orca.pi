@@ -4,10 +4,13 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { setSetting } from "../../../src/core/menu/api.ts";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
   configDefinition,
   configDirectory,
+  defaultBase,
   defaultKeys,
+  defaultWorktreeKey,
   renderModels,
   resolveModels,
   stageKeys,
@@ -71,7 +74,7 @@ describe("configDefinition", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
 
-    expect(def.title).toBe("Orca models");
+    expect(def.title).toBe("Orca config");
     expect(def.file).toBe("orca");
     expect(def.directory).toBe(path.join(r.root, ".orca", "configs"));
     expect(def.properties.map((property) => property.key)).toEqual([
@@ -269,5 +272,91 @@ describe("renderModels", () => {
       "verify     fake/model · medium",
       "Ignored stored values no longer offered: review.model",
     ]);
+  });
+});
+
+describe("configDefinition layout", () => {
+  const snapshot = (defaultName?: string): WorktreeSnapshot => {
+    const entry = (name: string, branch?: string) => ({
+      path: `/r/${name}`,
+      name,
+      head: "abc",
+      branch,
+      locked: false,
+      lockedReason: undefined,
+    });
+    return {
+      root: "/r",
+      commonDir: "/r/repo.git",
+      active: "/r/main",
+      default: defaultName && `/r/${defaultName}`,
+      entries: [entry("main", "main"), entry("spike")],
+    };
+  };
+
+  it("is only the models grid without a worktree layout", () => {
+    const r = repo();
+    const def = configDefinition(ctx(r.worktree), r);
+    expect(def.tabs).toEqual([
+      {
+        title: "Models",
+        columns: ["Model", "Thinking"],
+        rows: [
+          { label: "Default", keys: ["default.model", "default.thinking"] },
+          ...stages.map((stage) => ({
+            label: stage.charAt(0).toUpperCase() + stage.slice(1),
+            keys: [`${stage}.model`, `${stage}.thinking`],
+          })),
+        ],
+      },
+    ]);
+  });
+
+  it("puts the default worktree on a General tab, written through the caller", async () => {
+    const r = repo();
+    const writes: Array<string | null> = [];
+    const def = configDefinition(ctx(r.worktree), r, {
+      snapshot: snapshot("main"),
+      write: async (name) => {
+        writes.push(name);
+      },
+    });
+    expect(def.tabs?.map((tab) => tab.title)).toEqual(["General", "Models"]);
+    const row = def.properties[0];
+    expect(row.key).toBe(defaultWorktreeKey);
+    expect(row.options.map((option) => option.value)).toEqual([
+      "main",
+      "spike",
+    ]);
+    expect(row.external?.value).toBe("main");
+    await row.external?.write("spike");
+    expect(writes).toEqual(["spike"]);
+  });
+
+  it("offers none only when no default is set, and writing it clears", async () => {
+    const r = repo();
+    const writes: Array<string | null> = [];
+    const def = configDefinition(ctx(r.worktree), r, {
+      snapshot: snapshot(),
+      write: async (name) => {
+        writes.push(name);
+      },
+    });
+    const row = def.properties[0];
+    expect(row.options.map((option) => option.value)).toEqual([
+      "none",
+      "main",
+      "spike",
+    ]);
+    expect(row.external?.value).toBe("none");
+    await row.external?.write("none");
+    expect(writes).toEqual([null]);
+  });
+
+  it("resolves the base to the default worktree's branch, or null", () => {
+    expect(defaultBase(snapshot("main"))).toBe("main");
+    expect(defaultBase(snapshot("spike"))).toBeNull();
+    expect(defaultBase(snapshot())).toBeNull();
+    expect(defaultBase(undefined)).toBeNull();
   });
 });

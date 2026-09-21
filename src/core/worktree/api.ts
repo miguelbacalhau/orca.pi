@@ -233,7 +233,11 @@ export async function commit(
 }
 
 export { reserveUnoccupiedTarget } from "./access.ts";
-export { locateRepo } from "./git.ts";
+export {
+  clearDefaultWorktree,
+  locateRepo,
+  setDefaultWorktree,
+} from "./git.ts";
 export type {
   CheckoutInspection,
   CheckoutReport,

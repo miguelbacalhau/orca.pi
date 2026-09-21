@@ -490,3 +490,47 @@ describe("setSetting", () => {
     );
   });
 });
+
+describe("external properties", () => {
+  const external = (writes: string[]): MenuDefinition => ({
+    ...def,
+    properties: [
+      def.properties[0],
+      {
+        ...def.properties[1],
+        external: {
+          value: "off",
+          write: async (value) => {
+            writes.push(value);
+          },
+        },
+      },
+    ],
+  });
+
+  it("shows the caller's value and hands a change to its write, not the file", async () => {
+    const cwd = makeTempDir();
+    const writes: string[] = [];
+    const { result, component, view } = await open(cwd, external(writes));
+    expect(view()).toContain("Sound: off");
+
+    component.handleInput?.(DOWN);
+    component.handleInput?.(RIGHT);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(writes).toEqual(["on"]);
+    expect(view()).toContain("Sound: on");
+    expect(storedSettings(cwd)).toBeUndefined();
+
+    component.handleInput?.(ESC);
+    await expect(result).resolves.toBeUndefined();
+  });
+
+  it("is refused by getSetting, storedSetting, and setSetting", () => {
+    const ctx = plainCtx(makeTempDir());
+    const definition = external([]);
+    const refusal = 'setting "sound" is external';
+    expect(() => getSetting(ctx, definition, "sound")).toThrow(refusal);
+    expect(() => storedSetting(ctx, definition, "sound")).toThrow(refusal);
+    expect(() => setSetting(ctx, definition, "sound", "on")).toThrow(refusal);
+  });
+});
