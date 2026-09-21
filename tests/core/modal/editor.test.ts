@@ -494,6 +494,27 @@ describe("normal mode", () => {
     expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
+  it("leaves the draft alone on backspace and the other editing keys", () => {
+    const { editor } = insertingEditor();
+    send(editor, "h", "i", ESC);
+
+    // Backspace, delete, ctrl+w, ctrl+u, ctrl+k, ctrl+y, undo, shift+enter.
+    send(
+      editor,
+      "\x7f",
+      "\x1b[3~",
+      "\x17",
+      "\x15",
+      "\x0b",
+      "\x19",
+      "\x1f",
+      "\x1b\r",
+      "\n",
+    );
+
+    expect(editor.getText()).toBe("hi");
+  });
+
   it("passes app chords through to the action loop", () => {
     const { editor } = createEditor();
     const cycleModel = vi.fn();
@@ -1099,7 +1120,7 @@ describe("wrapping a previously installed editor", () => {
     const { base, inputs } = recordingBase();
     const { editor } = createEditor(() => base);
 
-    send(editor, "x", PASTE, ENTER);
+    send(editor, "x", PASTE, "\x7f", ENTER);
 
     expect(inputs).toEqual([ENTER]);
   });

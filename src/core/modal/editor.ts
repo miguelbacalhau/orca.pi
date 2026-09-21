@@ -45,6 +45,29 @@ const BOX_WIDTH = 10;
  */
 const MIN_INPUT_WIDTH = 22;
 
+/**
+ * The stock editor's bindings normal mode lets through: submitting, moving,
+ * and recalling history. Everything else the stock editor binds edits the
+ * draft — backspace, the kill and yank family, undo, the many newline
+ * spellings — and editing belongs to insert mode.
+ */
+const NORMAL_STOCK_BINDINGS = [
+  "tui.input.submit",
+  "tui.input.copy",
+  "tui.editor.cursorUp",
+  "tui.editor.cursorDown",
+  "tui.editor.cursorLeft",
+  "tui.editor.cursorRight",
+  "tui.editor.cursorWordLeft",
+  "tui.editor.cursorWordRight",
+  "tui.editor.cursorLineStart",
+  "tui.editor.cursorLineEnd",
+  "tui.editor.pageUp",
+  "tui.editor.pageDown",
+  "tui.editor.historyPrevious",
+  "tui.editor.historyNext",
+] as const;
+
 /** A small horizontal gutter between the input and its border. */
 const MIN_INPUT_PADDING = 1;
 
@@ -669,6 +692,23 @@ class ModalEditor extends CustomEditor {
     return false;
   }
 
+  /**
+   * Normal mode's passthrough: app actions always run, but the stock editor
+   * sees only the bindings that leave the draft as it is. A bare `\n` matches
+   * the submit binding too, yet the stock editor reads it as a newline first,
+   * so the newline binding outranks the list.
+   */
+  private passthroughNormal(data: string): void {
+    if (
+      !this.kb.matches(data, "tui.input.newLine") &&
+      NORMAL_STOCK_BINDINGS.some((id) => this.kb.matches(data, id))
+    ) {
+      this.passthroughInput(data);
+      return;
+    }
+    this.handleAppAction(data);
+  }
+
   /** Hand `data` straight to the stock editor, past the app-action layer. */
   private forwardToStockEditor(data: string): void {
     if (this.base !== undefined) {
@@ -703,7 +743,7 @@ class ModalEditor extends CustomEditor {
       if (action.kind === "enter") {
         this.switchTo(action.mode);
       } else if (action.kind === "passthrough") {
-        this.passthroughInput(data);
+        this.passthroughNormal(data);
       }
       return;
     }
