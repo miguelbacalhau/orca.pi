@@ -2,7 +2,6 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   hyperlink,
   truncateToWidth,
-  visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import {
@@ -14,6 +13,17 @@ import {
   type ReviewThread,
   unresolvedThreads,
 } from "../../core/github/api.ts";
+import {
+  COLUMN_GAP,
+  columnWidths,
+  fill,
+  fitColumns,
+  grid,
+  padTo,
+  section,
+  shape,
+  windowed,
+} from "../../core/layout/api.ts";
 import type {
   WorktreeEntry,
   WorktreeSnapshot,
@@ -22,14 +32,12 @@ import type { GitPanel } from "./mode.ts";
 
 const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 /**
- * How far a crowded row may cut the name column, active marker included,
- * before the pull request gives up parts instead. A row with room is never cut.
+ * How far a crowded row may cut the name column, active marker included.
+ * A row with room is never cut.
  */
 const NAME_MAX = 24;
 /** How far a crowded row may cut the branch column; see `NAME_MAX`. */
 const BRANCH_MAX = 32;
-/** Columns between the grid's columns; the pull-request parts sit one apart. */
-const COLUMN_GAP = "  ";
 
 /** The open pull requests of the layout, joined to the local checkouts. */
 export interface PullRequestIndex {
@@ -42,22 +50,45 @@ export interface PullRequestIndex {
   ahead: ReadonlyMap<number, number>;
 }
 
+/** Which list the cursor is in. */
+export type Focus = "worktrees" | "prs";
+
 /** What the mode, rather than the world, decides about the drawing. */
 export interface PanelView {
-  focused: boolean;
+  focus?: Focus;
   selectedPath?: string;
+  /** The Pull requests list's selection, by number. */
+  selectedPr?: number;
   /**
    * Undefined until the first index lands — and forever when `gh`, auth, or
    * a GitHub `origin` is missing, which is exactly the promised
-   * degradation: the cells stay blank and the panel is the one it was.
+   * degradation: no Pull requests box, and the panel is the one it was.
    */
   prs?: PullRequestIndex;
-  /** A fetch is in flight, which is the only thing that draws a `…` cell. */
+  /** A fetch is in flight: the Pull requests box is up before its rows are. */
   prsPending?: boolean;
-  /** The subject row's pull request, warmed as the cursor settles. */
+  /** The subject pull request, warmed as the cursor settles. */
   detail?: PullRequestDetail;
   /** Whether the review keeps resolved and outdated threads, and bots. */
   showAll?: boolean;
+}
+
+/**
+ * The pull request a screen is about: the Pull requests selection while
+ * that list has focus, the selected worktree's while Worktrees has it, and
+ * the active checkout's otherwise.
+ */
+export function subjectPullRequest(
+  snapshot: WorktreeSnapshot | undefined,
+  view: PanelView,
+): PullRequest | undefined {
+  if (view.focus === "prs") {
+    return view.prs?.prs.find((pr) => pr.number === view.selectedPr);
+  }
+  const path =
+    view.focus === "worktrees" ? view.selectedPath : snapshot?.active;
+  const entry = snapshot?.entries.find((candidate) => candidate.path === path);
+  return entry === undefined ? undefined : pullRequestOf(view.prs, entry);
 }
 
 /**
@@ -72,16 +103,6 @@ export function pullRequestOf(
   return entry.branch === undefined || index === undefined
     ? undefined
     : pullRequestFor(index.prs, entry.branch);
-}
-
-/**
- * Keep ANSI sequences and graphemes intact, and pad by terminal columns. A
- * row may carry an OSC 8 hyperlink, whose escape occupies no columns at
- * all, so nothing here is ever sized through `String.length`.
- */
-function padTo(text: string, width: number): string {
-  const clipped = truncateToWidth(text, Math.max(0, width), "");
-  return clipped + " ".repeat(Math.max(0, width - visibleWidth(clipped)));
 }
 
 function statusLine(line: string, theme: Theme): string {
@@ -149,97 +170,39 @@ function decisionWord(pr: PullRequest): string {
 }
 
 /**
- * One row's pull-request parts, each styled and unpadded: the number, the
- * verdict, and the review decision. The number is an OSC 8 hyperlink, which
- * pi maps to a click in the fullscreen TUI and the terminal itself handles
- * inline — either way it costs no columns. A draft renders its number dim
- * rather than in accent, so "not finished" reads without a word for it.
+ * The open pull requests as a grid: number, check verdict, review decision,
+ * and last the branch, which is the one the box may clip. The number is an
+ * OSC 8 hyperlink, which pi maps to a click in the fullscreen TUI and the
+ * terminal itself handles inline — either way it costs no columns. A draft
+ * renders its number dim rather than in accent, so "not finished" reads
+ * without a word for it.
  *
- * When the checkout is ahead of the pull request head the verdict is
- * replaced by a dim `↑n`: a green tick beside unpushed commits would be a
- * lie about which tree was tested.
+ * When a checkout is ahead of the pull request head the verdict is replaced
+ * by a dim `↑n`: a green tick beside unpushed commits would be a lie about
+ * which tree was tested.
  */
-function prParts(
-  pr: PullRequest,
-  ahead: number | undefined,
+function pullRequestRows(
+  index: PullRequestIndex,
+  selected: number,
   theme: Theme,
-): [string, string, string] {
-  const number = theme.fg(
-    pr.isDraft ? "dim" : "accent",
-    hyperlink(`#${pr.number}`, pr.url),
-  );
-  const verdict =
-    ahead === undefined || ahead === 0
-      ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
-      : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`);
-  const word = decisionWord(pr);
-  const decision = word === "" ? "" : theme.fg(decisionColor(pr), word);
-  return [number, verdict, decision];
-}
-
-/**
- * Pad a cell by terminal columns without clipping it, so a hyperlink's
- * escapes are never cut through.
- */
-function padCell(cell: string, width: number): string {
-  return cell + " ".repeat(Math.max(0, width - visibleWidth(cell)));
-}
-
-/** The widest cell in a column. */
-function columnWidth(cells: string[]): number {
-  return cells.reduce(
-    (widest, cell) => Math.max(widest, visibleWidth(cell)),
-    0,
-  );
-}
-
-/**
- * A section owns all of its styling, including its selected row. Given a
- * `height` it is exactly that tall: rows past it are clipped, missing ones
- * are blank.
- */
-function section(
-  title: string,
-  rows: string[],
-  width: number,
-  theme: Theme,
-  focused = false,
-  selected = -1,
-  height = rows.length + 2,
 ): string[] {
-  const inner = Math.max(0, width - 2);
-  const border = (text: string) =>
-    theme.fg(focused ? "borderAccent" : "borderMuted", text);
-  const label = truncateToWidth(` ${title} `, inner, "");
-  const lines = [
-    border("┌") +
-      theme.fg("mdHeading", label) +
-      border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
-  ];
-  for (let index = 0; index < height - 2; index++) {
-    const row = padTo(` ${rows[index] ?? ""}`, inner);
-    lines.push(
-      border("│") +
-        (index === selected ? theme.inverse(row) : row) +
-        border("│"),
-    );
-  }
-  lines.push(border(`└${"─".repeat(inner)}┘`));
-  return lines.map((line) => padTo(line, width));
-}
-
-/** Exactly `height` rows of `width` columns: blank rows added, extra ones cut. */
-function fill(lines: string[], width: number, height: number): string[] {
-  const out = lines
-    .slice(0, Math.max(0, height))
-    .map((line) => padTo(line, width));
-  while (out.length < height) out.push(" ".repeat(width));
-  return out;
-}
-
-/** The screen's shape, normalised once per render. */
-function shape(width: number, height: number): [number, number] {
-  return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];
+  return grid(
+    index.prs.map((pr, row) => {
+      const ahead = index.ahead.get(pr.number);
+      const word = decisionWord(pr);
+      return [
+        `${row === selected ? "›" : " "} ${theme.fg(
+          pr.isDraft ? "dim" : "accent",
+          hyperlink(`#${pr.number}`, pr.url),
+        )}`,
+        ahead === undefined || ahead === 0
+          ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
+          : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`),
+        word === "" ? "" : theme.fg(decisionColor(pr), word),
+        theme.fg("accent", pr.branch),
+      ];
+    }),
+  );
 }
 
 /** The loading and unsupported states every screen shares, or nothing. */
@@ -250,43 +213,13 @@ function placeholder(panel: GitPanel | undefined): string | undefined {
 }
 
 /**
- * Column widths summing to at most `room`: each column's full width when
- * they fit, otherwise the widest cut first, none below its cap. Undefined
- * when even the caps do not fit.
- */
-function fitColumns(
-  full: number[],
-  caps: number[],
-  room: number,
-): number[] | undefined {
-  const widths = [...full];
-  let excess = widths.reduce((sum, w) => sum + w, 0) - room;
-  while (excess > 0) {
-    let widest = -1;
-    widths.forEach((w, i) => {
-      if (w > (caps[i] ?? 0) && (widest < 0 || w > (widths[widest] ?? 0)))
-        widest = i;
-    });
-    if (widest < 0) return undefined;
-    widths[widest] = (widths[widest] ?? 0) - 1;
-    excess--;
-  }
-  return widths;
-}
-
-/**
- * The worktree rows as a grid: name and active marker, branch, then — when
- * the index has one and the box has room — the pull request's number,
- * verdict, and decision, each in its own column. `rowWidth` is what a row
- * can fill inside its box. Names and branches keep their full width while
- * everything fits; when it does not, they are cut — the wider first, never
- * below their caps — before the pull-request columns degrade together,
- * decision first, then verdict, then all of them, so every row shows the
- * same parts.
+ * The worktree rows as a grid: name and active marker, then branch.
+ * `rowWidth` is what a row can fill inside its box. Both keep their full
+ * width while they fit; when they do not, they are cut — the wider first,
+ * never below their caps — and the box clips what is left.
  */
 function worktreeRows(
   snapshot: WorktreeSnapshot,
-  view: PanelView,
   selected: number,
   rowWidth: number,
   theme: Theme,
@@ -295,71 +228,34 @@ function worktreeRows(
   const marker = (entry: WorktreeEntry) =>
     entry.path === snapshot.active ? " *" : "";
   const branchText = (entry: WorktreeEntry) => entry.branch ?? "(detached)";
-  const fullName = columnWidth(entries.map((e) => e.name + marker(e)));
-  const fullBranch = columnWidth(entries.map(branchText));
-
-  const prs = entries.map((entry): [string, string, string] | undefined => {
-    const pr = pullRequestOf(view.prs, entry);
-    if (pr !== undefined)
-      return prParts(pr, view.prs?.ahead.get(pr.number), theme);
-    return view.prsPending === true && entry.branch !== undefined
-      ? [theme.fg("dim", "…"), "", ""]
-      : undefined;
-  });
-  const drawn = prs.filter((parts) => parts !== undefined);
-  const widths = [0, 1, 2].map((part) =>
-    columnWidth(drawn.map((parts) => parts[part])),
+  const full = columnWidths(
+    entries.map((entry) => [entry.name + marker(entry), branchText(entry)]),
   );
-  // The richest pull request that fits beside the local columns cut at
-  // most to their caps, dropping a part nobody has; failing all of them,
-  // the caps, and the box clips what is left.
-  let parts = 0;
-  let nameWidth = Math.min(fullName, NAME_MAX);
-  let branchWidth = Math.min(fullBranch, BRANCH_MAX);
-  for (let count = 3; count >= 0; count--) {
-    if (count > 0 && (widths[count - 1] ?? 0) === 0) continue;
-    const pr =
-      count === 0
-        ? 0
-        : widths.slice(0, count).reduce((sum, w) => sum + w + 1, -1) +
-          COLUMN_GAP.length;
-    const fit = fitColumns(
-      [fullName, fullBranch],
-      [NAME_MAX, BRANCH_MAX],
-      rowWidth - 2 - COLUMN_GAP.length - pr,
-    );
-    if (fit !== undefined) {
-      [nameWidth, branchWidth] = fit;
-      parts = count;
-      break;
-    }
-  }
+  const [nameWidth = 0, branchWidth = 0] = fitColumns(
+    full,
+    [NAME_MAX, BRANCH_MAX],
+    rowWidth - 2 - COLUMN_GAP.length,
+  ) ?? [NAME_MAX, BRANCH_MAX];
 
-  return entries.map((entry, index) => {
-    const mark = marker(entry);
-    const name = truncateToWidth(
-      entry.name,
-      Math.max(0, nameWidth - mark.length),
-      "…",
-    );
-    const nameCell =
-      theme.fg("text", name) +
-      (mark === "" ? "" : ` ${theme.fg("success", "*")}`);
-    const branch = truncateToWidth(branchText(entry), branchWidth, "…");
-    const branchCell = theme.fg(
-      entry.branch === undefined ? "dim" : "accent",
-      branch,
-    );
-    let row = `${index === selected ? "›" : " "} ${padCell(nameCell, nameWidth)}${COLUMN_GAP}${padCell(branchCell, branchWidth)}`;
-    const cells = prs[index];
-    if (parts > 0 && cells !== undefined) {
-      row += `${COLUMN_GAP}${cells
-        .slice(0, parts)
-        .map((cell, part) => padCell(cell, widths[part] ?? 0))
-        .join(" ")}`;
-    }
-    return row.trimEnd();
-  });
+  return grid(
+    entries.map((entry, index) => {
+      const mark = marker(entry);
+      const name = truncateToWidth(
+        entry.name,
+        Math.max(0, nameWidth - mark.length),
+        "…",
+      );
+      return [
+        `${index === selected ? "›" : " "} ${theme.fg("text", name)}${
+          mark === "" ? "" : ` ${theme.fg("success", "*")}`
+        }`,
+        theme.fg(
+          entry.branch === undefined ? "dim" : "accent",
+          truncateToWidth(branchText(entry), branchWidth, "…"),
+        ),
+      ];
+    }),
+  );
 }
 
 /** One review thread: where it is, who opened it, what they said. */
@@ -468,10 +364,11 @@ function reviewRows(
 }
 
 /**
- * The root screen: worktrees on the left for the whole height; on the
- * right the Status box, up to half the column and saying how many lines
- * it left out, with the Log box taking the rest. Exactly `height` rows of
- * `width` columns. Pure, so it is unit-tested on fixed panels.
+ * The root screen: on the left the worktrees, and under them — once GitHub
+ * answers — the open pull requests, up to half the column; on the right the
+ * Status box, up to half the column and saying how many lines it left out,
+ * with the Log box taking the rest. Exactly `height` rows of `width`
+ * columns. Pure, so it is unit-tested on fixed panels.
  */
 export function renderOverview(
   panel: GitPanel | undefined,
@@ -489,22 +386,22 @@ export function renderOverview(
 
   // The gap row between the boxes, then at most half the rest for status,
   // never less than one line of it.
-  const statusMax = Math.max(3, Math.floor((height - 1) / 2));
+  const halfMax = Math.max(3, Math.floor((height - 1) / 2));
   let status: string[];
   if (snapshot.active === undefined) {
     status = [theme.fg("dim", "(no active checkout)")];
   } else if (panel.status.length === 0) {
     status = [theme.fg("dim", "clean")];
-  } else if (panel.status.length <= statusMax - 2) {
+  } else if (panel.status.length <= halfMax - 2) {
     status = panel.status.map((line) => statusLine(line, theme));
   } else {
-    const shown = Math.max(0, statusMax - 3);
+    const shown = Math.max(0, halfMax - 3);
     status = panel.status
       .slice(0, shown)
       .map((line) => statusLine(line, theme));
     status.push(theme.fg("dim", `… ${panel.status.length - shown} more`));
   }
-  const statusHeight = Math.min(status.length + 2, statusMax);
+  const statusHeight = Math.min(status.length + 2, halfMax);
   const logHeight = height - 1 - statusHeight;
   const log =
     snapshot.active === undefined
@@ -512,9 +409,11 @@ export function renderOverview(
       : panel.log.length === 0
         ? [theme.fg("dim", "(no commits)")]
         : panel.log.map((line) => logLine(line, theme));
-  const selected = view.focused
-    ? snapshot.entries.findIndex((entry) => entry.path === view.selectedPath)
-    : -1;
+  const selected =
+    view.focus === "worktrees"
+      ? snapshot.entries.findIndex((entry) => entry.path === view.selectedPath)
+      : -1;
+  const highlight = (row: string) => theme.inverse(row);
 
   // Retain two columns even at narrow widths; each box clips its own content.
   const gap = width >= 5 ? 1 : 0;
@@ -522,32 +421,60 @@ export function renderOverview(
   const rightWidth = width - gap - leftWidth;
   const worktrees = worktreeRows(
     snapshot,
-    view,
     selected,
     Math.max(0, leftWidth - 3),
     theme,
   );
   if (worktrees.length === 0) worktrees.push(theme.fg("dim", "(no worktrees)"));
 
+  // Without GitHub there is no box at all; with it the box is as tall as
+  // its rows, up to half the column, windowed around the cursor.
+  let pullRequests: string[] = [];
+  if (view.prs !== undefined || view.prsPending === true) {
+    const cursor =
+      view.focus === "prs" && view.prs !== undefined
+        ? view.prs.prs.findIndex((pr) => pr.number === view.selectedPr)
+        : -1;
+    const all =
+      view.prs === undefined
+        ? [theme.fg("dim", "…")]
+        : view.prs.prs.length === 0
+          ? [theme.fg("dim", "(no open pull requests)")]
+          : pullRequestRows(view.prs, cursor, theme);
+    const prHeight = Math.min(all.length + 2, halfMax);
+    const shown = windowed(all, cursor, prHeight - 2, (count) =>
+      theme.fg("dim", `… ${count} more`),
+    );
+    pullRequests = [
+      padTo("", leftWidth),
+      ...section("Pull requests", shown.rows, leftWidth, theme, {
+        focused: view.focus === "prs",
+        selected: shown.selected,
+        height: prHeight,
+        highlight,
+      }),
+    ];
+  }
+
   const right = fill(
     [
-      ...section("Status", status, rightWidth, theme, false, -1, statusHeight),
+      ...section("Status", status, rightWidth, theme, { height: statusHeight }),
       padTo("", rightWidth),
-      ...section("Log", log, rightWidth, theme, false, -1, logHeight),
+      ...section("Log", log, rightWidth, theme, { height: logHeight }),
     ],
     rightWidth,
     height,
   );
   const left = fill(
-    section(
-      "Worktrees",
-      worktrees,
-      leftWidth,
-      theme,
-      view.focused,
-      selected,
-      height,
-    ),
+    [
+      ...section("Worktrees", worktrees, leftWidth, theme, {
+        focused: view.focus === "worktrees",
+        selected,
+        height: height - pullRequests.length,
+        highlight,
+      }),
+      ...pullRequests,
+    ],
     leftWidth,
     height,
   );
@@ -557,9 +484,8 @@ export function renderOverview(
 }
 
 /**
- * The review screen: the subject row's pull request, the selection when a
- * row is focused and the active checkout otherwise, filling the screen
- * with its unresolved threads.
+ * The review screen: the subject pull request — see `subjectPullRequest` —
+ * filling the screen with its unresolved threads.
  */
 export function renderReview(
   panel: GitPanel | undefined,
@@ -573,22 +499,19 @@ export function renderReview(
   if (state !== undefined) return fill([state], width, height);
   const snapshot = panel?.snapshot;
   if (snapshot === undefined) return fill([], width, height);
-  const subjectEntry = view.focused
-    ? snapshot.entries.find((entry) => entry.path === view.selectedPath)
-    : snapshot.entries.find((entry) => entry.path === snapshot.active);
-  const subject =
-    subjectEntry === undefined
-      ? undefined
-      : pullRequestOf(view.prs, subjectEntry);
   return fill(
     section(
       "Pull request",
-      reviewRows(view, subject, Math.max(0, width - 3), height - 2, theme),
+      reviewRows(
+        view,
+        subjectPullRequest(snapshot, view),
+        Math.max(0, width - 3),
+        height - 2,
+        theme,
+      ),
       width,
       theme,
-      false,
-      -1,
-      height,
+      { height },
     ),
     width,
     height,

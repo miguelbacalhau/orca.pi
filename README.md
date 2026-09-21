@@ -36,9 +36,11 @@ auth, or a GitHub `origin` is missing.
 checkout's status and as much of its log as fits on the right, with the mode box and the input
 staying at the bottom. `w` focuses the worktree list; `j`/`k` move; Enter switches; `d` sets
 default, `x` removes, `m` merges the selection into the active checkout; `a` adds, `c` commits,
-`r` refreshes. With GitHub reachable each row ends with its pull request number, check verdict,
-and review decision, and `v` opens the selected pull request's review: its unresolved threads
-filling the screen (`A` includes resolved and bot threads, `o` opens it in the browser, `p`
+`r` refreshes. With GitHub reachable a Pull requests box under the worktrees lists every open
+pull request: its number, check verdict, review decision, and branch. The number is a link, so
+clicking it opens the pull request; `tab` moves between the two lists, and Enter on a pull
+request — or `o` anywhere — opens it in the browser. `v` opens the selected pull request's
+review, its unresolved threads filling the screen (`A` includes resolved and bot threads, `p`
 refetches). `esc` pops the review, clears focus, then leaves.
 
 **Subagents.** `/agents` lists every child agent the extension has spawned and tails its
@@ -129,8 +131,8 @@ and a tool failure rendered by the generic result renderer is distinguished only
 ## How it is built
 
 Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub, subagents,
-footer, and the pure libraries behind them: picker, menu, command, state, workflow, execution,
-scheduler, integration), one workflow under `workflows/orca`, its subagent definitions under
+footer, and the pure libraries behind them: picker, menu, layout, command, state, workflow,
+execution, scheduler, integration), one workflow under `workflows/orca`, its subagent definitions under
 `agents/`, and two modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
 is discovered at runtime, and each module is consumed only through its `api.ts`. The rules are
 in `AGENTS.md`. Tests live under `tests/`, mirroring the source tree.

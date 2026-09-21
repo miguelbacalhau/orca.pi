@@ -21,18 +21,22 @@ import {
   worktrees,
 } from "../../core/worktree/api.ts";
 import {
+  type Focus,
+  type PanelView,
   type PullRequestIndex,
-  pullRequestOf,
   renderOverview,
   renderReview,
+  subjectPullRequest,
 } from "./panel.ts";
 
 export {
+  type Focus,
   type PanelView,
   type PullRequestIndex,
   pullRequestOf,
   renderOverview,
   renderReview,
+  subjectPullRequest,
 } from "./panel.ts";
 
 /** How many commits are read for the log; the screen shows as many as fit. */
@@ -212,8 +216,9 @@ export function createGitMode(
   getHost: () => GitModeHost = gitModeHost,
 ): ModeDefinition & { screens: ScreenStack; reset(): void } {
   let panel: GitPanel | undefined;
-  let focused = false;
+  let focus: Focus | undefined;
   let selectedPath: string | undefined;
+  let selectedPr: number | undefined;
   let request = 0;
   let prs: PullRequestIndex | undefined;
   let prsPending = false;
@@ -237,8 +242,9 @@ export function createGitMode(
     request++;
     cancelWarm();
     panel = undefined;
-    focused = false;
+    focus = undefined;
     selectedPath = undefined;
+    selectedPr = undefined;
     prs = undefined;
     prsPending = false;
     detail = undefined;
@@ -256,32 +262,24 @@ export function createGitMode(
 
   const entries = () => panel?.snapshot?.entries ?? [];
   const highlighted = () =>
-    focused
+    focus === "worktrees"
       ? entries().find((entry) => entry.path === selectedPath)
       : undefined;
-  /** The row the review describes: the selection, else the active checkout. */
-  const subject = () =>
-    highlighted() ??
-    (focused
-      ? undefined
-      : entries().find((entry) => entry.path === panel?.snapshot?.active));
-  const subjectPr = () => {
-    const entry = subject();
-    return entry === undefined ? undefined : pullRequestOf(prs, entry);
-  };
-  const activeName = () => {
-    const active = panel?.snapshot?.active;
-    return active === undefined ? undefined : path.basename(active);
-  };
-  const view = () => ({
-    focused,
+  const view = (): PanelView => ({
+    focus,
     selectedPath,
+    selectedPr,
     prs,
     prsPending,
     detail,
     showAll,
   });
-
+  /** The pull request `v` and `o` act on; see `subjectPullRequest`. */
+  const subjectPr = () => subjectPullRequest(panel?.snapshot, view());
+  const activeName = () => {
+    const active = panel?.snapshot?.active;
+    return active === undefined ? undefined : path.basename(active);
+  };
   /**
    * Warms the subject row's detail, debounced unless `immediate`, and
    * cancelling whatever was in flight. A detail that lands for a row the
@@ -342,6 +340,14 @@ export function createGitMode(
         prs = next;
         prsPending = false;
         detail = undefined;
+        // A pull request that closed under the cursor hands it to the first.
+        if (
+          focus === "prs" &&
+          !next?.prs.some((pr) => pr.number === selectedPr)
+        ) {
+          selectedPr = next?.prs[0]?.number;
+          if (selectedPr === undefined) focus = undefined;
+        }
         mode.requestRender();
         warm(mode);
       })
@@ -350,6 +356,8 @@ export function createGitMode(
         prs = undefined;
         prsPending = false;
         detail = undefined;
+        if (focus === "prs") focus = undefined;
+        selectedPr = undefined;
         mode.requestRender();
       });
   };
@@ -397,7 +405,7 @@ export function createGitMode(
       showAll = !showAll;
       mode.requestRender();
     } else if (data === "o") {
-      // The keyboard path to the same place the row's OSC 8 link goes,
+      // The keyboard path to the same place the number's OSC 8 link goes,
       // for terminals that swallow the escape rather than linking it.
       const pr = subjectPr();
       if (pr !== undefined) act(`/pr #${pr.number} web`, mode);
@@ -422,17 +430,20 @@ export function createGitMode(
 
   const overview = (): Screen => ({
     onEscape(mode) {
-      if (!focused) return false;
-      focused = false;
+      if (focus === undefined) return false;
+      focus = undefined;
       selectedPath = undefined;
+      selectedPr = undefined;
       mode.requestRender();
       warm(mode);
       return true;
     },
     handleInput(data, mode) {
       const rows = entries();
+      const open = prs?.prs ?? [];
       if (data === "w") {
-        focused = true;
+        focus = "worktrees";
+        selectedPr = undefined;
         selectedPath =
           rows.find((entry) => entry.path === panel?.snapshot?.active)?.path ??
           rows[0]?.path;
@@ -440,18 +451,46 @@ export function createGitMode(
         warm(mode);
         return;
       }
+      if (matchesKey(data, "tab")) {
+        // Into the other list, starting on the pull request the worktree
+        // selection — or the active checkout — already pointed at.
+        if (focus === "prs") {
+          focus = "worktrees";
+          const branch = open.find((pr) => pr.number === selectedPr)?.branch;
+          selectedPr = undefined;
+          selectedPath =
+            rows.find((entry) => entry.branch === branch)?.path ??
+            rows.find((entry) => entry.path === panel?.snapshot?.active)
+              ?.path ??
+            rows[0]?.path;
+        } else if (open.length > 0) {
+          selectedPr = (subjectPr() ?? open[0])?.number;
+          focus = "prs";
+          selectedPath = undefined;
+        } else {
+          return;
+        }
+        mode.requestRender();
+        warm(mode);
+        return;
+      }
       const down = data === "j" || matchesKey(data, "down");
       const up = data === "k" || matchesKey(data, "up");
       if (down || up) {
-        if (!focused || rows.length === 0) return;
-        const cursor = rows.findIndex((entry) => entry.path === selectedPath);
+        const count = focus === "prs" ? open.length : rows.length;
+        if (focus === undefined || count === 0) return;
+        const cursor =
+          focus === "prs"
+            ? open.findIndex((pr) => pr.number === selectedPr)
+            : rows.findIndex((entry) => entry.path === selectedPath);
         const next =
           cursor < 0
             ? down
               ? 0
-              : rows.length - 1
-            : (cursor + (down ? 1 : -1) + rows.length) % rows.length;
-        selectedPath = rows[next]?.path;
+              : count - 1
+            : (cursor + (down ? 1 : -1) + count) % count;
+        if (focus === "prs") selectedPr = open[next]?.number;
+        else selectedPath = rows[next]?.path;
         mode.requestRender();
         warm(mode);
         return;
@@ -475,6 +514,14 @@ export function createGitMode(
             getHost().dispatch(`/worktree add ${name}`);
           }
         });
+        return;
+      }
+      if (focus === "prs") {
+        // Selecting a pull request opens it, as clicking its number does.
+        const pr = subjectPr();
+        if (pr !== undefined && matchesKey(data, "enter")) {
+          act(`/pr #${pr.number} web`, mode);
+        }
         return;
       }
       const entry = highlighted();

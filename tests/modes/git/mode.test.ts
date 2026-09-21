@@ -363,24 +363,78 @@ describe("pull requests", () => {
     await settle();
   };
   const row = (t: ReturnType<typeof setup>, name: string) =>
-    stripTerminalSequences(
-      t.def
-        .renderScreen?.(100, 40, theme)
-        .find((line) => line.includes(` ${name}`)) ?? "",
-    );
+    t.def
+      .renderScreen?.(100, 40, theme)
+      .map(stripTerminalSequences)
+      .find((line) => line.includes(` ${name}`)) ?? "";
 
-  it("lays the index over the rows once it lands, and again on p", async () => {
+  it("lists the index under the worktrees once it lands, and again on p", async () => {
     const t = setup(prIndex());
     await open(t);
-    expect(row(t, "feature-x")).toContain("#128 ✓ approved");
-    expect(row(t, "main")).not.toContain("#");
+    expect(row(t, "#128")).toContain("#128  ✓  approved  feature-x");
+    expect(row(t, "feature-x *")).not.toContain("#");
     expect(t.readPullRequests).toHaveBeenCalledExactlyOnceWith({
       force: false,
     });
     t.send("p");
     expect(t.readPullRequests).toHaveBeenLastCalledWith({ force: true });
     await settle();
-    expect(row(t, "feature-x")).toContain("#128");
+    expect(row(t, "#128")).toContain("feature-x");
+  });
+
+  it("moves between the lists on tab, and opens the selected pull request on Enter", async () => {
+    const t = setup({
+      prs: [
+        { ...index().prs[0], number: 9, branch: "someone/else" },
+        ...prIndex().prs,
+      ] as PullRequestIndex["prs"],
+      ahead: new Map([[128, 0]]),
+    });
+    await open(t);
+    // Tab lands on the pull request the active checkout already pointed at.
+    t.send("\t");
+    expect(row(t, "#128")).toContain("› #128");
+    expect(row(t, "feature-x *")).not.toContain("›");
+    t.send("k");
+    expect(row(t, "#9")).toContain("› #9");
+    // Worktree verbs mean nothing here.
+    t.send("x");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    // Tab back selects the worktree on the pull request's branch, else active.
+    t.send("j");
+    t.send("\t");
+    expect(row(t, "feature-x *")).toContain("›");
+    expect(row(t, "#128")).not.toContain("›");
+    t.send("\t");
+    t.send("k");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #9 web");
+    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
+  });
+
+  it("reviews the selected pull request, checked out or not, and Escape clears the focus", async () => {
+    const t = setup(index(0, { number: 9, branch: "someone/else" }));
+    await open(t);
+    t.send("v");
+    expect(t.def.screens.depth).toBe(1);
+    t.send("\t");
+    t.send("v");
+    await settle();
+    expect(t.def.screens.depth).toBe(2);
+    expect(t.readDetail.mock.calls.at(-1)?.[0]).toBe(9);
+    expect(t.render()).toContain("#9 feat: add auth");
+    t.def.onEscape?.(t.mode);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(row(t, "#9")).not.toContain("›");
+  });
+
+  it("does not take the focus with nothing to list", async () => {
+    const t = setup(undefined);
+    await open(t);
+    t.send("\t");
+    t.send("\r");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
   it("stays exactly as it was when GitHub is unavailable", async () => {
@@ -399,7 +453,8 @@ describe("pull requests", () => {
     async (outcome) => {
       const t = setup(prIndex());
       await open(t);
-      expect(row(t, "feature-x")).toContain("#128");
+      t.send("\t");
+      expect(row(t, "#128")).toContain("› #128");
       // GitHub went away between refreshes: the panel must fall back to what
       // it renders without the feature, not keep last minute's columns beside
       // this minute's local rows.
@@ -409,7 +464,10 @@ describe("pull requests", () => {
         t.readPullRequests.mockRejectedValueOnce(new Error("connection reset"));
       t.send("p");
       await settle();
-      expect(row(t, "feature-x")).not.toContain("#128");
+      expect(t.render()).not.toContain("#128");
+      expect(t.render()).not.toContain("Pull requests");
+      // The focus went with the list: Escape leaves rather than clearing it.
+      expect(t.def.onEscape?.(t.mode)).toBe(false);
       expect(t.notify).not.toHaveBeenCalled();
     },
   );
@@ -431,7 +489,7 @@ describe("pull requests", () => {
     release[0]?.(undefined);
     await settle();
     // The stale `undefined` must not wipe the newer index.
-    expect(row(t, "feature-x")).toContain("#128");
+    expect(row(t, "#128")).toContain("feature-x");
   });
 
   it("fires nothing after the mode is left mid-read", async () => {

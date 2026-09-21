@@ -46,7 +46,7 @@ const panel: GitPanel = {
   status: [" M a.ts", "?? notes.md"],
   log: ["abc1234 first commit", "def5678 second commit"],
 };
-const overview = { focused: false };
+const overview = {};
 /** The screen is a fixed 40 rows unless a test is about its height. */
 const HEIGHT = 40;
 const renderPanel = (
@@ -86,7 +86,7 @@ describe("git sections", () => {
     const { theme, fg, inverse } = themeWithSpies(true);
     const lines = renderPanel(
       panel,
-      { focused: true, selectedPath: "/r/feature" },
+      { focus: "worktrees", selectedPath: "/r/feature" },
       100,
       theme,
     );
@@ -214,9 +214,9 @@ describe("git sections", () => {
       };
       const views: PanelView[] = [
         overview,
-        { focused: true, selectedPath: "/r/feature", prs: index() },
+        { focus: "worktrees", selectedPath: "/r/feature", prs: index() },
         {
-          focused: true,
+          focus: "worktrees",
           selectedPath: "/r/feature",
           prs: index(),
           detail: detail({
@@ -249,7 +249,7 @@ describe("git sections", () => {
       };
       const lines = renderPanel(
         unicode,
-        { focused: true, selectedPath: "/r/main" },
+        { focus: "worktrees", selectedPath: "/r/main" },
         width,
         theme,
       );
@@ -270,39 +270,108 @@ describe("git sections", () => {
   );
 });
 
-describe("the pull-request cell", () => {
+describe("the Pull requests box", () => {
+  const lines = (view: PanelView, width = 100, over = panel) =>
+    renderPanel(over, view, width, themeWithSpies().theme).map(
+      stripTerminalSequences,
+    );
   /** The row as the terminal shows it, with the link escapes taken out. */
-  const row = (view: PanelView, width: number, name = "feature") => {
-    const { theme } = themeWithSpies();
-    return stripTerminalSequences(
-      renderPanel(panel, view, width, theme).find((line) =>
-        line.includes(` ${name}`),
-      ) ?? "",
-    );
-  };
+  const row = (view: PanelView, text: string, width = 100) =>
+    lines(view, width).find((line) => line.includes(text)) ?? "";
 
-  it("is blank with no index, a dim ellipsis while one is in flight", () => {
-    expect(row(overview, 100)).not.toContain("#");
-    expect(row({ ...overview, prsPending: true }, 100)).toContain("…");
-    // The worktree with no pull request never gets a placeholder once the
-    // index has landed.
-    expect(row({ ...overview, prs: index() }, 100, "main")).not.toContain("#");
-    expect(row({ ...overview, prs: index() }, 100, "main")).not.toContain("…");
+  it("is absent without GitHub, and up before its rows while a fetch is in flight", () => {
+    expect(lines(overview).join("\n")).not.toContain("Pull requests");
+    const pending = lines({ ...overview, prsPending: true });
+    expect(pending.join("\n")).toContain("Pull requests");
+    expect(pending.join("\n")).toContain("…");
+    expect(lines({ prs: { prs: [], ahead: new Map() } }).join("\n")).toContain(
+      "(no open pull requests)",
+    );
   });
 
-  it("shows the number and verdict, and the decision when the width allows", () => {
-    expect(row({ ...overview, prs: index() }, 100)).toContain(
-      "#128 ✓ approved",
-    );
-    const narrow = row({ ...overview, prs: index() }, 70);
-    expect(narrow).toContain("#128 ✓");
-    expect(narrow).not.toContain("approved");
-    // Below four columns the cell is dropped, not stubbed.
-    expect(row({ ...overview, prs: index() }, 60)).not.toContain("#");
+  it("sits under Worktrees, as tall as its rows, and leaves the worktree rows alone", () => {
+    const drawn = lines({ ...overview, prs: index() });
+    const title = drawn.findIndex((line) => line.includes("Pull requests"));
+    expect(title).toBe(HEIGHT - 3);
+    expect(drawn[title - 1]?.slice(0, 40).trim()).toBe("");
+    expect(drawn[title - 2]).toMatch(/^└/);
+    expect(row({ ...overview, prs: index() }, " feature ")).not.toContain("#");
+    expect(drawn.every((line) => visibleWidth(line) === 100)).toBe(true);
   });
 
-  it("lines every row up in columns, cutting names and branches only when crowded", () => {
-    const { theme } = themeWithSpies();
+  it("shows number, verdict, decision, and branch at every width, clipping only the branch", () => {
+    expect(row({ ...overview, prs: index() }, "#128")).toContain(
+      "#128  ✓  approved  feature/x",
+    );
+    expect(row({ ...overview, prs: index() }, "#128", 70)).toContain(
+      "#128  ✓  approved  feature",
+    );
+  });
+
+  it("lines the parts up in columns and drops one nobody has", () => {
+    const prs: PanelView["prs"] = {
+      prs: [
+        { ...pullRequest, number: 7, branch: "fix/y", checks: "failing" },
+        pullRequest,
+      ],
+      ahead: new Map(),
+    };
+    const seven = row({ ...overview, prs }, "#7");
+    const other = row({ ...overview, prs }, "#128");
+    expect(seven).toContain("#7    ✗  approved  fix/y");
+    expect(other).toContain("#128  ✓  approved  feature/x");
+    expect(seven.indexOf("✗")).toBe(other.indexOf("✓"));
+
+    const undecided = index(0, { reviewDecision: undefined });
+    expect(row({ ...overview, prs: undecided }, "#128")).toContain(
+      "#128  ✓  feature/x",
+    );
+  });
+
+  it("lists pull requests no worktree has checked out", () => {
+    const prs = index(0, { number: 9, branch: "someone/else" });
+    expect(row({ ...overview, prs }, "#9")).toContain("someone/else");
+  });
+
+  it("replaces the verdict with an ahead marker when the head is unpushed", () => {
+    expect(row({ ...overview, prs: index(2) }, "#128")).toContain("#128  ↑2");
+    expect(row({ ...overview, prs: index(-1) }, "#128")).toContain("#128  ↑?");
+  });
+
+  it("takes the focus and the selection, leaving Worktrees without either", () => {
+    const { theme, fg, inverse } = themeWithSpies();
+    const drawn = renderPanel(
+      panel,
+      { focus: "prs", selectedPr: 128, prs: index() },
+      100,
+      theme,
+    ).map(stripTerminalSequences);
+    expect(drawn.find((line) => line.includes("#128"))).toContain("› #128");
+    expect(inverse).toHaveBeenCalledTimes(1);
+    expect(inverse.mock.calls[0]?.[0]).toContain("#128");
+    expect(
+      fg.mock.calls.filter(([role]) => role === "borderAccent").length,
+    ).toBeGreaterThan(0);
+    expect(drawn.find((line) => line.includes(" main"))).not.toContain("›");
+  });
+
+  it("takes at most half the column, windowed around the cursor", () => {
+    const many: PanelView["prs"] = {
+      prs: Array.from({ length: 30 }, (_, i) => ({
+        ...pullRequest,
+        number: i + 1,
+        branch: `b/${i + 1}`,
+      })),
+      ahead: new Map(),
+    };
+    const drawn = lines({ focus: "prs", selectedPr: 20, prs: many }, 100);
+    const title = drawn.findIndex((line) => line.includes("Pull requests"));
+    expect(HEIGHT - title).toBe(Math.floor((HEIGHT - 1) / 2));
+    expect(drawn.join("\n")).toContain("› #20");
+    expect(drawn.filter((line) => /… \d+ more/.test(line)).length).toBe(2);
+  });
+
+  it("cuts a crowded worktree row, the wider column first, never below its cap", () => {
     const entry = panel.snapshot?.entries[1];
     if (entry === undefined) throw new Error("fixture");
     const wide: GitPanel = {
@@ -311,7 +380,6 @@ describe("the pull-request cell", () => {
         ...(panel.snapshot as NonNullable<GitPanel["snapshot"]>),
         entries: [
           ...(panel.snapshot?.entries ?? []),
-          { ...entry, path: "/r/fix", name: "fix", branch: "fix/y" },
           {
             ...entry,
             path: "/r/long",
@@ -322,69 +390,32 @@ describe("the pull-request cell", () => {
         ],
       },
     };
-    const prs: PanelView["prs"] = {
-      prs: [
-        { ...pullRequest, number: 7, branch: "fix/y", checks: "failing" },
-        pullRequest,
-      ],
-      ahead: new Map(),
-    };
     const render = (width: number) => {
-      const lines = renderPanel(wide, { ...overview, prs }, width, theme).map(
-        stripTerminalSequences,
-      );
-      return ["main", "feature", "fix", "a-very", "spike"].map(
-        (name) => lines.find((l) => l.includes(` ${name}`)) ?? "",
+      const drawn = lines(overview, width, wide);
+      return ["main", "feature", "a-very", "spike"].map(
+        (name) => drawn.find((l) => l.includes(` ${name}`)) ?? "",
       );
     };
     // With room, nothing is cut.
-    const roomy = render(300)[3];
+    const roomy = render(300)[2];
     expect(roomy).toContain("a-very-long-worktree-name-indeed  ");
     expect(roomy).toContain(
       "someone/an-extremely-long-branch-name-for-a-feature",
     );
-    // Crowded, the wider column gives up just enough for the pull request.
-    const crowded = render(200)[3];
+    // Crowded, the wider column gives up just enough.
+    const crowded = render(164)[2];
     expect(crowded).toContain("a-very-long-worktree-name-indeed  ");
     expect(crowded).toContain("someone/an-extremely-long-branch-name-…");
-    // Cramped, the branch stops at its cap, the name gives up the rest, and
-    // the decision goes.
-    const cramped = render(160);
-    expect(cramped[3]).toContain("a-very-long-worktree-name-in…");
-    expect(cramped[3]).toContain("someone/an-extremely-long-branc…");
-    expect(cramped[1]).toContain("#128 ✓");
-    expect(cramped.join("\n")).not.toContain("approved");
+    // Cramped, the branch stops at its cap and the name gives up the rest.
+    const cramped = render(141)[2];
+    expect(cramped).toContain("a-very-long-worktree-name-i…");
+    expect(cramped).toContain("someone/an-extremely-long-branc…");
 
-    const rows = render(200);
     // Branches start in one column, even where they match the name.
-    const branchAt = rows.map((row, i) =>
-      row.indexOf(
-        ["main", "feature/x", "fix/y", "someone/", "(detached)"][i] ?? "",
-        6,
-      ),
+    const branchAt = render(164).map((line, i) =>
+      line.indexOf(["main", "feature/x", "someone/", "(detached)"][i] ?? "", 6),
     );
     expect(new Set(branchAt).size).toBe(1);
-    // Pull-request numbers, verdicts, and decisions share their columns.
-    expect(rows[1]?.indexOf("#128")).toBe(rows[2]?.indexOf("#7"));
-    expect(rows[1]?.indexOf("✓")).toBe(rows[2]?.indexOf("✗"));
-    expect(rows[1]).toContain("#128 ✓ approved");
-    expect(rows[2]).toContain("#7   ✗ approved");
-    expect(rows[0]).not.toContain("#");
-  });
-
-  it("drops the decision on every row when one row's does not fit", () => {
-    const lines = renderPanel(
-      panel,
-      { ...overview, prs: index() },
-      70,
-      themeWithSpies().theme,
-    ).map(stripTerminalSequences);
-    expect(lines.join("\n")).not.toContain("approved");
-  });
-
-  it("replaces the verdict with an ahead marker when the head is unpushed", () => {
-    expect(row({ ...overview, prs: index(2) }, 100)).toContain("#128 ↑2");
-    expect(row({ ...overview, prs: index(-1) }, 100)).toContain("#128 ↑?");
   });
 
   it("wraps the number in an OSC 8 hyperlink and dims a draft", () => {
@@ -404,7 +435,7 @@ describe("the pull-request cell", () => {
 
 describe("the review screen", () => {
   const banded: PanelView = {
-    focused: true,
+    focus: "worktrees",
     selectedPath: "/r/feature",
     prs: index(),
   };
@@ -442,17 +473,15 @@ describe("the review screen", () => {
 
   it("describes the active checkout when nothing is selected", () => {
     // `main` is active and has no pull request.
-    expect(
-      review(panel, { focused: false, prs: index() }).join("\n"),
-    ).toContain("No pull request for this worktree");
+    expect(review(panel, { prs: index() }).join("\n")).toContain(
+      "No pull request for this worktree",
+    );
     const active = {
       ...panel,
       snapshot: { ...panel.snapshot, active: "/r/feature" },
     } as GitPanel;
     expect(
-      review(active, { focused: false, prs: index(), detail: detail() }).join(
-        "\n",
-      ),
+      review(active, { prs: index(), detail: detail() }).join("\n"),
     ).toContain("#128 feat: add auth");
   });
 
