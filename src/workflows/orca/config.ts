@@ -27,8 +27,20 @@ export const INHERIT = "inherit";
 /** The default row's default: take the parent session's value. */
 export const SESSION = "session";
 
-/** The two settings keys of one stage. */
-export function stageKeys(stage: Stage): { model: string; thinking: string } {
+/**
+ * Agents outside the run contract that still take a configured model: a
+ * row each in `/orca config`, after the stages. Never part of `stages`,
+ * which is the run contract itself (launch validation, model probes, the
+ * stage-agent map).
+ */
+export const toolRows = ["doctor"] as const;
+export type ToolRow = (typeof toolRows)[number];
+
+/** The two settings keys of one stage or tool row. */
+export function stageKeys(stage: Stage | ToolRow): {
+  model: string;
+  thinking: string;
+} {
   return { model: `${stage}.model`, thinking: `${stage}.thinking` };
 }
 /** The two settings keys every stage inherits from. */
@@ -161,7 +173,7 @@ export function configDefinition(
   };
   const rows = [
     { label: "Default", keys: defaultKeys, fallback: session },
-    ...stages.map((stage) => ({
+    ...[...stages, ...toolRows].map((stage) => ({
       label: capitalize(stage),
       keys: stageKeys(stage),
       fallback: inherit,
@@ -217,7 +229,10 @@ export interface StageModel {
 export type StageModels = Record<Stage, StageModel>;
 
 export interface ResolvedModels {
+  /** One choice per run stage: exactly the shape a run contract pins. */
   models: StageModels;
+  /** One choice per tool row, kept apart so it never leaks into a run contract. */
+  tools: Record<ToolRow, StageModel>;
   /** Rows whose stored value was no longer an option and so fell back. */
   fallbacks: string[];
 }
@@ -253,22 +268,23 @@ export function resolveModels(
       isThinking(sessionThinking) ? sessionThinking : null,
     ) as Thinking | null,
   };
+  const row = (stage: Stage | ToolRow): StageModel => {
+    const keys = stageKeys(stage);
+    const model = read(keys.model);
+    const thinking = read(keys.thinking);
+    return {
+      model: model === INHERIT ? defaults.model : model,
+      thinking:
+        thinking === INHERIT ? defaults.thinking : (thinking as Thinking),
+    };
+  };
   const models = Object.fromEntries(
-    stages.map((stage): [Stage, StageModel] => {
-      const keys = stageKeys(stage);
-      const model = read(keys.model);
-      const thinking = read(keys.thinking);
-      return [
-        stage,
-        {
-          model: model === INHERIT ? defaults.model : model,
-          thinking:
-            thinking === INHERIT ? defaults.thinking : (thinking as Thinking),
-        },
-      ];
-    }),
+    stages.map((stage): [Stage, StageModel] => [stage, row(stage)]),
   ) as StageModels;
-  return { models, fallbacks };
+  const tools = Object.fromEntries(
+    toolRows.map((tool): [ToolRow, StageModel] => [tool, row(tool)]),
+  ) as Record<ToolRow, StageModel>;
+  return { models, tools, fallbacks };
 }
 
 function fromSession<T extends string>(
@@ -283,14 +299,23 @@ export function isThinking(value: unknown): value is Thinking {
 }
 
 /**
- * The resolved table as `/orca config` prints it: one line per stage, then
- * the rows that fell back, if any.
+ * The resolved table as `/orca config` prints it: one line per stage and
+ * tool row, then the rows that fell back, if any.
  */
 export function renderModels(resolved: ResolvedModels): string {
-  const width = Math.max(...stages.map((stage) => stage.length));
-  const lines = stages.map((stage) => {
-    const { model, thinking } = resolved.models[stage];
-    return `${stage.padEnd(width)}  ${model ?? "(no session model)"} · ${thinking ?? "(no session thinking)"}`;
+  const rows: Array<[string, StageModel]> = [
+    ...stages.map((stage): [string, StageModel] => [
+      stage,
+      resolved.models[stage],
+    ]),
+    ...toolRows.map((tool): [string, StageModel] => [
+      tool,
+      resolved.tools[tool],
+    ]),
+  ];
+  const width = Math.max(...rows.map(([name]) => name.length));
+  const lines = rows.map(([name, { model, thinking }]) => {
+    return `${name.padEnd(width)}  ${model ?? "(no session model)"} · ${thinking ?? "(no session thinking)"}`;
   });
   if (resolved.fallbacks.length)
     lines.push(

@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
+import { doctorAgent } from "../../agents/doctor.ts";
 import { implementAgent } from "../../agents/implement.ts";
 import { planAgent } from "../../agents/plan.ts";
 import { reconcileAgent } from "../../agents/reconcile.ts";
@@ -15,7 +16,10 @@ import {
 } from "../../core/subagents/api.ts";
 import type { Stage } from "./contracts.ts";
 
-const agents: Record<Stage, AgentDefinition> = {
+/** A run stage, or an agent outside the run contract that the stage runner also spawns. */
+export type AgentKind = Stage | "doctor";
+
+const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
   spec: specAgent,
   plan: planAgent,
@@ -24,10 +28,11 @@ const agents: Record<Stage, AgentDefinition> = {
   review: reviewAgent,
   repair: repairAgent,
   verify: verifyAgent,
+  doctor: doctorAgent,
 };
 
 export interface AgentRequest<T extends TSchema = TSchema> {
-  stage: Stage;
+  stage: AgentKind;
   prompt: string;
   schema: T;
   options: SpawnOptions;

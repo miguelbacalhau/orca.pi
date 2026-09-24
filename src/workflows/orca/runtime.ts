@@ -3,6 +3,13 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { ManualRecovery } from "../../core/execution/api.ts";
+import {
+  type Arrival,
+  placeSecrets,
+  provisionWarning,
+  provisionWorktree,
+  removeSecrets,
+} from "../../core/provision/api.ts";
 import type { WorkflowContext } from "../../core/workflow/api.ts";
 import { type Exec, integrationGit } from "../../core/worktree/api.ts";
 import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
@@ -35,6 +42,8 @@ export function worktreeName(
 export class Runtime {
   readonly git;
   readonly identity: string;
+  /** Provisioning failures not yet told to a stage agent, by worktree. */
+  private readonly provisioning = new Map<string, string>();
   stageFinished(key: string): boolean {
     return events(this.manifest.directory).some(
       (e) =>
@@ -90,6 +99,10 @@ export class Runtime {
           input,
           async () => {
             event(m.directory, "stage", { key, stage, cwd });
+            // The first stage after a failed provisioning hears about it: it
+            // may be the agent that fixes the build.
+            const provisioning = this.provisioning.get(cwd);
+            this.provisioning.delete(cwd);
             const value = validate(
               schema,
               await this.agent({
@@ -98,6 +111,7 @@ export class Runtime {
                 prompt: JSON.stringify({
                   brief: m.brief.content,
                   ...{ context },
+                  ...(provisioning ? { provisioning } : {}),
                 }),
                 options: {
                   prompt: "",
@@ -155,10 +169,100 @@ export class Runtime {
   branch(key: string): string {
     return `${this.manifest.targetRef.replace(/^refs\/heads\//, "")}-${key}`;
   }
+  /**
+   * Creates (or, on resume, finds) the run worktree for `key` and
+   * provisions it: `created` when this call added it, `reused` when the
+   * durable step already had it. Provisioning happens on every call, so a
+   * resumed worktree is brought up to date before its next stage.
+   */
   async snapshot(
     key: string,
     commit: string,
     branch?: string,
+  ): Promise<string> {
+    let created = false;
+    const cwd = await this.checkout(key, commit, branch, () => {
+      created = true;
+    });
+    await this.provision(key, cwd, created ? "created" : "reused");
+    return cwd;
+  }
+  /**
+   * Places `.orca/secrets/` and runs `.orca/setup` in `cwd`. Advisory: the
+   * outcome is journaled as a `provision` event, and a failure becomes a
+   * `Provisioning:` line in the next stage prompt for that worktree.
+   */
+  async provision(key: string, cwd: string, arrival: Arrival): Promise<void> {
+    const result = await provisionWorktree(
+      this.wf.pi,
+      this.manifest.root,
+      cwd,
+      arrival,
+      {
+        secrets: true,
+        signal: this.wf.signal,
+        onSpawn: (child) =>
+          this.wf.scope?.registerChild(
+            { id: `provision/${key}`, pid: child.pid },
+            { kill: child.kill, drain: () => child.exited },
+          ),
+      },
+    );
+    let warning = provisionWarning(result);
+    // A fresh tree must stay clean: an unverified script that rewrites a
+    // lockfile or leaves untracked output breaks the commit and integration
+    // checks later, so say so now. A reused tree may hold work in progress.
+    if (arrival !== "reused" && result.setup.outcome !== "absent") {
+      const dirty = await this.git
+        .run(["status", "--porcelain", "--untracked-files=all"], cwd)
+        .catch(() => "");
+      if (dirty !== "")
+        warning = `${warning ?? "Provisioning: ok"}; it left the tree dirty (run /orca doctor): ${dirty.split("\n").slice(0, 5).join(", ")}`;
+    }
+    if (warning) this.provisioning.set(cwd, warning);
+    else this.provisioning.delete(cwd);
+    if (
+      result.setup.outcome === "absent" &&
+      !result.secrets?.length &&
+      !warning
+    )
+      return;
+    event(this.manifest.directory, "provision", {
+      key,
+      cwd,
+      arrival,
+      outcome: result.setup.outcome,
+      stamped: result.setup.stamped ?? null,
+      rc: result.setup.rc ?? null,
+      seconds: result.setup.seconds ?? null,
+      secrets: result.secrets ?? [],
+      warning: warning ?? null,
+    });
+  }
+  /**
+   * Runs `body` with this run's secret links stripped from `cwd`, and places
+   * them again afterwards: for a stage that reads adversarial content and
+   * needs no credentials.
+   */
+  async withoutSecrets<T>(cwd: string, body: () => Promise<T>): Promise<T> {
+    removeSecrets(this.manifest.root, cwd);
+    try {
+      return await body();
+    } finally {
+      await placeSecrets(this.wf.pi, this.manifest.root, cwd).catch(
+        (error: unknown) =>
+          event(this.manifest.directory, "cleanup-error", {
+            cwd,
+            error: `secrets placement failed: ${String(error)}`,
+          }),
+      );
+    }
+  }
+  private async checkout(
+    key: string,
+    commit: string,
+    branch: string | undefined,
+    onCreated: () => void,
   ): Promise<string> {
     const directory = this.worktreePath(key);
     return this.wf.step(
@@ -241,6 +345,7 @@ export class Runtime {
           commit: head,
           branch: branch ?? null,
         });
+        onCreated();
         return directory;
       },
     );

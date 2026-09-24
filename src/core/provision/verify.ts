@@ -1,0 +1,147 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { type Exec, integrationGit } from "../worktree/api.ts";
+import { placeSecrets, type SecretResult } from "./secrets.ts";
+import {
+  resolveTrunk,
+  runEnvelope,
+  SETUP_TIMEOUT_MS,
+  TAIL_BYTES,
+} from "./setup.ts";
+
+/** What one verification proved, produced by this code rather than reported by an agent. */
+export interface Verification {
+  /** The candidate's exit status; 124 when it hit the cap. */
+  rc: number;
+  /** The check's exit status; undefined when there was none or the candidate failed. */
+  checkRc: number | undefined;
+  /** Whether the tree was still clean afterwards: no untracked output, tracked bytes unchanged. */
+  clean: boolean;
+  /** Paths `git status` reported afterwards, when it was not clean. */
+  dirty: string[];
+  /** The candidate's wall clock; the check's time is deliberately not in it. */
+  seconds: number;
+  /** The last 4 KB of both runs' output. */
+  tail: string;
+  /** Whether the throwaway worktree is gone. */
+  removed: boolean;
+  worktree: string;
+  secrets: SecretResult[];
+  /** The rev the worktree was created at. */
+  trunk: string;
+}
+
+export interface VerifyOptions {
+  /** The repo's own build or typecheck command, run with bash after a successful candidate. */
+  check?: string | null;
+  trunk?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/** Whether a verification is the evidence an install needs. */
+export function verified(result: Verification): boolean {
+  return (
+    result.rc === 0 &&
+    (result.checkRc === undefined || result.checkRc === 0) &&
+    result.clean
+  );
+}
+
+/**
+ * Proves `candidate` the way a real arrival would run it: a detached
+ * throwaway worktree `<root>/orca-doctor-<id>` at the trunk tip, secrets
+ * placed, the candidate run with `ORCA_ARRIVAL=created` under the
+ * envelope, then `check`, then an assertion that the tree is still clean
+ * (`git status --porcelain --untracked-files=all` empty and tracked bytes
+ * unchanged), so a script that rewrites a lockfile or leaves untracked
+ * output fails here instead of breaking integration later. The worktree is
+ * removed on failure too.
+ */
+export async function verifySetup(
+  exec: Exec,
+  root: string,
+  candidate: string,
+  options: VerifyOptions = {},
+): Promise<Verification> {
+  const rev = await resolveTrunk(exec, root, options.trunk);
+  if (rev === undefined)
+    throw new Error("the repository has no commit to verify at");
+  const worktree = path.join(root, `orca-doctor-${randomUUID().slice(0, 8)}`);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
+  const git = integrationGit(exec, root);
+  const cap = options.timeoutMs ?? SETUP_TIMEOUT_MS;
+  const environment = {
+    ORCA_WORKTREE: worktree,
+    ORCA_REPO_ROOT: root,
+    ORCA_ARRIVAL: "created",
+  };
+  try {
+    await git.run(["worktree", "add", "--detach", worktree, rev]);
+    let result: Omit<Verification, "removed">;
+    try {
+      const secrets = await placeSecrets(exec, root, worktree);
+      const bytes = await git.trackedDigest(worktree);
+      // The candidate lives outside the worktree, so it is not untracked output.
+      const script = path.join(scratch, "candidate");
+      fs.writeFileSync(script, candidate);
+      const run = await runEnvelope([script], {
+        cwd: worktree,
+        env: environment,
+        timeoutMs: cap,
+        signal: options.signal,
+      });
+      let checkRc: number | undefined;
+      let tail = run.tail;
+      if (options.check && run.rc === 0) {
+        const check = await runEnvelope(["-c", options.check], {
+          cwd: worktree,
+          env: environment,
+          timeoutMs: cap,
+          signal: options.signal,
+        });
+        checkRc = check.rc;
+        tail = `${tail}${check.tail}`.slice(-TAIL_BYTES);
+      }
+      const status = await git.run(
+        ["status", "--porcelain", "--untracked-files=all"],
+        worktree,
+      );
+      const dirty = status === "" ? [] : status.split("\n");
+      const unchanged = (await git.trackedDigest(worktree)) === bytes;
+      result = {
+        rc: run.rc,
+        checkRc,
+        clean: dirty.length === 0 && unchanged,
+        dirty: unchanged ? dirty : [...dirty, "(tracked bytes changed)"],
+        seconds: run.seconds,
+        tail,
+        worktree,
+        secrets,
+        trunk: rev,
+      };
+    } finally {
+      await removeThrowaway(exec, root, worktree);
+    }
+    return { ...result, removed: !fs.existsSync(worktree) };
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** `git worktree remove --force`, then by hand and a prune when that did not converge. */
+async function removeThrowaway(
+  exec: Exec,
+  root: string,
+  worktree: string,
+): Promise<void> {
+  await exec.exec("git", ["worktree", "remove", "--force", worktree], {
+    cwd: root,
+  });
+  if (fs.existsSync(worktree)) {
+    fs.rmSync(worktree, { recursive: true, force: true });
+    await exec.exec("git", ["worktree", "prune"], { cwd: root });
+  }
+}

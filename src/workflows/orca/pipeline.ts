@@ -337,24 +337,31 @@ export async function reviewAndCommit(
         },
       ));
     const checks = snapshot.checks;
+    const diff = recorded
+      ? ""
+      : await runtime.git.run(["diff", "--cached", parent], cwd);
+    // The independent review reads adversarial content and needs no
+    // credentials: it runs with this run's secret links stripped.
     const review = recorded
       ? { findings: recorded.findings }
-      : await runtime.stage(
-          "review",
-          `${key}/review/round-${round}`,
-          cwd,
-          {
-            spec,
-            item,
-            plan,
-            previous,
-            parent,
-            tree: snapshot.tree,
-            bytes: snapshot.bytes,
-            checks,
-            diff: await runtime.git.run(["diff", "--cached", parent], cwd),
-          },
-          reviewSchema,
+      : await runtime.withoutSecrets(cwd, () =>
+          runtime.stage(
+            "review",
+            `${key}/review/round-${round}`,
+            cwd,
+            {
+              spec,
+              item,
+              plan,
+              previous,
+              parent,
+              tree: snapshot.tree,
+              bytes: snapshot.bytes,
+              checks,
+              diff,
+            },
+            reviewSchema,
+          ),
         );
     if (!recorded) {
       if (
@@ -526,6 +533,12 @@ export async function publish(
             checks: integrationChecks(runtime),
             store,
             signal: runtime.wf.signal,
+            provision: (candidate) =>
+              runtime.provision(
+                `integration/${operationId}`,
+                candidate,
+                "integrate",
+              ),
           });
     if (result.status === "integrated") {
       const delivery = { item: key, source: current, receipt: result.receipt };

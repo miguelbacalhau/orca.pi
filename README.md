@@ -78,11 +78,16 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   Implementation, integration, and verification failures are terminal.
 - `/orca archive` hides a drained run and clears selection, keeping its reports, journals, and
   worktrees. Completion never archives automatically.
+- `/orca init` sets a repository up for Orca: it checks the layout (pointing at
+  `/worktree init` outside it), shows the worktree provisioning state, and offers the doctor's
+  deep pass. `/orca doctor` does the same diagnosis at any later time. See
+  [Worktree provisioning](#worktree-provisioning).
 - `/orca config` opens a tabbed menu (`tab` switches). General sets the default worktree, the
   same setting as `/worktree default`; new runs branch from its branch unless the interview
   is told otherwise. Models is a grid of model and thinking level per stage (`←→` pick the
   column, `space` cycles), also settable as
-  `/orca config <stage>|all|default <provider/id> [<thinking>]`. The table lives in
+  `/orca config <stage>|doctor|all|default <provider/id> [<thinking>]`. The doctor row is not
+  a run stage: it picks the model `/orca doctor` runs on. The table lives in
   `<root>/.orca/configs/orca.json`, shared by every worktree, and is only the interview's
   proposal: a run pins the models its launch dialog approved.
 
@@ -108,6 +113,39 @@ Prefer dependency and output directories outside the tree; changes to tracked fi
 untracked files fail verification. Do not check out or register the run's `feature/<slug>`
 branch elsewhere until the run has drained. Each stage runs a fresh Pi child with pinned models
 and a restricted tool set; that is not an operating-system sandbox.
+
+**Worktree provisioning.** `git worktree add` materializes tracked files only, so a new
+worktree has no dependencies and none of the untracked `.env`s. Two files beside the bare
+repository close that gap; they are shared with the Claude orca plugin, so one approved script
+and one secrets tree serve both tools:
+
+- `<root>/.orca/secrets/` is a mirror tree you fill: a file's path inside it is its destination
+  inside every worktree (`.orca/secrets/apps/api/.env` → `<worktree>/apps/api/.env`). Each file
+  is placed as a relative symlink, and only where `git check-ignore` says the destination is
+  ignored; an existing file or someone else's symlink is never overwritten.
+- `<root>/.orca/setup` is a machine-local script, never committed, run as `bash .orca/setup`
+  with cwd = the worktree, stdin closed, a 900-second cap that kills the whole process group,
+  and `ORCA_WORKTREE`, `ORCA_REPO_ROOT`, and `ORCA_ARRIVAL` (`created`, `reused`, or
+  `integrate`) set. It must be idempotent and cheap when warm, safe with several copies running
+  at once, free of servers, watchers, fixed ports, shared-database migrations, and prompts, and
+  it must leave tracked files byte-identical and `git status` clean: no lockfile rewrites, only
+  ignored outputs.
+
+Secrets are placed first and the script runs second, after every `worktree add`: `/worktree add`
+and `/worktree init`, every run worktree, and each integration candidate. Research and
+investigation snapshots get the script but no secrets, and an item's review runs with its
+secret links stripped. Provisioning is advisory: a failure is a warning, a `provision` event in
+the run's journal, and a `Provisioning:` line in the next agent's prompt, never a failed run. The
+launch dialog says whether the script is current, and warns when it is absent, hand-written, or
+drifted from the lockfiles and manifests it was derived from.
+
+`/orca doctor` derives the script. A read-only agent reads the repository's own evidence (an
+existing setup script, the devcontainer, CI, lockfiles, the README), and the extension proves
+each candidate in a throwaway worktree at the trunk tip: install, the repo's build or typecheck,
+and a clean-tree check, with at most two repair rounds. Only a verified candidate is offered, as
+a diff against the installed script, and only your approval writes `.orca/setup` with its
+provenance header. The doctor never writes into `.orca/secrets/`; its report names the files the
+install expects.
 
 **Cancellation and recovery.** The controller lives in the Pi session: switching, forking,
 reloading, or quitting cancels and drains owned work, and a drained interruption resumes from

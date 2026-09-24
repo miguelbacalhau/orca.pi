@@ -16,6 +16,10 @@ import {
 import { registerPullRequestContext } from "../../core/github/api.ts";
 import { registerSlashAlias } from "../../core/modal/api.ts";
 import {
+  provisionWarning,
+  provisionWorktree,
+} from "../../core/provision/api.ts";
+import {
   registerAgentStorage,
   withExecutionScope,
 } from "../../core/subagents/api.ts";
@@ -45,6 +49,7 @@ import {
   renderReport,
   reportSchema,
 } from "./controller.ts";
+import { provisioningSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
 import {
   bindHandoffs,
@@ -101,6 +106,7 @@ export function renderLaunch(
   brief: Brief,
   options: RunOptions,
   baseCommit: string,
+  provisioning?: string,
 ): { summary: string; details: string } {
   const c = brief.content;
   const research =
@@ -125,15 +131,17 @@ export function renderLaunch(
     `- **Base:** ${base} → \`feature/${options.slug}\`\n` +
     `- **Checks:** ${count(options.checks.length, "check")}, ${count(options.finalChecks.length, "final check")}\n` +
     `- **Mode:** ${c.checkpoint} · ${c.doubtRule} · concurrency ${options.concurrency}\n` +
-    `- **Research:** ${research}\n\n` +
-    `${LAUNCH_TERMS}\n`;
+    `- **Research:** ${research}\n` +
+    (provisioning ? `- ${provisioning}\n` : "") +
+    `\n${LAUNCH_TERMS}\n`;
   const details =
     `${renderBrief(brief)}\n## Launch settings\n\n` +
     `- Base: ${base}\n- Deliverable: \`feature/${options.slug}\`\n` +
     `- Concurrency ${options.concurrency} · repair rounds ${options.repairRounds} · agent attempts ${options.agentAttempts} · publication attempts ${options.publicationAttempts}\n` +
     `- Environment: ${options.environmentPolicy}\n` +
-    `- Research: ${research}\n\n` +
-    `### Models\n\n${Object.entries(options.models)
+    `- Research: ${research}\n` +
+    (provisioning ? `- ${provisioning}\n` : "") +
+    `\n### Models\n\n${Object.entries(options.models)
       .map(
         ([stage, m]) => `- ${stage}: \`${m.model}\` · thinking ${m.thinking}`,
       )
@@ -233,11 +241,14 @@ export default function orcaExtension(
   const unregister = registerAgentStorage(() => {
     const repo = currentRepo;
     if (!repo) return [];
-    return ["preparations", "briefs", "runs"].flatMap((kind) =>
-      directories(path.join(repo.storage, kind)).map((key) =>
-        path.join(repo.storage, kind, key, "agents"),
+    return [
+      ...["preparations", "briefs", "runs"].flatMap((kind) =>
+        directories(path.join(repo.storage, kind)).map((key) =>
+          path.join(repo.storage, kind, key, "agents"),
+        ),
       ),
-    );
+      path.join(repo.storage, "doctor", "agents"),
+    ];
   });
   const unregisterContext = registerPullRequestContext(
     orcaPullRequestContext(pi),
@@ -441,6 +452,16 @@ export default function orcaExtension(
     loadContext,
     discussResolution,
     enterLaunchedRun,
+    doctor: (ctx, mode) =>
+      runDoctor(
+        ctx,
+        {
+          pi,
+          agent: deps.agent ?? stageRunner(ctx),
+          scopes: researchScopes,
+        },
+        mode,
+      ),
     availableModels: () => (currentCtx ? availableModels(currentCtx) : []),
   });
   pi.registerCommand(orca.name, {
@@ -450,7 +471,8 @@ export default function orcaExtension(
   });
   registerSlashAlias(pi, {
     name: "orca",
-    description: "Orca: :orca [new|list|status|retry|archive|config] …",
+    description:
+      "Orca: :orca [new|list|status|retry|archive|init|doctor|config] …",
   });
   pi.registerTool({
     name: "orca_run",
@@ -637,6 +659,27 @@ export default function orcaExtension(
         ).resolve(branch);
         event(directory, "research-intent", { cwd, branch, commit });
         await git.run(["worktree", "add", "--detach", cwd, commit]);
+        // A read-only agent gets the dependencies but, least privilege, no secrets.
+        const provisioning = provisionWarning(
+          await provisionWorktree(
+            { exec: scopedExec(scope) },
+            repo.root,
+            cwd,
+            "created",
+            {
+              secrets: false,
+              signal: scope.signal,
+              onSpawn: (child) =>
+                scope.registerChild(
+                  { id: "provision/research", pid: child.pid },
+                  { kill: child.kill, drain: () => child.exited },
+                ),
+            },
+          ),
+        );
+        const prompt = provisioning
+          ? `${brief.content.outcome}\n\n${provisioning}`
+          : brief.content.outcome;
         const output = await withExecutionScope(scope, () =>
           (deps.agent ?? stageRunner(ctx))({
             stage: "research",
@@ -646,9 +689,9 @@ export default function orcaExtension(
               tensions: Type.Array(Type.String()),
               unknowns: Type.Array(Type.String()),
             }),
-            prompt: brief.content.outcome,
+            prompt,
             options: {
-              prompt: brief.content.outcome,
+              prompt,
               cwd,
               storageRoot: path.join(directory, "agents"),
               ...(research.model === null ? {} : { model: research.model }),
@@ -683,8 +726,10 @@ export default function orcaExtension(
           detail,
         },
       );
+      // So the interview can mention a missing or stale script early.
+      const provisioning = await provisioningSummary(pi, repo.root, branch);
       return result(
-        { preparation: brief, research: detail },
+        { preparation: brief, research: detail, provisioning },
         status === "completed"
           ? "Orca research completed · preparation saved"
           : "Orca research unavailable · preparation saved; continue from your intent",
@@ -771,7 +816,13 @@ export default function orcaExtension(
         throw new Error("Research must be attempted before launch");
       const expected = briefDigest(preparation);
       const baseCommit = await preflight(pi, ctx, repo, params.options);
-      const launch = renderLaunch(preparation, params.options, baseCommit);
+      // Informs the approval; a missing or stale script never blocks launch.
+      const launch = renderLaunch(
+        preparation,
+        params.options,
+        baseCommit,
+        await provisioningSummary(pi, repo.root, params.options.baseRef),
+      );
       const approved = await approveDocument(
         ctx,
         "Approve and run Orca",

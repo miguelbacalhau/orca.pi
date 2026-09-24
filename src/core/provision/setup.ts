@@ -1,0 +1,639 @@
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Exec } from "../worktree/api.ts";
+
+/**
+ * Why a worktree is being provisioned, passed to the script as
+ * `ORCA_ARRIVAL` so it can be cheap on a warm tree. Verification always
+ * runs with `created`.
+ */
+export type Arrival = "created" | "reused" | "integrate";
+
+/** Wall-clock cap of one provisioning run, the Claude plugin's `SETUP_TIMEOUT`. */
+export const SETUP_TIMEOUT_MS = 900_000;
+/** How much of the captured output survives a run. */
+export const TAIL_BYTES = 4096;
+/** The grace between the TERM and the KILL of a timed-out process group. */
+const KILL_GRACE_MS = 5_000;
+/** The exit status a timeout reports, GNU timeout's convention. */
+export const TIMEOUT_RC = 124;
+
+/**
+ * The well-known provisioning inputs, copied verbatim from the Claude
+ * plugin's `SETUP_PROBES` so both tools compute the same fingerprint over
+ * the same `.orca/setup`. Literal paths only: an absent entry must be
+ * representable, which is what makes "a lockfile appeared" detectable.
+ * Other paths reach the fingerprint through the header's `derived-from`.
+ */
+export const SETUP_PROBES = [
+  "package.json",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "yarn.lock",
+  "bun.lockb",
+  "go.mod",
+  "go.sum",
+  "Cargo.toml",
+  "Cargo.lock",
+  "pyproject.toml",
+  "poetry.lock",
+  "uv.lock",
+  "requirements.txt",
+  "requirements-dev.txt",
+  "Pipfile.lock",
+  "Gemfile",
+  "Gemfile.lock",
+  "composer.json",
+  "composer.lock",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "gradle/libs.versions.toml",
+  "mix.exs",
+  "mix.lock",
+  "Makefile",
+  "makefile",
+  "GNUmakefile",
+  "justfile",
+  "Justfile",
+  "Taskfile.yml",
+  "Taskfile.yaml",
+  ".tool-versions",
+  "mise.toml",
+  ".mise.toml",
+  "flake.nix",
+  "flake.lock",
+  "shell.nix",
+  "default.nix",
+  ".nvmrc",
+  ".python-version",
+  ".ruby-version",
+  ".devcontainer/devcontainer.json",
+  ".github/workflows",
+] as const;
+
+/** `<root>/.orca/setup`: the machine-local provisioning script. */
+export function setupFile(root: string): string {
+  return path.join(root, ".orca", "setup");
+}
+
+// ---- the envelope --------------------------------------------------------
+
+/** One process run under the envelope. */
+export interface EnvelopeResult {
+  /** The exit status; `TIMEOUT_RC` on timeout, 128+n when a signal ended it. */
+  rc: number;
+  timedOut: boolean;
+  /** Whole seconds of wall clock. */
+  seconds: number;
+  /** The last `TAIL_BYTES` of stdout and stderr, interleaved as they arrived. */
+  tail: string;
+}
+
+export interface EnvelopeOptions {
+  cwd: string;
+  env: Record<string, string>;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /**
+   * Called once the process group exists, so an owner can register it for
+   * crash recovery and drain. `exited` resolves once the group is gone.
+   */
+  onSpawn?: (child: {
+    pid: number;
+    kill(): void;
+    exited: Promise<void>;
+  }) => void;
+}
+
+/** Keeps the last `TAIL_BYTES` of a stream of chunks. */
+function tailBuffer() {
+  let chunks: Buffer[] = [];
+  let size = 0;
+  return {
+    push(chunk: Buffer) {
+      chunks.push(chunk);
+      size += chunk.length;
+      while (chunks.length > 1 && size - chunks[0].length >= TAIL_BYTES) {
+        size -= chunks[0].length;
+        chunks.shift();
+      }
+    },
+    text(): string {
+      const all = Buffer.concat(chunks);
+      chunks = [all];
+      return all
+        .subarray(Math.max(0, all.length - TAIL_BYTES))
+        .toString("utf8");
+    },
+  };
+}
+
+/** Signals the whole process group `pid` leads; a vanished group is not an error. */
+function killGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+/**
+ * Runs `bash <args>` in its own process group with stdin closed and both
+ * streams captured. At the cap the whole group gets TERM, then KILL five
+ * seconds later, so a grandchild (a pnpm under a make under the script)
+ * dies too; abort does the same. When the leader exits, whatever it left
+ * running in its group is killed: the contract forbids servers and
+ * watchers, and a leftover holding the pipes open would hang the caller.
+ */
+export function runEnvelope(
+  args: string[],
+  options: EnvelopeOptions,
+): Promise<EnvelopeResult> {
+  const cap = options.timeoutMs ?? SETUP_TIMEOUT_MS;
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(options.signal.reason);
+      return;
+    }
+    const child = spawn("bash", args, {
+      cwd: options.cwd,
+      env: { ...process.env, ...options.env },
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const output = tailBuffer();
+    child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
+    let timedOut = false;
+    let settled = false;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const terminate = () => {
+      if (child.pid === undefined || child.exitCode !== null) return;
+      killGroup(child.pid, "SIGTERM");
+      grace ??= setTimeout(() => {
+        if (child.pid !== undefined) killGroup(child.pid, "SIGKILL");
+      }, KILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminate();
+    }, cap);
+    const onAbort = () => terminate();
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    let markExited: () => void = () => {};
+    const exited = new Promise<void>((done) => {
+      markExited = done;
+    });
+    child.on("exit", () => {
+      // The leader is gone; nothing it started may outlive it.
+      if (child.pid !== undefined) killGroup(child.pid, "SIGKILL");
+    });
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      options.signal?.removeEventListener("abort", onAbort);
+      markExited();
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      options.signal?.removeEventListener("abort", onAbort);
+      markExited();
+      if (options.signal?.aborted) {
+        reject(options.signal.reason);
+        return;
+      }
+      const status =
+        code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 1);
+      resolve({
+        rc: timedOut ? TIMEOUT_RC : status,
+        timedOut,
+        seconds: Math.round((Date.now() - started) / 1000),
+        tail: output.text(),
+      });
+    });
+    if (child.pid !== undefined) {
+      options.onSpawn?.({ pid: child.pid, kill: terminate, exited });
+    }
+  });
+}
+
+// ---- the header ----------------------------------------------------------
+
+/** The provenance lines `installSetup` writes, as parsed back. */
+export interface SetupHeader {
+  derivedFrom?: string;
+  fingerprint?: string;
+  inspected?: string;
+  verified?: string;
+}
+
+/** Reads the provenance fields from the first 40 lines of a setup script. */
+export function parseHeader(text: string): SetupHeader {
+  const header: SetupHeader = {};
+  const fields: Record<string, keyof SetupHeader> = {
+    "derived-from": "derivedFrom",
+    fingerprint: "fingerprint",
+    inspected: "inspected",
+    verified: "verified",
+  };
+  for (const line of text.split("\n").slice(0, 40)) {
+    const match =
+      /^# (derived-from|fingerprint|inspected|verified): (.*)$/.exec(line);
+    if (match === null) continue;
+    const key = fields[match[1]];
+    if (header[key] === undefined) header[key] = match[2];
+  }
+  return header;
+}
+
+/**
+ * Whether a header carries valid provenance: a hex fingerprint and an
+ * `inspected` line. A hand-written script, or one whose header was edited
+ * away, is unstamped and its drift check cannot work.
+ */
+export function isStamped(header: SetupHeader): boolean {
+  return (
+    header.fingerprint !== undefined &&
+    /^[0-9a-f]{7,}$/.test(header.fingerprint) &&
+    header.inspected !== undefined
+  );
+}
+
+/** The script with its leading shebang, comment header, and blank lines removed. */
+export function scriptBody(text: string): string {
+  const lines = text.split("\n");
+  let start = 0;
+  while (
+    start < lines.length &&
+    (lines[start].startsWith("#") || lines[start].trim() === "")
+  )
+    start++;
+  return lines.slice(start).join("\n");
+}
+
+// ---- run -----------------------------------------------------------------
+
+/** The outcome of one provisioning run. Advisory: nothing here is ever thrown. */
+export interface SetupRun {
+  outcome: "absent" | "ok" | "failed" | "timeout";
+  /** Whether the script carries valid provenance; undefined when absent. */
+  stamped: boolean | undefined;
+  /** The script's exit status; undefined when it never ran. */
+  rc: number | undefined;
+  seconds: number | undefined;
+  /** The captured tail, on failure and timeout only. */
+  tail: string;
+}
+
+export interface RunSetupOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onSpawn?: EnvelopeOptions["onSpawn"];
+}
+
+/**
+ * Runs `<root>/.orca/setup` as `bash .orca/setup` with cwd = `worktree`,
+ * stdin closed, `ORCA_WORKTREE`, `ORCA_REPO_ROOT`, and `ORCA_ARRIVAL` set,
+ * under the envelope. A missing script is `absent`, a clean no-op. Rejects
+ * only when `signal` aborts.
+ */
+export async function runSetup(
+  root: string,
+  worktree: string,
+  arrival: Arrival,
+  options: RunSetupOptions = {},
+): Promise<SetupRun> {
+  const file = setupFile(root);
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return {
+      outcome: "absent",
+      stamped: undefined,
+      rc: undefined,
+      seconds: undefined,
+      tail: "",
+    };
+  }
+  const stamped = isStamped(parseHeader(text));
+  const result = await runEnvelope([file], {
+    cwd: worktree,
+    env: {
+      ORCA_WORKTREE: worktree,
+      ORCA_REPO_ROOT: root,
+      ORCA_ARRIVAL: arrival,
+    },
+    timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    onSpawn: options.onSpawn,
+  });
+  if (result.timedOut)
+    return {
+      outcome: "timeout",
+      stamped,
+      rc: TIMEOUT_RC,
+      seconds: result.seconds,
+      tail: result.tail,
+    };
+  return {
+    outcome: result.rc === 0 ? "ok" : "failed",
+    stamped,
+    rc: result.rc,
+    seconds: result.seconds,
+    tail: result.rc === 0 ? "" : result.tail,
+  };
+}
+
+// ---- the fingerprint -----------------------------------------------------
+
+async function git(exec: Exec, cwd: string, args: string[]): Promise<string> {
+  const result = await exec.exec("git", args, { cwd });
+  if (result.code !== 0) {
+    throw new Error(
+      `git ${args.join(" ")} failed (exit ${result.code}): ${result.stderr.trim()}`,
+    );
+  }
+  return result.stdout;
+}
+
+/**
+ * The rev the fingerprint and the verification worktree are taken at:
+ * `trunk` when given, else the branch the bare repository's HEAD names,
+ * else HEAD itself. Undefined when the repository has no commit.
+ */
+export async function resolveTrunk(
+  exec: Exec,
+  root: string,
+  trunk?: string,
+): Promise<string | undefined> {
+  const verify = async (rev: string) =>
+    (
+      await exec.exec(
+        "git",
+        ["rev-parse", "-q", "--verify", `${rev}^{commit}`],
+        { cwd: root },
+      )
+    ).code === 0;
+  if (trunk !== undefined) {
+    if (!(await verify(trunk)))
+      throw new Error(`${trunk} does not name a commit in this repository`);
+    return trunk;
+  }
+  const head = await exec.exec("git", ["symbolic-ref", "--short", "HEAD"], {
+    cwd: root,
+  });
+  const branch = head.stdout.trim();
+  if (
+    head.code === 0 &&
+    branch !== "" &&
+    (await verify(`refs/heads/${branch}`))
+  )
+    return branch;
+  return (await verify("HEAD")) ? "HEAD" : undefined;
+}
+
+/**
+ * The sorted `path<TAB>object-id` lines for every probe (plus `extra`) the
+ * tree at `rev` holds; nothing for the ones it does not. A directory probe
+ * renders as its tree object, so any change under it moves the result.
+ */
+export async function probeManifest(
+  exec: Exec,
+  root: string,
+  rev: string | undefined,
+  extra: readonly string[] = [],
+): Promise<string[]> {
+  if (rev === undefined) return [];
+  const probes = [...new Set([...SETUP_PROBES, ...extra])].sort();
+  const output = await git(exec, root, [
+    "ls-tree",
+    "-z",
+    "--full-tree",
+    rev,
+    "--",
+    ...probes,
+  ]);
+  return output
+    .split("\0")
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      const tab = entry.indexOf("\t");
+      const oid = entry.slice(0, tab).split(" ")[2];
+      return `${entry.slice(tab + 1)}\t${oid}`;
+    })
+    .sort();
+}
+
+/**
+ * `git hash-object --stdin` over the manifest, computed here because exec
+ * has no stdin: the blob id in the repository's object format, over the
+ * same bytes the plugin's `awk | sort | git hash-object` pipeline hashes.
+ */
+export async function fingerprint(
+  exec: Exec,
+  root: string,
+  manifest: readonly string[],
+): Promise<string> {
+  const format = (
+    await exec.exec("git", ["rev-parse", "--show-object-format"], {
+      cwd: root,
+    })
+  ).stdout.trim();
+  const body = Buffer.from(
+    manifest.map((line) => `${line}\n`).join(""),
+    "utf8",
+  );
+  return createHash(format === "sha256" ? "sha256" : "sha1")
+    .update(`blob ${body.length}\0`)
+    .update(body)
+    .digest("hex");
+}
+
+/** The paths the header's `derived-from` names; `-` names none. */
+function sourcePaths(derivedFrom: string | undefined): string[] {
+  if (derivedFrom === undefined || derivedFrom === "-") return [];
+  return derivedFrom.split(/\s+/).filter((entry) => entry !== "");
+}
+
+/** Whether the installed script matches the repo's provisioning inputs at the trunk tip. */
+export type SetupStatus =
+  | { state: "absent" }
+  | { state: "unstamped"; lines: number }
+  | {
+      state: "current";
+      fingerprint: string;
+      header: SetupHeader;
+      lines: number;
+    }
+  | {
+      state: "drifted";
+      /** The fingerprint the header recorded. */
+      fingerprint: string;
+      /** The fingerprint the trunk tip has now. */
+      current: string;
+      /** Probed paths whose object id or existence moved. */
+      changed: string[];
+      header: SetupHeader;
+      lines: number;
+    };
+
+function bodyLines(text: string): number {
+  return scriptBody(text)
+    .split("\n")
+    .filter((line) => line.trim() !== "").length;
+}
+
+/**
+ * Read-only and fast: whether `.orca/setup` exists, carries provenance,
+ * and still matches the repository's provisioning inputs at `trunk` (the
+ * bare repository's default branch when omitted). Drift names each probed
+ * path whose object id or existence moved.
+ */
+export async function setupStatus(
+  exec: Exec,
+  root: string,
+  trunk?: string,
+): Promise<SetupStatus> {
+  let text: string;
+  try {
+    text = fs.readFileSync(setupFile(root), "utf8");
+  } catch {
+    return { state: "absent" };
+  }
+  const header = parseHeader(text);
+  const lines = bodyLines(text);
+  if (!isStamped(header) || header.fingerprint === undefined)
+    return { state: "unstamped", lines };
+  const rev = await resolveTrunk(exec, root, trunk);
+  const manifest = await probeManifest(
+    exec,
+    root,
+    rev,
+    sourcePaths(header.derivedFrom),
+  );
+  const current = await fingerprint(exec, root, manifest);
+  if (current === header.fingerprint)
+    return { state: "current", fingerprint: current, header, lines };
+  // The recorded values are 12-character prefixes; compare like for like.
+  const recorded = new Map(
+    (header.inspected ?? "")
+      .split(/\s+/)
+      .filter((pair) => pair !== "" && pair !== "-")
+      .map((pair) => {
+        const at = pair.lastIndexOf("=");
+        return [pair.slice(0, at), pair.slice(at + 1)] as const;
+      }),
+  );
+  const now = new Map(
+    manifest.map((line) => {
+      const [file, oid] = line.split("\t");
+      return [file, oid.slice(0, 12)] as const;
+    }),
+  );
+  const changed = [...new Set([...recorded.keys(), ...now.keys()])]
+    .filter((file) => recorded.get(file) !== now.get(file))
+    .sort();
+  return {
+    state: "drifted",
+    fingerprint: header.fingerprint,
+    current,
+    changed,
+    header,
+    lines,
+  };
+}
+
+// ---- install -------------------------------------------------------------
+
+export interface InstallOptions {
+  /** Repository paths the candidate was derived from; they join the fingerprint. */
+  sources: readonly string[];
+  /** One line recording the verification, e.g. `rc=0 check_rc=0 seconds=94 check="bun run ci"`. */
+  verified?: string;
+  trunk?: string;
+  /** The date written into `verified:`; today when omitted. */
+  date?: Date;
+}
+
+/**
+ * Writes `candidate` to `<root>/.orca/setup` behind a fresh provenance
+ * header: the only writer of that header. Refuses an empty candidate or
+ * one `bash -n` rejects. The file is composed beside the target and
+ * renamed over it, so a concurrent run never sees half a script. Returns
+ * the fingerprint written.
+ */
+export async function installSetup(
+  exec: Exec,
+  root: string,
+  candidate: string,
+  options: InstallOptions,
+): Promise<string> {
+  if (candidate.trim() === "") throw new Error("the candidate is empty");
+  for (const source of options.sources) {
+    if (/\s/.test(source))
+      throw new Error(`source paths may not contain whitespace: "${source}"`);
+  }
+  const verified = options.verified ?? "-";
+  if (verified.includes("\n"))
+    throw new Error("the verification record must be a single line");
+  const directory = path.join(root, ".orca");
+  fs.mkdirSync(directory, { recursive: true });
+  const temporary = path.join(directory, `.setup.${randomUUID()}`);
+  try {
+    // A candidate carrying its own shebang would leave a stray
+    // interpreter line in the middle of the file.
+    const body = candidate.replace(/^#![^\n]*\n?/, "");
+    fs.writeFileSync(temporary, body.endsWith("\n") ? body : `${body}\n`);
+    const syntax = await exec.exec("bash", ["-n", temporary], {
+      cwd: directory,
+    });
+    if (syntax.code !== 0)
+      throw new Error(
+        `the candidate is not valid bash: ${syntax.stderr.trim()}`,
+      );
+    const rev = await resolveTrunk(exec, root, options.trunk);
+    const manifest = await probeManifest(exec, root, rev, options.sources);
+    const print = await fingerprint(exec, root, manifest);
+    const inspected = manifest
+      .map((line) => {
+        const [file, oid] = line.split("\t");
+        return `${file}=${oid.slice(0, 12)}`;
+      })
+      .join(" ");
+    const date = (options.date ?? new Date()).toISOString().slice(0, 10);
+    const header = [
+      "#!/usr/bin/env bash",
+      "# orca setup — provisions a fresh worktree; run by Orca on every arrival.",
+      "# Machine-local, never committed. The body is yours to edit; the provenance",
+      "# lines below are read by the drift check, so a change that should",
+      "# re-baseline it goes back through the doctor's install step.",
+      `# derived-from: ${options.sources.length ? options.sources.join(" ") : "-"}`,
+      `# fingerprint: ${print}`,
+      `# inspected: ${inspected || "-"}`,
+      `# verified: ${date} ${verified}`,
+      "",
+    ].join("\n");
+    fs.writeFileSync(
+      temporary,
+      `${header}\n${body.endsWith("\n") ? body : `${body}\n`}`,
+    );
+    fs.renameSync(temporary, setupFile(root));
+    return print;
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}

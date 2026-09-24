@@ -27,6 +27,7 @@ import {
   SESSION,
   stageKeys,
   thinkingLevels,
+  toolRows,
 } from "./config.ts";
 import { stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
@@ -76,6 +77,8 @@ export interface OrcaCommandDeps {
   discussResolution(ctx: ExtensionContext, repo: Repository): void;
   /** Continue a launch approval that crossed a worktree switch. */
   enterLaunchedRun(token: string, ctx: ExtensionCommandContext): Promise<void>;
+  /** Diagnose worktree provisioning and offer the doctor's deep pass. */
+  doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
    * The models the current session can pin, as `provider/id`, for argument
    * completion, which gets no context of its own. Empty before a session
@@ -115,8 +118,8 @@ export function requireUI(ctx: ExtensionContext): void {
     throw new Error("Orca approval requires an extension-owned interactive UI");
 }
 
-/** The first word of `/orca config <target> …`: one stage, every stage, or the default rows. */
-const configTargets = [...stages, "all", "default"] as const;
+/** The first word of `/orca config <target> …`: one stage or tool row, every one of them, or the default rows. */
+const configTargets = [...stages, ...toolRows, "all", "default"] as const;
 type ConfigTarget = (typeof configTargets)[number];
 function isConfigTarget(word: string): word is ConfigTarget {
   return (configTargets as readonly string[]).includes(word);
@@ -127,7 +130,7 @@ function configKeys(target: ConfigTarget): Array<{
   thinking: string;
 }> {
   if (target === "default") return [defaultKeys];
-  if (target === "all") return stages.map(stageKeys);
+  if (target === "all") return [...stages, ...toolRows].map(stageKeys);
   return [stageKeys(target)];
 }
 
@@ -135,8 +138,9 @@ function configKeys(target: ConfigTarget): Array<{
  * `/orca`: the workflow's one slash command. `new` starts research and an
  * interview, `list` selects a run and moves the session to its worktree,
  * `status` reports on the active run, `retry` opens the blocker discussion,
- * `archive` hides a drained run, and `config` chooses the per-stage model
- * and thinking defaults. Execution never starts from here: every verb
+ * `archive` hides a drained run, `init` and `doctor` set up and diagnose
+ * worktree provisioning, and `config` chooses the per-stage model and
+ * thinking defaults. Execution never starts from here: every verb
  * either edits conversation targets, settings, or loads context, and the
  * controller is reached only through the `orca_*` tools.
  */
@@ -152,6 +156,7 @@ export function createOrcaCommand(
     loadContext,
     discussResolution,
     enterLaunchedRun,
+    doctor,
     availableModels,
   } = deps;
 
@@ -389,6 +394,18 @@ export function createOrcaCommand(
             "Orca run archived",
           );
         },
+      }),
+      init: noArgs({
+        usage: "",
+        description:
+          "set up this repository for Orca: check the layout and derive worktree provisioning",
+        run: (_rest, ctx) => doctor(ctx, "init"),
+      }),
+      doctor: noArgs({
+        usage: "",
+        description:
+          "diagnose worktree provisioning and offer to re-derive .orca/setup",
+        run: (_rest, ctx) => doctor(ctx, "doctor"),
       }),
       config: {
         usage: "[<stage>|all|default <provider/id> [<thinking>]]",

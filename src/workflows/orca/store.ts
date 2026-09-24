@@ -327,6 +327,17 @@ const payloadSchemas: Record<string, TSchema> = {
     commit: string,
     branch: Type.Union([string, Type.Null()]),
   }),
+  provision: Type.Object({
+    key: string,
+    cwd: string,
+    arrival: string,
+    outcome: string,
+    stamped: Type.Union([Type.Boolean(), Type.Null()]),
+    rc: Type.Union([Type.Integer(), Type.Null()]),
+    seconds: Type.Union([Type.Integer(), Type.Null()]),
+    secrets: Type.Array(Type.Object({ path: string, outcome: string })),
+    warning: Type.Union([string, Type.Null()]),
+  }),
   committed: Type.Object({ key: string, commit: string, tree: string }),
   review: Type.Object({
     key: string,

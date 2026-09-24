@@ -568,3 +568,142 @@ describe("nested ownership recovery", () => {
     );
   });
 });
+
+describe("worktree provisioning", () => {
+  /** A secret every run worktree may receive (ignored through the shared exclude) and a setup script. */
+  function provisioned(
+    f: Awaited<ReturnType<typeof fixture>>,
+    setup: string,
+  ): void {
+    fs.appendFileSync(path.join(f.bare.commonDir, "info", "exclude"), ".env\n");
+    const orca = path.join(f.bare.root, ".orca");
+    fs.mkdirSync(path.join(orca, "secrets"), { recursive: true });
+    fs.writeFileSync(path.join(orca, "secrets", ".env"), "TOKEN=1\n");
+    fs.writeFileSync(path.join(orca, "setup"), `${setup}\n`);
+  }
+  const hasSecret = (cwd: string) => {
+    try {
+      return fs.lstatSync(path.join(cwd, ".env")).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+
+  it("provisions base, item and integration worktrees before their first stage, and strips secrets for review", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    provisioned(
+      f,
+      'echo "$ORCA_ARRIVAL" >> "$ORCA_REPO_ROOT/provisioned-$(basename "$PWD")"',
+    );
+    const marker = (cwd: string) =>
+      path.join(f.bare.root, `provisioned-${path.basename(cwd)}`);
+    const seen: Array<{
+      stage: string;
+      secret: boolean;
+      provisioned: boolean;
+    }> = [];
+    const { result } = await complete(
+      f,
+      fakeAgent(spec(), async (request) => {
+        const cwd = request.options.cwd as string;
+        seen.push({
+          stage: request.stage,
+          secret: hasSecret(cwd),
+          provisioned: fs.existsSync(marker(cwd)),
+        });
+        return undefined;
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete", branchVerified: true },
+    });
+    // Every stage ran in a provisioned worktree; only review ran without secrets.
+    expect(seen.every((s) => s.provisioned)).toBe(true);
+    expect(seen.filter((s) => s.stage === "review").length).toBeGreaterThan(0);
+    for (const s of seen)
+      expect(s.secret, JSON.stringify(s)).toBe(s.stage !== "review");
+    expect(
+      fs.readFileSync(marker(path.join(f.bare.root, "orca-two-files")), "utf8"),
+    ).toBe("created\n");
+    const candidates = fs
+      .readdirSync(f.bare.root)
+      .filter((name) => name.startsWith("provisioned-candidate-"));
+    expect(candidates.length).toBeGreaterThan(0);
+    for (const name of candidates)
+      expect(fs.readFileSync(path.join(f.bare.root, name), "utf8")).toBe(
+        "integrate\n",
+      );
+    const keys = events(f.manifest.directory)
+      .filter((e) => e.type === "provision")
+      .map((e) => (e.data as { key: string }).key);
+    expect(keys).toEqual(
+      expect.arrayContaining(["base", "W1", "W2", "verification-0"]),
+    );
+    expect(keys.some((key) => key.startsWith("integration/"))).toBe(true);
+    expect(
+      events(f.manifest.directory).filter((e) => e.type === "cleanup-error"),
+    ).toEqual([]);
+  }, 60000);
+
+  it("warns when provisioning leaves a fresh worktree dirty", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    provisioned(f, "echo out > leftover.txt");
+    const wf = {
+      pi: f.pi,
+      signal: new AbortController().signal,
+      step: async (
+        _definition: unknown,
+        _input: unknown,
+        run: (handle: { intent(value: unknown): void }) => Promise<unknown>,
+      ) => run({ intent() {} }),
+    } as unknown as ConstructorParameters<typeof Runtime>[0];
+    const runtime = new Runtime(wf, f.manifest, fakeAgent());
+    await runtime.snapshot("base", f.manifest.baseCommit);
+    const provision = events(f.manifest.directory).find(
+      (e) => e.type === "provision",
+    );
+    expect(provision?.data).toMatchObject({
+      outcome: "ok",
+      warning:
+        "Provisioning: ok; it left the tree dirty (run /orca doctor): ?? leftover.txt",
+    });
+  });
+
+  it("journals a failed provision and tells the next stage in that worktree", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    provisioned(f, "echo 'npm ERR! missing token' >&2; exit 3");
+    const prompts = new Map<string, string[]>();
+    const { result } = await complete(
+      f,
+      fakeAgent(spec(), async (request) => {
+        const cwd = request.options.cwd as string;
+        const line = JSON.parse(request.prompt).provisioning;
+        prompts.set(cwd, [...(prompts.get(cwd) ?? []), line ?? ""]);
+        return undefined;
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    const failed = events(f.manifest.directory).find(
+      (e) =>
+        e.type === "provision" && (e.data as { key: string }).key === "base",
+    );
+    expect(failed?.data).toMatchObject({
+      arrival: "created",
+      outcome: "failed",
+      rc: 3,
+      warning: "Provisioning: FAILED (rc 3) — npm ERR! missing token",
+    });
+    const base = prompts.get(path.join(f.bare.root, "orca-two-files")) ?? [];
+    expect(base[0]).toBe(
+      "Provisioning: FAILED (rc 3) — npm ERR! missing token",
+    );
+    expect(base.slice(1).every((line) => line === "")).toBe(true);
+  }, 60000);
+});

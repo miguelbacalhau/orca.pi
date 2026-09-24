@@ -26,6 +26,7 @@ import { sessionDirFor } from "../../../src/core/worktree/session.ts";
 import type { ReplacedSessionContext } from "../../../src/core/worktree/switch.ts";
 import {
   type BareRepo,
+  commitFile,
   createAgentDir,
   createBareRepo,
   createConventionalRepo,
@@ -328,6 +329,41 @@ describe("runWorktreeCommand", () => {
     );
   });
 
+  it("provisions an added worktree, and still adds it when the script fails", async () => {
+    commitFile(repo.main, ".gitignore", ".env\n");
+    fs.mkdirSync(path.join(repo.root, ".orca", "secrets"), { recursive: true });
+    fs.writeFileSync(path.join(repo.root, ".orca", "secrets", ".env"), "T=1\n");
+    const setup = path.join(repo.root, ".orca", "setup");
+    fs.writeFileSync(
+      setup,
+      'cat .env > "$ORCA_REPO_ROOT/ran-$ORCA_ARRIVAL" || exit 1\n',
+    );
+    const { ctx, notify, confirm } = fakeCtx(repo.main, [false]);
+    await runWorktreeCommand(pi, ctx, "add topic/p from main");
+    const added = path.join(repo.root, "topic-p");
+    expect(fs.readlinkSync(path.join(added, ".env"))).toBe(
+      "../.orca/secrets/.env",
+    );
+    expect(fs.readFileSync(path.join(repo.root, "ran-created"), "utf8")).toBe(
+      "T=1\n",
+    );
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringMatching(/^Provisioned topic-p in \d+s \(unstamped/),
+      "info",
+    );
+
+    fs.writeFileSync(setup, "echo broken >&2; exit 3\n");
+    await runWorktreeCommand(pi, ctx, "add topic/q from main");
+    expect(notify).toHaveBeenCalledWith(
+      "topic-q: Provisioning: FAILED (rc 3) — broken",
+      "warning",
+    );
+    expect(fs.existsSync(path.join(repo.root, "topic-q", "README.md"))).toBe(
+      true,
+    );
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
   it("merges a worktree's branch into the default", async () => {
     const { ctx, notify } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "merge feature");
@@ -508,6 +544,7 @@ describe("runWorktreeCommand", () => {
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
         "Converted: main is a clean checkout of main with 3 untracked files moved in",
         "Old checkout kept at the root",
+        "Run /orca init to set up worktree provisioning.",
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",
@@ -533,6 +570,7 @@ describe("runWorktreeCommand", () => {
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
         "Converted: main is a clean checkout of main with 3 untracked files moved in",
         "Deleted .gitignore, README.md, scratch, src",
+        "Run /orca init to set up worktree provisioning.",
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",

@@ -268,6 +268,8 @@ describe("Orca commands and conversation tools", () => {
         "status",
         "retry",
         "archive",
+        "init",
+        "doctor",
         "config",
         "help",
       ]);
@@ -322,7 +324,7 @@ describe("Orca commands and conversation tools", () => {
       const everyStageInherits = {
         "default.model": "fake/other",
         ...Object.fromEntries(
-          stages.flatMap((stage) => [
+          [...stages, "doctor"].flatMap((stage) => [
             [`${stage}.model`, "inherit"],
             [`${stage}.thinking`, "inherit"],
           ]),
@@ -580,6 +582,34 @@ describe("Orca commands and conversation tools", () => {
           path.join(preparationDir(h.repo, prep.id), "launch.json"),
         ),
       ).toBe(false);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("warns about missing provisioning in the launch summary and still launches", async () => {
+    const h = await harness();
+    const start = stubStart();
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    try {
+      const prep = await prepare(h);
+      let shown = "";
+      h.ctx.ui.custom = approvalUI((component) => {
+        shown = component.render(200).join("\n");
+        component.handleInput?.("\t");
+        component.handleInput?.("\r");
+      });
+      const launched = data(
+        await h.call("orca_launch", {
+          preparationId: prep.id,
+          revision: prep.revision,
+          options: options(),
+        }),
+      );
+      expect(shown).toContain(
+        "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
+      );
+      expect(launched.status).toBe("started");
+      expect(start).toHaveBeenCalledOnce();
     } finally {
       await h.stop();
     }

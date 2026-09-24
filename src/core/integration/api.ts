@@ -116,6 +116,13 @@ export interface IntegrationOptions {
   signal?: AbortSignal;
   /** Called only after this operation's children drained and its ownership was released. */
   onDrained?(): void;
+  /**
+   * Prepares a freshly merged candidate before its tracked bytes are
+   * recorded and its checks run: installs dependencies and places
+   * credentials. It must leave tracked files byte-identical and the tree
+   * clean, or the candidate fails its own verification.
+   */
+  provision?(candidatePath: string): Promise<void>;
   /** Fault injection/observation, awaited at durable protocol boundaries. */
   onProgress?(
     point: "prepared" | "intent" | "before-cas" | "after-cas" | "receipt",
@@ -344,6 +351,8 @@ export async function integrate(
       );
       if (prepared.status === "conflict") return { ...prepared, candidatePath };
       const candidate = prepared.commit;
+      scope.assertOpen();
+      await options.provision?.(candidatePath);
       const tree = await git.tree(candidate);
       await git.retain(candidateRef, candidate);
       const trackedDigest = await git.trackedDigest(candidatePath);

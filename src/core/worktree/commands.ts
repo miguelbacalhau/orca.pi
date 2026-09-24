@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -6,6 +7,12 @@ import type {
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { defineCommand, UsageError, type Verb } from "../command/api.ts";
 import { pick } from "../picker/api.ts";
+import {
+  provisionWarning,
+  provisionWorktree,
+  refusedSecrets,
+  setupFile,
+} from "../provision/api.ts";
 import { spawnAgent } from "../subagents/api.ts";
 import {
   commit,
@@ -168,6 +175,47 @@ function requireTui(ctx: ExtensionCommandContext, what: string): void {
   }
 }
 
+/**
+ * Provisions a checkout this command just created: `.orca/secrets/` placed,
+ * then `.orca/setup` run. Advisory: a failure is a warning and the command
+ * carries on, since the session that lands there may be what fixes it.
+ */
+async function provision(
+  inv: WorktreeInvocation,
+  root: string,
+  worktree: string,
+): Promise<void> {
+  const { pi, ctx } = inv;
+  const name = path.basename(worktree);
+  if (fs.existsSync(setupFile(root)))
+    ctx.ui.notify(`Provisioning ${name} with .orca/setup…`, "info");
+  const result = await provisionWorktree(pi, root, worktree, "created", {
+    secrets: true,
+  });
+  const refused = refusedSecrets(result);
+  if (refused.length > 0)
+    ctx.ui.notify(
+      `Secrets not placed in ${name}:\n${refused.map((secret) => `  ${secret.path} (${secret.outcome})`).join("\n")}`,
+      "warning",
+    );
+  const warning = provisionWarning(result);
+  if (warning !== undefined) ctx.ui.notify(`${name}: ${warning}`, "warning");
+  else if (result.setup.outcome === "ok")
+    ctx.ui.notify(
+      `Provisioned ${name} in ${result.setup.seconds}s${result.setup.stamped ? "" : " (unstamped .orca/setup; run /orca doctor)"}`,
+      "info",
+    );
+}
+
+/** Points at the Orca entry point that sets provisioning up; core cannot call a workflow. */
+function provisioningHint(inv: WorktreeInvocation, root: string): void {
+  if (!fs.existsSync(setupFile(root)))
+    inv.ctx.ui.notify(
+      "Run /orca init to set up worktree provisioning.",
+      "info",
+    );
+}
+
 /** Refreshes the store from the layout at `root` and offers the switch into `worktree`. */
 async function offerSwitch(
   inv: WorktreeInvocation,
@@ -222,6 +270,7 @@ async function convertCheckout(
     problems.length === 0 ? "info" : "warning",
   );
 
+  await provision(inv, root, result.worktree);
   const rest = leftovers(report);
   if (rest.refused.length > 0) {
     ctx.ui.notify(
@@ -240,6 +289,7 @@ async function convertCheckout(
       ctx.ui.notify("Old checkout kept at the root", "info");
     }
   }
+  provisioningHint(inv, root);
   await offerSwitch(inv, root, result.worktree);
 }
 
@@ -264,6 +314,8 @@ async function cloneCheckout(
     `Cloned into ${root}: ${result.slug} checks out ${result.branch}, the default`,
     "info",
   );
+  await provision(inv, root, result.worktree);
+  provisioningHint(inv, root);
   await offerSwitch(inv, root, result.worktree);
 }
 
@@ -362,6 +414,7 @@ const command = defineCommand<WorktreeInvocation>({
         if (at === undefined) return;
         const { location, snapshot } = at;
         const added = await addWorktree(inv.pi, snapshot, branch, from);
+        await provision(inv, snapshot.root, added.path);
         const refreshed = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
         const go = await inv.ctx.ui.confirm(
           "Worktree added",

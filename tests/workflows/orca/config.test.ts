@@ -70,7 +70,7 @@ function stored(r: Repository): Record<string, string> {
 }
 
 describe("configDefinition", () => {
-  it("declares two default rows then two rows per stage, under <root>/.orca/configs", () => {
+  it("declares two default rows then two rows per stage and tool row, under <root>/.orca/configs", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
 
@@ -81,8 +81,10 @@ describe("configDefinition", () => {
       "default.model",
       "default.thinking",
       ...stages.flatMap((stage) => [`${stage}.model`, `${stage}.thinking`]),
+      "doctor.model",
+      "doctor.thinking",
     ]);
-    expect(def.properties).toHaveLength(18);
+    expect(def.properties).toHaveLength(20);
     expect(stageKeys("review")).toEqual({
       model: "review.model",
       thinking: "review.thinking",
@@ -119,7 +121,7 @@ describe("configDefinition", () => {
     expect(def.properties.map((property) => property.default)).toEqual([
       "session",
       "session",
-      ...Array(16).fill("inherit"),
+      ...Array(18).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -187,6 +189,28 @@ describe("resolveModels", () => {
     });
     expect(resolved.fallbacks).toEqual([]);
     expect(fs.existsSync(path.join(r.worktree, ".pi"))).toBe(false);
+  });
+
+  it("resolves the doctor row apart from the run stages, inheriting the default", () => {
+    const r = repo();
+    const a = ctx(r.worktree);
+    const def = configDefinition(a, r);
+    setSetting(a, def, "default.model", "fake/other");
+
+    const inherited = resolveModels(a, r);
+    expect(inherited.tools.doctor).toEqual({
+      model: "fake/other",
+      thinking: "medium",
+    });
+    // Never part of the run contract's stage table.
+    expect(Object.keys(inherited.models)).toEqual([...stages]);
+
+    setSetting(a, def, "doctor.model", "fake/model");
+    setSetting(a, def, "doctor.thinking", "high");
+    expect(resolveModels(a, r).tools.doctor).toEqual({
+      model: "fake/model",
+      thinking: "high",
+    });
   });
 
   it("falls back to the default row for a stage model that is no longer available, naming the row", () => {
@@ -270,6 +294,7 @@ describe("renderModels", () => {
       "review     fake/model · medium",
       "repair     fake/model · medium",
       "verify     fake/model · medium",
+      "doctor     fake/model · medium",
       "Ignored stored values no longer offered: review.model",
     ]);
   });
@@ -307,6 +332,7 @@ describe("configDefinition layout", () => {
             label: stage.charAt(0).toUpperCase() + stage.slice(1),
             keys: [`${stage}.model`, `${stage}.thinking`],
           })),
+          { label: "Doctor", keys: ["doctor.model", "doctor.thinking"] },
         ],
       },
     ]);
