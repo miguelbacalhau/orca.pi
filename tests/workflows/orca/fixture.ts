@@ -150,6 +150,7 @@ export async function fixture(briefContent = structuredClone(content)) {
     ui: {
       notify() {},
       setStatus() {},
+      setWidget() {},
       confirm: async () => true,
       custom: approvalUI(),
       input: async () => "",

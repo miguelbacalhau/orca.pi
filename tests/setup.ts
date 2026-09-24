@@ -1,0 +1,34 @@
+/**
+ * Skip disk flushes under test. The code's durability comes from fsync, which
+ * on macOS flushes the drive cache (~20ms a call); tests never survive a power
+ * cut, so they only pay for it. Not a test file: vitest loads it through
+ * `setupFiles` before each test file.
+ */
+import { execFileSync } from "node:child_process";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import * as path from "node:path";
+
+// The ESM namespace is read-only; patch the CommonJS object and re-sync it.
+const fs = createRequire(import.meta.url)(
+  "node:fs",
+) as typeof import("node:fs");
+
+fs.fsyncSync = () => {};
+fs.fdatasyncSync = () => {};
+syncBuiltinESMExports();
+
+// Git's own switch for its test suite; it outranks `-c core.fsync=all`.
+process.env.GIT_TEST_FSYNC = "0";
+
+// macOS's /usr/bin/git is an xcrun shim that doubles every git spawn's cost;
+// put the real binary first. Elsewhere, and without Xcode tools, keep PATH.
+if (process.platform === "darwin") {
+  try {
+    const git = execFileSync("xcrun", ["-f", "git"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (git)
+      process.env.PATH = `${path.dirname(git)}${path.delimiter}${process.env.PATH}`;
+  } catch {}
+}
