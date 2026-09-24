@@ -29,6 +29,8 @@ import { approveDocument } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
+  type Brief,
+  type Command,
   contentSchema,
   identifier,
   optionsSchema,
@@ -90,6 +92,59 @@ const result = (value: unknown, summary: string) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
   details: { summary },
 });
+
+const LAUNCH_TERMS =
+  "Execution uses isolated trusted Pi children. Do not check out/register the deliverable using external Git clients until execution drains. Project setup/cleanup commands must be repeatable in owned worktrees; checks and cleanup must keep verification candidates unchanged and keep credentials outside artifacts.";
+
+/** The launch dialog's summary and the full brief it can open, both Markdown. */
+export function renderLaunch(
+  brief: Brief,
+  options: RunOptions,
+  baseCommit: string,
+): { summary: string; details: string } {
+  const c = brief.content;
+  const research =
+    brief.research?.commit === baseCommit
+      ? "at this base"
+      : "stale or unavailable; spec will explore afresh";
+  const count = (n: number, noun: string) =>
+    `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const commands = (list: Command[]) =>
+    list.length
+      ? list
+          .map(
+            (c) =>
+              `- ${c.id}: \`${[c.command, ...c.args].join(" ")}\` (${c.timeout / 1000}s)`,
+          )
+          .join("\n")
+      : "- none";
+  const base = `\`${options.baseRef}\` (${baseCommit.slice(0, 12)})`;
+  const summary =
+    `## ${c.title}\n\n${c.outcome}\n\n` +
+    `- **Scope:** ${count(c.requirements.length, "requirement")} (${c.requirements.map((r) => r.id).join(", ")}), ${count(c.nonGoals.length, "non-goal")}, ${count(c.constraints.length, "constraint")}\n` +
+    `- **Base:** ${base} → \`feature/${options.slug}\`\n` +
+    `- **Checks:** ${count(options.checks.length, "check")}, ${count(options.finalChecks.length, "final check")}\n` +
+    `- **Mode:** ${c.checkpoint} · ${c.doubtRule} · concurrency ${options.concurrency}\n` +
+    `- **Research:** ${research}\n\n` +
+    `${LAUNCH_TERMS}\n`;
+  const details =
+    `${renderBrief(brief)}\n## Launch settings\n\n` +
+    `- Base: ${base}\n- Deliverable: \`feature/${options.slug}\`\n` +
+    `- Concurrency ${options.concurrency} · repair rounds ${options.repairRounds} · agent attempts ${options.agentAttempts} · publication attempts ${options.publicationAttempts}\n` +
+    `- Environment: ${options.environmentPolicy}\n` +
+    `- Research: ${research}\n\n` +
+    `### Models\n\n${Object.entries(options.models)
+      .map(
+        ([stage, m]) => `- ${stage}: \`${m.model}\` · thinking ${m.thinking}`,
+      )
+      .join("\n")}\n\n` +
+    `### Checks\n\n${commands(options.checks)}\n\n` +
+    `### Final checks\n\n${commands(options.finalChecks)}\n\n` +
+    `### Setup\n\n${commands(options.setup)}\n\n` +
+    `### Cleanup\n\n${commands(options.cleanup)}\n\n` +
+    `${LAUNCH_TERMS}\n`;
+  return { summary, details };
+}
 
 function toolPresentation(
   label: string,
@@ -716,11 +771,20 @@ export default function orcaExtension(
         throw new Error("Research must be attempted before launch");
       const expected = briefDigest(preparation);
       const baseCommit = await preflight(pi, ctx, repo, params.options);
+      const launch = renderLaunch(preparation, params.options, baseCommit);
       const approved = await approveDocument(
         ctx,
         "Approve and run Orca",
-        `${renderBrief(preparation)}\nBase: ${params.options.baseRef} (${baseCommit})\n${JSON.stringify(params.options, null, 2)}\nResearch is ${preparation.research.commit === baseCommit ? "at this base" : "stale or unavailable; spec will explore afresh"}.\nExecution uses isolated trusted Pi children. Do not check out/register the deliverable using external Git clients until execution drains. Project setup/cleanup commands must be repeatable in owned worktrees; checks and cleanup must keep verification candidates unchanged and keep credentials outside artifacts.`,
-        { signal },
+        launch.summary,
+        {
+          details: launch.details,
+          signal,
+          labels: {
+            accept: "Approve",
+            decline: "Decline",
+            details: "Full brief",
+          },
+        },
       );
       signal?.throwIfAborted();
       if (!approved)

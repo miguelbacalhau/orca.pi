@@ -7,15 +7,24 @@ import {
 } from "../../../src/workflows/orca/approval.ts";
 import { approvalUI } from "./fixture.ts";
 
+const plain = (text: string) => text;
 const theme = {
   fg: (_color: string, text: string) => text,
-  bold: (text: string) => text,
+  bold: plain,
+  italic: plain,
+  underline: plain,
+  strikethrough: plain,
 } as unknown as Theme;
 const document = Array.from(
   { length: 200 },
-  (_, i) => `Requirement ${i + 1}`,
+  (_, i) => `- Requirement ${i + 1}`,
 ).join("\n");
-function open(rows = 24, body = document, signal?: AbortSignal) {
+function open(
+  rows = 24,
+  body = document,
+  signal?: AbortSignal,
+  details?: string,
+) {
   const terminal = { rows };
   const done = vi.fn();
   const component = createApprovalComponent({
@@ -23,6 +32,7 @@ function open(rows = 24, body = document, signal?: AbortSignal) {
     theme,
     title: "Approve feature breakdown",
     document: body,
+    details,
     signal,
     done,
   });
@@ -41,7 +51,7 @@ describe("feature document approval", () => {
     expect(first.every((line) => visibleWidth(line) <= width)).toBe(true);
     expect(first.join("\n")).toContain("[Decline]");
     expect(first.join("\n")).toContain("Approve");
-    expect(first[1].trimEnd()).toBe("Requirement 1");
+    expect(first[1].trimEnd()).toBe("- Requirement 1");
     expect(first.join("\n")).not.toContain("Requirement 200");
     component.handleInput?.("\u001b[F");
     const last = component.render(width);
@@ -108,6 +118,37 @@ describe("feature document approval", () => {
     disposed.component.dispose();
     disposed.component.handleInput?.("\r");
     expect(disposed.done).not.toHaveBeenCalled();
+  });
+
+  it("renders Markdown instead of raw source", () => {
+    const { component } = open(24, "## Title\n\nSome **bold** text");
+    const lines = component.render(80).join("\n");
+    expect(lines).toContain("Title");
+    expect(lines).toContain("Some bold text");
+    expect(lines).not.toContain("**");
+    expect(lines).not.toContain("##");
+    component.dispose();
+  });
+
+  it("opens the full document from the summary and returns to the decision", () => {
+    const { component, done } = open(24, "Short summary", undefined, document);
+    expect(component.render(80).join("\n")).toContain(
+      " Approve   Full document  [Decline]",
+    );
+    expect(component.render(80).join("\n")).not.toContain("Requirement 1");
+    component.handleInput?.("\u001b[Z");
+    component.handleInput?.("\r");
+    const full = component.render(80).join("\n");
+    expect(full).toContain("Requirement 1");
+    expect(full).toContain("Esc back");
+    component.handleInput?.("\u001b[F");
+    expect(component.render(80).join("\n")).toContain("Requirement 200");
+    component.handleInput?.("\u001b");
+    expect(done).not.toHaveBeenCalled();
+    expect(component.render(80).join("\n")).toContain("Short summary");
+    component.handleInput?.("\u001b[Z");
+    component.handleInput?.("\r");
+    expect(done).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it("opens a focused overlay and closes when cancellation arrives", async () => {

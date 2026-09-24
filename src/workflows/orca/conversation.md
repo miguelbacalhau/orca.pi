@@ -28,7 +28,9 @@ Default to `prefer-smaller-scope` and `straight-through`; offer `review-once` fo
 spec checkpoint. Neither doubt rule permits silently dropping requirements.
 Specification and planning blockers require human resolution even in straight-through.
 Save meaningful rounds with `orca_save_preparation`, providing its ID and previous
-revision. Restate the final brief and incorporate corrections.
+revision. Summarize the final brief in a few lines (title, outcome, requirement
+IDs) rather than restating it; the launch dialog offers the full brief. Incorporate
+corrections.
 
 Before launch, establish the base ref, fresh `feature/<slug>` deliverable, per-stage
 provider/model and thinking choices, independent reviewer, integration and final

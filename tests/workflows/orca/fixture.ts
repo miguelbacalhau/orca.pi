@@ -55,9 +55,13 @@ export function approvalUI(
         terminal: { rows: 24 },
         requestRender() {},
       } as unknown as TUI;
+      const plain = (text: string) => text;
       const theme = {
         fg: (_color: string, text: string) => text,
-        bold: (text: string) => text,
+        bold: plain,
+        italic: plain,
+        underline: plain,
+        strikethrough: plain,
       } as unknown as Theme;
       Promise.resolve(factory(tui, theme, {} as never, resolve))
         .then((component) => {
