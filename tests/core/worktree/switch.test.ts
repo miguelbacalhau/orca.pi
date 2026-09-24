@@ -68,6 +68,14 @@ function fakeDeps(log: string[]): SwitchDeps {
     unlink: (file) => {
       log.push(`unlink ${file}`);
     },
+    hold: () => {
+      log.push("hold");
+      let held = true;
+      return () => {
+        if (held) log.push("release");
+        held = false;
+      };
+    },
   };
 }
 
@@ -87,8 +95,10 @@ describe("switchToWorktree", () => {
     expect(outcome).toBe("switched");
     expect(log).toEqual([
       "prepare /repo/feature from /sessions/old.jsonl",
+      "hold",
       "switch /sessions/new.jsonl",
       "unlink /sessions/old.jsonl",
+      "release",
       "after",
     ]);
     expect(notify).toHaveBeenCalledWith("Switched to feature", "info");
@@ -107,7 +117,9 @@ describe("switchToWorktree", () => {
     expect(outcome).toBe("cancelled");
     expect(log).toEqual([
       "prepare /repo/feature from /sessions/old.jsonl",
+      "hold",
       "switch /sessions/new.jsonl",
+      "release",
       "unlink /sessions/new.jsonl",
     ]);
   });
@@ -119,6 +131,7 @@ describe("switchToWorktree", () => {
       unlink: (file) => {
         log.push(`unlink ${file}`);
       },
+      hold: () => () => {},
     };
     await switchToWorktree(ctx, snapshot, "/repo/feature", undefined, deps);
     expect(log).toEqual(["switch /sessions/new.jsonl"]);

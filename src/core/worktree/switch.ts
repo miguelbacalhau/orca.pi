@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { assertCheckoutAllowed } from "./access.ts";
+import { holdRender } from "./render-hold.ts";
 import {
   type PreparedSession,
   prepareSession,
@@ -8,18 +9,21 @@ import {
 } from "./session.ts";
 import type { WorktreeSnapshot } from "./types.ts";
 
-/** What the switch primitive does with session files; replaced by tests. */
+/** What the switch primitive does with session files and the screen; replaced by tests. */
 export interface SwitchDeps {
   prepare(
     current: ExtensionCommandContext["sessionManager"],
     targetCwd: string,
   ): PreparedSession;
   unlink(file: string): void;
+  /** Freezes the screen across the swap; returns the release. */
+  hold(ctx: ExtensionCommandContext): () => void;
 }
 
 const defaultDeps: SwitchDeps = {
   prepare: (current, targetCwd) => prepareSession(current, targetCwd),
   unlink: removeSessionFile,
+  hold: (ctx) => (ctx.mode === "tui" ? holdRender(ctx.ui) : () => {}),
 };
 
 export type SwitchOutcome = "switched" | "already-there" | "cancelled";
@@ -48,6 +52,10 @@ export type ReplacedSessionContext = Parameters<
  * happen after landing goes in `afterSwitch`, which receives the replacement
  * session's own context. The new instance's `session_start` rebuilds the
  * store from git; nothing here refreshes the dead one.
+ *
+ * The screen is held from just before the swap until the new instance has
+ * installed its UI, so the switch paints once instead of flickering through
+ * pi's defaults. It is released before `afterSwitch`, which may prompt.
  */
 export async function switchToWorktree(
   ctx: ExtensionCommandContext,
@@ -73,15 +81,22 @@ export async function switchToWorktree(
   if (entry.branch)
     assertCheckoutAllowed(snapshot.commonDir, `refs/heads/${entry.branch}`);
   const prepared = deps.prepare(ctx.sessionManager, entry.path);
-  const result = await ctx.switchSession(prepared.file, {
-    withSession: async (next) => {
-      if (prepared.forkedFrom !== undefined) {
-        deps.unlink(prepared.forkedFrom);
-      }
-      next.ui.notify(`Switched to ${entry.name}`, "info");
-      await afterSwitch?.(next);
-    },
-  });
+  const release = deps.hold(ctx);
+  let result: Awaited<ReturnType<ExtensionCommandContext["switchSession"]>>;
+  try {
+    result = await ctx.switchSession(prepared.file, {
+      withSession: async (next) => {
+        if (prepared.forkedFrom !== undefined) {
+          deps.unlink(prepared.forkedFrom);
+        }
+        next.ui.notify(`Switched to ${entry.name}`, "info");
+        release();
+        await afterSwitch?.(next);
+      },
+    });
+  } finally {
+    release();
+  }
   if (result.cancelled) {
     // Nothing opened the prepared file, so it is a stray copy; the old file
     // is still the live session and stays.

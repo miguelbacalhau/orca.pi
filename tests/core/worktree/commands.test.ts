@@ -215,7 +215,7 @@ describe("runWorktreeCommand", () => {
     const ctx = {
       cwd,
       mode: "tui",
-      ui: { notify, confirm },
+      ui: { notify, confirm, setWidget: () => {} },
       sessionManager: { getSessionFile: () => undefined },
       waitForIdle: async () => {},
       switchSession,
