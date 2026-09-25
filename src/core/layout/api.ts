@@ -1,4 +1,4 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 /** The space between two columns of a grid. */
@@ -114,6 +114,8 @@ export function windowed(
 export interface SectionOptions {
   /** Draws the border in the accent colour. */
   focused?: boolean;
+  /** The focused border's colour. Default: the theme's `borderAccent`. */
+  accent?: ThemeColor;
   /** The highlighted row, `-1` for none. */
   selected?: number;
   /** Borders included. Default: as tall as its rows. */
@@ -136,13 +138,14 @@ export function section(
 ): string[] {
   const {
     focused = false,
+    accent = "borderAccent",
     selected = -1,
     height = rows.length + 2,
     highlight = (row: string) => theme.bg("selectedBg", row),
   } = options;
   const inner = Math.max(0, width - 2);
   const border = (text: string) =>
-    theme.fg(focused ? "borderAccent" : "borderMuted", text);
+    theme.fg(focused ? accent : "borderMuted", text);
   const label = truncateToWidth(` ${title} `, inner, "");
   const lines = [
     border("┌") +

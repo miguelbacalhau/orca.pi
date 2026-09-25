@@ -6,6 +6,9 @@ import type { PickItem } from "../../core/picker/api.ts";
 import type { AgentMetadata } from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
+/** Orca's own accent, purple so the mode reads apart from insert's blue. */
+export const ACCENT: ThemeColor = "customMessageLabel";
+
 /** Which list the cursor is in; `runs` exists only while no run is selected. */
 export type Focus = "items" | "agents" | "runs";
 
@@ -86,7 +89,7 @@ function stageColor(stage: string): ThemeColor {
     case "planned":
       return "dim";
     default:
-      return "accent";
+      return ACCENT;
   }
 }
 
@@ -107,7 +110,7 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
   const total = Object.keys(models).length;
   return [...byModel].map(
     ([model, stages]) =>
-      `${theme.fg("accent", model)}  ${theme.fg("dim", stages.length === total ? "all stages" : stages.join(", "))}`,
+      `${theme.fg(ACCENT, model)}  ${theme.fg("dim", stages.length === total ? "all stages" : stages.join(", "))}`,
   );
 }
 
@@ -121,7 +124,7 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
       theme.fg("text", manifest.brief.content.title),
       theme.fg("dim", manifest.id.slice(-8)),
       theme.fg(color, word),
-      theme.fg("accent", state.phase),
+      theme.fg(ACCENT, state.phase),
     ].join(dot),
   ];
   const cancellation: Record<string, string> = {
@@ -139,7 +142,7 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
   }
   rows.push(
     [
-      `${theme.fg("dim", "target")} ${theme.fg("accent", manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
+      `${theme.fg("dim", "target")} ${theme.fg(ACCENT, manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
       `${theme.fg("dim", "base")} ${manifest.baseCommit.slice(0, 7)}`,
     ].join(dot),
   );
@@ -174,9 +177,7 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
   return grid(
     state.items.map((item) => {
       const cursor =
-        focused && item.id === view.selectedItem
-          ? theme.fg("accent", "›")
-          : " ";
+        focused && item.id === view.selectedItem ? theme.fg(ACCENT, "›") : " ";
       const where =
         item.branch !== "" ? item.branch : path.basename(item.worktree);
       return [
@@ -230,7 +231,7 @@ function agentRows(
         agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
       const cursor =
         focused && agent.id === view.selectedAgent
-          ? theme.fg("accent", "›")
+          ? theme.fg(ACCENT, "›")
           : " ";
       return [
         `${cursor} ${theme.fg("text", agent.name)}`,
@@ -310,7 +311,7 @@ function eventRows(state: RunState, depth: number, theme: Theme): string[] {
   }
   return state.recent.slice(-Math.max(0, depth)).map((event) => {
     const detail = eventDetail(event);
-    return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg("accent", event.type)}${detail === "" ? "" : `  ${detail}`}`;
+    return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg(ACCENT, event.type)}${detail === "" ? "" : `  ${detail}`}`;
   });
 }
 
@@ -346,7 +347,7 @@ function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
   const focused = view.focus === "runs";
   return runs.map((run) => {
     const cursor =
-      focused && run.value === view.selectedRun ? theme.fg("accent", "›") : " ";
+      focused && run.value === view.selectedRun ? theme.fg(ACCENT, "›") : " ";
     const description =
       run.description === undefined
         ? ""
@@ -379,6 +380,7 @@ export function renderOverview(
         : -1;
     return fill(
       section("Orca runs", runRows(panel.runs, view, theme), width, theme, {
+        accent: ACCENT,
         focused: view.focus === "runs",
         selected,
         height,
@@ -395,6 +397,7 @@ export function renderOverview(
   const fixed = [
     ...section("Run", headerRows(run, theme), width, theme),
     ...section("Work items", itemRows(run.state, view, theme), width, theme, {
+      accent: ACCENT,
       focused: view.focus === "items",
       selected: selectedItem,
     }),
@@ -406,6 +409,7 @@ export function renderOverview(
     [
       ...fixed,
       ...section("Agents", rows, width, theme, {
+        accent: ACCENT,
         focused: view.focus === "agents",
         selected,
         height: agentsHeight,

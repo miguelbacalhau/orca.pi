@@ -36,6 +36,7 @@ import {
   view,
 } from "../../workflows/orca/api.ts";
 import {
+  ACCENT,
   type Focus,
   orderedAgents,
   type PanelView,
@@ -647,7 +648,7 @@ export function createOrcaMode(
   const definition = createScreenMode({
     name: "orca",
     entryKey: "o",
-    color: "accent",
+    color: ACCENT,
     root: overview,
     onEnter: (mode) => {
       reset();

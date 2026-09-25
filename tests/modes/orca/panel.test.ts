@@ -104,7 +104,11 @@ describe("orca sections", () => {
     expect(fg).toHaveBeenCalledWith("dim", "completed");
     expect(text).not.toContain("›");
     expect(bg).not.toHaveBeenCalled();
-    expect(fg.mock.calls.some(([role]) => role === "borderAccent")).toBe(false);
+    expect(
+      fg.mock.calls.some(
+        ([role]) => role === "customMessageLabel" && text === "┌",
+      ),
+    ).toBe(false);
   });
 
   it("draws the cursor and accent border only in the focused section", () => {
@@ -119,10 +123,10 @@ describe("orca sections", () => {
     expect(bg).toHaveBeenCalledTimes(1);
     const selected = stripTerminalSequences(bg.mock.calls[0]?.[1] ?? "");
     expect(selected).toContain("› W2");
-    // One section carries the accent border: one top-left corner in accent.
+    // One section carries orca's purple accent border: one top-left corner.
     expect(
       fg.mock.calls.filter(
-        ([role, text]) => role === "borderAccent" && text === "┌",
+        ([role, text]) => role === "customMessageLabel" && text === "┌",
       ),
     ).toHaveLength(1);
     expect(stripTerminalSequences(lines.join("\n"))).not.toContain(
