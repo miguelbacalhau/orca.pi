@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { builtinCommands, createCmdMode } from "./cmdline.ts";
+import { builtinCommands, createCmdMode, createShellMode } from "./cmdline.ts";
 import {
   createInsertMode,
   type EditorFactory,
@@ -113,7 +113,7 @@ function displacedModeNames(modes: ModeDefinition[]): string[] {
 /**
  * Seeds the substrate's own modes and commands, all or nothing. A name or entry
  * key another extension already holds is fatal and reported before anything is
- * written: insert and cmd are the only ways out of normal mode, so a substrate
+ * written: insert, cmd, and shell are the only ways out of normal mode, so a substrate
  * that quietly yielded one of them would strand the session in an editor that
  * types nothing. Failing here is loud but harmless — pi reports a throwing
  * `session_start` handler as an extension error and leaves the stock editor in
@@ -126,7 +126,7 @@ function displacedModeNames(modes: ModeDefinition[]): string[] {
  * describes, colors and all. Every wire installs the current ones.
  */
 function seedRegistry(): void {
-  const modes = [createInsertMode(), createCmdMode()];
+  const modes = [createInsertMode(), createCmdMode(), createShellMode()];
   const commands = builtinCommands();
 
   const conflicts = [
@@ -192,7 +192,7 @@ function installEditor(ctx: ExtensionContext): () => void {
 
 /**
  * Core module of the orca.pi extension: it takes over the editor slot with the
- * modal editor and seeds the registry with insert mode, cmd mode, and the
+ * modal editor and seeds the registry with insert mode, cmd mode, shell mode, and the
  * builtin commands. Sibling modules — other core modules, demo harnesses, and
  * third-party extensions — add their own modes and commands through
  * `./api.ts`.

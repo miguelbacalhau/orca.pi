@@ -209,6 +209,7 @@ describe("session_start wiring", () => {
 
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("cmd")?.entryKey).toBe(":");
+    expect(modalRegistry().modes.get("sh")?.entryKey).toBe("!");
     expect(modalRegistry().commands.get("abort")).toBeDefined();
     expect(modalRegistry().commands.get("quit")).toBeDefined();
     expect(setEditorComponent).toHaveBeenCalledOnce();
@@ -232,7 +233,7 @@ describe("session_start wiring", () => {
     // Its own earlier seed is replaced, not kept and not read as a conflict.
     expect(modalRegistry().modes.get("insert")).not.toBe(seededInsert);
     expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
-    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().modes.size).toBe(3);
     expect(modalRegistry().commands.size).toBe(2);
   });
 
@@ -266,7 +267,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("cmd")).not.toBe(staleCmd);
     expect(modalRegistry().commands.get("abort")).not.toBe(staleAbort);
     expect(modalRegistry().commands.get("quit")).not.toBe(staleQuit);
-    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().modes.size).toBe(3);
     expect(modalRegistry().commands.size).toBe(2);
     expect(slot.factory).toBeTypeOf("function");
   });
@@ -290,7 +291,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
     expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
-    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().modes.size).toBe(3);
     expect(modalRegistry().commands.size).toBe(2);
     expect(slot.factory).toBeTypeOf("function");
   });
@@ -519,7 +520,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("cmd")?.entryKey).toBe(":");
     expect(modalRegistry().modes.get("sub")).toBe(sibling);
-    expect(modalRegistry().modes.size).toBe(3);
+    expect(modalRegistry().modes.size).toBe(4);
   });
 });
 
@@ -551,6 +552,11 @@ describe("the installed editor, driven for real", () => {
     const cmdRow = labelRow(editor);
     expect(cmdRow).toContain("│  CMD   │");
     expect(cmdRow).not.toContain(":");
+    send(editor, ESC);
+
+    // `!` reaches shell mode, labelled SH so the box centers it.
+    send(editor, "!");
+    expect(labelRow(editor)).toContain("│   SH   │");
     send(editor, ESC);
 
     // And a mode registered through api.ts mid-session is reachable too.

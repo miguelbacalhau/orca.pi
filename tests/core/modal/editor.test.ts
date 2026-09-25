@@ -1374,7 +1374,7 @@ describe("the submit gate", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(editor.getText()).toBe("!ls");
     expect(notify).toHaveBeenLastCalledWith(
-      expect.stringContaining(":!ls"),
+      expect.stringContaining("then !ls"),
       "warning",
     );
   });

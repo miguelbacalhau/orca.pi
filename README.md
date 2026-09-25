@@ -12,10 +12,11 @@ pi install git:github.com/miguelbacalhau/orca.pi@v0.1.0
 
 ## What you get
 
-**A modal editor.** The extension takes over Pi's editor with normal, insert, and cmd modes.
-Cmd mode is where commands run — Pi's `/` commands and `!` bash lines as well as the `:`
-commands the extension registers — with a completion menu above the input. Insert mode refuses
-`/` and `!` lines. From normal mode, `g` opens the git view and `o` the Orca run view.
+**A modal editor.** The extension takes over Pi's editor with normal, insert, cmd, and shell
+modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the `:` commands the
+extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
+lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
+`g` opens the git view and `o` the Orca run view.
 
 **Worktrees as a first-class citizen.** The extension expects a bare-repo layout: `.bare/` holds
 the repository and every checkout is a worktree beside it. `/worktree init` gives a conventional

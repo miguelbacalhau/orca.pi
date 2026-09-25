@@ -193,10 +193,10 @@ function isCommandLine(text: string): boolean {
   return first === "/" || first === "!";
 }
 
-/** The cmd-mode spelling of a refused line: `/reload` → `:reload`, `!ls` → `:!ls`. */
+/** The normal-mode keys for a refused line: `/reload` → `:reload`, `!ls` → `!ls` (shell mode). */
 function cmdHint(text: string): string {
   const line = text.trim();
-  return `:${line.startsWith("/") ? line.slice(1) : line}`;
+  return line.startsWith("/") ? `:${line.slice(1)}` : line;
 }
 
 /**
@@ -481,14 +481,14 @@ class ModalEditor extends CustomEditor {
    * on Enter in insert or normal mode, a wrapped base, or pi's own Alt+Enter
    * call. A line pi would dispatch as a `/` or `!` command is refused and put
    * back — both callers emptied the buffer before calling — with a hint at
-   * its cmd-mode spelling; anything else reaches pi's handler untouched, and
+   * its cmd- or shell-mode spelling; anything else reaches pi's handler untouched, and
    * a submit from insert mode drops back to normal mode.
    */
   private readonly submitGate = (text: string): void => {
     if (isCommandLine(text)) {
       this.setText(text);
       this.ctx.ui.notify(
-        `"/" and "!" commands run from cmd mode: press Esc, then ${cmdHint(text)}`,
+        `"/" commands run from cmd mode and "!" from shell mode: press Esc, then ${cmdHint(text)}`,
         "warning",
       );
       return;

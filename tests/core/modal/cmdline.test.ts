@@ -15,6 +15,7 @@ import { defineCommand } from "../../../src/core/command/api.ts";
 import {
   builtinCommands,
   createCmdMode,
+  createShellMode,
 } from "../../../src/core/modal/cmdline.ts";
 import { registerCommand } from "../../../src/core/modal/registry.ts";
 import type { ModeContext } from "../../../src/core/modal/types.ts";
@@ -988,9 +989,9 @@ describe("cmd mode @ files", () => {
     }
   }
 
-  async function typing(text: string) {
+  async function typing(text: string, create = createCmdMode) {
     const provider = new FilesProvider(piCommands(), process.cwd());
-    const mode = createCmdMode();
+    const mode = create();
     const mc = modeContext(provider);
     mode.onEnter?.(mc);
     type(mode, text, mc);
@@ -1106,5 +1107,102 @@ describe("cmd mode @ files", () => {
 
     const plain = await typing("!ls src");
     expect(plain.provider.asked.filter((line) => line !== "/")).toEqual([]);
+  });
+
+  it("completes a file on the shell line, drawn without its `!`", async () => {
+    const { mode, mc, provider, line } = await typing(
+      "cat @ind",
+      createShellMode,
+    );
+
+    expect(provider.asked.at(-1)).toBe("cat @ind");
+    mode.handleInput(TAB, mc);
+    await flush();
+
+    expect(line()).toBe("cat src/index.ts ");
+    mode.handleInput(ENTER, mc);
+    expect(mc.submitted).toEqual(["!cat src/index.ts"]);
+  });
+});
+
+describe("createShellMode", () => {
+  it('is named "sh", entered with "!", and colored "warning"', () => {
+    const mode = createShellMode();
+
+    expect(mode.name).toBe("sh");
+    expect(mode.entryKey).toBe("!");
+    expect(mode.color).toBe("warning");
+  });
+
+  it("renders the typed command without its `!`", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
+    type(mode, "ls -la", mc);
+
+    expect(mode.render?.(80, theme)).toEqual([`ls -la${CURSOR}`]);
+  });
+
+  it("submits the line to pi as a bash line, then pops to normal", () => {
+    const mode = createShellMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "  git status ", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!git status"]);
+    expect(mc.switched).toEqual(["normal"]);
+  });
+
+  it("keeps `!` typed in front as pi's excluded-from-context `!!`", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "!ls", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!!ls"]);
+  });
+
+  it("pops silently on an empty line", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "  ", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual([]);
+    expect(mc.spy.ui.notify).not.toHaveBeenCalled();
+    expect(mc.switched).toEqual(["normal"]);
+  });
+
+  it("never lets backspace delete the hidden `!`", () => {
+    const mode = createShellMode();
+    const mc = modeContext();
+
+    mode.onEnter?.(mc);
+    type(mode, "l", mc);
+    mode.handleInput(BACKSPACE, mc);
+    mode.handleInput(BACKSPACE, mc);
+    type(mode, "ls", mc);
+    mode.handleInput(ENTER, mc);
+
+    expect(mc.submitted).toEqual(["!ls"]);
+  });
+
+  it("suggests no commands", async () => {
+    const mode = createShellMode();
+    const mc = modeContext(piProvider());
+
+    mode.onEnter?.(mc);
+    type(mode, "re", mc);
+    await flush();
+
+    expect(labels(mode)).toEqual([]);
   });
 });

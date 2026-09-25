@@ -82,7 +82,7 @@ function askProvider(
  */
 function executeLine(buffer: string, mode: ModeContext): void {
   const line = buffer.trim();
-  if (line === "") {
+  if (line === "" || line === "!") {
     mode.switchTo("normal");
     return;
   }
@@ -198,6 +198,18 @@ function areFiles(suggestions: Suggestions): boolean {
   return suggestions.items.length > 0 && suggestions.prefix.startsWith("@");
 }
 
+/** What sets one line mode apart from another: its identity and fixed prefix. */
+interface LineModeSpec {
+  name: string;
+  entryKey: string;
+  color: ModeDefinition["color"];
+  /**
+   * Leading text every line starts with and backspace cannot delete; it is
+   * never drawn, the mode box standing in for it. Empty for the `:` line.
+   */
+  prefix: string;
+}
+
 /**
  * The `:` command line. Buffer state lives in the returned instance's closure,
  * so each created mode is independent, and `onEnter` clears it — re-entering
@@ -226,7 +238,31 @@ function areFiles(suggestions: Suggestions): boolean {
  * reappears when the surface stops being drawn.
  */
 export function createCmdMode(): ModeDefinition {
-  let typed = "";
+  return createLineMode({
+    name: "cmd",
+    entryKey: ":",
+    color: "error",
+    prefix: "",
+  });
+}
+
+/**
+ * The `!` shell line: cmd mode's line with a hidden `!` in front, so every
+ * line it runs is pi's bash line — `ls` runs `!ls`, and `!ls` keeps pi's
+ * excluded-from-context `!!ls`. Only `@` file references are suggested.
+ */
+export function createShellMode(): ModeDefinition {
+  return createLineMode({
+    name: "sh",
+    entryKey: "!",
+    color: "warning",
+    prefix: "!",
+  });
+}
+
+function createLineMode(spec: LineModeSpec): ModeDefinition {
+  const { prefix } = spec;
+  let typed = prefix;
   let suggestions = NO_SUGGESTIONS;
   let selected = -1;
   /**
@@ -372,13 +408,13 @@ export function createCmdMode(): ModeDefinition {
   };
 
   return {
-    name: "cmd",
+    name: spec.name,
     textInput: true,
-    entryKey: ":",
-    color: "error",
+    entryKey: spec.entryKey,
+    color: spec.color,
     onEnter(mode) {
       host = mode;
-      typed = "";
+      typed = prefix;
       suggestions = NO_SUGGESTIONS;
       selected = -1;
       moved = false;
@@ -389,7 +425,8 @@ export function createCmdMode(): ModeDefinition {
       host = mode;
       if (matchesKey(data, "enter")) {
         cancelRequest();
-        executeLine(displayedLine(), mode);
+        const line = displayedLine().slice(prefix.length).trimStart();
+        executeLine(prefix + line, mode);
         return;
       }
       if (matchesKey(data, "tab") && areFiles(suggestions) && selected >= 0) {
@@ -406,7 +443,7 @@ export function createCmdMode(): ModeDefinition {
       }
       if (matchesKey(data, "backspace")) {
         commit();
-        if (typed.length > 0) {
+        if (typed.length > prefix.length) {
           typed = typed.slice(0, -1);
           request(mode);
           mode.requestRender();
@@ -424,7 +461,8 @@ export function createCmdMode(): ModeDefinition {
     render(width, _theme) {
       // One column is reserved for the cursor; on overflow the head of the
       // line is clipped so the most recent input stays visible.
-      return [clipToTail(displayedLine(), Math.max(0, width - 1)) + CURSOR];
+      const line = displayedLine().slice(prefix.length);
+      return [clipToTail(line, Math.max(0, width - 1)) + CURSOR];
     },
     menu(): ModeMenu {
       return {
