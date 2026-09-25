@@ -59,22 +59,16 @@ function build(log: string[] = []) {
 }
 
 describe("createScreenMode", () => {
-  it("carries the identity it was given and routes the root's render", () => {
-    const { def, mode } = build();
+  it("carries its identity, enters the mode, then a fresh root, and draws it", () => {
+    const { def, mode, log } = build();
     expect(def.name).toBe("stacked");
     expect(def.entryKey).toBe("s");
     expect(def.color).toBe("accent");
-    expect(def.renderAbove).toBeUndefined();
-    def.onEnter?.(mode);
-    expect(def.renderScreen?.(80, 24, theme)).toEqual(["root1 80x24"]);
-    expect(def.screens.depth).toBe(1);
-  });
-
-  it("enters the mode, then a fresh root, in that order", () => {
-    const { def, mode, log } = build();
     def.onEnter?.(mode);
     expect(log).toEqual(["mode enter", "enter root1"]);
     expect(mode.renders()).toBeGreaterThan(0);
+    expect(def.renderScreen?.(80, 24, theme)).toEqual(["root1 80x24"]);
+    expect(def.screens.depth).toBe(1);
   });
 
   it("pushes a detail that takes the render and the keys, calling onEnter", () => {
@@ -90,7 +84,7 @@ describe("createScreenMode", () => {
     expect(log.at(-1)).toBe("detail:j");
   });
 
-  it("keeps a screen that consumes Escape", () => {
+  it("keeps a screen that consumes Escape, the root included", () => {
     const { def, mode, log } = build();
     def.onEnter?.(mode);
     def.screens.push(
@@ -100,6 +94,14 @@ describe("createScreenMode", () => {
     expect(def.onEscape?.(mode)).toBe(true);
     expect(def.screens.depth).toBe(2);
     expect(log).not.toContain("exit detail");
+
+    const rootLog: string[] = [];
+    const rooted = createScreenMode({
+      name: "stacked",
+      root: () => screen("root", rootLog, () => true),
+    });
+    rooted.onEnter?.(mode);
+    expect(rooted.onEscape?.(mode)).toBe(true);
   });
 
   it("pops a screen on Escape, calling its onExit and requesting a render", () => {
@@ -131,17 +133,6 @@ describe("createScreenMode", () => {
     expect(def.screens.pop(mode)).toBe(false);
     expect(log).not.toContain("exit root1");
     expect(def.screens.depth).toBe(1);
-  });
-
-  it("lets the root consume Escape too", () => {
-    const log: string[] = [];
-    const def = createScreenMode({
-      name: "stacked",
-      root: () => screen("root", log, () => true),
-    });
-    const mode = modeContext();
-    def.onEnter?.(mode);
-    expect(def.onEscape?.(mode)).toBe(true);
   });
 
   it("unwinds the whole stack top-down on exit, then exits the mode", () => {

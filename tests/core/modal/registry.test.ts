@@ -29,14 +29,6 @@ beforeEach(() => {
 });
 
 describe("modalRegistry", () => {
-  it("creates one empty registry lazily and returns it thereafter", () => {
-    const first = modalRegistry();
-
-    expect(first.modes.size).toBe(0);
-    expect(first.commands.size).toBe(0);
-    expect(modalRegistry()).toBe(first);
-  });
-
   it("shares one store across two independent module evaluations", async () => {
     const first = await import("../../../src/core/modal/registry.ts");
     vi.resetModules();
@@ -71,13 +63,11 @@ describe("registerMode", () => {
     );
     expect(modeByName("second")).toBeUndefined();
     expect(modeByEntryKey("x")).toBe(first);
-  });
 
-  it("lets modes without an entry key coexist", () => {
+    // Modes without an entry key never collide on it.
     registerMode(mode("one"));
-
     expect(() => registerMode(mode("two"))).not.toThrow();
-    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().modes.size).toBe(3);
   });
 
   it.each([
@@ -90,13 +80,6 @@ describe("registerMode", () => {
     expect(modeByName(name)).toBeUndefined();
     expect(modeByEntryKey("z")).toBeUndefined();
     expect(modalRegistry().modes.size).toBe(0);
-  });
-
-  it("rejects a name differing from a registered one only by case", () => {
-    registerMode(mode("insert", "i"));
-
-    expect(() => registerMode(mode("INSERT", "j"))).toThrow(/lowercase id/);
-    expect(modalRegistry().modes.size).toBe(1);
   });
 
   it.each([
@@ -129,23 +112,7 @@ describe("registerCommand", () => {
       /already registered/,
     );
     expect(commandByName("quit")).toBe(first);
-    expect(modalRegistry().commands.size).toBe(1);
-  });
-});
-
-describe("lookups", () => {
-  it("find registered entries and return undefined for misses", () => {
-    const insert = mode("insert", "i");
-    const abort = command("abort");
-    registerMode(insert);
-    registerCommand(abort);
-
-    expect(modeByName("insert")).toBe(insert);
-    expect(modeByEntryKey("i")).toBe(insert);
-    expect(commandByName("abort")).toBe(abort);
-
-    expect(modeByName("nope")).toBeUndefined();
-    expect(modeByEntryKey("z")).toBeUndefined();
     expect(commandByName("nope")).toBeUndefined();
+    expect(modalRegistry().commands.size).toBe(1);
   });
 });

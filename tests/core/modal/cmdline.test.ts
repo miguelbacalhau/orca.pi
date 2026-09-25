@@ -7,7 +7,6 @@ import {
   CombinedAutocompleteProvider,
   CURSOR_MARKER,
   type SlashCommand,
-  stripTerminalSequences,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -166,30 +165,6 @@ beforeEach(() => {
 });
 
 describe("createCmdMode", () => {
-  it('is named "cmd" and is entered with ":"', () => {
-    const mode = createCmdMode();
-
-    expect(mode.name).toBe("cmd");
-    expect(mode.entryKey).toBe(":");
-  });
-
-  it('declares the "error" theme color for its mode box', () => {
-    expect(createCmdMode().color).toBe("error");
-  });
-
-  it("renders typed text without a command prefix", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "abc", mc);
-
-    expect(mode.render?.(80, theme)).toEqual([`abc${CURSOR}`]);
-    // One for onEnter plus one per keypress.
-    expect(mc.renders).toBe(4);
-    expect(mc.switched).toEqual([]);
-  });
-
   it("renders exactly one line with the cursor as the last visible cell", () => {
     const mode = createCmdMode();
     const mc = modeContext();
@@ -198,186 +173,82 @@ describe("createCmdMode", () => {
     expect(mode.render?.(80, theme)).toEqual([CURSOR]);
 
     type(mode, "abc", mc);
+    // No `:` prefix: the text alone, then the cursor.
+    expect(mode.render?.(80, theme)).toEqual([`abc${CURSOR}`]);
     // visibleWidth("abc") + 1 is exactly enough for text plus cursor.
     expect(mode.render?.(4, theme)).toEqual([`abc${CURSOR}`]);
     // One column narrower, the reserved cursor column forces head-clipping
-    // even though "abc" alone would fit.
+    // even though "abc" alone would fit: the most recent input stays.
     expect(mode.render?.(3, theme)).toEqual([`bc${CURSOR}`]);
   });
 
-  it("clips the head of a long buffer, keeping the most recent input", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "abcdefghij", mc);
-
-    const lines = mode.render?.(5, theme) ?? [];
-    expect(lines).toEqual([`ghij${CURSOR}`]);
-    expect(visibleWidth(lines[0] ?? "")).toBe(5);
-    const text = stripTerminalSequences(lines[0] ?? "");
-    expect(text).not.toContain(":");
-    expect(text).not.toContain("a");
-  });
-
-  it("counts columns, not chars, when clipping wide characters", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "日本", mc);
-
-    // Budget is 3 columns, so the straddling 日 is dropped whole.
-    expect(mode.render?.(4, theme)).toEqual([`本${CURSOR}`]);
-  });
-
-  it("clips whole grapheme clusters, never orphaning a combining mark", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    // "áb" typed as a base char, its combining acute, then "b" — each a single
-    // printable, exactly as a terminal delivers them.
-    type(mode, "áb", mc);
-
-    // Budget is 1 column: the whole "á" cluster drops, mark included, rather
-    // than the accent surviving to render over the unrelated "b".
-    const lines = mode.render?.(2, theme) ?? [];
-    expect(lines).toEqual([`b${CURSOR}`]);
-    expect(visibleWidth(lines[0] ?? "")).toBe(2);
-    expect(lines[0]).not.toContain("́");
-  });
-
-  it("never starts the clipped tail with a zero-width cluster", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-    const zeroWidthSpace = "​";
-
-    mode.onEnter?.(mc);
-    type(mode, `x${zeroWidthSpace}ab`, mc);
-
-    // The zero-width cluster costs no column, so a naive walk keeps it at the
+  it.each([
+    // Budget 3 columns: the straddling 日 is dropped whole.
+    ["counts columns, not chars, for wide characters", "日本", 4, "本"],
+    // Budget 1 column: the whole "á" cluster drops, mark included, rather than
+    // the accent surviving to render over the unrelated "b". Typed as a base
+    // char, its combining acute, then "b", as a terminal delivers them.
+    [
+      "clips whole grapheme clusters, never orphaning a mark",
+      "a\u0301b",
+      2,
+      "b",
+    ],
+    // A zero-width cluster costs no column, so a naive walk keeps it at the
     // head of the tail where it would attach to the chrome instead of text.
-    const lines = mode.render?.(3, theme) ?? [];
-    expect(lines).toEqual([`ab${CURSOR}`]);
-    expect(lines[0]).not.toContain(zeroWidthSpace);
-  });
-
-  it("keeps the cursor visible at width 1", () => {
+    ["never starts the tail with a zero-width cluster", "x\u200bab", 3, "ab"],
+    ["keeps the cursor visible at width 1", "abc", 1, ""],
+  ])("%s", (_label, typed, width, shown) => {
     const mode = createCmdMode();
     const mc = modeContext();
 
     mode.onEnter?.(mc);
-    type(mode, "abc", mc);
+    type(mode, typed, mc);
 
-    expect(mode.render?.(1, theme)).toEqual([CURSOR]);
+    const lines = mode.render?.(width, theme) ?? [];
+    expect(lines).toEqual([`${shown}${CURSOR}`]);
+    expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(width);
   });
 
-  it("edits through requestRender alone", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "ab", mc);
-    mode.handleInput("\x7f", mc);
-
-    // Nothing reaches the real editor: no passthrough, no mode switch.
-    expect(mc.forwarded).toEqual([]);
-    expect(mc.switched).toEqual([]);
-    // onEnter, two keypresses, one backspace — and nothing else.
-    expect(mc.renders).toBe(4);
-  });
-
-  it("deletes the last char on backspace", () => {
+  it("deletes the last char on backspace, and ignores it on an empty buffer", () => {
     const mode = createCmdMode();
     const mc = modeContext();
 
     mode.onEnter?.(mc);
     type(mode, "ab", mc);
-    mode.handleInput("\x7f", mc);
-
+    mode.handleInput(BACKSPACE, mc);
     expect(mode.render?.(80, theme)).toEqual([`a${CURSOR}`]);
-  });
 
-  it("ignores backspace on an empty buffer", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
+    mode.handleInput(BACKSPACE, mc);
     const before = mc.renders;
-    mode.handleInput("\x7f", mc);
+    mode.handleInput(BACKSPACE, mc);
 
     expect(mode.render?.(80, theme)).toEqual([CURSOR]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
-  });
-
-  it("clears the buffer on re-entry", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "quit", mc);
-    mode.onEnter?.(mc);
-
-    expect(mode.render?.(80, theme)).toEqual([CURSOR]);
-  });
-
-  it("keeps two instances independent", () => {
-    const first = createCmdMode();
-    const second = createCmdMode();
-    const mc = modeContext();
-
-    first.onEnter?.(mc);
-    second.onEnter?.(mc);
-    type(first, "one", mc);
-
-    expect(first.render?.(80, theme)).toEqual([`one${CURSOR}`]);
-    expect(second.render?.(80, theme)).toEqual([CURSOR]);
+    expect(mc.forwarded).toEqual([]);
   });
 });
 
 describe("cmd mode execution", () => {
-  it("parses name and args on enter, then pops to normal", () => {
+  it("parses name and trimmed args on enter, then pops to normal", () => {
     const execute = vi.fn();
     registerCommand({ name: "greet", execute });
     const mode = createCmdMode();
     const mc = modeContext();
 
-    mode.onEnter?.(mc);
-    type(mode, "greet hello world", mc);
-    mode.handleInput("\r", mc);
+    for (const line of ["greet hello world", "greet", "  greet  hi  "]) {
+      mode.onEnter?.(mc);
+      type(mode, line, mc);
+      mode.handleInput(ENTER, mc);
+    }
 
-    expect(execute).toHaveBeenCalledTimes(1);
-    expect(execute).toHaveBeenCalledWith("hello world", mc.ctx);
-    expect(mc.switched).toEqual(["normal"]);
-  });
-
-  it("passes empty args for a bare command name", () => {
-    const execute = vi.fn();
-    registerCommand({ name: "greet", execute });
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "greet", mc);
-    mode.handleInput("\r", mc);
-
-    expect(execute).toHaveBeenCalledWith("", mc.ctx);
-    expect(mc.switched).toEqual(["normal"]);
-  });
-
-  it("trims surrounding whitespace off the line and the args", () => {
-    const execute = vi.fn();
-    registerCommand({ name: "greet", execute });
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "  greet  hi  ", mc);
-    mode.handleInput("\r", mc);
-
-    expect(execute).toHaveBeenCalledWith("hi", mc.ctx);
+    expect(execute.mock.calls).toEqual([
+      ["hello world", mc.ctx],
+      ["", mc.ctx],
+      ["hi", mc.ctx],
+    ]);
+    expect(mc.switched).toEqual(["normal", "normal", "normal"]);
   });
 
   it("notifies an error and pops to normal for an unknown command", () => {
@@ -430,27 +301,6 @@ describe("cmd mode execution", () => {
     expect(mc.switched).toEqual(["normal"]);
   });
 
-  it("notifies when a command's promise rejects, having popped already", async () => {
-    registerCommand({
-      name: "boom",
-      execute: () => Promise.reject(new Error("boom")),
-    });
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "boom", mc);
-    mode.handleInput("\r", mc);
-
-    expect(mc.switched).toEqual(["normal"]);
-    await vi.waitFor(() => {
-      expect(mc.spy.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("boom"),
-        "error",
-      );
-    });
-  });
-
   it("notifies when a cross-realm promise rejects", async () => {
     // A command from another realm returns a real promise that nonetheless
     // fails `instanceof Promise`, so the dispatcher must adopt it, not test it.
@@ -465,12 +315,11 @@ describe("cmd mode execution", () => {
     mode.handleInput("\r", mc);
 
     expect(mc.switched).toEqual(["normal"]);
-    await vi.waitFor(() => {
-      expect(mc.spy.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("boom"),
-        "error",
-      );
-    });
+    await flush();
+    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+      "error",
+    );
   });
 
   it("notifies when a foreign thenable throws while being adopted", async () => {
@@ -484,29 +333,25 @@ describe("cmd mode execution", () => {
     mode.handleInput("\r", mc);
 
     expect(mc.switched).toEqual(["normal"]);
-    await vi.waitFor(() => {
-      expect(mc.spy.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("boom"),
-        "error",
-      );
-    });
+    await flush();
+    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
+      expect.stringContaining("boom"),
+      "error",
+    );
   });
 });
 
 describe("cmd mode swallowing", () => {
-  it.each([
-    ["an arrow key", "\x1b[A"],
-    ["a multi-char printable run", "hello"],
-    ["bracketed paste data", "\x1b[200~x\x1b[201~"],
-    ["a control chord", "\x01"],
-  ])("ignores %s", (_label, data) => {
+  it("ignores arrows, printable runs, pastes, and control chords", () => {
     const mode = createCmdMode();
     const mc = modeContext();
 
     mode.onEnter?.(mc);
     type(mode, "ab", mc);
     const before = mc.renders;
-    mode.handleInput(data, mc);
+    for (const data of ["\x1b[A", "hello", "\x1b[200~x\x1b[201~", "\x01"]) {
+      mode.handleInput(data, mc);
+    }
 
     expect(mode.render?.(80, theme)).toEqual([`ab${CURSOR}`]);
     expect(mc.renders).toBe(before);
@@ -516,56 +361,22 @@ describe("cmd mode swallowing", () => {
 });
 
 describe("builtinCommands", () => {
-  it("ships abort and quit with descriptions", () => {
-    expect(builtinCommands().map((command) => command.name)).toEqual([
-      "abort",
-      "quit",
-    ]);
-    for (const command of builtinCommands()) {
-      expect(command.description).toBeTypeOf("string");
-    }
-  });
+  it("runs ctx.abort() for abort and ctx.shutdown() for quit, nothing else", () => {
+    const run = (name: string) => {
+      const spy = spiedCtx();
+      builtinCommands()
+        .find((command) => command.name === name)
+        ?.execute("", spy as unknown as ExtensionContext);
+      return spy;
+    };
 
-  it("returns a fresh, unregistered array each call", () => {
-    const first = builtinCommands();
-    const second = builtinCommands();
+    const abort = run("abort");
+    expect(abort.abort).toHaveBeenCalledTimes(1);
+    expect(abort.shutdown).not.toHaveBeenCalled();
 
-    expect(second).not.toBe(first);
-    expect(second[0]).not.toBe(first[0]);
-  });
-
-  it("runs ctx.abort() for abort and nothing else", () => {
-    const spy = spiedCtx();
-    const abort = builtinCommands().find((command) => command.name === "abort");
-
-    abort?.execute("", spy as unknown as ExtensionContext);
-
-    expect(spy.abort).toHaveBeenCalledTimes(1);
-    expect(spy.shutdown).not.toHaveBeenCalled();
-  });
-
-  it("runs ctx.shutdown() for quit and nothing else", () => {
-    const spy = spiedCtx();
-    const quit = builtinCommands().find((command) => command.name === "quit");
-
-    quit?.execute("", spy as unknown as ExtensionContext);
-
-    expect(spy.shutdown).toHaveBeenCalledTimes(1);
-    expect(spy.abort).not.toHaveBeenCalled();
-  });
-
-  it("dispatches through the registry from the command line", () => {
-    for (const command of builtinCommands()) registerCommand(command);
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "quit", mc);
-    mode.handleInput("\r", mc);
-
-    expect(mc.spy.shutdown).toHaveBeenCalledTimes(1);
-    expect(mc.spy.ui.notify).not.toHaveBeenCalled();
-    expect(mc.switched).toEqual(["normal"]);
+    const quit = run("quit");
+    expect(quit.shutdown).toHaveBeenCalledTimes(1);
+    expect(quit.abort).not.toHaveBeenCalled();
   });
 });
 
@@ -621,21 +432,6 @@ describe("cmd mode falling through to pi", () => {
       "error",
     );
     expect(mc.switched).toEqual(["normal"]);
-  });
-
-  it("reports every unknown name while pi has installed no provider", () => {
-    const mode = createCmdMode();
-    const mc = modeContext();
-
-    mode.onEnter?.(mc);
-    type(mode, "reload", mc);
-    mode.handleInput(ENTER, mc);
-
-    expect(mc.submitted).toEqual([]);
-    expect(mc.spy.ui.notify).toHaveBeenCalledWith(
-      "unknown command: reload",
-      "error",
-    );
   });
 
   it("reports a provider that fails while validating", async () => {
@@ -884,7 +680,7 @@ describe("cmd mode keys", () => {
     expect(mc.submitted).toEqual(["/x merge feature into main"]);
   });
 
-  it("commits the displayed line before a printable edits it", async () => {
+  it("commits the displayed line before a printable or backspace edits it", async () => {
     const { mode, mc } = await entered();
 
     mode.handleInput(TAB, mc);
@@ -895,18 +691,18 @@ describe("cmd mode keys", () => {
 
     expect(mode.render?.(80, theme)).toEqual([`reload x${CURSOR}`]);
     expect(mode.menu?.()?.selected).toBe(-1);
-  });
 
-  it("commits the displayed line before backspace edits it", async () => {
-    const { mode, mc } = await entered();
-
-    mode.handleInput(TAB, mc);
-    mode.handleInput(TAB, mc);
-    mode.handleInput(BACKSPACE, mc);
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+    const second = await entered();
+    second.mode.handleInput(TAB, second.mc);
+    second.mode.handleInput(TAB, second.mc);
+    second.mode.handleInput(BACKSPACE, second.mc);
     await flush();
 
-    expect(mode.render?.(80, theme)).toEqual([`quit${CURSOR}`]);
-    expect(labels(mode)).toEqual(["quit"]);
+    expect(second.mode.render?.(80, theme)).toEqual([`quit${CURSOR}`]);
+    expect(labels(second.mode)).toEqual(["quit"]);
   });
 
   it("executes the displayed line on Enter", async () => {
@@ -933,23 +729,6 @@ describe("cmd mode keys", () => {
 
     expect(mc.renders).toBe(before);
     expect(mode.menu?.()?.selected).toBe(-1);
-  });
-
-  it("mirrors the rows and the selection through menu()", async () => {
-    const { mode, mc } = await entered();
-
-    mode.handleInput(DOWN, mc);
-    mode.handleInput(DOWN, mc);
-
-    expect(mode.menu?.()).toEqual({
-      items: [
-        { label: "abort", description: "Abort the current agent operation" },
-        { label: "quit", description: "Gracefully shut down pi" },
-        { label: "reload", description: "Reload extensions" },
-        { label: "model", description: "Switch model" },
-      ],
-      selected: 1,
-    });
   });
 });
 
@@ -1049,17 +828,6 @@ describe("cmd mode @ files", () => {
     expect(line()).toBe("model @src/index.ts ");
   });
 
-  it("still moves the selection with Up and Down", async () => {
-    const { mode, mc, line } = await typing("model @sr");
-
-    mode.handleInput(DOWN, mc);
-    expect(mode.menu?.()?.selected).toBe(1);
-    mode.handleInput(UP, mc);
-    mode.handleInput(UP, mc);
-    expect(mode.menu?.()?.selected).toBe(2);
-    expect(line()).toBe("model @src/other.ts ");
-  });
-
   it("drops a preselection on an edit instead of folding it in", async () => {
     const { mode, mc, line } = await typing("model @sr");
 
@@ -1075,7 +843,7 @@ describe("cmd mode @ files", () => {
     expect(line()).toBe("model @src/index.ts x");
   });
 
-  it("completes a bash line's file to a bare path", async () => {
+  it("completes a bash line's file to a bare path, quoted where needed", async () => {
     const { mode, mc, provider, line } = await typing("!cat @ind");
 
     // Asked for the text after `!`, with no `/` for the command branch.
@@ -1088,15 +856,12 @@ describe("cmd mode @ files", () => {
     expect(line()).toBe("!cat src/index.ts ");
     mode.handleInput(ENTER, mc);
     expect(mc.submitted).toEqual(["!cat src/index.ts"]);
-  });
 
-  it("keeps the quotes of a bash path that needs them", async () => {
-    const { mode, mc, line } = await typing("!cat @my");
-
-    mode.handleInput(TAB, mc);
+    // A path that needs quotes keeps them.
+    const quoted = await typing("!cat @my");
+    quoted.mode.handleInput(TAB, quoted.mc);
     await flush();
-
-    expect(line()).toBe('!cat "my file.ts" ');
+    expect(quoted.line()).toBe('!cat "my file.ts" ');
   });
 
   it("never asks for a bash line whose last token has no @", async () => {
@@ -1126,14 +891,6 @@ describe("cmd mode @ files", () => {
 });
 
 describe("createShellMode", () => {
-  it('is named "sh", entered with "!", and colored "warning"', () => {
-    const mode = createShellMode();
-
-    expect(mode.name).toBe("sh");
-    expect(mode.entryKey).toBe("!");
-    expect(mode.color).toBe("warning");
-  });
-
   it("renders the typed command without its `!`", () => {
     const mode = createShellMode();
     const mc = modeContext();

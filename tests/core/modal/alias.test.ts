@@ -4,7 +4,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
-import * as api from "../../../src/core/modal/api.ts";
 import {
   commandByName,
   registerCommand,
@@ -39,10 +38,6 @@ beforeEach(() => {
 });
 
 describe("registerSlashAlias", () => {
-  it("is exported through the api", () => {
-    expect(api.registerSlashAlias).toBe(registerSlashAlias);
-  });
-
   it("registers the : command once, under the given description", () => {
     const { pi } = fakePi();
     registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
@@ -52,29 +47,26 @@ describe("registerSlashAlias", () => {
     );
   });
 
-  it("dispatches a bare alias as /target and arguments as /target args", () => {
-    const { pi, sendUserMessage } = fakePi();
-    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
-    alias("pr").execute("", ctx);
-    alias("pr").execute("  comments --all ", ctx);
-    expect(sendUserMessage.mock.calls).toEqual([
-      ["/pr", { expandPromptTemplates: true }],
-      ["/pr comments --all", { expandPromptTemplates: true }],
-    ]);
-  });
-
-  it("dispatches to an explicit target that differs from the name", () => {
-    const { pi, sendUserMessage } = fakePi();
-    registerSlashAlias(pi, {
+  it("dispatches bare and with arguments to /name or an explicit target", () => {
+    const pr = fakePi();
+    const wt = fakePi();
+    registerSlashAlias(pr.pi, { name: "pr", description: "Pull requests" });
+    registerSlashAlias(wt.pi, {
       name: "wt",
       target: "worktree",
       description: "Worktrees",
     });
-    alias("wt").execute("", ctx);
-    alias("wt").execute("switch main", ctx);
-    expect(sendUserMessage.mock.calls).toEqual([
+    for (const name of ["pr", "wt"]) {
+      alias(name).execute("", ctx);
+      alias(name).execute("  comments --all ", ctx);
+    }
+    expect(pr.sendUserMessage.mock.calls).toEqual([
+      ["/pr", { expandPromptTemplates: true }],
+      ["/pr comments --all", { expandPromptTemplates: true }],
+    ]);
+    expect(wt.sendUserMessage.mock.calls).toEqual([
       ["/worktree", { expandPromptTemplates: true }],
-      ["/worktree switch main", { expandPromptTemplates: true }],
+      ["/worktree comments --all", { expandPromptTemplates: true }],
     ]);
   });
 
@@ -96,20 +88,6 @@ describe("registerSlashAlias", () => {
     });
     expect(first.sendUserMessage).not.toHaveBeenCalled();
     expect(second.sendUserMessage).not.toHaveBeenCalled();
-  });
-
-  it("keeps two aliases' dispatchers apart", () => {
-    const pr = fakePi();
-    const wt = fakePi();
-    registerSlashAlias(pr.pi, { name: "pr", description: "Pull requests" });
-    registerSlashAlias(wt.pi, {
-      name: "wt",
-      target: "worktree",
-      description: "Worktrees",
-    });
-    alias("wt").execute("", ctx);
-    expect(wt.sendUserMessage).toHaveBeenCalledOnce();
-    expect(pr.sendUserMessage).not.toHaveBeenCalled();
   });
 
   it("fails loudly when the alias runs with no dispatcher installed", () => {

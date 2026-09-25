@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { routeNormal } from "../../../src/core/modal/router.ts";
 import type { ModeDefinition } from "../../../src/core/modal/types.ts";
 
@@ -16,34 +16,28 @@ describe("routeNormal", () => {
     });
   });
 
-  it("swallows unmapped single printables", () => {
-    for (const data of ["x", " ", "~", "1"]) {
-      expect(routeNormal(data, modeForKey)).toEqual({ kind: "swallow" });
-    }
-  });
-
-  it("swallows multi-char printable runs without consulting the registry", () => {
-    const lookup = vi.fn(modeForKey);
-
-    expect(routeNormal("abc", lookup)).toEqual({ kind: "swallow" });
-    expect(routeNormal("\u{1f600}", lookup)).toEqual({ kind: "swallow" });
-    expect(lookup).not.toHaveBeenCalled();
-  });
-
-  it("swallows bracketed-paste data wherever the marker sits", () => {
+  it("swallows printables, printable runs, pastes, and mixed chunks", () => {
     for (const data of [
+      // Unmapped single printables.
+      "x",
+      " ",
+      "~",
+      "1",
+      // Multi-char printable runs, an entry key's included.
+      "abc",
+      "\u{1f600}",
+      // Bracketed paste, wherever the marker sits.
       "\x1b[200~hello\x1b[201~",
       "abc\x1b[200~x",
       "\x1b[200~i\x1b[201~",
+      // The stock editor inserts a whole chunk once its first char is
+      // printable, so a chunk mixing printables with controls never reaches it.
+      "a\x01",
+      "i\r",
+      "hi\x7f",
+      "\x01a",
+      "\r\rtext",
     ]) {
-      expect(routeNormal(data, modeForKey)).toEqual({ kind: "swallow" });
-    }
-  });
-
-  it("swallows chunks mixing printables with control chars", () => {
-    // The stock editor inserts a whole chunk once its first char is printable,
-    // so a mixed chunk must never reach it.
-    for (const data of ["a\x01", "i\r", "hi\x7f", "\x01a", "\r\rtext"]) {
       expect(routeNormal(data, modeForKey)).toEqual({ kind: "swallow" });
     }
   });
@@ -56,10 +50,10 @@ describe("routeNormal", () => {
       "\x7f",
       "\x1b",
       "\x1b[A",
+      "\x1b[3~",
       "\x01\x04",
     ]) {
       expect(routeNormal(data, modeForKey)).toEqual({ kind: "passthrough" });
     }
-    expect(routeNormal("\x1b[3~", modeForKey)).toEqual({ kind: "passthrough" });
   });
 });

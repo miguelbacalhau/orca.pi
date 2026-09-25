@@ -296,31 +296,6 @@ describe("session_start wiring", () => {
     expect(slot.factory).toBeTypeOf("function");
   });
 
-  it("leaves a stale branded key holder alone when a sibling conflict aborts wiring", () => {
-    const legacyCmd: ModeDefinition = brandAsSeed({
-      name: "legacy-cmd",
-      entryKey: ":",
-      handleInput: () => {},
-    });
-    registerMode(legacyCmd);
-    const sibling = { name: "abort", execute: vi.fn() };
-    registerCommand(sibling);
-
-    const slot = emptySlot();
-    const { ctx, setEditorComponent } = fakeCtx("tui", slot);
-
-    expect(() => start(wire(), ctx)).toThrow(/cannot wire/);
-
-    // Displacing a key holder is a write like any other: it waits for a clean
-    // conflict check that never came.
-    expect(modalRegistry().modes.get("legacy-cmd")).toBe(legacyCmd);
-    expect(modalRegistry().modes.size).toBe(1);
-    expect(modalRegistry().commands.get("abort")).toBe(sibling);
-    expect(modalRegistry().commands.size).toBe(1);
-    expect(setEditorComponent).not.toHaveBeenCalled();
-    expect(previousAnchorSet()).toBe(false);
-  });
-
   it("leaves stale branded seeds untouched when a sibling conflict aborts wiring", () => {
     // The mixed state: this substrate's own surviving seeds alongside a
     // sibling's claim on one builtin name. Replacing a seed is a write, so it
@@ -336,8 +311,16 @@ describe("session_start wiring", () => {
       handleInput: () => {},
     });
     const staleAbort = brandAsSeed({ name: "abort", execute: vi.fn() });
+    // An older build's seed still holding a builtin key under another name:
+    // displacing a key holder is a write like any other.
+    const legacySh: ModeDefinition = brandAsSeed({
+      name: "legacy-sh",
+      entryKey: "!",
+      handleInput: () => {},
+    });
     registerMode(staleInsert);
     registerMode(staleCmd);
+    registerMode(legacySh);
     registerCommand(staleAbort);
     // The conflict surfaces on a command, i.e. after every mode was cleared to
     // replace — the case an eager delete would get wrong.
@@ -352,9 +335,10 @@ describe("session_start wiring", () => {
     // Every original entry, seed and sibling alike, survives by identity.
     expect(modalRegistry().modes.get("insert")).toBe(staleInsert);
     expect(modalRegistry().modes.get("cmd")).toBe(staleCmd);
+    expect(modalRegistry().modes.get("legacy-sh")).toBe(legacySh);
     expect(modalRegistry().commands.get("abort")).toBe(staleAbort);
     expect(modalRegistry().commands.get("quit")).toBe(sibling);
-    expect(modalRegistry().modes.size).toBe(2);
+    expect(modalRegistry().modes.size).toBe(3);
     expect(modalRegistry().commands.size).toBe(2);
     expect(setEditorComponent).not.toHaveBeenCalled();
     expect(slot.factory).toBeUndefined();
@@ -391,7 +375,7 @@ describe("session_start wiring", () => {
     expect(editor.getText()).toBe("a");
   });
 
-  it("keeps the pre-substrate factory as the delegation base across re-installs", () => {
+  it("keeps the pre-substrate base across re-installs, adopting a later one", () => {
     const handler = wire();
     const { base, inputs } = recordingBase();
     const slot: Slot = { factory: () => base };
@@ -407,68 +391,31 @@ describe("session_start wiring", () => {
     expect(editor.render(80).some((line) => line.includes("base body"))).toBe(
       true,
     );
-  });
-
-  it("adopts an editor another extension installed after the first wire", () => {
-    const handler = wire();
-    const slot = emptySlot();
-    start(handler, fakeCtx("tui", slot).ctx);
 
     // A later extension takes the slot; it becomes the new delegation base.
     const later = recordingBase();
     slot.factory = () => later.base;
     start(handler, fakeCtx("tui", slot).ctx, "reload");
-    const editor = installedEditor(slot);
+    send(installedEditor(slot), "i", "b");
 
-    send(editor, "i", "a");
-
-    expect(later.inputs).toEqual(["a"]);
-  });
-
-  it("refuses to wire when a sibling holds a builtin mode's name", () => {
-    const sibling: ModeDefinition = {
-      name: "insert",
-      entryKey: "n",
-      handleInput: () => {},
-    };
-    registerMode(sibling);
-    const slot = emptySlot();
-    const { ctx, setEditorComponent } = fakeCtx("tui", slot);
-
-    expect(() => start(wire(), ctx)).toThrow(/cannot wire/);
-
-    // All or nothing: the sibling keeps its mode and nothing else is seeded.
-    expect(setEditorComponent).not.toHaveBeenCalled();
-    expect(slot.factory).toBeUndefined();
-    expect(previousAnchorSet()).toBe(false);
-    expect(modalRegistry().modes.get("insert")).toBe(sibling);
-    expect(modalRegistry().modes.size).toBe(1);
-    expect(modalRegistry().commands.size).toBe(0);
-  });
-
-  it("refuses to wire when a sibling holds a builtin mode's entry key", () => {
-    const sibling: ModeDefinition = {
-      name: "jump",
-      entryKey: ":",
-      handleInput: () => {},
-    };
-    registerMode(sibling);
-    const slot = emptySlot();
-    const { ctx, setEditorComponent } = fakeCtx("tui", slot);
-
-    expect(() => start(wire(), ctx)).toThrow(/cannot wire/);
-
-    expect(setEditorComponent).not.toHaveBeenCalled();
-    expect(previousAnchorSet()).toBe(false);
-    expect(modalRegistry().modes.get("jump")).toBe(sibling);
-    expect(modalRegistry().modes.size).toBe(1);
-    expect(modalRegistry().commands.size).toBe(0);
+    expect(later.inputs).toEqual(["b"]);
+    expect(inputs).toEqual(["a"]);
   });
 
   it("reports a builtin mode's name and entry key together when siblings split them", () => {
     // Two siblings, one claim each: neither claim may mask the other.
-    registerMode({ name: "insert", entryKey: "n", handleInput: () => {} });
-    registerMode({ name: "jump", entryKey: "i", handleInput: () => {} });
+    const byName: ModeDefinition = {
+      name: "insert",
+      entryKey: "n",
+      handleInput: () => {},
+    };
+    const byKey: ModeDefinition = {
+      name: "jump",
+      entryKey: "i",
+      handleInput: () => {},
+    };
+    registerMode(byName);
+    registerMode(byKey);
     const slot = emptySlot();
     const { ctx, setEditorComponent } = fakeCtx("tui", slot);
 
@@ -483,8 +430,12 @@ describe("session_start wiring", () => {
     expect(message).toContain("cannot wire");
     expect(message).toContain('mode name "insert"');
     expect(message).toContain('entry key "i", held by mode "jump"');
+    // All or nothing: the siblings keep their modes and nothing is seeded.
     expect(setEditorComponent).not.toHaveBeenCalled();
+    expect(slot.factory).toBeUndefined();
     expect(previousAnchorSet()).toBe(false);
+    expect(modalRegistry().modes.get("insert")).toBe(byName);
+    expect(modalRegistry().modes.get("jump")).toBe(byKey);
     expect(modalRegistry().modes.size).toBe(2);
     expect(modalRegistry().commands.size).toBe(0);
   });

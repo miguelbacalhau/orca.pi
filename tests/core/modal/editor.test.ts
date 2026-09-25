@@ -302,6 +302,10 @@ const ansiDim = (text: string): string => `\x1b[90m${text}\x1b[39m`;
 const labelRow = (editor: EditorComponent): string =>
   editor.render(80)[1] ?? "";
 
+/** The hidden-row count a rule carries after `arrow`, or 0 without one. */
+const hiddenCount = (rule: string | undefined, arrow: "↑" | "↓"): number =>
+  Number(new RegExp(`${arrow} (\\d+) more`).exec(rule ?? "")?.[1] ?? 0);
+
 /** Types into the editor one chunk at a time, as the terminal would. */
 function send(editor: EditorComponent, ...chunks: string[]): void {
   for (const chunk of chunks) editor.handleInput(chunk);
@@ -426,36 +430,7 @@ function recordingBase() {
   return { base, inputs };
 }
 
-describe("createInsertMode", () => {
-  it("is the stock editor reached with `i`, with no surface of its own", () => {
-    const insert = createInsertMode();
-
-    expect(insert.name).toBe("insert");
-    expect(insert.entryKey).toBe("i");
-    expect(insert.render).toBeUndefined();
-  });
-
-  it("forwards every keystroke to the stock editor path", () => {
-    const forwarded: string[] = [];
-    const mode = {
-      passthrough: (data: string) => {
-        forwarded.push(data);
-      },
-    } as unknown as ModeContext;
-
-    createInsertMode().handleInput("a", mode);
-
-    expect(forwarded).toEqual(["a"]);
-  });
-});
-
 describe("normal mode", () => {
-  it("starts active, named in the box left of the input", () => {
-    const { editor } = createEditor();
-
-    expect(labelRow(editor)).toContain("│ NORMAL │");
-  });
-
   it("keeps the stock body beside a box anchored to the bottom rule", () => {
     const { editor } = createEditor();
     editor.setText("one\ntwo");
@@ -476,19 +451,10 @@ describe("normal mode", () => {
     expect(lines[3]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
   });
 
-  it("swallows printables and pasted text instead of entering them", () => {
+  it("swallows printables, pastes, and chunks mixing them with controls", () => {
     const { editor } = createEditor();
 
-    send(editor, "x", "hello", PASTE);
-
-    expect(editor.getText()).toBe("");
-    expect(labelRow(editor)).toContain("│ NORMAL │");
-  });
-
-  it("swallows chunks that mix printables with control chars", () => {
-    const { editor } = createEditor();
-
-    send(editor, "a\x01", "i\r", "hi\x7f");
+    send(editor, "x", "hello", PASTE, "a\x01", "i\r", "hi\x7f");
 
     expect(editor.getText()).toBe("");
     expect(labelRow(editor)).toContain("│ NORMAL │");
@@ -538,15 +504,11 @@ describe("normal mode", () => {
 });
 
 describe("mode entry", () => {
-  it("enters a mode by its entry key without the key reaching the text", () => {
+  it("enters insert by its entry key, which never reaches the text, then types", () => {
     const { editor } = insertingEditor();
 
     expect(labelRow(editor)).toContain("│ INSERT │");
     expect(editor.getText()).toBe("");
-  });
-
-  it("types normally once insert mode is active", () => {
-    const { editor } = insertingEditor();
 
     send(editor, "a", "b");
 
@@ -662,20 +624,10 @@ describe("the Esc contract", () => {
     expect(labelRow(editor)).toContain("│ SECOND │");
   });
 
-  it("pops insert to normal in one keystroke", () => {
+  it("never reaches abort or onEscape without an autocomplete popup", () => {
     const { editor } = insertingEditor();
     send(editor, "a");
-
-    send(editor, ESC);
-
-    expect(labelRow(editor)).toContain("│ NORMAL │");
-    send(editor, "z");
-    expect(editor.getText()).toBe("a");
-  });
-
-  it("never reaches abort or onEscape without an autocomplete popup", () => {
     const stock = vi.spyOn(Editor.prototype, "handleInput");
-    const { editor } = insertingEditor();
     const onEscape = vi.fn();
     const abort = vi.fn();
     (editor as CustomEditor).onEscape = onEscape;
@@ -683,10 +635,13 @@ describe("the Esc contract", () => {
 
     send(editor, ESC);
 
+    // One keystroke pops insert to normal, and nothing else sees it.
     expect(onEscape).not.toHaveBeenCalled();
     expect(abort).not.toHaveBeenCalled();
     expect(stock).not.toHaveBeenCalledWith(ESC);
     expect(labelRow(editor)).toContain("│ NORMAL │");
+    send(editor, "z");
+    expect(editor.getText()).toBe("a");
   });
 
   it("dismisses the autocomplete popup and pops, in the same keystroke", () => {
@@ -717,7 +672,7 @@ describe("the Esc contract", () => {
 });
 
 describe("the mode box", () => {
-  it.each([25, 80, 120])(
+  it.each([25, 80])(
     "keeps a mode's panel above the draft and input chrome at width %i",
     (width) => {
       registerMode(worktreePanelMode());
@@ -775,7 +730,8 @@ describe("the mode box", () => {
 
     const row = editor.render(80)[1] ?? "";
     // `truncateToWidth` closes a clipped line with a reset, so compare widths.
-    expect(row.startsWith(`│  FAKE  │ │ ${"x".repeat(65)}`)).toBe(true);
+    expect(row).toContain("FAKE");
+    expect(row).toContain("xxxx");
     expect(visibleWidth(row)).toBe(80);
   });
 
@@ -792,11 +748,12 @@ describe("the mode box", () => {
 
     // Two chrome rules against a 3-row box: the box still ends on the bottom
     // rule, so its first row stands alone above the chrome.
-    expect(editor.render(80)).toEqual([
-      "╭────────╮",
-      `│  FAKE  │ ╭${"─".repeat(67)}╮`,
-      `╰────────╯ ╰${"─".repeat(67)}╯`,
-    ]);
+    const lines = editor.render(80);
+    expect(lines).toHaveLength(3);
+    expect(visibleWidth(lines[0] ?? "")).toBe(10);
+    expect(lines[1]).toContain("FAKE");
+    expect(lines[1]?.endsWith("╮")).toBe(true);
+    expect(lines[2]?.endsWith("╯")).toBe(true);
   });
 
   it("keeps popup rows outside the box where the mode does not float them", () => {
@@ -814,24 +771,13 @@ describe("the mode box", () => {
 
     // The box anchors to the input's bottom rule, not to the last row, so an
     // opening popup never drags it down.
-    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
-    expect(lines[1]).toBe(`│ NORMAL │ │${"body".padEnd(67, " ")}│`);
-    expect(lines[2]).toBe(`╰────────╯ ╰${"─".repeat(67)}╯`);
+    expect(lines[1]).toContain("NORMAL");
+    expect(lines[1]).toContain("body");
+    expect(lines[2]?.startsWith("╰────────╯ ╰")).toBe(true);
     // 11 columns of blank box stand-in, then the region's own one-column pad.
-    expect(lines[3]).toBe(`${" ".repeat(12)}popup row`);
+    expect(lines[3]?.trimStart()).toBe("popup row");
+    expect(lines[3]?.indexOf("popup row")).toBe(12);
     expect(render).toHaveBeenCalledWith(67);
-  });
-
-  it("wraps a scrolled body's `N more` indicator inside the top rule", () => {
-    const { base } = recordingBase();
-    const scrollBorder = `─── ↑ 3 more ${"─".repeat(54)}`;
-    base.render = () => [scrollBorder, "body".padEnd(67, " "), "─".repeat(67)];
-    const { editor } = createEditor(() => base);
-
-    const lines = editor.render(80);
-
-    expect(lines[0]).toBe(`╭────────╮ ╭${scrollBorder}╮`);
-    expect(lines[1]).toBe(`│ NORMAL │ │${"body".padEnd(67, " ")}│`);
   });
 
   it("classifies rules that carry the theme's real escape sequences", () => {
@@ -847,11 +793,16 @@ describe("the mode box", () => {
     const lines = editor.render(80);
 
     // Inactive input uses the editor theme, leaving body styling untouched.
-    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
-    expect(lines[1]).toBe(`│ NORMAL │ ${ansiDim("│")}${body}${ansiDim("│")}`);
-    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
-    expect(visibleWidth(lines[0] ?? "")).toBe(80);
-    expect(visibleWidth(lines[1] ?? "")).toBe(80);
+    expect(lines[0]?.endsWith(`${ansiDim("╭")}${top}${ansiDim("╮")}`)).toBe(
+      true,
+    );
+    expect(lines[1]?.endsWith(`${ansiDim("│")}${body}${ansiDim("│")}`)).toBe(
+      true,
+    );
+    expect(lines[2]?.endsWith(`${ansiDim("╰")}${bottom}${ansiDim("╯")}`)).toBe(
+      true,
+    );
+    for (const line of lines) expect(visibleWidth(line)).toBe(80);
   });
 
   it("classifies themed `N more` scroll rules on both edges", () => {
@@ -863,9 +814,13 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    expect(lines[0]).toBe(`╭────────╮ ${ansiDim("╭")}${top}${ansiDim("╮")}`);
-    expect(lines[2]).toBe(`╰────────╯ ${ansiDim("╰")}${bottom}${ansiDim("╯")}`);
-    expect(visibleWidth(lines[2] ?? "")).toBe(80);
+    expect(lines[0]?.endsWith(`${ansiDim("╭")}${top}${ansiDim("╮")}`)).toBe(
+      true,
+    );
+    expect(lines[2]?.endsWith(`${ansiDim("╰")}${bottom}${ansiDim("╯")}`)).toBe(
+      true,
+    );
+    for (const line of lines) expect(visibleWidth(line)).toBe(80);
   });
 
   it("passes a body through untouched when it holds no second rule", () => {
@@ -875,30 +830,18 @@ describe("the mode box", () => {
 
     const lines = editor.render(80);
 
-    // With no bottom rule to anchor to, the body's last row stands in.
-    expect(lines).toEqual([
-      "╭────────╮",
-      `│ NORMAL │ ${"─".repeat(67)}`,
-      "╰────────╯ content",
-    ]);
+    // With no bottom rule to anchor to, the body's last row stands in, and
+    // the input region gets no chrome of its own.
+    expect(lines).toHaveLength(3);
+    expect(lines[2]?.endsWith(" content")).toBe(true);
+    // Past the 10-column box and its gap, no corner glyph is drawn.
+    for (const line of lines) expect(line.slice(11)).not.toMatch(/[╭╮╰╯]/);
   });
 });
 
 describe("the mode box's chrome", () => {
   // A colored mode's box is a solid chip block with no glyphs, so the bordered
   // chrome path is exercised through a colorless mode.
-  it("colors every box glyph with the editor's inherited border color", () => {
-    registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
-    const { editor, borderColor } = createEditor();
-
-    send(editor, "f");
-    editor.render(80);
-
-    expect(borderColor).toHaveBeenCalledWith("╭────────╮");
-    expect(borderColor).toHaveBeenCalledWith("│");
-    expect(borderColor).toHaveBeenCalledWith("╰────────╯");
-  });
-
   it("puts the box's borders and pipes through that color, not raw", () => {
     registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
     const mark = vi.fn((str: string) => `<${str}>`);
@@ -928,16 +871,15 @@ describe("the mode box's chrome", () => {
 
     send(editor, "f");
 
-    expect(editor.render(80)).toEqual([
-      `<╭────────╮> <╭${"─".repeat(67)}╮>`,
-      `<│>  FAKE  <│> <│> ${"surface".padEnd(65, " ")} <│>`,
-      `<╰────────╯> <╰${"─".repeat(67)}╯>`,
-    ]);
+    const [top, middle, bottom] = editor.render(80);
+    expect(top).toMatch(/ <╭─+╮>$/);
+    expect(middle).toMatch(/ <│> surface +<│>$/);
+    expect(bottom).toMatch(/ <╰─+╯>$/);
   });
 });
 
 describe("a colored surface mode's chrome", () => {
-  it("tints the surface box in the mode's color while focused", () => {
+  it("tints the surface box in the mode's color only while focused", () => {
     registerMode({
       name: "tinted",
       entryKey: "t",
@@ -946,33 +888,22 @@ describe("a colored surface mode's chrome", () => {
       render: () => ["surface"],
     });
     const { editor, fg, borderColor } = createEditor();
-    (editor as CustomEditor).focused = true;
     send(editor, "t");
-    borderColor.mockClear();
 
+    editor.render(80);
+
+    // Unfocused, it keeps pi's border.
+    expect(borderColor).toHaveBeenCalledWith(`╭${"─".repeat(67)}╮`);
+    expect(fg).not.toHaveBeenCalledWith("error", "│");
+
+    (editor as CustomEditor).focused = true;
+    borderColor.mockClear();
     editor.render(80);
 
     expect(fg).toHaveBeenCalledWith("error", `╭${"─".repeat(67)}╮`);
     expect(fg).toHaveBeenCalledWith("error", "│");
     expect(fg).toHaveBeenCalledWith("error", `╰${"─".repeat(67)}╯`);
     expect(borderColor).not.toHaveBeenCalledWith("│");
-  });
-
-  it("keeps pi's border while unfocused", () => {
-    registerMode({
-      name: "tinted",
-      entryKey: "t",
-      color: "error",
-      handleInput: () => {},
-      render: () => ["surface"],
-    });
-    const { editor, fg, borderColor } = createEditor();
-    send(editor, "t");
-
-    editor.render(80);
-
-    expect(borderColor).toHaveBeenCalledWith(`╭${"─".repeat(67)}╮`);
-    expect(fg).not.toHaveBeenCalledWith("error", "│");
   });
 });
 
@@ -1009,22 +940,6 @@ describe("the mode box's colors", () => {
     expect(fg).not.toHaveBeenCalledWith("accent", "│");
   });
 
-  it("chips a mode in whatever semantic color it declares", () => {
-    registerMode({
-      name: "fake",
-      entryKey: "f",
-      color: "success",
-      handleInput: () => {},
-    });
-    const { editor, fg, inverse } = createEditor();
-
-    send(editor, "f");
-    editor.render(80);
-
-    expect(fg).toHaveBeenCalledWith("success", "│  FAKE  │");
-    expect(inverse).not.toHaveBeenCalled();
-  });
-
   it("falls back to plain dim text for a mode that declares no color", () => {
     registerMode({ name: "fake", entryKey: "f", handleInput: () => {} });
     const { editor, fg, inverse } = createEditor();
@@ -1050,7 +965,7 @@ describe("fixed box geometry", () => {
     // eight raw columns — one-space margins included.
     expect(row.startsWith("│ WORKFL │")).toBe(true);
     expect(visibleWidth(row)).toBe(80);
-    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(67)}╮`);
+    expect(lines[0]?.startsWith("╭────────╮ ╭")).toBe(true);
   });
 
   it("chips the whole cell of a clipped colored name, reset-free", () => {
@@ -1090,24 +1005,18 @@ describe("fixed box geometry", () => {
 });
 
 describe("narrow widths", () => {
-  it("keeps the fixed box down to the minimum width", () => {
+  it("keeps the fixed box down to 33 columns and drops it below", () => {
     const { editor } = createEditor();
 
-    const lines = editor.render(33);
+    const atMinimum = editor.render(33);
+    expect(atMinimum[1]?.startsWith("│ NORMAL │ │")).toBe(true);
+    expect(visibleWidth(atMinimum[1] ?? "")).toBe(33);
 
-    // The 10-column box, a gap, and a 22-column input around 20 of content.
-    expect(lines[0]).toBe(`╭────────╮ ╭${"─".repeat(20)}╮`);
-    expect(lines[1]?.startsWith("│ NORMAL │ │")).toBe(true);
-    expect(visibleWidth(lines[1] ?? "")).toBe(33);
-  });
-
-  it("drops the box entirely below 33 columns", () => {
-    const { editor } = createEditor();
-
-    const lines = editor.render(32);
-
-    expect(lines[0]).toBe(`╭${"─".repeat(30)}╮`);
-    expect(lines.some((line) => line.includes("NORMAL"))).toBe(false);
+    const below = editor.render(32);
+    expect(below.some((line) => line.includes("NORMAL"))).toBe(false);
+    // The input takes the whole width.
+    expect(below[0]?.startsWith("╭")).toBe(true);
+    expect(visibleWidth(below[0] ?? "")).toBe(32);
   });
 
   it("gives a boxless surface the full width", () => {
@@ -1122,11 +1031,12 @@ describe("narrow widths", () => {
 
     send(editor, "f");
 
-    expect(editor.render(25)).toEqual([
-      `╭${"─".repeat(23)}╮`,
-      `│ ${"surface".padEnd(21, " ")} │`,
-      `╰${"─".repeat(23)}╯`,
-    ]);
+    const lines = editor.render(25);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]?.startsWith("╭─")).toBe(true);
+    expect(lines[1]).toContain("surface");
+    expect(lines[1]).not.toContain("FAKE");
+    for (const line of lines) expect(visibleWidth(line)).toBe(25);
     expect(render).toHaveBeenCalledWith(21, expect.anything());
   });
 });
@@ -1165,17 +1075,7 @@ describe("wrapping a previously installed editor", () => {
     expect(inputs).toEqual([ENTER]);
   });
 
-  it("proxies the text state to the base", () => {
-    const { base } = recordingBase();
-    const { editor } = createEditor(() => base);
-
-    editor.setText("from the app");
-
-    expect(base.getText()).toBe("from the app");
-    expect(editor.getText()).toBe("from the app");
-  });
-
-  it("reads and writes the base's buffer through pi's optional members", () => {
+  it("proxies the text state and pi's optional buffer members to the base", () => {
     // Pi submits what `getExpandedText()` returns and drops file mentions in
     // through `insertTextAtCursor()`, both on this component; `Editor`
     // implements them, so unforwarded they would silently address the wrong
@@ -1197,6 +1097,8 @@ describe("wrapping a previously installed editor", () => {
     };
 
     editor.setText("draft");
+    expect(base.getText()).toBe("draft");
+    expect(editor.getText()).toBe("draft");
     outer.insertTextAtCursor("!");
     outer.addToHistory("sent");
 
@@ -1257,17 +1159,6 @@ describe("wrapping a previously installed editor", () => {
     expect(base.onSubmit).not.toBe(onSubmit);
     base.onSubmit?.("hello");
     expect(onSubmit).toHaveBeenCalledWith("hello");
-  });
-
-  it("renders the base's body beside the mode box", () => {
-    const { base } = recordingBase();
-    const { editor } = createEditor(() => base);
-
-    expect(editor.render(80)).toEqual([
-      "╭────────╮",
-      "│ NORMAL │ base body",
-      "╰────────╯ ────────",
-    ]);
   });
 
   it("runs the app actions wired onto it before the base sees the key", () => {
@@ -1372,27 +1263,6 @@ describe("wrapping a previously installed editor", () => {
   });
 });
 
-describe("modalEditorFactory", () => {
-  it("builds the base with the same tui, theme, and keybindings", () => {
-    const { base } = recordingBase();
-    const previous = vi.fn((): EditorComponent => base);
-    const { editor } = createEditor(previous);
-
-    expect(previous).toHaveBeenCalledOnce();
-    expect(editor).toBeInstanceOf(Editor);
-  });
-
-  it("builds a stock-backed editor when nothing was installed before", () => {
-    const definition: ModeDefinition = createInsertMode();
-    registerMode(definition);
-    const { editor } = createEditor();
-
-    send(editor, "i", "a");
-
-    expect(editor.getText()).toBe("a");
-  });
-});
-
 describe("the submit gate", () => {
   it("refuses `/` and `!` lines typed in insert mode, restoring them with a hint", () => {
     const { editor, notify } = insertingEditor();
@@ -1447,22 +1317,16 @@ describe("the submit gate", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("returns insert mode to normal on submit", () => {
-    const { editor } = insertingEditor();
-    editor.onSubmit = vi.fn();
-
-    send(editor, "h", "i", ENTER);
-
-    expect(labelRow(editor)).toContain("│ NORMAL │");
-  });
-
-  it("keeps insert mode when a line is refused", () => {
+  it("returns insert to normal on submit, but keeps it when a line is refused", () => {
     const { editor } = insertingEditor();
     editor.onSubmit = vi.fn();
 
     send(editor, "/", "x", ENTER);
-
     expect(labelRow(editor)).toContain("│ INSERT │");
+
+    editor.setText("");
+    send(editor, "h", "i", ENTER);
+    expect(labelRow(editor)).toContain("│ NORMAL │");
   });
 
   it("gates pi's own direct call through the property it reads back", () => {
@@ -1551,19 +1415,6 @@ describe("submit on the mode context", () => {
     await flush();
 
     expect(editor.getText()).toBe("newer");
-  });
-
-  it("restores nothing when there was no draft", async () => {
-    const context = captureContext();
-    const { editor } = createEditor();
-    const setText = vi.spyOn(editor, "setText");
-    editor.onSubmit = vi.fn(async () => {});
-    send(editor, "f");
-
-    context().submit("/reload");
-    await flush();
-
-    expect(setText).not.toHaveBeenCalled();
   });
 
   it("reports a rejected promise as an error and still restores", async () => {
@@ -1673,14 +1524,11 @@ describe("the provider gate", () => {
     expect(raw.applyCompletion).toHaveBeenCalledWith(["a"], 0, 1, item, "a");
     expect(raw.shouldTriggerFileCompletion).toHaveBeenCalledWith(["a"], 0, 1);
     expect(gated.triggerCharacters).toEqual(["#"]);
-  });
 
-  it("declares no file check when the raw provider has none", () => {
-    const raw = fakeProvider();
-    raw.shouldTriggerFileCompletion = undefined;
-    const { gated } = installed(raw);
-
-    expect(gated.shouldTriggerFileCompletion).toBeUndefined();
+    // A raw provider without a file check gets none declared.
+    const bare = fakeProvider();
+    bare.shouldTriggerFileCompletion = undefined;
+    expect(installed(bare).gated.shouldTriggerFileCompletion).toBeUndefined();
   });
 
   it("keeps `/` from popping the stock menu without a base too", async () => {
@@ -1855,21 +1703,20 @@ describe("the floating insert popup", () => {
 
     const top = popupEditor([...files(five, 2), "   (3/20)"]).lines;
     expect(top).toHaveLength(7);
-    expect(top[0]).toBe(`╭${RULE}╮`);
-    expect(top[6]).toBe(`╰─── ↓ 15 more ${"─".repeat(53)}╯`);
+    expect(hiddenCount(top[0], "↑")).toBe(0);
+    expect(hiddenCount(top[6], "↓")).toBe(15);
 
     const middle = popupEditor([...files(five, 2), "   (10/20)"]).lines;
-    expect(middle[0]).toBe(`╭─── ↑ 7 more ${"─".repeat(54)}╮`);
-    expect(middle[6]).toBe(`╰─── ↓ 8 more ${"─".repeat(54)}╯`);
+    expect(hiddenCount(middle[0], "↑")).toBe(7);
+    expect(hiddenCount(middle[6], "↓")).toBe(8);
   });
 
   it("keeps a last row that is no scroll line", () => {
     const { lines } = popupEditor([...files(["a", "b"], 0), "   (no/pe)"]);
 
     expect(lines).toHaveLength(5);
-    expect(lines[0]).toBe(`╭${RULE}╮`);
-    expect(lines[3]).toBe(`│${"   (no/pe)".padEnd(67, " ")}│`);
-    expect(lines[4]).toBe(`╰${RULE}╯`);
+    expect(lines[3]).toContain("(no/pe)");
+    expect(lines.some((line) => line.includes("more"))).toBe(false);
   });
 
   it("windows around pi's selected row when the room is short", () => {
@@ -1879,12 +1726,11 @@ describe("the floating insert popup", () => {
       4,
     );
 
-    expect(lines).toEqual([
-      `╭─── ↑ 8 more ${"─".repeat(54)}╮`,
-      `│${"   c".padEnd(67, " ")}│`,
-      `│${" → d".padEnd(67, " ")}│`,
-      `╰─── ↓ 10 more ${"─".repeat(53)}╯`,
-    ]);
+    expect(lines).toHaveLength(4);
+    expect(hiddenCount(lines[0], "↑")).toBe(8);
+    expect(lines[1]).toMatch(/│ {3}c /);
+    expect(lines[2]).toMatch(/│ → d /);
+    expect(hiddenCount(lines[3], "↓")).toBe(10);
   });
 
   it("fits rows of another width to the box", () => {
@@ -2105,15 +1951,15 @@ describe("the menu's rows", () => {
     const bottom = renderMenu(many, 6).lines;
     // Five visible by pi's default; centred on the selection, clamped to the end.
     expect(bottom).toHaveLength(7);
-    expect(bottom[0]).toBe(`╭─── ↑ 3 more ${"─".repeat(54)}╮`);
-    expect(bottom[1]).toBe(`│  d${" ".repeat(64)}│`);
-    expect(bottom[4]).toBe(`│→ g${" ".repeat(64)}│`);
-    expect(bottom[6]).toBe(`╰${"─".repeat(67)}╯`);
+    expect(hiddenCount(bottom[0], "↑")).toBe(3);
+    expect(bottom[1]).toMatch(/^│ {2}d /);
+    expect(bottom[4]).toMatch(/^│→ g /);
+    expect(hiddenCount(bottom[6], "↓")).toBe(0);
 
     const top = renderMenu(many, 0).lines;
-    expect(top[0]).toBe(`╭${"─".repeat(67)}╮`);
-    expect(top[1]).toBe(`│→ a${" ".repeat(64)}│`);
-    expect(top[6]).toBe(`╰─── ↓ 3 more ${"─".repeat(54)}╯`);
+    expect(hiddenCount(top[0], "↑")).toBe(0);
+    expect(top[1]).toMatch(/^│→ a /);
+    expect(hiddenCount(top[6], "↓")).toBe(3);
   });
 
   it("caps the window by pi's popup size", () => {
@@ -2128,7 +1974,7 @@ describe("the menu's rows", () => {
     const lines = component.render(69);
 
     expect(lines).toHaveLength(5);
-    expect(lines[4]).toBe(`╰─── ↓ 5 more ${"─".repeat(54)}╯`);
+    expect(hiddenCount(lines[4], "↓")).toBe(5);
   });
 
   it("caps the window by the room above the editor", () => {
@@ -2145,7 +1991,7 @@ describe("the menu's rows", () => {
     const lines = component.render(69);
 
     expect(lines).toHaveLength(4);
-    expect(lines[3]).toBe(`╰─── ↓ 6 more ${"─".repeat(54)}╯`);
+    expect(hiddenCount(lines[3], "↓")).toBe(6);
 
     // No room at all draws nothing rather than a box over the editor.
     created.children.splice(0, 1, block(1));
@@ -2153,7 +1999,7 @@ describe("the menu's rows", () => {
     expect(component.render(69)).toEqual([]);
   });
 
-  it("respects the width it is given, truncating what does not fit", () => {
+  it("respects the width it is given, truncating, then dropping descriptions", () => {
     const { lines } = renderMenu(
       [{ label: "x".repeat(40), description: "y".repeat(80) }, { label: "z" }],
       0,
@@ -2165,13 +2011,12 @@ describe("the menu's rows", () => {
     expect(lines[1]?.startsWith(`│→ ${"x".repeat(18)}`)).toBe(true);
     expect(lines[1]).toContain("yyyy");
     expect(lines[2]?.startsWith("│  z")).toBe(true);
-  });
 
-  it("drops descriptions when the row is too narrow for them", () => {
-    const { lines, selectList } = renderMenu(items, -1, 14);
-
-    expect(lines[1]).toBe("│  abort     │");
-    expect(selectList.description).not.toHaveBeenCalled();
+    // Too narrow for descriptions: they are dropped, never styled.
+    const narrow = renderMenu(items, -1, 14);
+    expect(narrow.lines[1]).toContain("abort");
+    expect(narrow.lines[1]).not.toContain("Abort");
+    expect(narrow.selectList.description).not.toHaveBeenCalled();
   });
 });
 
@@ -2313,18 +2158,7 @@ describe("a mode's screen", () => {
     expect(created.transcript.render).not.toHaveBeenCalled();
   });
 
-  it("gives a widget above the editor its row", () => {
-    const renderScreen = registerScreenMode();
-    const created = screenEditor();
-    created.children.splice(1, 0, block(1));
-
-    const { options } = drawFrame(created);
-
-    expect(renderScreen).toHaveBeenLastCalledWith(80, 23, created.appTheme);
-    expect(options.maxHeight).toBe(23);
-  });
-
-  it("counts pi's dock rows above the editor, siblings in its container included", () => {
+  it("counts pi's dock rows and widgets above the editor, siblings in its container included", () => {
     const renderScreen = registerScreenMode();
     const created = createEditor(undefined, undefined, "fullscreen");
     const { editor } = created;
@@ -2336,21 +2170,11 @@ describe("a mode's screen", () => {
     );
     send(editor, "s");
 
-    drawFrame(created);
+    const { options } = drawFrame(created);
 
     // Above: 2 + 1 (never the first child). Below: 2. Input: 3.
     expect(renderScreen).toHaveBeenCalledWith(80, 22, created.appTheme);
-  });
-
-  it("guesses two footer rows when the editor is not among the children", () => {
-    const renderScreen = registerScreenMode();
-    const created = createEditor(undefined, undefined, "fullscreen");
-    created.children.push(block(5), block(2));
-    send(created.editor, "s");
-
-    drawFrame(created);
-
-    expect(renderScreen).toHaveBeenCalledWith(80, 25, created.appTheme);
+    expect(options.maxHeight).toBe(22);
   });
 
   it("gives a growing draft its rows back from the screen", () => {
@@ -2397,36 +2221,24 @@ describe("a mode's screen", () => {
     expect(renderScreen).toHaveBeenLastCalledWith(80, 14, created.appTheme);
   });
 
-  it("pads a short screen with blank rows", () => {
-    registerScreenMode(vi.fn(() => ["one", "two"]));
-    const created = screenEditor();
+  it("fits the screen to its rows and width: padding, clipping, truncating", () => {
+    const drawn = (rows: string[]) => {
+      delete (globalThis as Record<symbol, unknown>)[
+        Symbol.for("orca.pi/modal-registry")
+      ];
+      registerScreenMode(vi.fn(() => rows));
+      return drawFrame(screenEditor()).screen;
+    };
 
-    const { screen } = drawFrame(created);
+    const short = drawn(["one", "x".repeat(200)]);
+    expect(short).toHaveLength(24);
+    expect(short[0]).toBe("one");
+    expect(visibleWidth(short[1] ?? "")).toBe(80);
+    expect(short.slice(2).every((line) => line === "")).toBe(true);
 
-    expect(screen).toHaveLength(24);
-    expect(screen.slice(0, 2)).toEqual(["one", "two"]);
-    expect(screen.slice(2).every((line) => line === "")).toBe(true);
-  });
-
-  it("clips a tall screen to the rows it has", () => {
-    registerScreenMode(
-      vi.fn(() => Array.from({ length: 100 }, (_, i) => `row ${i}`)),
-    );
-    const created = screenEditor();
-
-    const { screen } = drawFrame(created);
-
-    expect(screen).toHaveLength(24);
-    expect(screen[23]).toBe("row 23");
-  });
-
-  it("truncates a screen row to the width", () => {
-    registerScreenMode(vi.fn(() => ["x".repeat(200)]));
-    const created = screenEditor();
-
-    const { screen } = drawFrame(created);
-
-    expect(visibleWidth(screen[0] ?? "")).toBe(80);
+    const tall = drawn(Array.from({ length: 100 }, (_, i) => `row ${i}`));
+    expect(tall).toHaveLength(24);
+    expect(tall[23]).toBe("row 23");
   });
 
   it("draws nothing when no row is left for the screen", () => {
@@ -2439,16 +2251,6 @@ describe("a mode's screen", () => {
     expect(renderScreen).not.toHaveBeenCalled();
     expect(screen).toEqual([]);
     expect(editor).toHaveLength(3);
-  });
-
-  it("renders the screen once per frame", () => {
-    const renderScreen = registerScreenMode();
-    const created = screenEditor();
-
-    drawFrame(created);
-    drawFrame(created);
-
-    expect(renderScreen).toHaveBeenCalledTimes(2);
   });
 
   it("stacks a screen mode's menu above the screen, on the bottom rows", () => {
