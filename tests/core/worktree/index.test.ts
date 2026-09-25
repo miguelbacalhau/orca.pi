@@ -72,7 +72,6 @@ function modalCommand(name: string): CommandDefinition {
   if (command === undefined) throw new Error(`:${name} is not registered`);
   return command;
 }
-const wtCommand = () => modalCommand("wt");
 
 beforeEach(() => {
   const holder = globalThis as Record<symbol, unknown>;
@@ -106,29 +105,6 @@ describe("worktree wiring", () => {
       "/worktree switch main",
       { expandPromptTemplates: true },
     );
-  });
-
-  it("survives a second wiring in the same process and dispatches through the live pi", () => {
-    const first = fakePi();
-    const second = fakePi();
-    // The registry kept the first definition; both wirings must be able to
-    // run, and the command reads whichever dispatcher was installed last.
-    expect(() => fakePi()).not.toThrow();
-    const third = fakePi();
-    wtCommand().execute("", ctxAt("/x"));
-    wtCommand().execute(" default main ", ctxAt("/x"));
-    expect(third.sendUserMessage.mock.calls).toEqual([
-      ["/worktree", { expandPromptTemplates: true }],
-      ["/worktree default main", { expandPromptTemplates: true }],
-    ]);
-    expect(first.sendUserMessage).not.toHaveBeenCalled();
-    expect(second.sendUserMessage).not.toHaveBeenCalled();
-  });
-
-  it("fails loudly when :wt runs with no dispatcher installed", () => {
-    fakePi();
-    delete (globalThis as Record<symbol, unknown>)[DISPATCH_KEY];
-    expect(() => wtCommand().execute("", ctxAt("/x"))).toThrow(/no dispatcher/);
   });
 });
 

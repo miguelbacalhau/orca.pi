@@ -44,41 +44,33 @@ describe("worktree orchestration primitives", () => {
     }
   });
 
-  it("addWorktree creates the checkout and refreshes the store", async () => {
+  it("adds, inspects, removes, and deletes a branch, refreshing the store each time", async () => {
     const added = await addWorktree(exec, "topic/one", "main");
-
     expect(added.path).toBe(path.join(repo.root, "topic-one"));
     expect(added.branch).toBe("topic/one");
     expect(names()).toEqual(["feature", "main", "topic-one"]);
-  });
 
-  it("isDirty resolves the worktree by name and reports its state", async () => {
+    // isDirty resolves the worktree by name or by branch.
     expect(await isDirty(exec, "topic-one")).toBe(false);
     fs.writeFileSync(path.join(repo.root, "topic-one", "scratch.txt"), "x\n");
     expect(await isDirty(exec, "topic/one")).toBe(true);
     await expect(isDirty(exec, "nope")).rejects.toThrow(
       /unknown worktree "nope"/,
     );
-  });
 
-  it("removeWorktree refuses a dirty checkout unless forced, then refreshes", async () => {
+    // A dirty checkout is kept unless forced.
     await expect(removeWorktree(exec, "topic-one")).rejects.toThrow(
       /git worktree remove/,
     );
     expect(names()).toEqual(["feature", "main", "topic-one"]);
-
     await removeWorktree(exec, "topic-one", { force: true });
-
     expect(fs.existsSync(path.join(repo.root, "topic-one"))).toBe(false);
     expect(names()).toEqual(["feature", "main"]);
     await expect(removeWorktree(exec, "topic-one")).rejects.toThrow(
       /unknown worktree/,
     );
-  });
 
-  it("deleteBranch drops the branch and refreshes", async () => {
     await deleteBranch(exec, "topic/one");
-
     expect(git(repo.commonDir, "branch", "--list", "topic/one")).toBe("");
     await expect(deleteBranch(exec, "topic/one")).rejects.toThrow(
       /git branch -d/,

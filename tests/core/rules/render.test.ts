@@ -36,17 +36,13 @@ describe("renderScoped", () => {
     );
   });
 
-  it("round-trips its realpaths through sentinelPaths", () => {
+  it("round-trips its realpaths through sentinelPaths, and nothing else", () => {
     const paths = ["/r/a.md", "/r/with space, and comma.md"];
     const text = renderScoped(
       paths.map((path) => ({ rule: rule(path, "x", ["*"]), glob: "*" })),
     );
     expect(sentinelPaths(text)).toEqual(paths);
-  });
-});
-
-describe("sentinelPaths", () => {
-  it("finds nothing in text that does not start with the sentinel", () => {
+    // Nothing in text that does not start with a well-formed sentinel.
     expect(sentinelPaths("file contents")).toEqual([]);
     expect(sentinelPaths('x\n<!-- pi-rules: ["/a"] -->')).toEqual([]);
     expect(sentinelPaths("<!-- pi-rules: not json -->\n")).toEqual([]);

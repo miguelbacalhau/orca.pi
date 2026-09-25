@@ -57,29 +57,7 @@ describe("single-line footer", () => {
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });
 
-  it("keeps a one-column gutter at either end of the row", () => {
-    const f = fixture();
-    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    for (const width of [180, 52, 40]) {
-      const text = stripTerminalSequences(footer.render(width)[0] ?? "");
-      expect(visibleWidth(text)).toBe(width);
-      expect(text).toMatch(/^ \S.*\S $/u);
-    }
-  });
-
-  it("keeps extension statuses after dropping the session name and usage", () => {
-    const f = fixture();
-    f.data.getExtensionStatuses = () => new Map([["orca", "⠋ orca build 1/2"]]);
-    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    const text = stripTerminalSequences(footer.render(52)[0] ?? "");
-    expect(text).toContain("orca · main · ⠋ orca build 1/2");
-    expect(text).not.toContain("Session name");
-    expect(text).not.toContain("↑");
-    expect(text).toContain("test-model · high");
-    footer.dispose();
-  });
-
-  it("fits every terminal width, keeping the model when details do not fit", () => {
+  it("fits every terminal width with a one-column gutter, dropping details before the model", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     for (let width = 0; width <= 180; width++) {
@@ -87,10 +65,24 @@ describe("single-line footer", () => {
       expect(rows).toHaveLength(1);
       expect(visibleWidth(rows[0] ?? "")).toBeLessThanOrEqual(width);
     }
+    for (const width of [180, 52, 40]) {
+      const text = stripTerminalSequences(footer.render(width)[0] ?? "");
+      expect(visibleWidth(text)).toBe(width);
+      expect(text).toMatch(/^ \S.*\S $/u);
+    }
     const narrow = stripTerminalSequences(footer.render(40)[0] ?? "");
     expect(narrow).toContain("orca · main");
     expect(narrow).toContain("test-model · high");
     expect(narrow).not.toContain("↑");
+
+    // Extension statuses outlast the session name and usage.
+    f.data.getExtensionStatuses = () => new Map([["orca", "⠋ orca build 1/2"]]);
+    const text = stripTerminalSequences(footer.render(52)[0] ?? "");
+    expect(text).toContain("orca · main · ⠋ orca build 1/2");
+    expect(text).not.toContain("Session name");
+    expect(text).not.toContain("↑");
+    expect(text).toContain("test-model · high");
+    footer.dispose();
   });
 
   it("reads live session data and releases the branch subscription", () => {

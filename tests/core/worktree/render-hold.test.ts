@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("holdRender", () => {
-  it("drops frames while held and draws one on release", () => {
+  it("drops frames while held and draws one on release, only once", () => {
     const tui = new FakeTui();
     const { ui, setWidget } = fakeUi(tui);
     const release = holdRender(ui);
@@ -40,14 +40,9 @@ describe("holdRender", () => {
     expect(tui.frames).toBe(1);
     tui.requestRender();
     expect(tui.frames).toBe(2);
-  });
-
-  it("releases only once", () => {
-    const tui = new FakeTui();
-    const release = holdRender(fakeUi(tui).ui);
+    // A second release draws nothing more.
     release();
-    release();
-    expect(tui.frames).toBe(1);
+    expect(tui.frames).toBe(2);
   });
 
   it("lets go on its own when the switch stalls", () => {

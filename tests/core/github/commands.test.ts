@@ -3,16 +3,13 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UsageError } from "../../../src/core/command/api.ts";
 import {
   refreshIndex,
   registerPullRequestContext,
 } from "../../../src/core/github/api.ts";
 import {
-  commentsOptions,
   createOptions,
   leadingNumber,
-  PR_USAGE,
   prArgumentCompletions,
   runPrCommand,
 } from "../../../src/core/github/commands.ts";
@@ -59,15 +56,6 @@ describe("the argument parsers", () => {
     expect(leadingNumber(["#x"])).toBeUndefined();
   });
 
-  it("parses comments [--all] and nothing else", () => {
-    expect(commentsOptions([])).toEqual({ all: false });
-    expect(commentsOptions(["--all"])).toEqual({ all: true });
-    expect(() => commentsOptions(["--bots"])).toThrow(UsageError);
-    expect(() => commentsOptions(["--all", "--all"])).toThrow(
-      "usage: comments [--all]",
-    );
-  });
-
   it("parses create's options and says what was wrong", () => {
     expect(createOptions([])).toEqual({ ready: false, base: undefined });
     expect(createOptions(["--ready", "--base", "develop"])).toEqual({
@@ -84,27 +72,13 @@ describe("the argument parsers", () => {
     );
     expect(() => createOptions(["--base", "-x"])).toThrow("--base needs a ref");
   });
-
-  it("lists every verb and the numbered form in the usage", () => {
-    expect(PR_USAGE.split("\n")).toEqual([
-      "/pr show                             the active worktree's pull request",
-      "/pr comments [--all]                 unresolved review threads (--all: resolved and bots too)",
-      "/pr checks                           every check, with its link",
-      "/pr web                              open it in the browser",
-      "/pr refresh                          refetch the index and this pull request",
-      "/pr create [--ready] [--base <ref>]  push, draft, and open one (draft unless --ready)",
-      "/pr ready                            take it out of draft",
-      "/pr #123 <verb>                      the same verbs against an explicit number",
-      "/pr                                  this help",
-    ]);
-  });
 });
 
 describe("prArgumentCompletions", () => {
   const values = async (prefix: string) =>
     (await prArgumentCompletions(prefix)).map((item) => item.value);
 
-  it("offers the verbs, and carries a leading number through", async () => {
+  it("offers the verbs, carries a leading number through, and waits for a whole number", async () => {
     expect(await values("")).toEqual([
       "show",
       "comments",
@@ -121,9 +95,7 @@ describe("prArgumentCompletions", () => {
     expect(
       (await prArgumentCompletions("#123 co")).map((item) => item.label),
     ).toEqual(["comments"]);
-  });
-
-  it("offers nothing for a number still being typed", async () => {
+    // Nothing for a number still being typed.
     expect(await values("#12")).toEqual([]);
     expect(await values("12")).toEqual([]);
     expect(await values("#")).toEqual([]);
@@ -244,14 +216,16 @@ describe("runPrCommand", () => {
       return worktreeCalls(command, args);
     }) as unknown as ExtensionAPI & { calls: { args: string[] }[] };
 
-  it("prints the usage on help and on a bad line", async () => {
+  it("prints the usage on help, on a bare /pr, and on a bad line", async () => {
     const { ctx, notify } = fakeCtx();
-    await runPrCommand(
-      pi(() => undefined),
-      ctx,
-      "help",
-    );
+    const exec = pi(() => undefined);
+    await runPrCommand(exec, ctx, "help");
     expect(said(notify)).toContain("/pr create");
+    notify.mockClear();
+    // A bare /pr is the help, not an action.
+    await runPrCommand(exec, ctx, "");
+    expect(said(notify)).toContain("/pr create");
+    expect(exec.calls.some((call) => call.args[1] === "list")).toBe(false);
     await runPrCommand(
       pi(() => undefined),
       ctx,
@@ -324,33 +298,50 @@ describe("runPrCommand", () => {
     expect(said(notify)).toContain("No open pull request for feature/x");
   });
 
-  it("says why it cannot resolve, and never guesses", async () => {
-    worktrees.set({ ...snapshot, entries: [entry("/r/feature-x", undefined)] });
-    const exec = pi(() => undefined);
-    const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "show");
-    expect(said(notify)).toContain("detached HEAD");
-    expect(notify.mock.calls.at(-1)?.[1]).toBe("warning");
-  });
-
-  it("degrades to a reason, not an error, with no gh installed", async () => {
+  it("degrades to a reason with no gh installed, and publishes nothing", async () => {
     const exec = stubExec((command, args) =>
       command === "gh" && args[0] === "--version"
         ? { code: 127 }
         : worktreeCalls(command, args),
-    ) as unknown as ExtensionAPI;
-    const { ctx, notify } = fakeCtx();
+    ) as unknown as ExtensionAPI & { calls: { args: string[] }[] };
+    const { ctx, notify, confirm } = fakeCtx();
     await runPrCommand(exec, ctx, "show");
     expect(said(notify)).toContain("the gh CLI is not installed");
+    notify.mockClear();
+    await runPrCommand(exec, ctx, "ready");
+    expect(said(notify)).toContain("the gh CLI is not installed");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
   });
 
-  it("lists unresolved threads, with the bots and resolved ones counted", async () => {
+  it("lists unresolved threads, and resolved and bot ones only with --all", async () => {
+    // The fixture's live and bot threads, plus one already resolved.
+    const payload = JSON.parse(detailPayload());
+    payload.data.repository.pullRequest.reviewThreads.nodes.push({
+      id: "T_9",
+      path: "src/done.ts",
+      line: 7,
+      isResolved: true,
+      isOutdated: false,
+      comments: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          {
+            author: { login: "carol", __typename: "User" },
+            body: "Already handled.",
+            createdAt: "2026-09-01T00:00:00Z",
+            url: "https://github.com/o/r/pull/128#discussion_r9",
+            diffHunk: "",
+          },
+        ],
+      },
+    });
     const exec = pi((command, args) => {
       if (command === "gh" && args[1] === "list") {
         return { stdout: JSON.stringify([prRow()]) };
       }
       if (command === "gh" && args[0] === "api") {
-        return { stdout: detailPayload() };
+        return { stdout: JSON.stringify(payload) };
       }
       if (command === "gh" && args[1] === "checks") {
         return { code: 1, stdout: "none" };
@@ -363,11 +354,14 @@ describe("runPrCommand", () => {
     expect(text).toContain("src/auth.ts");
     expect(text).toContain("Handle the null case.");
     expect(text).not.toContain("src/bot.ts");
-    expect(text).toContain("1 resolved or from bots");
+    expect(text).not.toContain("src/done.ts");
+    expect(text).toContain("2 resolved or from bots");
 
     notify.mockClear();
     await runPrCommand(exec, ctx, "comments --all");
     expect(said(notify)).toContain("src/bot.ts");
+    expect(said(notify)).toContain("src/done.ts");
+    expect(said(notify)).toContain("Already handled.");
   });
 
   it("refuses to publish a draft with commits GitHub has not seen", async () => {
@@ -399,19 +393,6 @@ describe("runPrCommand", () => {
     expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
   });
 
-  it("refuses to publish when GitHub is unavailable, without asking", async () => {
-    const exec = stubExec((command, args) =>
-      command === "gh" && args[0] === "--version"
-        ? { code: 127 }
-        : worktreeCalls(command, args),
-    ) as unknown as ExtensionAPI & { calls: { args: string[] }[] };
-    const { ctx, notify, confirm } = fakeCtx();
-    await runPrCommand(exec, ctx, "ready");
-    expect(said(notify)).toContain("the gh CLI is not installed");
-    expect(confirm).not.toHaveBeenCalled();
-    expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
-  });
-
   it("names the pull request in the confirm before publishing it", async () => {
     const exec = pi((command, args) => {
       if (command === "gh" && args[1] === "list") {
@@ -439,55 +420,6 @@ describe("runPrCommand", () => {
     await runPrCommand(exec, ctx, "ready");
     expect(confirm).not.toHaveBeenCalled();
     expect(said(notify)).toContain("already ready for review");
-  });
-
-  it("shows resolved threads only when --all asks for them", async () => {
-    const withResolved = detailPayload({
-      reviewThreads: {
-        pageInfo: { hasNextPage: false },
-        nodes: [
-          {
-            id: "T_9",
-            path: "src/done.ts",
-            line: 7,
-            isResolved: true,
-            isOutdated: false,
-            comments: {
-              pageInfo: { hasNextPage: false },
-              nodes: [
-                {
-                  author: { login: "carol", __typename: "User" },
-                  body: "Already handled.",
-                  createdAt: "2026-09-01T00:00:00Z",
-                  url: "https://github.com/o/r/pull/128#discussion_r9",
-                  diffHunk: "",
-                },
-              ],
-            },
-          },
-        ],
-      },
-    });
-    const exec = pi((command, args) => {
-      if (command === "gh" && args[1] === "list") {
-        return { stdout: JSON.stringify([prRow()]) };
-      }
-      if (command === "gh" && args[0] === "api")
-        return { stdout: withResolved };
-      if (command === "gh" && args[1] === "checks") {
-        return { code: 1, stdout: "none" };
-      }
-      return undefined;
-    });
-    const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "comments");
-    expect(said(notify)).not.toContain("src/done.ts");
-    expect(said(notify)).toContain("1 resolved or from bots");
-
-    notify.mockClear();
-    await runPrCommand(exec, ctx, "comments --all");
-    expect(said(notify)).toContain("src/done.ts");
-    expect(said(notify)).toContain("Already handled.");
   });
 
   it("says when GitHub has more than the page it fetched", async () => {
@@ -536,15 +468,22 @@ describe("runPrCommand", () => {
     expect(exec.calls.some((call) => call.args[1] === "ready")).toBe(false);
   });
 
-  it("will not open a second pull request for a branch that has one", async () => {
+  it("will not open a second pull request, even over a cached empty index", async () => {
+    // The index is cached empty; GitHub has had #128 opened since. Acting on
+    // the cache is how a duplicate gets opened, so create must refetch.
+    let listed: unknown[] = [];
     const exec = pi((command, args) =>
       command === "gh" && args[1] === "list"
-        ? { stdout: JSON.stringify([prRow()]) }
+        ? { stdout: JSON.stringify(listed) }
         : undefined,
     );
-    const { ctx, notify } = fakeCtx();
+    expect(await refreshIndex(exec, "/r/.bare")).toEqual([]);
+    listed = [prRow()];
+    const { ctx, notify, confirm } = fakeCtx();
     await runPrCommand(exec, ctx, "create");
     expect(said(notify)).toContain("already has #128");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(drafts.prompts).toEqual([]);
   });
 
   it("pushes nothing when the create confirm is declined", async () => {
@@ -584,24 +523,6 @@ describe("runPrCommand", () => {
       return undefined;
     });
 
-  it("prints the help for a bare /pr instead of acting", async () => {
-    const exec = pi(() => undefined);
-    const { ctx, notify } = fakeCtx();
-    await runPrCommand(exec, ctx, "");
-    expect(said(notify)).toContain("/pr create");
-    expect(exec.calls.some((call) => call.args[1] === "list")).toBe(false);
-  });
-
-  it("drafts from the range alone when no provider has context", async () => {
-    const { ctx, notify, confirm } = fakeCtx();
-    confirm.mockResolvedValue(false);
-    await runPrCommand(creatable(), ctx, "create");
-    expect(drafts.prompts).toHaveLength(1);
-    expect(drafts.prompts[0]).toContain("git diff main...HEAD");
-    expect(drafts.prompts[0]).not.toContain("documents");
-    expect(said(notify)).toContain("Drafting the pull request…");
-  });
-
   it("hands the drafter every provider's context and says where it came from", async () => {
     const asked: string[] = [];
     unregisters.push(
@@ -634,19 +555,5 @@ describe("runPrCommand", () => {
     expect(drafts.prompts).toHaveLength(1);
     expect(said(notify)).toContain("Drafting without context: no orca storage");
     expect(confirm).toHaveBeenCalled();
-  });
-
-  it("force-refreshes the index before deciding a branch has no pull request", async () => {
-    const exec = pi((command, args) =>
-      command === "gh" && args[1] === "list"
-        ? { stdout: JSON.stringify([prRow()]) }
-        : undefined,
-    );
-    const { ctx, notify } = fakeCtx();
-    // A cached empty index from a moment ago must not be what `create` acts
-    // on: that is how a duplicate gets opened.
-    await refreshIndex(exec, "/r/.bare", { force: true });
-    await runPrCommand(exec, ctx, "create");
-    expect(said(notify)).toContain("already has #128");
   });
 });

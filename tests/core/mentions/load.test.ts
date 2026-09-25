@@ -94,20 +94,20 @@ describe("loadMentions", () => {
     ]);
   });
 
-  it("drops a mention that names nothing, silently", async () => {
-    const loaded = await loadMentions(["someone", "types/node"], cwd);
-
-    expect(loaded).toEqual({ text: "", images: [], files: [], skipped: [] });
-  });
-
-  it("reports a binary file as skipped", async () => {
+  it("reports a binary file as skipped, and drops a mention that names nothing", async () => {
     await writeFile(join(cwd, "blob.bin"), Buffer.from([1, 2, 0, 3]));
 
-    const loaded = await loadMentions(["blob.bin"], cwd);
+    const loaded = await loadMentions(
+      ["blob.bin", "someone", "types/node"],
+      cwd,
+    );
 
-    expect(loaded.text).toBe("");
-    expect(loaded.files).toEqual([]);
-    expect(loaded.skipped).toEqual(["blob.bin"]);
+    expect(loaded).toEqual({
+      text: "",
+      images: [],
+      files: [],
+      skipped: ["blob.bin"],
+    });
   });
 
   it("loads a path outside cwd, and one a sentence punctuated", async () => {

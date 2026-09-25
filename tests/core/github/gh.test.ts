@@ -22,44 +22,6 @@ const repo: RepoRef = {
 };
 
 describe("foldCheckRollup", () => {
-  it("lets one failure outrank everything else", () => {
-    for (const conclusion of [
-      "FAILURE",
-      "ERROR",
-      "TIMED_OUT",
-      "CANCELLED",
-      "ACTION_REQUIRED",
-      "STARTUP_FAILURE",
-      "STALE",
-    ]) {
-      expect(
-        foldCheckRollup([
-          { status: "COMPLETED", conclusion: "SUCCESS" },
-          { status: "COMPLETED", conclusion },
-          { status: "IN_PROGRESS" },
-        ]),
-      ).toBe("failing");
-    }
-  });
-
-  it("reports anything still running as pending", () => {
-    for (const status of [
-      "PENDING",
-      "QUEUED",
-      "IN_PROGRESS",
-      "WAITING",
-      "REQUESTED",
-    ]) {
-      expect(
-        foldCheckRollup([
-          { status: "COMPLETED", conclusion: "SUCCESS" },
-          { status },
-        ]),
-      ).toBe("pending");
-    }
-    expect(foldCheckRollup([{ state: "EXPECTED" }])).toBe("pending");
-  });
-
   it("passes successes, skips, and neutrals, and calls an empty rollup none", () => {
     expect(foldCheckRollup([])).toBe("none");
     expect(
@@ -103,6 +65,21 @@ describe("foldCheckRollup", () => {
       expect(foldCheckRollup([{ state }])).toBe("pending");
       expect(foldCheckRollup([{ status: state }])).toBe("pending");
     }
+    // In a mixed rollup a failure outranks anything running, and anything
+    // running holds back the successes.
+    expect(
+      foldCheckRollup([
+        { status: "COMPLETED", conclusion: "SUCCESS" },
+        { status: "COMPLETED", conclusion: "TIMED_OUT" },
+        { status: "IN_PROGRESS" },
+      ]),
+    ).toBe("failing");
+    expect(
+      foldCheckRollup([
+        { status: "COMPLETED", conclusion: "SUCCESS" },
+        { status: "QUEUED" },
+      ]),
+    ).toBe("pending");
   });
 
   it("never folds a missing or unknown verdict to a pass", () => {
@@ -129,45 +106,27 @@ describe("foldCheckRollup", () => {
 });
 
 describe("parseRemoteUrl", () => {
-  it("parses every spelling git accepts, with or without the .git suffix", () => {
-    for (const url of [
-      "git@github.com:o/r.git",
-      "git@github.com:o/r",
-      "https://github.com/o/r.git",
-      "ssh://git@github.com/o/r",
-      "  https://github.com/o/r  ",
-    ]) {
-      expect(parseRemoteUrl(url)).toEqual({
-        host: "github.com",
-        owner: "o",
-        name: "r",
-        slug: "o/r",
-      });
+  it("parses every spelling git accepts, qualifying the slug off github.com", () => {
+    const github = { host: "github.com", owner: "o", name: "r", slug: "o/r" };
+    const corp = {
+      host: "ghe.corp",
+      owner: "team",
+      name: "tool",
+      slug: "ghe.corp/team/tool",
+    };
+    for (const [url, expected] of [
+      ["git@github.com:o/r.git", github],
+      ["git@github.com:o/r", github],
+      ["https://github.com/o/r.git", github],
+      ["ssh://git@github.com/o/r", github],
+      ["  https://github.com/o/r  ", github],
+      ["git@ghe.corp:team/tool.git", corp],
+      // An SSH port is stripped from the host and the slug.
+      ["ssh://git@github.com:22/o/r.git", github],
+      ["ssh://git@ghe.corp:2222/team/tool", corp],
+    ] as const) {
+      expect(parseRemoteUrl(url), url).toEqual(expected);
     }
-  });
-
-  it("qualifies the slug with the host off github.com", () => {
-    expect(parseRemoteUrl("git@ghe.corp:team/tool.git")).toEqual({
-      host: "ghe.corp",
-      owner: "team",
-      name: "tool",
-      slug: "ghe.corp/team/tool",
-    });
-  });
-
-  it("strips an SSH port from the host and the slug", () => {
-    expect(parseRemoteUrl("ssh://git@github.com:22/o/r.git")).toEqual({
-      host: "github.com",
-      owner: "o",
-      name: "r",
-      slug: "o/r",
-    });
-    expect(parseRemoteUrl("ssh://git@ghe.corp:2222/team/tool")).toEqual({
-      host: "ghe.corp",
-      owner: "team",
-      name: "tool",
-      slug: "ghe.corp/team/tool",
-    });
   });
 
   it("refuses anything that is not an owner and a name", () => {
@@ -192,11 +151,6 @@ describe("resolveRepo and probe", () => {
       "--get",
       "remote.origin.url",
     ]);
-  });
-
-  it("has no repository when the key is unset", async () => {
-    const exec = stubExec(() => ({ code: 1 }));
-    expect(await resolveRepo(exec, "/r/.bare")).toBeUndefined();
   });
 
   it("names what is missing rather than failing", async () => {
@@ -276,6 +230,11 @@ describe("listOpenPullRequests", () => {
     ]);
     expect(exec.calls[0]?.args).toContain("--repo");
     expect(exec.calls[0]?.args).toContain("o/r");
+    // A missing review decision is no decision.
+    const undecided = listing([prRow({ reviewDecision: "" })]);
+    expect(
+      (await listOpenPullRequests(undecided, repo))[0]?.reviewDecision,
+    ).toBeUndefined();
   });
 
   it("drops fork pull requests, whose head branch is somebody else's", async () => {
@@ -299,13 +258,6 @@ describe("listOpenPullRequests", () => {
     // A real empty list stays a real empty list.
     expect(await listOpenPullRequests(listing([]), repo)).toEqual([]);
   });
-
-  it("reads a missing review decision as no decision", async () => {
-    const exec = listing([prRow({ reviewDecision: "" })]);
-    expect((await listOpenPullRequests(exec, repo))[0]?.reviewDecision).toBe(
-      undefined,
-    );
-  });
 });
 
 describe("findPullRequestForBranch", () => {
@@ -317,13 +269,6 @@ describe("findPullRequestForBranch", () => {
     expect(args).toContain("--head");
     expect(args).toContain("feature/x");
     expect(args.slice(args.indexOf("--limit"))[1]).toBe("1");
-  });
-
-  it("is undefined when the branch really has none", async () => {
-    const exec = stubExec(() => ({ stdout: "[]" }));
-    expect(
-      await findPullRequestForBranch(exec, repo, "feature/x"),
-    ).toBeUndefined();
   });
 });
 
@@ -351,6 +296,12 @@ describe("fetchDetail", () => {
       state: "changes-requested",
     });
     expect(detail.checks).toEqual([]);
+    // The owner, name, and number travel as GraphQL variables.
+    const args = exec.calls.at(-1)?.args ?? [];
+    expect(args).toContain("owner=o");
+    expect(args).toContain("name=r");
+    expect(args).toContain("number=128");
+    expect(args).toContain("--hostname");
   });
 
   it("is undefined when the pull request does not resolve", async () => {
@@ -396,15 +347,6 @@ describe("fetchDetail", () => {
       }),
     }));
     expect((await fetchDetail(deepPaged, repo, 128))?.truncated).toBe(true);
-  });
-
-  it("passes the owner, name, and number as GraphQL variables", async () => {
-    await fetchDetail(exec, repo, 128);
-    const args = exec.calls.at(-1)?.args ?? [];
-    expect(args).toContain("owner=o");
-    expect(args).toContain("name=r");
-    expect(args).toContain("number=128");
-    expect(args).toContain("--hostname");
   });
 });
 

@@ -73,22 +73,24 @@ describe("verifySetup", () => {
     expect(extraWorktrees(bare)).toEqual([]);
   });
 
-  it("fails a candidate that rewrites a tracked file", async () => {
+  it("fails a candidate that rewrites a tracked file or leaves untracked output", async () => {
     const bare = layout();
     commitFile(bare.main, "bun.lock", "v1\n");
-    const result = await verifySetup(exec, bare.root, "echo v2 > bun.lock");
-    expect(result).toMatchObject({ rc: 0, clean: false, removed: true });
+    const result = await verifySetup(
+      exec,
+      bare.root,
+      "echo v2 > bun.lock; echo out > build.txt",
+      { check: "true" },
+    );
+    expect(result).toMatchObject({
+      rc: 0,
+      checkRc: 0,
+      clean: false,
+      removed: true,
+    });
+    expect(result.dirty).toContain("?? build.txt");
     expect(result.dirty.join("\n")).toContain("bun.lock");
     expect(verified(result)).toBe(false);
-  });
-
-  it("fails a candidate that leaves untracked output", async () => {
-    const bare = layout();
-    const result = await verifySetup(exec, bare.root, "echo out > build.txt", {
-      check: "true",
-    });
-    expect(result).toMatchObject({ rc: 0, checkRc: 0, clean: false });
-    expect(result.dirty).toEqual(["?? build.txt"]);
   });
 
   it("reports a failing check", async () => {

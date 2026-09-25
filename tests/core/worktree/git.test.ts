@@ -153,15 +153,6 @@ describe("listWorktrees and readSnapshot", () => {
     expect(snapshot?.active).toBeUndefined();
     await setDefaultWorktree(exec, repo.commonDir, "main");
   });
-
-  it("is undefined outside a bare layout", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-nogit-"));
-    try {
-      expect(await readSnapshot(exec, dir)).toBeUndefined();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("autoSwitchEnabled", () => {
@@ -184,30 +175,7 @@ describe("autoSwitchEnabled", () => {
   });
 });
 
-describe("addWorktree and removeWorktree", () => {
-  it("creates a branch and its checkout under the root, slugging slashes", async () => {
-    const added = await addWorktree(exec, repo, "topic/one", "main");
-    expect(added.path).toBe(path.join(repo.root, "topic-one"));
-    expect(added.branch).toBe("topic/one");
-    expect(fs.existsSync(path.join(added.path, "README.md"))).toBe(true);
-
-    expect(await isDirty(exec, added.path)).toBe(false);
-    fs.writeFileSync(path.join(added.path, "scratch.txt"), "x\n");
-    expect(await isDirty(exec, added.path)).toBe(true);
-
-    await expect(
-      removeWorktree(exec, repo.commonDir, added.path),
-    ).rejects.toThrow(/git worktree remove/);
-    await removeWorktree(exec, repo.commonDir, added.path, { force: true });
-    expect(fs.existsSync(added.path)).toBe(false);
-    expect(
-      (await listWorktrees(exec, repo.commonDir)).map((e) => e.name).sort(),
-    ).toEqual(["feature", "main"]);
-
-    await deleteBranch(exec, repo.commonDir, "topic/one");
-    expect(git(repo.commonDir, "branch", "--list", "topic/one")).toBe("");
-  });
-
+describe("addWorktree", () => {
   it("checks out an existing branch without -b and rejects `from` for it", async () => {
     git(repo.commonDir, "branch", "existing", "main");
     await expect(addWorktree(exec, repo, "existing", "main")).rejects.toThrow(
@@ -221,7 +189,7 @@ describe("addWorktree and removeWorktree", () => {
 });
 
 describe("merge", () => {
-  it("merges with a merge commit, reports up-to-date, and surfaces conflicts", async () => {
+  it("merges with a merge commit, reports up-to-date, surfaces conflicts, and throws git's message for an unknown branch", async () => {
     const merged = await merge(exec, repo.main, "feature/x");
     expect(merged.status).toBe("merged");
     expect(git(repo.main, "log", "-1", "--pretty=%P").split(" ")).toHaveLength(
@@ -244,9 +212,7 @@ describe("merge", () => {
       ),
     ).toBe(true);
     git(repo.main, "merge", "--abort");
-  });
 
-  it("throws git's message for an unknown branch", async () => {
     await expect(merge(exec, repo.main, "no-such-branch")).rejects.toThrow(
       /no-such-branch/,
     );

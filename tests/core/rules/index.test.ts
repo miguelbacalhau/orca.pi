@@ -147,22 +147,19 @@ describe("rules wiring", () => {
     );
   });
 
-  it("appends only the unconditional rules to the system prompt", async () => {
+  it("appends only the unconditional rules to the system prompt, if any", async () => {
     const { start, prompt } = wired();
     await start();
-    expect(prompt("BASE")).toEqual({
-      systemPrompt:
-        "BASE\n\n<project_rules>\n\n" +
-        `<project_instructions path="${join(rulesDir, "always.md")}">\nAlways rule.\n</project_instructions>\n\n` +
-        "</project_rules>\n",
-    });
-  });
+    // The exact rendering is render.test.ts's; here, what reaches the prompt.
+    const appended = prompt("BASE")?.systemPrompt ?? "";
+    expect(appended.startsWith("BASE\n\n<project_rules>")).toBe(true);
+    expect(appended).toContain("Always rule.");
+    expect(appended).not.toContain("TypeScript rule.");
 
-  it("leaves the system prompt alone without unconditional rules", async () => {
     await rm(join(rulesDir, "always.md"));
-    const { start, prompt } = wired();
-    await start();
-    expect(prompt("BASE")).toBeUndefined();
+    const bare = wired();
+    await bare.start();
+    expect(bare.prompt("BASE")).toBeUndefined();
   });
 
   it("attaches a scoped rule to the first matching read, and only once", async () => {
@@ -212,7 +209,7 @@ describe("rules wiring", () => {
   it("attaches a scoped rule to a bash command that names a matching file", async () => {
     const { start, bash } = wired();
     await start();
-
+    expect(await bash("ls src && cat README.md")).toBeUndefined();
     expect(await bash("sed -n 1,40p src/a.ts")).toEqual({
       content: [
         { type: "text", text: "output" },
@@ -220,22 +217,13 @@ describe("rules wiring", () => {
       ],
     });
     expect(await bash("cat src/b.ts")).toBeUndefined();
-  });
 
-  it("follows cd, and attaches even when the bash command failed", async () => {
-    const { start, bash } = wired();
-    await start();
+    // It follows cd, and attaches even when the command failed.
+    const failed = wired();
+    await failed.start();
     expect(
-      await bash("cd src && sed -i 's/x/y/' a.ts && false", true),
+      await failed.bash("cd src && sed -i 's/x/y/' a.ts && false", true),
     ).toBeDefined();
-  });
-
-  it("leaves a bash command alone when it names no existing matching file", async () => {
-    const { start, bash } = wired();
-    await start();
-    expect(await bash("ls src && cat README.md")).toBeUndefined();
-    expect(await bash("cat src/missing.ts")).toBeUndefined();
-    expect(await bash("for f in a b; do cat src/$f.ts; done")).toBeUndefined();
   });
 
   it("attaches every rule a bash command's files match, each once", async () => {

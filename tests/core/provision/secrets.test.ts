@@ -36,13 +36,16 @@ function secret(root: string, rel: string, content = `${rel}\n`): string {
 describe("placeSecrets", () => {
   it("links each ignored destination with a relative symlink", async () => {
     const bare = layout();
-    secret(bare.root, ".env", "TOKEN=1\n");
+    const env = secret(bare.root, ".env", "TOKEN=1\n");
     secret(bare.root, "apps/api/.env", "TOKEN=2\n");
     secret(bare.root, "config/local.json", "{}\n");
+    // Anything but a regular file inside the tree is skipped.
+    fs.symlinkSync(env, path.join(bare.root, ".orca", "secrets", "alias"));
 
     const results = await placeSecrets(exec, bare.root, bare.main);
 
     expect(results).toEqual([
+      { path: "alias", outcome: "skipped-irregular" },
       { path: ".env", outcome: "linked" },
       { path: "apps/api/.env", outcome: "linked" },
       { path: "config/local.json", outcome: "linked" },
@@ -151,36 +154,6 @@ describe("placeSecrets", () => {
         isLink(path.join(bare.main, "config/local.json")),
     ).toBe(false);
   });
-
-  it("decides ownership by the resolved target, not the spelling", async () => {
-    const bare = layout();
-    secret(bare.root, ".env");
-    // A dangling link into a look-alike tree, at the same relative path.
-    fs.mkdirSync(path.join(bare.main, "config"));
-    fs.symlinkSync(
-      "../../backup.orca/secrets/config/local.json",
-      path.join(bare.main, "config/local.json"),
-    );
-
-    await placeSecrets(exec, bare.root, bare.main);
-    removeSecrets(bare.root, bare.main);
-
-    expect(isLink(path.join(bare.main, "config/local.json"))).toBe(true);
-  });
-
-  it("skips anything that is not a regular file inside the tree", async () => {
-    const bare = layout();
-    const real = secret(bare.root, ".env");
-    fs.symlinkSync(real, path.join(bare.root, ".orca", "secrets", "alias"));
-
-    const results = await placeSecrets(exec, bare.root, bare.main);
-
-    expect(results).toContainEqual({
-      path: "alias",
-      outcome: "skipped-irregular",
-    });
-    expect(results).toContainEqual({ path: ".env", outcome: "linked" });
-  });
 });
 
 describe("removeSecrets", () => {
@@ -192,6 +165,13 @@ describe("removeSecrets", () => {
     fs.rmSync(gone);
     fs.writeFileSync(path.join(bare.main, "keep.txt"), "real\n");
     fs.symlinkSync("keep.txt", path.join(bare.main, "alias.txt"));
+    // Ownership is by resolved target, not spelling: a dangling link into a
+    // look-alike tree is somebody else's.
+    fs.mkdirSync(path.join(bare.main, "apps"));
+    fs.symlinkSync(
+      "../../backup.orca/secrets/apps/.env",
+      path.join(bare.main, "apps/.env"),
+    );
 
     expect(removeSecrets(bare.root, bare.main).sort()).toEqual([
       ".env",
@@ -200,6 +180,7 @@ describe("removeSecrets", () => {
     expect(isLink(path.join(bare.main, ".env"))).toBe(false);
     expect(isLink(path.join(bare.main, "config/local.json"))).toBe(false);
     expect(isLink(path.join(bare.main, "alias.txt"))).toBe(true);
+    expect(isLink(path.join(bare.main, "apps/.env"))).toBe(true);
     // And placement puts them back.
     expect(await placeSecrets(exec, bare.root, bare.main)).toEqual([
       { path: ".env", outcome: "linked" },

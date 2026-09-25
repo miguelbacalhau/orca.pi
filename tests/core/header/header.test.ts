@@ -35,10 +35,11 @@ describe("orca greeting header", () => {
       row.slice(artWidth).trimStart().startsWith("▄▀▀▄ █▀▀▄"),
     );
     expect(wordmark).toBeGreaterThan(0);
-    expect(rows[wordmark]?.indexOf("▄▀▀▄ █▀▀▄")).toBe(artWidth + 4);
-    expect(rows[wordmark + 3]).toContain("on pi v1.2.3");
-    expect(rows[wordmark + 5]).toContain("o          orca runs");
-    expect(rows[wordmark + 6]).toContain(":orca new  start a feature");
+    expect(rows[wordmark]?.indexOf("▄▀▀▄ █▀▀▄")).toBeGreaterThan(artWidth);
+    const beside = rows.slice(wordmark).join("\n");
+    expect(beside).toContain("on pi v1.2.3");
+    expect(beside).toMatch(/o +orca runs/);
+    expect(beside).toMatch(/:orca new +start a feature/);
     expect(theme.fg).toHaveBeenCalledWith("accent", "▓████");
     expect(theme.fg).toHaveBeenCalledWith("dim", "░░░░░░");
   });

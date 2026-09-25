@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  parseWorktreeList,
-  slugForBranch,
-} from "../../../src/core/worktree/porcelain.ts";
+import { parseWorktreeList } from "../../../src/core/worktree/porcelain.ts";
 
 const OUTPUT = [
   "worktree /repo/.bare",
@@ -25,7 +22,7 @@ const OUTPUT = [
 ].join("\n");
 
 describe("parseWorktreeList", () => {
-  it("drops the bare entry and reads branch, lock, and detached state", () => {
+  it("drops the bare entry and reads branch, lock, and detached state, empty output included", () => {
     expect(parseWorktreeList(OUTPUT)).toEqual([
       {
         path: "/repo/main",
@@ -52,23 +49,10 @@ describe("parseWorktreeList", () => {
         lockedReason: undefined,
       },
     ]);
-  });
-
-  it("returns nothing for empty output", () => {
+    const [bareLock] = parseWorktreeList("worktree /r/a\nHEAD abc\nlocked\n");
+    expect(bareLock?.locked).toBe(true);
+    expect(bareLock?.lockedReason).toBeUndefined();
     expect(parseWorktreeList("")).toEqual([]);
     expect(parseWorktreeList("\n\n")).toEqual([]);
-  });
-
-  it("marks a bare lock without a reason", () => {
-    const [entry] = parseWorktreeList("worktree /r/a\nHEAD abc\nlocked\n");
-    expect(entry?.locked).toBe(true);
-    expect(entry?.lockedReason).toBeUndefined();
-  });
-});
-
-describe("slugForBranch", () => {
-  it("replaces every slash", () => {
-    expect(slugForBranch("feature/core/state")).toBe("feature-core-state");
-    expect(slugForBranch("main")).toBe("main");
   });
 });

@@ -208,26 +208,24 @@ describe("convertToBare", () => {
 });
 
 describe("leftovers and cleanupConversion", () => {
-  it("classifies the old checkout as deletable and a stray entry as refused", async () => {
+  it("refuses to clean up past a stray entry, then deletes only the old checkout", async () => {
     const repo = plain();
+    fs.mkdirSync(path.join(repo.root, ".orca"));
+    fs.writeFileSync(path.join(repo.root, ".orca", "keep"), "");
     const report = await reportFor(repo.root);
     await convertToBare(exec, report);
     expect(leftovers(report)).toEqual({
       deletable: [".gitignore", "README.md", "scratch", "src"],
       refused: [],
     });
+
+    // A stray entry blocks the whole cleanup; nothing is deleted.
     fs.writeFileSync(path.join(repo.root, "stray.txt"), "");
     expect(leftovers(report).refused).toEqual(["stray.txt"]);
     expect(() => cleanupConversion(report)).toThrow(/stray\.txt/);
     expect(fs.existsSync(path.join(repo.root, "README.md"))).toBe(true);
-  });
+    fs.rmSync(path.join(repo.root, "stray.txt"));
 
-  it("deletes the deletable entries and leaves the layout and .orca", async () => {
-    const repo = plain();
-    fs.mkdirSync(path.join(repo.root, ".orca"));
-    fs.writeFileSync(path.join(repo.root, ".orca", "keep"), "");
-    const report = await reportFor(repo.root);
-    await convertToBare(exec, report);
     expect(cleanupConversion(report)).toEqual([
       ".gitignore",
       "README.md",

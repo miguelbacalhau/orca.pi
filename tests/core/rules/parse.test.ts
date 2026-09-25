@@ -8,33 +8,23 @@ describe("parseRule", () => {
     expect(parseRule("Use tabs.\n")).toEqual({ body: "Use tabs." });
   });
 
-  it("reads paths as a YAML list", () => {
-    expect(
-      parseRule('---\npaths:\n  - "src/**/*.ts"\n  - tests/**\n---\n\nBody\n'),
-    ).toEqual({ globs: ["src/**/*.ts", "tests/**"], body: "Body" });
-  });
-
-  it("reads paths as a single string", () => {
-    expect(parseRule('---\npaths: "src/**/*.{ts,tsx}"\n---\nBody')).toEqual({
-      globs: ["src/**/*.{ts,tsx}"],
-      body: "Body",
-    });
-  });
-
-  it("splits a comma-separated string and trims each glob", () => {
-    expect(parseRule("---\npaths: src/**, docs/*.md ,\n---\nBody")).toEqual({
-      globs: ["src/**", "docs/*.md"],
-      body: "Body",
-    });
-  });
-
-  it("keeps commas inside braces when splitting a string", () => {
-    expect(parseRule("---\npaths: src/*.{ts,tsx}, docs/**\n---\nBody")).toEqual(
-      { globs: ["src/*.{ts,tsx}", "docs/**"], body: "Body" },
-    );
-  });
-
-  it("treats an empty list as no paths", () => {
+  it("reads paths as a list, a string, or comma-separated globs", () => {
+    for (const [text, globs] of [
+      [
+        '---\npaths:\n  - "src/**/*.ts"\n  - tests/**\n---\n\nBody\n',
+        ["src/**/*.ts", "tests/**"],
+      ],
+      ['---\npaths: "src/**/*.{ts,tsx}"\n---\nBody', ["src/**/*.{ts,tsx}"]],
+      // Each glob is trimmed, and a comma inside braces does not split.
+      ["---\npaths: src/**, docs/*.md ,\n---\nBody", ["src/**", "docs/*.md"]],
+      [
+        "---\npaths: src/*.{ts,tsx}, docs/**\n---\nBody",
+        ["src/*.{ts,tsx}", "docs/**"],
+      ],
+    ] as const) {
+      expect(parseRule(text), text).toEqual({ globs, body: "Body" });
+    }
+    // An empty list is no paths at all.
     expect(parseRule("---\npaths: []\n---\nBody")).toEqual({ body: "Body" });
   });
 
@@ -55,9 +45,7 @@ describe("normalizePaths", () => {
     expect(
       normalizePaths(["a/**", 3, null, "", "  ", { x: 1 }, " b "]),
     ).toEqual(["a/**", "b"]);
-  });
-
-  it("returns nothing for a value that is neither list nor string", () => {
+    // A value that is neither list nor string, or no strings, is nothing.
     expect(normalizePaths(undefined)).toBeUndefined();
     expect(normalizePaths(42)).toBeUndefined();
     expect(normalizePaths([1, 2])).toBeUndefined();

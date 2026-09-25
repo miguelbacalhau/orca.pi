@@ -123,7 +123,7 @@ describe("mentions wiring", () => {
     expect(await start("Review this: @a.ts")).toBeUndefined();
   });
 
-  it("yields nothing at all without a mention that resolves", async () => {
+  it("yields nothing without a mention that resolves, and warns only about a file that would not load", async () => {
     const { input, start, notify } = wired();
 
     expect(await start("hello @someone, no files")).toBeUndefined();
@@ -135,15 +135,10 @@ describe("mentions wiring", () => {
       }),
     ).toEqual({ action: "continue" });
     expect(notify).not.toHaveBeenCalled();
-  });
 
-  it("warns about a file that exists but would not load", async () => {
     await writeFile(join(cwd, "blob.bin"), Buffer.from([0, 1, 2]));
-    const { start, notify } = wired();
-
     expect(await start("what is @blob.bin")).toBeUndefined();
-
-    expect(notify).toHaveBeenCalledWith(
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
       "could not load @blob.bin: unreadable or binary",
       "warning",
     );

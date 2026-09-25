@@ -96,19 +96,7 @@ describe("refreshIndex", () => {
     expect(listings()).toBe(3);
   });
 
-  it("answers undefined rather than throwing when gh is unavailable", async () => {
-    const exec = stubExec((command, args) =>
-      command === "gh" && args[0] === "--version" ? { code: 127 } : {},
-    );
-    await expect(refreshIndex(exec, "/r/.bare")).resolves.toBeUndefined();
-  });
-
-  it("never lets a fork pull request into the index", async () => {
-    const exec = ghWith([prRow({ isCrossRepository: true })]);
-    expect(await refreshIndex(exec, "/r/.bare")).toEqual([]);
-  });
-
-  it("swallows a fetch failure, records why, and keeps the capability", async () => {
+  it("swallows a fetch failure or a wrong-shaped payload, records why, and keeps the capability", async () => {
     const exec = readyRepo((command, args) =>
       command === "gh" && args[1] === "list"
         ? { code: 1, stderr: "gh: authentication token expired" }
@@ -120,21 +108,21 @@ describe("refreshIndex", () => {
     // itself off for the rest of the session.
     expect(github.get().capability?.kind).toBe("ready");
 
+    // A wrong-shaped payload is a failure too, never an empty index: nothing
+    // is cached, so no later call can read it as "no pull requests".
+    resetGithubStore();
+    const wrong = readyRepo((command, args) =>
+      command === "gh" && args[1] === "list" ? { stdout: "{}" } : undefined,
+    );
+    expect(await refreshIndex(wrong, "/r/.bare")).toBeUndefined();
+    expect(github.get().index).toBeUndefined();
+    expect(github.get().lastFailure).toMatch(/not a list of pull requests/);
+
     // And the very next call simply tries again.
     const healthy = ghWith([prRow()]);
     healthy.calls.length = 0;
     expect(await refreshIndex(healthy, "/r/.bare")).toHaveLength(1);
     expect(github.get().lastFailure).toBeUndefined();
-  });
-
-  it("treats a wrong-shaped payload as a failure, not an empty index", async () => {
-    const exec = readyRepo((command, args) =>
-      command === "gh" && args[1] === "list" ? { stdout: "{}" } : undefined,
-    );
-    expect(await refreshIndex(exec, "/r/.bare")).toBeUndefined();
-    // Nothing was cached, so no later call can read it as "no pull requests".
-    expect(github.get().index).toBeUndefined();
-    expect(github.get().lastFailure).toMatch(/not a list of pull requests/);
   });
 });
 
@@ -287,19 +275,16 @@ describe("resolvePullRequest", () => {
       pr: expect.objectContaining({ number: 128 }),
     });
     expect(exec.calls.some((call) => call.args.includes("--head"))).toBe(true);
-  });
 
-  it("still answers none when the targeted ask finds nothing either", async () => {
-    const others = Array.from({ length: 100 }, (_, i) =>
-      prRow({ number: 200 + i, headRefName: `other/${i}` }),
-    );
-    const exec = readyRepo((command, args) => {
+    // And still answers none when the targeted ask finds nothing either.
+    resetGithubStore();
+    const nowhere = readyRepo((command, args) => {
       if (command !== "gh" || args[1] !== "list") return undefined;
       return args.includes("--head")
         ? { stdout: "[]" }
         : { stdout: JSON.stringify(others) };
     });
-    expect(await resolvePullRequest(exec)).toEqual({
+    expect(await resolvePullRequest(nowhere)).toEqual({
       kind: "none",
       branch: "feature/x",
     });
@@ -363,7 +348,7 @@ describe("ensureDetail", () => {
     expect(fetches()).toBe(3);
   });
 
-  it("caches nothing when the pull request does not resolve", async () => {
+  it("caches nothing, and leaves nothing pending, when the fetch fails or does not resolve", async () => {
     const exec = readyRepo((command, args) => {
       if (command === "gh" && args[1] === "list") {
         return { stdout: JSON.stringify([prRow()]) };
@@ -382,10 +367,9 @@ describe("ensureDetail", () => {
     expect(github.get().detail.has(128)).toBe(false);
     expect(github.get().pending.has(128)).toBe(false);
     expect(github.get().lastFailure).toMatch(/#128 did not resolve/);
-  });
 
-  it("swallows a fetch failure and leaves nothing pending", async () => {
-    const exec = readyRepo((command, args) => {
+    // A failed fetch is swallowed the same way.
+    const failing = readyRepo((command, args) => {
       if (command === "gh" && args[1] === "list") {
         return { stdout: JSON.stringify([prRow()]) };
       }
@@ -394,8 +378,8 @@ describe("ensureDetail", () => {
       }
       return { code: 1, stdout: "none" };
     });
-    await refreshIndex(exec, "/r/.bare");
-    expect(await ensureDetail(exec, 128)).toBeUndefined();
+    expect(await ensureDetail(failing, 128)).toBeUndefined();
+    expect(github.get().detail.has(128)).toBe(false);
     expect(github.get().pending.has(128)).toBe(false);
     expect(github.get().lastFailure).toMatch(/connection reset/);
   });

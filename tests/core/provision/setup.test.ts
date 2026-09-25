@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -29,6 +30,20 @@ function layout(): BareRepo {
   return bare;
 }
 
+/**
+ * A root holding `.orca/setup` and a `worktree` directory beside it: all
+ * `runSetup` needs, without the git spawns a bare layout costs.
+ */
+function plainRoot(): { root: string; worktree: string } {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-")),
+  );
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const worktree = path.join(root, "worktree");
+  fs.mkdirSync(worktree);
+  return { root, worktree };
+}
+
 function script(root: string, body: string): void {
   fs.mkdirSync(path.join(root, ".orca"), { recursive: true });
   fs.writeFileSync(setupFile(root), `#!/usr/bin/env bash\n${body}\n`);
@@ -43,26 +58,42 @@ function alive(pid: number): boolean {
   }
 }
 
-describe("runSetup", () => {
-  it("is a clean no-op without a script", async () => {
-    const bare = layout();
-    expect(await runSetup(bare.root, bare.main, "created")).toEqual({
-      outcome: "absent",
-      stamped: undefined,
-      rc: undefined,
-      seconds: undefined,
-      tail: "",
-    });
-  });
+/**
+ * Polls `condition` until it holds, failing after a generous deadline. A
+ * killed orphan stays a zombie until launchd reaps it, and `kill(pid, 0)`
+ * succeeds on a zombie, so "gone" is observed rather than assumed.
+ */
+async function until(condition: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 4000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
+/** The pid a script wrote to `file`, once it has written one. */
+async function pidFrom(file: string): Promise<number> {
+  let pid = 0;
+  await until(() => {
+    try {
+      pid = Number(fs.readFileSync(file, "utf8"));
+    } catch {
+      return false;
+    }
+    return pid > 0;
+  }, `a pid in ${file}`);
+  return pid;
+}
+
+describe("runSetup", () => {
   it("runs in the worktree with the contract's environment", async () => {
-    const bare = layout();
-    const out = path.join(bare.root, "env.txt");
+    const { root, worktree } = plainRoot();
+    const out = path.join(root, "env.txt");
     script(
-      bare.root,
+      root,
       `printf '%s\\n' "$PWD" "$ORCA_WORKTREE" "$ORCA_REPO_ROOT" "$ORCA_ARRIVAL" > "${out}"`,
     );
-    const run = await runSetup(bare.root, bare.main, "reused");
+    const run = await runSetup(root, worktree, "reused");
     expect(run).toMatchObject({
       outcome: "ok",
       stamped: false,
@@ -70,66 +101,67 @@ describe("runSetup", () => {
       tail: "",
     });
     expect(fs.readFileSync(out, "utf8").split("\n")).toEqual([
-      bare.main,
-      bare.main,
-      bare.root,
+      worktree,
+      worktree,
+      root,
       "reused",
       "",
     ]);
   });
 
   it("runs with stdin closed, so a prompt fails instead of hanging", async () => {
-    const bare = layout();
-    script(bare.root, "if read -r answer; then exit 3; else exit 7; fi");
-    expect(await runSetup(bare.root, bare.main, "created")).toMatchObject({
+    const { root, worktree } = plainRoot();
+    script(root, "if read -r answer; then exit 3; else exit 7; fi");
+    expect(await runSetup(root, worktree, "created")).toMatchObject({
       outcome: "failed",
       rc: 7,
     });
   });
 
   it("reports a failure with only the last 4 KB of output", async () => {
-    const bare = layout();
+    const { root, worktree } = plainRoot();
     script(
-      bare.root,
+      root,
       `head -c 10000 /dev/zero | tr '\\0' x; echo; echo "the real error" >&2; exit 2`,
     );
-    const run = await runSetup(bare.root, bare.main, "created");
+    const run = await runSetup(root, worktree, "created");
     expect(run.outcome).toBe("failed");
     expect(run.rc).toBe(2);
     expect(Buffer.byteLength(run.tail)).toBeLessThanOrEqual(4096);
     expect(run.tail.trim().endsWith("the real error")).toBe(true);
   });
 
-  it("times out at the cap and kills the whole process group", async () => {
-    const bare = layout();
-    const pidFile = path.join(bare.root, "grandchild.pid");
-    script(bare.root, `sleep 30 & echo $! > "${pidFile}"; echo started; wait`);
-    const run = await runSetup(bare.root, bare.main, "created", {
-      timeoutMs: 500,
-    });
-    expect(run).toMatchObject({ outcome: "timeout", rc: 124 });
-    expect(run.tail).toContain("started");
-    const grandchild = Number(fs.readFileSync(pidFile, "utf8"));
-    expect(alive(grandchild)).toBe(false);
+  it("reports a run cut off at the cap as a timeout", async () => {
+    const { root, worktree } = plainRoot();
+    script(root, "exec sleep 30");
+    expect(
+      await runSetup(root, worktree, "created", { timeoutMs: 50 }),
+    ).toMatchObject({ outcome: "timeout", rc: 124 });
   });
 
   it("kills what the script left running when it exits", async () => {
-    const bare = layout();
-    const pidFile = path.join(bare.root, "leftover.pid");
-    script(bare.root, `sleep 30 & echo $! > "${pidFile}"; exit 0`);
-    const run = await runSetup(bare.root, bare.main, "created");
+    const { root, worktree } = plainRoot();
+    const pidFile = path.join(root, "leftover.pid");
+    script(root, `sleep 30 & echo $! > "${pidFile}"; exit 0`);
+    const run = await runSetup(root, worktree, "created");
     expect(run.outcome).toBe("ok");
-    expect(alive(Number(fs.readFileSync(pidFile, "utf8")))).toBe(false);
+    const leftover = Number(fs.readFileSync(pidFile, "utf8"));
+    await until(() => !alive(leftover), "the leftover to die");
   });
 
-  it("rejects when aborted, after the group is gone", async () => {
-    const bare = layout();
-    script(bare.root, "sleep 30");
+  it("on abort, kills the whole process group and rejects", async () => {
+    // The timeout takes the same path: both call the envelope's terminate.
+    const { root, worktree } = plainRoot();
+    const pidFile = path.join(root, "grandchild.pid");
+    script(root, `sleep 30 & echo $! > "${pidFile}"; wait`);
     const controller = new AbortController();
-    setTimeout(() => controller.abort(new Error("stop")), 200);
-    await expect(
-      runSetup(bare.root, bare.main, "created", { signal: controller.signal }),
-    ).rejects.toThrow("stop");
+    const run = runSetup(root, worktree, "created", {
+      signal: controller.signal,
+    });
+    const grandchild = await pidFrom(pidFile);
+    controller.abort(new Error("stop"));
+    await expect(run).rejects.toThrow("stop");
+    await until(() => !alive(grandchild), "the grandchild to die");
   });
 });
 
@@ -157,19 +189,14 @@ describe("provisionWorktree", () => {
   });
 
   it("leaves secrets out when asked", async () => {
-    const bare = layout();
-    fs.mkdirSync(path.join(bare.root, ".orca", "secrets"), { recursive: true });
-    fs.writeFileSync(path.join(bare.root, ".orca", "secrets", ".env"), "x\n");
-    const result = await provisionWorktree(
-      exec,
-      bare.root,
-      bare.main,
-      "created",
-      {
-        secrets: false,
-      },
-    );
+    const { root, worktree } = plainRoot();
+    fs.mkdirSync(path.join(root, ".orca", "secrets"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".orca", "secrets", ".env"), "x\n");
+    const result = await provisionWorktree(exec, root, worktree, "created", {
+      secrets: false,
+    });
     expect(result.secrets).toBeUndefined();
+    expect(fs.existsSync(path.join(worktree, ".env"))).toBe(false);
     expect(result.setup.outcome).toBe("absent");
     expect(provisionWarning(result)).toBeUndefined();
   });
@@ -199,22 +226,28 @@ describe("header, install and status", () => {
   });
 
   it("reads absent, then unstamped for a hand-written script", async () => {
-    const bare = layout();
-    expect(await setupStatus(exec, bare.root)).toEqual({ state: "absent" });
-    script(bare.root, "npm install");
-    expect(await setupStatus(exec, bare.root)).toEqual({
+    const { root, worktree } = plainRoot();
+    expect(await setupStatus(exec, root)).toEqual({ state: "absent" });
+    // No script is a clean no-op, not a failure.
+    expect(await runSetup(root, worktree, "created")).toEqual({
+      outcome: "absent",
+      stamped: undefined,
+      rc: undefined,
+      seconds: undefined,
+      tail: "",
+    });
+    script(root, "exit 0");
+    expect(await setupStatus(exec, root)).toEqual({
       state: "unstamped",
       lines: 1,
     });
-    expect((await runSetup(bare.root, bare.main, "created")).stamped).toBe(
-      false,
-    );
+    expect((await runSetup(root, worktree, "created")).stamped).toBe(false);
   });
 
   it("installs behind a header, then reads current and later drifted with the path named", async () => {
     const bare = layout();
     commitFile(bare.main, "package.json", "{}\n");
-    const fp = await installSetup(exec, bare.root, "#!/bin/sh\nnpm install\n", {
+    const fp = await installSetup(exec, bare.root, "#!/bin/sh\nexit 0\n", {
       sources: ["package.json"],
       verified: 'rc=0 check_rc=0 seconds=3 check="npm test"',
       date: new Date("2026-09-24T12:00:00Z"),
@@ -231,7 +264,7 @@ describe("header, install and status", () => {
       '# verified: 2026-09-24 rc=0 check_rc=0 seconds=3 check="npm test"',
     );
     // The candidate's own shebang is dropped, the body kept verbatim.
-    expect(text.endsWith("\n\nnpm install\n")).toBe(true);
+    expect(text.endsWith("\n\nexit 0\n")).toBe(true);
     expect(await setupStatus(exec, bare.root)).toMatchObject({
       state: "current",
       fingerprint: fp,

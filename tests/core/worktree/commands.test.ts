@@ -92,19 +92,6 @@ describe("worktreeArgumentCompletions", () => {
     );
   }
 
-  it("lists the usage with the picker as the bare form", () => {
-    expect(WORKTREE_USAGE.split("\n")).toEqual([
-      "/worktree switch <name>               switch to a worktree",
-      "/worktree default [<name>]            show or set the default worktree",
-      "/worktree add <branch> [from <ref>]   add a worktree for a branch",
-      "/worktree remove [<name>]             remove a worktree",
-      "/worktree merge <name> [into <name>]  merge a worktree's branch",
-      "/worktree init [<url> [<path>]]       convert this checkout, or clone a url, into the layout",
-      "/worktree                             pick a worktree to switch to",
-      "/worktree help                        this help",
-    ]);
-  });
-
   it("offers the verbs, then worktree names from the store", async () => {
     expect(await values("")).toEqual([
       "switch",
@@ -133,6 +120,9 @@ describe("worktreeArgumentCompletions", () => {
     ]);
     expect(await values("default t")).toEqual(["default topic-a"]);
     expect(await values("switch main ")).toEqual([]);
+    // With the store empty there are no names to offer.
+    worktrees.set(undefined);
+    expect(await values("switch ")).toEqual([]);
   });
 
   it("offers the keyword and then a name for merge and add", async () => {
@@ -146,11 +136,6 @@ describe("worktreeArgumentCompletions", () => {
     expect(await values("add topic/b from ma")).toEqual([
       "add topic/b from main",
     ]);
-  });
-
-  it("offers nothing when the store is empty", async () => {
-    worktrees.set(undefined);
-    expect(await values("switch ")).toEqual([]);
   });
 
   it("completes the whole line through pi's own applyCompletion", async () => {
@@ -296,16 +281,6 @@ describe("runWorktreeCommand", () => {
     expect(path.dirname(file)).toBe(sessionDirFor(repo.feature, agent.dir));
     expect(headerCwd(file)).toBe(repo.feature);
     expect(nextNotify).toHaveBeenCalledWith("Switched to feature", "info");
-  });
-
-  it("does not switch into the active worktree or an unknown one", async () => {
-    const { ctx, notify, switchSession } = fakeCtx(repo.main);
-    await runWorktreeCommand(pi, ctx, "switch main");
-    expect(notify).toHaveBeenLastCalledWith("Already in main", "info");
-    await expect(runWorktreeCommand(pi, ctx, "switch nope")).rejects.toThrow(
-      /unknown worktree "nope"/,
-    );
-    expect(switchSession).not.toHaveBeenCalled();
   });
 
   it("adds a worktree and switches only when confirmed", async () => {

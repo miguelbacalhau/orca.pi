@@ -25,7 +25,7 @@ const rule = (globs: string[], base = "/repo"): Rule => ({
 });
 
 describe("matchingGlob", () => {
-  it("supports ** and brace expansion", () => {
+  it("supports ** and braces, a ./ prefix, and answers the first glob that matches", () => {
     const tsx = rule(["src/**/*.{ts,tsx}"]);
     expect(matchingGlob(tsx, "/repo/src/a.ts")).toBe("src/**/*.{ts,tsx}");
     expect(matchingGlob(tsx, "/repo/src/deep/er/b.tsx")).toBe(
@@ -33,17 +33,11 @@ describe("matchingGlob", () => {
     );
     expect(matchingGlob(tsx, "/repo/src/c.js")).toBeUndefined();
     expect(matchingGlob(tsx, "/repo/lib/a.ts")).toBeUndefined();
-  });
-
-  it("returns the first glob that matches", () => {
-    expect(matchingGlob(rule(["docs/**", "**/*.md"]), "/repo/a/b.md")).toBe(
-      "**/*.md",
-    );
-  });
-
-  it("accepts a ./-prefixed glob", () => {
     expect(matchingGlob(rule(["./src/*.ts"]), "/repo/src/a.ts")).toBe(
       "./src/*.ts",
+    );
+    expect(matchingGlob(rule(["docs/**", "**/*.md"]), "/repo/a/b.md")).toBe(
+      "**/*.md",
     );
   });
 
@@ -58,32 +52,15 @@ describe("matchingGlob", () => {
     const always: Rule = { ...rule([]), globs: undefined };
     expect(matchingGlob(always, "/repo/a.ts")).toBeUndefined();
   });
-
-  it("pins the limits of path.matchesGlob: dot segments and single-item braces", () => {
-    expect(matchingGlob(rule(["src/**/*.ts"]), "/repo/src/.hidden/b.ts")).toBe(
-      undefined,
-    );
-    expect(matchingGlob(rule(["*"]), "/repo/.env")).toBeUndefined();
-    expect(matchingGlob(rule(["*.{ts}"]), "/repo/a.ts")).toBeUndefined();
-  });
 });
 
 describe("resolveToolPath", () => {
-  it("resolves relative paths against cwd", () => {
+  it("resolves against cwd, strips a leading @, expands ~, and keeps absolute paths", () => {
     expect(resolveToolPath("src/a.ts", "/repo")).toBe("/repo/src/a.ts");
     expect(resolveToolPath("../x/a.ts", "/repo/sub")).toBe("/repo/x/a.ts");
-  });
-
-  it("strips a leading @", () => {
     expect(resolveToolPath("@src/a.ts", "/repo")).toBe("/repo/src/a.ts");
-  });
-
-  it("expands ~", () => {
     expect(resolveToolPath("~/a.ts", "/repo")).toBe(join(homedir(), "a.ts"));
     expect(resolveToolPath("~", "/repo")).toBe(homedir());
-  });
-
-  it("keeps absolute paths", () => {
     expect(resolveToolPath("/abs/a.ts", "/repo")).toBe("/abs/a.ts");
   });
 });

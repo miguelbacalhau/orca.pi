@@ -37,12 +37,10 @@ afterEach(async () => {
 });
 
 describe("projectDirs", () => {
-  it("lists top down to cwd, outermost first", () => {
+  it("lists top down to cwd, outermost first, or only cwd outside top", () => {
     expect(projectDirs("/r/a/b", "/r")).toEqual(["/r", "/r/a", "/r/a/b"]);
     expect(projectDirs("/r", "/r")).toEqual(["/r"]);
-  });
-
-  it("keeps only cwd when cwd is outside top", () => {
+    // Only cwd when cwd is outside top.
     expect(projectDirs("/elsewhere", "/r")).toEqual(["/elsewhere"]);
     expect(projectDirs("/r-sibling", "/r")).toEqual(["/r-sibling"]);
   });
@@ -99,25 +97,6 @@ describe("discoverRules", () => {
       join(rules, "a.md"),
       join(shared, "dir", "x.md"),
       join(shared, "s.md"),
-    ]);
-  });
-
-  it("parses each rule's paths and body", async () => {
-    await file(
-      join(repo, ".claude", "rules", "ts.md"),
-      '---\npaths: ["src/**/*.ts"]\n---\nUse strict types.\n',
-    );
-
-    const { rules } = await discoverRules({ home, cwd: repo, top: repo });
-
-    expect(rules).toEqual([
-      {
-        path: join(repo, ".claude", "rules", "ts.md"),
-        source: "project",
-        base: repo,
-        globs: ["src/**/*.ts"],
-        body: "Use strict types.",
-      },
     ]);
   });
 

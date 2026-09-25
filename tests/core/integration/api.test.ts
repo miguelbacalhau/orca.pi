@@ -174,7 +174,7 @@ describe("verified integration", { timeout: 15000 }, () => {
     const before = h.target();
     h.options.onProgress = async (point) => {
       if (point === "intent") {
-        git(h.repo.main, "switch", "integration");
+        git(h.repo.main, "switch", "-q", "integration");
         fs.writeFileSync(path.join(h.repo.main, "README.md"), "user change");
       }
     };
@@ -199,13 +199,10 @@ describe("verified integration", { timeout: 15000 }, () => {
     expect(h.target()).toBe(before);
     expect((store.read() as IntegrationRecord).phase).toBe("prepared");
   });
-  it.each([
-    "prepared",
-    "intent",
-    "before-cas",
-    "after-cas",
-    "receipt",
-  ] as const)(
+  // before-cas resumes exactly as intent does (intent recorded, target at
+  // expected), and an after-cas interruption leaves the state the missing-
+  // receipt test below produces (intent recorded, target at the candidate).
+  it.each(["prepared", "intent", "receipt"] as const)(
     "reconciles an interruption at %s without repeating checks",
     async (point) => {
       const h = harness();
@@ -336,34 +333,33 @@ describe("verified integration", { timeout: 15000 }, () => {
     h.options.checks = [{ id: "test", version: 2, input: {}, run: h.run }];
     await expect(integrate(h.options)).rejects.toThrow("mismatch");
   });
-  it.each(["before-cas", "after-cas"])(
-    "retains cross-process ownership after an actual crash at %s",
-    async (point) => {
-      const h = harness();
-      const before = h.target();
-      const api = path.resolve("src/core/integration/api.ts");
-      const code = `import { integrate, fileIntegrationStore } from ${JSON.stringify(api)};
+  // Crash takeover itself is covered in tests/core/execution; after-cas is the
+  // harder state: published, receipt missing, owner dead.
+  it("retains cross-process ownership after an actual crash at after-cas", async () => {
+    const point = "after-cas";
+    const h = harness();
+    const api = path.resolve("src/core/integration/api.ts");
+    const code = `import { integrate, fileIntegrationStore } from ${JSON.stringify(api)};
       await integrate({ operationId: 'op1', cwd: ${JSON.stringify(h.repo.main)}, targetAccess: 'exclusive-unoccupied', targetRef: 'refs/heads/integration', source: ${JSON.stringify(h.options.source)}, checks: [{ id: 'test', version: 1, input: {}, run: async () => ({ ok: true }) }], store: fileIntegrationStore(${JSON.stringify(h.file)}), onProgress: async (at) => { if (at === ${JSON.stringify(point)}) process.kill(process.pid, 'SIGKILL'); } });`;
-      const child = spawn("bun", ["-e", code], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stderr = "";
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk;
-      });
-      const exit = await new Promise<{
-        code: number | null;
-        signal: string | null;
-      }>((resolve) =>
-        child.on("close", (code, signal) => resolve({ code, signal })),
-      );
-      expect(stderr).toBe("");
-      expect(exit.signal).toBe("SIGKILL");
-      const saved = h.store.read() as IntegrationRecord;
-      expect(saved.phase).toBe("intent");
-      expect(h.target()).toBe(point === "after-cas" ? saved.candidate : before);
-      expect((await integrate(h.options)).status).toBe("manual-recovery");
-      expect(h.run).not.toHaveBeenCalled();
-    },
-  );
+    const child = spawn("bun", ["-e", code], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const exit = await new Promise<{
+      code: number | null;
+      signal: string | null;
+    }>((resolve) =>
+      child.on("close", (code, signal) => resolve({ code, signal })),
+    );
+    // stderr only explains an unexpected exit; a runtime warning is no failure.
+    expect(exit.signal, stderr).toBe("SIGKILL");
+    const saved = h.store.read() as IntegrationRecord;
+    expect(saved.phase).toBe("intent");
+    expect(h.target()).toBe(saved.candidate);
+    expect((await integrate(h.options)).status).toBe("manual-recovery");
+    expect(h.run).not.toHaveBeenCalled();
+  });
 });

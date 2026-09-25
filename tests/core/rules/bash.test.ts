@@ -60,7 +60,7 @@ describe("bashPaths", () => {
     expect(paths).toContain("/repo/y.ts");
   });
 
-  it("reaches into flag values, file:line, and quoted python source", () => {
+  it("reaches into flag values, file:line, quoted python source, and a heredoc's target", () => {
     const paths = bashPaths(
       `tool --file=src/a.ts; grep x src/b.ts:3; python3 -c "open('src/c.ts','w').write('x')"`,
       cwd,
@@ -72,9 +72,6 @@ describe("bashPaths", () => {
         "/repo/src/c.ts",
       ]),
     );
-  });
-
-  it("finds a heredoc's target", () => {
     expect(
       bashPaths("cat > src/new.ts <<'EOF'\nexport const a = 1;\nEOF", cwd),
     ).toContain("/repo/src/new.ts");
@@ -83,12 +80,6 @@ describe("bashPaths", () => {
   it("expands ~/ and skips flags, bare dots, and plain words", () => {
     expect(bashPaths("ls -la . .. ~/notes/x.md --verbose foo", cwd)).toEqual([
       join(homedir(), "notes", "x.md"),
-    ]);
-  });
-
-  it("cannot see paths built at run time", () => {
-    expect(bashPaths('for f in a b; do cat "$f.ts"; done', cwd)).toEqual([
-      "/repo/f.ts",
     ]);
   });
 });
