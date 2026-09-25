@@ -25,9 +25,11 @@ import { approveDocument } from "./approval.ts";
 import {
   assertAssessment,
   assessmentSchema,
+  attributeObjections,
   changeSchema,
   type Item,
   planSchema,
+  reconciliationSchema,
   reviewSchema,
   type Spec,
   specSchema,
@@ -134,7 +136,11 @@ const phases = phaseNames.map((name) =>
 );
 const plansSchema = Type.Array(
   Type.Union([
-    Type.Object({ id: Type.String(), plan: planSchema }),
+    Type.Object({
+      id: Type.String(),
+      plan: planSchema,
+      objections: Type.Optional(Type.Array(Type.String())),
+    }),
     Type.Object({ id: Type.String(), failure: Type.String() }),
   ]),
 );
@@ -341,6 +347,12 @@ export function workflow(
         const spec = await runPhase(1, async () => {
           let feedback = "";
           let humanResolution: string | undefined;
+          // A draft gets one independent review; blocking findings trigger
+          // exactly one automatic revise whose output is final — no re-review,
+          // since a second blind pass churns instead of converging and item
+          // reviews still gate everything built over the spec. Only a final
+          // revision that fails deterministic validation asks the human.
+          let final = false;
           for (let revision = 0; ; revision++) {
             const generated = await runtime.stage(
               "spec",
@@ -365,7 +377,7 @@ export function workflow(
             } catch (error) {
               failure = error;
             }
-            if (!failure) {
+            if (!failure && !final) {
               assessment = await runtime.stage(
                 "reconcile",
                 `spec/coverage-${revision}`,
@@ -374,7 +386,7 @@ export function workflow(
                   spec: contract,
                   ...(humanResolution ? { resolution: humanResolution } : {}),
                   instructions:
-                    "Check semantic coverage and intermediate integration feasibility before approval.",
+                    "Spec review: check semantic coverage and intermediate integration feasibility; block only on critical or high problems.",
                 },
                 assessmentSchema,
               );
@@ -389,6 +401,36 @@ export function workflow(
               const reason = assessment
                 ? assessmentReason(assessment) || String(failure)
                 : String(failure);
+              // A reopened blocked run asks before any new model revision.
+              const reopened = events(manifest.directory).some(
+                (e) =>
+                  e.type === "resolution-reopened" &&
+                  (e.data as { revision?: number }).revision === revision,
+              );
+              if (!final && !reopened) {
+                final = true;
+                // Replays re-enter this branch; journal the revise once.
+                if (
+                  !events(manifest.directory).some(
+                    (e) =>
+                      e.type === "spec-revise" &&
+                      (e.data as { revision: number }).revision === revision,
+                  )
+                )
+                  event(manifest.directory, "spec-revise", {
+                    revision,
+                    reason,
+                  });
+                feedback = JSON.stringify({
+                  ...(humanResolution ? { resolution: humanResolution } : {}),
+                  review: reason,
+                  previousSpec: generated,
+                  instructions:
+                    "Revise the previous spec: address or explicitly rebut each finding (a rebuttal is a risks entry naming the finding and why it stands). This revision is final and is not re-reviewed.",
+                });
+                continue;
+              }
+              final = false;
               const resolution = await resolveBlocker(runtime, {
                 id: `spec-${revision}`,
                 phase: "Specification",
@@ -459,6 +501,8 @@ export function workflow(
               },
             );
             if (!feedback) return contract;
+            // Checkpoint feedback starts a fresh reviewed round.
+            final = false;
           }
         });
         event(manifest.directory, "contract", {
@@ -493,13 +537,16 @@ export function workflow(
               { spec, feedback },
               async () => {
                 const outcomes = await runGraph({
+                  // Plans run in parallel, but each planner sees its item's
+                  // real dependencies: a stripped copy reads as a graph defect.
                   nodes: spec.items.map((item) => ({
-                    ...item,
+                    id: item.id,
                     dependencies: [],
+                    item,
                   })),
                   concurrency: manifest.options.concurrency,
                   signal: wf.signal,
-                  run: (item) =>
+                  run: ({ item }) =>
                     runtime.stage(
                       "plan",
                       `${item.id}/plan-${revision}`,
@@ -522,43 +569,66 @@ export function workflow(
                 }));
               },
             );
-            const assessment = await runtime.stage(
-              "reconcile",
-              `plans/reconcile-${revision}`,
-              snapshot,
-              { spec, plans, prior: feedback },
-              assessmentSchema,
+            const troubles = plans.flatMap((p) =>
+              "failure" in p
+                ? [`${p.id}: ${p.failure}`]
+                : p.plan.blockers.map((blocker) => `${p.id}: ${blocker}`),
             );
-            try {
-              assertAssessment(assessment, manifest.brief.content);
-              if (plans.some((p) => "failure" in p || p.plan.blockers.length))
-                throw new Error("Item planning blockers");
-              return plans;
-            } catch (error) {
-              feedback = { assessment, plans, reason: String(error) };
-              event(manifest.directory, "plan-amendment", feedback);
-              if (revision > 0) {
-                const reason =
-                  [
-                    assessmentReason(assessment),
-                    ...plans.flatMap((p) =>
-                      "failure" in p
-                        ? [`${p.id}: ${p.failure}`]
-                        : p.plan.blockers.map(
-                            (blocker) => `${p.id}: ${blocker}`,
-                          ),
-                    ),
-                  ]
-                    .filter(Boolean)
-                    .join("\n\n") || String(error);
-                const resolution = await resolveBlocker(runtime, {
-                  id: `plans-${revision}`,
-                  phase: "Planning",
-                  reason,
-                  context: { spec, assessment, plans },
-                });
-                feedback = { assessment, plans, reason, resolution };
-              }
+            // Reconciliation's subject is what no single planner could see:
+            // one plan has nothing to reconcile against, and a round that is
+            // replanning anyway reconciles its replacements instead.
+            const reconciliation =
+              troubles.length || plans.length < 2
+                ? { clean: true, issues: [] }
+                : await runtime.stage(
+                    "reconcile",
+                    `plans/reconcile-${revision}`,
+                    snapshot,
+                    {
+                      spec,
+                      plans,
+                      prior: feedback,
+                      instructions:
+                        "Plan reconciliation: report only conflicts between these plans or with a contract the spec defines.",
+                    },
+                    reconciliationSchema,
+                  );
+            if (!troubles.length && reconciliation.clean) return plans;
+            const reason =
+              [...reconciliation.issues, ...troubles].join("\n\n") ||
+              "Plan reconciliation reported unclean without issues";
+            if (!troubles.length && revision > 0) {
+              // A second dirty pass no longer blocks: each item builds carrying
+              // the objection, and its bounded review → fix loop — gated on
+              // critical/high — decides against real code.
+              const objections = attributeObjections(
+                reconciliation.issues,
+                spec.items.map((i) => i.id),
+              );
+              event(manifest.directory, "plan-objections", { objections });
+              return plans.map((p) =>
+                objections[p.id]?.length
+                  ? { ...p, objections: objections[p.id] }
+                  : p,
+              );
+            }
+            feedback = { assessment: reconciliation, plans, reason };
+            event(manifest.directory, "plan-amendment", feedback);
+            // Planner failures and declared blockers get one automatic replan,
+            // then the human: they need scope, graph or ownership changes.
+            if (revision > 0) {
+              const resolution = await resolveBlocker(runtime, {
+                id: `plans-${revision}`,
+                phase: "Planning",
+                reason,
+                context: { spec, reconciliation, plans },
+              });
+              feedback = {
+                assessment: reconciliation,
+                plans,
+                reason,
+                resolution,
+              };
             }
           }
         });
@@ -921,6 +991,7 @@ export class OrcaController {
         event(manifest.directory, "resolution-reopened", {
           reportDigest: digest(saved),
           archive: `${archive}.json`,
+          revision: Number(generatedData.key.slice("spec/revision-".length)),
         });
       }
       const prior = history.findLast((e) => e.type === "workflow")?.data as

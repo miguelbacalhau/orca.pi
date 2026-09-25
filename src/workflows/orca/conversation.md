@@ -28,7 +28,9 @@ items, interfaces or file ownership during interviewing.
 
 Default to `prefer-smaller-scope` and `straight-through`; offer `review-once` for a
 spec checkpoint. Neither doubt rule permits silently dropping requirements.
-Specification and planning blockers require human resolution even in straight-through.
+Spec review findings get one automatic, final revision and plan conflicts one automatic
+replan; the run pauses for human resolution, even in straight-through, only when a final
+spec revision is invalid or planning fails or reports blockers twice.
 Save meaningful rounds with `orca_save_preparation`, providing its ID and previous
 revision. Summarize the final brief in a few lines (title, outcome, requirement
 IDs) rather than restating it; the launch dialog offers the full brief. Incorporate
@@ -97,9 +99,9 @@ asks to apply it or retry (including "use the recommended fix and retry"), call
 Do not add a duplicate confirmation dialog. The tool durably binds the correction to
 that request and starts one revision of the same run. If the request is stale, refresh
 context and explain what changed; never apply an answer to a different blocker.
-Every revision must pass validation and independent review; corrections never waive
-requirements, checks, or limits. Planning preserves the frozen spec. Further blockers
-return to discussion. Discussion history stays in the Pi session. Investigation findings
+Every revision must pass validation; a corrected spec is reviewed again and gets one
+automatic final revision. Corrections never waive requirements, checks, or limits.
+Planning preserves the frozen spec. Further blockers return to discussion. Discussion history stays in the Pi session. Investigation findings
 reload with run context; accepted corrections are retained for checkpoint recovery.
 
 The same controller supports eligible older specification-blocked runs with a rejected

@@ -241,6 +241,8 @@ export function fakeAgent(
         checks: ["test -f"],
         blockers: [],
       };
+    else if (request.stage === "reconcile" && context.plans)
+      value = { clean: true, issues: [] };
     else if (request.stage === "reconcile")
       value = {
         coverage: content.requirements.map((r) => ({

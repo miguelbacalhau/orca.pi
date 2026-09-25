@@ -210,6 +210,10 @@ export const assessmentSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export const reconciliationSchema = Type.Object(
+  { clean: Type.Boolean(), issues: strings },
+  { additionalProperties: false },
+);
 export const reviewSchema = Type.Object(
   {
     findings: Type.Array(
@@ -396,6 +400,21 @@ export function assertAssessment(
     throw new Error(
       `Approved scope or intermediate integration contract not preserved: ${JSON.stringify(value)}`,
     );
+}
+/** Issues naming items go to those items; an issue naming none goes to all. */
+export function attributeObjections(
+  issues: readonly string[],
+  ids: readonly string[],
+): Record<string, string[]> {
+  const objections: Record<string, string[]> = {};
+  for (const issue of issues) {
+    const named = ids.filter((id) =>
+      new RegExp(`(^|[^A-Za-z0-9_-])${id}([^A-Za-z0-9_-]|$)`).test(issue),
+    );
+    for (const id of named.length ? named : ids)
+      objections[id] = [...(objections[id] ?? []), issue];
+  }
+  return objections;
 }
 export function reviewBlocks(review: Review): boolean {
   unique(

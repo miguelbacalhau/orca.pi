@@ -106,7 +106,12 @@ pops back, then leaves. `i` focuses work items and Enter switches to an item's w
 `/orca list`, `archive`, and `config`. Without a selected run it lists the runs instead.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
-implementation; findings on either pause for you. Every item is planned before any is built. A
+implementation. An independent review checks the spec against the brief; blocking findings get
+one automatic revision, which is final. Plans are reconciled only for conflicts between them: a
+conflict gets one automatic replan, and one that survives travels with the item into its
+implementation and review instead of stopping the run. The run pauses for you only when a
+final spec revision is invalid or a planner fails or reports a blocker twice. Every item is
+planned before any is built. A
 completion-driven scheduler then runs each item on its own branch and worktree: implement, run
 the project's checks, get an independent review, at most two repair rounds, and commit the exact
 reviewed tree. Publication into the run's `feature/<slug>` branch is serialized and verified:

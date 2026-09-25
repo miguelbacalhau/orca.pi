@@ -697,11 +697,17 @@ export async function executeItem(
   );
   if (!accepted && !runtime.stageFinished(`${item.id}/implement`))
     await runtime.setup(cwd, item.id);
+  // Reconciliation objections that survived the replan ride on the plan into
+  // implement and review, whose bounded fix loop decides against real code.
+  const objections = (plans as { id: string; objections?: string[] }[]).find(
+    (p) => p.id === item.id,
+  )?.objections;
+  const carried = objections?.length ? { ...plan, objections } : plan;
   const change = await runtime.stage(
     "implement",
     `${item.id}/implement`,
     cwd,
-    { spec, item, plan, tip },
+    { spec, item, plan: carried, tip },
     changeSchema,
     true,
   );
@@ -712,7 +718,7 @@ export async function executeItem(
     tip,
     spec,
     item,
-    plan,
+    carried,
     change,
   );
   const delivery = await queue.run(() =>

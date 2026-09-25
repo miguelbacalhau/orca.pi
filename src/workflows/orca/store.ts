@@ -285,6 +285,10 @@ const payloadSchemas: Record<string, TSchema> = {
     branch: string,
     commit: string,
   }),
+  "spec-revise": Type.Object({ revision: Type.Integer(), reason: string }),
+  "plan-objections": Type.Object({
+    objections: Type.Record(Type.String(), Type.Array(Type.String())),
+  }),
   "plan-amendment": Type.Object({
     assessment: Type.Unknown(),
     plans: Type.Array(Type.Unknown()),
@@ -326,7 +330,11 @@ const payloadSchemas: Record<string, TSchema> = {
     response: string,
     digest: string,
   }),
-  "resolution-reopened": Type.Object({ reportDigest: string, archive: string }),
+  "resolution-reopened": Type.Object({
+    reportDigest: string,
+    archive: string,
+    revision: Type.Optional(Type.Integer()),
+  }),
 };
 function validateEvent(value: unknown, label: string): OrcaEvent {
   const entry = validate(eventSchema, value, label);

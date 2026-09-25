@@ -37,6 +37,13 @@ const rejected = {
   blockers: ["Specify durable discovery for every spawned agent"],
 };
 const input = "Record all spawn roots durably and test discovery after reload.";
+/** A contract that fails deterministic validation: it drops a requirement. */
+function invalid() {
+  const contract = spec();
+  contract.items.pop();
+  contract.requirements.pop();
+  return contract;
+}
 
 function correction(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -174,7 +181,8 @@ describe("human resolution of feature contract blockers", () => {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
         const context = JSON.parse(request.prompt).context;
-        if (request.stage === "spec" && ++generated === 2) {
+        if (request.stage === "spec" && ++generated === 2) return invalid();
+        if (request.stage === "spec" && generated === 3) {
           // The resolution's revision is all this needs; stop there.
           regenerated();
           await new Promise<void>((_resolve, reject) =>
@@ -219,7 +227,7 @@ describe("human resolution of feature contract blockers", () => {
     const reopened = controller.start(f.ctx, f.repo, f.manifest);
     await reopened.done;
     expect(view(f.manifest).status).toBe("awaiting-resolution");
-    expect(generated).toBe(1);
+    expect(generated).toBe(2);
     expect(
       JSON.parse(
         fs.readFileSync(
@@ -239,10 +247,10 @@ describe("human resolution of feature contract blockers", () => {
     await revising;
     requestCancellation(f.manifest);
     await resumed.done;
-    expect(generated).toBe(2);
+    expect(generated).toBe(3);
     expect(reviewed).toBe(1);
   }, 30000);
-  it("pauses without asking, retains the answer across an interruption, and re-reviews each human-authorized revision", async () => {
+  it("revises a rejected spec once, pauses only when the final revision is invalid, and retains the answer across an interruption", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const notify = vi.spyOn(f.ctx.ui, "notify");
@@ -262,9 +270,12 @@ describe("human resolution of feature contract blockers", () => {
         const context = JSON.parse(request.prompt).context;
         if (request.stage === "spec") {
           generated++;
-          if (generated > 1)
-            expect(JSON.parse(context.feedback).resolution).toBe(input);
-          if (context.feedback && cancelOnce) {
+          const feedback = context.feedback ? JSON.parse(context.feedback) : {};
+          // Every revision after a review carries its findings.
+          if (generated === 2 || generated === 5)
+            expect(feedback.review).toContain(rejected.blockers[0]);
+          if (generated > 2) expect(feedback.resolution).toBe(input);
+          if (feedback.resolution && cancelOnce) {
             cancelOnce = false;
             interrupt();
             const scope = currentExecutionScope();
@@ -276,16 +287,17 @@ describe("human resolution of feature contract blockers", () => {
               ),
             );
           }
-          const corrected = spec();
+          // The automatic revision fails validation: only that asks the human.
+          const corrected = generated === 2 ? invalid() : spec();
           corrected.items[0].title = `Correction ${generated}`;
           return corrected;
         }
         if (request.stage === "reconcile" && !context.plans) {
           reviewed++;
           if (reviewed > 1) expect(context.resolution).toBe(input);
-          if (reviewed <= 2) return rejected;
+          return rejected;
         }
-        if (request.stage === "implement") expect(reviewed).toBe(3);
+        if (request.stage === "implement") expect(reviewed).toBe(2);
       }),
     });
     const draft = (correction: number) => {
@@ -296,20 +308,21 @@ describe("human resolution of feature contract blockers", () => {
       expect(current).toContain("Draft — pending validation and review");
       expect(current).toContain(`Correction ${correction}`);
     };
-    // First rejection: pause and tell the conversation, never ask in the UI.
+    // Review rejects, the automatic revision is invalid: pause and tell the
+    // conversation, never ask in the UI.
     const paused = controller.start(f.ctx, f.repo, f.manifest);
     await paused.done;
     expect(view(f.manifest).status).toBe("awaiting-resolution");
     expect(view(f.manifest).cancellation).toBe("drained");
     expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining(rejected.blockers[0]),
+      expect.stringContaining("Omitted approved requirement R2"),
       "info",
     );
     expect(
       events(f.manifest.directory).some((e) => e.type === "terminal"),
     ).toBe(false);
     expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(false);
-    draft(1);
+    draft(2);
     // The answered revision is interrupted; resuming reuses the saved answer.
     const second = controller.start(f.ctx, f.repo, f.manifest, {
       resolution: correction(f),
@@ -318,47 +331,43 @@ describe("human resolution of feature contract blockers", () => {
     second.cancel();
     await second.done;
     expect(view(f.manifest).resolutions).toEqual([]);
-    const resumed = controller.start(f.ctx, f.repo, f.manifest);
-    await resumed.done;
-    // The revision is reviewed again and rejected again: a second pause.
-    expect(view(f.manifest).status).toBe("awaiting-resolution");
-    draft(3);
-    const run = controller.start(f.ctx, f.repo, f.manifest, {
-      resolution: correction(f),
-    });
+    // The human-authorized revision is reviewed again; its rejection gets one
+    // automatic revision, which is final and launches without re-review.
+    const run = controller.start(f.ctx, f.repo, f.manifest);
     const result = await run.handle.wait();
     await run.done;
     expect(result, JSON.stringify(result)).toMatchObject({
       status: "completed",
       value: { status: "complete" },
     });
-    expect(generated).toBe(4); // original, interrupted, resumed, second answer
-    expect(reviewed).toBe(3);
+    // original, invalid revision, interrupted, resumed, final revision
+    expect(generated).toBe(5);
+    expect(reviewed).toBe(2);
     expect(answers).not.toHaveBeenCalled();
     expect(f.ctx.ui.custom).not.toHaveBeenCalled();
     const current = fs.readFileSync(
       path.join(f.manifest.directory, "spec.md"),
       "utf8",
     );
-    expect(current).toContain("Correction 4");
-    expect(current).not.toContain("Correction 3");
+    expect(current).toContain("Correction 5");
+    expect(current).not.toContain("Correction 4");
     expect(current).not.toContain("Draft — pending validation and review");
-    expect(fs.existsSync(path.join(f.manifest.directory, "specs"))).toBe(false);
     expect(view(f.manifest).resolutions).toEqual([]);
     const history = events(f.manifest.directory);
     expect(
       history.filter((e) => e.type === "resolution-required"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     expect(
       history.filter((e) => e.type === "resolution-provided"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
+    expect(history.filter((e) => e.type === "spec-revise")).toHaveLength(2);
     expect(
       history.findLast((e) => e.type === "spec-intent")?.data,
-    ).toMatchObject({ revision: 2 });
+    ).toMatchObject({ revision: 3 });
     expect(
       JSON.parse(
         fs.readFileSync(
-          path.join(f.manifest.directory, "resolutions/spec-0.response.json"),
+          path.join(f.manifest.directory, "resolutions/spec-1.response.json"),
           "utf8",
         ),
       ).resolution,
@@ -397,6 +406,43 @@ describe("human resolution of feature contract blockers", () => {
       value: { status: "complete" },
     });
     expect(calls).toBe(10); // only the human-authorized revision ran again
+  }, 30000);
+
+  it("replans once on plan conflicts, then builds carrying the objections instead of pausing", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const contract = spec();
+    contract.items[1].dependencies = ["W1"];
+    const issue = "W2 assumes a different shape for the shared record";
+    let reconciled = 0;
+    const objections: Record<string, unknown> = {};
+    const controller = new OrcaController(f.pi, {
+      preflight: async () => {},
+      agent: fakeAgent(contract, async (request) => {
+        const context = JSON.parse(request.prompt).context;
+        // Planners see their item's real dependencies.
+        if (request.stage === "plan" && !context.plans)
+          expect(context.item.dependencies).toEqual(
+            contract.items.find((i) => i.id === context.item.id)?.dependencies,
+          );
+        if (request.stage === "reconcile" && context.plans) {
+          reconciled++;
+          return { clean: false, issues: [issue] };
+        }
+        if (request.stage === "implement")
+          objections[context.item.id] = context.plan.objections;
+      }),
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    const result = await run.handle.wait();
+    await run.done;
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(reconciled).toBe(2);
+    expect(pendingResolutions(f.manifest)).toEqual([]);
+    expect(objections).toEqual({ W1: undefined, W2: [issue] });
   }, 30000);
 
   it("escalates unresolved planning blockers after the automatic revision", async () => {

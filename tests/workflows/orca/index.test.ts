@@ -1339,7 +1339,14 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness(
       fakeAgent(spec(), async (request) => {
         const context = JSON.parse(request.prompt).context;
-        if (request.stage === "spec") generated++;
+        // Review rejects, and the automatic revision drops a requirement:
+        // only that invalid final revision reaches the human.
+        if (request.stage === "spec" && ++generated === 2) {
+          const invalid = spec();
+          invalid.items.pop();
+          invalid.requirements.pop();
+          return invalid;
+        }
         if (request.stage === "reconcile" && !context.plans && ++reviewed === 1)
           return { coverage: [], blockers: ["Clarify durable discovery"] };
       }),
@@ -1352,10 +1359,10 @@ describe("Orca commands and conversation tools", () => {
       selectRun(h.pi, h.repo, h.manifest.id);
       await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
       await starts.mock.results[0].value.done;
-      expect(generated).toBe(1);
+      expect(generated).toBe(2);
       expect(h.sendMessage).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Clarify durable discovery"),
+          content: expect.stringContaining("Omitted approved requirement"),
         }),
         { triggerTurn: true, deliverAs: "followUp" },
       );
@@ -1372,7 +1379,7 @@ describe("Orca commands and conversation tools", () => {
       await expect(
         h.call("orca_resolve", { ...params, requestDigest: "stale" }),
       ).rejects.toThrow("stale");
-      expect(generated).toBe(1);
+      expect(generated).toBe(2);
       expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
         false,
       );
@@ -1383,7 +1390,7 @@ describe("Orca commands and conversation tools", () => {
         status: "completed",
         value: { status: "complete" },
       });
-      expect(generated).toBe(2);
+      expect(generated).toBe(3);
       expect(reviewed).toBe(2);
       await expect(h.call("orca_resolve", params)).rejects.toThrow(
         "No eligible",

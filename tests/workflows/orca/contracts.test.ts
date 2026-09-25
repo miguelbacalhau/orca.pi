@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assertAssessment,
+  attributeObjections,
   reviewBlocks,
   validateSpec,
 } from "../../../src/workflows/orca/contracts.ts";
@@ -83,5 +84,17 @@ describe("feature execution contracts", () => {
     expect(
       reviewBlocks({ findings: [{ ...finding, disposition: "fixed" }] }),
     ).toBe(false);
+  });
+  it("attributes objections to the items they name, or to all", () => {
+    expect(
+      attributeObjections(
+        ["W1 and W2 overlap", "W10 drifts", "Undeclared dependency"],
+        ["W1", "W2", "W10"],
+      ),
+    ).toEqual({
+      W1: ["W1 and W2 overlap", "Undeclared dependency"],
+      W2: ["W1 and W2 overlap", "Undeclared dependency"],
+      W10: ["W10 drifts", "Undeclared dependency"],
+    });
   });
 });

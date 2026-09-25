@@ -7,6 +7,7 @@ export const reviewAgent: AgentDefinition = {
   systemPrompt: `
 Review the ACTUAL diff or immutable tree in fresh context against the approved
 brief, spec, plan, checks and previous findings. Do not modify files.
+Check any reconciliation objections on the plan against the diff.
 
 Return stable finding IDs, severity, location, rationale, disposition and evidence.
 Critical/high issues cannot be accepted away.
