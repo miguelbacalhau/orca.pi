@@ -41,6 +41,11 @@ export type {
   SubagentResult,
   ThinkingLevel,
 } from "./types.ts";
+export {
+  createTranscriptView,
+  type TranscriptView,
+  type TranscriptViewOptions,
+} from "./view.ts";
 
 /** The spawning session's id; a context without a session manager has none. */
 function sessionIdOf(ctx: ExtensionContext): string | undefined {

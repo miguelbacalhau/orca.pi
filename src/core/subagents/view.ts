@@ -1,0 +1,556 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+  AssistantMessageComponent,
+  getMarkdownTheme,
+  type Theme,
+  ToolExecutionComponent,
+  UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
+import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import type { LiveAgent } from "./live.ts";
+import type {
+  NoticeEntry,
+  ToolEntry,
+  ToolResult,
+  TranscriptEntry,
+  UserEntry,
+} from "./transcript.ts";
+
+/**
+ * A live agent's transcript drawn with pi's own chat components, so a pane
+ * reads like the chat: markdown replies, thinking, and tool calls with
+ * their results. Components are made lazily, for the entries a frame
+ * reaches, and each is brought up to date by replaying what moved in its
+ * entry since the view last applied it.
+ */
+export interface TranscriptView {
+  /** Exactly `height` rows (or fewer when the transcript is shorter). */
+  render(width: number, height: number, theme: Theme): string[];
+  /** Scrolls by `rows`, negative up; past the bottom follows again. */
+  scrollBy(rows: number): void;
+  /** Anchors the view to the bottom again. */
+  follow(): void;
+  /** Whether new rows scroll the view; false once scrolled up. */
+  readonly following: boolean;
+  setToolsExpanded(expanded: boolean): void;
+  setHideThinking(hide: boolean): void;
+  /** Rebuilds every component, as a theme change requires. */
+  invalidate(): void;
+  /** Drops every component, and with them the messages they hold. */
+  dispose(): void;
+}
+
+export interface TranscriptViewOptions {
+  /** Asks for a frame: a component finished something asynchronously. */
+  requestRender(): void;
+  toolsExpanded?: boolean;
+  /** Collapsed by default: panes are narrow. */
+  hideThinking?: boolean;
+}
+
+/** The least text a streaming reply is drawn from, however small the pane. */
+const STREAMING_MIN_CHARS = 2048;
+
+/** A prompt beyond either of these draws collapsed until expanded. */
+const PROMPT_COLLAPSE_LINES = 6;
+const PROMPT_COLLAPSE_BYTES = 2 * 1024;
+
+/** The shell-integration marks pi puts around a chat message. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 133 is exactly ESC ] 133 ; X BEL.
+const OSC133 = /\x1b\]133;[ABC]\x07/g;
+
+/** What a tool slot last told its component. */
+interface ToolApplied {
+  args: unknown;
+  argsComplete: boolean;
+  started: boolean;
+  result: ToolResult | undefined;
+  partial: boolean;
+  interrupted: string | undefined;
+}
+
+interface Slot {
+  entry: TranscriptEntry;
+  component: Component;
+  /** The entry rev last applied to the component. */
+  rev: number;
+  tool?: ToolApplied;
+  /** Cached row count, valid for `width` at `epoch` while not dirty. */
+  rows?: { width: number; epoch: number; count: number };
+  /** A component re-laid itself out of band (an edit preview landed). */
+  dirty: boolean;
+}
+
+/** Top visible row: row `rowOffset` of the entry `entryId`. */
+interface Anchor {
+  entryId: number;
+  rowOffset: number;
+}
+
+function kb(bytes: number): string {
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** `1204` as `1 204`, the way the collapsed prompt reads. */
+function grouped(count: number): string {
+  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+
+function isCollapsible(entry: UserEntry): boolean {
+  return (
+    entry.lines > PROMPT_COLLAPSE_LINES || entry.bytes > PROMPT_COLLAPSE_BYTES
+  );
+}
+
+/**
+ * A streaming reply cut to roughly its last `chars` characters of text and
+ * thinking, at a paragraph break where there is one. Markdown is parsed
+ * whole on every update, so drawing only what a pane can show keeps a long
+ * reply's frames cheap; the settled reply is drawn whole.
+ */
+export function streamingTail(
+  message: AssistantMessage,
+  chars: number,
+): AssistantMessage {
+  let budget = chars;
+  const content: AssistantMessage["content"] = [];
+  for (let index = message.content.length - 1; index >= 0; index--) {
+    const block = message.content[index];
+    if (block === undefined) continue;
+    if (budget <= 0) {
+      if (block.type === "toolCall") content.unshift(block);
+      continue;
+    }
+    if (block.type === "toolCall") {
+      content.unshift(block);
+      continue;
+    }
+    const text = block.type === "text" ? block.text : block.thinking;
+    if (text.length <= budget) {
+      content.unshift(block);
+      budget -= text.length;
+      continue;
+    }
+    const from = text.length - budget;
+    const paragraph = text.indexOf("\n\n", from);
+    const cut = `…${text.slice(paragraph >= 0 && paragraph - from < budget / 2 ? paragraph : from)}`;
+    content.unshift(
+      block.type === "text"
+        ? { ...block, text: cut }
+        : { ...block, thinking: cut },
+    );
+    budget = 0;
+  }
+  return budget > 0 ? message : { ...message, content };
+}
+
+/** A call the agent never finished, drawn as failed with what it had. */
+function interruptedResult(entry: ToolEntry): ToolResult {
+  return {
+    content: [
+      ...(entry.result?.content ?? []),
+      { type: "text", text: `[interrupted — ${entry.interrupted}]` },
+    ],
+    ...(entry.result?.details === undefined
+      ? {}
+      : { details: entry.result.details }),
+    isError: true,
+  };
+}
+
+export function createTranscriptView(
+  agent: LiveAgent,
+  options: TranscriptViewOptions,
+): TranscriptView {
+  const slots = new Map<number, Slot>();
+  let toolsExpanded = options.toolsExpanded ?? false;
+  let hideThinking = options.hideThinking ?? true;
+  let anchor: Anchor | undefined;
+  /** Moves whenever every cached row count is stale at once. */
+  let epoch = 0;
+  let theme: Theme | undefined;
+  let lastWidth: number | undefined;
+  let lastHeight = 0;
+  let disposed = false;
+  /** Set while the view itself drives components, which re-render anyway. */
+  let syncing = false;
+
+  /** What a streaming reply is drawn from: enough text to overfill the pane. */
+  function drawn(message: AssistantMessage, streaming: boolean) {
+    if (!streaming) return message;
+    const chars = Math.max(
+      STREAMING_MIN_CHARS,
+      (lastWidth ?? 80) * Math.max(lastHeight, 1) * 2,
+    );
+    return streamingTail(message, chars);
+  }
+
+  const markdownTheme = () => getMarkdownTheme();
+
+  /** The `TUI` a tool component is given; it only ever asks for a frame. */
+  function uiFor(slot: () => Slot | undefined): TUI {
+    return {
+      requestRender: () => {
+        const current = slot();
+        if (current !== undefined) current.dirty = true;
+        if (!syncing && !disposed) options.requestRender();
+      },
+    } as unknown as TUI;
+  }
+
+  function userComponent(entry: UserEntry): Component {
+    if (isCollapsible(entry) && !toolsExpanded) {
+      const summary = `▸ prompt · ${kb(entry.bytes)} · ${grouped(entry.lines)} lines`;
+      return new Text(theme?.fg("muted", summary) ?? summary, 1, 0);
+    }
+    return new UserMessageComponent(entry.text, markdownTheme());
+  }
+
+  function noticeComponent(entry: NoticeEntry): Component {
+    const color = entry.level === "error" ? "error" : "muted";
+    const text = entry.text
+      .split("\n")
+      .map((line) => theme?.fg(color, line) ?? line)
+      .join("\n");
+    return new Text(text, 1, 0);
+  }
+
+  /** A component for an entry the view has not drawn before. */
+  function hydrate(entry: TranscriptEntry): Slot {
+    syncing = true;
+    try {
+      switch (entry.kind) {
+        case "user":
+          return {
+            entry,
+            component: userComponent(entry),
+            rev: entry.rev,
+            dirty: false,
+          };
+        case "notice":
+          return {
+            entry,
+            component: noticeComponent(entry),
+            rev: entry.rev,
+            dirty: false,
+          };
+        case "assistant": {
+          const component = new AssistantMessageComponent(
+            undefined,
+            hideThinking,
+            markdownTheme(),
+          );
+          component.updateContent(
+            drawn(entry.message, entry.streaming),
+            entry.streaming,
+          );
+          return { entry, component, rev: entry.rev, dirty: false };
+        }
+        case "tool": {
+          let slot: Slot | undefined;
+          const component = new ToolExecutionComponent(
+            entry.name,
+            entry.callId,
+            entry.args,
+            { showImages: false },
+            undefined,
+            uiFor(() => slot),
+            agent.cwd,
+          );
+          component.setExpanded(toolsExpanded);
+          if (entry.started) component.markExecutionStarted();
+          // Never setArgsComplete() here: for an edit it reads the file to
+          // preview the change, and the worktree may since have been edited
+          // or deleted. A settled result carries its own diff.
+          if (entry.interrupted !== undefined)
+            component.updateResult(interruptedResult(entry));
+          else if (entry.result !== undefined)
+            component.updateResult(entry.result, entry.partial);
+          slot = {
+            entry,
+            component,
+            rev: entry.rev,
+            dirty: false,
+            tool: {
+              args: entry.args,
+              argsComplete: entry.argsComplete,
+              started: entry.started,
+              result: entry.result,
+              partial: entry.partial,
+              interrupted: entry.interrupted,
+            },
+          };
+          return slot;
+        }
+      }
+    } finally {
+      syncing = false;
+    }
+  }
+
+  /** Replays what moved in a tool entry, in the order pi's chat applies it. */
+  function syncTool(
+    entry: ToolEntry,
+    component: ToolExecutionComponent,
+    applied: ToolApplied,
+  ): void {
+    if (!applied.argsComplete) {
+      if (entry.args !== applied.args) {
+        component.updateArgs(entry.args);
+        applied.args = entry.args;
+      }
+      if (entry.argsComplete) {
+        applied.argsComplete = true;
+        // Live, as pi does it, unless the result already landed: then the
+        // file on disk is past the edit and the result's diff says it all.
+        const settled = entry.result !== undefined && !entry.partial;
+        if (!settled) component.setArgsComplete();
+      }
+    }
+    if (entry.started && !applied.started) {
+      component.markExecutionStarted();
+      applied.started = true;
+    }
+    if (entry.interrupted !== undefined) {
+      if (applied.interrupted === undefined) {
+        component.updateResult(interruptedResult(entry));
+        applied.interrupted = entry.interrupted;
+        applied.result = entry.result;
+        applied.partial = false;
+      }
+      return;
+    }
+    if (entry.result !== applied.result || entry.partial !== applied.partial) {
+      if (entry.result !== undefined)
+        component.updateResult(entry.result, entry.partial);
+      applied.result = entry.result;
+      applied.partial = entry.partial;
+    }
+  }
+
+  /** The entry's slot, brought up to its current rev. */
+  function slotFor(entry: TranscriptEntry): Slot {
+    let slot = slots.get(entry.id);
+    if (slot === undefined) {
+      slot = hydrate(entry);
+      slots.set(entry.id, slot);
+      return slot;
+    }
+    if (slot.rev === entry.rev) return slot;
+    syncing = true;
+    try {
+      if (entry.kind === "assistant") {
+        (slot.component as AssistantMessageComponent).updateContent(
+          drawn(entry.message, entry.streaming),
+          entry.streaming,
+        );
+      } else if (entry.kind === "tool" && slot.tool !== undefined) {
+        syncTool(entry, slot.component as ToolExecutionComponent, slot.tool);
+      } else if (entry.kind === "notice") {
+        slot.component = noticeComponent(entry);
+      } else if (entry.kind === "user") {
+        slot.component = userComponent(entry);
+      }
+    } finally {
+      syncing = false;
+    }
+    slot.rev = entry.rev;
+    slot.rows = undefined;
+    return slot;
+  }
+
+  function linesOf(slot: Slot, width: number): string[] {
+    const lines = slot.component
+      .render(width)
+      .map((line) => line.replace(OSC133, ""));
+    slot.rows = { width, epoch, count: lines.length };
+    slot.dirty = false;
+    return lines;
+  }
+
+  function rowsOf(entry: TranscriptEntry, width: number): number {
+    const slot = slotFor(entry);
+    const cached = slot.rows;
+    if (
+      cached !== undefined &&
+      !slot.dirty &&
+      cached.width === width &&
+      cached.epoch === epoch
+    )
+      return cached.count;
+    return linesOf(slot, width).length;
+  }
+
+  const entries = () => agent.transcript.entries;
+
+  /** The anchor of the top row while following, for a viewport `height` tall. */
+  function followAnchor(width: number, height: number): Anchor | undefined {
+    const list = entries();
+    let remaining = height;
+    for (let index = list.length - 1; index >= 0; index--) {
+      const entry = list[index];
+      if (entry === undefined) continue;
+      const rows = rowsOf(entry, width);
+      if (rows >= remaining)
+        return { entryId: entry.id, rowOffset: rows - remaining };
+      remaining -= rows;
+    }
+    const first = list[0];
+    return first === undefined
+      ? undefined
+      : { entryId: first.id, rowOffset: 0 };
+  }
+
+  /** Rows from `from` to the end, stopping once past `limit`. */
+  function rowsBelow(from: Anchor, width: number, limit: number): number {
+    const list = entries();
+    const start = list.findIndex((entry) => entry.id === from.entryId);
+    if (start < 0) return 0;
+    let total = -from.rowOffset;
+    for (let index = start; index < list.length && total <= limit; index++) {
+      const entry = list[index];
+      if (entry !== undefined) total += rowsOf(entry, width);
+    }
+    return total;
+  }
+
+  function render(width: number, height: number, frameTheme: Theme): string[] {
+    if (disposed || width <= 0 || height <= 0) return [];
+    if (theme !== undefined && theme !== frameTheme) {
+      theme = frameTheme;
+      invalidate();
+    }
+    theme = frameTheme;
+    lastWidth = width;
+    lastHeight = height;
+    const list = entries();
+
+    if (anchor !== undefined) {
+      const start = list.findIndex((entry) => entry.id === anchor?.entryId);
+      if (start < 0) anchor = undefined;
+      else {
+        const top = list[start];
+        if (top !== undefined) {
+          const rows = rowsOf(top, width);
+          anchor.rowOffset = Math.max(0, Math.min(anchor.rowOffset, rows - 1));
+        }
+        // Nothing left to scroll to below: back to following.
+        if (rowsBelow(anchor, width, height) <= height) anchor = undefined;
+      }
+    }
+
+    if (anchor === undefined) {
+      const out: string[] = [];
+      for (let index = list.length - 1; index >= 0; index--) {
+        const entry = list[index];
+        if (entry === undefined) continue;
+        out.unshift(...linesOf(slotFor(entry), width));
+        if (out.length >= height) break;
+      }
+      return out.slice(-height);
+    }
+
+    const start = list.findIndex((entry) => entry.id === anchor?.entryId);
+    const out: string[] = [];
+    for (let index = start; index < list.length; index++) {
+      const entry = list[index];
+      if (entry === undefined) continue;
+      const lines = linesOf(slotFor(entry), width);
+      out.push(...(index === start ? lines.slice(anchor.rowOffset) : lines));
+      if (out.length >= height) break;
+    }
+    return out.slice(0, height);
+  }
+
+  function scrollBy(delta: number): void {
+    const width = lastWidth;
+    if (width === undefined || delta === 0 || disposed) return;
+    const list = entries();
+    let current = anchor ?? followAnchor(width, lastHeight);
+    if (current === undefined) return;
+    let index = list.findIndex((entry) => entry.id === current?.entryId);
+    if (index < 0) return;
+    let offset = current.rowOffset + Math.trunc(delta);
+    while (offset < 0) {
+      if (index === 0) {
+        offset = 0;
+        break;
+      }
+      index--;
+      const previous = list[index];
+      offset += previous === undefined ? 0 : rowsOf(previous, width);
+    }
+    while (true) {
+      const entry = list[index];
+      if (entry === undefined) break;
+      const rows = rowsOf(entry, width);
+      if (offset < rows || index === list.length - 1) break;
+      offset -= rows;
+      index++;
+    }
+    const entry = list[index];
+    if (entry === undefined) return;
+    current = { entryId: entry.id, rowOffset: offset };
+    // Scrolling to (or past) the bottom resumes following.
+    anchor =
+      rowsBelow(current, width, lastHeight) <= lastHeight ? undefined : current;
+  }
+
+  function invalidate(): void {
+    epoch++;
+    syncing = true;
+    try {
+      for (const slot of slots.values()) {
+        const { entry } = slot;
+        if (entry.kind === "user") slot.component = userComponent(entry);
+        else if (entry.kind === "notice")
+          slot.component = noticeComponent(entry);
+        else slot.component.invalidate();
+      }
+    } finally {
+      syncing = false;
+    }
+  }
+
+  return {
+    render,
+    scrollBy,
+    follow() {
+      anchor = undefined;
+    },
+    get following() {
+      return anchor === undefined;
+    },
+    setToolsExpanded(expanded) {
+      if (expanded === toolsExpanded) return;
+      toolsExpanded = expanded;
+      epoch++;
+      syncing = true;
+      try {
+        for (const slot of slots.values()) {
+          if (slot.component instanceof ToolExecutionComponent)
+            slot.component.setExpanded(expanded);
+          else if (slot.entry.kind === "user")
+            slot.component = userComponent(slot.entry);
+        }
+      } finally {
+        syncing = false;
+      }
+    },
+    setHideThinking(hide) {
+      if (hide === hideThinking) return;
+      hideThinking = hide;
+      epoch++;
+      for (const slot of slots.values()) {
+        if (slot.component instanceof AssistantMessageComponent)
+          slot.component.setHideThinkingBlock(hide);
+      }
+    },
+    invalidate,
+    dispose() {
+      disposed = true;
+      slots.clear();
+      anchor = undefined;
+    },
+  };
+}
