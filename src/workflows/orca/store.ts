@@ -131,65 +131,6 @@ export function briefDigest(brief: Brief): string {
     research: brief.research,
   });
 }
-export function saveDraft(
-  repo: Repository,
-  content: BriefContent,
-  existing?: { id: string; revision: number },
-  research?: Brief["research"],
-): Brief {
-  validate(contentSchema, content, "brief");
-  unique(
-    content.requirements.map((r) => r.id),
-    "brief requirements",
-  );
-  const key = existing?.id ?? id("brief");
-  const directory = briefDir(repo, key);
-  const owner = acquireOwnership(`${directory}.lock`);
-  try {
-    const prior = existing ? loadBrief(repo, key) : undefined;
-    if (prior?.reservation)
-      throw new Error(
-        "Brief already reserved; create a new brief after stopping its run",
-      );
-    if (prior && prior.revision !== existing?.revision)
-      throw new Error("Brief revision changed");
-    const now = new Date().toISOString();
-    const brief: Brief = {
-      version: VERSION,
-      id: key,
-      revision: (prior?.revision ?? 0) + 1,
-      createdAt: prior?.createdAt ?? now,
-      updatedAt: now,
-      content,
-      ...((research ?? prior?.research)
-        ? { research: research ?? prior?.research }
-        : {}),
-    };
-    writeJson(path.join(directory, "brief.json"), brief);
-    atomicText(path.join(directory, "brief.md"), renderBrief(brief));
-    return brief;
-  } finally {
-    owner.release();
-  }
-}
-/** Called only after an extension-owned interaction. No approval boolean is accepted from a tool. */
-export function approveBrief(
-  repo: Repository,
-  key: string,
-  expected: string,
-): Brief {
-  const owner = acquireOwnership(`${briefDir(repo, key)}.lock`);
-  try {
-    const brief = loadBrief(repo, key);
-    if (briefDigest(brief) !== expected || brief.reservation)
-      throw new Error("Approval revision changed or already claimed");
-    brief.approval = { digest: expected, at: new Date().toISOString() };
-    writeJson(path.join(briefDir(repo, key), "brief.json"), brief);
-    return brief;
-  } finally {
-    owner.release();
-  }
-}
 export const manifestSchema = Type.Object(
   {
     version: Type.Literal(VERSION),
@@ -209,35 +150,6 @@ export const manifestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type Manifest = Static<typeof manifestSchema>;
-export function reserveRun(
-  repo: Repository,
-  brief: Brief,
-  options: RunOptions,
-  baseCommit: string,
-): Manifest {
-  const directory = briefDir(repo, brief.id);
-  const owner = acquireOwnership(`${directory}.lock`);
-  try {
-    const current = loadBrief(repo, brief.id);
-    if (current.reservation)
-      throw new Error(
-        `Brief reserved by ${current.reservation.runId}; open /orca list`,
-      );
-    if (
-      briefDigest(current) !== briefDigest(brief) ||
-      current.approval?.digest !== briefDigest(brief)
-    )
-      throw new Error("Approved revision changed");
-    const manifest = createManifest(repo, current, options, baseCommit);
-    validate(manifestSchema, manifest, "manifest");
-    // The complete reservation precedes allocation. Any interruption can reconstruct this exact run.
-    writeJson(path.join(directory, "reservation.json"), manifest);
-    materialize(repo, manifest);
-    return manifest;
-  } finally {
-    owner.release();
-  }
-}
 function createManifest(
   repo: Repository,
   brief: Brief,

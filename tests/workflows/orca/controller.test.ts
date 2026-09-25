@@ -9,10 +9,16 @@ import {
   events,
   requestCancellation,
   view,
-  writeJson,
 } from "../../../src/workflows/orca/store.ts";
 import { git } from "../../core/worktree/fixture.ts";
-import { approvalUI, content, fakeAgent, fixture, spec } from "./fixture.ts";
+import {
+  approvalUI,
+  content,
+  fakeAgent,
+  fixture,
+  options,
+  spec,
+} from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -87,66 +93,6 @@ describe("run worktree naming", () => {
   }, 30000);
 });
 describe("feature controller with real Git and deterministic stage agents", () => {
-  it("delivers parallel work only after checked integration and leaves user files unchanged", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    fs.writeFileSync(
-      path.join(f.bare.main, "user.txt"),
-      "unfinished user work",
-    );
-    const head = git(f.bare.main, "rev-parse", "HEAD");
-    const { result } = await complete(f);
-    expect(result, JSON.stringify(result)).toMatchObject({
-      status: "completed",
-      value: { status: "complete", branchVerified: true },
-    });
-    expect(git(f.bare.main, "rev-parse", "HEAD")).toBe(head);
-    expect(fs.readFileSync(path.join(f.bare.main, "user.txt"), "utf8")).toBe(
-      "unfinished user work",
-    );
-    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:a.txt`)).toBe(
-      "a.txt",
-    );
-    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:b.txt`)).toBe(
-      "b.txt",
-    );
-    expect(
-      events(f.manifest.directory).filter((e) => e.type === "delivered"),
-    ).toHaveLength(2);
-    expect(view(f.manifest).status).toBe("finished");
-    expect(fs.existsSync(path.join(f.bare.main, ".pi"))).toBe(false);
-  }, 30000);
-  it("preserves independent progress and blocks descendants after a malformed review", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const contract = spec();
-    contract.items.push({
-      ...contract.items[0],
-      id: "W3",
-      files: ["c.txt"],
-      dependencies: ["W1"],
-      acceptance: [
-        { ...contract.items[0].acceptance[0], id: "A3", args: ["-f", "c.txt"] },
-      ],
-    });
-    const agent = fakeAgent(contract, async (request) => {
-      const input = JSON.parse(request.prompt).context;
-      if (request.stage === "review" && input.item?.id === "W1")
-        return { success: true };
-    });
-    const { result } = await complete(f, agent);
-    expect(result).toMatchObject({
-      status: "completed",
-      value: {
-        status: "blocked",
-        items: [
-          { id: "W1", status: "failed" },
-          { id: "W2", status: "succeeded" },
-          { id: "W3", status: "blocked" },
-        ],
-      },
-    });
-  }, 30000);
   it("pauses omitted and weakened requirements for resolution before implementation", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
@@ -250,14 +196,24 @@ describe("feature controller with real Git and deterministic stage agents", () =
           (e.data as { stage: string }).stage === "implement",
       ),
     ).toBe(false);
-    f.ctx.ui.custom = approvalUI();
-    const resumed = controller.start(f.ctx, f.repo, f.manifest);
-    const resumedResult = await resumed.handle.wait();
-    expect(resumedResult, JSON.stringify(resumedResult)).toMatchObject({
-      status: "completed",
-      value: { status: "complete" },
+    // Resuming asks again; cancelling at that second checkpoint is enough,
+    // since running on to completion repeats the cross-session resume test.
+    let reopened: () => void = () => {};
+    const asked = new Promise<void>((resolve) => {
+      reopened = resolve;
     });
+    f.ctx.ui.custom = approvalUI(() => reopened());
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    await asked;
+    requestCancellation(f.manifest);
     await resumed.done;
+    expect(
+      events(f.manifest.directory).some(
+        (e) =>
+          e.type === "stage" &&
+          (e.data as { stage: string }).stage === "implement",
+      ),
+    ).toBe(false);
   }, 30000);
   it("leaves unacknowledged cancellation and ownership evidence for an unreachable owner", async () => {
     const f = await fixture();
@@ -274,12 +230,6 @@ describe("feature controller with real Git and deterministic stage agents", () =
       "ownership exists",
     );
     expect(events(f.manifest.directory)).toHaveLength(0);
-    writeJson(path.join(f.manifest.directory, "control", "stale.json"), {
-      id: "stale",
-      runId: f.manifest.id,
-      owner: "another-owner",
-      at: "now",
-    });
     expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(true);
   });
 });
@@ -367,7 +317,8 @@ describe("feature review and recovery boundaries", () => {
     ).toHaveLength(2);
   }, 30000);
   it("repairs whole-feature verification and verifies the new immutable tip again", async () => {
-    const f = await fixture();
+    // One repair round is all this needs; each extra round is a full verification.
+    const f = await fixture(undefined, { ...options(), repairRounds: 1 });
     cleanups.push(f.bare.cleanup);
     let verifications = 0;
     const agent = fakeAgent(spec(), async (request) => {
@@ -392,7 +343,8 @@ describe("feature review and recovery boundaries", () => {
     ).toHaveLength(3);
   }, 30000);
   it("keeps passing branch checks separate from unmet coverage", async () => {
-    const f = await fixture();
+    // Coverage never becomes met, so any repair round only repeats verification.
+    const f = await fixture(undefined, { ...options(), repairRounds: 0 });
     cleanups.push(f.bare.cleanup);
     const agent = fakeAgent(spec(), async (request) => {
       if (request.stage === "verify")
@@ -414,10 +366,20 @@ describe("feature review and recovery boundaries", () => {
       },
     });
   }, 30000);
-  it("rejects a reviewer that mutates reviewed content", async () => {
+  it("rejects a reviewer that mutates reviewed content, preserving independent progress and blocking descendants", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const agent = fakeAgent(spec(), async (request) => {
+    const contract = spec();
+    contract.items.push({
+      ...contract.items[0],
+      id: "W3",
+      files: ["c.txt"],
+      dependencies: ["W1"],
+      acceptance: [
+        { ...contract.items[0].acceptance[0], id: "A3", args: ["-f", "c.txt"] },
+      ],
+    });
+    const agent = fakeAgent(contract, async (request) => {
       const input = JSON.parse(request.prompt).context;
       if (request.stage === "review" && input.item?.id === "W1")
         fs.writeFileSync(
@@ -437,6 +399,7 @@ describe("feature review and recovery boundaries", () => {
             detail: "Error: Reviewed content changed during review",
           },
           { id: "W2", status: "succeeded" },
+          { id: "W3", status: "blocked" },
         ],
       },
     });
@@ -589,9 +552,14 @@ describe("worktree provisioning", () => {
     }
   };
 
-  it("provisions base, item and integration worktrees before their first stage, and strips secrets for review", async () => {
+  it("delivers parallel work in provisioned worktrees, strips secrets for review, and leaves user files unchanged", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
+    fs.writeFileSync(
+      path.join(f.bare.main, "user.txt"),
+      "unfinished user work",
+    );
+    const head = git(f.bare.main, "rev-parse", "HEAD");
     provisioned(
       f,
       'echo "$ORCA_ARRIVAL" >> "$ORCA_REPO_ROOT/provisioned-$(basename "$PWD")"',
@@ -645,6 +613,22 @@ describe("worktree provisioning", () => {
     expect(
       events(f.manifest.directory).filter((e) => e.type === "cleanup-error"),
     ).toEqual([]);
+    // Delivery lands on the target ref only, after checked integration.
+    expect(git(f.bare.main, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(f.bare.main, "user.txt"), "utf8")).toBe(
+      "unfinished user work",
+    );
+    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:a.txt`)).toBe(
+      "a.txt",
+    );
+    expect(git(f.bare.commonDir, "show", `${f.manifest.targetRef}:b.txt`)).toBe(
+      "b.txt",
+    );
+    expect(
+      events(f.manifest.directory).filter((e) => e.type === "delivered"),
+    ).toHaveLength(2);
+    expect(view(f.manifest).status).toBe("finished");
+    expect(fs.existsSync(path.join(f.bare.main, ".pi"))).toBe(false);
   }, 60000);
 
   it("warns when provisioning leaves a fresh worktree dirty", async () => {

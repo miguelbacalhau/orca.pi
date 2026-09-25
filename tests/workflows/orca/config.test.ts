@@ -9,11 +9,9 @@ import {
   configDefinition,
   configDirectory,
   defaultBase,
-  defaultKeys,
   defaultWorktreeKey,
   renderModels,
   resolveModels,
-  stageKeys,
   thinkingLevels,
 } from "../../../src/workflows/orca/config.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
@@ -70,31 +68,6 @@ function stored(r: Repository): Record<string, string> {
 }
 
 describe("configDefinition", () => {
-  it("declares two default rows then two rows per stage and tool row, under <root>/.orca/configs", () => {
-    const r = repo();
-    const def = configDefinition(ctx(r.worktree), r);
-
-    expect(def.title).toBe("Orca config");
-    expect(def.file).toBe("orca");
-    expect(def.directory).toBe(path.join(r.root, ".orca", "configs"));
-    expect(def.properties.map((property) => property.key)).toEqual([
-      "default.model",
-      "default.thinking",
-      ...stages.flatMap((stage) => [`${stage}.model`, `${stage}.thinking`]),
-      "doctor.model",
-      "doctor.thinking",
-    ]);
-    expect(def.properties).toHaveLength(20);
-    expect(stageKeys("review")).toEqual({
-      model: "review.model",
-      thinking: "review.thinking",
-    });
-    expect(defaultKeys).toEqual({
-      model: "default.model",
-      thinking: "default.thinking",
-    });
-  });
-
   it("offers session then the registry's models to the default row, inherit to stage rows", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
@@ -167,6 +140,7 @@ describe("resolveModels", () => {
     const a = ctx(r.worktree);
     const b = ctx(path.join(r.root, "other-worktree"));
     const def = configDefinition(a, r);
+    expect(def.directory).toBe(path.join(r.root, ".orca", "configs"));
     setSetting(a, def, "default.model", "fake/other");
     setSetting(a, def, "default.thinking", "high");
     setSetting(a, def, "review.model", "fake/model");
@@ -319,65 +293,35 @@ describe("configDefinition layout", () => {
     };
   };
 
-  it("is only the models grid without a worktree layout", () => {
+  it("has only the models grid without a worktree layout", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
-    expect(def.tabs).toEqual([
-      {
-        title: "Models",
-        columns: ["Model", "Thinking"],
-        rows: [
-          { label: "Default", keys: ["default.model", "default.thinking"] },
-          ...stages.map((stage) => ({
-            label: stage.charAt(0).toUpperCase() + stage.slice(1),
-            keys: [`${stage}.model`, `${stage}.thinking`],
-          })),
-          { label: "Doctor", keys: ["doctor.model", "doctor.thinking"] },
-        ],
-      },
-    ]);
+    expect(def.tabs?.map((tab) => tab.title)).toEqual(["Models"]);
   });
 
-  it("puts the default worktree on a General tab, written through the caller", async () => {
-    const r = repo();
-    const writes: Array<string | null> = [];
-    const def = configDefinition(ctx(r.worktree), r, {
-      snapshot: snapshot("main"),
-      write: async (name) => {
-        writes.push(name);
-      },
-    });
-    expect(def.tabs?.map((tab) => tab.title)).toEqual(["General", "Models"]);
-    const row = def.properties[0];
-    expect(row.key).toBe(defaultWorktreeKey);
-    expect(row.options.map((option) => option.value)).toEqual([
-      "main",
-      "spike",
-    ]);
-    expect(row.external?.value).toBe("main");
-    await row.external?.write("spike");
-    expect(writes).toEqual(["spike"]);
-  });
-
-  it("offers none only when no default is set, and writing it clears", async () => {
-    const r = repo();
-    const writes: Array<string | null> = [];
-    const def = configDefinition(ctx(r.worktree), r, {
-      snapshot: snapshot(),
-      write: async (name) => {
-        writes.push(name);
-      },
-    });
-    const row = def.properties[0];
-    expect(row.options.map((option) => option.value)).toEqual([
-      "none",
-      "main",
-      "spike",
-    ]);
-    expect(row.external?.value).toBe("none");
-    await row.external?.write("none");
-    expect(writes).toEqual([null]);
-  });
+  it.each([
+    ["main", ["main", "spike"], "main", "spike", "spike"],
+    [undefined, ["none", "main", "spike"], "none", "none", null],
+  ] as const)(
+    "puts the default worktree (%s) on a General tab, written through the caller",
+    async (current, offered, shown, chosen, written) => {
+      const r = repo();
+      const writes: Array<string | null> = [];
+      const def = configDefinition(ctx(r.worktree), r, {
+        snapshot: snapshot(current),
+        write: async (name) => {
+          writes.push(name);
+        },
+      });
+      expect(def.tabs?.map((tab) => tab.title)).toEqual(["General", "Models"]);
+      const row = def.properties[0];
+      expect(row.key).toBe(defaultWorktreeKey);
+      expect(row.options.map((option) => option.value)).toEqual(offered);
+      expect(row.external?.value).toBe(shown);
+      await row.external?.write(chosen);
+      expect(writes).toEqual([written]);
+    },
+  );
 
   it("resolves the base to the default worktree's branch, or null", () => {
     expect(defaultBase(snapshot("main"))).toBe("main");

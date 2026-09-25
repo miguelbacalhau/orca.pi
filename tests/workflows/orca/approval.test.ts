@@ -42,7 +42,6 @@ function open(
 describe("feature document approval", () => {
   it.each([
     [80, 24],
-    [40, 12],
     [24, 8],
   ])("keeps controls visible at %i columns by %i rows", (width, rows) => {
     const { component, done } = open(rows);

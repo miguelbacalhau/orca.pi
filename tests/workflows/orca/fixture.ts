@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -7,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
+import { afterAll } from "vitest";
 import {
   type BriefContent,
   type RunOptions,
@@ -18,13 +20,17 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import {
-  approveBrief,
   briefDigest,
+  launchPreparation,
   repository,
-  reserveRun,
-  saveDraft,
+  savePreparation,
 } from "../../../src/workflows/orca/store.ts";
-import { createBareRepo, exec, git } from "../../core/worktree/fixture.ts";
+import {
+  type BareRepo,
+  createBareRepo,
+  exec,
+  git,
+} from "../../core/worktree/fixture.ts";
 
 export const content: BriefContent = {
   title: "Two files",
@@ -128,11 +134,58 @@ export function spec(): Spec {
     ],
   };
 }
-export async function fixture(briefContent = structuredClone(content)) {
+/**
+ * One bare repository per test file, built on first use and copied for each
+ * test: building it costs a couple of dozen git spawns, copying it none. Git
+ * records worktree links as absolute paths, so the copy rewrites them.
+ */
+let template: BareRepo | undefined;
+// Imported while its test file is collected, so this joins that file's hooks.
+afterAll(() => {
+  template?.cleanup();
+  template = undefined;
+});
+function templateRepo(): BareRepo {
+  if (template) return template;
   const bare = createBareRepo();
   git(bare.commonDir, "config", "user.name", "Test");
   git(bare.commonDir, "config", "user.email", "test@example.com");
   git(bare.commonDir, "config", "commit.gpgSign", "false");
+  // No detached background maintenance racing a test's cleanup.
+  git(bare.commonDir, "config", "gc.auto", "0");
+  git(bare.commonDir, "config", "maintenance.auto", "false");
+  template = bare;
+  return bare;
+}
+function copyRepo(): BareRepo {
+  const source = templateRepo();
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-wt-")),
+  );
+  fs.cpSync(source.root, root, { recursive: true });
+  const relocate = (file: string) =>
+    fs.writeFileSync(
+      file,
+      fs.readFileSync(file, "utf8").replaceAll(source.root, root),
+    );
+  const commonDir = path.join(root, ".bare");
+  for (const name of fs.readdirSync(path.join(commonDir, "worktrees"))) {
+    relocate(path.join(commonDir, "worktrees", name, "gitdir"));
+    relocate(path.join(root, name, ".git"));
+  }
+  return {
+    root,
+    commonDir,
+    main: path.join(root, "main"),
+    feature: path.join(root, "feature"),
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+export async function fixture(
+  briefContent = structuredClone(content),
+  runOptions = options(),
+) {
+  const bare = copyRepo();
   const repo = await repository(exec, bare.main);
   const ctx = {
     cwd: bare.main,
@@ -157,14 +210,15 @@ export async function fixture(briefContent = structuredClone(content)) {
     },
   } as unknown as ExtensionContext;
   const pi = exec as ExtensionAPI;
-  const draft = saveDraft(repo, briefContent);
-  const brief = approveBrief(repo, draft.id, briefDigest(draft));
-  const manifest = reserveRun(
+  const preparation = savePreparation(repo, briefContent);
+  const manifest = launchPreparation(
     repo,
-    brief,
-    options(),
+    preparation.id,
+    briefDigest(preparation),
+    runOptions,
     git(bare.main, "rev-parse", "HEAD"),
   );
+  const brief = manifest.brief;
   return { bare, repo, pi, ctx, brief, manifest };
 }
 export function fakeAgent(

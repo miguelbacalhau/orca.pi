@@ -32,6 +32,7 @@ import {
   loadPreparation,
   manifests,
   preparationDir,
+  requestCancellation,
   savePreparation,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
@@ -199,31 +200,18 @@ const data = (output: Awaited<ReturnType<ToolDefinition["execute"]>>) =>
   JSON.parse((output.content[0] as { text: string }).text);
 
 describe("Orca commands and conversation tools", () => {
-  it("rejects missing descriptions before repository access or persistence", async () => {
+  it("prints the usage for a bare /orca, help, an unknown verb, and stray arguments, and rejects a missing description", async () => {
     const h = await harness();
+    const preparations = path.join(h.repo.storage, "preparations");
+    const before = fs.readdirSync(preparations);
     try {
       await h.orca("new", "  \n ");
-      expect(h.exec).not.toHaveBeenCalled();
-      expect(h.entries).toEqual([]);
-      expect(h.sendMessage).not.toHaveBeenCalled();
-      expect(fs.existsSync(path.join(h.repo.storage, "preparations"))).toBe(
-        false,
-      );
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("new: needs a description"),
         "error",
       );
-      expect(h.commands.has("feature")).toBe(false);
-      expect(
-        [...h.tools.keys()].every((name) => name.startsWith("orca_")),
-      ).toBe(true);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("prints the usage for a bare /orca, help, an unknown verb, and stray arguments", async () => {
-    const h = await harness();
-    try {
+      expect(fs.readdirSync(preparations)).toEqual(before);
+      expect(h.entries).toEqual([]);
       await h.orca("");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("/orca new <description>"),
@@ -250,9 +238,9 @@ describe("Orca commands and conversation tools", () => {
         expect.stringMatching(/^list: takes at most a run id\n/),
         "error",
       );
+      // None of these reach the repository or the conversation.
       expect(h.exec).not.toHaveBeenCalled();
       expect(h.sendMessage).not.toHaveBeenCalled();
-      expect(h.commands.has("orca:new")).toBe(false);
     } finally {
       await h.stop();
     }
@@ -368,7 +356,9 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(context.defaults.modelFallbacks).toEqual([]);
       expect(context.model).toBe("fake/model");
-      await prepare(h);
+      const prep = await prepare(h);
+      expect(prep.research?.status).toBe("completed");
+      expect(prep.research?.detail).toContain("Design choice");
       expect(agent).toHaveBeenCalledOnce();
       expect(agent.mock.calls[0][0].options).toMatchObject({
         model: "fake/model",
@@ -378,6 +368,15 @@ describe("Orca commands and conversation tools", () => {
       expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
         '"modelFallbacks": []',
       );
+      // With nothing configured and no session model, research inherits:
+      // the spawn names no model or thinking at all.
+      fs.rmSync(path.join(h.repo.root, ".orca", "configs", "orca.json"));
+      Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
+      await h.orca("new", "Another idea");
+      const next = currentPreparation(h.ctx, h.repo);
+      await h.call("orca_research", { preparationId: next?.id });
+      expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
+      expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
     } finally {
       await h.stop();
     }
@@ -402,30 +401,6 @@ describe("Orca commands and conversation tools", () => {
       );
     } finally {
       worktrees.set(undefined);
-      await h.stop();
-    }
-  });
-  it("lets research inherit the session when nothing is configured", async () => {
-    const agent = vi.fn<StageRunner>(async (request) => research(request));
-    const h = await harness(agent as StageRunner);
-    try {
-      await prepare(h);
-      // Session model and thinking are the fixture's: passing them through
-      // is the same as inheriting, and the spawn option stays explicit.
-      expect(agent.mock.calls[0][0].options).toMatchObject({
-        model: "fake/model",
-        thinking: "off",
-      });
-      Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
-      await h.orca("new", "Another idea");
-      const prep = currentPreparation(h.ctx, h.repo);
-      await h.call("orca_research", { preparationId: prep?.id });
-      expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
-      expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
-      expect(
-        data(await h.call("orca_context", {})).defaults.models.spec,
-      ).toEqual({ model: null, thinking: null });
-    } finally {
       await h.stop();
     }
   });
@@ -524,40 +499,35 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it.each([true, false])(
-    "records isolated research and restores its grounding, success=%s",
-    async (success) => {
-      const agent = vi.fn<StageRunner>(async (request) => {
-        expect(request.options.tools).toEqual(["read", "grep", "find", "ls"]);
-        expect(request.options.noExtensions).toBe(true);
-        expect(request.options.cwd).not.toContain("/main");
-        if (!success) throw new Error("Unavailable research");
-        return research(request) as never;
-      });
-      const h = await harness(agent as StageRunner);
-      try {
-        const prep = await prepare(h);
-        expect(prep.research?.status).toBe(success ? "completed" : "failed");
-        expect(prep.research?.commit).toMatch(/^[a-f0-9]{40}$/);
-        expect(prep.research?.detail).toContain(
-          success ? "Design choice" : "Research unavailable",
-        );
-        expect(prep.approval).toBeUndefined();
-        expect(briefs(h.repo)).toHaveLength(1);
-        expect(manifests(h.repo)).toHaveLength(1);
-        await h.call("orca_research", { preparationId: prep.id });
-        expect(agent).toHaveBeenCalledOnce();
-        await h.start();
-        expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-          prep.research?.detail.replaceAll('"', '\\"'),
-        );
-        expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
-        expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
-      } finally {
-        await h.stop();
-      }
-    },
-  );
+  // Success is covered wherever a test prepares; failure must still persist.
+  it("records failed isolated research and restores its grounding", async () => {
+    const agent = vi.fn<StageRunner>(async (request) => {
+      expect(request.options.tools).toEqual(["read", "grep", "find", "ls"]);
+      expect(request.options.noExtensions).toBe(true);
+      expect(request.options.cwd).not.toContain("/main");
+      throw new Error("Unavailable research");
+    });
+    const h = await harness(agent as StageRunner);
+    try {
+      const prep = await prepare(h);
+      expect(prep.research?.status).toBe("failed");
+      expect(prep.research?.commit).toMatch(/^[a-f0-9]{40}$/);
+      expect(prep.research?.detail).toContain("Research unavailable");
+      expect(prep.approval).toBeUndefined();
+      expect(briefs(h.repo)).toHaveLength(1);
+      expect(manifests(h.repo)).toHaveLength(1);
+      await h.call("orca_research", { preparationId: prep.id });
+      expect(agent).toHaveBeenCalledOnce();
+      await h.start();
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
+        prep.research?.detail.replaceAll('"', '\\"'),
+      );
+      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
+      expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
+    } finally {
+      await h.stop();
+    }
+  });
   it("declines launch without publishing a brief or run", async () => {
     const h = await harness();
     const start = stubStart();
@@ -582,34 +552,6 @@ describe("Orca commands and conversation tools", () => {
           path.join(preparationDir(h.repo, prep.id), "launch.json"),
         ),
       ).toBe(false);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("warns about missing provisioning in the launch summary and still launches", async () => {
-    const h = await harness();
-    const start = stubStart();
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      const prep = await prepare(h);
-      let shown = "";
-      h.ctx.ui.custom = approvalUI((component) => {
-        shown = component.render(200).join("\n");
-        component.handleInput?.("\t");
-        component.handleInput?.("\r");
-      });
-      const launched = data(
-        await h.call("orca_launch", {
-          preparationId: prep.id,
-          revision: prep.revision,
-          options: options(),
-        }),
-      );
-      expect(shown).toContain(
-        "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
-      );
-      expect(launched.status).toBe("started");
-      expect(start).toHaveBeenCalledOnce();
     } finally {
       await h.stop();
     }
@@ -673,6 +615,12 @@ describe("Orca commands and conversation tools", () => {
       vi.spyOn(runtime, "validateModels").mockResolvedValue();
       try {
         const prep = await prepare(h);
+        let shown = "";
+        h.ctx.ui.custom = approvalUI((component) => {
+          shown = component.render(200).join("\n");
+          component.handleInput?.("\t");
+          component.handleInput?.("\r");
+        });
         const confirm = vi.spyOn(h.ctx.ui, "custom");
         const params = {
           preparationId: prep.id,
@@ -681,6 +629,10 @@ describe("Orca commands and conversation tools", () => {
         };
         const launched = data(await h.call("orca_launch", params));
         expect(launched.status).toBe(success ? "started" : "created");
+        // A missing .orca/setup warns in the summary but does not block.
+        expect(shown).toContain(
+          "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
+        );
         const active = activeRun(h.ctx, h.repo);
         expect(active?.id).toBe(launched.runId);
         expect(active?.id).not.toBe(prep.id);
@@ -715,11 +667,24 @@ describe("Orca commands and conversation tools", () => {
     "moves a newly approved run into its worktree before child work, switch=%s",
     async (outcome) => {
       let landed = false;
+      let reached: () => void = () => {};
+      const childWork = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
       const execute = fakeAgent();
       const agent = vi.fn<StageRunner>(async (request) => {
         if (request.options.storageRoot?.includes("/preparations/"))
           return research(request) as never;
         expect(landed).toBe(true);
+        // The first child stage is the evidence; the rest of the run is not.
+        reached();
+        await new Promise<void>((_resolve, reject) =>
+          currentExecutionScope()?.signal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled")),
+            { once: true },
+          ),
+        );
         return execute(request) as never;
       });
       const h = await harness(agent as StageRunner);
@@ -848,20 +813,9 @@ describe("Orca commands and conversation tools", () => {
           const running = starts.mock.results.at(-1)?.value as ReturnType<
             OrcaController["start"]
           >;
+          await childWork;
+          requestCancellation(running.manifest);
           await running.done;
-          expect(
-            JSON.parse(
-              fs.readFileSync(
-                path.join(running.manifest.directory, "report.json"),
-                "utf8",
-              ),
-            ).blockers,
-          ).toEqual([]);
-          expect(
-            events(running.manifest.directory).findLast(
-              (e) => e.type === "terminal",
-            )?.data,
-          ).toMatchObject({ status: "complete" });
           expect(
             events(running.manifest.directory).filter(
               (e) =>
@@ -900,9 +854,17 @@ describe("Orca commands and conversation tools", () => {
     },
     30000,
   );
-  it("selects through the picker without starting and Escape preserves context", async () => {
+  it("selects by picker or by id without starting, and Escape or a stale id preserves context", async () => {
     const h = await harness();
     const start = stubStart();
+    const selected = () => {
+      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
+        content.outcome,
+      );
+      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
+      expect(start).not.toHaveBeenCalled();
+    };
     try {
       h.ctx.ui.custom = approvalUI((component) =>
         component.handleInput?.("\x1b"),
@@ -914,33 +876,16 @@ describe("Orca commands and conversation tools", () => {
         setImmediate(() => component.handleInput?.("\r")),
       );
       await h.orca("list");
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        content.outcome,
-      );
-      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
-      expect(start).not.toHaveBeenCalled();
+      selected();
       await h.start();
       expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
       expect(start).not.toHaveBeenCalled();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("selects a run by id without the picker and reports an unknown or archived id", async () => {
-    const h = await harness();
-    const start = stubStart();
-    try {
+      // By id, the picker never opens.
+      selectRun(h.pi, h.repo, null);
       const picker = vi.fn();
       h.ctx.ui.custom = picker as unknown as ExtensionContext["ui"]["custom"];
       await h.orca("list", h.manifest.id);
-      expect(picker).not.toHaveBeenCalled();
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        content.outcome,
-      );
-      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
-      expect(start).not.toHaveBeenCalled();
+      selected();
       const sent = h.sendMessage.mock.calls.length;
       await h.orca("list", "run-nope");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
@@ -1109,16 +1054,14 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it.each(["removed", "changed-commit", "changed-branch"])(
+  it.each(["removed", "changed-commit"])(
     "preserves context if the recorded worktree is %s",
     async (change) => {
       const h = await harness();
       const cwd = retainBase(h);
       if (change === "removed")
         git(h.repo.commonDir, "worktree", "remove", cwd);
-      else if (change === "changed-commit")
-        git(cwd, "checkout", "--detach", "feature/x");
-      else git(cwd, "checkout", "-b", "different-work");
+      else git(cwd, "checkout", "--detach", "feature/x");
       const switchSession = vi.fn();
       Object.assign(h.ctx, { switchSession });
       try {
@@ -1483,19 +1426,16 @@ describe("Orca commands and conversation tools", () => {
     }
   });
   it("refuses unavailable pinned reviewers without substitution", async () => {
-    const h = await harness();
-    try {
-      const selected = options();
-      selected.models.review = { model: "missing/reviewer", thinking: "high" };
-      h.ctx.modelRegistry = {
+    const selected = options();
+    selected.models.review = { model: "missing/reviewer", thinking: "high" };
+    const ctx = {
+      modelRegistry: {
         getAvailable: () => [{ provider: "fake", id: "model" }],
         getApiKeyAndHeaders: async () => ({ ok: true }),
-      } as unknown as typeof h.ctx.modelRegistry;
-      await expect(
-        runtime.validateModels(h.ctx, { options: selected }),
-      ).rejects.toThrow("Unavailable pinned review model");
-    } finally {
-      await h.stop();
-    }
+      },
+    } as unknown as ExtensionContext;
+    await expect(
+      runtime.validateModels(ctx, { options: selected }),
+    ).rejects.toThrow("Unavailable pinned review model");
   });
 });

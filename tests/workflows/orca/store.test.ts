@@ -2,72 +2,19 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  approveBrief,
-  briefDigest,
   briefDir,
   briefs,
   event,
   events,
-  loadManifest,
-  manifests,
-  repository,
-  reserveRun,
-  saveDraft,
   view,
 } from "../../../src/workflows/orca/store.ts";
-import { exec } from "../../core/worktree/fixture.ts";
-import { content, fixture, options } from "./fixture.ts";
+import { fixture } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 describe("shared feature storage", () => {
-  it("discovers drafts and exclusive reservations from another worktree", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const other = await repository(exec, f.bare.feature);
-    expect(other).toEqual(f.repo);
-    expect(manifests(other).map((m) => m.id)).toEqual([f.manifest.id]);
-    expect(() =>
-      reserveRun(other, f.brief, options(), f.manifest.baseCommit),
-    ).toThrow("reserved");
-    const draft = saveDraft(other, content);
-    expect(
-      briefs(f.repo).find((b) => b.id === draft.id)?.approval,
-    ).toBeUndefined();
-  });
-  it("invalidates approval on revision edits and rejects a stale dialog result", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const first = saveDraft(f.repo, content);
-    const approved = approveBrief(f.repo, first.id, briefDigest(first));
-    const next = saveDraft(
-      f.repo,
-      { ...content, title: "Revised" },
-      { id: first.id, revision: first.revision },
-    );
-    expect(next.approval).toBeUndefined();
-    expect(() => approveBrief(f.repo, next.id, briefDigest(approved))).toThrow(
-      "revision",
-    );
-    expect(() =>
-      saveDraft(f.repo, content, { id: first.id, revision: first.revision }),
-    ).toThrow("revision");
-  });
-  it("recovers the same run after reservation/allocation interruption", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    fs.rmSync(f.manifest.directory, { recursive: true });
-    const loaded = loadManifest(f.repo, f.manifest.id);
-    expect(loaded).toEqual(f.manifest);
-    expect(fs.existsSync(path.join(loaded.directory, "manifest.json"))).toBe(
-      true,
-    );
-    expect(() =>
-      reserveRun(f.repo, f.brief, options(), loaded.baseCommit),
-    ).toThrow("reserved");
-  });
   it("fails closed on corruption instead of omitting ready work", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);

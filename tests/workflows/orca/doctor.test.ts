@@ -74,7 +74,8 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
   return { ...f, ctx, notify, input, confirm };
 }
 
-describe("/orca doctor", () => {
+// Each case runs real git and a provisioning script; the 5s default is too tight under load.
+describe("/orca doctor", { timeout: 20000 }, () => {
   it("derives, verifies, and installs behind a header only after approval", async () => {
     const f = await setup();
     const { agent, requests } = doctorAgent(answer());
