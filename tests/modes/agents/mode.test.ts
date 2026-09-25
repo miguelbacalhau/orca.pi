@@ -1,0 +1,380 @@
+import { stripVTControlCharacters } from "node:util";
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  initTheme,
+  type KeybindingsManager,
+  type SessionStartEvent,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type EditorComponent,
+  type EditorTheme,
+  type TUI,
+  TUI_KEYBINDINGS,
+  KeybindingsManager as TuiKeybindingsManager,
+} from "@earendil-works/pi-tui";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { modeByName, registerMode } from "../../../src/core/modal/api.ts";
+// The substrate's wiring function, as a demo's `-e src/core/modal/index.ts`
+// loads it: keys then reach the mode exactly as they do in pi.
+import wireModal from "../../../src/core/modal/index.ts";
+import { createAgentsMode } from "../../../src/modes/agents/mode.ts";
+import { FakeSource, liveAgent, transcriptOf } from "./fixture.ts";
+
+const ESC = "\x1b";
+const TAB = "\t";
+const SHIFT_TAB = `${ESC}[Z`;
+const ENTER = "\r";
+const CTRL_C = "\x03";
+const CTRL_O = "\x0f";
+const CTRL_U = "\x15";
+const CTRL_D = "\x04";
+
+const theme = {
+  fg: (_color: string, text: string) => text,
+  bg: (_color: string, text: string) => text,
+  inverse: (text: string) => text,
+} as unknown as Theme;
+
+beforeAll(() => {
+  initTheme("dark");
+});
+
+beforeEach(() => {
+  const holder = globalThis as Record<symbol, unknown>;
+  delete holder[Symbol.for("orca.pi/modal-registry")];
+  delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function keybindings(): KeybindingsManager {
+  return new TuiKeybindingsManager({
+    ...TUI_KEYBINDINGS,
+    "app.interrupt": { defaultKeys: "escape", description: "Cancel or abort" },
+    "app.clear": { defaultKeys: "ctrl+c", description: "Clear or exit" },
+  }) as unknown as KeybindingsManager;
+}
+
+/**
+ * The agents mode over `source`, registered beside the real modal substrate
+ * and its editor, in a session `s1`. Width and height are the screen's.
+ */
+function mount(source: FakeSource, width = 160, height = 40) {
+  const mode = createAgentsMode(source);
+  registerMode(mode);
+  let factory:
+    | ((
+        tui: TUI,
+        theme: EditorTheme,
+        kb: KeybindingsManager,
+      ) => EditorComponent)
+    | undefined;
+  let start:
+    | ((event: SessionStartEvent, ctx: ExtensionContext) => void)
+    | undefined;
+  wireModal({
+    on: (event: string, handler: never) => {
+      if (event === "session_start") start = handler;
+    },
+  } as unknown as ExtensionAPI);
+  const ctx = {
+    mode: "tui",
+    cwd: "/r",
+    sessionManager: { getSessionId: () => "s1" },
+    ui: {
+      theme,
+      notify: vi.fn(),
+      getEditorComponent: () => undefined,
+      setEditorComponent: (next: typeof factory) => {
+        factory = next;
+      },
+    },
+  } as unknown as ExtensionContext;
+  start?.({ type: "session_start", reason: "startup" }, ctx);
+  const requestRender = vi.fn();
+  const tui = {
+    requestRender,
+    terminal: { rows: height + 10, columns: width, write: vi.fn() },
+    getShowHardwareCursor: () => false,
+    setShowHardwareCursor: vi.fn(),
+    mode: "fullscreen",
+    children: [],
+    showOverlay: vi.fn(() => ({ hide: vi.fn(), setHidden: vi.fn() })),
+  } as unknown as TUI;
+  const identity = (text: string) => text;
+  const editorTheme = {
+    borderColor: identity,
+    selectList: {
+      selectedPrefix: identity,
+      selectedText: identity,
+      description: identity,
+      scrollInfo: identity,
+      noMatch: identity,
+    },
+  } as unknown as EditorTheme;
+  const editor = factory?.(tui, editorTheme, keybindings());
+  if (editor === undefined)
+    throw new Error("the modal editor was not installed");
+  const clear = vi.fn();
+  (
+    editor as unknown as { onAction(id: string, fn: () => void): void }
+  ).onAction("app.clear", clear);
+  const send = (...keys: string[]) => {
+    for (const key of keys) editor.handleInput(key);
+  };
+  const screen = () =>
+    (mode.renderScreen?.(width, height, theme) ?? []).map((line) =>
+      stripVTControlCharacters(line),
+    );
+  const text = () => screen().join("\n");
+  /** The mode the editor's box names, read off its frame. */
+  const active = () =>
+    /AGENTS/.test(editor.render(width).join("")) ? "agents" : "other";
+  return { mode, editor, send, screen, text, active, clear, requestRender };
+}
+
+/** Pane titles in the frame, left to right, top to bottom. */
+function paneNames(lines: string[]): string[] {
+  return lines.flatMap((line) =>
+    [...line.matchAll(/┌ \S+ (\w+) ·/g)].map((match) => match[1] ?? ""),
+  );
+}
+
+describe("agents mode entry and empty states", () => {
+  it("enters on a with no agents at all and says so", () => {
+    const view = mount(new FakeSource());
+    view.send("a");
+    expect(view.active()).toBe("agents");
+    expect(view.text()).toContain("no subagents running in this session");
+    view.send(ESC);
+    expect(view.active()).toBe("other");
+  });
+
+  it("shows this session's running agents side by side", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("plan"),
+      liveAgent("review"),
+      liveAgent("elsewhere", { sessionId: "s0" }),
+    ];
+    const view = mount(source);
+    view.send("a");
+    const lines = view.screen();
+    expect(paneNames(lines)).toEqual(["plan", "review"]);
+    expect(view.text()).toContain("plan says hello");
+    expect(view.text()).toContain("review says hello");
+    expect(view.text()).not.toContain("elsewhere");
+    expect(source.leased()).toEqual(["plan", "review"]);
+  });
+
+  it("keeps the roster up with a notice when every agent is hidden", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan")];
+    const view = mount(source, 80, 30);
+    view.send("a", "j", " ");
+    const text = view.text();
+    expect(text).toContain("all agents hidden — space to show");
+    expect(text).toMatch(/○ plan/);
+    expect(source.leased()).toEqual([]);
+    view.send(" ");
+    expect(paneNames(view.screen())).toEqual(["plan"]);
+  });
+
+  it("lists a failure alone, marked, until it is dismissed", () => {
+    const source = new FakeSource();
+    source.agents = [
+      liveAgent("repair", { status: "failed", endedAt: 1000 }),
+      liveAgent("done", { status: "completed", endedAt: 1000 }),
+      liveAgent("cancelled", {
+        status: "aborted",
+        abortReason: "owner",
+        endedAt: 1000,
+      }),
+    ];
+    const view = mount(source);
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["repair"]);
+    expect(view.text()).toMatch(/✕ repair/);
+    view.send("j", "x");
+    expect(source.dismissed).toEqual(["repair"]);
+    expect(view.text()).toContain("no subagents running in this session");
+  });
+});
+
+describe("agents mode visibility", () => {
+  it("holds a focused agent's pane after it completes, until focus moves", () => {
+    const source = new FakeSource();
+    const plan = liveAgent("plan");
+    source.agents = [plan, liveAgent("review")];
+    const view = mount(source);
+    view.send("a", TAB);
+    plan.status = "completed";
+    plan.endedAt = 5000;
+    source.emit();
+    expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+    expect(view.text()).toMatch(/✓ plan/);
+    view.send(TAB);
+    expect(paneNames(view.screen())).toEqual(["review"]);
+    expect(source.leased()).toEqual(["review"]);
+  });
+
+  it("starts a new agent shown, and remembers the hidden set across visits", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    const view = mount(source);
+    view.send("a", "j", " ", ESC, ESC);
+    expect(view.active()).toBe("other");
+    source.agents.push(liveAgent("implement"));
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["review", "implement"]);
+    expect(view.text()).toMatch(/○ plan/);
+  });
+
+  it("forgets the hidden set on session start", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    const view = mount(source);
+    view.send("a", "j", " ", ESC, ESC);
+    view.mode.reset();
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+  });
+});
+
+describe("agents mode layout", () => {
+  it("falls back to a single pane, cycled with tab, when panes cannot fit", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    for (const [width, height] of [
+      [49, 40],
+      [160, 7],
+    ] as const) {
+      const view = mount(source, width, height);
+      view.send("a");
+      expect(paneNames(view.screen())).toEqual(["plan"]);
+      view.send(TAB, TAB);
+      expect(paneNames(view.screen())).toEqual(["review"]);
+      view.send(SHIFT_TAB);
+      expect(paneNames(view.screen())).toEqual(["plan"]);
+      view.send(ESC, ESC);
+      const holder = globalThis as Record<symbol, unknown>;
+      delete holder[Symbol.for("orca.pi/modal-registry")];
+      delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    }
+  });
+
+  it("marks overflow in the roster and swaps a focused one into the last tile", () => {
+    const source = new FakeSource();
+    source.agents = ["a1", "a2", "a3", "a4"].map((id) => liveAgent(id));
+    // Room for two panes beside the roster, one row high.
+    const view = mount(source, 24 + 100, 12);
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["a1", "a2"]);
+    expect(view.text()).toContain("+2 not tiled");
+    view.send(TAB, TAB, TAB);
+    expect(paneNames(view.screen())).toEqual(["a1", "a3"]);
+    expect(source.leased()).toEqual(["a1", "a3"]);
+  });
+
+  it("zooms with enter and unwinds zoom, then focus, then the mode with Escape", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan"), liveAgent("review")];
+    const view = mount(source);
+    view.send("a", "j", "j", ENTER);
+    expect(paneNames(view.screen())).toEqual(["review"]);
+    view.send(ESC);
+    expect(view.active()).toBe("agents");
+    expect(paneNames(view.screen())).toEqual(["plan", "review"]);
+    view.send(ESC);
+    expect(view.active()).toBe("agents");
+    view.send(ESC);
+    expect(view.active()).toBe("other");
+    expect(source.leased()).toEqual([]);
+    expect(source.listeners.size).toBe(0);
+  });
+
+  it("toggles the roster with r", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("plan")];
+    const view = mount(source, 160, 20);
+    view.send("a");
+    expect(view.text()).toContain("┌ agents");
+    view.send("r");
+    expect(view.text()).not.toContain("┌ agents");
+    view.send("r");
+    expect(view.text()).toContain("┌ agents");
+  });
+});
+
+describe("agents mode pane keys", () => {
+  it("scrolls the focused pane by half a page and follows again with G", () => {
+    const source = new FakeSource();
+    const labels = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+    source.agents = [liveAgent("plan", { transcript: transcriptOf(labels) })];
+    const view = mount(source, 160, 20);
+    view.send("a");
+    expect(view.text()).toContain("line 59");
+    view.send(TAB, CTRL_U, CTRL_U);
+    expect(view.text()).not.toContain("line 59");
+    expect(view.text()).toContain("scrolled");
+    view.send(CTRL_D);
+    view.send("G");
+    expect(view.text()).toContain("line 59");
+    expect(view.text()).not.toContain("scrolled");
+  });
+
+  it("expands tools and shows thinking in every pane", () => {
+    const source = new FakeSource();
+    const plan = liveAgent("plan");
+    const entry = plan.transcript.entries[0];
+    if (entry?.kind === "assistant")
+      entry.message.content.unshift({
+        type: "thinking",
+        thinking: "deep thought",
+      });
+    source.agents = [plan];
+    const view = mount(source);
+    view.send("a");
+    expect(view.text()).not.toContain("deep thought");
+    view.send("t");
+    expect(view.text()).toContain("deep thought");
+    view.send(CTRL_O);
+    expect(view.requestRender).toHaveBeenCalled();
+  });
+
+  it("forwards ctrl-c to pi so abort and exit stay reachable", () => {
+    const view = mount(new FakeSource());
+    view.send("a", CTRL_C);
+    expect(view.clear).toHaveBeenCalledOnce();
+  });
+
+  it("redraws when the source says an agent changed", () => {
+    const source = new FakeSource();
+    const view = mount(source);
+    view.send("a");
+    view.requestRender.mockClear();
+    source.agents.push(liveAgent("plan"));
+    source.emit();
+    expect(view.requestRender).toHaveBeenCalled();
+    expect(paneNames(view.screen())).toEqual(["plan"]);
+  });
+});
+
+describe("agents mode registration", () => {
+  it("claims the a key", () => {
+    expect(createAgentsMode(new FakeSource()).entryKey).toBe("a");
+    expect(modeByName("agents")).toBeUndefined();
+  });
+});
