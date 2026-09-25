@@ -481,7 +481,8 @@ class ModalEditor extends CustomEditor {
    * on Enter in insert or normal mode, a wrapped base, or pi's own Alt+Enter
    * call. A line pi would dispatch as a `/` or `!` command is refused and put
    * back — both callers emptied the buffer before calling — with a hint at
-   * its cmd-mode spelling; anything else reaches pi's handler untouched.
+   * its cmd-mode spelling; anything else reaches pi's handler untouched, and
+   * a submit from insert mode drops back to normal mode.
    */
   private readonly submitGate = (text: string): void => {
     if (isCommandLine(text)) {
@@ -491,6 +492,9 @@ class ModalEditor extends CustomEditor {
         "warning",
       );
       return;
+    }
+    if (this.modeName === "insert") {
+      this.switchTo(NORMAL);
     }
     this.submitHandler?.(text);
   };

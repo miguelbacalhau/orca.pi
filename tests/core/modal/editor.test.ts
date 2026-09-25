@@ -1407,6 +1407,24 @@ describe("the submit gate", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("returns insert mode to normal on submit", () => {
+    const { editor } = insertingEditor();
+    editor.onSubmit = vi.fn();
+
+    send(editor, "h", "i", ENTER);
+
+    expect(labelRow(editor)).toContain("│ NORMAL │");
+  });
+
+  it("keeps insert mode when a line is refused", () => {
+    const { editor } = insertingEditor();
+    editor.onSubmit = vi.fn();
+
+    send(editor, "/", "x", ENTER);
+
+    expect(labelRow(editor)).toContain("│ INSERT │");
+  });
+
   it("gates pi's own direct call through the property it reads back", () => {
     const { editor, notify } = createEditor();
     const onSubmit = vi.fn();
