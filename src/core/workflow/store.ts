@@ -2,7 +2,7 @@
  * The on-disk record of workflow runs: `<parentCwd>/.pi/workflows/<id>.jsonl`
  * holds a run's journal and `<id>.json` its sidecar. Ids, reservation, and
  * the atomic sidecar write follow `core/subagents`'s store byte for byte, so
- * a viewer over this directory is the subagents viewer over another path.
+ * a reader of one directory reads the other.
  */
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";

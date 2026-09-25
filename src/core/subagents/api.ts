@@ -23,7 +23,7 @@ export {
   withExecutionScope,
   withSpawnScope,
 } from "./scope.ts";
-export { listAgents, registerAgentStorage } from "./store.ts";
+export { listAgents } from "./store.ts";
 export type {
   TokenUsage,
   Transcript,
@@ -64,8 +64,7 @@ function sessionIdOf(ctx: ExtensionContext): string | undefined {
  * and are omitted entirely (letting the child use its own defaults) when no
  * source supplies them. The child runs in `opts.cwd`, but its output file and
  * sidecar default to the spawning session's `.pi/subagents/`. `storageRoot`
- * supplies an independent transcript directory; `registerAgentStorage` makes
- * external directories discoverable by `/agents`.
+ * supplies an independent transcript directory.
  *
  * Works in every mode: it never touches `ctx.ui` and has no mode guard.
  *

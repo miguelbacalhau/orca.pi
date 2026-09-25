@@ -5,7 +5,6 @@ import wireHeader from "./core/header/index.ts";
 import wireMentions from "./core/mentions/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireRules from "./core/rules/index.ts";
-import wireSubagents from "./core/subagents/index.ts";
 import wireWorktree from "./core/worktree/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireGit from "./modes/git/index.ts";
@@ -21,8 +20,8 @@ import wireOrca from "./workflows/orca/index.ts";
  * and modal-editor modes (`modes/<name>/index.ts`, the second explicitly wired
  * directory beside `core/`) after the workflows they may consume. There is no
  * runtime discovery of any of these directories. Pure library modules (`core/picker`,
- * `core/menu`, `core/command`) have no wiring function and appear nowhere here; they are
- * reached only through their `api.ts`.
+ * `core/menu`, `core/command`, `core/subagents`, and the like) have no wiring
+ * function and appear nowhere here; they are reached only through their `api.ts`.
  *
  * Ordering rule: modules that only register commands, tools, or handlers go
  * first, then workflows, then modes; the modal substrate goes last, because
@@ -32,7 +31,6 @@ import wireOrca from "./workflows/orca/index.ts";
  * whenever a wiring line is added here.
  */
 export default function orcaExtension(pi: ExtensionAPI): void {
-  wireSubagents(pi);
   wireWorktree(pi);
   wireGithub(pi);
   wireFooter(pi);

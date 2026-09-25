@@ -19,10 +19,7 @@ import {
   provisionWarning,
   provisionWorktree,
 } from "../../core/provision/api.ts";
-import {
-  registerAgentStorage,
-  withExecutionScope,
-} from "../../core/subagents/api.ts";
+import { withExecutionScope } from "../../core/subagents/api.ts";
 import {
   integrationGit,
   refreshWorktrees,
@@ -75,7 +72,6 @@ import {
   atomicText,
   briefDigest,
   digest,
-  directories,
   event,
   id,
   launchPreparation,
@@ -238,18 +234,6 @@ export default function orcaExtension(
   // Completion has no context of its own; the session's last one stands in.
   let currentCtx: ExtensionContext | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
-  const unregister = registerAgentStorage(() => {
-    const repo = currentRepo;
-    if (!repo) return [];
-    return [
-      ...["preparations", "briefs", "runs"].flatMap((kind) =>
-        directories(path.join(repo.storage, kind)).map((key) =>
-          path.join(repo.storage, kind, key, "agents"),
-        ),
-      ),
-      path.join(repo.storage, "doctor", "agents"),
-    ];
-  });
   const unregisterContext = registerPullRequestContext(
     orcaPullRequestContext(pi),
   );
@@ -957,7 +941,6 @@ export default function orcaExtension(
   pi.on("session_before_fork", stop);
   pi.on("session_shutdown", async () => {
     await stop();
-    unregister();
     unregisterContext();
   });
 }

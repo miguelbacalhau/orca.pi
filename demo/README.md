@@ -8,8 +8,8 @@ exactly the harness. Every harness also has a test under `tests/demo/<name>/`.
 | --------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bun run demo:picker` | `/picker-demo`        | `core/picker`: single pick, multi-select, async source with loading state, cancellation, and a failing source.                                       |
 | `bun run demo:menu`   | `/menu-demo`          | `core/menu`: a persisted settings menu over two properties plus the UI-free `getSetting`/`setSetting` round-trip on the same file.                    |
-| `bun run demo:subagents` | `/subagents-demo`, `/subagents-demo-structured` | `core/subagents`: a plain spawn and two schema'd spawns; watch them with `/agents`. Needs model access.                     |
-| `bun run demo:workflow` | `/workflow-demo`    | `core/workflow`: a three-phase workflow (scope, review, typecheck gate) with contracts in one file and one implementation per file. Needs model access. |
+| `bun run demo:subagents` | `/subagents-demo`, `/subagents-demo-structured` | `core/subagents` and `modes/agents`: a plain spawn and two schema'd spawns; press `a` to watch them stream. Needs model access. |
+| `bun run demo:workflow` | `/workflow-demo`    | `core/workflow`: a three-phase workflow (scope, review, typecheck gate) with contracts in one file and one implementation per file; `a` shows its children live. Needs model access. |
 | `bun run demo:execution` | `/execution-demo`  | `core/scheduler`, `core/workflow` checkpoints, and `core/integration`: a graph builds, publishes, rejects, crashes after a ref update, and resumes. No model calls. |
 | `bun run demo:worktree` | `/worktree-demo`    | `core/worktree` and `modes/git`: pi started at a scratch bare layout, then `/worktree`, `:wt`, `/commit`, and `g` from there.                        |
 

@@ -33,6 +33,12 @@
  * as the sole home of a fact. Stores are not shared across separate jiti
  * load graphs (demo harnesses loaded with `-e`, third-party extensions) and
  * are never persisted.
+ *
+ * Two registries are deliberately not stores and do survive a replacement,
+ * anchored on `globalThis`: the modal registry, and `core/subagents`'s live
+ * agents. The live registry holds process state (children still running,
+ * their in-memory transcripts), not facts; the durable record of every spawn
+ * stays its `.txt`/`.json` pair.
  */
 
 import type { Listener, Store, Unsubscribe } from "./types.ts";

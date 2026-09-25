@@ -42,8 +42,8 @@ export default function workflowDemoExtension(pi: ExtensionAPI): void {
     description:
       "Run the review workflow against a base ref (default main); progress shows in a widget",
     // Zero awaits on purpose: the handler starts the run, hands it to the
-    // widget, and returns, so the chat stays usable and /agents can be opened
-    // while the children run. Nothing is written to the chat: the runner is
+    // widget, and returns, so the chat stays usable and the a mode can be
+    // opened while the children run. Nothing is written to the chat: the runner is
     // silent by design and the widget in `widget.ts` is this demo's own
     // logging surface.
     handler: async (

@@ -30,8 +30,8 @@ const MAX_PREVIEW_CHARS = 400;
  *
  * A notification replaces the previous one while it is still the last thing in
  * the chat, so every message re-sends the whole transcript; otherwise the
- * asynchronous completion notice would erase the spawn's ids and the "run
- * /agents now" instruction it is meant to follow.
+ * asynchronous completion notice would erase the spawn's ids and the "press
+ * a now" instruction it is meant to follow.
  */
 function createReporter(ctx: ExtensionCommandContext): (line: string) => void {
   const lines: string[] = [];
@@ -62,10 +62,10 @@ function describeResult(result: {
 export default function subagentsDemoExtension(pi: ExtensionAPI): void {
   pi.registerCommand("subagents-demo", {
     description:
-      "Spawn a demo subagent via spawnAgent() and watch it with /agents",
+      "Spawn a demo subagent via spawnAgent() and watch it with the a mode",
     // Zero awaits on purpose: the handler spawns, reports where the trace
-    // files are, and returns immediately so the user can open /agents and
-    // watch the tail grow while the child is still running. Completion is
+    // files are, and returns immediately so the user can press a and watch
+    // the transcript stream while the child is still running. Completion is
     // reported later from the detached `wait()`. (`async` only because
     // registerCommand types the handler as returning a promise.)
     handler: async (
@@ -78,9 +78,7 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
       report(`spawned "${repoScout.name}" as ${handle.id}`);
       report(`output:  ${handle.outputFile}`);
       report(`sidecar: ${handle.metadataFile}`);
-      report(
-        `run /agents now to watch it live (or: tail -f ${handle.outputFile})`,
-      );
+      report(`press a now to watch it live (or: tail -f ${handle.outputFile})`);
 
       void handle.wait().then((result) => {
         report(describeResult(result));
@@ -118,7 +116,7 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
       });
       report(`spawned fenced "${repoReporter.name}" as ${fenced.id}`);
       report(`  output: ${fenced.outputFile}`);
-      report("run /agents now to watch both");
+      report("press a now to watch both");
 
       void conforming.wait().then((result) => {
         report(`conforming ${describeResult(result)}`);

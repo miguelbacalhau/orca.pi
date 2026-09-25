@@ -43,8 +43,14 @@ request — or `o` anywhere — opens it in the browser. `v` opens the selected 
 review, its unresolved threads filling the screen (`A` includes resolved and bot threads, `p`
 refetches). `esc` pops the review, clears focus, then leaves.
 
-**Subagents.** `/agents` lists every child agent the extension has spawned and tails its
-output. Each spawn leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
+**Live agents.** `a` fills the screen with the live transcripts of every subagent this session
+is running, Orca's stage agents included, side by side and drawn like the chat: markdown
+replies, tool calls with their results, and tokens as they stream. A roster on the left lists
+them; `j`/`k` move its cursor, `space` hides or shows an agent, and `tab` cycles pane focus.
+`enter` zooms a pane, `ctrl-u`/`ctrl-d` scroll it and `G` follows again, `ctrl-o` expands tool
+output and prompts, `t` shows thinking, `r` toggles the roster, and `x` dismisses a finished
+agent. A finished agent leaves the screen unless it has focus; a failed one stays, marked `✕`,
+until dismissed. Each spawn also leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
 
 **A status footer.** Directory, branch, session name, extension statuses, token totals, and
 model and thinking level. On a narrow terminal the session name and token totals give way
@@ -168,10 +174,10 @@ and a tool failure rendered by the generic result renderer is distinguished only
 
 ## How it is built
 
-Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub, subagents,
-footer, and the pure libraries behind them: picker, menu, layout, command, state, workflow,
-execution, scheduler, integration), one workflow under `workflows/orca`, its subagent definitions under
-`agents/`, and two modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
+Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub,
+footer, and the pure libraries behind them: subagents, picker, menu, layout, command, state,
+workflow, execution, scheduler, integration), one workflow under `workflows/orca`, its subagent
+definitions under `agents/`, and three modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
 is discovered at runtime, and each module is consumed only through its `api.ts`. The rules are
 in `AGENTS.md`. Tests live under `tests/`, mirroring the source tree.
 

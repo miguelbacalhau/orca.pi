@@ -46,7 +46,8 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls.
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `state`, `workflow`,
-  `execution`, `scheduler`, `integration`, `provision`) registers nothing and has no `index.ts`. Its value is its `api.ts`.
+  `execution`, `scheduler`, `integration`, `provision`, `subagents`) registers nothing and has
+  no `index.ts`. Its value is its `api.ts`.
 
 Across a module boundary, a module is consumed only through its `api.ts`, by relative path with
 an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`, `../../core/<name>/api.ts`
@@ -66,8 +67,8 @@ as a registering core module.
 ## Wiring order
 
 The root entry calls every wiring function explicitly, in a fixed order, and nothing discovers
-`core/*`, `workflows/*`, or `modes/*` at runtime. Registering core modules go first
-(`subagents` first), then workflows, then modes, then `modal` last: its `session_start` wiring
+`core/*`, `workflows/*`, or `modes/*` at runtime. Registering core modules go first, then
+workflows, then modes, then `modal` last: its `session_start` wiring
 adopts whatever editor factory is already in the slot as its delegation base, so anything that
 installs an editor must be wired before it. `tests/index.test.ts` pins the exact call sequence
 through a recording `pi` stub; extend it whenever a wiring line is added.
@@ -83,15 +84,19 @@ through a recording `pi` stub; extend it whenever a wiring line is added.
   session) inside `session_start`, never only at import scope, and never treats the store as the
   sole home of a fact. Every session replacement — `/reload`, `/new`, `/resume`, `/fork`, a
   worktree switch — re-imports the extension and recreates every store at its initial value.
+  Two registries are deliberate exceptions, anchored on `globalThis` so they outlive the
+  re-import: the modal registry, and `core/subagents`'s live agents. The live registry holds
+  process state (running children and their in-memory transcripts), not facts; the durable
+  record of a spawn stays its `.txt`/`.json` pair.
 - Never add `src`, `src/core`, `src/modes`, `src/workflows`, or any other directory to
   `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files there are discovery-shaped: anything that
-  makes Pi scan those directories loads `subagents`, `modal`, or `git` as separate extensions
-  again, double-registering `/agents`, re-seeding the modal registry, or registering a second
-  `g` mode.
+  makes Pi scan those directories loads `modal`, `git`, or `agents` as separate extensions
+  again, re-seeding the modal registry or registering a second `g` or `a` mode.
 - `.pi/extensions` is a committed relative symlink to `..` used for dogfooding: Pi finds the root
   `package.json` through it and loads `src/index.ts` as exactly one extension. Never add
   real files under `.pi/`; every tool config excludes that directory so files are not seen twice
   via the symlink.
 - Demo scripts pass `--no-extensions` so a demo runs against exactly the harness, plus a
-  registering module loaded on its own with a second `-e src/core/<name>/index.ts` when the
-  walk-through needs its commands.
+  registering module or mode loaded on its own with a further `-e src/core/<name>/index.ts` or
+  `-e src/modes/<name>/index.ts` when the walk-through needs it. A mode needs the modal
+  substrate too, loaded last with `-e src/core/modal/index.ts`, as the wiring order requires.
