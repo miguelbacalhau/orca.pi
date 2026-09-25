@@ -89,12 +89,14 @@ interface Pane {
 /**
  * The `agents` mode: entered with `a` from normal mode, it tiles the live
  * transcripts of every subagent this session is running, each drawn with
- * pi's chat components, beside a roster of them. Running agents and genuine
- * failures are present; a completed or cancelled agent leaves as it
- * settles, unless it holds the focus. Agents can be hidden and shown one by
- * one; the hidden set is remembered across visits and dropped with the
- * session. Nothing here spawns, kills, or reads a file: it only watches the
- * live registry `core/subagents` keeps.
+ * pi's chat components, beside a roster of them. The roster lists every
+ * agent the registry still holds, settled ones included. Running agents and
+ * genuine failures get a pane; a completed or cancelled agent gives its pane
+ * up as it settles, unless it holds the focus, and stays in the roster to be
+ * opened again. Agents can be hidden and shown one by one; both choices are
+ * remembered across visits and dropped with the session. Nothing here
+ * spawns, kills, or reads a file: it only watches the live registry
+ * `core/subagents` keeps.
  */
 export function createAgentsMode(
   source: AgentsSource = liveSource,
@@ -102,7 +104,10 @@ export function createAgentsMode(
   screens: ScreenStack;
   reset(): void;
 } {
+  /** Agents the user hid, though running or failed. */
   const hidden = new Set<string>();
+  /** Settled agents the user opened again. */
+  const revealed = new Set<string>();
   const panes = new Map<string, Pane>();
   let sessionId = "";
   let focus: string | undefined;
@@ -149,29 +154,33 @@ export function createAgentsMode(
   const reset = (): void => {
     leave();
     hidden.clear();
+    revealed.clear();
     rosterPinned = undefined;
     toolsExpanded = false;
     hideThinking = true;
   };
 
+  /** The agents in the roster: every one the registry still holds. */
+  const present = (): LiveAgent[] => rosterOrder(source.liveAgents(sessionId));
+
   /**
-   * The agents on screen or in the roster: running ones, undismissed
-   * failures, and whichever one holds the focus, however it ended.
+   * Whether an agent gets a pane: a running one or a failure unless hidden,
+   * a settled one once opened again, and the focused one however it ended.
    */
-  const present = (): LiveAgent[] =>
-    rosterOrder(
-      source
-        .liveAgents(sessionId)
-        .filter(
-          (agent) =>
-            agent.status === "running" ||
-            agent.status === "failed" ||
-            agent.id === focus,
-        ),
-    );
+  const isShown = (agent: LiveAgent): boolean =>
+    revealed.has(agent.id) ||
+    (!hidden.has(agent.id) &&
+      (agent.status === "running" ||
+        agent.status === "failed" ||
+        agent.id === focus));
+
+  const show = (id: string): void => {
+    hidden.delete(id);
+    revealed.add(id);
+  };
 
   const shownOf = (agents: readonly LiveAgent[]) =>
-    agents.filter((agent) => !hidden.has(agent.id)).map((agent) => agent.id);
+    agents.filter(isShown).map((agent) => agent.id);
 
   /** The pane keys act on: the focused one, or the only one. */
   const activePane = (): string | undefined => {
@@ -232,11 +241,13 @@ export function createAgentsMode(
       region = cursor === undefined ? region : "roster";
     } else if (data === " ") {
       const id = target();
-      if (id === undefined) return;
-      if (hidden.has(id)) hidden.delete(id);
+      const agent = agents.find((entry) => entry.id === id);
+      if (agent === undefined) return;
+      if (!isShown(agent)) show(agent.id);
       else {
-        hidden.add(id);
-        if (focus === id) {
+        hidden.add(agent.id);
+        revealed.delete(agent.id);
+        if (focus === agent.id) {
           focus = undefined;
           zoomed = false;
         }
@@ -246,7 +257,7 @@ export function createAgentsMode(
       region = focus === undefined ? region : "panes";
     } else if (matchesKey(data, "enter")) {
       if (region === "roster" && cursor !== undefined) {
-        hidden.delete(cursor);
+        show(cursor);
         focus = cursor;
         zoomed = true;
         region = "panes";
@@ -280,6 +291,7 @@ export function createAgentsMode(
       if (agent === undefined || agent.status === "running") return;
       source.dismiss(agent.id);
       hidden.delete(agent.id);
+      revealed.delete(agent.id);
       if (cursor === agent.id) cursor = step(ids, cursor, 1);
       if (cursor === agent.id) cursor = undefined;
       if (focus === agent.id) {
@@ -314,12 +326,7 @@ export function createAgentsMode(
     if (agents.length === 0) {
       tiling = undefined;
       closePanes();
-      return centred(
-        ["no subagents running in this session"],
-        width,
-        height,
-        theme,
-      );
+      return centred(["no subagents in this session"], width, height, theme);
     }
 
     const shown = shownOf(agents);
@@ -334,7 +341,7 @@ export function createAgentsMode(
     const overflow = new Set(tiling.overflow);
     const rows: RosterRow[] = agents.map((agent) => ({
       agent,
-      mark: hidden.has(agent.id)
+      mark: !isShown(agent)
         ? "hidden"
         : overflow.has(agent.id) && tiling?.kind === "tiles"
           ? "overflow"
@@ -354,8 +361,13 @@ export function createAgentsMode(
 
     let body: string[];
     if (shown.length === 0) {
+      const anyHidden = agents.some((agent) => hidden.has(agent.id));
       body = centred(
-        ["all agents hidden — space to show"],
+        [
+          anyHidden
+            ? "all agents hidden — space to show"
+            : "no subagents running — enter on one to open it",
+        ],
         area,
         height,
         theme,

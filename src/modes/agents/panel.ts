@@ -204,19 +204,21 @@ export function rosterLine(row: RosterRow, width: number): string {
   const glyph =
     agent.status === "failed"
       ? "✕"
-      : agent.status !== "running"
-        ? "✓"
-        : mark === "hidden"
-          ? "○"
-          : mark === "overflow"
-            ? "+"
-            : "●";
+      : agent.status === "aborted"
+        ? "■"
+        : agent.status === "completed"
+          ? "✓"
+          : mark === "hidden"
+            ? "○"
+            : mark === "overflow"
+              ? "+"
+              : "●";
   const label = agentLabel(agent);
   const room = Math.max(0, width - 2 - visibleWidth(label) - 1);
   return `${glyph} ${padTo(truncateToWidth(agent.name, room, "…"), room)} ${label}`;
 }
 
-/** The roster box: every present agent, the cursor's row highlighted. */
+/** The roster box: every listed agent, the cursor's row highlighted. */
 export function renderRoster(
   rows: readonly RosterRow[],
   cursor: string | undefined,

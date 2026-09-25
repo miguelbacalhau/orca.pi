@@ -157,7 +157,7 @@ describe("agents mode entry and empty states", () => {
     const view = mount(new FakeSource());
     view.send("a");
     expect(view.active()).toBe("agents");
-    expect(view.text()).toContain("no subagents running in this session");
+    expect(view.text()).toContain("no subagents in this session");
     view.send(ESC);
     expect(view.active()).toBe("other");
   });
@@ -192,7 +192,7 @@ describe("agents mode entry and empty states", () => {
     expect(paneNames(view.screen())).toEqual(["plan"]);
   });
 
-  it("lists a failure alone, marked, until it is dismissed", () => {
+  it("gives a failure a pane until it is dismissed, and lists settled agents", () => {
     const source = new FakeSource();
     source.agents = [
       liveAgent("repair", { status: "failed", endedAt: 1000 }),
@@ -206,10 +206,29 @@ describe("agents mode entry and empty states", () => {
     const view = mount(source);
     view.send("a");
     expect(paneNames(view.screen())).toEqual(["repair"]);
-    expect(view.text()).toMatch(/✕ repair/);
+    const text = view.text();
+    expect(text).toMatch(/✕ repair/);
+    expect(text).toMatch(/✓ done/);
+    expect(text).toMatch(/■ cancelled/);
     view.send("j", "x");
     expect(source.dismissed).toEqual(["repair"]);
-    expect(view.text()).toContain("no subagents running in this session");
+    expect(view.text()).toContain(
+      "no subagents running — enter on one to open it",
+    );
+  });
+
+  it("opens a settled agent from the roster and keeps it until hidden", () => {
+    const source = new FakeSource();
+    source.agents = [liveAgent("done", { status: "completed", endedAt: 1000 })];
+    const view = mount(source);
+    view.send("a", "j", ENTER);
+    expect(paneNames(view.screen())).toEqual(["done"]);
+    expect(view.text()).toContain("done says hello");
+    view.send(ESC, ESC);
+    expect(paneNames(view.screen())).toEqual(["done"]);
+    view.send("j", " ");
+    expect(paneNames(view.screen())).toEqual([]);
+    expect(source.leased()).toEqual([]);
   });
 });
 
@@ -227,6 +246,7 @@ describe("agents mode visibility", () => {
     expect(view.text()).toMatch(/✓ plan/);
     view.send(TAB);
     expect(paneNames(view.screen())).toEqual(["review"]);
+    expect(view.text()).toMatch(/✓ plan/);
     expect(source.leased()).toEqual(["review"]);
   });
 
