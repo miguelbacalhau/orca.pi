@@ -8,21 +8,13 @@ const items: PickItem[] = [
 ];
 
 describe("resolveSource", () => {
-  it("materializes an array source", async () => {
-    await expect(resolveSource(items)).resolves.toEqual(items);
-    await expect(resolveSource([])).resolves.toEqual([]);
-  });
-
-  it("materializes a promise source", async () => {
-    await expect(resolveSource(Promise.resolve(items))).resolves.toEqual(items);
-  });
-
-  it("materializes a sync function source", async () => {
-    await expect(resolveSource(() => items)).resolves.toEqual(items);
-  });
-
-  it("materializes an async function source", async () => {
-    await expect(resolveSource(async () => items)).resolves.toEqual(items);
+  it.each([
+    ["an array", () => items],
+    ["a promise", () => Promise.resolve(items)],
+    ["a sync function", () => () => items],
+    ["an async function", () => async () => items],
+  ])("materializes %s source", async (_kind, source) => {
+    await expect(resolveSource(source())).resolves.toEqual(items);
   });
 
   it("invokes a function source exactly once, when resolution starts", async () => {
@@ -37,9 +29,14 @@ describe("resolveSource", () => {
     expect(calls).toBe(1);
   });
 
-  it("propagates a rejecting promise source", async () => {
+  it("propagates a rejecting promise or async function source", async () => {
     await expect(
       resolveSource(Promise.reject(new Error("boom"))),
+    ).rejects.toThrow("boom");
+    await expect(
+      resolveSource(async () => {
+        throw new Error("boom");
+      }),
     ).rejects.toThrow("boom");
   });
 
@@ -53,13 +50,5 @@ describe("resolveSource", () => {
       resolved = resolveSource(throwing);
     }).not.toThrow();
     await expect(resolved).rejects.toThrow("boom");
-  });
-
-  it("propagates a rejecting async function source", async () => {
-    await expect(
-      resolveSource(async () => {
-        throw new Error("boom");
-      }),
-    ).rejects.toThrow("boom");
   });
 });

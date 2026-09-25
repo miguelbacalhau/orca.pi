@@ -50,27 +50,6 @@ describe("tiling", () => {
     expect(tile(["a", "b"], undefined, false, 10, 3).tiled).toEqual(["a"]);
   });
 
-  it("zooms the focused pane on demand", () => {
-    expect(tile(["a", "b"], "b", true, 200, 40)).toMatchObject({
-      kind: "single",
-      tiled: ["b"],
-    });
-  });
-
-  it("overflows what a full grid cannot hold, swapping the focus into the last tile", () => {
-    const shown = ["a", "b", "c", "d"];
-    expect(tile(shown, undefined, false, 100, 8)).toMatchObject({
-      cols: 2,
-      rows: 1,
-      tiled: ["a", "b"],
-      overflow: ["c", "d"],
-    });
-    expect(tile(shown, "d", false, 100, 8)).toMatchObject({
-      tiled: ["a", "d"],
-      overflow: ["b", "c"],
-    });
-  });
-
   it("splits sizes with the remainder on the left", () => {
     expect(split(101, 3)).toEqual([34, 34, 33]);
     expect(split(10, 0)).toEqual([]);

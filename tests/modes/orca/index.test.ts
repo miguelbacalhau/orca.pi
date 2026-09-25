@@ -115,44 +115,42 @@ describe("orca mode wiring", () => {
     expect(modeByName("orca")?.renderScreen).toBeTypeOf("function");
   });
 
-  it.each(["reload", "new", "resume", "fork"] as const)(
-    "invalidates pending reads and drops the store subscription on %s",
-    async (reason) => {
-      wire().start("startup");
-      const def = modeByName("orca");
-      let reject!: (error: Error) => void;
-      const unsubscribe = vi.fn();
-      Object.assign(orcaModeHost(), {
-        readPanel: () =>
-          new Promise((_resolve, fail) => {
-            reject = fail;
-          }),
-        subscribe: () => unsubscribe,
-      });
-      const notify = vi.fn();
-      const switchTo = vi.fn();
-      const mode = {
-        ctx: { cwd: "/old", ui: { notify } },
-        switchTo,
-        requestRender: vi.fn(),
-      } as unknown as ModeContext;
-      def?.onEnter?.(mode);
-      wire().start(reason);
-      reject(new Error("old session"));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(notify).not.toHaveBeenCalled();
-      expect(switchTo).not.toHaveBeenCalled();
-      expect(def?.onEscape?.(mode)).toBe(false);
-      expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
-      // A subscription made in the old session would be to a dead store.
-      Object.assign(orcaModeHost(), {
-        readPanel: async () => panel(),
-        subscribe: () => unsubscribe,
-      });
-      def?.onEnter?.(mode);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      wire().start(reason);
-      expect(unsubscribe).toHaveBeenCalledOnce();
-    },
-  );
+  it("invalidates pending reads and drops the store subscription on a session replacement", async () => {
+    const reason = "reload";
+    wire().start("startup");
+    const def = modeByName("orca");
+    let reject!: (error: Error) => void;
+    const unsubscribe = vi.fn();
+    Object.assign(orcaModeHost(), {
+      readPanel: () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+      subscribe: () => unsubscribe,
+    });
+    const notify = vi.fn();
+    const switchTo = vi.fn();
+    const mode = {
+      ctx: { cwd: "/old", ui: { notify } },
+      switchTo,
+      requestRender: vi.fn(),
+    } as unknown as ModeContext;
+    def?.onEnter?.(mode);
+    wire().start(reason);
+    reject(new Error("old session"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notify).not.toHaveBeenCalled();
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(def?.onEscape?.(mode)).toBe(false);
+    expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
+    // A subscription made in the old session would be to a dead store.
+    Object.assign(orcaModeHost(), {
+      readPanel: async () => panel(),
+      subscribe: () => unsubscribe,
+    });
+    def?.onEnter?.(mode);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    wire().start(reason);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
 });

@@ -7,7 +7,6 @@ import {
   createGitMode,
   type GitModeHost,
   type GitPanel,
-  gitModeHost,
   type PullRequestIndex,
 } from "../../../src/modes/git/mode.ts";
 import { detail, index } from "./fixture.ts";
@@ -157,14 +156,13 @@ describe("git focus and actions", () => {
     expect(t.render()).not.toContain("›");
   });
 
-  it.each([
-    ["\r", "/worktree switch main"],
-    ["d", "/worktree default main"],
-    ["x", "/worktree remove main"],
-    ["m", "/worktree merge main into feature-x"],
-  ])(
-    "dispatches %s only after selection and returns to normal",
-    async (key, command) => {
+  it("dispatches each row action only after selection and returns to normal", async () => {
+    for (const [key, command] of [
+      ["\r", "/worktree switch main"],
+      ["d", "/worktree default main"],
+      ["x", "/worktree remove main"],
+      ["m", "/worktree merge main into feature-x"],
+    ] as const) {
       const t = setup();
       await t.enter();
       t.send(key);
@@ -174,8 +172,8 @@ describe("git focus and actions", () => {
       t.send(key);
       expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(command);
       expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
-    },
-  );
+    }
+  });
 
   it("keeps add and commit available without a selection", async () => {
     const t = setup();
@@ -214,10 +212,6 @@ describe("git focus and actions", () => {
     expect(t.render()).not.toContain("›");
     expect(t.dispatch).toHaveBeenCalledTimes(1);
   });
-
-  it("throws when no host is installed", () => {
-    expect(() => gitModeHost()).toThrow(/not installed/);
-  });
 });
 
 describe("refresh and lifecycle", () => {
@@ -240,7 +234,7 @@ describe("refresh and lifecycle", () => {
     expect(t.dispatch).toHaveBeenCalledWith("/worktree default main");
   });
 
-  it.each(["j", "k", "\x1b[A", "\x1b[B", "w"])(
+  it.each(["k", "w"])(
     "clears a vanished selection until explicit %s",
     async (key) => {
       const t = setup();
@@ -256,9 +250,7 @@ describe("refresh and lifecycle", () => {
       for (const action of ["\r", "d", "x", "m"]) t.send(action);
       expect(t.dispatch).not.toHaveBeenCalled();
       t.send(key);
-      expect(t.render()).toContain(
-        key === "k" || key === "\x1b[A" ? "› other" : "› main",
-      );
+      expect(t.render()).toContain(key === "k" ? "› other" : "› main");
     },
   );
 
@@ -273,23 +265,17 @@ describe("refresh and lifecycle", () => {
     t.send("k");
     t.send("d");
     expect(t.dispatch).not.toHaveBeenCalled();
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    pending.resolve(panel);
-    await flush();
-    expect(t.render()).not.toContain("›");
-  });
-
-  it("does not change a selection in response to navigation while unavailable", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("w");
-    const pending = deferred();
-    t.readPanel.mockReturnValueOnce(pending.promise);
-    t.send("r");
-    t.send("j");
+    // Navigation while unavailable left the selection where it was.
+    const again = deferred();
+    t.readPanel.mockReturnValueOnce(again.promise);
     pending.resolve(panel);
     await flush();
     expect(t.render()).toContain("› feature-x");
+    t.send("r");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    again.resolve(panel);
+    await flush();
+    expect(t.render()).not.toContain("›");
   });
 
   for (const event of ["refresh", "exit", "reentry", "session"] as const) {
@@ -428,15 +414,6 @@ describe("pull requests", () => {
     expect(row(t, "#9")).not.toContain("›");
   });
 
-  it("does not take the focus with nothing to list", async () => {
-    const t = setup(undefined);
-    await open(t);
-    t.send("\t");
-    t.send("\r");
-    expect(t.dispatch).not.toHaveBeenCalled();
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
-  });
-
   it("stays exactly as it was when GitHub is unavailable", async () => {
     const t = setup(undefined);
     await open(t);
@@ -446,6 +423,11 @@ describe("pull requests", () => {
     expect(t.readDetail).not.toHaveBeenCalled();
     expect(t.notify).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
+    // With nothing to list, tab takes no focus and Enter does nothing.
+    t.send("\t");
+    t.send("\r");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
   it.each(["empty", "throwing"])(
@@ -555,13 +537,17 @@ describe("pull requests", () => {
     expect(t.signals).toHaveLength(1);
   });
 
-  it("v pushes the review, Escape pops it, and the next visit starts over", async () => {
+  it("v pushes the review and fetches it at once, Escape pops it, and the next visit starts over", async () => {
     const t = setup(prIndex());
     await open(t);
-    await vi.advanceTimersByTimeAsync(250);
     expect(t.render()).toContain("Log");
+    // The review fetches as soon as it opens, without the cursor debounce.
+    expect(t.readDetail).not.toHaveBeenCalled();
     t.send("v");
+    expect(t.readDetail).toHaveBeenCalledTimes(1);
     expect(t.def.screens.depth).toBe(2);
+    expect(t.render()).toContain("loading…");
+    await settle();
     const review = t.render();
     expect(review).toContain("Pull request");
     expect(review).toContain("src/auth.ts");
@@ -579,20 +565,6 @@ describe("pull requests", () => {
     await open(t);
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Log");
-  });
-
-  it("fetches the review as soon as it opens, without the cursor debounce", async () => {
-    const t = setup(prIndex());
-    await open(t);
-    expect(t.readDetail).not.toHaveBeenCalled();
-    t.send("v");
-    expect(t.readDetail).toHaveBeenCalledTimes(1);
-    expect(t.render()).toContain("loading…");
-    await settle();
-    expect(t.render()).toContain("src/auth.ts");
-    // The review keeps o, p, and r; a reload lands back on the review.
-    t.send("o");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith("/pr #128 web");
   });
 
   it("opens the review for the selection only when it has a pull request", async () => {

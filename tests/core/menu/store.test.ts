@@ -64,57 +64,50 @@ afterEach(() => {
 });
 
 describe("settingsFilePath", () => {
-  it("anchors the file at <cwd>/.pi/settings and appends .json", () => {
-    expect(settingsFilePath("/some/project", "prefs")).toBe(
-      path.join("/some/project", ".pi", "settings", "prefs.json"),
-    );
+  it("anchors the file at <cwd>/.pi/settings and appends .json once", () => {
+    for (const name of ["prefs", "prefs.json"]) {
+      expect(settingsFilePath("/some/project", name)).toBe(
+        path.join("/some/project", ".pi", "settings", "prefs.json"),
+      );
+    }
   });
 
-  it("does not double the extension on a name that already ends in .json", () => {
-    expect(settingsFilePath("/some/project", "prefs.json")).toBe(
-      path.join("/some/project", ".pi", "settings", "prefs.json"),
-    );
-  });
-
-  it.each(["a/b", "a\\b", ".hidden", "../evil", "", "-lead", "sp ace"])(
-    "throws on the invalid name %j instead of sanitizing it",
-    (name) => {
-      expect(() => settingsFilePath("/some/project", name)).toThrow(
+  it("throws on an invalid name instead of sanitizing it, under any directory", () => {
+    for (const name of [
+      "a/b",
+      "a\\b",
+      ".hidden",
+      "../evil",
+      "",
+      "-lead",
+      "sp ace",
+    ]) {
+      expect(() => settingsFilePath("/some/project", name), name).toThrow(
         /invalid settings file name/,
       );
-    },
-  );
+    }
+    expect(() =>
+      settingsFilePath("/some/project", "../evil", "/elsewhere/configs"),
+    ).toThrow(/invalid settings file name/);
+  });
 
   it("resolves under the given directory instead of the cwd", () => {
     expect(
       settingsFilePath("/some/project", "prefs", "/elsewhere/configs"),
     ).toBe(path.join("/elsewhere/configs", "prefs.json"));
   });
-
-  it("validates the name the same way under a custom directory", () => {
-    expect(() =>
-      settingsFilePath("/some/project", "../evil", "/elsewhere/configs"),
-    ).toThrow(/invalid settings file name/);
-  });
 });
 
 describe("readSettings", () => {
-  it("returns {} for a missing file", () => {
+  it("returns {} for a missing file or non-object contents", () => {
     const tmp = makeTempDir();
-
-    expect(readSettings(settingsFilePath(tmp, "prefs"))).toEqual({});
-  });
-
-  it.each(["{not json", "[1,2]", "null", '"a string"'])(
-    "returns {} for the non-object file contents %j",
-    (contents) => {
-      const tmp = makeTempDir();
-      const file = settingsFilePath(tmp, "prefs");
+    const file = settingsFilePath(tmp, "prefs");
+    expect(readSettings(file)).toEqual({});
+    for (const contents of ["{not json", "[1,2]", "null", '"a string"']) {
       seedFile(file, contents);
-
-      expect(readSettings(file)).toEqual({});
-    },
-  );
+      expect(readSettings(file), contents).toEqual({});
+    }
+  });
 
   it('keeps a stored "__proto__" key as an own entry', () => {
     const tmp = makeTempDir();
@@ -170,22 +163,6 @@ describe("writeSetting", () => {
     expect(readSettings(file)).toEqual({ theme: "dark" });
   });
 
-  it("creates a custom directory on first write and reads back from it", () => {
-    const tmp = makeTempDir();
-    const directory = path.join(tmp, "shared", "configs");
-    const file = settingsFilePath(
-      path.join(tmp, "unrelated"),
-      "prefs",
-      directory,
-    );
-
-    writeSetting(file, "theme", "dark");
-
-    expect(file).toBe(path.join(directory, "prefs.json"));
-    expect(fs.existsSync(path.join(tmp, "unrelated"))).toBe(false);
-    expect(readSettings(file)).toEqual({ theme: "dark" });
-  });
-
   it("preserves keys the current declaration does not know", () => {
     const tmp = makeTempDir();
     const file = settingsFilePath(tmp, "prefs");
@@ -202,23 +179,19 @@ describe("writeSetting", () => {
   it('round-trips a "__proto__" key instead of swallowing it', () => {
     const tmp = makeTempDir();
     const file = settingsFilePath(tmp, "prefs");
-    seedFile(file, '{"__proto__":"old","other":"kept"}');
 
+    // Into a file that does not have one yet.
+    writeSetting(file, "__proto__", "old");
+    expect(ownValue(readSettings(file), "__proto__")).toBe("old");
+
+    // And over one that does, keeping its neighbours.
+    writeSetting(file, "other", "kept");
     writeSetting(file, "__proto__", "new");
 
     const onDisk = JSON.parse(fs.readFileSync(file, "utf8"));
     expect(ownValue(onDisk, "__proto__")).toBe("new");
     expect(onDisk.other).toBe("kept");
     expect(ownValue(readSettings(file), "__proto__")).toBe("new");
-  });
-
-  it('writes a "__proto__" key into a file that does not have one', () => {
-    const tmp = makeTempDir();
-    const file = settingsFilePath(tmp, "prefs");
-
-    writeSetting(file, "__proto__", "written");
-
-    expect(ownValue(readSettings(file), "__proto__")).toBe("written");
   });
 
   it("replaces the file by rename instead of truncating it in place", () => {

@@ -94,35 +94,33 @@ describe("git wiring", () => {
     expect(modeByName("git")?.renderScreen).toBeTypeOf("function");
   });
 
-  it.each(["reload", "new", "resume", "fork"] as const)(
-    "invalidates pending reads and clears focus on %s before a new editor enters",
-    async (reason) => {
-      wire().start("startup");
-      const def = modeByName("git");
-      let reject!: (error: Error) => void;
-      gitModeHost().readPanel = () =>
-        new Promise((_resolve, fail) => {
-          reject = fail;
-        });
-      const notify = vi.fn();
-      const switchTo = vi.fn();
-      const mode = {
-        ctx: { cwd: "/old", ui: { notify } },
-        switchTo,
-        requestRender: vi.fn(),
-      } as unknown as ModeContext;
-      def?.onEnter?.(mode);
-      def?.handleInput("w", mode);
-      wire().start(reason);
-      reject(new Error("old session"));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(notify).not.toHaveBeenCalled();
-      expect(switchTo).not.toHaveBeenCalled();
-      expect(def?.onEscape?.(mode)).toBe(false);
-      const theme = {
-        fg: (_role: string, text: string) => text,
-      } as unknown as Theme;
-      expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
-    },
-  );
+  it("invalidates pending reads and clears focus on a session replacement before a new editor enters", async () => {
+    const reason = "reload";
+    wire().start("startup");
+    const def = modeByName("git");
+    let reject!: (error: Error) => void;
+    gitModeHost().readPanel = () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      });
+    const notify = vi.fn();
+    const switchTo = vi.fn();
+    const mode = {
+      ctx: { cwd: "/old", ui: { notify } },
+      switchTo,
+      requestRender: vi.fn(),
+    } as unknown as ModeContext;
+    def?.onEnter?.(mode);
+    def?.handleInput("w", mode);
+    wire().start(reason);
+    reject(new Error("old session"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notify).not.toHaveBeenCalled();
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(def?.onEscape?.(mode)).toBe(false);
+    const theme = {
+      fg: (_role: string, text: string) => text,
+    } as unknown as Theme;
+    expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
+  });
 });

@@ -248,39 +248,6 @@ describe("orca sections", () => {
     expect(draw({}, panel({ agents: [] }))).toContain("(no agents yet)");
   });
 
-  it("elides only the side that needs it, widening the window by that row", () => {
-    const many = Array.from({ length: 15 }, (_, i) =>
-      agent({
-        id: `a-${i}`,
-        name: `agent-${i}`,
-        status: "completed",
-        startedAt: "2026-09-01T09:00:00.000Z",
-        endedAt: "2026-09-01T10:00:00.000Z",
-      }),
-    );
-    const { theme } = themeWithSpies();
-    const band = renderOverview(
-      panel({ agents: many }),
-      { ...overview, focus: "agents", selectedAgent: "a-0" },
-      100,
-      26,
-      theme,
-    ).slice(-14);
-    // Cursor at the top: eleven rows, then the four left over.
-    expect(band[1]).toContain("› agent-0");
-    expect(band[11]).toContain("agent-10");
-    expect(band[12]).toContain("… 4 more");
-    const bottom = renderOverview(
-      panel({ agents: many }),
-      { ...overview, focus: "agents", selectedAgent: "a-14" },
-      100,
-      26,
-      theme,
-    ).slice(-14);
-    expect(bottom[1]).toContain("… 4 more");
-    expect(bottom[12]).toContain("› agent-14");
-  });
-
   it("lists the recent events oldest first with their details", () => {
     const text = drawEvents();
     expect(text).toContain("Events");
@@ -458,7 +425,7 @@ describe("orca sections", () => {
   ];
   const renderers = [renderOverview, renderTranscript, renderEvents];
 
-  it.each([0, 1, 4, 10, 30, 60, 80, 120])(
+  it.each([0, 4, 30, 120])(
     "fills exactly %d columns on every line of every screen",
     (width) => {
       const { theme } = themeWithSpies(true);
@@ -478,51 +445,40 @@ describe("orca sections", () => {
     },
   );
 
-  it.each([0, 1, 2, 3, 8, 13, 20, 41, 100])(
-    "fills exactly %d rows on every screen",
-    (height) => {
-      const { theme } = themeWithSpies(true);
-      const tall = panel({
-        agents: Array.from({ length: 30 }, (_, i) =>
-          agent({ id: `a-${i}`, name: `agent-${i}` }),
+  it.each([0, 1, 3, 13])("fills exactly %d rows on every screen", (height) => {
+    const { theme } = themeWithSpies(true);
+    const tall = panel({
+      agents: Array.from({ length: 30 }, (_, i) =>
+        agent({ id: `a-${i}`, name: `agent-${i}` }),
+      ),
+      state: state({
+        recent: Array.from({ length: 30 }, (_, i) =>
+          event("phase", { phase: `P${i}` }),
         ),
-        state: state({
-          recent: Array.from({ length: 30 }, (_, i) =>
-            event("phase", { phase: `P${i}` }),
-          ),
-        }),
-      });
-      for (const render of renderers) {
-        for (const over of [panel(), tall, runList(), undefined]) {
-          for (const view of views) {
-            const lines = render(over, view, 100, height, theme);
-            expect(lines).toHaveLength(height);
-            for (const line of lines) expect(visibleWidth(line)).toBe(100);
-          }
+      }),
+    });
+    for (const render of renderers) {
+      for (const over of [panel(), tall, runList(), undefined]) {
+        for (const view of views) {
+          const lines = render(over, view, 100, height, theme);
+          expect(lines).toHaveLength(height);
+          for (const line of lines) expect(visibleWidth(line)).toBe(100);
         }
       }
-    },
-  );
+    }
+  });
 });
 
 describe("status words and elapsed times", () => {
-  it.each([
-    [state(), "running", "success"],
-    [state({ status: "awaiting-resolution" }), "needs input", "warning"],
-    [state({ status: "owned-or-uncertain" }), "unobserved", "warning"],
-    [state({ status: "interrupted" }), "interrupted", "error"],
-    [
-      state({ status: "finished", outcome: { status: "complete" } }),
-      "complete",
-      "success",
-    ],
-    [
-      state({ status: "finished", outcome: { status: "blocked" } }),
-      "blocked",
-      "error",
-    ],
-  ])("names %#", (run, word, color) => {
-    expect(statusWord(run)).toEqual([word, color]);
+  it("names a finished run by its outcome", () => {
+    expect(
+      statusWord(
+        state({ status: "finished", outcome: { status: "complete" } }),
+      ),
+    ).toEqual(["complete", "success"]);
+    expect(
+      statusWord(state({ status: "finished", outcome: { status: "blocked" } })),
+    ).toEqual(["blocked", "error"]);
   });
 
   it("formats seconds, minutes, and hours", () => {

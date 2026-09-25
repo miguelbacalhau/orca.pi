@@ -92,19 +92,6 @@ describe("createMenuComponent", () => {
     expect(rendered).not.toContain("[ ]");
   });
 
-  it("substitutes nothing for an unknown or absent initialValues entry", () => {
-    const { view } = openMenu({ initialValues: { color: "chartreuse" } });
-    const rendered = view();
-    // A stored value no longer among the declared options is still shown
-    // verbatim: normalization belongs to the caller's effectiveValues.
-    expect(rendered).toContain("Color: chartreuse");
-    expect(rendered).not.toContain("Color: red");
-    // An absent entry breaks the caller's completeness contract; the component
-    // shows it as-is rather than filling in the default or a blank.
-    expect(rendered).toContain("Sound: undefined");
-    expect(rendered).not.toContain("Sound: on");
-  });
-
   it("cycles the highlighted property in place, keeping the highlight", () => {
     const { menu, changes, outcomes, view } = openMenu();
     menu.handleInput?.(RIGHT);
@@ -123,17 +110,14 @@ describe("createMenuComponent", () => {
     menu.handleInput?.(LEFT);
     expect(changes.at(-1)).toEqual(["color", "blue"]);
     expect(view()).toContain("Color: blue");
-
     expect(outcomes).toEqual([]);
-  });
 
-  it("cycles the property the user navigated to", () => {
-    const { menu, changes, view } = openMenu();
+    // Down moves the highlight; the next cycle changes that property only.
     menu.handleInput?.(DOWN);
     menu.handleInput?.(RIGHT);
-    expect(changes).toEqual([["sound", "off"]]);
+    expect(changes.at(-1)).toEqual(["sound", "off"]);
     expect(view()).toContain("Sound: off");
-    expect(view()).toContain("Color: green");
+    expect(view()).toContain("Color: blue");
   });
 
   it("drills in with the current option marked, chooses, and returns", () => {
@@ -153,16 +137,12 @@ describe("createMenuComponent", () => {
     expect(back).toContain("Sound: on");
     expect(back).not.toContain("[x]");
     expect(back).not.toContain("[ ]");
-  });
 
-  it("drill-in navigation wraps and the highlight starts on the current option", () => {
-    const { menu, changes, view } = openMenu();
+    // The highlight starts on the current option ("blue" now): up is "green".
     menu.handleInput?.(CR);
-    // Highlight starts on "green" (index 1); up moves to "red".
     menu.handleInput?.(UP);
     menu.handleInput?.(CR);
-    expect(changes).toEqual([["color", "red"]]);
-    expect(view()).toContain("Color: red");
+    expect(changes.at(-1)).toEqual(["color", "green"]);
   });
 
   it("writes on a drill-in choice even when the option is already current", () => {
@@ -174,26 +154,23 @@ describe("createMenuComponent", () => {
     expect(view()).not.toContain("[x]");
   });
 
-  it("backs out of drill-in on esc without changing anything", () => {
-    const { menu, changes, outcomes, view } = openMenu();
-    menu.handleInput?.(CR);
-    menu.handleInput?.(DOWN);
-    menu.handleInput?.(ESC);
-    expect(changes).toEqual([]);
-    expect(outcomes).toEqual([]);
-    const back = view();
-    expect(back).toContain("Color: green");
-    expect(back).not.toContain("[x]");
-  });
-
-  it("backs out of drill-in on ctrl+c rather than closing the menu", () => {
-    const { menu, changes, outcomes, view } = openMenu();
-    menu.handleInput?.(CR);
-    menu.handleInput?.(CTRL_C);
-    expect(changes).toEqual([]);
-    expect(outcomes).toEqual([]);
-    expect(view()).toContain("Color: green");
-  });
+  it.each([
+    ["esc", ESC],
+    ["ctrl+c", CTRL_C],
+  ])(
+    "backs out of drill-in on %s without changing or closing anything",
+    (_name, key) => {
+      const { menu, changes, outcomes, view } = openMenu();
+      menu.handleInput?.(CR);
+      menu.handleInput?.(DOWN);
+      menu.handleInput?.(key);
+      expect(changes).toEqual([]);
+      expect(outcomes).toEqual([]);
+      const back = view();
+      expect(back).toContain("Color: green");
+      expect(back).not.toContain("[x]");
+    },
+  );
 
   it("discards a cycle whose onChange throws and reports it once", () => {
     const boom = new Error("boom");
@@ -234,21 +211,18 @@ describe("createMenuComponent", () => {
     expect(view()).toContain("[x] Green");
   });
 
-  it("closes on esc at menu level and then ignores input", () => {
+  it.each([
+    ["esc", ESC],
+    ["ctrl+c", CTRL_C],
+  ])("closes on %s at menu level and then ignores input", (_name, key) => {
     const { menu, changes, outcomes, view } = openMenu();
-    menu.handleInput?.(ESC);
+    menu.handleInput?.(key);
     expect(outcomes).toEqual([{ kind: "closed" }]);
     menu.handleInput?.(ESC);
     menu.handleInput?.(RIGHT);
     expect(outcomes).toHaveLength(1);
     expect(changes).toEqual([]);
     expect(view()).toContain("Color: green");
-  });
-
-  it("closes on ctrl+c at menu level", () => {
-    const { menu, outcomes } = openMenu();
-    menu.handleInput?.(CTRL_C);
-    expect(outcomes).toEqual([{ kind: "closed" }]);
   });
 });
 

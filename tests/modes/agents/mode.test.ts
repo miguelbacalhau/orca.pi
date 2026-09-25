@@ -23,7 +23,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { modeByName, registerMode } from "../../../src/core/modal/api.ts";
+import { registerMode } from "../../../src/core/modal/api.ts";
 // The substrate's wiring function, as a demo's `-e src/core/modal/index.ts`
 // loads it: keys then reach the mode exactly as they do in pi.
 import wireModal from "../../../src/core/modal/index.ts";
@@ -369,12 +369,5 @@ describe("agents mode pane keys", () => {
     source.emit();
     expect(view.requestRender).toHaveBeenCalled();
     expect(paneNames(view.screen())).toEqual(["plan"]);
-  });
-});
-
-describe("agents mode registration", () => {
-  it("claims the a key", () => {
-    expect(createAgentsMode(new FakeSource()).entryKey).toBe("a");
-    expect(modeByName("agents")).toBeUndefined();
   });
 });

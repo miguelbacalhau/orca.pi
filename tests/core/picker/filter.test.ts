@@ -9,28 +9,22 @@ const items: PickItem[] = [
 ];
 
 describe("filterItems", () => {
-  it("returns every item for an empty query", () => {
+  it("returns every item for an empty query, and none when nothing matches", () => {
     expect(filterItems(items, "")).toEqual(items);
+    expect(filterItems(items, "zzz")).toEqual([]);
   });
 
-  it("matches on a label substring", () => {
-    expect(filterItems(items, "Gamma")).toEqual([items[2]]);
+  it.each([
+    ["label", "Gamma", [2]],
+    ["value", "bravo", [1]],
+    ["description", "second", [1]],
+  ])("matches on a %s substring", (_field, query, indices) => {
+    expect(filterItems(items, query)).toEqual(indices.map((i) => items[i]));
   });
 
-  it("matches on a value substring", () => {
-    expect(filterItems(items, "bravo")).toEqual([items[1]]);
-  });
-
-  it("matches on a description substring", () => {
-    expect(filterItems(items, "second")).toEqual([items[1]]);
-  });
-
-  it("matches case-insensitively in both directions", () => {
+  it("matches substrings case-insensitively in both directions", () => {
     expect(filterItems(items, "GAMMA")).toEqual([items[2]]);
     expect(filterItems(items, "option a")).toEqual([items[0]]);
-  });
-
-  it("matches substrings, not only prefixes", () => {
     expect(filterItems(items, "tio")).toEqual([items[0], items[1]]);
     expect(filterItems(items, "rav")).toEqual([items[1]]);
   });
@@ -38,14 +32,6 @@ describe("filterItems", () => {
   it("treats spaces as significant filter characters", () => {
     expect(filterItems(items, "n B")).toEqual([items[1]]);
     expect(filterItems(items, "n ")).toEqual([items[0], items[1]]);
-  });
-
-  it("does not match on a missing description", () => {
-    expect(filterItems(items, "choice")).toEqual([items[0], items[1]]);
-  });
-
-  it("returns an empty array when nothing matches", () => {
-    expect(filterItems(items, "zzz")).toEqual([]);
   });
 
   it("returns the original item objects", () => {

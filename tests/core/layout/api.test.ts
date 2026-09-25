@@ -75,17 +75,12 @@ describe("grid", () => {
 });
 
 describe("fitColumns", () => {
-  it("keeps full widths while they fit", () => {
+  it("keeps full widths while they fit, then cuts the widest first, never below its cap", () => {
     expect(fitColumns([10, 20], [4, 4], 30)).toEqual([10, 20]);
-  });
-
-  it("cuts the widest first, never below its cap", () => {
     expect(fitColumns([10, 20], [4, 4], 24)).toEqual([10, 14]);
     expect(fitColumns([10, 20], [4, 4], 16)).toEqual([8, 8]);
     expect(fitColumns([10, 20], [8, 4], 14)).toEqual([8, 6]);
-  });
-
-  it("is undefined when even the caps do not fit", () => {
+    // Undefined when even the caps do not fit.
     expect(fitColumns([10, 20], [8, 8], 15)).toBeUndefined();
   });
 });
@@ -93,10 +88,6 @@ describe("fitColumns", () => {
 describe("windowed", () => {
   const rows = Array.from({ length: 10 }, (_, i) => `r${i}`);
   const more = (count: number) => `+${count}`;
-
-  it("returns everything that fits, untouched", () => {
-    expect(windowed(rows, 3, 10, more)).toEqual({ rows, selected: 3 });
-  });
 
   it("windows around the cursor, an elision row costing one of the depth", () => {
     expect(windowed(rows, 0, 4, more)).toEqual({
@@ -113,7 +104,8 @@ describe("windowed", () => {
     });
   });
 
-  it("has no selection without a cursor, and no rows without room", () => {
+  it("returns everything that fits untouched, has no selection without a cursor, and no rows without room", () => {
+    expect(windowed(rows, 3, 10, more)).toEqual({ rows, selected: 3 });
     expect(windowed(rows, -1, 4, more).selected).toBe(-1);
     expect(windowed(rows, 2, 1, more)).toEqual({ rows: [], selected: -1 });
   });

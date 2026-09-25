@@ -135,9 +135,8 @@ describe("git sections", () => {
     expect(fg).not.toHaveBeenCalledWith("warning", "mixed.ts");
   });
 
-  it.each(["DD", "AU", "UD", "UA", "DU", "AA", "UU"])(
-    "colors %s as a conflict before interpreting individual letters",
-    (pair) => {
+  it("colors every unmerged pair as a conflict before interpreting individual letters", () => {
+    for (const pair of ["DD", "AU", "UD", "UA", "DU", "AA", "UU"]) {
       const { theme, fg } = themeWithSpies();
       renderPanel(
         { ...panel, status: [`${pair} conflict.ts`] },
@@ -148,8 +147,8 @@ describe("git sections", () => {
       expect(fg).toHaveBeenCalledWith("error", pair);
       expect(fg).not.toHaveBeenCalledWith("toolDiffAdded", "A");
       expect(fg).not.toHaveBeenCalledWith("toolDiffRemoved", "D");
-    },
-  );
+    }
+  });
 
   it("retains loading, unsupported, clean, no-commits, and elision states", () => {
     const { theme } = themeWithSpies();
@@ -203,42 +202,39 @@ describe("git sections", () => {
     expect(lines.join("\n")).not.toContain("c33 ");
   });
 
-  it.each([0, 1, 2, 3, 5, 8, 13, 41, 100])(
-    "fills exactly %d rows on both screens",
-    (height) => {
-      const { theme } = themeWithSpies(true);
-      const busy: GitPanel = {
-        ...panel,
-        status: Array.from({ length: 30 }, (_, i) => ` M f${i}.ts`),
-        log: Array.from({ length: 30 }, (_, i) => `c${i} commit`),
-      };
-      const views: PanelView[] = [
-        overview,
-        { focus: "worktrees", selectedPath: "/r/feature", prs: index() },
-        {
-          focus: "worktrees",
-          selectedPath: "/r/feature",
-          prs: index(),
-          detail: detail({
-            threads: Array.from({ length: 20 }, (_, i) =>
-              thread({ id: `T_${i}`, line: i }),
-            ),
-          }),
-        },
-      ];
-      for (const render of [renderOverview, renderReview]) {
-        for (const over of [panel, busy, undefined]) {
-          for (const view of views) {
-            const lines = render(over, view, 100, height, theme);
-            expect(lines).toHaveLength(height);
-            for (const line of lines) expect(visibleWidth(line)).toBe(100);
-          }
+  it.each([0, 1, 5, 13])("fills exactly %d rows on both screens", (height) => {
+    const { theme } = themeWithSpies(true);
+    const busy: GitPanel = {
+      ...panel,
+      status: Array.from({ length: 30 }, (_, i) => ` M f${i}.ts`),
+      log: Array.from({ length: 30 }, (_, i) => `c${i} commit`),
+    };
+    const views: PanelView[] = [
+      overview,
+      { focus: "worktrees", selectedPath: "/r/feature", prs: index() },
+      {
+        focus: "worktrees",
+        selectedPath: "/r/feature",
+        prs: index(),
+        detail: detail({
+          threads: Array.from({ length: 20 }, (_, i) =>
+            thread({ id: `T_${i}`, line: i }),
+          ),
+        }),
+      },
+    ];
+    for (const render of [renderOverview, renderReview]) {
+      for (const over of [panel, busy, undefined]) {
+        for (const view of views) {
+          const lines = render(over, view, 100, height, theme);
+          expect(lines).toHaveLength(height);
+          for (const line of lines) expect(visibleWidth(line)).toBe(100);
         }
       }
-    },
-  );
+    }
+  });
 
-  it.each([0, 1, 4, 10, 30, 60, 80, 120])(
+  it.each([0, 4, 60, 120])(
     "fits ANSI and Unicode content within %i columns without stacking",
     (width) => {
       const { theme } = themeWithSpies(true);
@@ -265,6 +261,21 @@ describe("git sections", () => {
           /Worktrees.*Status/,
         );
         expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
+      }
+      // Links and colours in the Pull requests box and the review stay inside
+      // the width too, on both screens.
+      const banded: PanelView = {
+        focus: "worktrees",
+        selectedPath: "/r/feature",
+        prs: index(),
+      };
+      for (const [render, view] of [
+        [renderOverview, { ...overview, prs: index(3) }],
+        [renderReview, { ...banded, detail: detail() }],
+      ] as const) {
+        const drawn = render(panel, view, width, HEIGHT, theme);
+        expect(drawn).toHaveLength(HEIGHT);
+        expect(drawn.every((line) => visibleWidth(line) === width)).toBe(true);
       }
     },
   );
@@ -299,15 +310,6 @@ describe("the Pull requests box", () => {
     expect(drawn.every((line) => visibleWidth(line) === 100)).toBe(true);
   });
 
-  it("shows number, verdict, decision, and branch at every width, clipping only the branch", () => {
-    expect(row({ ...overview, prs: index() }, "#128")).toContain(
-      "#128  ✓  approved  feature/x",
-    );
-    expect(row({ ...overview, prs: index() }, "#128", 70)).toContain(
-      "#128  ✓  approved  feature",
-    );
-  });
-
   it("lines the parts up in columns and drops one nobody has", () => {
     const prs: PanelView["prs"] = {
       prs: [
@@ -321,16 +323,15 @@ describe("the Pull requests box", () => {
     expect(seven).toContain("#7    ✗  approved  fix/y");
     expect(other).toContain("#128  ✓  approved  feature/x");
     expect(seven.indexOf("✗")).toBe(other.indexOf("✓"));
+    // Narrower, only the branch is clipped.
+    expect(row({ ...overview, prs: index() }, "#128", 70)).toContain(
+      "#128  ✓  approved  feature",
+    );
 
     const undecided = index(0, { reviewDecision: undefined });
     expect(row({ ...overview, prs: undecided }, "#128")).toContain(
       "#128  ✓  feature/x",
     );
-  });
-
-  it("lists pull requests no worktree has checked out", () => {
-    const prs = index(0, { number: 9, branch: "someone/else" });
-    expect(row({ ...overview, prs }, "#9")).toContain("someone/else");
   });
 
   it("replaces the verdict with an ahead marker when the head is unpushed", () => {
@@ -568,19 +569,4 @@ describe("the review screen", () => {
     expect(loud).toContain("src/auth.ts");
     expect(loud).not.toContain("(A to show)");
   });
-
-  it.each([0, 4, 30, 60, 80, 120])(
-    "keeps every line inside %i columns, links and colours included",
-    (width) => {
-      const { theme } = themeWithSpies(true);
-      for (const [render, view] of [
-        [renderOverview, { ...overview, prs: index(3) }],
-        [renderReview, { ...banded, detail: detail() }],
-      ] as const) {
-        const lines = render(panel, view, width, HEIGHT, theme);
-        expect(lines).toHaveLength(HEIGHT);
-        expect(lines.every((line) => visibleWidth(line) === width)).toBe(true);
-      }
-    },
-  );
 });

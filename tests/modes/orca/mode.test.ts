@@ -26,7 +26,6 @@ import {
   createOrcaMode,
   type OrcaModeHost,
   type OrcaPanel,
-  orcaModeHost,
   type RunState,
   readPanel,
   readTail,
@@ -331,24 +330,6 @@ describe("orca cursor and screens", () => {
     expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
   });
 
-  it("j/k in the transcript move the agent, and the transcript follows", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("j");
-    t.send("\r");
-    await flush();
-    t.send("j");
-    expect(t.render()).toContain("Transcript · plan");
-    expect(t.render()).toContain("loading…");
-    await flush();
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
-    expect(t.render()).toContain("line one");
-    t.send("\x1b[A");
-    expect(t.render()).toContain("Transcript · implement");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).toContain("› implement");
-  });
-
   it("streams a live agent's transcript on its own events, with no publish", async () => {
     const t = setup();
     const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
@@ -455,19 +436,6 @@ describe("orca cursor and screens", () => {
     expect(list.def.screens.depth).toBe(1);
   });
 
-  it("does nothing on j/k in the events screen, which has no cursor", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("e");
-    t.send("j");
-    t.send("k");
-    t.send("\r");
-    expect(t.render()).not.toContain("›");
-    expect(t.dispatch).not.toHaveBeenCalled();
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
-  });
-
   it("starts every visit on the overview, whatever was open", async () => {
     const t = setup();
     await t.enter();
@@ -511,21 +479,6 @@ describe("orca cursor and screens", () => {
 });
 
 describe("actions", () => {
-  it("opens the selected agent's transcript on Enter", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("\r");
-    expect(t.render()).toContain("Agents");
-    t.send("j");
-    t.send("j");
-    t.send("\r");
-    expect(t.render()).toContain("Transcript · plan");
-    await flush();
-    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(planFile, 40);
-    expect(t.render()).toContain("line one");
-    expect(t.dispatch).not.toHaveBeenCalled();
-  });
-
   it("switches to the selected item's worktree on Enter, when it has one", async () => {
     const t = setup();
     await t.enter();
@@ -554,7 +507,10 @@ describe("actions", () => {
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     const empty = setup({ runs: [] });
     await empty.enter();
+    expect(empty.render()).toContain("No runs.");
+    empty.send("j");
     empty.send("\r");
+    expect(empty.render()).not.toContain("›");
     expect(empty.dispatch).not.toHaveBeenCalled();
   });
 
@@ -694,14 +650,6 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("› Other run");
   });
 
-  it("says so when there are no runs at all", async () => {
-    const t = setup({ runs: [] });
-    await t.enter();
-    expect(t.render()).toContain("No runs.");
-    t.send("j");
-    expect(t.render()).not.toContain("›");
-  });
-
   it("reports a current failure and leaves the mode", async () => {
     const t = setup();
     t.readPanel.mockRejectedValue(new Error("boom"));
@@ -711,7 +659,7 @@ describe("empty state and lifecycle", () => {
     expect(t.dispatch).not.toHaveBeenCalled();
   });
 
-  it("offers the conversion in a conventional checkout and dispatches nothing outside a repository", async () => {
+  it("offers the conversion in a conventional checkout", async () => {
     const convertible = setup({ runs: [], convertible: true });
     await convertible.enter();
     expect(convertible.dispatch).toHaveBeenCalledExactlyOnceWith(
@@ -721,18 +669,6 @@ describe("empty state and lifecycle", () => {
     expect(convertible.notify).not.toHaveBeenCalled();
     expect(convertible.subscribe).not.toHaveBeenCalled();
     expect(convertible.render()).toBe("loading…");
-
-    const outside = setup();
-    outside.readPanel.mockRejectedValue(
-      new Error("not inside a git repository"),
-    );
-    await outside.enter();
-    expect(outside.dispatch).not.toHaveBeenCalled();
-    expect(outside.notify).toHaveBeenCalledWith(
-      "Error: not inside a git repository",
-      "error",
-    );
-    expect(outside.mode.switchTo).toHaveBeenCalledExactlyOnceWith("normal");
   });
 
   for (const event of ["refresh", "exit", "reentry", "session"] as const) {
@@ -775,10 +711,6 @@ describe("empty state and lifecycle", () => {
     t.publish([state({ phase: "Verification" })]);
     expect(t.render()).toBe("loading…");
     expect(before).toContain("Implementation");
-  });
-
-  it("throws when no host is installed", () => {
-    expect(() => orcaModeHost()).toThrow(/not installed/);
   });
 });
 

@@ -73,9 +73,8 @@ describe("git panel reader", () => {
     expect(outside).toEqual({ snapshot: undefined, status: [], log: [] });
   });
 
-  it.each(["status", "log", "rev-parse"])(
-    "propagates genuine %s failures",
-    async (command) => {
+  it("propagates genuine status, log, and rev-parse failures", async () => {
+    for (const command of ["status", "log", "rev-parse"]) {
       const failing = {
         exec: (file: string, args: string[], options: { cwd?: string }) =>
           args[0] === command &&
@@ -91,6 +90,6 @@ describe("git panel reader", () => {
       await expect(readPanel(failing, repo.main)).rejects.toThrow(
         "repository read failed",
       );
-    },
-  );
+    }
+  });
 });

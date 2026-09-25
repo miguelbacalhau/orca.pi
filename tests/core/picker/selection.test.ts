@@ -12,16 +12,9 @@ const items: PickItem[] = [
 ];
 
 describe("toggleValue", () => {
-  it("adds an absent value", () => {
-    expect([...toggleValue(new Set(), "a")]).toEqual(["a"]);
-  });
-
-  it("removes a present value", () => {
-    expect([...toggleValue(new Set(["a", "b"]), "a")]).toEqual(["b"]);
-  });
-
-  it("round-trips membership on a double toggle", () => {
+  it("adds an absent value and removes it again", () => {
     const once = toggleValue(new Set(["a"]), "b");
+    expect([...once]).toEqual(["a", "b"]);
     const twice = toggleValue(once, "b");
     expect([...twice]).toEqual(["a"]);
   });
@@ -35,18 +28,12 @@ describe("toggleValue", () => {
 });
 
 describe("selectedItems", () => {
-  it("returns an empty array for an empty selection", () => {
+  it("returns the original items in list order regardless of toggle order", () => {
     expect(selectedItems(items, new Set())).toEqual([]);
-  });
-
-  it("preserves items order regardless of toggle order", () => {
     const selected = toggleValue(toggleValue(new Set(), "c"), "a");
-    expect(selectedItems(items, selected)).toEqual([items[0], items[2]]);
-  });
-
-  it("returns the original item objects", () => {
-    const result = selectedItems(items, new Set(["b"]));
-    expect(result[0]).toBe(items[1]);
+    const result = selectedItems(items, selected);
+    expect(result).toEqual([items[0], items[2]]);
+    expect(result[0]).toBe(items[0]);
   });
 
   it("ignores selected values that match no item", () => {

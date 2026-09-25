@@ -27,56 +27,30 @@ const pickedTwo: PickerOutcome = {
 };
 
 describe("pick mode guard", () => {
-  it.each(["print", "rpc", "json"] as const)(
-    "rejects outside TUI mode naming the actual mode (%s)",
-    async (mode) => {
-      let sourceCalls = 0;
-      const source = () => {
-        sourceCalls += 1;
-        return items;
-      };
-      const ctx = { mode } as unknown as ExtensionContext;
-      await expect(pick(ctx, { title: "T", options: source })).rejects.toThrow(
-        mode,
-      );
-      expect(sourceCalls).toBe(0);
-    },
-  );
+  it("rejects outside TUI mode naming the actual mode", async () => {
+    let sourceCalls = 0;
+    const source = () => {
+      sourceCalls += 1;
+      return items;
+    };
+    const ctx = { mode: "rpc" } as unknown as ExtensionContext;
+    await expect(pick(ctx, { title: "T", options: source })).rejects.toThrow(
+      "rpc",
+    );
+    expect(sourceCalls).toBe(0);
+  });
 });
 
 describe("pick outcome mapping", () => {
-  it("maps cancelled to undefined in single mode", async () => {
-    const result = await pick(tuiCtx({ kind: "cancelled" }), {
-      title: "T",
-      options: items,
-    });
-    expect(result).toBeUndefined();
-  });
-
-  it("maps cancelled to undefined in multi mode", async () => {
-    const result = await pick(tuiCtx({ kind: "cancelled" }), {
-      title: "T",
-      options: items,
-      multi: true,
-    });
-    expect(result).toBeUndefined();
-  });
-
-  it("maps a picked outcome to the item in single mode", async () => {
-    const result = await pick(tuiCtx(pickedOne), {
-      title: "T",
-      options: items,
-    });
-    expect(result).toBe(items[1]);
-  });
-
-  it("maps a picked outcome to the array in multi mode", async () => {
-    const result = await pick(tuiCtx(pickedTwo), {
-      title: "T",
-      options: items,
-      multi: true,
-    });
-    expect(result).toEqual([items[0], items[2]]);
+  it("maps cancelled to undefined in single and multi mode", async () => {
+    for (const multi of [false, true]) {
+      const result = await pick(tuiCtx({ kind: "cancelled" }), {
+        title: "T",
+        options: items,
+        multi,
+      });
+      expect(result).toBeUndefined();
+    }
   });
 
   it("maps a confirmed empty multi selection to [] rather than undefined", async () => {

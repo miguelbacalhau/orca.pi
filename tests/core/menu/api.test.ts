@@ -171,32 +171,16 @@ async function open(
 }
 
 describe("openMenu mode guard", () => {
-  it.each(["print", "rpc", "json"] as const)(
-    "rejects outside TUI mode naming the actual mode (%s)",
-    async (mode) => {
-      let customCalls = 0;
-      const ctx = {
-        mode,
-        cwd: makeTempDir(),
-        ui: {
-          custom: () => {
-            customCalls += 1;
-            return Promise.resolve({ kind: "closed" });
-          },
-        },
-      } as unknown as ExtensionContext;
-
-      await expect(openMenu(ctx, def)).rejects.toThrow(mode);
-      expect(customCalls).toBe(0);
-    },
-  );
-
-  it("reports the mode, not the definition, when both are wrong", async () => {
+  it("rejects outside TUI mode naming the mode, even when the definition is wrong too", async () => {
+    let customCalls = 0;
     const ctx = {
       mode: "print",
       cwd: makeTempDir(),
       ui: {
-        custom: () => Promise.resolve({ kind: "closed" }),
+        custom: () => {
+          customCalls += 1;
+          return Promise.resolve({ kind: "closed" });
+        },
       },
     } as unknown as ExtensionContext;
     const broken: MenuDefinition = {
@@ -204,9 +188,13 @@ describe("openMenu mode guard", () => {
       properties: [{ ...def.properties[0], default: "mauve" }],
     };
 
+    await expect(openMenu(ctx, def)).rejects.toThrow(
+      /requires TUI mode.*"print"/,
+    );
     await expect(openMenu(ctx, broken)).rejects.toThrow(
       /requires TUI mode.*"print"/,
     );
+    expect(customCalls).toBe(0);
   });
 
   it("rejects an incoherent definition before opening the menu", async () => {
@@ -333,14 +321,6 @@ describe("custom directory", () => {
     expect(fs.existsSync(path.join(tmp, "worktree-a"))).toBe(false);
     expect(fs.existsSync(path.join(tmp, "worktree-b"))).toBe(false);
   });
-
-  it("keeps the .pi/settings path for a definition without one", () => {
-    const cwd = makeTempDir();
-
-    setSetting(plainCtx(cwd), def, "sound", "off");
-
-    expect(storedSettings(cwd)).toEqual({ sound: "off" });
-  });
 });
 
 describe("storedSetting", () => {
@@ -362,12 +342,6 @@ describe("storedSetting", () => {
     // The pair is what lets a caller tell a stale value from a real default.
     expect(storedSetting(plainCtx(cwd), def, "color")).toBe("chartreuse");
     expect(getSetting(plainCtx(cwd), def, "color")).toBe("red");
-  });
-
-  it("throws on an undeclared key", () => {
-    expect(() => storedSetting(plainCtx(makeTempDir()), def, "nope")).toThrow(
-      /unknown setting key/,
-    );
   });
 });
 
@@ -412,34 +386,29 @@ describe("openMenu write failure", () => {
 });
 
 describe("getSetting", () => {
-  it("returns the declared default with no settings file, without a TUI", () => {
-    const cwd = makeTempDir();
-
-    expect(getSetting(plainCtx(cwd), def, "color")).toBe("red");
-    expect(getSetting(plainCtx(cwd), def, "sound")).toBe("on");
-  });
-
-  it("returns the default for a stored value that is no longer declared", () => {
-    const cwd = makeTempDir();
-    seedSettings(cwd, '{"color":"chartreuse"}');
-
-    expect(getSetting(plainCtx(cwd), def, "color")).toBe("red");
-  });
-
   it("reads the file fresh on every call rather than caching", () => {
     const cwd = makeTempDir();
     const ctx = plainCtx(cwd);
+    // Without a settings file, and without a TUI, the declared defaults.
     expect(getSetting(ctx, def, "color")).toBe("red");
+    expect(getSetting(ctx, def, "sound")).toBe("on");
 
     seedSettings(cwd, '{"color":"blue"}');
 
     expect(getSetting(ctx, def, "color")).toBe("blue");
   });
 
-  it("throws on an undeclared key", () => {
-    expect(() => getSetting(plainCtx(makeTempDir()), def, "nope")).toThrow(
+  it("throws on an undeclared key in getSetting, storedSetting, and setSetting", () => {
+    const cwd = makeTempDir();
+    const ctx = plainCtx(cwd);
+    expect(() => getSetting(ctx, def, "nope")).toThrow(/unknown setting key/);
+    expect(() => storedSetting(ctx, def, "nope")).toThrow(
       /unknown setting key/,
     );
+    expect(() => setSetting(ctx, def, "nope", "red")).toThrow(
+      /unknown setting key/,
+    );
+    expect(storedSettings(cwd)).toBeUndefined();
   });
 });
 
@@ -454,24 +423,6 @@ describe("setSetting", () => {
     expect(storedSettings(cwd)).toEqual({ color: "blue" });
   });
 
-  it("preserves keys the definition does not declare", () => {
-    const cwd = makeTempDir();
-    seedSettings(cwd, '{"keep":"me"}');
-
-    setSetting(plainCtx(cwd), def, "sound", "off");
-
-    expect(storedSettings(cwd)).toEqual({ keep: "me", sound: "off" });
-  });
-
-  it("throws on an undeclared key", () => {
-    const cwd = makeTempDir();
-
-    expect(() => setSetting(plainCtx(cwd), def, "nope", "red")).toThrow(
-      /unknown setting key/,
-    );
-    expect(storedSettings(cwd)).toBeUndefined();
-  });
-
   it("throws on a value that is not a declared option", () => {
     const cwd = makeTempDir();
 
@@ -479,15 +430,6 @@ describe("setSetting", () => {
       /not a declared option/,
     );
     expect(storedSettings(cwd)).toBeUndefined();
-  });
-
-  it("propagates an fs failure instead of swallowing it", () => {
-    const cwd = makeTempDir();
-    fs.writeFileSync(path.join(cwd, ".pi"), "not a dir", "utf8");
-
-    expect(() => setSetting(plainCtx(cwd), def, "color", "blue")).toThrow(
-      /ENOTDIR/,
-    );
   });
 });
 

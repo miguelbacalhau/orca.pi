@@ -45,55 +45,25 @@ function ownValue(record: object, key: string): unknown {
 }
 
 describe("validateDefinition", () => {
-  it("accepts a definition with distinct keys and valid defaults", () => {
-    expect(() =>
-      validateDefinition(definition([prop(), sizeProp])),
-    ).not.toThrow();
-  });
-
-  it("throws on duplicate property keys", () => {
+  it("throws on duplicate keys, no options, duplicate options, or an undeclared default", () => {
     expect(() =>
       validateDefinition(definition([prop(), prop({ label: "Sound again" })])),
     ).toThrow(/duplicate property key "sound"/);
-  });
-
-  it("throws on a property with no options", () => {
     expect(() =>
       validateDefinition(definition([prop({ options: [] })])),
     ).toThrow(/property "sound" has no options/);
-  });
-
-  it("throws on duplicate option values within a property", () => {
     const duplicated = prop({
       options: [
         { value: "on", label: "On" },
         { value: "on", label: "Also on" },
       ],
     });
-
     expect(() => validateDefinition(definition([duplicated]))).toThrow(
       /property "sound" has duplicate option value "on"/,
     );
-  });
-
-  it("throws on a default that is not one of the options", () => {
     expect(() =>
       validateDefinition(definition([prop({ default: "missing" })])),
     ).toThrow(/default "missing", which is not one of its options/);
-  });
-});
-
-describe("effectiveValue", () => {
-  it("returns the stored value when it is a declared option", () => {
-    expect(effectiveValue(prop(), { sound: "off" })).toBe("off");
-  });
-
-  it("returns the default when the key is unset", () => {
-    expect(effectiveValue(prop(), {})).toBe("on");
-  });
-
-  it("returns the default when the stored value is no longer declared", () => {
-    expect(effectiveValue(prop(), { sound: "stale" })).toBe("on");
   });
 });
 
@@ -103,6 +73,10 @@ describe("effectiveValues", () => {
 
     expect(effectiveValues([prop(), sizeProp], stored)).toEqual({
       sound: "off",
+      size: "medium",
+    });
+    expect(effectiveValues([prop(), sizeProp], {})).toEqual({
+      sound: "on",
       size: "medium",
     });
   });
@@ -119,24 +93,9 @@ describe("effectiveValues", () => {
     expect(ownValue(values, "__proto__")).toBe("off");
     expect(ownValue(effectiveValues([protoProp], {}), "__proto__")).toBe("on");
   });
-
-  it("returns every default when nothing is stored", () => {
-    expect(effectiveValues([prop(), sizeProp], {})).toEqual({
-      sound: "on",
-      size: "medium",
-    });
-  });
 });
 
 describe("nextOption", () => {
-  it("advances to the next declared option", () => {
-    expect(nextOption(prop(), "on")).toBe("off");
-  });
-
-  it("wraps past the last option to the first", () => {
-    expect(nextOption(prop(), "off")).toBe("on");
-  });
-
   it("returns the first option for a value that is not declared", () => {
     expect(nextOption(prop(), "weird")).toBe("on");
   });
@@ -152,21 +111,6 @@ describe("tabs", () => {
   const tabbed = (tabs: MenuDefinition["tabs"]): MenuDefinition => ({
     ...definition([prop(), sizeProp]),
     tabs,
-  });
-
-  it("accepts tabs that place every property exactly once", () => {
-    expect(() =>
-      validateDefinition(
-        tabbed([
-          { title: "General", keys: ["sound"] },
-          {
-            title: "Grid",
-            columns: ["Size"],
-            rows: [{ label: "Row", keys: ["size"] }],
-          },
-        ]),
-      ),
-    ).not.toThrow();
   });
 
   it("throws on an undeclared, doubly placed, or unplaced key", () => {

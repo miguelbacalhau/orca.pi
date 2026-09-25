@@ -141,21 +141,24 @@ describe("createPickerComponent", () => {
     picker.dispose?.();
   });
 
-  it("esc cancels during loading and blocks later resolution", async () => {
-    let resolve: ((v: PickItem[]) => void) | undefined;
-    const p = new Promise<PickItem[]>((r) => {
-      resolve = r;
-    });
-    const { picker, outcomes } = openPicker(false, p);
-    picker.handleInput?.(ESC);
-    expect(outcomes).toEqual([{ kind: "cancelled" }]);
-    resolve?.(items);
-    await tick();
-    expect(outcomes).toHaveLength(1);
-    picker.dispose?.();
-  });
-
-  it("esc cancels from the list", async () => {
+  it("esc cancels while loading, blocking a later resolution or rejection, and from the list", async () => {
+    for (const settle of ["resolve", "reject"] as const) {
+      let resolve: ((v: PickItem[]) => void) | undefined;
+      let reject: ((e: unknown) => void) | undefined;
+      const p = new Promise<PickItem[]>((r, rj) => {
+        resolve = r;
+        reject = rj;
+      });
+      const { picker, outcomes } = openPicker(false, p);
+      picker.handleInput?.(ESC);
+      expect(outcomes).toEqual([{ kind: "cancelled" }]);
+      if (settle === "resolve") resolve?.(items);
+      else reject?.(new Error("late"));
+      await tick();
+      expect(outcomes).toEqual([{ kind: "cancelled" }]);
+      picker.dispose?.();
+    }
+    // Loaded, esc cancels from the list too.
     const { picker, outcomes } = openPicker(false, Promise.resolve(items));
     await tick();
     picker.handleInput?.(ESC);
@@ -171,33 +174,12 @@ describe("createPickerComponent", () => {
     picker.dispose?.();
   });
 
-  it("ignores a rejection after cancel", async () => {
-    let reject: ((e: unknown) => void) | undefined;
-    const p = new Promise<PickItem[]>((_r, rj) => {
-      reject = rj;
-    });
-    const { picker, outcomes } = openPicker(false, p);
-    picker.handleInput?.(ESC);
-    reject?.(new Error("late"));
-    await tick();
-    expect(outcomes).toEqual([{ kind: "cancelled" }]);
-    picker.dispose?.();
-  });
-
   it("single-mode enter is a no-op on an empty filtered list", async () => {
     const { picker, outcomes } = openPicker(false, Promise.resolve(items));
     await tick();
     picker.handleInput?.("z");
     picker.handleInput?.(CR);
     expect(outcomes).toEqual([]);
-    picker.dispose?.();
-  });
-
-  it("tab is a no-op in single mode", async () => {
-    const { picker } = openPicker(false, Promise.resolve(items));
-    await tick();
-    picker.handleInput?.(TAB);
-    expect(picker.render(80).join("\n")).not.toContain("[ ]");
     picker.dispose?.();
   });
 });

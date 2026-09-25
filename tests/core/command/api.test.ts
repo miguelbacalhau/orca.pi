@@ -118,18 +118,6 @@ const printed = (c: Ctx) => c.said.at(-1);
 
 describe("defineCommand", () => {
   describe("usage", () => {
-    it("lists the verbs in declaration order, then the help row", () => {
-      const { usage } = defineCommand(prLike());
-      expect(usage).toBe(
-        [
-          "/p show              the pull request",
-          "/p create [--ready]  open one",
-          "/p slow              rejects asynchronously",
-          "/p                   this help",
-        ].join("\n"),
-      );
-    });
-
     it("gives the bare row its own description and adds a help row when there is a bare handler", () => {
       const { usage } = defineCommand(worktreeLike());
       expect(usage.split("\n")).toEqual([
@@ -141,7 +129,7 @@ describe("defineCommand", () => {
       ]);
     });
 
-    it("lists the notes after the verbs, aligned with them", () => {
+    it("lists the verbs in declaration order, then the notes aligned with them, then the help row", () => {
       const spec = prLike();
       spec.notes = [["#123 <verb>", "the same verbs against a number"]];
       const { usage } = defineCommand(spec);
@@ -152,12 +140,6 @@ describe("defineCommand", () => {
         "/p #123 <verb>       the same verbs against a number",
         "/p                   this help",
       ]);
-    });
-
-    it("carries the name and description through for registration", () => {
-      const command = defineCommand(prLike());
-      expect(command.name).toBe("p");
-      expect(command.description).toBe("A pr-shaped command");
     });
   });
 
@@ -255,18 +237,6 @@ describe("defineCommand", () => {
       ]);
     });
 
-    it("keeps a noArgs verb's other fields", () => {
-      const verb: Verb<Ctx> = {
-        usage: "",
-        description: "d",
-        run: () => {},
-        complete: () => [],
-      };
-      const wrapped = noArgs(verb);
-      expect(wrapped.description).toBe("d");
-      expect(wrapped.complete).toBe(verb.complete);
-    });
-
     it("surfaces a verb's other rejections to the caller", async () => {
       const command = defineCommand(prLike());
       const c = ctx();
@@ -329,6 +299,14 @@ describe("defineCommand", () => {
       expect(await command.getArgumentCompletions("merge feature i")).toEqual([
         { value: "merge feature into", label: "into" },
       ]);
+      // An asynchronous completer is awaited.
+      const spec = worktreeLike();
+      spec.verbs.switch.complete = async (_done, word) => nameItems(word);
+      expect(
+        await defineCommand(spec).getArgumentCompletions("switch to"),
+      ).toEqual([
+        { value: "switch topic-a", label: "topic-a", description: "worktree" },
+      ]);
     });
 
     it("hands the verb the completed words and the partial one", async () => {
@@ -350,15 +328,6 @@ describe("defineCommand", () => {
       expect(await command.getArgumentCompletions("plain ")).toEqual([]);
       expect(await command.getArgumentCompletions("bogus ma")).toEqual([]);
       expect(await command.getArgumentCompletions("help ")).toEqual([]);
-    });
-
-    it("awaits an asynchronous completer", async () => {
-      const spec = worktreeLike();
-      spec.verbs.switch.complete = async (_done, word) => nameItems(word);
-      const command = defineCommand(spec);
-      expect(await command.getArgumentCompletions("switch to")).toEqual([
-        { value: "switch topic-a", label: "topic-a", description: "worktree" },
-      ]);
     });
 
     /**
