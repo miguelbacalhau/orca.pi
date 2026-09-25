@@ -79,6 +79,14 @@ function wired(initial: SessionEntry[] = []) {
         content: [{ type: "text", text: "contents" }],
         isError,
       }) as Promise<{ content?: unknown[] } | undefined>,
+    bash: (command: string, isError = false) =>
+      emit("tool_result", {
+        toolCallId: command,
+        toolName: "bash",
+        input: { command },
+        content: [{ type: "text", text: "output" }],
+        isError,
+      }) as Promise<{ content?: unknown[] } | undefined>,
     emit,
   };
 }
@@ -197,8 +205,48 @@ describe("rules wiring", () => {
     expect(await result("read", "src/a.ts", true)).toBeUndefined();
     expect(await result("read", "README.md")).toBeUndefined();
     expect(await result("read", join(dir, "src", "a.ts"))).toBeUndefined();
-    expect(await result("bash", "src/a.ts")).toBeUndefined();
+    expect(await result("grep", "src/a.ts")).toBeUndefined();
     expect(await result("read", "src/a.ts")).toBeDefined();
+  });
+
+  it("attaches a scoped rule to a bash command that names a matching file", async () => {
+    const { start, bash } = wired();
+    await start();
+
+    expect(await bash("sed -n 1,40p src/a.ts")).toEqual({
+      content: [
+        { type: "text", text: "output" },
+        { type: "text", text: tsSentinel() },
+      ],
+    });
+    expect(await bash("cat src/b.ts")).toBeUndefined();
+  });
+
+  it("follows cd, and attaches even when the bash command failed", async () => {
+    const { start, bash } = wired();
+    await start();
+    expect(
+      await bash("cd src && sed -i 's/x/y/' a.ts && false", true),
+    ).toBeDefined();
+  });
+
+  it("leaves a bash command alone when it names no existing matching file", async () => {
+    const { start, bash } = wired();
+    await start();
+    expect(await bash("ls src && cat README.md")).toBeUndefined();
+    expect(await bash("cat src/missing.ts")).toBeUndefined();
+    expect(await bash("for f in a b; do cat src/$f.ts; done")).toBeUndefined();
+  });
+
+  it("attaches every rule a bash command's files match, each once", async () => {
+    const { start, bash } = wired();
+    await start();
+    await file(join(repo, "docs", "guide.md"), "");
+
+    const sentinel = `<!-- pi-rules: ${JSON.stringify([join(rulesDir, "docs.md"), join(rulesDir, "ts.md")])} -->\n`;
+    expect(await bash("cat src/a.ts docs/guide.md src/b.ts")).toMatchObject({
+      content: [{}, { text: expect.stringContaining(sentinel) }],
+    });
   });
 
   it("does not re-inject a rule the session context already carries", async () => {

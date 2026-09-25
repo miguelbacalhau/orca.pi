@@ -4,6 +4,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { bashPaths, existingFiles } from "./bash.ts";
 import { discoverRules } from "./discover.ts";
 import { canonicalPath, matchingGlob, resolveToolPath } from "./match.ts";
 import type { Rule } from "./parse.ts";
@@ -15,7 +16,7 @@ import {
 } from "./render.ts";
 
 /** The built-in tools whose `path` names one file the model is working on. */
-const TRIGGERS = new Set(["read", "edit", "write"]);
+const FILE_TOOLS = new Set(["read", "edit", "write"]);
 
 interface ContentBlock {
   type: string;
@@ -61,6 +62,30 @@ function rebuildInjected(entries: SessionEntry[]): Set<string> {
   return injected;
 }
 
+/**
+ * The canonical files a tool result touched. A file tool names one, and only
+ * when it succeeded. A bash command names whatever existing files its words
+ * do, even when it failed: `sed -i … && make` edits the file before `make`
+ * fails the call.
+ */
+async function touchedFiles(
+  toolName: string,
+  input: Record<string, unknown>,
+  isError: boolean,
+  cwd: string,
+): Promise<string[]> {
+  if (toolName === "bash") {
+    const command = input.command;
+    return typeof command === "string"
+      ? existingFiles(bashPaths(command, cwd))
+      : [];
+  }
+  if (isError || !FILE_TOOLS.has(toolName)) return [];
+  const path = input.path ?? input.file_path;
+  if (typeof path !== "string") return [];
+  return [await canonicalPath(resolveToolPath(path, cwd))];
+}
+
 /** The git worktree top-level, or `cwd` outside git. */
 async function worktreeTop(pi: ExtensionAPI, cwd: string): Promise<string> {
   try {
@@ -82,8 +107,9 @@ async function worktreeTop(pi: ExtensionAPI, cwd: string): Promise<string> {
  *
  * A rule without `paths` frontmatter is appended to every prompt's system
  * prompt. A rule with `paths` is attached to the result of the first `read`,
- * `edit`, or `write` of a matching file, so it lands in the same turn, before
- * the model acts on the file. The session log is the durable record of which
+ * `edit`, or `write` of a matching file, or of a `bash` command whose words
+ * name one (`cat`, `sed -i`, `python3 -c "open('…')"`), so it lands in the same
+ * turn, before the model acts on the file. The session log is the durable record of which
  * scoped rules the model has: `session_start`, `session_compact`, and
  * `session_tree` rebuild it from the context entries, so a rule compacted or
  * navigated away attaches again on the next matching file.
@@ -125,20 +151,26 @@ export default function rulesExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    if (event.isError || !TRIGGERS.has(event.toolName)) return undefined;
-    const input = event.input.path ?? event.input.file_path;
-    if (typeof input !== "string" || scoped.length === 0) return undefined;
-    const file = await canonicalPath(resolveToolPath(input, ctx.cwd));
+    if (scoped.length === 0) return undefined;
+    const files = await touchedFiles(
+      event.toolName,
+      event.input,
+      event.isError,
+      ctx.cwd,
+    );
     // No await between the check and the claim: sibling calls' handlers
     // interleave in parallel tool mode, and two matching reads must not both
     // attach a rule.
     const matches: Match[] = [];
     for (const rule of scoped) {
       if (injected.has(rule.path)) continue;
-      const glob = matchingGlob(rule, file);
-      if (glob === undefined) continue;
-      injected.add(rule.path);
-      matches.push({ rule, glob });
+      for (const file of files) {
+        const glob = matchingGlob(rule, file);
+        if (glob === undefined) continue;
+        injected.add(rule.path);
+        matches.push({ rule, glob });
+        break;
+      }
     }
     if (matches.length === 0) return undefined;
     return {
