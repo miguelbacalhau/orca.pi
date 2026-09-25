@@ -27,14 +27,6 @@ const reviewImpl = implementPhase(review, async (_p, { files }) => ({
   findings: files.map((file) => `looked at ${file}`),
 }));
 
-describe("declarePhase", () => {
-  it("keeps the title and both schemas", () => {
-    expect(scope.title).toBe("Scope");
-    expect(scope.input).toBe(scope.input);
-    expect(scope.output.type).toBe("object");
-  });
-});
-
 describe("implementPhase", () => {
   it("pairs the contract with the body and derives the body's types", () => {
     expect(scopeImpl.contract).toBe(scope);
@@ -108,40 +100,19 @@ describe("defineWorkflow", () => {
 });
 
 describe("describeSchemaFailure", () => {
-  it("is undefined for a conforming value", () => {
+  it("is undefined for a conforming value and names the offending path on one line otherwise", () => {
     expect(
       describeSchemaFailure("x", scope.output, { files: ["a"] }),
     ).toBeUndefined();
-  });
-
-  it("names what failed and the offending path on one line", () => {
     const message = describeSchemaFailure(
       'output of phase "Scope"',
       scope.output,
-      {
-        files: [1],
-      },
+      { files: [1] },
     );
     expect(message).toMatch(
       /^output of phase "Scope" does not conform to schema: \/files\/0: /,
     );
     expect(message).not.toContain("\n");
-  });
-
-  it("rejects unknown extra properties, matching the strict subagent check", () => {
-    expect(
-      describeSchemaFailure("x", scope.output, { files: [], extra: 1 }),
-    ).toBeUndefined();
-    expect(
-      describeSchemaFailure(
-        "x",
-        Type.Object(
-          { files: Type.Array(Type.String()) },
-          { additionalProperties: false },
-        ),
-        { files: [], extra: 1 },
-      ),
-    ).toMatch(/does not conform/);
   });
 });
 

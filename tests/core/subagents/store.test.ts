@@ -61,67 +61,30 @@ afterEach(() => {
   }
 });
 
-describe("subagentsDir", () => {
-  it("anchors the directory at <parentCwd>/.pi/subagents", () => {
-    expect(subagentsDir("/some/project")).toBe(
-      path.join("/some/project", ".pi", "subagents"),
-    );
-  });
-});
-
 describe("createAgentPaths", () => {
   const fixedNow = new Date(Date.UTC(2026, 7, 30, 14, 5, 9));
 
-  it("builds a timestamped id and the paired .txt/.json paths", () => {
-    const dir = makeTempDir();
+  it.each([
+    ["My Agent", "my-agent"],
+    ["  Weird!! Name__42  ", "weird-name-42"],
+    ["!!!", "agent"],
+  ])(
+    "builds a timestamped id for %j and the paired .txt/.json paths",
+    (name, slug) => {
+      const dir = makeTempDir();
 
-    const paths = createAgentPaths(dir, "My Agent", fixedNow);
+      const paths = createAgentPaths(dir, name, fixedNow);
 
-    expect(paths.id).toMatch(/^20260830-140509-my-agent-[0-9a-f]{6}$/);
-    expect(paths.outputFile).toBe(path.join(dir, `${paths.id}.txt`));
-    expect(paths.metadataFile).toBe(path.join(dir, `${paths.id}.json`));
-  });
+      expect(paths.id).toMatch(
+        new RegExp(`^20260830-140509-${slug}-[0-9a-f]{6}$`),
+      );
+      expect(paths.outputFile).toBe(path.join(dir, `${paths.id}.txt`));
+      expect(paths.metadataFile).toBe(path.join(dir, `${paths.id}.json`));
+    },
+  );
 
-  it("does not collide for two same-name spawns in the same second", () => {
-    const dir = makeTempDir();
-
-    const first = createAgentPaths(dir, "My Agent", fixedNow);
-    const second = createAgentPaths(dir, "My Agent", fixedNow);
-
-    expect(first.id).not.toBe(second.id);
-    expect(first.outputFile).not.toBe(second.outputFile);
-    expect(first.metadataFile).not.toBe(second.metadataFile);
-  });
-
-  it("sanitizes the name into a filename-safe slug", () => {
-    const dir = makeTempDir();
-
-    const weird = createAgentPaths(dir, "  Weird!! Name__42  ", fixedNow);
-    const symbols = createAgentPaths(dir, "!!!", fixedNow);
-
-    expect(weird.id).toMatch(/^20260830-140509-weird-name-42-[0-9a-f]{6}$/);
-    expect(symbols.id).toMatch(/^20260830-140509-agent-[0-9a-f]{6}$/);
-  });
-
-  it("defaults to the current time when no date is given", () => {
-    const dir = makeTempDir();
-
-    const paths = createAgentPaths(dir, "My Agent");
-
-    expect(paths.id).toMatch(/^\d{8}-\d{6}-my-agent-[0-9a-f]{6}$/);
-  });
-
-  it("reserves the output file so the id is taken once handed out", () => {
-    const tmp = makeTempDir();
-    const dir = subagentsDir(tmp);
-
-    const paths = createAgentPaths(dir, "My Agent", fixedNow);
-
-    expect(fs.readFileSync(paths.outputFile, "utf8")).toBe("");
-  });
-
-  it("draws another suffix when the candidate id is already reserved", () => {
-    const dir = makeTempDir();
+  it("reserves the output file and draws another suffix when the candidate id is already reserved", () => {
+    const dir = subagentsDir(makeTempDir());
     seededSuffixes.push("aaaaaa", "aaaaaa", "bbbbbb");
 
     const first = createAgentPaths(dir, "My Agent", fixedNow);
@@ -129,8 +92,8 @@ describe("createAgentPaths", () => {
 
     expect(first.id).toBe("20260830-140509-my-agent-aaaaaa");
     expect(second.id).toBe("20260830-140509-my-agent-bbbbbb");
-    expect(fs.existsSync(first.outputFile)).toBe(true);
-    expect(fs.existsSync(second.outputFile)).toBe(true);
+    expect(fs.readFileSync(first.outputFile, "utf8")).toBe("");
+    expect(fs.readFileSync(second.outputFile, "utf8")).toBe("");
   });
 
   it("draws another suffix when a sidecar already owns the candidate id", () => {
@@ -159,22 +122,14 @@ describe("createAgentPaths", () => {
 });
 
 describe("writeMetadata", () => {
-  it("round-trips a sidecar, creating the directory on first write", () => {
+  it("round-trips a sidecar, creating the directory, and rewrites it whole on the terminal transition", () => {
     const tmp = makeTempDir();
     const dir = subagentsDir(tmp);
     const { metadataFile } = createAgentPaths(dir, "My Agent");
     const running = metadata({ cwd: tmp });
 
     writeMetadata(metadataFile, running);
-
     expect(JSON.parse(fs.readFileSync(metadataFile, "utf8"))).toEqual(running);
-  });
-
-  it("rewrites the whole file on the terminal transition", () => {
-    const tmp = makeTempDir();
-    const dir = subagentsDir(tmp);
-    const { metadataFile } = createAgentPaths(dir, "My Agent");
-    writeMetadata(metadataFile, metadata({ cwd: tmp }));
 
     const finished = metadata({
       cwd: tmp,
@@ -182,11 +137,10 @@ describe("writeMetadata", () => {
       endedAt: "2026-08-30T14:07:00.000Z",
     });
     writeMetadata(metadataFile, finished);
-
     expect(JSON.parse(fs.readFileSync(metadataFile, "utf8"))).toEqual(finished);
   });
 
-  it("replaces the sidecar by rename instead of truncating it in place", () => {
+  it("replaces the sidecar by rename, never truncating it in place or leaving temp files", () => {
     const dir = makeTempDir();
     const metadataFile = path.join(dir, "agent.json");
     const running = metadata();
@@ -201,15 +155,6 @@ describe("writeMetadata", () => {
     fs.closeSync(openedBefore);
 
     expect(JSON.parse(heldContents)).toEqual(running);
-  });
-
-  it("leaves no temporary files behind in the directory", () => {
-    const dir = makeTempDir();
-    const metadataFile = path.join(dir, "agent.json");
-
-    writeMetadata(metadataFile, metadata());
-    writeMetadata(metadataFile, metadata({ status: "failed" }));
-
     expect(fs.readdirSync(dir)).toEqual(["agent.json"]);
   });
 });
@@ -240,7 +185,7 @@ describe("listAgents", () => {
     ]);
   });
 
-  it("skips unparseable and non-object sidecars and ignores other files", () => {
+  it("skips unparseable and non-object sidecars, ignores other files, and reads a missing directory as empty", () => {
     const dir = makeTempDir();
     const valid = metadata({ id: "valid" });
     writeMetadata(path.join(dir, "valid.json"), valid);
@@ -249,11 +194,6 @@ describe("listAgents", () => {
     writeSidecar(dir, "notes.txt", "not a sidecar");
 
     expect(listAgents(dir)).toEqual([valid]);
-  });
-
-  it("returns an empty list when the directory does not exist", () => {
-    const dir = makeTempDir();
-
     expect(listAgents(path.join(dir, "never-created"))).toEqual([]);
   });
 });

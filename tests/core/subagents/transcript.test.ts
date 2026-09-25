@@ -63,7 +63,7 @@ const update = (type: string) => (event: Record<string, unknown>) =>
 describe("transcript reduction of a recorded run", () => {
   const events = fixture("tools");
 
-  it("orders messages with each tool call right after its message", () => {
+  it("reduces the run to ordered, settled entries with full content, results, and the prompt's size", () => {
     const { transcript } = reduce(events);
     expect(kinds(transcript.entries)).toEqual([
       "user",
@@ -74,29 +74,26 @@ describe("transcript reduction of a recorded run", () => {
       "tool:edit",
       "assistant",
     ]);
-    expect(assistants(transcript.entries).every((e) => !e.streaming)).toBe(
-      true,
-    );
-  });
+    expect(transcript.entries[0]).toMatchObject({
+      kind: "user",
+      text: "Please edit notes.txt",
+      bytes: 21,
+      lines: 1,
+    });
 
-  it("keeps the final message content, thinking included", () => {
-    const { transcript } = reduce(events);
-    const [first, , last] = assistants(transcript.entries);
-    expect(first?.message.content.map((block) => block.type)).toEqual([
+    const replies = assistants(transcript.entries);
+    expect(replies.every((e) => !e.streaming)).toBe(true);
+    expect(replies[0]?.message.content.map((block) => block.type)).toEqual([
       "thinking",
       "text",
       "toolCall",
       "toolCall",
     ]);
-    expect(last?.message.content).toEqual([
+    expect(replies[2]?.message.content).toEqual([
       { type: "text", text: "Done: **edited** the file.\n\n- one\n- two" },
     ]);
-  });
 
-  it("settles every tool with its result and complete arguments", () => {
-    const { transcript } = reduce(events);
-    const read = tool(transcript.entries, "read");
-    expect(read).toMatchObject({
+    expect(tool(transcript.entries, "read")).toMatchObject({
       args: { path: "notes.txt" },
       argsComplete: true,
       started: true,
@@ -109,8 +106,7 @@ describe("transcript reduction of a recorded run", () => {
     expect(tool(transcript.entries, "bash").result?.content).toEqual([
       { type: "text", text: "one\ntwo\n" },
     ]);
-    const edit = tool(transcript.entries, "edit");
-    expect(edit.result?.details).toEqual({
+    expect(tool(transcript.entries, "edit").result?.details).toEqual({
       diff: "-1 hello world\n+1 hello — ✓ world",
       firstChangedLine: 1,
     });
@@ -228,16 +224,6 @@ describe("transcript reduction of a recorded run", () => {
     expect(open?.rev).toBeGreaterThan(before);
     expect(reducer.transcript.rev).toBe(open?.rev);
     expect(user?.rev).toBe(userRev);
-  });
-
-  it("collapses nothing but records a user prompt's size", () => {
-    const { transcript } = reduce(events);
-    expect(transcript.entries[0]).toMatchObject({
-      kind: "user",
-      text: "Please edit notes.txt",
-      bytes: 21,
-      lines: 1,
-    });
   });
 });
 
@@ -404,24 +390,19 @@ describe("transcript events it ignores", () => {
     expect(reducer.transcript.entries).toEqual([]);
     expect(reducer.transcript.rev).toBe(0);
   });
-
-  it("skips malformed and blank lines in the stream", () => {
-    const reader = createJsonlReader();
-    const events = [
-      ...reader.feed('{"type":"agent_start"}\n\n{not json\n{"type":"tu'),
-      ...reader.feed('rn_start"}\r\n'),
-      ...reader.flush(),
-    ];
-    expect(events).toEqual([{ type: "agent_start" }, { type: "turn_start" }]);
-  });
 });
 
 describe("transcript retention budget", () => {
-  it("caps each result text block, keeping bash's tail and others' head", () => {
+  it("caps each result text block, keeping bash's tail and others' head, and drops images", () => {
     const big = `${"a".repeat(TEXT_CAP)}${"z".repeat(100)}`;
     const read = capResult(
       "read",
-      { content: [{ type: "text", text: big }] },
+      {
+        content: [
+          { type: "image", data: "AAAA", mimeType: "image/jpeg" },
+          { type: "text", text: big },
+        ],
+      },
       false,
     );
     const bash = capResult(
@@ -429,24 +410,11 @@ describe("transcript retention budget", () => {
       { content: [{ type: "text", text: big }] },
       false,
     );
+    expect(read.content).toHaveLength(1);
     expect(read.content[0]?.text.startsWith("aaa")).toBe(true);
     expect(read.content[0]?.text).toMatch(/truncated, 32 KB total/);
     expect(bash.content[0]?.text.endsWith("zzz")).toBe(true);
     expect(read.content[0]?.text.length).toBeLessThan(TEXT_CAP + 100);
-  });
-
-  it("drops image blocks", () => {
-    const result = capResult(
-      "read",
-      {
-        content: [
-          { type: "image", data: "AAAA", mimeType: "image/jpeg" },
-          { type: "text", text: "caption" },
-        ],
-      },
-      false,
-    );
-    expect(result.content).toEqual([{ type: "text", text: "caption" }]);
   });
 
   it("whitelists details per built-in tool", () => {

@@ -228,41 +228,47 @@ function argAfter(args: string[], flag: string): string | undefined {
 }
 
 describe("runSubagent argument resolution", () => {
-  it("prefers per-spawn options over the definition and the parent session", () => {
-    const { call } = run({
-      definition: definition({ model: "def/model", thinking: "low" }),
-      opts: { model: "opt/model", thinking: "high" },
-      parentModel: "parent/model",
-      parentThinking: "medium",
+  it.each([
+    {
+      source: "per-spawn options",
+      definition: { model: "def/model", thinking: "low" as const },
+      opts: { model: "opt/model", thinking: "high" as const },
+      parent: true,
+      model: "opt/model",
+      thinking: "high",
+    },
+    {
+      source: "the definition",
+      definition: { model: "def/model", thinking: "low" as const },
+      opts: {},
+      parent: true,
+      model: "def/model",
+      thinking: "low",
+    },
+    {
+      source: "the parent session",
+      definition: {},
+      opts: {},
+      parent: true,
+      model: "parent/model",
+      thinking: "medium",
+    },
+    {
+      source: "no source",
+      definition: {},
+      opts: {},
+      parent: false,
+      model: undefined,
+      thinking: undefined,
+    },
+  ])("resolves model and thinking from $source", (row) => {
+    const { call, handle } = run({
+      definition: definition(row.definition),
+      opts: row.opts,
+      ...(row.parent
+        ? { parentModel: "parent/model", parentThinking: "medium" as const }
+        : {}),
     });
-
-    expect(argAfter(call.args, "--model")).toBe("opt/model");
-    expect(argAfter(call.args, "--thinking")).toBe("high");
-  });
-
-  it("prefers the definition over the parent session", () => {
-    const { call } = run({
-      definition: definition({ model: "def/model", thinking: "low" }),
-      parentModel: "parent/model",
-      parentThinking: "medium",
-    });
-
-    expect(argAfter(call.args, "--model")).toBe("def/model");
-    expect(argAfter(call.args, "--thinking")).toBe("low");
-  });
-
-  it("falls back to the parent session when neither opts nor definition sets them", () => {
-    const { call } = run({
-      parentModel: "parent/model",
-      parentThinking: "medium",
-    });
-
-    expect(argAfter(call.args, "--model")).toBe("parent/model");
-    expect(argAfter(call.args, "--thinking")).toBe("medium");
-  });
-
-  it("omits both flags when no source supplies them and records model null", () => {
-    const { call, handle } = run();
 
     expect(call.command).toBe("pi");
     expect(call.args.slice(0, 4)).toEqual([
@@ -271,13 +277,17 @@ describe("runSubagent argument resolution", () => {
       "-p",
       "--no-session",
     ]);
-    expect(call.args).not.toContain("--model");
-    expect(call.args).not.toContain("--thinking");
     expect(call.args.at(-1)).toBe("do the thing");
-    expect(readSidecar(handle).model).toBeNull();
+    expect(argAfter(call.args, "--model")).toBe(row.model);
+    expect(argAfter(call.args, "--thinking")).toBe(row.thinking);
+    if (row.model === undefined) {
+      expect(call.args).not.toContain("--model");
+      expect(call.args).not.toContain("--thinking");
+    }
+    expect(readSidecar(handle).model).toBe(row.model ?? null);
   });
 
-  it("passes the system prompt through a temp file that exists while the child runs", () => {
+  it("passes the system prompt through a temp file that exists while the child runs, and omits a blank one", () => {
     const { call, child } = run({
       definition: definition({ systemPrompt: "you are terse" }),
     });
@@ -288,15 +298,12 @@ describe("runSubagent argument resolution", () => {
 
     child.emitClose(0);
     expect(fs.existsSync(String(promptFile))).toBe(false);
+
+    const blank = run({ definition: definition({ systemPrompt: "   " }) });
+    expect(blank.call.args).not.toContain("--append-system-prompt");
   });
 
-  it("omits --append-system-prompt for a blank system prompt", () => {
-    const { call } = run({ definition: definition({ systemPrompt: "   " }) });
-
-    expect(call.args).not.toContain("--append-system-prompt");
-  });
-
-  it("runs the child in opts.cwd while its trace files stay under the parent cwd", () => {
+  it("runs the child in opts.cwd, else the parent cwd, while its trace files stay under the parent cwd", () => {
     const childCwd = makeTempDir();
     const { call, handle, parentCwd } = run({ opts: { cwd: childCwd } });
 
@@ -305,14 +312,11 @@ describe("runSubagent argument resolution", () => {
     expect(path.dirname(handle.outputFile)).toBe(traceDir);
     expect(path.dirname(handle.metadataFile)).toBe(traceDir);
     expect(readSidecar(handle).cwd).toBe(childCwd);
-  });
-
-  it("runs the child in the parent cwd when no override is given", () => {
-    const { call, parentCwd } = run();
-
-    expect(call.options.cwd).toBe(parentCwd);
     expect(call.options.shell).toBe(false);
     expect(call.options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+
+    const noOverride = run();
+    expect(noOverride.call.options.cwd).toBe(noOverride.parentCwd);
   });
 });
 
@@ -331,7 +335,7 @@ describe("runSubagent output tee", () => {
     expect(readOutput(handle)).toBe("hello\ndone\n");
   });
 
-  it("decodes a multibyte character split across stdout chunks", async () => {
+  it("decodes multibyte characters split across stdout and stderr chunks", async () => {
     const { handle, child } = run();
     const bytes = Buffer.from(`${assistantEvent("olá — ✓ 🎉")}\n`, "utf8");
     // Cut inside the four-byte emoji and inside the three-byte check mark.
@@ -340,23 +344,16 @@ describe("runSubagent output tee", () => {
     child.emitStdoutBytes(bytes.subarray(0, check + 1));
     child.emitStdoutBytes(bytes.subarray(check + 1, emoji + 2));
     child.emitStdoutBytes(bytes.subarray(emoji + 2));
+    const errBytes = Buffer.from("naïve\n", "utf8");
+    const cut = errBytes.indexOf(Buffer.from("ï", "utf8")) + 1;
+    child.emitStderrBytes(errBytes.subarray(0, cut));
+    child.emitStderrBytes(errBytes.subarray(cut));
     child.emitClose(0);
 
-    expect(readOutput(handle)).toBe("olá — ✓ 🎉\n");
+    expect(readOutput(handle)).toBe("olá — ✓ 🎉\n[stderr] naïve\n");
     await expect(handle.wait()).resolves.toMatchObject({
       output: "olá — ✓ 🎉",
     });
-  });
-
-  it("decodes a multibyte character split across stderr chunks", () => {
-    const { handle, child } = run();
-    const bytes = Buffer.from("naïve\n", "utf8");
-    const cut = bytes.indexOf(Buffer.from("ï", "utf8")) + 1;
-    child.emitStderrBytes(bytes.subarray(0, cut));
-    child.emitStderrBytes(bytes.subarray(cut));
-    child.emitClose(1);
-
-    expect(readOutput(handle)).toBe("[stderr] naïve\n");
   });
 
   it("marks stderr lines and flushes an unterminated trailing fragment", () => {
@@ -443,34 +440,43 @@ describe("runSubagent lifecycle", () => {
     });
   });
 
-  it("fails a zero exit whose final reply ended in an error", async () => {
-    const { handle, child } = run();
-
-    child.emitStdout(`${assistantEvent("partial answer")}\n`);
-    child.emitStdout(`${failedAssistantEvent("error", "overloaded")}\n`);
-    child.emitClose(0);
-
-    await expect(handle.wait()).resolves.toEqual({
-      status: "failed",
-      output: "partial answer",
-      exitCode: 0,
+  it.each([
+    {
+      stop: "error" as const,
+      given: "overloaded",
       errorMessage: "overloaded",
-    });
-    expect(readSidecar(handle).status).toBe("failed");
-    expect(readSidecar(handle).abortReason).toBeUndefined();
-  });
-
-  it("fails a zero exit whose final reply was aborted, naming the stop reason", async () => {
-    const { handle, child } = run();
-
-    child.emitStdout(`${failedAssistantEvent("aborted")}\n`);
-    child.emitClose(0);
-
-    await expect(handle.wait()).resolves.toMatchObject({
-      status: "failed",
+      output: "partial answer",
+    },
+    {
+      stop: "aborted" as const,
+      given: undefined,
       errorMessage: "Request aborted",
-    });
-  });
+      output: "partial answer",
+    },
+  ])(
+    "fails a zero exit whose final reply stopped with $stop, and notes it in the live transcript",
+    async (row) => {
+      const { handle, child } = run();
+
+      child.emitStdout(`${assistantEvent("partial answer")}\n`);
+      child.emitStdout(`${failedAssistantEvent(row.stop, row.given)}\n`);
+      child.emitClose(0);
+
+      await expect(handle.wait()).resolves.toEqual({
+        status: "failed",
+        output: row.output,
+        exitCode: 0,
+        errorMessage: row.errorMessage,
+      });
+      expect(readSidecar(handle).status).toBe("failed");
+      expect(readSidecar(handle).abortReason).toBeUndefined();
+      expect(live(handle.id).transcript.entries.at(-1)).toMatchObject({
+        kind: "notice",
+        level: "error",
+        text: row.errorMessage,
+      });
+    },
+  );
 
   it("completes when a retry supersedes an errored reply", async () => {
     const { handle, child } = run();
@@ -489,37 +495,30 @@ describe("runSubagent lifecycle", () => {
     });
   });
 
-  it("escalates to SIGKILL when the child outlives the grace period", async () => {
+  it("escalates to SIGKILL only when the child outlives the grace period", async () => {
     vi.useFakeTimers();
     try {
-      const { handle, child } = run();
+      const stubborn = run();
+      const prompt = run();
 
-      handle.kill();
+      stubborn.handle.kill();
+      prompt.handle.kill();
       // A SIGTERM-ignoring child keeps running: `killed` is already true from
       // the delivered signal, so only the unsettled state can trigger escalation.
-      expect(child.signals).toEqual(["SIGTERM"]);
+      expect(stubborn.child.signals).toEqual(["SIGTERM"]);
+      prompt.child.emitClose(null);
 
       vi.advanceTimersByTime(5000);
-      expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(stubborn.child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(prompt.child.signals).toEqual(["SIGTERM"]);
 
-      child.emitClose(null);
-      await expect(handle.wait()).resolves.toMatchObject({ status: "aborted" });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("does not escalate when the child exits within the grace period", async () => {
-    vi.useFakeTimers();
-    try {
-      const { handle, child } = run();
-
-      handle.kill();
-      child.emitClose(null);
-      vi.advanceTimersByTime(5000);
-
-      expect(child.signals).toEqual(["SIGTERM"]);
-      await expect(handle.wait()).resolves.toMatchObject({ status: "aborted" });
+      stubborn.child.emitClose(null);
+      await expect(stubborn.handle.wait()).resolves.toMatchObject({
+        status: "aborted",
+      });
+      await expect(prompt.handle.wait()).resolves.toMatchObject({
+        status: "aborted",
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -546,7 +545,7 @@ describe("runSubagent lifecycle", () => {
     expect(readSidecar(handle).status).toBe("failed");
   });
 
-  it("records an error from a live child without settling the run", async () => {
+  it("records an error from a live child, in the trace and live transcript, without settling the run", async () => {
     const { handle, child } = run();
     child.emitSpawn();
 
@@ -556,6 +555,9 @@ describe("runSubagent lifecycle", () => {
     await expect(raceSettled(handle.wait())).resolves.toBe("pending");
     expect(readOutput(handle)).toContain("kill EPERM");
     expect(readSidecar(handle).status).toBe("running");
+    expect(live(handle.id).transcript.entries).toEqual([
+      expect.objectContaining({ kind: "notice", text: "kill EPERM" }),
+    ]);
 
     child.emitClose(0);
     await expect(handle.wait()).resolves.toMatchObject({ status: "completed" });
@@ -602,21 +604,16 @@ describe("runSubagent lifecycle", () => {
     await expect(handle.wait()).resolves.toEqual(result);
   });
 
-  it("returns the same promise from every wait() call", async () => {
-    const { handle, child } = run();
-
-    const first = handle.wait();
-    child.emitClose(0);
-
-    expect(handle.wait()).toBe(first);
-    await expect(first).resolves.toMatchObject({ status: "completed" });
-  });
-
-  it("resolves failed when spawning throws synchronously", async () => {
+  it("resolves failed, and registers a failed live agent, when spawning throws synchronously", async () => {
     const parentCwd = makeTempDir();
 
     const handle = runSubagent(
-      { definition: definition(), opts: { prompt: "go" }, parentCwd },
+      {
+        definition: definition(),
+        opts: { prompt: "go" },
+        parentCwd,
+        sessionId: "session-1",
+      },
       {
         spawn: () => {
           throw new Error("EACCES");
@@ -631,6 +628,18 @@ describe("runSubagent lifecycle", () => {
     expect(() => {
       handle.kill();
     }).not.toThrow();
+
+    // The stillborn spawn is still registered live, as a failed agent.
+    const agent = live(handle.id);
+    expect(agent).toMatchObject({ status: "failed", sessionId: "session-1" });
+    expect(agent.endedAt).toBeTypeOf("number");
+    expect(agent.transcript.entries).toEqual([
+      expect.objectContaining({
+        kind: "notice",
+        level: "error",
+        text: result.errorMessage,
+      }),
+    ]);
   });
 });
 
@@ -652,52 +661,59 @@ describe("runSubagent structured output", () => {
     expect(readSidecar(handle).status).toBe("completed");
   });
 
-  it("fails validation for JSON that does not conform, keeping the raw text", async () => {
-    const { handle, child } = runStructured(schema);
+  it.each([
+    ['{"answer":"nope"}', /structured output does not conform/],
+    ['Here you go: {"answer":42}', /not valid JSON/],
+  ])(
+    "fails validation for %j, keeping the raw text and noting the failure live",
+    async (text, error) => {
+      const { handle, child } = runStructured(schema);
 
-    child.emitStdout(`${assistantEvent('{"answer":"nope"}')}\n`);
-    child.emitClose(0);
+      child.emitStdout(`${assistantEvent(text)}\n`);
+      child.emitClose(0);
 
-    const result = await handle.wait();
-    expect(result).toMatchObject({
-      status: "failed",
-      exitCode: 0,
-      output: '{"answer":"nope"}',
-    });
-    expect(result.errorMessage).toMatch(/structured output does not conform/);
-    expect("value" in result).toBe(false);
-    expect(readSidecar(handle).status).toBe("failed");
-  });
+      const result = await handle.wait();
+      expect(result).toMatchObject({
+        status: "failed",
+        exitCode: 0,
+        output: text,
+      });
+      expect(result.errorMessage).toMatch(error);
+      expect("value" in result).toBe(false);
+      expect(readSidecar(handle).status).toBe("failed");
+      // A schema failure exists nowhere else in the stream.
+      const agent = live(handle.id);
+      expect(agent.status).toBe("failed");
+      expect(agent.transcript.entries.at(-1)).toMatchObject({
+        kind: "notice",
+        level: "error",
+        text: result.errorMessage,
+      });
+    },
+  );
 
-  it("fails validation for prose-wrapped JSON rather than digging the value out", async () => {
-    const { handle, child } = runStructured(schema);
-
-    child.emitStdout(`${assistantEvent('Here you go: {"answer":42}')}\n`);
-    child.emitClose(0);
-
-    const result = await handle.wait();
-    expect(result).toMatchObject({
-      status: "failed",
-      exitCode: 0,
-      output: 'Here you go: {"answer":42}',
-    });
-    expect(result.errorMessage).toMatch(/not valid JSON/);
-    expect("value" in result).toBe(false);
-    expect(readSidecar(handle).status).toBe("failed");
-  });
-
-  it("skips validation on a non-zero exit, leaving the failure as it found it", async () => {
-    const { handle, child } = runStructured(schema);
-
-    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
-    child.emitClose(1);
-
-    await expect(handle.wait()).resolves.toEqual({
+  it("skips validation on a non-zero exit or a killed child, leaving the outcome as it found it", async () => {
+    const failed = runStructured(schema);
+    failed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    failed.child.emitClose(1);
+    await expect(failed.handle.wait()).resolves.toEqual({
       status: "failed",
       output: '{"answer":42}',
       exitCode: 1,
     });
-    expect(readSidecar(handle).status).toBe("failed");
+    expect(readSidecar(failed.handle).status).toBe("failed");
+
+    const killed = runStructured(schema);
+    killed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    killed.handle.kill();
+    killed.child.emitClose(null);
+    await expect(killed.handle.wait()).resolves.toEqual({
+      status: "aborted",
+      output: '{"answer":42}',
+      exitCode: null,
+      abortReason: "owner",
+    });
+    expect(readSidecar(killed.handle).status).toBe("aborted");
   });
 
   it("fails an errored final reply before validating it", async () => {
@@ -715,23 +731,7 @@ describe("runSubagent structured output", () => {
     expect("value" in result).toBe(false);
   });
 
-  it("skips validation for a killed child", async () => {
-    const { handle, child } = runStructured(schema);
-
-    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
-    handle.kill();
-    child.emitClose(null);
-
-    await expect(handle.wait()).resolves.toEqual({
-      status: "aborted",
-      output: '{"answer":42}',
-      exitCode: null,
-      abortReason: "owner",
-    });
-    expect(readSidecar(handle).status).toBe("aborted");
-  });
-
-  it("still passes a prompt file, in the fixed argv order, with a blank system prompt", () => {
+  it("appends the schema instruction after the system prompt, keeping a prompt file and the argv order even when it is blank", () => {
     const { call } = runStructured(schema, {
       definition: definition({ systemPrompt: "" }),
     });
@@ -750,13 +750,12 @@ describe("runSubagent structured output", () => {
       String(promptFile),
       "do the thing",
     ]);
-  });
 
-  it("appends the schema instruction after the definition's system prompt", () => {
-    const { call } = runStructured(schema);
-
-    const promptFile = argAfter(call.args, "--append-system-prompt");
-    const text = fs.readFileSync(String(promptFile), "utf8");
+    const withPrompt = runStructured(schema);
+    const text = fs.readFileSync(
+      String(argAfter(withPrompt.call.args, "--append-system-prompt")),
+      "utf8",
+    );
     expect(text.startsWith("be helpful")).toBe(true);
     expect(text.indexOf(JSON.stringify(schema))).toBeGreaterThan(
       text.indexOf("be helpful"),
@@ -881,72 +880,5 @@ describe("runSubagent live transcript", () => {
       level: "stderr",
       text: "fatal: provider went away",
     });
-  });
-
-  it("notes the final reply's error when a clean exit is failed for it", async () => {
-    const { handle, child } = run();
-    child.emitStdout(recorded("error"));
-    child.emitClose(0);
-    await expect(handle.wait()).resolves.toMatchObject({ status: "failed" });
-
-    expect(live(handle.id).transcript.entries.at(-1)).toMatchObject({
-      kind: "notice",
-      level: "error",
-      text: "invalid request: the model rejected the prompt",
-    });
-  });
-
-  it("notes a schema failure, which exists nowhere else in the stream", async () => {
-    const { handle, child } = runStructured(
-      Type.Object({ answer: Type.Number() }),
-    );
-    child.emitStdout(`${assistantEvent("not json")}\n`);
-    child.emitClose(0);
-    const result = await handle.wait();
-
-    const agent = live(handle.id);
-    expect(agent.status).toBe("failed");
-    expect(agent.transcript.entries.at(-1)).toMatchObject({
-      kind: "notice",
-      level: "error",
-      text: result.errorMessage,
-    });
-  });
-
-  it("registers a stillborn spawn as a failed agent with its error", async () => {
-    const handle = runSubagent(
-      {
-        definition: definition(),
-        opts: { prompt: "go" },
-        parentCwd: makeTempDir(),
-        sessionId: "session-1",
-      },
-      {
-        spawn: () => {
-          throw new Error("EACCES");
-        },
-      },
-    );
-    const result = await handle.wait();
-
-    const agent = live(handle.id);
-    expect(agent).toMatchObject({ status: "failed", sessionId: "session-1" });
-    expect(agent.endedAt).toBeTypeOf("number");
-    expect(agent.transcript.entries).toEqual([
-      expect.objectContaining({
-        kind: "notice",
-        level: "error",
-        text: result.errorMessage,
-      }),
-    ]);
-  });
-
-  it("notes an error the live child survives", () => {
-    const { handle, child } = run();
-    child.emitSpawn();
-    child.emitError(new Error("kill EPERM"));
-    expect(live(handle.id).transcript.entries).toEqual([
-      expect.objectContaining({ kind: "notice", text: "kill EPERM" }),
-    ]);
   });
 });

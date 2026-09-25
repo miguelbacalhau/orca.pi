@@ -301,109 +301,126 @@ describe("runWorkflow", () => {
     expect(readSidecar(run.metadataFile).cwd).toBe(other);
   });
 
-  it("fails bad args before the first phase starts", async () => {
-    const h = harness();
-    let ran = false;
-    const definition = defineWorkflow({
-      name: "review",
-      description: "",
-      args: argsSchema,
-      result: Type.Object({}),
-      phases: [],
-      async run() {
-        ran = true;
-        return {};
-      },
-    });
-
-    const run = runWorkflow(h.pi, h.ctx, definition, {
-      base: 5,
-    } as unknown as { base: string });
-    const result = await run.wait();
-
-    expect(result.status).toBe("failed");
-    if (result.status === "failed") {
-      expect(result.error).toMatch(
-        /^args of workflow "review" does not conform to schema: \/base: /,
-      );
-      expect(result.phase).toBeUndefined();
-    }
-    expect(ran).toBe(false);
-    expect(types(readJournal(run.journalFile))).toEqual([
-      "run_start",
-      "run_end",
-    ]);
-    expect(readSidecar(run.metadataFile).status).toBe("failed");
-  });
-
-  it("fails the run with the path when a phase returns a non-conforming value", async () => {
-    const h = harness();
-    const liar = implementPhase(
-      scope,
-      async () => ({ files: [1, 2] }) as unknown as { files: string[] },
-    );
-    const definition = defineWorkflow({
-      name: "review",
-      description: "",
-      args: Type.Object({}),
-      result: Type.Object({}),
-      phases: [scope],
-      async run(wf) {
-        await wf.phase(liar, { base: "main" });
-        return {};
-      },
-    });
-
-    const result = await runWorkflow(h.pi, h.ctx, definition, {}).wait();
-
-    expect(result).toEqual({
-      status: "failed",
-      error: expect.stringMatching(
+  it.each([
+    {
+      boundary: "args",
+      error: /^args of workflow "review" does not conform to schema: \/base: /,
+      phase: undefined,
+      make: (body: () => void) => ({
+        definition: defineWorkflow({
+          name: "review",
+          description: "",
+          args: argsSchema,
+          result: Type.Object({}),
+          phases: [],
+          async run() {
+            body();
+            return {};
+          },
+        }),
+        args: { base: 5 } as unknown as { base: string },
+      }),
+    },
+    {
+      boundary: "phase output",
+      error:
         /^output of phase "Scope" does not conform to schema: \/files\/0: /,
-      ),
       phase: "Scope",
-    });
-  });
-
-  it("validates a phase's input and the workflow's result too", async () => {
-    const h = harness();
-    const badInput = defineWorkflow({
-      name: "bad-input",
-      description: "",
-      args: Type.Object({}),
-      result: Type.Object({}),
-      phases: [review],
-      async run(wf) {
-        await wf.phase(reviewImpl, {
-          files: "not-a-list",
-        } as unknown as { files: string[] });
-        return {};
-      },
-    });
-    const badResult = defineWorkflow({
-      name: "bad-result",
-      description: "",
-      args: Type.Object({}),
-      result: Type.Object({ n: Type.Number() }),
-      phases: [],
-      async run() {
-        return { n: "one" } as unknown as { n: number };
-      },
-    });
-
-    // Input is checked before the phase opens, so the failure names the
-    // phase in its message but was not thrown from inside it.
-    expect(await runWorkflow(h.pi, h.ctx, badInput, {}).wait()).toEqual({
-      status: "failed",
-      error: expect.stringMatching(/^input of phase "Review" does not conform/),
-    });
-    expect(await runWorkflow(h.pi, h.ctx, badResult, {}).wait()).toEqual({
-      status: "failed",
-      error: expect.stringMatching(
+      make: () => ({
+        definition: defineWorkflow({
+          name: "review",
+          description: "",
+          args: Type.Object({}),
+          result: Type.Object({}),
+          phases: [scope],
+          async run(wf) {
+            await wf.phase(
+              implementPhase(
+                scope,
+                async () =>
+                  ({ files: [1, 2] }) as unknown as { files: string[] },
+              ),
+              { base: "main" },
+            );
+            return {};
+          },
+        }),
+        args: {},
+      }),
+    },
+    {
+      // Input is checked before the phase opens, so the failure names the
+      // phase in its message but was not thrown from inside it.
+      boundary: "phase input",
+      error: /^input of phase "Review" does not conform/,
+      phase: undefined,
+      make: () => ({
+        definition: defineWorkflow({
+          name: "bad-input",
+          description: "",
+          args: Type.Object({}),
+          result: Type.Object({}),
+          phases: [review],
+          async run(wf) {
+            await wf.phase(reviewImpl, {
+              files: "not-a-list",
+            } as unknown as { files: string[] });
+            return {};
+          },
+        }),
+        args: {},
+      }),
+    },
+    {
+      boundary: "workflow result",
+      error:
         /^result of workflow "bad-result" does not conform to schema: \/n: /,
-      ),
-    });
-  });
+      phase: undefined,
+      make: () => ({
+        definition: defineWorkflow({
+          name: "bad-result",
+          description: "",
+          args: Type.Object({}),
+          result: Type.Object({ n: Type.Number() }),
+          phases: [],
+          async run() {
+            return { n: "one" } as unknown as { n: number };
+          },
+        }),
+        args: {},
+      }),
+    },
+  ])(
+    "fails the run on a non-conforming $boundary",
+    async ({ boundary, error, phase, make }) => {
+      const h = harness();
+      let ran = false;
+      const { definition, args } = make(() => {
+        ran = true;
+      });
+
+      const run = runWorkflow(
+        h.pi,
+        h.ctx,
+        definition as Parameters<typeof runWorkflow>[2],
+        args,
+      );
+
+      expect(await run.wait()).toEqual({
+        status: "failed",
+        error: expect.stringMatching(error),
+        ...(phase === undefined ? {} : { phase }),
+      });
+      expect(readSidecar(run.metadataFile).status).toBe("failed");
+      if (boundary === "args") {
+        expect(ran).toBe(false);
+        expect(types(readJournal(run.journalFile))).toEqual([
+          "run_start",
+          "run_end",
+        ]);
+      }
+    },
+  );
 
   it("rejects a second phase while one is open, and an undeclared phase", async () => {
     const h = harness();
@@ -567,9 +584,13 @@ describe("runWorkflow", () => {
     const h = harness();
     let signalSeen: AbortSignal | undefined;
     let afterKill: unknown;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const waiting = implementPhase(scope, async (p) => {
       signalSeen = p.signal;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await released;
       return { files: [] };
     });
     const definition = defineWorkflow({
@@ -586,7 +607,7 @@ describe("runWorkflow", () => {
     });
 
     const run = runWorkflow(h.pi, h.ctx, definition, {});
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vi.waitFor(() => expect(signalSeen).toBeDefined());
     expect(await raceSettled(run.wait())).toBe("pending");
     run.kill();
     run.kill(); // idempotent
@@ -608,8 +629,8 @@ describe("runWorkflow", () => {
 
     // The body runs on: its next phase call is refused, and nothing it does
     // afterwards reaches the journal or the result (first transition wins).
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(afterKill).toBeInstanceOf(DOMException);
+    release();
+    await vi.waitFor(() => expect(afterKill).toBeInstanceOf(DOMException));
     expect((afterKill as DOMException).name).toBe("AbortError");
     expect(types(readJournal(run.journalFile))).toHaveLength(4);
     expect(await run.wait()).toEqual({ status: "aborted", phase: "Scope" });
@@ -652,7 +673,7 @@ describe("runWorkflow", () => {
     });
 
     const run = runWorkflow(h.pi, h.ctx, definition, {});
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(2));
 
     // Two in flight (the batch's concurrency), attributed and journaled.
     expect(spawnedChildren).toHaveLength(2);
@@ -679,8 +700,7 @@ describe("runWorkflow", () => {
 
     // Let the first child finish: the batch starts the third.
     spawnedChildren[0]?.finish("done");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(spawnedChildren).toHaveLength(3);
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(3));
 
     run.kill();
 
@@ -690,7 +710,7 @@ describe("runWorkflow", () => {
       ["SIGTERM"],
       ["SIGTERM"],
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await run.drain();
   });
 
   it("completes a phase whose spawned agents all finish", async () => {
@@ -713,7 +733,7 @@ describe("runWorkflow", () => {
     });
 
     const run = runWorkflow(h.pi, h.ctx, definition, {});
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(1));
     spawnedChildren[0]?.finish("looks fine");
 
     expect(await run.wait()).toEqual({

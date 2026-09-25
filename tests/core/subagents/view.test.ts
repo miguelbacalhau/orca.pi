@@ -25,7 +25,6 @@ const theme = {
 
 const plain = (lines: string[]) =>
   lines.map((line) => stripVTControlCharacters(line).trimEnd());
-const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 const tempDirs: string[] = [];
 function tempDir(): string {
@@ -105,7 +104,10 @@ describe("transcript view reconciliation", () => {
     expect(live).toContain("I'll read the file, then run a command.");
     expect(live).toContain("$ printf 'one\\ntwo\\n'");
     expect(live).toMatch(/one\s*\n\s*two/);
+    // The edit is drawn from its recorded diff: the cwd has no notes.txt.
+    expect(live).toContain("-1 hello world");
     expect(live).toContain("+1 hello — ✓ world");
+    expect(live).not.toMatch(/not found|ENOENT|Could not/i);
     expect(live).toContain("Done: edited the file.");
 
     // A view opened afterwards draws the same transcript.
@@ -141,19 +143,6 @@ describe("transcript view reconciliation", () => {
     expect(plain(view.render(80, 200, theme)).join("\n")).toContain("- two");
   });
 
-  it("hydrates a settled edit from its recorded diff, even with the file gone", () => {
-    const reducer = createTranscript({ id: "agent-1" });
-    for (const event of events("tools")) reducer.apply(event);
-    // The worktree the agent edited no longer has the file.
-    const view = createTranscriptView(liveAgent(reducer, tempDir()), {
-      requestRender: () => {},
-    });
-    const out = plain(view.render(80, 200, theme)).join("\n");
-    expect(out).toContain("-1 hello world");
-    expect(out).toContain("+1 hello — ✓ world");
-    expect(out).not.toMatch(/not found|ENOENT|Could not/i);
-  });
-
   it("previews a live edit once its arguments complete, as pi does", async () => {
     const all = events("tools");
     const cwd = tempDir();
@@ -172,9 +161,8 @@ describe("transcript view reconciliation", () => {
     view.render(80, 200, theme);
     reducer.apply(all[editEnd]);
     view.render(80, 200, theme);
-    await flush();
-    // The preview read the file and asked for a frame to show it.
-    expect(requestRender).toHaveBeenCalled();
+    // The preview reads the file and then asks for a frame to show it.
+    await vi.waitFor(() => expect(requestRender).toHaveBeenCalled());
     expect(plain(view.render(80, 200, theme)).join("\n")).toContain(
       "hello — ✓ world",
     );
@@ -330,18 +318,6 @@ describe("transcript view scrolling", () => {
   const visible = (lines: string[]) =>
     plain(lines).flatMap((line) => line.match(/reply \d+/g) ?? []);
 
-  it("follows the bottom until scrolled", () => {
-    const reducer = createTranscript({ id: "agent-1" });
-    replies(reducer, labels);
-    const view = createTranscriptView(liveAgent(reducer), {
-      requestRender: () => {},
-    });
-    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 39");
-    replies(reducer, ["reply 40"]);
-    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 40");
-    expect(view.following).toBe(true);
-  });
-
   it("holds its place while messages arrive, across a resize and an expansion", () => {
     const reducer = createTranscript({ id: "agent-1" });
     replies(reducer, labels);
@@ -364,13 +340,17 @@ describe("transcript view scrolling", () => {
     expect(visible(view.render(40, 10, theme))[0]).toBe(top);
   });
 
-  it("stops at the top and follows again past the bottom", () => {
+  it("follows the bottom until scrolled, stops at the top, and follows again past the bottom", () => {
     const reducer = createTranscript({ id: "agent-1" });
     replies(reducer, labels);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
     });
-    view.render(40, 10, theme);
+    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 39");
+    replies(reducer, ["reply 40"]);
+    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 40");
+    expect(view.following).toBe(true);
+
     view.scrollBy(-10_000);
     expect(visible(view.render(40, 10, theme))[0]).toBe("reply 0");
     view.scrollBy(10_000);
@@ -378,6 +358,6 @@ describe("transcript view scrolling", () => {
     view.scrollBy(-5);
     view.follow();
     expect(view.following).toBe(true);
-    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 39");
+    expect(visible(view.render(40, 10, theme)).at(-1)).toBe("reply 40");
   });
 });

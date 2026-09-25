@@ -11,31 +11,26 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 describe("batch", () => {
-  it("returns one settled result per item, in item order", async () => {
-    const results = await batch([3, 1, 2], { concurrency: 3 }, async (n) => {
-      await new Promise((resolve) => setTimeout(resolve, n * 3));
-      return n * 10;
-    });
+  it("returns one settled result per item in item order, rejecting only the throwing ones", async () => {
+    const indices: number[] = [];
+    const results = await batch(
+      [3, 0, 2],
+      { concurrency: 3 },
+      async (n, index) => {
+        indices.push(index);
+        await new Promise((resolve) => setTimeout(resolve, n * 3));
+        if (n === 0) throw new Error("boom");
+        return n * 10;
+      },
+    );
 
-    expect(results).toEqual([
-      { status: "fulfilled", value: 30 },
-      { status: "fulfilled", value: 10 },
-      { status: "fulfilled", value: 20 },
-    ]);
-  });
-
-  it("turns a throwing callback into a rejected entry, not a rejected batch", async () => {
-    const results = await batch(["ok", "boom", "ok"], {}, async (item) => {
-      if (item === "boom") throw new Error("boom");
-      return item;
-    });
-
-    expect(results[0]).toEqual({ status: "fulfilled", value: "ok" });
-    expect(results[1]?.status).toBe("rejected");
+    expect(results[0]).toEqual({ status: "fulfilled", value: 30 });
     expect(results[1]?.status === "rejected" && results[1].reason.message).toBe(
       "boom",
     );
-    expect(results[2]).toEqual({ status: "fulfilled", value: "ok" });
+    expect(results[2]).toEqual({ status: "fulfilled", value: 20 });
+    expect(indices).toEqual([0, 1, 2]);
+    expect(await batch([], {}, async () => 1)).toEqual([]);
   });
 
   it("never runs more callbacks than the concurrency at once, and defaults to 4", async () => {
@@ -64,15 +59,6 @@ describe("batch", () => {
       inFlight--;
     });
     expect(peak).toBe(2);
-  });
-
-  it("passes the index and handles an empty list", async () => {
-    const seen: number[] = [];
-    await batch(["a", "b"], { concurrency: 1 }, async (_item, index) => {
-      seen.push(index);
-    });
-    expect(seen).toEqual([0, 1]);
-    expect(await batch([], {}, async () => 1)).toEqual([]);
   });
 
   it("rejects a non-positive or fractional concurrency", async () => {

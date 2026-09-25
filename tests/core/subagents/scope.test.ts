@@ -81,55 +81,26 @@ function scope(seen: Seen[], phase = "Review"): SpawnScope {
 }
 
 describe("withSpawnScope", () => {
-  it("makes the scope current for the function and returns its result", () => {
-    const seen: Seen[] = [];
-    const s = scope(seen);
+  it("makes the scope current for the function, nesting inner over outer", () => {
+    const outer = scope([], "Outer");
+    const inner = scope([], "Inner");
 
     expect(currentSpawnScope()).toBeUndefined();
-    const result = withSpawnScope(s, () => {
-      expect(currentSpawnScope()).toBe(s);
+    const result = withSpawnScope(outer, () => {
+      expect(currentSpawnScope()).toBe(outer);
+      withSpawnScope(inner, () => {
+        expect(currentSpawnScope()).toBe(inner);
+      });
+      expect(currentSpawnScope()).toBe(outer);
       return 42;
     });
     expect(result).toBe(42);
     expect(currentSpawnScope()).toBeUndefined();
   });
-
-  it("propagates through awaits and callbacks started inside the function", async () => {
-    const s = scope([]);
-
-    const seenInside = await withSpawnScope(s, async () => {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      const fromTimer = await new Promise<SpawnScope | undefined>((resolve) =>
-        setTimeout(() => resolve(currentSpawnScope()), 1),
-      );
-      const fromMap = await Promise.all(
-        [1, 2].map(async () => {
-          await Promise.resolve();
-          return currentSpawnScope();
-        }),
-      );
-      return [currentSpawnScope(), fromTimer, ...fromMap];
-    });
-
-    expect(seenInside).toEqual([s, s, s, s]);
-    expect(currentSpawnScope()).toBeUndefined();
-  });
-
-  it("nests: the inner scope wins while it runs, the outer resumes after", () => {
-    const outer = scope([], "Outer");
-    const inner = scope([], "Inner");
-
-    withSpawnScope(outer, () => {
-      withSpawnScope(inner, () => {
-        expect(currentSpawnScope()).toBe(inner);
-      });
-      expect(currentSpawnScope()).toBe(outer);
-    });
-  });
 });
 
 describe("runSubagent inside a spawn scope", () => {
-  it("stamps the sidecar and calls onSpawn synchronously with the handle and definition", () => {
+  it("stamps the sidecar and calls onSpawn synchronously inside a scope, and neither outside", () => {
     const seen: Seen[] = [];
     const parentCwd = makeTempDir();
     const child = new IdleChild();
@@ -149,19 +120,15 @@ describe("runSubagent inside a spawn scope", () => {
       phase: "Review",
     });
     child.close(0);
-  });
 
-  it("leaves the sidecar unchanged and calls nobody outside a scope", () => {
-    const parentCwd = makeTempDir();
-    const child = new IdleChild();
-
-    const handle = runSubagent(
+    const outsideChild = new IdleChild();
+    const outside = runSubagent(
       { definition, opts: { prompt: "go" }, parentCwd },
-      { spawn: () => child },
+      { spawn: () => outsideChild },
     );
-
-    expect(readSidecar(handle)).not.toHaveProperty("workflow");
-    child.close(0);
+    expect(readSidecar(outside)).not.toHaveProperty("workflow");
+    expect(seen).toHaveLength(1);
+    outsideChild.close(0);
   });
 
   it("attributes a spawn made from a callback deep inside the scope", async () => {

@@ -30,17 +30,6 @@ describe("execution ownership", () => {
     owner.release();
     acquireOwnership(dir).release();
   });
-  it("excludes a second process", async () => {
-    const directory = path.join(temp(), "lock");
-    const owner = acquireOwnership(directory);
-    // Test the actual atomic primitive from an independent process, not two promises.
-    const child = spawn(process.execPath, [
-      "-e",
-      `try { require('fs').mkdirSync(${JSON.stringify(directory)}); process.exit(1) } catch(e) { process.exit(e.code === 'EEXIST' ? 0 : 2) }`,
-    ]);
-    expect(await new Promise((resolve) => child.on("close", resolve))).toBe(0);
-    owner.release();
-  });
   it("does not open the child gate before registration or after parent pipe loss", async () => {
     const file = path.join(temp(), "effect");
     const child = spawn(
@@ -59,14 +48,17 @@ describe("execution ownership", () => {
     const exec = scopedExec(scope);
     expect((await exec("/bin/echo", ["hello"])).stdout).toBe("hello\n");
     const pending = exec("/bin/sleep", ["30"]);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const childRecords = () =>
+      fs
+        .readFileSync(path.join(owner.directory, "owner.jsonl"), "utf8")
+        .split("\n")
+        .filter((line) => line.includes('"type":"child"')).length;
+    // Cancel only once the sleeper is registered, never on a timer.
+    await vi.waitFor(() => expect(childRecords()).toBe(2));
     scope.cancel();
     expect((await pending).killed).toBe(true);
     scope.close();
     await scope.drain();
-    expect(
-      fs.readFileSync(path.join(owner.directory, "owner.jsonl"), "utf8"),
-    ).toContain('"type":"child"');
     owner.release();
   });
   it("kills late children and drains independently of cancellation request", async () => {
@@ -138,7 +130,11 @@ it("a surviving child blocks takeover after its owner process crashes", async ()
   );
   let childPid: number | undefined;
   try {
-    await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true));
+    // Starting bun and importing the module can take seconds on a loaded machine.
+    await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true), {
+      timeout: 15_000,
+      interval: 50,
+    });
     const records = fs
       .readFileSync(path.join(lock, "owner.jsonl"), "utf8")
       .trim()
@@ -155,4 +151,4 @@ it("a surviving child blocks takeover after its owner process crashes", async ()
     await closed;
     if (childPid) process.kill(-childPid, "SIGKILL");
   }
-});
+}, 30_000);

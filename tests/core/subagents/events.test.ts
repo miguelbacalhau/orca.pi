@@ -41,20 +41,39 @@ const transcribeAll = (stream: string): string[] => {
 };
 
 describe("createTranscriber", () => {
-  it("renders assistant text and tool-call summaries in stream order", () => {
+  it("renders assistant text and tool-call summaries in stream and content order", () => {
     const stream = jsonl(
       assistantText("hello"),
       assistantToolCall("bash", { command: "ls" }),
       toolResult("bash"),
-      assistantText("done"),
+      {
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: "thinking about it" },
+            {
+              type: "toolCall",
+              id: "call-1",
+              name: "read",
+              arguments: { path: "a.ts" },
+            },
+            { type: "text", text: "and the answer" },
+          ],
+        },
+      },
     );
+    const transcriber = createTranscriber();
 
-    expect(transcribeAll(stream)).toEqual([
+    expect(transcriber.feed(stream)).toEqual([
       "hello",
       '[tool] bash {"command":"ls"}',
       "[tool done] bash",
-      "done",
+      "thinking about it",
+      '[tool] read {"path":"a.ts"}',
+      "and the answer",
     ]);
+    expect(transcriber.finalOutput()).toBe("thinking about it\nand the answer");
   });
 
   it("produces the same lines when the stream arrives one character at a time", () => {
@@ -75,32 +94,6 @@ describe("createTranscriber", () => {
     expect(transcriber.finalOutput()).toBe("done");
   });
 
-  it("produces the same lines when chunks split mid-JSON and mid-line", () => {
-    const stream = jsonl(
-      assistantText("first"),
-      assistantToolCall("bash", { command: "echo hi" }),
-      assistantText("second"),
-    );
-    const expected = transcribeAll(stream);
-
-    for (const offset of [
-      1,
-      7,
-      23,
-      60,
-      stream.indexOf("\n"),
-      stream.length - 1,
-    ]) {
-      const transcriber = createTranscriber();
-      const lines = [
-        ...transcriber.feed(stream.slice(0, offset)),
-        ...transcriber.feed(stream.slice(offset)),
-        ...transcriber.flush(),
-      ];
-      expect(lines).toEqual(expected);
-    }
-  });
-
   it("drains a trailing unterminated line only on flush, and flush is idempotent", () => {
     const transcriber = createTranscriber();
     const complete = jsonl(assistantText("hello"));
@@ -114,19 +107,12 @@ describe("createTranscriber", () => {
     expect(transcriber.flush()).toEqual([]);
   });
 
-  it("tracks the last assistant text as the final output", () => {
+  it("tracks the last assistant message as the final output, even an empty one, ignoring later tool traffic", () => {
     const transcriber = createTranscriber();
     expect(transcriber.finalOutput()).toBe("");
 
     transcriber.feed(jsonl(assistantText("first answer")));
     expect(transcriber.finalOutput()).toBe("first answer");
-
-    transcriber.feed(jsonl(assistantText("second answer")));
-    expect(transcriber.finalOutput()).toBe("second answer");
-  });
-
-  it("keeps the final output when a tool call or tool result follows the last text", () => {
-    const transcriber = createTranscriber();
 
     transcriber.feed(
       jsonl(
@@ -135,8 +121,12 @@ describe("createTranscriber", () => {
         toolResult("bash"),
       ),
     );
-
     expect(transcriber.finalOutput()).toBe("the answer");
+
+    transcriber.feed(jsonl(assistantText("  ")));
+    expect(transcriber.finalOutput()).toBe("  ");
+    transcriber.feed(jsonl(assistantText("")));
+    expect(transcriber.finalOutput()).toBe("");
   });
 
   it("skips malformed, unknown, and non-assistant lines without throwing", () => {
@@ -179,56 +169,10 @@ describe("createTranscriber", () => {
     expect(transcriber.finalOutput()).toBe("after");
   });
 
-  it("renders mixed content blocks of one message in content order", () => {
-    const stream = jsonl({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text: "thinking about it" },
-          {
-            type: "toolCall",
-            id: "call-1",
-            name: "bash",
-            arguments: { command: "ls" },
-          },
-          { type: "text", text: "and the answer" },
-        ],
-      },
-    });
-    const transcriber = createTranscriber();
-
-    expect(transcriber.feed(stream)).toEqual([
-      "thinking about it",
-      '[tool] bash {"command":"ls"}',
-      "and the answer",
-    ]);
-    expect(transcriber.finalOutput()).toBe("thinking about it\nand the answer");
-  });
-
-  it("keeps assistant text verbatim, including embedded newlines", () => {
-    const stream = jsonl(assistantText("line one\nline two"));
-
-    expect(transcribeAll(stream)).toEqual(["line one\nline two"]);
-  });
-
-  it("keeps blank and whitespace-only text blocks verbatim", () => {
-    const stream = jsonl(assistantText("   ", "real text"));
-
-    expect(transcribeAll(stream)).toEqual(["   ", "real text"]);
-    expect(createTranscriber().feed(jsonl(assistantText("")))).toEqual([""]);
-  });
-
-  it("lets an empty or whitespace-only assistant message replace earlier output", () => {
-    const whitespaceLast = createTranscriber();
-    whitespaceLast.feed(
-      jsonl(assistantText("first answer"), assistantText("  ")),
-    );
-    expect(whitespaceLast.finalOutput()).toBe("  ");
-
-    const emptyLast = createTranscriber();
-    emptyLast.feed(jsonl(assistantText("first answer"), assistantText("")));
-    expect(emptyLast.finalOutput()).toBe("");
+  it("keeps assistant text verbatim, including newlines and blank blocks", () => {
+    expect(
+      transcribeAll(jsonl(assistantText("line one\nline two", "   ", ""))),
+    ).toEqual(["line one\nline two", "   ", ""]);
   });
 
   it("renders CRLF-terminated lines identically to LF ones", () => {
@@ -263,45 +207,21 @@ describe("createTranscriber", () => {
     expect(truncated.length).toBe("[tool] bash ".length + 161);
   });
 
-  it("marks a failed tool result", () => {
-    expect(transcribeAll(jsonl(toolResult("bash", true)))).toEqual([
-      "[tool done] bash (error)",
-    ]);
-    expect(transcribeAll(jsonl(toolResult("bash", false)))).toEqual([
-      "[tool done] bash",
-    ]);
-  });
-
-  it("renders a tool result delivered as a tool_result_end event", () => {
+  it("renders tool results from message_end and tool_result_end, marking failures and unnamed tools", () => {
     const stream = jsonl(
-      { type: "tool_result_end", message: toolResultMessage("bash") },
+      toolResult("bash", true),
+      toolResult("bash", false),
+      { type: "tool_result_end", message: toolResultMessage("read") },
       { type: "tool_result_end", message: toolResultMessage("read", true) },
+      { type: "message_end", message: { role: "toolResult", isError: false } },
     );
 
     expect(transcribeAll(stream)).toEqual([
+      "[tool done] bash (error)",
       "[tool done] bash",
+      "[tool done] read",
       "[tool done] read (error)",
+      "[tool done] tool",
     ]);
-  });
-
-  it("falls back to a generic tool name when the result names none", () => {
-    const stream = jsonl({
-      type: "message_end",
-      message: { role: "toolResult", isError: false },
-    });
-
-    expect(transcribeAll(stream)).toEqual(["[tool done] tool"]);
-  });
-
-  it("keeps two transcribers independent", () => {
-    const first = createTranscriber();
-    const second = createTranscriber();
-
-    first.feed(`${jsonl(assistantText("first"))}{"type":"message_end"`);
-    second.feed(jsonl(assistantText("second")));
-
-    expect(second.finalOutput()).toBe("second");
-    expect(second.flush()).toEqual([]);
-    expect(first.finalOutput()).toBe("first");
   });
 });

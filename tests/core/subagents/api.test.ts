@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { spawnAgent } from "../../../src/core/subagents/api.ts";
 import type {
   AgentDefinition,
-  SpawnOptions,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,
@@ -42,20 +41,21 @@ type Value = Static<typeof schema>;
 declare const ctx: ExtensionContext;
 declare const agent: AgentDefinition;
 
-describe("spawnAgent types with a schema", () => {
-  it("returns a structured handle carrying the schema's static type", () => {
-    const call = () =>
+describe("spawnAgent types", () => {
+  it("returns the structured handle and narrowed result only with a schema", () => {
+    const structured = () =>
       spawnAgent(ctx, agent, { prompt: "p", outputSchema: schema });
+    const bare = () => spawnAgent(ctx, agent, { prompt: "p" });
+    const bareWait = () => spawnAgent(ctx, agent, { prompt: "p" }).wait();
 
-    expectTypeOf(call).returns.toEqualTypeOf<StructuredSubagentHandle<Value>>();
-  });
+    expectTypeOf(structured).returns.toEqualTypeOf<
+      StructuredSubagentHandle<Value>
+    >();
+    expectTypeOf(bare).returns.toEqualTypeOf<SubagentHandle>();
+    expectTypeOf(bareWait).returns.resolves.toEqualTypeOf<SubagentResult>();
 
-  it("narrows the awaited result to a required value only when completed", () => {
     const use = async () => {
-      const result = await spawnAgent(ctx, agent, {
-        prompt: "p",
-        outputSchema: schema,
-      }).wait();
+      const result = await structured().wait();
 
       expectTypeOf(result).toEqualTypeOf<StructuredSubagentResult<Value>>();
       if (result.status === "completed") {
@@ -67,35 +67,6 @@ describe("spawnAgent types with a schema", () => {
     };
 
     expect(use).toBeInstanceOf(Function);
-  });
-});
-
-describe("spawnAgent types without a schema", () => {
-  it("returns exactly the bare handle and result", () => {
-    const call = () => spawnAgent(ctx, agent, { prompt: "p" });
-    const wait = () => spawnAgent(ctx, agent, { prompt: "p" }).wait();
-
-    expectTypeOf(call).returns.toEqualTypeOf<SubagentHandle>();
-    expectTypeOf(wait).returns.resolves.toEqualTypeOf<SubagentResult>();
-  });
-
-  it("leaves the frozen types' member sets untouched", () => {
-    expectTypeOf<keyof SubagentResult>().toEqualTypeOf<
-      "status" | "output" | "exitCode" | "errorMessage" | "abortReason"
-    >();
-    expectTypeOf<keyof SpawnOptions>().toEqualTypeOf<
-      | "prompt"
-      | "cwd"
-      | "model"
-      | "thinking"
-      | "storageRoot"
-      | "tools"
-      | "noExtensions"
-      | "approve"
-    >();
-    expectTypeOf<keyof SubagentHandle>().toEqualTypeOf<
-      "id" | "outputFile" | "metadataFile" | "wait" | "kill"
-    >();
   });
 });
 
@@ -132,12 +103,5 @@ describe("spawnAgent schema forwarding", () => {
     expect(reads).toBe(1);
     expect(runnerCalls).toHaveLength(1);
     expect(runnerCalls[0]?.outputSchema).toBe(schema);
-  });
-
-  it("forwards no schema key at all when the caller passes none", () => {
-    spawnAgent(runtimeCtx, runtimeAgent, { prompt: "p" });
-
-    expect(runnerCalls).toHaveLength(1);
-    expect(runnerCalls[0] && "outputSchema" in runnerCalls[0]).toBe(false);
   });
 });

@@ -137,7 +137,7 @@ describe("live registry retention", () => {
     expect(ids[0]).toBe("a3");
   });
 
-  it("never evicts a running agent or an undismissed failure", async () => {
+  it("never evicts or dismisses a running agent, nor evicts an undismissed failure", async () => {
     const live = await evaluate();
     live.addLiveAgent(agent("running"));
     live.addLiveAgent(agent("failed"));
@@ -151,6 +151,9 @@ describe("live registry retention", () => {
 
     live.dismissLiveAgent("failed");
     expect(live.liveAgent("failed")).toBeUndefined();
+    // A running agent refuses to be dismissed.
+    live.dismissLiveAgent("running");
+    expect(live.liveAgent("running")?.status).toBe("running");
   });
 
   it("keeps a leased agent until its last lease is released", async () => {
@@ -184,18 +187,16 @@ describe("live registry retention", () => {
     expect(live.retainLiveAgent("x")).toBeTypeOf("function");
     expect(live.liveAgents("s1")).toEqual([]);
   });
-
-  it("refuses to dismiss a running agent", async () => {
-    const live = await evaluate();
-    live.addLiveAgent(agent("r"));
-    live.dismissLiveAgent("r");
-    expect(live.liveAgent("r")?.status).toBe("running");
-  });
 });
 
 describe("live registry across a session change", () => {
-  it("drops the old session's settled agents and, later, its stragglers", async () => {
+  it("drops the old session's settled agents and, later, its stragglers, but keeps them on a reload", async () => {
     const live = await evaluate();
+    live.addLiveAgent(agent("kept"));
+    live.settleLiveAgent("kept", "completed");
+    live.pruneLiveAgents("s1");
+    expect(live.liveAgents("s1").map((a) => a.id)).toEqual(["kept"]);
+
     live.addLiveAgent(agent("done"));
     live.settleLiveAgent("done", "completed");
     live.addLiveAgent(agent("failed"));
@@ -219,13 +220,5 @@ describe("live registry across a session change", () => {
     live.addLiveAgent(agent("new", { sessionId: "s2" }));
     live.settleLiveAgent("new", "completed");
     expect(live.liveAgents("s2").map((a) => a.id)).toEqual(["new"]);
-  });
-
-  it("keeps the current session's agents on a reload's prune", async () => {
-    const live = await evaluate();
-    live.addLiveAgent(agent("a"));
-    live.settleLiveAgent("a", "completed");
-    live.pruneLiveAgents("s1");
-    expect(live.liveAgents("s1").map((a) => a.id)).toEqual(["a"]);
   });
 });

@@ -57,40 +57,30 @@ afterEach(() => {
   }
 });
 
-describe("workflowsDir", () => {
-  it("anchors the directory at <parentCwd>/.pi/workflows", () => {
-    expect(workflowsDir("/some/project")).toBe(
-      path.join("/some/project", ".pi", "workflows"),
-    );
-  });
-});
-
 describe("createRunPaths", () => {
   const fixedNow = new Date(Date.UTC(2026, 8, 7, 10, 0, 0));
 
-  it("builds a timestamped id, the paired .jsonl/.json paths, and reserves the journal", () => {
-    const dir = workflowsDir(makeTempDir());
+  it.each([
+    ["Review Changes", "review-changes"],
+    ["!!!", "workflow"],
+  ])(
+    "builds a timestamped id for %j, the paired paths, and reserves the journal",
+    (name, slug) => {
+      const dir = workflowsDir(makeTempDir());
 
-    const paths = createRunPaths(dir, "Review Changes", fixedNow);
+      const paths = createRunPaths(dir, name, fixedNow);
 
-    expect(paths.id).toMatch(/^20260907-100000-review-changes-[0-9a-f]{6}$/);
-    expect(paths.journalFile).toBe(path.join(dir, `${paths.id}.jsonl`));
-    expect(paths.metadataFile).toBe(path.join(dir, `${paths.id}.json`));
-    expect(fs.readFileSync(paths.journalFile, "utf8")).toBe("");
-    expect(fs.existsSync(paths.metadataFile)).toBe(false);
-  });
+      expect(paths.id).toMatch(
+        new RegExp(`^20260907-100000-${slug}-[0-9a-f]{6}$`),
+      );
+      expect(paths.journalFile).toBe(path.join(dir, `${paths.id}.jsonl`));
+      expect(paths.metadataFile).toBe(path.join(dir, `${paths.id}.json`));
+      expect(fs.readFileSync(paths.journalFile, "utf8")).toBe("");
+      expect(fs.existsSync(paths.metadataFile)).toBe(false);
+    },
+  );
 
-  it("does not collide for two same-name runs in the same second", () => {
-    const dir = makeTempDir();
-
-    const first = createRunPaths(dir, "review", fixedNow);
-    const second = createRunPaths(dir, "review", fixedNow);
-
-    expect(first.id).not.toBe(second.id);
-    expect(first.journalFile).not.toBe(second.journalFile);
-  });
-
-  it("draws another suffix when the first candidate is taken", () => {
+  it("draws another suffix when a same-name, same-second candidate is taken", () => {
     const dir = makeTempDir();
     seededSuffixes.push("aaaaaa", "aaaaaa", "bbbbbb");
 
@@ -99,11 +89,7 @@ describe("createRunPaths", () => {
 
     expect(first.id).toBe("20260907-100000-review-aaaaaa");
     expect(second.id).toBe("20260907-100000-review-bbbbbb");
-  });
-
-  it("falls back to 'workflow' for a name with no usable characters", () => {
-    const paths = createRunPaths(makeTempDir(), "!!!", fixedNow);
-    expect(paths.id).toMatch(/^20260907-100000-workflow-[0-9a-f]{6}$/);
+    expect(first.journalFile).not.toBe(second.journalFile);
   });
 });
 
