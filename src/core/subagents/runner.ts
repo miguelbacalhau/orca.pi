@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { Static, TSchema } from "typebox";
 import { assertProcessGroupStopped, gatedCommand } from "../execution/api.ts";
 import { createTranscriber } from "./events.ts";
@@ -267,9 +268,16 @@ export function runSubagent(
   });
   child.stdin?.on("error", () => {});
 
+  // One decoder per stream: a multibyte character split across two chunks
+  // is held back until its last byte arrives instead of becoming U+FFFD.
+  const stdoutDecoder = new StringDecoder("utf8");
+  const stderrDecoder = new StringDecoder("utf8");
+  const decode = (decoder: StringDecoder, chunk: unknown): string =>
+    Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
+
   const transcriber = createTranscriber();
   child.stdout?.on("data", (chunk: unknown) => {
-    appendLines(transcriber.feed(String(chunk)));
+    appendLines(transcriber.feed(decode(stdoutDecoder, chunk)));
   });
 
   // stderr is not JSONL, so it gets its own line buffer and a marker prefix.
@@ -283,7 +291,7 @@ export function runSubagent(
       .map((part) => `[stderr] ${part}`);
   }
   child.stderr?.on("data", (chunk: unknown) => {
-    appendLines(feedStderr(String(chunk)));
+    appendLines(feedStderr(decode(stderrDecoder, chunk)));
   });
 
   let settled = false;
@@ -313,18 +321,27 @@ export function runSubagent(
     if (settled) return;
     settled = true;
     if (killTimer !== undefined) clearTimeout(killTimer);
+    appendLines(transcriber.feed(stdoutDecoder.end()));
     appendLines(transcriber.flush());
+    stderrBuffer += stderrDecoder.end();
     if (stderrBuffer.trim() !== "") appendLines([`[stderr] ${stderrBuffer}`]);
     stderrBuffer = "";
     cleanUpPromptFile();
 
     // Only a run that would otherwise be `completed` has an answer worth
     // validating; failed, aborted, and never-spawned runs pass straight through.
+    // A clean exit whose final reply errored is a failure first: pi's JSON
+    // mode does not turn that reply into an exit code.
     const output = transcriber.finalOutput();
     let finalStatus = status;
     let finalError = errorMessage;
     let validated: { value: unknown } | undefined;
-    if (status === "completed" && outputSchema !== undefined) {
+    const replyError =
+      status === "completed" ? transcriber.finalError() : undefined;
+    if (replyError !== undefined) {
+      finalStatus = "failed";
+      finalError = replyError;
+    } else if (status === "completed" && outputSchema !== undefined) {
       const parsed = parseStructuredOutput(outputSchema, output);
       if (parsed.ok) {
         validated = { value: parsed.value };
@@ -334,9 +351,14 @@ export function runSubagent(
       }
     }
 
+    // Only the owner's kill() ever produces `aborted`; saying so lets a
+    // reader tell a cancellation from a failure without guessing.
+    const reason =
+      finalStatus === "aborted" ? { abortReason: "owner" as const } : {};
     writeMetadata(metadataFile, {
       ...meta,
       status: finalStatus,
+      ...reason,
       endedAt: new Date().toISOString(),
     });
     resolveWait?.({
@@ -344,6 +366,7 @@ export function runSubagent(
       output,
       exitCode,
       ...(finalError !== undefined ? { errorMessage: finalError } : {}),
+      ...reason,
       ...(validated ?? {}),
     });
   }

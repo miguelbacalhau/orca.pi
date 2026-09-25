@@ -81,7 +81,7 @@ describe("spawnAgent types without a schema", () => {
 
   it("leaves the frozen types' member sets untouched", () => {
     expectTypeOf<keyof SubagentResult>().toEqualTypeOf<
-      "status" | "output" | "exitCode" | "errorMessage"
+      "status" | "output" | "exitCode" | "errorMessage" | "abortReason"
     >();
     expectTypeOf<keyof SpawnOptions>().toEqualTypeOf<
       | "prompt"

@@ -49,6 +49,14 @@ class FakeChild implements SpawnedChild {
     this.stdout.emit("data", Buffer.from(chunk, "utf8"));
   }
 
+  emitStdoutBytes(chunk: Buffer): void {
+    this.stdout.emit("data", chunk);
+  }
+
+  emitStderrBytes(chunk: Buffer): void {
+    this.stderr.emit("data", chunk);
+  }
+
   emitStderr(chunk: string): void {
     this.stderr.emit("data", Buffer.from(chunk, "utf8"));
   }
@@ -185,6 +193,22 @@ function assistantEvent(text: string): string {
   });
 }
 
+/** An assistant `message_end` whose reply ended in `stopReason`. */
+function failedAssistantEvent(
+  stopReason: "error" | "aborted",
+  errorMessage?: string,
+): string {
+  return JSON.stringify({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [],
+      stopReason,
+      ...(errorMessage === undefined ? {} : { errorMessage }),
+    },
+  });
+}
+
 /** The value following `flag` in an argv, or undefined when the flag is absent. */
 function argAfter(args: string[], flag: string): string | undefined {
   const index = args.indexOf(flag);
@@ -295,6 +319,34 @@ describe("runSubagent output tee", () => {
     expect(readOutput(handle)).toBe("hello\ndone\n");
   });
 
+  it("decodes a multibyte character split across stdout chunks", async () => {
+    const { handle, child } = run();
+    const bytes = Buffer.from(`${assistantEvent("olá — ✓ 🎉")}\n`, "utf8");
+    // Cut inside the four-byte emoji and inside the three-byte check mark.
+    const emoji = bytes.indexOf(Buffer.from("🎉", "utf8"));
+    const check = bytes.indexOf(Buffer.from("✓", "utf8"));
+    child.emitStdoutBytes(bytes.subarray(0, check + 1));
+    child.emitStdoutBytes(bytes.subarray(check + 1, emoji + 2));
+    child.emitStdoutBytes(bytes.subarray(emoji + 2));
+    child.emitClose(0);
+
+    expect(readOutput(handle)).toBe("olá — ✓ 🎉\n");
+    await expect(handle.wait()).resolves.toMatchObject({
+      output: "olá — ✓ 🎉",
+    });
+  });
+
+  it("decodes a multibyte character split across stderr chunks", () => {
+    const { handle, child } = run();
+    const bytes = Buffer.from("naïve\n", "utf8");
+    const cut = bytes.indexOf(Buffer.from("ï", "utf8")) + 1;
+    child.emitStderrBytes(bytes.subarray(0, cut));
+    child.emitStderrBytes(bytes.subarray(cut));
+    child.emitClose(1);
+
+    expect(readOutput(handle)).toBe("[stderr] naïve\n");
+  });
+
   it("marks stderr lines and flushes an unterminated trailing fragment", () => {
     const { handle, child } = run();
 
@@ -370,9 +422,59 @@ describe("runSubagent lifecycle", () => {
       status: "aborted",
       output: "",
       exitCode: null,
+      abortReason: "owner",
     });
     expect(child.signals).toEqual(["SIGTERM"]);
-    expect(readSidecar(handle).status).toBe("aborted");
+    expect(readSidecar(handle)).toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+    });
+  });
+
+  it("fails a zero exit whose final reply ended in an error", async () => {
+    const { handle, child } = run();
+
+    child.emitStdout(`${assistantEvent("partial answer")}\n`);
+    child.emitStdout(`${failedAssistantEvent("error", "overloaded")}\n`);
+    child.emitClose(0);
+
+    await expect(handle.wait()).resolves.toEqual({
+      status: "failed",
+      output: "partial answer",
+      exitCode: 0,
+      errorMessage: "overloaded",
+    });
+    expect(readSidecar(handle).status).toBe("failed");
+    expect(readSidecar(handle).abortReason).toBeUndefined();
+  });
+
+  it("fails a zero exit whose final reply was aborted, naming the stop reason", async () => {
+    const { handle, child } = run();
+
+    child.emitStdout(`${failedAssistantEvent("aborted")}\n`);
+    child.emitClose(0);
+
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "Request aborted",
+    });
+  });
+
+  it("completes when a retry supersedes an errored reply", async () => {
+    const { handle, child } = run();
+
+    child.emitStdout(`${failedAssistantEvent("error", "overloaded")}\n`);
+    child.emitStdout(
+      `${JSON.stringify({ type: "agent_end", messages: [], willRetry: true })}\n`,
+    );
+    child.emitStdout(`${assistantEvent("recovered")}\n`);
+    child.emitClose(0);
+
+    await expect(handle.wait()).resolves.toEqual({
+      status: "completed",
+      output: "recovered",
+      exitCode: 0,
+    });
   });
 
   it("escalates to SIGKILL when the child outlives the grace period", async () => {
@@ -586,6 +688,21 @@ describe("runSubagent structured output", () => {
     expect(readSidecar(handle).status).toBe("failed");
   });
 
+  it("fails an errored final reply before validating it", async () => {
+    const { handle, child } = runStructured(schema);
+
+    child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
+    child.emitStdout(`${failedAssistantEvent("error", "rate limited")}\n`);
+    child.emitClose(0);
+
+    const result = await handle.wait();
+    expect(result).toMatchObject({
+      status: "failed",
+      errorMessage: "rate limited",
+    });
+    expect("value" in result).toBe(false);
+  });
+
   it("skips validation for a killed child", async () => {
     const { handle, child } = runStructured(schema);
 
@@ -597,6 +714,7 @@ describe("runSubagent structured output", () => {
       status: "aborted",
       output: '{"answer":42}',
       exitCode: null,
+      abortReason: "owner",
     });
     expect(readSidecar(handle).status).toBe("aborted");
   });

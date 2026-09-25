@@ -38,6 +38,8 @@ export interface SubagentResult {
   output: string;
   exitCode: number | null;
   errorMessage?: string;
+  /** Set on `aborted`: the run's owner killed it, which is a cancellation. */
+  abortReason?: "owner";
 }
 
 /** Caller handle returned by `spawnAgent`. */
@@ -69,6 +71,7 @@ export type StructuredSubagentResult<V> =
       output: string;
       exitCode: number | null;
       errorMessage?: string;
+      abortReason?: "owner";
     };
 
 /** Caller handle returned by a schema'd `spawnAgent`. */
@@ -91,6 +94,8 @@ export interface AgentMetadata {
   model: string | null;
   cwd: string;
   status: "running" | "completed" | "failed" | "aborted";
+  /** Set on `aborted`: the run's owner killed it. */
+  abortReason?: "owner";
   startedAt: string;
   endedAt?: string;
   /** The orchestrating run and phase, when the spawn happened inside a spawn scope. */

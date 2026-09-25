@@ -15,6 +15,13 @@ export interface Transcriber {
   flush(): string[];
   /** The last assistant message's text seen so far, or `""` if none yet. */
   finalOutput(): string;
+  /**
+   * Why the last assistant message failed, when it ended in `error` or
+   * `aborted`; undefined when it ended normally or none has ended yet. A
+   * later assistant message (a retry that succeeded) supersedes an earlier
+   * failure, so only the final reply decides.
+   */
+  finalError(): string | undefined;
 }
 
 /** Tool-call arguments are summarized, not transcribed; longer JSON is elided. */
@@ -23,6 +30,7 @@ const MAX_TOOL_ARGS_LENGTH = 160;
 export function createTranscriber(): Transcriber {
   let buffer = "";
   let lastAssistantText = "";
+  let lastAssistantError: string | undefined;
 
   function renderLine(rawLine: string): string[] {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -51,7 +59,19 @@ export function createTranscriber(): Transcriber {
   }
 
   function renderAssistantMessage(message: unknown): string[] {
-    const { content } = message as { content?: unknown };
+    const { content, stopReason, errorMessage } = message as {
+      content?: unknown;
+      stopReason?: unknown;
+      errorMessage?: unknown;
+    };
+    // Pi's JSON mode exits 0 even when the final reply is a provider error,
+    // so the reply's own stop reason is the only record of the failure.
+    lastAssistantError =
+      stopReason === "error" || stopReason === "aborted"
+        ? typeof errorMessage === "string" && errorMessage !== ""
+          ? errorMessage
+          : `Request ${stopReason}`
+        : undefined;
     if (!Array.isArray(content)) return [];
     const lines: string[] = [];
     const textParts: string[] = [];
@@ -133,6 +153,10 @@ export function createTranscriber(): Transcriber {
 
     finalOutput(): string {
       return lastAssistantText;
+    },
+
+    finalError(): string | undefined {
+      return lastAssistantError;
     },
   };
 }
