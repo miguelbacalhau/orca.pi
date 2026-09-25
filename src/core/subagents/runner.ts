@@ -5,13 +5,20 @@ import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Static, TSchema } from "typebox";
 import { assertProcessGroupStopped, gatedCommand } from "../execution/api.ts";
-import { createTranscriber } from "./events.ts";
+import { createJsonlReader, createTranscriber } from "./events.ts";
+import {
+  addLiveAgent,
+  type LiveAgent,
+  settleLiveAgent,
+  touchLiveAgent,
+} from "./live.ts";
 import { currentSpawnScope } from "./scope.ts";
 import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
 import {
   parseStructuredOutput,
   renderSchemaInstruction,
 } from "./structured.ts";
+import { createTranscript } from "./transcript.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
@@ -64,6 +71,8 @@ export interface RunSubagentConfig {
   /** Parent session model as "provider/id", when it has one. */
   parentModel?: string;
   parentThinking?: ThinkingLevel;
+  /** The spawning pi session's id, which owns the live agent. */
+  sessionId?: string;
   /**
    * When set, the child is instructed to emit only JSON conforming to it, and
    * its final output is validated against it before the run settles.
@@ -203,6 +212,22 @@ export function runSubagent(
       : { workflow: { runId: scope.runId, phase: scope.phase } }),
   };
 
+  // The live view of this run, registered once the child is up (or, for a
+  // spawn that never started, directly as failed).
+  const live = createTranscript({ id });
+  const liveAgent: LiveAgent = {
+    id,
+    name: meta.name,
+    description: meta.description,
+    sessionId: config.sessionId ?? "",
+    model: meta.model,
+    cwd: childCwd,
+    ...(meta.workflow === undefined ? {} : { workflow: meta.workflow }),
+    status: "running",
+    startedAt: Date.now(),
+    transcript: live.transcript,
+  };
+
   const promptFile = writePromptFile(
     composePromptText(definition.systemPrompt, outputSchema),
   );
@@ -250,6 +275,10 @@ export function runSubagent(
       status: "failed",
       endedAt: new Date().toISOString(),
     });
+    live.finalize({ status: "failed", errorMessage });
+    liveAgent.status = "failed";
+    liveAgent.endedAt = Date.now();
+    addLiveAgent(liveAgent);
     resolveWait?.({
       status: "failed",
       output: "",
@@ -275,10 +304,30 @@ export function runSubagent(
   const decode = (decoder: StringDecoder, chunk: unknown): string =>
     Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
 
+  // Each stdout line is parsed once and feeds both the `.txt` trace and the
+  // live transcript.
+  const reader = createJsonlReader();
   const transcriber = createTranscriber();
+  function consume(events: unknown[]): void {
+    const lines: string[] = [];
+    let changed = false;
+    for (const event of events) {
+      lines.push(...transcriber.event(event));
+      if (live.apply(event)) changed = true;
+    }
+    appendLines(lines);
+    if (changed) touchLiveAgent(id);
+  }
   child.stdout?.on("data", (chunk: unknown) => {
-    appendLines(transcriber.feed(decode(stdoutDecoder, chunk)));
+    consume(reader.feed(decode(stdoutDecoder, chunk)));
   });
+
+  /** An error the run survives: the trace and the live transcript both say so. */
+  function recordError(message: string): void {
+    appendLines([`[error] ${message}`]);
+    live.notice("error", [message]);
+    touchLiveAgent(id);
+  }
 
   // stderr is not JSONL, so it gets its own line buffer and a marker prefix.
   let stderrBuffer = "";
@@ -286,12 +335,16 @@ export function runSubagent(
     stderrBuffer += chunk;
     const parts = stderrBuffer.split("\n");
     stderrBuffer = parts.pop() ?? "";
-    return parts
-      .filter((part) => part.trim() !== "")
-      .map((part) => `[stderr] ${part}`);
+    return parts.filter((part) => part.trim() !== "");
+  }
+  function recordStderr(lines: string[]): void {
+    if (lines.length === 0) return;
+    appendLines(lines.map((line) => `[stderr] ${line}`));
+    live.notice("stderr", lines);
+    touchLiveAgent(id);
   }
   child.stderr?.on("data", (chunk: unknown) => {
-    appendLines(feedStderr(decode(stderrDecoder, chunk)));
+    recordStderr(feedStderr(decode(stderrDecoder, chunk)));
   });
 
   let settled = false;
@@ -321,10 +374,9 @@ export function runSubagent(
     if (settled) return;
     settled = true;
     if (killTimer !== undefined) clearTimeout(killTimer);
-    appendLines(transcriber.feed(stdoutDecoder.end()));
-    appendLines(transcriber.flush());
+    consume([...reader.feed(stdoutDecoder.end()), ...reader.flush()]);
     stderrBuffer += stderrDecoder.end();
-    if (stderrBuffer.trim() !== "") appendLines([`[stderr] ${stderrBuffer}`]);
+    if (stderrBuffer.trim() !== "") recordStderr([stderrBuffer]);
     stderrBuffer = "";
     cleanUpPromptFile();
 
@@ -361,6 +413,11 @@ export function runSubagent(
       ...reason,
       endedAt: new Date().toISOString(),
     });
+    live.finalize({
+      status: finalStatus,
+      ...(finalError !== undefined ? { errorMessage: finalError } : {}),
+    });
+    settleLiveAgent(id, finalStatus, reason.abortReason);
     resolveWait?.({
       status: finalStatus,
       output,
@@ -393,7 +450,7 @@ export function runSubagent(
       }
     } else delivered = child.kill(signal);
     if (!delivered && !settled) {
-      appendLines([`[error] ${signalFailureMessage(signal, meta.pid)}`]);
+      recordError(signalFailureMessage(signal, meta.pid));
     }
     return delivered;
   }
@@ -413,6 +470,7 @@ export function runSubagent(
     const detail = error instanceof Error ? error.message : String(error);
     if (!spawned) {
       // The child never started; ENOENT arrives here, never as a throw.
+      // The final error reaches the live transcript through settle().
       const errorMessage = spawnFailureMessage(error);
       appendLines([`[error] ${errorMessage}`]);
       settle("failed", null, errorMessage);
@@ -420,7 +478,7 @@ export function runSubagent(
     }
     // Past `spawn`, the child is alive and will still emit `close` when it
     // exits, so the error is recorded but never settles the run on its own.
-    appendLines([`[error] ${detail}`]);
+    recordError(detail);
     if (!killRequested) return;
     // The termination signal did not reach the child. Escalate immediately
     // rather than waiting out the grace period, and only when even SIGKILL
@@ -466,6 +524,7 @@ export function runSubagent(
       },
     );
     writeMetadata(metadataFile, meta);
+    addLiveAgent(liveAgent);
     scope?.onSpawn(handle, definition);
     if (scope?.execution) {
       scope.execution.assertOpen();

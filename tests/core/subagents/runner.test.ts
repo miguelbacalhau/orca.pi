@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type TSchema, Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTranscriber } from "../../../src/core/subagents/events.ts";
+import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
   type RunSubagentConfig,
   runSubagent,
@@ -84,6 +86,13 @@ function makeTempDir(): string {
   return dir;
 }
 
+beforeEach(() => {
+  // Every test starts with an empty live registry.
+  delete (globalThis as Record<symbol, unknown>)[
+    Symbol.for("orca.pi/live-agents")
+  ];
+});
+
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -125,6 +134,9 @@ function run(
         : {}),
       ...(config.parentThinking !== undefined
         ? { parentThinking: config.parentThinking }
+        : {}),
+      ...(config.sessionId !== undefined
+        ? { sessionId: config.sessionId }
         : {}),
     },
     {
@@ -778,5 +790,163 @@ describe("explicit stage storage and child capabilities", () => {
     expect(fs.existsSync(path.join(f.parentCwd, ".pi"))).toBe(false);
     f.child.emitClose(0);
     await f.handle.wait();
+  });
+});
+
+/** A recorded `pi --mode json` stream, as `fixtures/record.ts` wrote it. */
+function recorded(name: string): string {
+  return fs.readFileSync(
+    path.join(import.meta.dirname, "fixtures", `${name}.jsonl`),
+    "utf8",
+  );
+}
+
+function live(id: string) {
+  const agent = liveAgent(id);
+  if (agent === undefined) throw new Error(`${id} is not live`);
+  return agent;
+}
+
+describe("runSubagent live transcript", () => {
+  it("registers the agent under its session as it spawns", () => {
+    const { handle } = run({ sessionId: "session-1", parentModel: "p/m" });
+    expect(live(handle.id)).toMatchObject({
+      id: handle.id,
+      name: "My Agent",
+      sessionId: "session-1",
+      model: "p/m",
+      status: "running",
+    });
+  });
+
+  it("writes the same .txt trace as the transcriber alone, and keeps the live one", async () => {
+    const stream = recorded("tools");
+    const { handle, child } = run();
+    // Uneven chunks, cut through lines and multibyte characters alike.
+    const bytes = Buffer.from(stream, "utf8");
+    for (let at = 0; at < bytes.length; at += 97) {
+      child.emitStdoutBytes(bytes.subarray(at, at + 97));
+    }
+    child.emitClose(0);
+    await handle.wait();
+
+    const transcriber = createTranscriber();
+    const expected = [...transcriber.feed(stream), ...transcriber.flush()];
+    expect(readOutput(handle)).toBe(`${expected.join("\n")}\n`);
+    const agent = live(handle.id);
+    expect(agent.status).toBe("completed");
+    expect(agent.transcript.entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+    ]);
+  });
+
+  it("finalizes a transcript whose child was killed mid-tool", async () => {
+    const { handle, child } = run();
+    child.emitStdout(recorded("killed"));
+    handle.kill();
+    child.emitClose(null);
+    await handle.wait();
+
+    const agent = live(handle.id);
+    expect(agent).toMatchObject({ status: "aborted", abortReason: "owner" });
+    const bash = agent.transcript.entries.find((e) => e.kind === "tool");
+    expect(bash).toMatchObject({ interrupted: "agent exited" });
+    expect(
+      agent.transcript.entries.some(
+        (e) => e.kind === "assistant" && e.streaming,
+      ),
+    ).toBe(false);
+  });
+
+  it("finalizes a transcript cut off mid-text with the exit's failure", async () => {
+    const stream = recorded("tools");
+    const { handle, child } = run();
+    child.emitStdout(stream.slice(0, stream.indexOf("text_delta") + 200));
+    child.emitStderr("fatal: provider went away\n");
+    child.emitClose(1);
+    await handle.wait();
+
+    const agent = live(handle.id);
+    expect(agent.status).toBe("failed");
+    const reply = agent.transcript.entries.find((e) => e.kind === "assistant");
+    expect(reply).toMatchObject({ streaming: false });
+    expect(agent.transcript.entries.at(-1)).toMatchObject({
+      kind: "notice",
+      level: "stderr",
+      text: "fatal: provider went away",
+    });
+  });
+
+  it("notes the final reply's error when a clean exit is failed for it", async () => {
+    const { handle, child } = run();
+    child.emitStdout(recorded("error"));
+    child.emitClose(0);
+    await expect(handle.wait()).resolves.toMatchObject({ status: "failed" });
+
+    expect(live(handle.id).transcript.entries.at(-1)).toMatchObject({
+      kind: "notice",
+      level: "error",
+      text: "invalid request: the model rejected the prompt",
+    });
+  });
+
+  it("notes a schema failure, which exists nowhere else in the stream", async () => {
+    const { handle, child } = runStructured(
+      Type.Object({ answer: Type.Number() }),
+    );
+    child.emitStdout(`${assistantEvent("not json")}\n`);
+    child.emitClose(0);
+    const result = await handle.wait();
+
+    const agent = live(handle.id);
+    expect(agent.status).toBe("failed");
+    expect(agent.transcript.entries.at(-1)).toMatchObject({
+      kind: "notice",
+      level: "error",
+      text: result.errorMessage,
+    });
+  });
+
+  it("registers a stillborn spawn as a failed agent with its error", async () => {
+    const handle = runSubagent(
+      {
+        definition: definition(),
+        opts: { prompt: "go" },
+        parentCwd: makeTempDir(),
+        sessionId: "session-1",
+      },
+      {
+        spawn: () => {
+          throw new Error("EACCES");
+        },
+      },
+    );
+    const result = await handle.wait();
+
+    const agent = live(handle.id);
+    expect(agent).toMatchObject({ status: "failed", sessionId: "session-1" });
+    expect(agent.endedAt).toBeTypeOf("number");
+    expect(agent.transcript.entries).toEqual([
+      expect.objectContaining({
+        kind: "notice",
+        level: "error",
+        text: result.errorMessage,
+      }),
+    ]);
+  });
+
+  it("notes an error the live child survives", () => {
+    const { handle, child } = run();
+    child.emitSpawn();
+    child.emitError(new Error("kill EPERM"));
+    expect(live(handle.id).transcript.entries).toEqual([
+      expect.objectContaining({ kind: "notice", text: "kill EPERM" }),
+    ]);
   });
 });

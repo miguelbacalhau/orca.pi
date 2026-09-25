@@ -11,6 +11,8 @@
 export interface Transcriber {
   /** Feed a raw stdout chunk; returns rendered lines for the complete JSONL lines it contained. */
   feed(chunk: string): string[];
+  /** Render one already-parsed event, for a caller that splits and parses lines itself. */
+  event(event: unknown): string[];
   /** Drain a trailing unterminated line at stream end. Idempotent. */
   flush(): string[];
   /** The last assistant message's text seen so far, or `""` if none yet. */
@@ -27,20 +29,54 @@ export interface Transcriber {
 /** Tool-call arguments are summarized, not transcribed; longer JSON is elided. */
 const MAX_TOOL_ARGS_LENGTH = 160;
 
-export function createTranscriber(): Transcriber {
+/**
+ * Splits a JSONL stream into parsed events. Blank and malformed lines are
+ * skipped, so schema drift degrades the trace instead of breaking the spawn.
+ */
+export interface JsonlReader {
+  /** Feed a raw chunk; returns the events of the complete lines it finished. */
+  feed(chunk: string): unknown[];
+  /** Drain a trailing unterminated line at stream end. Idempotent. */
+  flush(): unknown[];
+}
+
+/** The event on one JSONL line, or undefined for a blank or malformed one. */
+function parseLine(rawLine: string): unknown {
+  const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  if (line.trim() === "") return undefined;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+
+export function createJsonlReader(): JsonlReader {
   let buffer = "";
+  const parsed = (lines: string[]): unknown[] =>
+    lines.map(parseLine).filter((event) => event !== undefined);
+  return {
+    feed(chunk) {
+      buffer += chunk;
+      const parts = buffer.split("\n");
+      buffer = parts.pop() ?? "";
+      return parsed(parts);
+    },
+    flush() {
+      if (buffer === "") return [];
+      const line = buffer;
+      buffer = "";
+      return parsed([line]);
+    },
+  };
+}
+
+export function createTranscriber(): Transcriber {
+  const reader = createJsonlReader();
   let lastAssistantText = "";
   let lastAssistantError: string | undefined;
 
-  function renderLine(rawLine: string): string[] {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (line.trim() === "") return [];
-    let event: unknown;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      return [];
-    }
+  function renderEvent(event: unknown): string[] {
     if (typeof event !== "object" || event === null) return [];
     const { type, message } = event as { type?: unknown; message?: unknown };
     if (type === "message_end") return renderMessage(message);
@@ -134,21 +170,13 @@ export function createTranscriber(): Transcriber {
 
   return {
     feed(chunk: string): string[] {
-      buffer += chunk;
-      const parts = buffer.split("\n");
-      buffer = parts.pop() ?? "";
-      const lines: string[] = [];
-      for (const part of parts) {
-        lines.push(...renderLine(part));
-      }
-      return lines;
+      return reader.feed(chunk).flatMap(renderEvent);
     },
 
+    event: renderEvent,
+
     flush(): string[] {
-      if (buffer === "") return [];
-      const line = buffer;
-      buffer = "";
-      return renderLine(line);
+      return reader.flush().flatMap(renderEvent);
     },
 
     finalOutput(): string {

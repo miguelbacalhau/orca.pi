@@ -1,0 +1,231 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as LiveModule from "../../../src/core/subagents/live.ts";
+import { createTranscript } from "../../../src/core/subagents/transcript.ts";
+
+const ANCHOR = Symbol.for("orca.pi/live-agents");
+
+/** A fresh evaluation of live.ts, as a second jiti load graph would make. */
+async function evaluate(): Promise<typeof LiveModule> {
+  vi.resetModules();
+  return import("../../../src/core/subagents/live.ts");
+}
+
+function agent(
+  id: string,
+  overrides: Partial<LiveModule.LiveAgent> = {},
+): LiveModule.LiveAgent {
+  return {
+    id,
+    name: "worker",
+    description: "does work",
+    sessionId: "s1",
+    model: null,
+    cwd: "/work",
+    status: "running",
+    startedAt: 0,
+    transcript: createTranscript({ id }).transcript,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  delete (globalThis as Record<symbol, unknown>)[ANCHOR];
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("live registry anchor", () => {
+  it("shares one registry across independent evaluations", async () => {
+    const runner = await evaluate();
+    const view = await evaluate();
+    expect(runner).not.toBe(view);
+
+    const seen: string[][] = [];
+    view.subscribeLiveAgents("s1", (ids) => seen.push([...ids]));
+
+    runner.addLiveAgent(agent("a"));
+    vi.advanceTimersByTime(runner.NOTIFY_INTERVAL_MS);
+    runner.touchLiveAgent("a");
+    vi.advanceTimersByTime(runner.NOTIFY_INTERVAL_MS);
+    runner.settleLiveAgent("a", "completed");
+    vi.advanceTimersByTime(runner.NOTIFY_INTERVAL_MS);
+
+    expect(seen).toEqual([["a"], ["a"], ["a"]]);
+    expect(view.liveAgent("a")?.status).toBe("completed");
+    expect(view.liveAgents("s1").map((a) => a.id)).toEqual(["a"]);
+  });
+
+  it("replaces an anchor of a different shape", async () => {
+    (globalThis as Record<symbol, unknown>)[ANCHOR] = { shape: 0 };
+    const live = await evaluate();
+    live.addLiveAgent(agent("a"));
+    expect(live.liveAgents("s1")).toHaveLength(1);
+    expect(
+      ((globalThis as Record<symbol, unknown>)[ANCHOR] as { shape: number })
+        .shape,
+    ).toBe(1);
+  });
+});
+
+describe("live registry notifications", () => {
+  it("coalesces changes into one notification per interval", async () => {
+    const live = await evaluate();
+    const seen: string[][] = [];
+    live.subscribeLiveAgents("s1", (ids) => seen.push([...ids].sort()));
+
+    live.addLiveAgent(agent("a"));
+    live.addLiveAgent(agent("b"));
+    for (let i = 0; i < 50; i++) live.touchLiveAgent("a");
+    expect(seen).toEqual([]);
+
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+    expect(seen).toEqual([["a", "b"]]);
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS * 3);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("tells each listener only about its own session", async () => {
+    const live = await evaluate();
+    const one: string[][] = [];
+    const two: string[][] = [];
+    live.subscribeLiveAgents("s1", (ids) => one.push([...ids]));
+    const stop = live.subscribeLiveAgents("s2", (ids) => two.push([...ids]));
+
+    live.addLiveAgent(agent("a"));
+    live.addLiveAgent(agent("b", { sessionId: "s2" }));
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+    expect(one).toEqual([["a"]]);
+    expect(two).toEqual([["b"]]);
+    expect(live.liveAgents("s2").map((a) => a.id)).toEqual(["b"]);
+
+    stop();
+    live.touchLiveAgent("b");
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+    expect(two).toHaveLength(1);
+  });
+
+  it("keeps notifying the others when a listener throws", async () => {
+    const live = await evaluate();
+    const seen: string[] = [];
+    live.subscribeLiveAgents("s1", () => {
+      throw new Error("broken view");
+    });
+    live.subscribeLiveAgents("s1", (ids) => seen.push(...ids));
+    live.addLiveAgent(agent("a"));
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+    expect(seen).toEqual(["a"]);
+  });
+});
+
+describe("live registry retention", () => {
+  it("evicts the oldest settled completions and cancellations past the cap", async () => {
+    const live = await evaluate();
+    const count = live.SETTLED_KEPT + 3;
+    for (let i = 0; i < count; i++) {
+      live.addLiveAgent(agent(`a${i}`));
+      live.settleLiveAgent(
+        `a${i}`,
+        i % 2 === 0 ? "completed" : "aborted",
+        i % 2 === 0 ? undefined : "owner",
+      );
+    }
+    const ids = live.liveAgents("s1").map((a) => a.id);
+    expect(ids).toHaveLength(live.SETTLED_KEPT);
+    expect(ids[0]).toBe("a3");
+  });
+
+  it("never evicts a running agent or an undismissed failure", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("running"));
+    live.addLiveAgent(agent("failed"));
+    live.settleLiveAgent("failed", "failed");
+    for (let i = 0; i < live.SETTLED_KEPT + 5; i++) {
+      live.addLiveAgent(agent(`c${i}`));
+      live.settleLiveAgent(`c${i}`, "completed");
+    }
+    expect(live.liveAgent("running")?.status).toBe("running");
+    expect(live.liveAgent("failed")?.status).toBe("failed");
+
+    live.dismissLiveAgent("failed");
+    expect(live.liveAgent("failed")).toBeUndefined();
+  });
+
+  it("keeps a leased agent until its last lease is released", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("held"));
+    const releaseA = live.retainLiveAgent("held");
+    const releaseO = live.retainLiveAgent("held");
+    live.settleLiveAgent("held", "completed");
+    for (let i = 0; i < live.SETTLED_KEPT + 2; i++) {
+      live.addLiveAgent(agent(`c${i}`));
+      live.settleLiveAgent(`c${i}`, "completed");
+    }
+    expect(live.liveAgent("held")).toBeDefined();
+    releaseA();
+    releaseA();
+    expect(live.liveAgent("held")).toBeDefined();
+    releaseO();
+    expect(live.liveAgent("held")).toBeUndefined();
+  });
+
+  it("hides a dismissed leased agent at once and frees it on release", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("x"));
+    live.settleLiveAgent("x", "failed");
+    const release = live.retainLiveAgent("x");
+    live.dismissLiveAgent("x");
+    expect(live.liveAgents("s1")).toEqual([]);
+    expect(live.liveAgent("x")).toBeUndefined();
+    release();
+    // Gone for good: a new lease on it gets nothing to hold.
+    expect(live.retainLiveAgent("x")).toBeTypeOf("function");
+    expect(live.liveAgents("s1")).toEqual([]);
+  });
+
+  it("refuses to dismiss a running agent", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("r"));
+    live.dismissLiveAgent("r");
+    expect(live.liveAgent("r")?.status).toBe("running");
+  });
+});
+
+describe("live registry across a session change", () => {
+  it("drops the old session's settled agents and, later, its stragglers", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("done"));
+    live.settleLiveAgent("done", "completed");
+    live.addLiveAgent(agent("failed"));
+    live.settleLiveAgent("failed", "failed");
+    live.addLiveAgent(agent("straggler"));
+    const held = live.retainLiveAgent("done");
+
+    live.pruneLiveAgents("s2");
+    expect(live.liveAgent("failed")).toBeUndefined();
+    // Leased and running entries stay, but the new session never lists them.
+    expect(live.liveAgent("done")).toBeDefined();
+    expect(live.liveAgent("straggler")?.status).toBe("running");
+    expect(live.liveAgents("s2")).toEqual([]);
+
+    // The old session's runner settles after the switch.
+    live.settleLiveAgent("straggler", "aborted", "owner");
+    expect(live.liveAgent("straggler")).toBeUndefined();
+    held();
+    expect(live.liveAgent("done")).toBeUndefined();
+
+    live.addLiveAgent(agent("new", { sessionId: "s2" }));
+    live.settleLiveAgent("new", "completed");
+    expect(live.liveAgents("s2").map((a) => a.id)).toEqual(["new"]);
+  });
+
+  it("keeps the current session's agents on a reload's prune", async () => {
+    const live = await evaluate();
+    live.addLiveAgent(agent("a"));
+    live.settleLiveAgent("a", "completed");
+    live.pruneLiveAgents("s1");
+    expect(live.liveAgents("s1").map((a) => a.id)).toEqual(["a"]);
+  });
+});

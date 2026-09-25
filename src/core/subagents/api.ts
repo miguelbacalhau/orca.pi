@@ -9,11 +9,26 @@ import type {
 } from "./types.ts";
 
 export {
+  dismissLiveAgent,
+  type LiveAgent,
+  type LiveListener,
+  liveAgent,
+  liveAgents,
+  pruneLiveAgents,
+  retainLiveAgent,
+  subscribeLiveAgents,
+} from "./live.ts";
+export {
   currentExecutionScope,
   withExecutionScope,
   withSpawnScope,
 } from "./scope.ts";
 export { listAgents, registerAgentStorage } from "./store.ts";
+export type {
+  TokenUsage,
+  Transcript,
+  TranscriptEntry,
+} from "./transcript.ts";
 export type {
   AgentDefinition,
   AgentMetadata,
@@ -27,6 +42,15 @@ export type {
   ThinkingLevel,
 } from "./types.ts";
 
+/** The spawning session's id; a context without a session manager has none. */
+function sessionIdOf(ctx: ExtensionContext): string | undefined {
+  try {
+    return ctx.sessionManager?.getSessionId();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Spawns a child pi process running `definition` on `opts.prompt` and returns a
  * handle to it.
@@ -39,6 +63,9 @@ export type {
  * external directories discoverable by `/agents`.
  *
  * Works in every mode: it never touches `ctx.ui` and has no mode guard.
+ *
+ * Every spawn is also a `LiveAgent` of the spawning session, with a live
+ * transcript of the child's stream, for as long as `live.ts` retains it.
  *
  * With `opts.outputSchema`, the child is instructed to answer in JSON conforming
  * to that schema and the handle is typed accordingly: the awaited result is a
@@ -69,6 +96,7 @@ export function spawnAgent(
       ? `${ctx.model.provider}/${ctx.model.id}`
       : undefined,
     parentThinking: ctx.thinkingLevel,
+    sessionId: sessionIdOf(ctx),
   };
   // Read the schema exactly once: `opts` is caller-supplied, so an accessor that
   // answers differently on a second read must not be able to return a structured
