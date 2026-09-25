@@ -99,8 +99,9 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
 
 The `o` view is a screen in place of the chat showing the selected run live: header, work
 items, and the agents taking the rest. `j`/`k` move the agent cursor and Enter opens that agent's
-transcript, which follows the cursor; `e` opens the run's recent events; `esc` pops back, then
-leaves. `i` focuses work items and Enter switches to an item's worktree; `l`, `a`, and `c` send
+transcript, which follows the cursor: a running agent streams live, drawn like the chat, and
+one that has finished shows the tail of its `.txt`. `e` opens the run's recent events; `esc`
+pops back, then leaves. `i` focuses work items and Enter switches to an item's worktree; `l`, `a`, and `c` send
 `/orca list`, `archive`, and `config`. Without a selected run it lists the runs instead.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before

@@ -1,13 +1,27 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  Theme,
+import {
+  type ExtensionAPI,
+  type ExtensionContext,
+  initTheme,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { ModeContext } from "../../../src/core/modal/api.ts";
+import {
+  createTranscriptView,
+  type LiveAgent,
+  type LiveListener,
+} from "../../../src/core/subagents/api.ts";
 import {
   createOrcaMode,
   type OrcaModeHost,
@@ -25,6 +39,117 @@ const theme = {
   bg: (_role: string, text: string) => text,
 } as unknown as Theme;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * A stand-in for the live registry: agents by id, leases counted, and an
+ * eviction that, like the real one, waits for every lease to be released.
+ */
+class FakeLive {
+  agents = new Map<string, LiveAgent>();
+  leases = new Map<string, number>();
+  gone = new Set<string>();
+  listeners = new Set<{ sessionId: string; listener: LiveListener }>();
+  /** Evictions asked for while leased, applied on the last release. */
+  pending = new Set<string>();
+
+  liveAgent = (id: string): LiveAgent | undefined =>
+    this.gone.has(id) ? undefined : this.agents.get(id);
+
+  subscribeLive = (sessionId: string, listener: LiveListener) => {
+    const subscription = { sessionId, listener };
+    this.listeners.add(subscription);
+    return () => {
+      this.listeners.delete(subscription);
+    };
+  };
+
+  retainLive = (id: string) => {
+    this.leases.set(id, (this.leases.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.leases.get(id) ?? 1) - 1;
+      this.leases.set(id, left);
+      if (left === 0 && this.pending.delete(id)) this.drop(id);
+    };
+  };
+
+  /** Hidden at once, as a dismissal is. */
+  dismiss(id: string): void {
+    this.gone.add(id);
+    this.notify(id);
+  }
+
+  /** Evicted now, or once the last lease goes. */
+  evict(id: string): void {
+    if ((this.leases.get(id) ?? 0) > 0) this.pending.add(id);
+    else this.drop(id);
+  }
+
+  private drop(id: string): void {
+    this.agents.delete(id);
+    this.notify(id);
+  }
+
+  notify(id: string): void {
+    for (const { listener } of [...this.listeners]) listener(new Set([id]));
+  }
+}
+
+/** A live agent with one settled reply saying `text`. */
+function liveAgent(id: string, text: string): LiveAgent {
+  return {
+    id,
+    name: "implement",
+    description: "",
+    sessionId: "s1",
+    model: null,
+    cwd: "/r/orca-two-files-W1",
+    status: "running",
+    startedAt: 0,
+    transcript: {
+      entries: [
+        {
+          id: 1,
+          rev: 1,
+          kind: "assistant",
+          streaming: true,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text }],
+            api: "faux",
+            provider: "faux",
+            model: "scripted",
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
+            },
+            stopReason: "pending",
+            timestamp: 0,
+          },
+        },
+      ],
+      rev: 1,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      bytes: 0,
+    },
+  };
+}
+
+beforeAll(() => {
+  initTheme("dark");
+});
 function deferred() {
   let resolve!: (panel: OrcaPanel) => void;
   let reject!: (error: Error) => void;
@@ -49,12 +174,20 @@ function setup(initial: OrcaPanel = panel()) {
       listeners.delete(listener);
     };
   });
+  const live = new FakeLive();
+  const liveHost = {
+    liveAgent: live.liveAgent,
+    subscribeLive: live.subscribeLive,
+    retainLive: live.retainLive,
+    createTranscriptView,
+  };
   let host: OrcaModeHost = {
     dispatch,
     readPanel,
     listAgents,
     readTail,
     subscribe,
+    ...liveHost,
   };
   const def = createOrcaMode(() => host);
   const notify = vi.fn();
@@ -91,8 +224,16 @@ function setup(initial: OrcaPanel = panel()) {
     readTail,
     subscribe,
     notify,
+    live,
     replaceHost: () => {
-      host = { dispatch, readPanel, listAgents, readTail, subscribe };
+      host = {
+        dispatch,
+        readPanel,
+        listAgents,
+        readTail,
+        subscribe,
+        ...liveHost,
+      };
     },
   };
 }
@@ -206,6 +347,94 @@ describe("orca cursor and screens", () => {
     expect(t.render()).toContain("Transcript · implement");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).toContain("› implement");
+  });
+
+  it("streams a live agent's transcript on its own events, with no publish", async () => {
+    const t = setup();
+    const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
+    t.live.agents.set(agent.id, agent);
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    expect(t.render()).toContain("Transcript · implement · live");
+    expect(t.render()).toContain("Reading");
+    expect(t.readTail).not.toHaveBeenCalled();
+    expect(t.live.leases.get(agent.id)).toBe(1);
+
+    const entry = agent.transcript.entries[0];
+    if (entry?.kind !== "assistant") throw new Error("no reply");
+    const block = entry.message.content[0];
+    if (block?.type === "text") block.text = "Reading the spec closely";
+    entry.rev = 2;
+    t.mode.requestRender = vi.fn();
+    t.live.notify(agent.id);
+    expect(t.mode.requestRender).toHaveBeenCalled();
+    expect(t.render()).toContain("Reading the spec closely");
+
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.live.leases.get(agent.id)).toBe(0);
+    expect(t.live.listeners.size).toBe(0);
+  });
+
+  it("moves between a live agent and one only on disk", async () => {
+    const t = setup();
+    const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
+    t.live.agents.set(agent.id, agent);
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    expect(t.render()).toContain("· live");
+    t.send("j");
+    await flush();
+    expect(t.render()).toContain("Transcript · plan");
+    expect(t.render()).not.toContain("· live");
+    expect(t.render()).toContain("line one");
+    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
+    expect(t.live.leases.get(agent.id)).toBe(0);
+    t.send("k");
+    expect(t.render()).toContain("Transcript · implement · live");
+    expect(t.live.leases.get(agent.id)).toBe(1);
+  });
+
+  it("falls back to the tail when the live agent is dismissed mid-view", async () => {
+    const t = setup();
+    const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
+    t.live.agents.set(agent.id, agent);
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    expect(t.render()).toContain("· live");
+    t.live.dismiss(agent.id);
+    await flush();
+    expect(t.render()).not.toContain("· live");
+    expect(t.render()).toContain("line one");
+    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 40);
+    expect(t.live.leases.get(agent.id)).toBe(0);
+  });
+
+  it("keeps an agent both views lease until both release it", async () => {
+    const t = setup();
+    const agent = liveAgent("20260901-100000-implement-abc123", "Reading");
+    t.live.agents.set(agent.id, agent);
+    // The agents mode's pane holds its own lease on the same agent.
+    const releaseAgentsMode = t.live.retainLive(agent.id);
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    t.live.evict(agent.id);
+    expect(t.render()).toContain("· live");
+    // The o view lets go; the a pane still holds it.
+    t.def.onEscape?.(t.mode);
+    expect(t.live.liveAgent(agent.id)).toBe(agent);
+    t.send("\r");
+    expect(t.render()).toContain("· live");
+    t.def.onEscape?.(t.mode);
+    releaseAgentsMode();
+    expect(t.live.liveAgent(agent.id)).toBeUndefined();
+    t.send("\r");
+    await flush();
+    expect(t.render()).not.toContain("· live");
+    expect(t.render()).toContain("line one");
   });
 
   it("opens the events on e and pops them on Escape", async () => {

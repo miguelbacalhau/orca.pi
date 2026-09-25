@@ -13,7 +13,18 @@ import {
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
-import { type AgentMetadata, listAgents } from "../../core/subagents/api.ts";
+import {
+  type AgentMetadata,
+  createTranscriptView,
+  type LiveAgent,
+  type LiveListener,
+  listAgents,
+  liveAgent,
+  retainLiveAgent,
+  subscribeLiveAgents,
+  type TranscriptView,
+  type TranscriptViewOptions,
+} from "../../core/subagents/api.ts";
 import { locateRepo, worktrees } from "../../core/worktree/api.ts";
 import {
   activeRun,
@@ -82,8 +93,9 @@ export interface OrcaPanel {
 
 /**
  * What the mode needs from the world: the reader, the agents listing, a
- * transcript tail reader, the live run states, and a way to send an
- * `/orca …` or `/worktree …` line into the session. The registered mode
+ * transcript tail reader, the live run states, the live agents registry for
+ * an agent still streaming, and a way to send an `/orca …` or
+ * `/worktree …` line into the session. The registered mode
  * reads a live host from a `globalThis` anchor rather than closing over a
  * `pi` that a session replacement leaves stale; the `progress` store is
  * recreated by every replacement too, so it is reached through the host and
@@ -95,6 +107,16 @@ export interface OrcaModeHost {
   readTail(file: string, lines: number): Promise<string[]>;
   /** Observes the run states the workflow publishes; returns the unsubscribe. */
   subscribe(listener: (states: RunState[]) => void): () => void;
+  /** The agent's live transcript, while `core/subagents` still holds it. */
+  liveAgent(id: string): LiveAgent | undefined;
+  /** Observes a session's live agents; returns the unsubscribe. */
+  subscribeLive(sessionId: string, listener: LiveListener): () => void;
+  /** Keeps a live agent from eviction; returns the release. */
+  retainLive(id: string): () => void;
+  createTranscriptView(
+    agent: LiveAgent,
+    options: TranscriptViewOptions,
+  ): TranscriptView;
   dispatch(line: string): void;
 }
 
@@ -107,6 +129,10 @@ export function installOrcaModeHost(pi: ExtensionAPI): void {
     listAgents,
     readTail,
     subscribe: (listener) => progress.subscribe(listener),
+    liveAgent,
+    subscribeLive: subscribeLiveAgents,
+    retainLive: retainLiveAgent,
+    createTranscriptView,
     dispatch: (line) => {
       pi.sendUserMessage(line, { expandPromptTemplates: true });
     },
@@ -193,6 +219,9 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * root leaves. The panel is read when the mode opens and on `r`; between
  * reads it follows the `progress` store the workflow publishes at one hertz
  * or better, keeping the last entry it saw when a publish omits the run.
+ * An agent `core/subagents` still holds live streams its transcript with
+ * pi's chat components as its child writes, and falls back to the `.txt`
+ * tail once it is dismissed or evicted, or for one that never was live.
  * Without a selected run it lists the runs instead; in a conventional
  * checkout it sends `/worktree init` and leaves, so the verb's confirm is
  * the offer to convert. Keys that act turn into `/orca …` and `/worktree …`
@@ -217,10 +246,28 @@ export function createOrcaMode(
   let tailLines = DEFAULT_TAIL_LINES;
   let request = 0;
   let unsubscribe: (() => void) | undefined;
+  /** The transcript detail's live view, its subscription, and its lease. */
+  let live:
+    | {
+        agent: string;
+        view: TranscriptView;
+        unsubscribe: () => void;
+        release: () => void;
+      }
+    | undefined;
+
+  const closeLive = (): void => {
+    if (live === undefined) return;
+    live.unsubscribe();
+    live.view.dispose();
+    live.release();
+    live = undefined;
+  };
 
   // Also called by session_start: the registry outlives the editor, host, and store.
   const reset = (): void => {
     request++;
+    closeLive();
     unsubscribe?.();
     unsubscribe = undefined;
     panel = undefined;
@@ -268,6 +315,8 @@ export function createOrcaMode(
     const run = panel?.run;
     const agent = agents().find((entry) => entry.id === selectedAgent);
     if (run === undefined || agent === undefined || !tailOpen) return;
+    // A live agent's transcript streams; its tail is not read.
+    if (live?.agent === agent.id) return;
     if (tailPending) return;
     const { host, isCurrent } = guard();
     tailPending = true;
@@ -287,6 +336,43 @@ export function createOrcaMode(
         // An unreadable transcript is a blank screen, never a toast.
         if (isCurrent()) tailPending = false;
       });
+  };
+
+  /**
+   * Shows the selected agent live while the transcript detail is up and
+   * `core/subagents` still holds it, else its tail. The live view redraws
+   * on the child's own events, with no workflow publish in between.
+   */
+  const syncTranscript = (mode: ModeContext): void => {
+    const id = tailOpen ? selectedAgent : undefined;
+    const host = getHost();
+    if (
+      live !== undefined &&
+      live.agent === id &&
+      host.liveAgent(id) !== undefined
+    )
+      return;
+    closeLive();
+    const agent = id === undefined ? undefined : host.liveAgent(id);
+    if (agent !== undefined) {
+      const view = host.createTranscriptView(agent, {
+        requestRender: () => mode.requestRender(),
+      });
+      const stop = host.subscribeLive(agent.sessionId, (changed) => {
+        if (!changed.has(agent.id)) return;
+        // Dismissed or evicted: back to the tail on disk.
+        if (host.liveAgent(agent.id) === undefined) syncTranscript(mode);
+        mode.requestRender();
+      });
+      live = {
+        agent: agent.id,
+        view,
+        unsubscribe: stop,
+        release: host.retainLive(agent.id),
+      };
+      mode.requestRender();
+    }
+    loadTail(mode);
   };
 
   /**
@@ -327,7 +413,7 @@ export function createOrcaMode(
         run: { ...run, state: next, agents: host.listAgents(next.agents) },
       };
       settle(mode);
-      loadTail(mode);
+      syncTranscript(mode);
       mode.requestRender();
     });
   };
@@ -396,7 +482,7 @@ export function createOrcaMode(
     if (next !== selectedAgent) {
       selectedAgent = next;
       transcript = undefined;
-      loadTail(mode);
+      syncTranscript(mode);
     }
     mode.requestRender();
   };
@@ -438,11 +524,12 @@ export function createOrcaMode(
     onEnter(mode) {
       tailOpen = true;
       transcript = undefined;
-      loadTail(mode);
+      syncTranscript(mode);
     },
     onExit() {
       tailOpen = false;
       transcript = undefined;
+      closeLive();
     },
     handleInput(data, mode) {
       if (isDown(data)) moveAgent(1, mode);
@@ -451,7 +538,19 @@ export function createOrcaMode(
     },
     render(width, height, theme) {
       tailLines = Math.max(1, Math.floor(height));
-      return renderTranscript(panel, view(), width, height, theme);
+      const drawn = view();
+      if (live !== undefined) {
+        // Inside the section's borders and its one-column indent.
+        drawn.live = {
+          agent: live.agent,
+          lines: live.view.render(
+            Math.max(1, Math.floor(width) - 3),
+            Math.max(1, Math.floor(height) - 2),
+            theme,
+          ),
+        };
+      }
+      return renderTranscript(panel, drawn, width, height, theme);
     },
   });
 

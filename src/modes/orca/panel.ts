@@ -17,6 +17,8 @@ export interface PanelView {
   selectedRun?: string;
   /** The tail of the selected agent's transcript, once it has been read. */
   transcript?: { agent: string; lines: string[] };
+  /** The selected agent's live transcript, already drawn to fit. */
+  live?: { agent: string; lines: string[] };
   /** The clock elapsed times are measured against. */
   now: number;
 }
@@ -429,10 +431,19 @@ export function renderTranscript(
   const run = panel?.run;
   if (run === undefined) return fill(["loading…"], width, height);
   const agent = run.agents.find((entry) => entry.id === view.selectedAgent);
+  const live = agent !== undefined && view.live?.agent === agent.id;
   return fill(
     section(
-      `Transcript · ${agent?.name ?? ""}`,
-      transcriptRows(view, agent, Math.max(0, width - 3), height - 2, theme),
+      `Transcript · ${agent?.name ?? ""}${live ? " · live" : ""}`,
+      live
+        ? (view.live?.lines ?? [])
+        : transcriptRows(
+            view,
+            agent,
+            Math.max(0, width - 3),
+            height - 2,
+            theme,
+          ),
       width,
       theme,
       { height },
