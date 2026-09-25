@@ -419,6 +419,11 @@ describe("orca sections", () => {
     expect(draw({}, { runs: [] })).toContain(
       "No runs. /orca new <description> starts one.",
     );
+    // Unfocused and empty, the lone list still draws its border purple.
+    const { theme, fg } = themeWithSpies();
+    renderOverview({ runs: [] }, overview, 80, HEIGHT, theme);
+    expect(fg).toHaveBeenCalledWith("customMessageLabel", "┌");
+    expect(fg).not.toHaveBeenCalledWith("borderMuted", "┌");
     const loading = renderOverview(
       undefined,
       overview,

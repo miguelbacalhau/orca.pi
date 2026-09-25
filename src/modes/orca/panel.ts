@@ -379,9 +379,11 @@ export function renderOverview(
         ? panel.runs.findIndex((entry) => entry.value === view.selectedRun)
         : -1;
     return fill(
+      // The list is the screen's only box, so it always wears the accent;
+      // focus still decides the cursor and the selected row.
       section("Orca runs", runRows(panel.runs, view, theme), width, theme, {
         accent: ACCENT,
-        focused: view.focus === "runs",
+        focused: true,
         selected,
         height,
       }),

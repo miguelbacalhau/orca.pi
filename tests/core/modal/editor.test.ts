@@ -936,6 +936,46 @@ describe("the mode box's chrome", () => {
   });
 });
 
+describe("a colored surface mode's chrome", () => {
+  it("tints the surface box in the mode's color while focused", () => {
+    registerMode({
+      name: "tinted",
+      entryKey: "t",
+      color: "error",
+      handleInput: () => {},
+      render: () => ["surface"],
+    });
+    const { editor, fg, borderColor } = createEditor();
+    (editor as CustomEditor).focused = true;
+    send(editor, "t");
+    borderColor.mockClear();
+
+    editor.render(80);
+
+    expect(fg).toHaveBeenCalledWith("error", `╭${"─".repeat(67)}╮`);
+    expect(fg).toHaveBeenCalledWith("error", "│");
+    expect(fg).toHaveBeenCalledWith("error", `╰${"─".repeat(67)}╯`);
+    expect(borderColor).not.toHaveBeenCalledWith("│");
+  });
+
+  it("keeps pi's border while unfocused", () => {
+    registerMode({
+      name: "tinted",
+      entryKey: "t",
+      color: "error",
+      handleInput: () => {},
+      render: () => ["surface"],
+    });
+    const { editor, fg, borderColor } = createEditor();
+    send(editor, "t");
+
+    editor.render(80);
+
+    expect(borderColor).toHaveBeenCalledWith(`╭${"─".repeat(67)}╮`);
+    expect(fg).not.toHaveBeenCalledWith("error", "│");
+  });
+});
+
 describe("the mode box's colors", () => {
   it("renders the built-in normal box tinted success, border and label", () => {
     const { editor, fg, inverse } = createEditor();

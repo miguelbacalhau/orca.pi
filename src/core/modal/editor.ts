@@ -991,12 +991,18 @@ class ModalEditor extends CustomEditor {
       : modeByName(this.modeName)?.color;
   }
 
+  /**
+   * A focused registered mode's color tints the input box and a surface's
+   * chrome alike, text input or not, so the box reads as that mode's. Normal
+   * mode and an unfocused editor keep pi's own border colors.
+   */
   private inputBorder(text: string): string {
-    if (!this.inputActive) return this.editorTheme.borderColor(text);
-    const color = this.modeColor;
-    return color === undefined
+    const color =
+      this.focused && this.modeName !== NORMAL ? this.modeColor : undefined;
+    if (color !== undefined) return this.ctx.ui.theme.fg(color, text);
+    return this.inputActive
       ? this.borderColor(text)
-      : this.ctx.ui.theme.fg(color, text);
+      : this.editorTheme.borderColor(text);
   }
 
   /** The same bordered box, around a mode surface's content lines. */
