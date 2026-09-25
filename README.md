@@ -1,8 +1,8 @@
 # orca.pi
 
 A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package: one extension,
-entered through `src/index.ts`, plus a `terminal` theme. There is no build step; Pi loads
-the TypeScript directly.
+entered through `src/index.ts`, plus `terminal` and `onedark` themes. There is no build step;
+Pi loads the TypeScript directly.
 
 ## Install
 
@@ -173,6 +173,14 @@ default, so Pi follows whatever palette the terminal is using. Select it with `/
 `"theme": "terminal"` in `settings.json`. The tradeoff is that ANSI has no "slightly off the
 background" shade, so message and tool boxes are not tinted; user messages are cyan instead,
 and a tool failure rendered by the generic result renderer is distinguished only by its text.
+
+`themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it. Unlike
+`terminal`, it tints message and tool boxes. Select it with `"theme": "onedark"`.
+
+Both themes also define `modeGit`, `modeOrca`, and `modeAgents`, keys beyond pi's own that give
+each of this package's modes its own color: orange, purple, and pink. No ANSI slot is orange
+or pink, so `terminal`'s `modeGit` and `modeAgents` are the fixed 256-color indices 208 and 212,
+its only colors that do not follow the terminal's palette. Under a theme without these keys, each mode falls back to a pi key.
 
 ## How it is built
 

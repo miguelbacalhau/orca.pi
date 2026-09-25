@@ -551,7 +551,8 @@ export function createGitMode(
   const definition = createScreenMode({
     name: "git",
     entryKey: "g",
-    color: "accent",
+    // The `modeGit` key its themes define, else pi's accent.
+    color: { key: "modeGit", fallback: "accent" },
     root: overview,
     onEnter: (mode) => {
       reset();

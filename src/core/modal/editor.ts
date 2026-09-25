@@ -18,6 +18,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { themeColor } from "./color.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import { routeNormal } from "./router.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
@@ -986,9 +987,11 @@ class ModalEditor extends CustomEditor {
   }
 
   private get modeColor(): ThemeColor | undefined {
-    return this.modeName === NORMAL
-      ? "success"
-      : modeByName(this.modeName)?.color;
+    if (this.modeName === NORMAL) return "success";
+    const color = modeByName(this.modeName)?.color;
+    return color === undefined
+      ? undefined
+      : themeColor(this.ctx.ui.theme, color);
   }
 
   /**
@@ -1183,10 +1186,11 @@ class ModalEditor extends CustomEditor {
   private menuBorder(
     def: ModeDefinition | undefined,
   ): (text: string) => string {
+    const theme = this.ctx.ui.theme;
     const color = def?.color;
-    return color === undefined
-      ? this.borderColor
-      : (text: string) => this.ctx.ui.theme.fg(color, text);
+    if (color === undefined) return this.borderColor;
+    const key = themeColor(theme, color);
+    return (text: string) => theme.fg(key, text);
   }
 
   /**

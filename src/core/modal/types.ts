@@ -40,6 +40,21 @@ export interface ModeMenu {
   selected: number;
 }
 
+/**
+ * A theme key of a mode's own, beyond pi's closed `ThemeColor` set. Pi's
+ * loader keeps every entry of a theme's `colors`, so a theme can give each
+ * mode a hue without borrowing a key pi paints something else with. Under a
+ * theme without the key — pi's built-ins, anyone else's — the mode draws in
+ * `fallback`.
+ */
+export interface CustomModeColor {
+  key: string;
+  fallback: ThemeColor;
+}
+
+/** A pi theme key, or a mode's own key with its fallback. */
+export type ModeColor = ThemeColor | CustomModeColor;
+
 /** A mode as registered by the substrate itself or by a sibling module. */
 export interface ModeDefinition {
   /** Unique lowercase id; the indicator renders it uppercased. */
@@ -48,9 +63,10 @@ export interface ModeDefinition {
   entryKey?: string;
   /** This mode accepts text in the input; enables a blinking caret when focused. */
   textInput?: boolean;
-  /** Semantic theme color for the mode-box label (e.g. "accent", "error").
-   *  Omitted → the label renders dim. Never a literal ANSI code. */
-  color?: ThemeColor;
+  /** Semantic theme color for the mode-box label (e.g. "accent", "error"),
+   *  or a key of the mode's own with a fallback. Omitted → the label renders
+   *  dim. Never a literal ANSI code. */
+  color?: ModeColor;
   onEnter?(mode: ModeContext): void;
   /** Called before leaving this mode, including a fresh entry into itself. */
   onExit?(mode: ModeContext): void;

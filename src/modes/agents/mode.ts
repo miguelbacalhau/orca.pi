@@ -18,6 +18,7 @@ import {
   type TranscriptView,
 } from "../../core/subagents/api.ts";
 import {
+  ACCENT,
   beside,
   box,
   centred,
@@ -409,7 +410,7 @@ export function createAgentsMode(
   const definition = createScreenMode({
     name: "agents",
     entryKey: "a",
-    color: "accent",
+    color: ACCENT,
     root,
     onEnter(mode) {
       leave();

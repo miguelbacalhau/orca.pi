@@ -74,6 +74,10 @@
     "thinkingXhigh": "magenta",
     "thinkingMax": "red",
 
-    "bashMode": "green"
+    "bashMode": "green",
+
+    "modeGit": 208,
+    "modeOrca": "magenta",
+    "modeAgents": 212
   }
 }

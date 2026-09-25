@@ -2,7 +2,14 @@ import * as path from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { fill, padTo } from "../../core/layout/api.ts";
+import { type ModeColor, themeColor } from "../../core/modal/api.ts";
 import type { LiveAgent } from "../../core/subagents/api.ts";
+
+/**
+ * The agents mode's own accent: the `modeAgents` key its themes define, else
+ * pi's type-highlight color, so the mode reads apart from insert's blue.
+ */
+export const ACCENT: ModeColor = { key: "modeAgents", fallback: "syntaxType" };
 
 /** The roster's width, borders included. */
 export const ROSTER_WIDTH = 24;
@@ -167,12 +174,13 @@ export function box(
 ): string[] {
   if (width < 2 || height < 2) return fill([], width, height);
   const inner = width - 2;
+  const accent = themeColor(theme, ACCENT);
   const border = (text: string) =>
-    theme.fg(focused ? "borderAccent" : "borderMuted", text);
+    theme.fg(focused ? accent : "borderMuted", text);
   const label = truncateToWidth(` ${title} `, Math.max(0, inner - 1), "…");
   const lines = [
     border("┌") +
-      (focused ? theme.fg("accent", label) : theme.fg("mdHeading", label)) +
+      (focused ? theme.fg(accent, label) : theme.fg("mdHeading", label)) +
       border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
   ];
   for (let row = 0; row < height - 2; row++) {

@@ -122,7 +122,14 @@ function createEditor(
   const requestRender = vi.fn();
   const fg = vi.fn((_color: string, text: string) => text);
   const inverse = vi.fn((text: string) => text);
-  const appTheme = { fg, inverse } as unknown as Theme;
+  // The theme defines every key but `modeAbsent`, the one a test names to
+  // reach a mode color's fallback.
+  const getFgAnsi = (color: string) => {
+    if (color === "modeAbsent")
+      throw new Error(`Unknown theme color: ${color}`);
+    return "";
+  };
+  const appTheme = { fg, inverse, getFgAnsi } as unknown as Theme;
   // Every handle also reports to the shared `overlay`, so a test showing one
   // overlay can assert on it directly; `handles` tells several apart.
   const overlay = { hide: vi.fn(), setHidden: vi.fn() };
@@ -986,6 +993,31 @@ describe("fixed box geometry", () => {
     // A `\x1b[0m` anywhere in the row would end the tinted span mid-row.
     expect(fg).toHaveBeenCalledWith("accent", "│ SUBAGE │");
     expect(inverse).not.toHaveBeenCalled();
+  });
+
+  it("draws a mode's own key when the theme defines it, else its fallback", () => {
+    registerMode({
+      name: "own",
+      entryKey: "o",
+      color: { key: "modeOwn", fallback: "accent" },
+      handleInput: () => {},
+    });
+    registerMode({
+      name: "absent",
+      entryKey: "a",
+      color: { key: "modeAbsent", fallback: "error" },
+      handleInput: () => {},
+    });
+    const { editor, fg } = createEditor();
+
+    send(editor, "o");
+    editor.render(80);
+    expect(fg).toHaveBeenCalledWith("modeOwn", "│  OWN   │");
+
+    send(editor, ESC, "a");
+    editor.render(80);
+    expect(fg).toHaveBeenCalledWith("error", "│ ABSENT │");
+    expect(fg).not.toHaveBeenCalledWith("modeAbsent", expect.anything());
   });
 
   it("never moves the input region's width or left edge across switches", () => {

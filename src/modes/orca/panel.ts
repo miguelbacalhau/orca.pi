@@ -2,12 +2,24 @@ import * as path from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
+import { type ModeColor, themeColor } from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import type { AgentMetadata } from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
-/** Orca's own accent, purple so the mode reads apart from insert's blue. */
-export const ACCENT: ThemeColor = "customMessageLabel";
+/**
+ * Orca's own accent: the `modeOrca` key its themes define, else pi's
+ * purple, so the mode reads apart from insert's blue.
+ */
+export const ACCENT: ModeColor = {
+  key: "modeOrca",
+  fallback: "customMessageLabel",
+};
+
+/** The key `ACCENT` draws with under `theme`. */
+function accent(theme: Theme): ThemeColor {
+  return themeColor(theme, ACCENT);
+}
 
 /** Which list the cursor is in; `runs` exists only while no run is selected. */
 export type Focus = "items" | "agents" | "runs";
@@ -78,7 +90,7 @@ export function statusWord(state: RunState): [string, ThemeColor] {
   }
 }
 
-function stageColor(stage: string): ThemeColor {
+function stageColor(stage: string, theme: Theme): ThemeColor {
   switch (stage) {
     case "succeeded":
       return "success";
@@ -89,7 +101,7 @@ function stageColor(stage: string): ThemeColor {
     case "planned":
       return "dim";
     default:
-      return ACCENT;
+      return accent(theme);
   }
 }
 
@@ -110,7 +122,7 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
   const total = Object.keys(models).length;
   return [...byModel].map(
     ([model, stages]) =>
-      `${theme.fg(ACCENT, model)}  ${theme.fg("dim", stages.length === total ? "all stages" : stages.join(", "))}`,
+      `${theme.fg(accent(theme), model)}  ${theme.fg("dim", stages.length === total ? "all stages" : stages.join(", "))}`,
   );
 }
 
@@ -124,7 +136,7 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
       theme.fg("text", manifest.brief.content.title),
       theme.fg("dim", manifest.id.slice(-8)),
       theme.fg(color, word),
-      theme.fg(ACCENT, state.phase),
+      theme.fg(accent(theme), state.phase),
     ].join(dot),
   ];
   const cancellation: Record<string, string> = {
@@ -142,7 +154,7 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
   }
   rows.push(
     [
-      `${theme.fg("dim", "target")} ${theme.fg(ACCENT, manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
+      `${theme.fg("dim", "target")} ${theme.fg(accent(theme), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
       `${theme.fg("dim", "base")} ${manifest.baseCommit.slice(0, 7)}`,
     ].join(dot),
   );
@@ -177,12 +189,14 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
   return grid(
     state.items.map((item) => {
       const cursor =
-        focused && item.id === view.selectedItem ? theme.fg(ACCENT, "›") : " ";
+        focused && item.id === view.selectedItem
+          ? theme.fg(accent(theme), "›")
+          : " ";
       const where =
         item.branch !== "" ? item.branch : path.basename(item.worktree);
       return [
         `${cursor} ${theme.fg("text", item.id)}`,
-        theme.fg(stageColor(item.stage), item.stage),
+        theme.fg(stageColor(item.stage, theme), item.stage),
         theme.fg("text", item.title),
         item.dependencies.length > 0
           ? theme.fg("dim", `← ${item.dependencies.join(",")}`)
@@ -231,7 +245,7 @@ function agentRows(
         agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
       const cursor =
         focused && agent.id === view.selectedAgent
-          ? theme.fg(ACCENT, "›")
+          ? theme.fg(accent(theme), "›")
           : " ";
       return [
         `${cursor} ${theme.fg("text", agent.name)}`,
@@ -311,7 +325,7 @@ function eventRows(state: RunState, depth: number, theme: Theme): string[] {
   }
   return state.recent.slice(-Math.max(0, depth)).map((event) => {
     const detail = eventDetail(event);
-    return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg(ACCENT, event.type)}${detail === "" ? "" : `  ${detail}`}`;
+    return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg(accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
   });
 }
 
@@ -347,7 +361,9 @@ function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
   const focused = view.focus === "runs";
   return runs.map((run) => {
     const cursor =
-      focused && run.value === view.selectedRun ? theme.fg(ACCENT, "›") : " ";
+      focused && run.value === view.selectedRun
+        ? theme.fg(accent(theme), "›")
+        : " ";
     const description =
       run.description === undefined
         ? ""
@@ -382,7 +398,7 @@ export function renderOverview(
       // The list is the screen's only box, so it always wears the accent;
       // focus still decides the cursor and the selected row.
       section("Orca runs", runRows(panel.runs, view, theme), width, theme, {
-        accent: ACCENT,
+        accent: accent(theme),
         focused: true,
         selected,
         height,
@@ -399,7 +415,7 @@ export function renderOverview(
   const fixed = [
     ...section("Run", headerRows(run, theme), width, theme),
     ...section("Work items", itemRows(run.state, view, theme), width, theme, {
-      accent: ACCENT,
+      accent: accent(theme),
       focused: view.focus === "items",
       selected: selectedItem,
     }),
@@ -411,7 +427,7 @@ export function renderOverview(
     [
       ...fixed,
       ...section("Agents", rows, width, theme, {
-        accent: ACCENT,
+        accent: accent(theme),
         focused: view.focus === "agents",
         selected,
         height: agentsHeight,

@@ -1,5 +1,5 @@
-import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type {
+  ModeColor,
   ModeContext,
   ModeDefinition,
   Screen,
@@ -10,7 +10,7 @@ import type {
 export interface ScreenModeSpec {
   name: string;
   entryKey?: string;
-  color?: ThemeColor;
+  color?: ModeColor;
   /** A fresh root screen, made on every entry into the mode. */
   root: () => Screen;
   /** Runs before the root is entered. */
