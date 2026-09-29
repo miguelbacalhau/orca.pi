@@ -26,13 +26,16 @@ import {
   archived,
   archiveRun,
   briefDigest,
+  briefDir,
   briefs,
+  dismissBroken,
   event,
   events,
   launchPreparation,
   loadPreparation,
   preparationDir,
   requestCancellation,
+  runEntries,
   savePreparation,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
@@ -178,6 +181,22 @@ function secondRun(h: Awaited<ReturnType<typeof harness>>) {
     { ...options(), slug: "second" },
     h.manifest.baseCommit,
   );
+}
+/** The preparation whose launch created run `id`. */
+function launchedFrom(h: Awaited<ReturnType<typeof harness>>, id: string) {
+  const root = path.join(h.repo.storage, "preparations");
+  const found = fs
+    .readdirSync(root)
+    .find(
+      (name) =>
+        !name.endsWith(".lock") &&
+        fs.existsSync(path.join(root, name, "launch.json")) &&
+        JSON.parse(
+          fs.readFileSync(path.join(root, name, "launch.json"), "utf8"),
+        ).manifest.id === id,
+    );
+  if (!found) throw new Error(`No preparation launched ${id}`);
+  return found;
 }
 function retainBase(h: Awaited<ReturnType<typeof harness>>) {
   const cwd = path.join(h.repo.root, `orca-${h.manifest.options.slug}`);
@@ -822,18 +841,26 @@ describe("Orca commands and conversation tools", () => {
       const context = data(await h.call("orca_context", {}));
       expect(context.activeRun).toBeNull();
       expect(context.problem).toContain("metadata.json");
-      // Picking its row explains it instead of selecting it.
-      h.ctx.ui.custom = approvalUI((component) =>
+      // Picking its row offers dismissal instead of selecting it; decline.
+      const picker = approvalUI((component) =>
         setImmediate(() => {
           component.handleInput?.("j");
           component.handleInput?.("\r");
         }),
       );
+      const decline = approvalUI((component) => component.handleInput?.("\r"));
+      let dialogs = 0;
+      h.ctx.ui.custom = ((factory, options) =>
+        (dialogs++ === 0 ? picker : decline)(
+          factory,
+          options,
+        )) as ExtensionContext["ui"]["custom"];
       await h.orca("list");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("Second cannot be read"),
-        "warning",
-      );
+      expect(dialogs).toBe(2);
+      expect(fs.existsSync(second.directory)).toBe(true);
+      expect(activeRun(h.repo)).toBeUndefined();
+      // A lock makes the same row only explain itself.
+      fs.mkdirSync(path.join(second.directory, "owner"));
       await h.orca("list", `broken:${second.id}`);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("metadata.json"),
@@ -851,6 +878,116 @@ describe("Orca commands and conversation tools", () => {
       expect(start).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
+      await h.stop();
+    }
+  });
+  it("dismisses a broken run's preparation, brief and run only after confirmation, and refuses an owned one", async () => {
+    const h = await harness();
+    try {
+      const second = secondRun(h);
+      const preparation = path.join(
+        h.repo.storage,
+        "preparations",
+        launchedFrom(h, second.id),
+      );
+      fs.writeFileSync(path.join(second.directory, "metadata.json"), "{");
+      const lock = path.join(second.directory, "owner");
+      fs.mkdirSync(lock);
+      await h.orca("list", `broken:${second.id}`);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("A lock exists for it"),
+        "warning",
+      );
+      expect(() => dismissBroken(h.repo, second.id)).toThrow("owned");
+      fs.rmdirSync(lock);
+      // Declining moves nothing.
+      h.ctx.ui.custom = approvalUI((component) =>
+        component.handleInput?.("\r"),
+      );
+      await h.orca("list", `broken:${second.id}`);
+      expect(fs.existsSync(second.directory)).toBe(true);
+      h.ctx.ui.custom = approvalUI();
+      await h.orca("list", `broken:${second.id}`);
+      const target = path.join(h.repo.storage, "broken", second.id);
+      for (const moved of [
+        preparation,
+        briefDir(h.repo, second.brief.id),
+        second.directory,
+      ]) {
+        expect(fs.existsSync(moved)).toBe(false);
+        expect(fs.existsSync(path.join(target, path.basename(moved)))).toBe(
+          true,
+        );
+      }
+      expect(fs.existsSync(path.join(target, second.id, "owner"))).toBe(false);
+      expect(fs.existsSync(`${preparation}.lock`)).toBe(false);
+      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
+      expect(healthyRuns(h.repo).map((m) => m.id)).toEqual([h.manifest.id]);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("dismisses only the preparation of a corrupt launch whose run is healthy", async () => {
+    const h = await harness();
+    try {
+      const second = secondRun(h);
+      const preparation = path.join(
+        h.repo.storage,
+        "preparations",
+        launchedFrom(h, second.id),
+      );
+      const launch = path.join(preparation, "launch.json");
+      fs.writeFileSync(
+        launch,
+        JSON.stringify({
+          ...JSON.parse(fs.readFileSync(launch, "utf8")),
+          preparationDigest: "changed",
+        }),
+      );
+      const broken = runEntries(h.repo).find((e) => e.kind === "broken");
+      expect(broken).toMatchObject({
+        key: `preparation:${path.basename(preparation)}`,
+        paths: [preparation],
+      });
+      dismissBroken(h.repo, `preparation:${path.basename(preparation)}`);
+      expect(fs.existsSync(preparation)).toBe(false);
+      expect(
+        healthyRuns(h.repo)
+          .map((m) => m.id)
+          .sort(),
+      ).toEqual([h.manifest.id, second.id].sort());
+      expect(runEntries(h.repo).every((e) => e.kind === "run")).toBe(true);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("hides an interrupted dismissal and completes it when dismissed again", async () => {
+    const h = await harness();
+    try {
+      const second = secondRun(h);
+      fs.appendFileSync(path.join(second.directory, "events.jsonl"), "{");
+      const broken = runEntries(h.repo).find((e) => e.kind === "broken");
+      if (broken?.kind !== "broken") throw new Error("not broken");
+      expect(broken.paths).toHaveLength(3);
+      // A crash after the intent and the first move.
+      const target = path.join(h.repo.storage, "broken", second.id);
+      writeJson(path.join(target, "dismissal.json"), {
+        key: second.id,
+        paths: broken.paths,
+        at: new Date().toISOString(),
+      });
+      const first = broken.paths[0] as string;
+      fs.renameSync(first, path.join(target, path.basename(first)));
+      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
+      dismissBroken(h.repo, second.id);
+      for (const moved of broken.paths) {
+        expect(fs.existsSync(moved)).toBe(false);
+        expect(fs.existsSync(path.join(target, path.basename(moved)))).toBe(
+          true,
+        );
+      }
+      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
+    } finally {
       await h.stop();
     }
   });

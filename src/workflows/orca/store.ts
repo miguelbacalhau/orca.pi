@@ -6,6 +6,7 @@ import {
   acquireOwnership,
   durableAppend,
   durableDirectory,
+  type Ownership,
   readDurableLines,
   syncDirectory,
 } from "../../core/execution/api.ts";
@@ -459,52 +460,45 @@ function validated<T extends TSchema>(
     return undefined;
   }
 }
-/** The storage directories a broken record is associated with, each validated. */
-interface Association {
-  preparations: string[];
-  briefs: string[];
-  runs: string[];
-  targets: string[];
-}
 /**
- * Associates by what validates: a preparation whose `launch.json` names the
- * brief or run, a run whose `manifest.json` names the brief.
+ * The directories associated with a broken record by what validates: a
+ * preparation whose `launch.json` names the brief or run, a run whose
+ * `manifest.json` names the brief. Paths a dismissal has claimed are not.
  */
 function associate(
   repo: Repository,
   match: { brief?: string; run?: string },
-  known: Partial<Association>,
-): Association {
-  const found: Association = {
-    preparations: [...(known.preparations ?? [])],
-    briefs: [...(known.briefs ?? [])],
-    runs: [...(known.runs ?? [])],
-    targets: [...(known.targets ?? [])],
-  };
+  known: string[],
+  dismissed: ReadonlySet<string>,
+): string[] {
+  const found = [...known];
   const names = (manifest: Manifest) =>
     manifest.brief.id === match.brief || manifest.id === match.run;
   const preparations = path.join(repo.storage, "preparations");
   for (const key of directories(preparations)) {
-    const launch = validated(
-      path.join(preparations, key, "launch.json"),
-      launchSchema,
-    );
+    const directory = path.join(preparations, key);
+    if (dismissed.has(directory)) continue;
+    const launch = validated(path.join(directory, "launch.json"), launchSchema);
     if (launch?.preparationId !== key || !names(launch.manifest)) continue;
-    found.preparations.push(path.join(preparations, key));
-    found.runs.push(launch.manifest.directory);
-    found.targets.push(launch.manifest.targetRef);
+    found.push(directory, launch.manifest.directory);
   }
   const runs = path.join(repo.storage, "runs");
   for (const key of directories(runs)) {
+    const directory = path.join(runs, key);
+    if (dismissed.has(directory)) continue;
     const manifest = validated(
-      path.join(runs, key, "manifest.json"),
+      path.join(directory, "manifest.json"),
       manifestSchema,
     );
-    if (manifest?.id !== key || !names(manifest)) continue;
-    found.runs.push(path.join(runs, key));
-    found.targets.push(manifest.targetRef);
+    if (manifest?.id === key && names(manifest)) found.push(directory);
   }
-  return found;
+  const order = (entry: string) =>
+    ["preparations", "briefs", "runs"].indexOf(
+      path.basename(path.dirname(entry)),
+    );
+  return [...new Set(found)]
+    .filter((entry) => !dismissed.has(entry) && fs.existsSync(entry))
+    .sort((a, b) => order(a) - order(b));
 }
 /** Whether a lineage lock the run's workflow allocated, or its journal names, exists. */
 function lineageOwned(run: string): boolean {
@@ -536,19 +530,44 @@ function looseLine(line: string): unknown {
     return undefined;
   }
 }
-/** Any lock for any associated directory; a probe that fails counts as one. */
-function associationOwned(repo: Repository, association: Association): boolean {
+/** The deliverable refs the records under `paths` name, as far as they parse. */
+function targetsOf(paths: string[]): string[] {
+  const refs = paths.flatMap((entry) =>
+    ["manifest.json", "reservation.json", "launch.json"].map((name) => {
+      const value = looseJson(path.join(entry, name)) as
+        | { targetRef?: unknown; manifest?: { targetRef?: unknown } }
+        | undefined;
+      return value?.targetRef ?? value?.manifest?.targetRef;
+    }),
+  );
+  return refs.filter((ref): ref is string => typeof ref === "string");
+}
+/**
+ * Whether any lock exists for the records under `paths`: a run's owner or
+ * workflow lineage, a preparation's transaction or research lock, or the
+ * deliverable's checkout reservation. Locks in `held` are the caller's own.
+ * A probe that fails counts as a lock.
+ */
+function pathsOwned(
+  repo: Repository,
+  paths: string[],
+  held: ReadonlySet<string> = new Set(),
+): boolean {
+  const lock = (entry: string) => !held.has(entry) && fs.existsSync(entry);
   try {
     return (
-      association.runs.some(
-        (run) => fs.existsSync(path.join(run, "owner")) || lineageOwned(run),
-      ) ||
-      association.preparations.some(
-        (preparation) =>
-          fs.existsSync(`${preparation}.lock`) ||
-          fs.existsSync(path.join(preparation, "research-owner")),
-      ) ||
-      association.targets.some((ref) => targetReserved(repo.commonDir, ref))
+      paths.some((entry) => {
+        switch (path.basename(path.dirname(entry))) {
+          case "runs":
+            return lock(path.join(entry, "owner")) || lineageOwned(entry);
+          case "preparations":
+            return (
+              lock(`${entry}.lock`) || lock(path.join(entry, "research-owner"))
+            );
+          default:
+            return false;
+        }
+      }) || targetsOf(paths).some((ref) => targetReserved(repo.commonDir, ref))
     );
   } catch {
     return true;
@@ -559,37 +578,56 @@ function brokenRecord(
   key: string,
   title: string,
   error: unknown,
-  association: Association,
+  paths: string[],
 ): BrokenRecord {
-  const paths = [
-    ...association.preparations,
-    ...association.briefs,
-    ...association.runs,
-  ].filter((entry, index, all) => all.indexOf(entry) === index);
   return {
     kind: "broken",
     key,
     title,
     reason: reasonOf(error),
-    owned: associationOwned(repo, association),
-    paths: paths.filter((entry) => fs.existsSync(entry)),
+    owned: pathsOwned(repo, paths),
+    paths,
   };
+}
+
+const dismissalSchema = Type.Object(
+  { key: Type.String(), paths: Type.Array(Type.String()), at: Type.String() },
+  { additionalProperties: false },
+);
+function brokenRoot(repo: Repository): string {
+  return path.join(repo.storage, "broken");
+}
+/** Every path a dismissal intent names: never listed, even before it moves. */
+function dismissedPaths(repo: Repository): Set<string> {
+  const root = brokenRoot(repo);
+  const paths = new Set<string>();
+  for (const key of directories(root)) {
+    const intent = validated(
+      path.join(root, key, "dismissal.json"),
+      dismissalSchema,
+    );
+    for (const entry of intent?.paths ?? []) paths.add(entry);
+  }
+  return paths;
 }
 
 /**
  * Every run in the repository, each read in isolation: records that fail to
  * read or validate become a broken entry instead of failing the listing.
  * Launched preparations are reconciled first, then every reserved brief is
- * a run. Throws only when the storage root itself cannot be listed.
+ * a run. Anything a dismissal claimed is skipped. Throws only when the
+ * storage root itself cannot be listed.
  */
 export function runEntries(repo: Repository): RunEntry[] {
   const entries: RunEntry[] = [];
+  const dismissed = dismissedPaths(repo);
   const preparations = path.join(repo.storage, "preparations");
   for (const key of directories(preparations)) {
+    const directory = path.join(preparations, key);
+    if (dismissed.has(directory)) continue;
     try {
       preparationLaunch(repo, key);
     } catch (error) {
-      const directory = path.join(preparations, key);
       entries.push(
         brokenRecord(
           repo,
@@ -604,7 +642,7 @@ export function runEntries(repo: Repository): RunEntry[] {
             looseTitle(looseJson(path.join(directory, "preparation.json"))) ??
             key,
           error,
-          { preparations: [directory], briefs: [], runs: [], targets: [] },
+          [directory],
         ),
       );
     }
@@ -612,6 +650,7 @@ export function runEntries(repo: Repository): RunEntry[] {
   const briefsRoot = path.join(repo.storage, "briefs");
   for (const key of directories(briefsRoot)) {
     const directory = path.join(briefsRoot, key);
+    if (dismissed.has(directory)) continue;
     let brief: Brief;
     try {
       brief = loadBrief(repo, key);
@@ -622,7 +661,7 @@ export function runEntries(repo: Repository): RunEntry[] {
           `brief:${key}`,
           looseTitle(looseJson(path.join(directory, "brief.json"))) ?? key,
           error,
-          associate(repo, { brief: key }, { briefs: [directory] }),
+          associate(repo, { brief: key }, [directory], dismissed),
         ),
       );
       continue;
@@ -646,12 +685,87 @@ export function runEntries(repo: Repository): RunEntry[] {
           runId,
           brief.content.title,
           error,
-          associate(repo, { run: runId }, { briefs: [directory], runs: [run] }),
+          associate(repo, { run: runId }, [directory, run], dismissed),
         ),
       );
     }
   }
   return entries;
+}
+/**
+ * Moves a broken entry's records under `.orca/pi/broken/<key>/`, never
+ * deleting anything. Refuses while any lock exists for them, then holds the
+ * run's owner lock and the preparation's transaction lock while it checks
+ * again and moves. The intent is written before the first move, so the
+ * listing hides a dismissal that was interrupted, and calling this again
+ * with the same key completes it. The preparation moves first, so
+ * reconciliation cannot re-create the brief or run behind it.
+ */
+export function dismissBroken(repo: Repository, key: string): void {
+  if (key === "" || key.includes("/") || key.startsWith("."))
+    throw new Error(`Invalid broken entry key ${key}`);
+  const target = path.join(brokenRoot(repo), key);
+  const intentFile = path.join(target, "dismissal.json");
+  const intent = fs.existsSync(intentFile)
+    ? readJson(intentFile, dismissalSchema)
+    : undefined;
+  const current = () =>
+    runEntries(repo).find(
+      (entry): entry is BrokenRecord =>
+        entry.kind === "broken" && entry.key === key,
+    );
+  const paths = intent?.paths ?? current()?.paths;
+  if (!paths) throw new Error(`No broken entry ${key}`);
+  const roots = ["preparations", "briefs", "runs"].map((kind) =>
+    path.join(repo.storage, kind),
+  );
+  if (paths.some((entry) => !roots.includes(path.dirname(entry))))
+    throw new Error(`Dismissal of ${key} names a path outside Orca storage`);
+  if (pathsOwned(repo, paths))
+    throw new Error(`Broken entry ${key} is owned; it cannot be dismissed`);
+  const moved = (entry: string) => path.join(target, path.basename(entry));
+  const locks = paths.flatMap((entry) =>
+    !fs.existsSync(entry)
+      ? []
+      : path.basename(path.dirname(entry)) === "runs"
+        ? [path.join(entry, "owner")]
+        : path.basename(path.dirname(entry)) === "preparations"
+          ? [`${entry}.lock`]
+          : [],
+  );
+  const held: Ownership[] = [];
+  try {
+    for (const lock of locks) held.push(acquireOwnership(lock));
+    const owned = pathsOwned(repo, paths, new Set(locks));
+    if (!intent) {
+      const again = current();
+      if (!again || digest(again.paths) !== digest(paths))
+        throw new Error(`Broken entry ${key} changed; list it again`);
+    }
+    if (owned)
+      throw new Error(`Broken entry ${key} is owned; it cannot be dismissed`);
+    if (!intent)
+      writeJson(intentFile, { key, paths, at: new Date().toISOString() });
+    for (const entry of paths) {
+      if (!fs.existsSync(entry)) continue;
+      if (fs.existsSync(moved(entry)))
+        throw new Error(`${moved(entry)} already exists`);
+      fs.renameSync(entry, moved(entry));
+      syncDirectory(path.dirname(entry));
+      syncDirectory(target);
+    }
+  } finally {
+    for (const lock of held) {
+      // A run's owner lock moved with its run: remove it where it is now.
+      const run = path.dirname(lock.directory);
+      if (fs.existsSync(lock.directory)) lock.release();
+      else if (paths.includes(run))
+        fs.rmSync(path.join(moved(run), "owner"), {
+          recursive: true,
+          force: true,
+        });
+    }
+  }
 }
 /**
  * One run's entry. With `runs/<id>/manifest.json` present it reads that run

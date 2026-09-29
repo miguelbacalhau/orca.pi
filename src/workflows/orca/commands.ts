@@ -42,6 +42,7 @@ import {
 import {
   archived,
   archiveRun,
+  dismissBroken,
   loadManifest,
   type Repository,
   requestCancellation,
@@ -189,7 +190,8 @@ export function createOrcaCommand(
       },
       list: {
         usage: "[id]",
-        description: "pick a run (or take <id>) and load its context",
+        description:
+          "pick a run (or take <id>) and load its context; a ✕ row offers dismissal",
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a run id");
           const repo = await getRepo(ctx);
@@ -222,9 +224,31 @@ export function createOrcaCommand(
                 : candidate.key) === key,
           );
           if (entry?.kind === "broken") {
+            const notice = `Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`;
+            // Only a picked row offers dismissal; a bare id just explains.
+            if (!chosen.startsWith(BROKEN) || entry.owned) {
+              ctx.ui.notify(
+                entry.owned
+                  ? `${notice}. A lock exists for it, so it stays until its owner drains.`
+                  : notice,
+                "warning",
+              );
+              return;
+            }
+            requireUI(ctx);
+            if (
+              !(await approveDocument(
+                ctx,
+                "Dismiss broken Orca run",
+                `${notice}\n\nDismiss it? Nothing is deleted: its records move under \`.orca/pi/broken/${entry.key}/\`:\n\n${entry.paths.map((entry) => `- ${entry}`).join("\n")}`,
+              ))
+            )
+              return;
+            dismissBroken(repo, entry.key);
+            refresh(repo);
             ctx.ui.notify(
-              `Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`,
-              "warning",
+              `Dismissed ${entry.title} to .orca/pi/broken/${entry.key}/`,
+              "info",
             );
             return;
           }
