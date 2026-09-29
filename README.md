@@ -75,6 +75,13 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   and it lasts for this Pi session only: `/new`, `/resume`, `/fork`, `/reload`, a worktree
   switch, or quitting clears it, and `/orca list` selects again. An unfinished interview does
   not survive either; its saved revisions stay on disk and `/orca new` starts it over.
+- A run whose records cannot be read or validated (a corrupt journal line, a torn journal
+  tail, an unreadable reservation, metadata, control file, or preparation launch) is a `✕` row,
+  listed last. It can never be selected, and every other run, the footer, the `o` view and
+  `/pr create` keep working. Picking a `✕` row offers to dismiss it: its records move, never
+  deleted, under `<root>/.orca/pi/broken/<key>/`. Dismissal is refused while any lock exists
+  for them, shown as `owned; not dismissable`; an interrupted dismissal stays hidden and
+  completes when dismissed again.
 - Run worktrees sit beside yours, named after the slug the way the Claude plugin names them:
   `orca-<slug>` is the base, `orca-<slug>-W1` an item, and the item branches are
   `feature/<slug>-W1`. The base is kept when the run finishes, so a new run with the same slug
@@ -111,7 +118,9 @@ transcript, which follows the cursor: a running agent streams live, drawn like t
 one that has finished shows the tail of its `.txt`. `e` opens the run's recent events; `esc`
 pops back, then leaves. `i` focuses work items and Enter switches to an item's worktree, which is
 refused while the run executes in this session; `l`, `a`, and `c` send
-`/orca list`, `archive`, and `config`. Without a selected run it lists the runs instead.
+`/orca list`, `archive`, and `config`. The header carries the run's token and cost total and
+each agent row its own. Without a selected run it lists the runs instead, `✕` rows included,
+and it drops back to that list when the selected run is gone or turns unreadable.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
 implementation. An independent review checks the spec against the brief; blocking findings get
@@ -125,8 +134,13 @@ the project's checks, get an independent review, at most two repair rounds, and 
 reviewed tree. Publication into the run's `feature/<slug>` branch is serialized and verified:
 a candidate merge is checked in a detached worktree and only a clean, unoccupied target is
 updated. Final acceptance runs after everything lands, and a `report.md` is written with the
-run's evidence under `<root>/.orca/pi/`. Merging into the base and opening a pull request stay
-manual; `/pr create` on that branch drafts from the run's report.
+run's evidence under `<root>/.orca/pi/`. Its Usage section is read from the agents' sidecars
+each time the report is rendered: tokens and cost per stage, split into completed and failed
+or aborted attempts, the attempt count, and how many attempts reported nothing. Research
+agents run before the run exists and are not counted. Merging into the base and opening a
+pull request stay manual; `/pr create` on that branch drafts from the run's report. While a
+run executes, its owner writes `heartbeat.json` in the run directory every five seconds; a run
+owned by a session that stopped heartbeating shows as unobserved.
 
 **Prerequisites.** Launch needs the bare layout, explicit integration check commands, and
 optional setup and cleanup commands that return a candidate to exactly its initial state.

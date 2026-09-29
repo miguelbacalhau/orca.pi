@@ -65,8 +65,11 @@ no manual worktree command is needed.
 
 `/orca list` is the run picker. It lists non-archived runs, including completed,
 blocked and interrupted work, across the repository's worktrees. Ideas and standalone
-briefs are excluded. Selection loads the run's context and never changes this session's
-worktree. Never continue, approve, or launch
+briefs are excluded. Runs whose records cannot be read are `✕` rows: they are never
+targets. Never pass one to a tool, continue it, or treat it as the active run; the user
+dismisses one from `/orca list`. When `orca_context` reports `activeRun: null` with a
+`problem`, say what the problem is and point to `/orca list`. Selection loads the run's
+context and never changes this session's worktree. Never continue, approve, or launch
 because a run was selected. Do not select runs conversationally;
 direct the user to `/orca list`. To start fresh work use `/orca new <description>`.
 
