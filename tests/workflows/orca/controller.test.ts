@@ -406,37 +406,40 @@ describe("feature review and recovery boundaries", () => {
   }, 30000);
 });
 
+/** An agent that moves the deliverable under W1's first review, so W1's publication conflicts. */
+function competingWriter(f: Awaited<ReturnType<typeof fixture>>) {
+  let moved = false;
+  return fakeAgent(spec(), async (request) => {
+    const input = JSON.parse(request.prompt).context;
+    if (request.stage === "review" && input.item?.id === "W1" && !moved) {
+      moved = true;
+      const external = path.join(f.bare.root, "external-writer");
+      git(
+        f.bare.commonDir,
+        "worktree",
+        "add",
+        "--detach",
+        external,
+        f.manifest.targetRef,
+      );
+      fs.writeFileSync(path.join(external, "a.txt"), "competing content\n");
+      git(external, "add", "a.txt");
+      git(external, "commit", "-m", "test: concurrent ref writer");
+      git(
+        f.bare.commonDir,
+        "update-ref",
+        f.manifest.targetRef,
+        git(external, "rev-parse", "HEAD"),
+      );
+      git(f.bare.commonDir, "worktree", "remove", external);
+    }
+  });
+}
 describe("feature publication evidence", () => {
   it("repairs conflicts in a separate worktree while retaining the failed candidate", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    let moved = false;
-    const agent = fakeAgent(spec(), async (request) => {
-      const input = JSON.parse(request.prompt).context;
-      if (request.stage === "review" && input.item?.id === "W1" && !moved) {
-        moved = true;
-        const external = path.join(f.bare.root, "external-writer");
-        git(
-          f.bare.commonDir,
-          "worktree",
-          "add",
-          "--detach",
-          external,
-          f.manifest.targetRef,
-        );
-        fs.writeFileSync(path.join(external, "a.txt"), "competing content\n");
-        git(external, "add", "a.txt");
-        git(external, "commit", "-m", "test: concurrent ref writer");
-        git(
-          f.bare.commonDir,
-          "update-ref",
-          f.manifest.targetRef,
-          git(external, "rev-parse", "HEAD"),
-        );
-        git(f.bare.commonDir, "worktree", "remove", external);
-      }
-    });
-    const { result } = await complete(f, agent);
+    const { result } = await complete(f, competingWriter(f));
     expect(result, JSON.stringify(result)).toMatchObject({
       status: "completed",
       value: { status: "complete" },
@@ -453,6 +456,50 @@ describe("feature publication evidence", () => {
         .readdirSync(f.bare.root)
         .some((name) => name.startsWith("candidate-two-files-W1-")),
     ).toBe(true);
+  }, 30000);
+  it("reports only the worktrees and candidates its own records name", async () => {
+    const f = await fixture(structuredClone(content), {
+      ...options(),
+      slug: "auth",
+    });
+    cleanups.push(f.bare.cleanup);
+    // Another run slugged `auth-v2` shares every name prefix this run uses.
+    const foreign = [
+      "orca-auth-v2",
+      "orca-auth-v2-W1",
+      "candidate-auth-v2-W1-0",
+    ];
+    for (const name of foreign) fs.mkdirSync(path.join(f.bare.root, name));
+    const { result } = await complete(f, competingWriter(f));
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    if (result.status !== "completed") return;
+    const history = events(f.manifest.directory);
+    const recorded = history
+      .filter((e) => e.type === "retained-worktree")
+      .map((e) => (e.data as { cwd: string }).cwd);
+    const candidates = history
+      .filter((e) => e.type === "integration")
+      .map((e) =>
+        path.join(
+          f.bare.root,
+          `candidate-${(e.data as { operationId: string }).operationId}`,
+        ),
+      );
+    expect(result.value.retained).toContain(
+      path.join(f.bare.root, "orca-auth"),
+    );
+    expect(result.value.retained).toContain(
+      path.join(f.bare.root, "candidate-auth-W1-0"),
+    );
+    for (const cwd of result.value.retained) {
+      expect([...recorded, ...candidates]).toContain(cwd);
+      expect(fs.existsSync(cwd)).toBe(true);
+    }
+    for (const name of foreign)
+      expect(result.value.retained).not.toContain(path.join(f.bare.root, name));
   }, 30000);
   it("does not revoke successful delivery when worktree cleanup fails", async () => {
     const f = await fixture();

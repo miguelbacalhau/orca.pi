@@ -10,6 +10,7 @@ import {
   ManualRecovery,
   readDurableLines,
 } from "../../core/execution/api.ts";
+import { fileIntegrationStore } from "../../core/integration/api.ts";
 import { runGraph } from "../../core/scheduler/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import {
@@ -51,7 +52,7 @@ import {
   resolveBlocker,
   saveResolution,
 } from "./resolution.ts";
-import { Runtime, validateModels, worktreeName } from "./runtime.ts";
+import { Runtime, validateModels } from "./runtime.ts";
 import { runIndicator } from "./session.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
@@ -110,6 +111,36 @@ export function renderReport(report: Report): string {
 function saveReport(manifest: Manifest, report: Report): void {
   writeJson(path.join(manifest.directory, "report.json"), report);
   atomicText(path.join(manifest.directory, "report.md"), renderReport(report));
+}
+/**
+ * The worktrees this run created and that still exist, read from its own
+ * records: every snapshot it journaled, and the candidate each publication
+ * attempt's integration record names. Names are never matched, so a run
+ * slugged `auth` does not claim `auth-v2`'s worktrees.
+ */
+function retainedWorktrees(
+  manifest: Manifest,
+  history: ReturnType<typeof events>,
+): string[] {
+  const candidate = (operationId: string) => {
+    try {
+      const record = fileIntegrationStore(
+        path.join(manifest.directory, "integration", `${operationId}.jsonl`),
+      ).read() as { candidatePath: string } | undefined;
+      return record ? [record.candidatePath] : [];
+    } catch {
+      // An unreadable record already stopped publication; the report still lists the rest.
+      return [];
+    }
+  };
+  const paths = history.flatMap((e) =>
+    e.type === "retained-worktree"
+      ? [(e.data as { cwd: string }).cwd]
+      : e.type === "integration"
+        ? candidate((e.data as { operationId: string }).operationId)
+        : [],
+  );
+  return [...new Set(paths)].filter((cwd) => fs.existsSync(cwd));
 }
 function renderSpec(spec: Spec): string {
   return `# Execution contract\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.command} ${c.args.join(" ")}`).join("; ")}\nIntegration checks: ${i.integrationChecks.join(", ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
@@ -835,15 +866,7 @@ export function workflow(
       report.cleanupErrors = history
         .filter((e) => e.type === "cleanup-error")
         .map((e) => JSON.stringify(e.data));
-      report.retained = fs
-        .readdirSync(manifest.root)
-        .filter(
-          (name) =>
-            name === worktreeName(manifest, "base") ||
-            name.startsWith(`${worktreeName(manifest, "base")}-`) ||
-            name.startsWith(`candidate-${manifest.options.slug}-`),
-        )
-        .map((name) => path.join(manifest.root, name));
+      report.retained = retainedWorktrees(manifest, history);
       saveReport(manifest, report);
       event(manifest.directory, "report-ready", { digest: digest(report) });
       return report;
