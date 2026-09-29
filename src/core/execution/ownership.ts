@@ -3,13 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { durableAppend, durableDirectory, syncDirectory } from "./durable.ts";
-
-export class ManualRecovery extends Error {
-  constructor(message: string) {
-    super(`manual recovery required: ${message}`);
-    this.name = "ManualRecovery";
-  }
-}
+import { ManualRecovery } from "./recovery.ts";
 
 export interface Ownership {
   readonly directory: string;

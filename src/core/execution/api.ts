@@ -32,11 +32,12 @@ export {
   syncDirectory,
 } from "./durable.ts";
 export type { Ownership } from "./ownership.ts";
-export { acquireOwnership, ManualRecovery } from "./ownership.ts";
+export { acquireOwnership } from "./ownership.ts";
 export {
   assertProcessGroupStopped,
   gatedCommand,
   scopedExec,
 } from "./process.ts";
+export { ManualRecovery } from "./recovery.ts";
 export type { OwnedChild } from "./scope.ts";
 export { ExecutionScope } from "./scope.ts";

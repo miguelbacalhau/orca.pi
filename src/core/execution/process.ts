@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { ManualRecovery } from "./ownership.ts";
+import { ManualRecovery } from "./recovery.ts";
 import type { ExecutionScope } from "./scope.ts";
 
 /** POSIX registration gate. EOF before 'go' means the parent died: execute nothing. */
