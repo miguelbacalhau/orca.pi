@@ -187,14 +187,8 @@ export interface ControllerDeps {
 }
 export interface StartOptions {
   resolution?: ResolutionAnswer;
-  /** Launch only: hold before child execution until the session handoff cancels and drains this owner. */
-  onWorktreeReady?: (cwd: string, signal: AbortSignal) => Promise<void>;
 }
-export function workflow(
-  manifest: Manifest,
-  deps: ControllerDeps = {},
-  onWorktreeReady?: StartOptions["onWorktreeReady"],
-) {
+export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
   return defineWorkflow({
     name: "feature-v1",
     description: "Approved feature lifecycle",
@@ -290,7 +284,6 @@ export function workflow(
         const snapshot = await runPhase(0, async () => {
           await (deps.preflight ?? validateModels)(wf.ctx, manifest);
           const cwd = await runtime.snapshot("base", manifest.baseCommit);
-          await onWorktreeReady?.(cwd, wf.signal);
           const seen = new Set<string>();
           for (const [stage, model] of Object.entries(
             manifest.options.models,
@@ -878,7 +871,7 @@ export interface ActiveRun {
   manifest: Manifest;
   handle: WorkflowHandle<Report>;
   done: Promise<void>;
-  cancel(reason?: "session-handoff"): void;
+  cancel(): void;
 }
 export class OrcaController {
   readonly active = new Map<string, ActiveRun>();
@@ -1051,32 +1044,24 @@ export class OrcaController {
       }
       if (options.resolution) saveResolution(manifest, options.resolution);
       event(manifest.directory, "owner", { token: owner.token });
-      handle = runWorkflow(
-        this.pi,
-        ctx,
-        workflow(manifest, this.deps, options.onWorktreeReady),
-        null,
-        {
-          cwd: manifest.repository,
-          storageRoot: path.join(manifest.directory, "workflow"),
-          previousJournal,
-          onAllocated: (paths) => event(manifest.directory, "workflow", paths),
-          onLineage: (lineage) =>
-            event(manifest.directory, "workflow-lineage", lineage),
-        },
-      );
+      handle = runWorkflow(this.pi, ctx, workflow(manifest, this.deps), null, {
+        cwd: manifest.repository,
+        storageRoot: path.join(manifest.directory, "workflow"),
+        previousJournal,
+        onAllocated: (paths) => event(manifest.directory, "workflow", paths),
+        onLineage: (lineage) =>
+          event(manifest.directory, "workflow-lineage", lineage),
+      });
     } catch (error) {
       access.release();
       owner.release();
       throw error;
     }
     let cancelling = false;
-    let handingOff = false;
-    const cancel = (reason?: "session-handoff") => {
+    const cancel = () => {
       if (cancelling) return;
       cancelling = true;
-      handingOff = reason === "session-handoff";
-      event(manifest.directory, "cancelling", { owner: owner.token, reason });
+      event(manifest.directory, "cancelling", { owner: owner.token });
       handle.kill();
     };
     const acknowledged = new Set<string>();
@@ -1156,11 +1141,9 @@ export class OrcaController {
           ctx.ui.notify(
             result.status === "completed"
               ? `Orca ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
-              : handingOff
-                ? "Orca worktree ready · moving session"
-                : pending.length
-                  ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca list, then use /orca retry`
-                  : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
+              : pending.length
+                ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca list, then use /orca retry`
+                : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
             "info",
           );
         } catch {

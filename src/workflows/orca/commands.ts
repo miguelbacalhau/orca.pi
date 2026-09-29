@@ -15,7 +15,6 @@ import {
   clearDefaultWorktree,
   refreshWorktrees,
   setDefaultWorktree,
-  switchToWorktree,
 } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import {
@@ -31,12 +30,10 @@ import {
 } from "./config.ts";
 import { stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
-import { handoffToken } from "./launch-handoff.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
   runChoices,
-  runSelectionMessage,
   selectPreparation,
   selectRun,
 } from "./session.ts";
@@ -49,7 +46,6 @@ import {
   savePreparation,
   view,
 } from "./store.ts";
-import { runWorktree } from "./worktree.ts";
 
 /** What the verbs need from the wiring function's locals. */
 export interface OrcaCommandDeps {
@@ -58,13 +54,6 @@ export interface OrcaCommandDeps {
   getRepo(ctx: ExtensionContext): Promise<Repository>;
   /** Republish run progress for `repo`. */
   refresh(repo: Repository): void;
-  /** The `orca:context` message for `request`, to send into a session. */
-  contextMessage(
-    ctx: ExtensionContext,
-    repo: Repository,
-    request: string,
-    summary?: string,
-  ): Parameters<ExtensionAPI["sendMessage"]>[0];
   /** Send the context message into this session, as a follow-up. */
   loadContext(
     ctx: ExtensionContext,
@@ -75,8 +64,6 @@ export interface OrcaCommandDeps {
   ): void;
   /** Open the chat discussion of the active run's pending blocker. */
   discussResolution(ctx: ExtensionContext, repo: Repository): void;
-  /** Continue a launch approval that crossed a worktree switch. */
-  enterLaunchedRun(token: string, ctx: ExtensionCommandContext): Promise<void>;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
@@ -136,7 +123,7 @@ function configKeys(target: ConfigTarget): Array<{
 
 /**
  * `/orca`: the workflow's one slash command. `new` starts research and an
- * interview, `list` selects a run and moves the session to its worktree,
+ * interview, `list` selects a run in place and loads its context,
  * `status` reports on the active run, `retry` opens the blocker discussion,
  * `archive` hides a drained run, `init` and `doctor` set up and diagnose
  * worktree provisioning, and `config` chooses the per-stage model and
@@ -152,10 +139,8 @@ export function createOrcaCommand(
     controller,
     getRepo,
     refresh,
-    contextMessage,
     loadContext,
     discussResolution,
-    enterLaunchedRun,
     doctor,
     availableModels,
   } = deps;
@@ -173,13 +158,6 @@ export function createOrcaCommand(
         description: "research and interview a new idea",
         run: async (rest, ctx) => {
           const description = rest.join(" ");
-          // A launch approval re-enters through this verb after the
-          // worktree switch, carrying its token instead of a description.
-          const token = handoffToken(description);
-          if (token !== undefined) {
-            await enterLaunchedRun(token, ctx);
-            return;
-          }
           if (description === "") throw new UsageError("needs a description");
           const repo = await getRepo(ctx);
           const preparation = savePreparation(repo, {
@@ -206,8 +184,7 @@ export function createOrcaCommand(
       },
       list: {
         usage: "[id]",
-        description:
-          "pick a run (or take <id>), switch to its worktree, and load its context",
+        description: "pick a run (or take <id>) and load its context",
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a run id");
           const repo = await getRepo(ctx);
@@ -247,47 +224,14 @@ export function createOrcaCommand(
             );
             return;
           }
-          const worktrees = await refreshWorktrees(pi, ctx.cwd);
-          if (!worktrees)
-            throw new Error("Cannot locate this repository's worktrees");
-          const destination = runWorktree(manifest, worktrees);
-          const request =
-            "Orca run selected. Context only; selection does not authorize execution or continuation.";
-          if (destination) {
-            const outcome = await switchToWorktree(
-              ctx,
-              worktrees,
-              destination.path,
-              async (next) => {
-                // Only the replacement context is live after switching. The
-                // old pi and stores are stale.
-                await next.sendMessage(runSelectionMessage(repo, manifest.id), {
-                  triggerTurn: false,
-                });
-                await next.sendMessage(
-                  contextMessage(
-                    next,
-                    repo,
-                    request,
-                    `Orca run selected · ${manifest.brief.content.title}`,
-                  ),
-                  { triggerTurn: false, deliverAs: "followUp" },
-                );
-              },
-            );
-            if (outcome !== "already-there") return;
-          } else {
-            ctx.ui.notify(
-              "This run has no worktree yet. Selected it in the current session for status or recovery.",
-              "info",
-            );
-          }
+          // Selection never moves the session: the run's worktrees are
+          // reached only by explicit navigation.
           selectRun(pi, repo, manifest.id);
           refresh(repo);
           loadContext(
             ctx,
             repo,
-            request,
+            "Orca run selected. Context only; selection does not authorize execution or continuation.",
             false,
             `Orca run selected · ${manifest.brief.content.title}`,
           );

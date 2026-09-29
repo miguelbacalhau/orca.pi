@@ -7,7 +7,6 @@ import type {
   SessionEntry,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
@@ -47,13 +46,6 @@ import {
 } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
-type ReplacedSessionContext = Parameters<
-  NonNullable<
-    NonNullable<
-      Parameters<ExtensionCommandContext["switchSession"]>[1]
-    >["withSession"]
-  >
->[0];
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -657,203 +649,62 @@ describe("Orca commands and conversation tools", () => {
       }
     },
   );
-  it.each([
-    "switched",
-    "cancelled",
-    "failed",
-    "unavailable",
-    "cancelled-before-switch",
-  ])(
-    "moves a newly approved run into its worktree before child work, switch=%s",
-    async (outcome) => {
-      let landed = false;
-      let reached: () => void = () => {};
-      const childWork = new Promise<void>((resolve) => {
-        reached = resolve;
-      });
-      const execute = fakeAgent();
-      const agent = vi.fn<StageRunner>(async (request) => {
-        if (request.options.storageRoot?.includes("/preparations/"))
-          return research(request) as never;
-        expect(landed).toBe(true);
-        // The first child stage is the evidence; the rest of the run is not.
-        reached();
-        await new Promise<void>((_resolve, reject) =>
-          currentExecutionScope()?.signal.addEventListener(
-            "abort",
-            () => reject(new Error("cancelled")),
-            { once: true },
-          ),
-        );
-        return execute(request) as never;
-      });
-      const h = await harness(agent as StageRunner);
-      vi.stubEnv("PI_CODING_AGENT_DIR", path.join(h.bare.root, "agent"));
-      vi.spyOn(runtime, "validateModels").mockResolvedValue();
-      const starts = vi.spyOn(OrcaController.prototype, "start");
-      let dispatch: Promise<void> | undefined;
-      let line = "";
-      h.sendUserMessage.mockImplementation((message) => {
-        line = message as string;
-        dispatch = h.command("orca", line.slice("/orca ".length));
-      });
-      let next: ReplacedSessionContext | undefined;
-      let nextStop: (() => Promise<void>) | undefined;
-      const nextCommands = new Map<
-        string,
-        Parameters<ExtensionAPI["registerCommand"]>[1]
-      >();
-      const nextSendUserMessage = vi.fn(async () => {
-        throw new Error("A launch handoff must not send a prompt to the model");
-      });
-      const switchSession = vi.fn<ExtensionCommandContext["switchSession"]>(
-        async (file, options) => {
-          // Mirror Pi's lifecycle; all outgoing owners must drain before replacement.
-          await h.hooks.get("session_before_switch")?.({} as never, h.ctx);
-          if (outcome === "cancelled") return { cancelled: true };
-          if (outcome === "failed")
-            throw new Error("Session replacement failed");
-          await h.stop();
-          const manager = SessionManager.open(file);
-          const selected = activeRun(h.ctx, h.repo);
-          expect(manager.getCwd()).toBe(
-            path.join(h.repo.root, `orca-${selected?.options.slug}`),
-          );
-          expect(
-            fs.existsSync(path.join(selected?.directory ?? "", "owner")),
-          ).toBe(false);
-          const nextHooks = new Map<
-            string,
-            (event: never, ctx: ExtensionContext) => Promise<void>
-          >();
-          const sendMessage: ReplacedSessionContext["sendMessage"] = async (
-            message,
-          ) => {
-            manager.appendCustomMessageEntry(
-              message.customType,
-              message.content,
-              message.display ?? true,
-              message.details,
-            );
-          };
-          next = {
-            ...h.ctx,
-            cwd: manager.getCwd(),
-            sessionManager: manager,
-            ui: { ...h.ctx.ui, notify: vi.fn(), setStatus: vi.fn() },
-            sendMessage,
-            sendUserMessage: nextSendUserMessage,
-          } as unknown as ReplacedSessionContext;
-          const nextPi = {
-            ...h.pi,
-            appendEntry: (type: string, data: unknown) =>
-              manager.appendCustomEntry(type, data),
-            sendMessage,
-            registerCommand: (
-              name: string,
-              command: Parameters<ExtensionAPI["registerCommand"]>[1],
-            ) => nextCommands.set(name, command),
-            on: (
-              name: string,
-              handler: (event: never, ctx: ExtensionContext) => Promise<void>,
-            ) => nextHooks.set(name, handler),
-          } as unknown as ExtensionAPI;
-          if (outcome !== "unavailable")
-            wireOrca(nextPi, { agent: agent as StageRunner });
-          nextStop = async () => {
-            await nextHooks.get("session_shutdown")?.(
-              {} as never,
-              next as ReplacedSessionContext,
-            );
-          };
-          await nextHooks.get("session_start")?.({} as never, next);
-          landed = true;
-          await options?.withSession?.(next);
-          return { cancelled: false };
-        },
+  it("launch starts the approved run in place", async () => {
+    let reached: () => void = () => {};
+    const childWork = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const agent = vi.fn<StageRunner>(async (request) => {
+      if (request.options.storageRoot?.includes("/preparations/"))
+        return research(request) as never;
+      // The first child stage is the evidence; the rest of the run is not.
+      reached();
+      return new Promise<never>((_resolve, reject) =>
+        currentExecutionScope()?.signal.addEventListener(
+          "abort",
+          () => reject(new Error("cancelled")),
+          { once: true },
+        ),
       );
-      Object.assign(h.ctx, { switchSession });
-      if (outcome === "cancelled-before-switch")
-        Object.assign(h.ctx, {
-          waitForIdle: async () => {
-            await h.call("orca_run", {
-              runId: activeRun(h.ctx, h.repo)?.id,
-              action: "cancel",
-            });
-            const launched = starts.mock.results[0]?.value as
-              | ReturnType<OrcaController["start"]>
-              | undefined;
-            if (!launched) throw new Error("No launched controller");
-            await launched.done;
-          },
-        });
-      try {
-        const researched = await prepare(h);
-        const prep = savePreparation(h.repo, content, researched);
-        const launched = data(
-          await h.call("orca_launch", {
-            preparationId: prep.id,
-            revision: prep.revision,
-            options: options(),
-          }),
-        );
-        await vi.waitFor(() => expect(dispatch).toBeDefined(), {
-          timeout: 10000,
-        });
-        await dispatch;
-        expect(switchSession).toHaveBeenCalledTimes(
-          outcome === "cancelled-before-switch" ? 0 : 1,
-        );
-        expect(nextSendUserMessage).not.toHaveBeenCalled();
-        expect(currentPreparation(next ?? h.ctx, h.repo)).toBeUndefined();
-        expect(activeRun(next ?? h.ctx, h.repo)?.id).toBe(launched.runId);
-        expect(manifests(h.repo)).toHaveLength(2);
-        if (outcome === "switched") {
-          expect(starts).toHaveBeenCalledTimes(2);
-          const running = starts.mock.results.at(-1)?.value as ReturnType<
-            OrcaController["start"]
-          >;
-          await childWork;
-          requestCancellation(running.manifest);
-          await running.done;
-          expect(
-            events(running.manifest.directory).filter(
-              (e) =>
-                e.type === "retained-worktree" &&
-                (e.data as { key: string }).key === "base",
-            ),
-          ).toHaveLength(1);
-          await expect(
-            nextCommands
-              .get("orca")
-              ?.handler(
-                line.slice("/orca ".length),
-                next as ReplacedSessionContext,
-              ),
-          ).rejects.toThrow("no longer available");
-          expect(starts).toHaveBeenCalledTimes(2);
-        } else {
-          expect(starts).toHaveBeenCalledOnce();
-          expect(
-            agent.mock.calls.every(([request]) => request.stage === "research"),
-          ).toBe(true);
-          expect((next ?? h.ctx).ui.notify).toHaveBeenCalledWith(
-            expect.stringContaining(
-              outcome === "cancelled" ? "switch cancelled" : "handoff failed",
-            ),
-            outcome === "cancelled" ? "info" : "error",
-          );
-          await expect(
-            h.command("orca", line.slice("/orca ".length)),
-          ).rejects.toThrow("no longer available");
-        }
-      } finally {
-        await nextStop?.();
-        await h.stop();
-      }
-    },
-    30000,
-  );
+    });
+    const h = await harness(agent as StageRunner);
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    const starts = vi.spyOn(OrcaController.prototype, "start");
+    const switchSession = vi.fn();
+    Object.assign(h.ctx, { switchSession });
+    const cwd = h.ctx.cwd;
+    try {
+      const prep = await prepare(h);
+      const launched = data(
+        await h.call("orca_launch", {
+          preparationId: prep.id,
+          revision: prep.revision,
+          options: options(),
+        }),
+      );
+      expect(launched.status).toBe("started");
+      await childWork;
+      expect(switchSession).not.toHaveBeenCalled();
+      expect(h.sendUserMessage).not.toHaveBeenCalled();
+      expect(starts).toHaveBeenCalledOnce();
+      expect(starts.mock.calls[0]).toHaveLength(3);
+      expect(h.ctx.cwd).toBe(cwd);
+      expect(activeRun(h.ctx, h.repo)?.id).toBe(launched.runId);
+      expect(currentPreparation(h.ctx, h.repo)).toBeUndefined();
+      const running = starts.mock.results[0]?.value as ReturnType<
+        OrcaController["start"]
+      >;
+      requestCancellation(running.manifest);
+      await running.done;
+      expect(
+        events(running.manifest.directory).filter(
+          (e) => e.type === "retained-worktree",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await h.stop();
+    }
+  }, 30000);
   it("selects by picker or by id without starting, and Escape or a stale id preserves context", async () => {
     const h = await harness();
     const start = stubStart();
@@ -907,177 +758,60 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it.each([true, false])(
-    "switches into the run's base worktree and selects it in the replacement session, persisted=%s",
-    async (persisted) => {
-      const h = await harness();
-      const start = stubStart();
-      const cwd = retainBase(h);
-      vi.stubEnv("PI_CODING_AGENT_DIR", path.join(h.bare.root, "agent"));
-      selectRun(h.pi, h.repo, null);
-      const source = path.join(h.bare.root, "source.jsonl");
-      if (persisted) {
-        fs.writeFileSync(
-          source,
-          `${[
-            {
-              type: "session",
-              version: 3,
-              id: "source",
-              timestamp: "t",
-              cwd: h.ctx.cwd,
-            },
-            {
-              ...h.entries[0],
-              id: "selection",
-              parentId: null,
-              timestamp: "t",
-            },
-            {
-              type: "message",
-              id: "conversation",
-              parentId: "selection",
-              timestamp: "t",
-              message: {
-                role: "assistant",
-                content: [{ type: "text", text: "Previous conversation" }],
-              },
-            },
-          ]
-            .map((entry) => JSON.stringify(entry))
-            .join("\n")}\n`,
-        );
-        Object.assign(h.ctx.sessionManager, { getSessionFile: () => source });
-      }
-      type Next = Parameters<
-        NonNullable<
-          NonNullable<
-            Parameters<ExtensionCommandContext["switchSession"]>[1]
-          >["withSession"]
-        >
-      >[0];
-      let next: Next | undefined;
-      let selectedFile = "";
-      const sendMessage = vi.fn<Next["sendMessage"]>(async (message) => {
-        if (!next) throw new Error("Replacement context unavailable");
-        (next.sessionManager as SessionManager).appendCustomMessageEntry(
-          message.customType,
-          message.content,
-          message.display ?? true,
-          message.details,
-        );
-      });
-      const switchSession = vi.fn<ExtensionCommandContext["switchSession"]>(
-        async (file, options) => {
-          selectedFile = file;
-          const manager = SessionManager.open(file);
-          expect(manager.getCwd()).toBe(cwd);
-          expect(activeRun(h.ctx, h.repo)).toBeUndefined();
-          next = {
-            ...h.ctx,
-            cwd: manager.getCwd(),
-            sessionManager: manager,
-            ui: { ...h.ctx.ui, setStatus: vi.fn(), notify: vi.fn() },
-            sendMessage,
-          } as unknown as Next;
-          await options?.withSession?.(next);
-          return { cancelled: false };
-        },
-      );
-      Object.assign(h.ctx, { switchSession });
-      try {
-        await h.orca("list");
-        expect(switchSession).toHaveBeenCalledOnce();
-        expect(activeRun(next as Next, h.repo)?.id).toBe(h.manifest.id);
-        const context = sendMessage.mock.calls.at(-1);
-        expect(context?.[0].content).toContain(h.manifest.id);
-        expect(context?.[0].content).toContain(content.outcome);
-        expect(
-          sendMessage.mock.calls.every(
-            (call) => call[1]?.triggerTurn === false,
-          ),
-        ).toBe(true);
-        expect(h.sendMessage).not.toHaveBeenCalled();
-        expect(h.entries).toHaveLength(1);
-        expect(start).not.toHaveBeenCalled();
-        if (persisted) {
-          expect(fs.existsSync(source)).toBe(false);
-          const restored = {
-            ...h.ctx,
-            sessionManager: SessionManager.open(selectedFile),
-          };
-          expect(activeRun(restored, h.repo)?.id).toBe(h.manifest.id);
-          expect(fs.readFileSync(selectedFile, "utf8")).toContain(
-            "Previous conversation",
-          );
-        }
-      } finally {
-        await h.stop();
-      }
-    },
-  );
-  it("keeps the old selection and conversation when the worktree switch is cancelled", async () => {
+  it("/orca list selects in place from any worktree, including one whose base worktree is missing", async () => {
     const h = await harness();
-    retainBase(h);
-    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(h.bare.root, "agent"));
-    selectRun(h.pi, h.repo, null);
-    let prepared = "";
-    const switchSession = vi.fn<ExtensionCommandContext["switchSession"]>(
-      async (file) => {
-        prepared = file;
-        return { cancelled: true };
-      },
-    );
+    const start = stubStart();
+    const base = retainBase(h);
+    const switchSession = vi.fn();
     Object.assign(h.ctx, { switchSession });
     try {
-      await h.orca("list");
-      expect(switchSession).toHaveBeenCalledOnce();
-      expect(fs.existsSync(prepared)).toBe(false);
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
-      expect(h.entries).toHaveLength(1);
-      expect(h.sendMessage).not.toHaveBeenCalled();
+      for (const cwd of [h.bare.main, h.bare.feature, base]) {
+        Object.assign(h.ctx, { cwd });
+        selectRun(h.pi, h.repo, null);
+        await h.orca("list", h.manifest.id);
+        expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      }
+      git(h.repo.commonDir, "worktree", "remove", base);
+      Object.assign(h.ctx, { cwd: h.bare.main });
+      selectRun(h.pi, h.repo, null);
+      await h.orca("list", h.manifest.id);
+      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(h.sendMessage).toHaveBeenCalledTimes(4);
+      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
+        content.outcome,
+      );
+      expect(switchSession).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
     } finally {
       await h.stop();
     }
   });
-  it("selects locally when already in the run's worktree", async () => {
+  it("/orca list waits for idle before selecting", async () => {
     const h = await harness();
-    const cwd = retainBase(h);
-    const switchSession = vi.fn();
-    Object.assign(h.ctx, { cwd, switchSession });
+    let idle: () => void = () => {};
+    const waited = new Promise<void>((resolve) => {
+      idle = resolve;
+    });
+    let waiting = false;
+    Object.assign(h.ctx, {
+      waitForIdle: vi.fn(async () => {
+        waiting = true;
+        await waited;
+      }),
+    });
     try {
-      await h.orca("list");
-      expect(switchSession).not.toHaveBeenCalled();
+      const listed = h.orca("list", h.manifest.id);
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(h.sendMessage).not.toHaveBeenCalled();
+      idle();
+      await listed;
       expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
       expect(h.sendMessage).toHaveBeenCalledOnce();
     } finally {
       await h.stop();
     }
   });
-  it.each(["removed", "changed-commit"])(
-    "preserves context if the recorded worktree is %s",
-    async (change) => {
-      const h = await harness();
-      const cwd = retainBase(h);
-      if (change === "removed")
-        git(h.repo.commonDir, "worktree", "remove", cwd);
-      else git(cwd, "checkout", "--detach", "feature/x");
-      const switchSession = vi.fn();
-      Object.assign(h.ctx, { switchSession });
-      try {
-        await expect(h.orca("list")).rejects.toThrow(
-          change === "removed"
-            ? "missing or unregistered"
-            : "branch or commit changed",
-        );
-        expect(switchSession).not.toHaveBeenCalled();
-        expect(activeRun(h.ctx, h.repo)).toBeUndefined();
-        expect(h.sendMessage).not.toHaveBeenCalled();
-      } finally {
-        await h.stop();
-      }
-    },
-  );
   it("rechecks archival while the picker is open and explains an empty list", async () => {
     const h = await harness();
     try {

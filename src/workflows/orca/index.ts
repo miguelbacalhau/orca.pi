@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
-  ExtensionCommandContext,
   ExtensionContext,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -20,12 +19,7 @@ import {
   provisionWorktree,
 } from "../../core/provision/api.ts";
 import { withExecutionScope } from "../../core/subagents/api.ts";
-import {
-  integrationGit,
-  refreshWorktrees,
-  switchToWorktree,
-  worktrees,
-} from "../../core/worktree/api.ts";
+import { integrationGit, worktrees } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
@@ -48,13 +42,6 @@ import {
 } from "./controller.ts";
 import { provisioningSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
-import {
-  bindHandoffs,
-  createHandoff,
-  dropHandoff,
-  getHandoff,
-  handoffCommand,
-} from "./launch-handoff.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
 import { validateModels, worktreeName } from "./runtime.ts";
@@ -63,7 +50,6 @@ import {
   currentPreparation,
   requirePreparation,
   restoreTargets,
-  runSelectionMessage,
   selectPreparation,
   selectRun,
 } from "./session.ts";
@@ -75,7 +61,6 @@ import {
   event,
   id,
   launchPreparation,
-  loadManifest,
   manifests,
   preparationDir,
   preparationLaunch,
@@ -87,7 +72,6 @@ import {
   savePreparation,
   view,
 } from "./store.ts";
-import { runWorktree } from "./worktree.ts";
 
 const result = (value: unknown, summary: string) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
@@ -229,7 +213,6 @@ export default function orcaExtension(
     },
   });
   const researchScopes = new Set<ExecutionScope>();
-  const launchHandoffs = new Set<string>();
   let currentRepo: Repository | undefined;
   // Completion has no context of its own; the session's last one stands in.
   let currentCtx: ExtensionContext | undefined;
@@ -329,113 +312,13 @@ export default function orcaExtension(
         0,
       ),
   );
-  const enterLaunchedRun = async (
-    token: string,
-    ctx: ExtensionCommandContext,
-  ) => {
-    const handoff = getHandoff(token);
-    if (!handoff || handoff.sessionId !== ctx.sessionManager.getSessionId())
-      throw new Error(
-        "This launch handoff is no longer available; select the run with /orca list.",
-      );
-    if (handoff.stage !== "waiting" && handoff.stage !== "start") return;
-    const starting = handoff.stage === "start";
-    if (!starting) handoff.stage = "claimed";
-    const source = controller.active.get(handoff.runId);
-    let live = ctx;
-    try {
-      const repo = await getRepo(ctx);
-      if (repo.commonDir !== handoff.repository)
-        throw new Error("Launch handoff repository changed");
-      const manifest = loadManifest(repo, handoff.runId);
-      if (activeRun(ctx, repo)?.id !== manifest.id)
-        throw new Error("Launch handoff is no longer the active run");
-      if (starting) {
-        // Consume before starting: duplicate command delivery cannot restart this approval.
-        dropHandoff(token);
-        controller.start(ctx, repo, manifest);
-        refresh(repo);
-        return;
-      }
-      await ctx.waitForIdle();
-      if (
-        getHandoff(token) !== handoff ||
-        activeRun(ctx, repo)?.id !== manifest.id
-      )
-        throw new Error("Launch handoff was superseded");
-      if (!source)
-        throw new Error("Launch startup is no longer owned by this session");
-      const snapshot = await refreshWorktrees(pi, ctx.cwd);
-      const destination = snapshot && runWorktree(manifest, snapshot);
-      if (!snapshot || !destination)
-        throw new Error("The new run's worktree is unavailable");
-      if (
-        getHandoff(token) !== handoff ||
-        view(manifest).cancellation !== "none"
-      )
-        throw new Error("Launch was cancelled before the session switch");
-      handoff.stage = "switching";
-      // Stop at the completed worktree checkpoint; no child stage has started yet.
-      source.cancel("session-handoff");
-      await source.done;
-      const outcome = await switchToWorktree(
-        ctx,
-        snapshot,
-        destination.path,
-        async (next) => {
-          live = next;
-          await next.sendMessage(runSelectionMessage(repo, manifest.id), {
-            triggerTurn: false,
-          });
-          await next.sendMessage(
-            contextMessage(
-              next,
-              repo,
-              "The user approved this new run. Launch continues in its worktree.",
-              `Orca run started · ${manifest.brief.content.title}`,
-            ),
-            { triggerTurn: false },
-          );
-          handoff.sessionId = next.sessionManager.getSessionId();
-          handoff.stage = "start";
-          if (handoff.receiver?.sessionId !== handoff.sessionId)
-            throw new Error(
-              "The replacement session did not load Orca launch support",
-            );
-          await handoff.receiver.enter(token, next);
-        },
-      );
-      if (outcome === "already-there") {
-        dropHandoff(token);
-        controller.start(ctx, repo, manifest);
-        refresh(repo);
-      } else if (outcome === "cancelled") {
-        ctx.ui.notify(
-          "Worktree switch cancelled. The run is saved; ask to continue when ready.",
-          "info",
-        );
-      }
-    } catch (error) {
-      source?.cancel();
-      await source?.done;
-      live.ui.notify(
-        `Orca launch handoff failed: ${String(error)}. Select the saved run with /orca list and ask to continue.`,
-        "error",
-      );
-    } finally {
-      dropHandoff(token);
-      launchHandoffs.delete(token);
-    }
-  };
   const orca = createOrcaCommand({
     pi,
     controller,
     getRepo,
     refresh,
-    contextMessage,
     loadContext,
     discussResolution,
-    enterLaunchedRun,
     doctor: (ctx, mode) =>
       runDoctor(
         ctx,
@@ -839,36 +722,7 @@ export default function orcaExtension(
       selectPreparation(pi, repo, null);
       refresh(repo);
       try {
-        controller.start(ctx, repo, manifest, {
-          onWorktreeReady: (cwd, signal) => {
-            if (path.resolve(ctx.cwd) === path.resolve(cwd))
-              return Promise.resolve();
-            return new Promise<void>((_resolve, reject) => {
-              signal.throwIfAborted();
-              const token = createHandoff({
-                repository: repo.commonDir,
-                runId: manifest.id,
-                sessionId: ctx.sessionManager.getSessionId(),
-                stage: "waiting",
-              });
-              launchHandoffs.add(token);
-              signal.addEventListener(
-                "abort",
-                () => {
-                  if (getHandoff(token)?.stage !== "switching") {
-                    dropHandoff(token);
-                    launchHandoffs.delete(token);
-                  }
-                  reject(signal.reason);
-                },
-                { once: true },
-              );
-              pi.sendUserMessage(handoffCommand(token), {
-                expandPromptTemplates: true,
-              });
-            });
-          },
-        });
+        controller.start(ctx, repo, manifest);
       } catch (error) {
         return result(
           { status: "created", runId: manifest.id, error: String(error) },
@@ -896,11 +750,6 @@ export default function orcaExtension(
       const repo = await getRepo(ctx);
       const restored = restoreTargets(pi, ctx, repo);
       refresh(repo);
-      bindHandoffs(
-        repo.commonDir,
-        ctx.sessionManager.getSessionId(),
-        enterLaunchedRun,
-      );
       if (restored.active || restored.preparation)
         loadContext(
           ctx,
@@ -927,12 +776,6 @@ export default function orcaExtension(
   });
   const stop = async () => {
     if (refreshTimer) clearInterval(refreshTimer);
-    for (const token of launchHandoffs) {
-      if (getHandoff(token)?.stage !== "switching") {
-        dropHandoff(token);
-        launchHandoffs.delete(token);
-      }
-    }
     for (const scope of researchScopes) scope.cancel();
     await controller.stopAll();
     await Promise.all([...researchScopes].map((scope) => scope.drain()));

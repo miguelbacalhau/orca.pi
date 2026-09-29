@@ -68,15 +68,18 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
 - `/orca new <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base
-  ref, per-stage models, reviewer, checks, and limits. Approving creates the run, switches the
-  session into its base worktree, and starts execution; declining creates nothing.
-- `/orca list [<id>]` selects a run across the repository's worktrees and switches to its base
-  worktree, loading its context without starting anything. Selection is per Pi session and is
-  not execution ownership.
+  ref, per-stage models, reviewer, checks, and limits. Approving creates the run and starts
+  execution right where the session is; declining creates nothing.
+- `/orca list [<id>]` selects a run across the repository's worktrees and loads its context
+  here, without starting anything or changing worktree. Selection is per Pi session and is not
+  execution ownership.
 - Run worktrees sit beside yours, named after the slug the way the Claude plugin names them:
   `orca-<slug>` is the base, `orca-<slug>-W1` an item, and the item branches are
   `feature/<slug>-W1`. The base is kept when the run finishes, so a new run with the same slug
-  is refused until you remove it or pick another slug.
+  is refused until you remove it or pick another slug. Reach it with
+  `/worktree switch orca-<slug>`. Earlier versions forked the conversation into the base
+  worktree's session directory; `/worktree remove orca-<slug>` deletes those conversations with
+  it.
 - `/orca status` prints the active run's phase, status, and pending blockers without a model
   turn.
 - `/orca retry` opens a chat discussion of a specification or planning blocker. The assistant

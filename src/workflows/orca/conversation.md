@@ -60,16 +60,13 @@ conversation approval, claim approval from text, write approval records, or queu
 brief. Declining keeps preparation unfinished. Approval creates and activates one
 linked brief/run and starts the controller. If startup fails, use that same run;
 repeated tool delivery reconciles the committed launch without starting it again.
-Once its base worktree exists, launch moves this session there and continues the same
-approved run. Finish the current turn after launch so the switch can proceed; no
-second approval or manual worktree command is needed. If the switch is cancelled or
-fails, explain that the saved run needs explicit continuation.
+The run starts where this session is; the session never changes worktree for it, and
+no manual worktree command is needed.
 
 `/orca list` is the run picker. It lists non-archived runs, including completed,
 blocked and interrupted work, across the repository's worktrees. Ideas and standalone
-briefs are excluded. Selection switches the session to the run's retained base worktree
-and loads context. Runs with no worktree yet stay in the current session for recovery.
-Never continue, approve, or launch
+briefs are excluded. Selection loads the run's context and never changes this session's
+worktree. Never continue, approve, or launch
 because a run was selected or a session restored. Do not select runs conversationally;
 direct the user to `/orca list`. To start fresh work use `/orca new <description>`.
 

@@ -20,16 +20,9 @@ const preparationType = "orca:preparation";
 function target(ctx: ExtensionContext, type: string): Target | undefined {
   const entry = ctx.sessionManager
     .getBranch()
-    .findLast(
-      (entry) =>
-        (entry.type === "custom" || entry.type === "custom_message") &&
-        entry.customType === type,
-    );
-  if (entry?.type !== "custom" && entry?.type !== "custom_message")
-    return undefined;
-  const data = (entry.type === "custom" ? entry.data : entry.details) as
-    | Target
-    | undefined;
+    .findLast((entry) => entry.type === "custom" && entry.customType === type);
+  if (entry?.type !== "custom") return undefined;
+  const data = entry.data as Target | undefined;
   return data &&
     typeof data.repository === "string" &&
     (typeof data.id === "string" || data.id === null) &&
@@ -57,16 +50,6 @@ export function selectRun(
   if (id && archived(loadManifest(repo, id)))
     throw new Error("Run is archived");
   persist(pi, repo, selectionType, id);
-}
-/** A replacement context can persist messages without using the outgoing extension's stale API. */
-export function runSelectionMessage(repo: Repository, id: string) {
-  if (archived(loadManifest(repo, id))) throw new Error("Run is archived");
-  return {
-    customType: selectionType,
-    content: `Active Orca run: ${id}. Selection does not authorize execution.`,
-    display: false,
-    details: { repository: repo.commonDir, id, at: new Date().toISOString() },
-  };
 }
 export function selectPreparation(
   pi: ExtensionAPI,
