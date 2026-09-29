@@ -9,9 +9,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { spawnAgent } from "../../../src/core/subagents/api.ts";
+import { spawnAgent, sumUsage } from "../../../src/core/subagents/api.ts";
 import type {
   AgentDefinition,
+  AgentMetadata,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,
@@ -103,5 +104,59 @@ describe("spawnAgent schema forwarding", () => {
     expect(reads).toBe(1);
     expect(runnerCalls).toHaveLength(1);
     expect(runnerCalls[0]?.outputSchema).toBe(schema);
+  });
+});
+
+describe("sumUsage", () => {
+  const usage = (input: number, cost: number) => ({
+    input,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost,
+  });
+  const sidecar = (
+    name: string,
+    status: AgentMetadata["status"],
+    spent?: unknown,
+  ): AgentMetadata => ({
+    id: `${name}-${status}-${Math.random()}`,
+    name,
+    description: "",
+    pid: null,
+    model: null,
+    cwd: "/",
+    status,
+    startedAt: "2026-09-29T00:00:00.000Z",
+    ...(spent === undefined ? {} : { usage: spent as AgentMetadata["usage"] }),
+  });
+
+  it("groups by agent, splits by outcome, and counts missing or malformed usage as unreported", () => {
+    const summary = sumUsage([
+      sidecar("orca-implement", "completed", usage(10, 0.5)),
+      sidecar("orca-implement", "failed", usage(4, 0.25)),
+      sidecar("orca-implement", "aborted", usage(1, 0)),
+      sidecar("orca-review", "completed", usage(2, 0.125)),
+      sidecar("orca-review", "completed"),
+      sidecar("orca-review", "completed", { ...usage(1, 0), cost: -1 }),
+      sidecar("orca-review", "completed", { input: "many" }),
+      sidecar("orca-plan", "running", usage(99, 9)),
+    ]);
+    expect(summary.total).toEqual({
+      input: 17,
+      output: 4,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0.875,
+    });
+    expect(summary.unreported).toBe(4);
+    expect(summary.byAgent["orca-implement"]).toEqual({
+      completed: usage(10, 0.5),
+      failedOrAborted: { ...usage(5, 0.25), output: 2 },
+      attempts: 3,
+    });
+    expect(summary.byAgent["orca-review"]?.attempts).toBe(4);
+    expect(summary.byAgent["orca-review"]?.completed).toEqual(usage(2, 0.125));
+    expect(summary.byAgent["orca-plan"]).toMatchObject({ attempts: 1 });
   });
 });

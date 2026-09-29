@@ -58,12 +58,14 @@ export type AssistantEntry = Extract<TranscriptEntry, { kind: "assistant" }>;
 export type ToolEntry = Extract<TranscriptEntry, { kind: "tool" }>;
 export type NoticeEntry = Extract<TranscriptEntry, { kind: "notice" }>;
 
-/** Token counts summed over the run's assistant messages. */
+/** Token counts and cost summed over the run's assistant messages. */
 export interface TokenUsage {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** In the provider's currency units, from `usage.cost.total`; 0 when unpriced. */
+  cost: number;
 }
 
 export interface Transcript {
@@ -121,6 +123,7 @@ const EMPTY_USAGE: TokenUsage = {
   output: 0,
   cacheRead: 0,
   cacheWrite: 0,
+  cost: 0,
 };
 
 function kb(size: number): string {
@@ -275,11 +278,13 @@ function usageOf(message: { usage?: unknown }): TokenUsage {
   if (!isObject(usage)) return EMPTY_USAGE;
   const count = (key: string) =>
     typeof usage[key] === "number" ? (usage[key] as number) : 0;
+  const cost = usage.cost;
   return {
     input: count("input"),
     output: count("output"),
     cacheRead: count("cacheRead"),
     cacheWrite: count("cacheWrite"),
+    cost: isObject(cost) && typeof cost.total === "number" ? cost.total : 0,
   };
 }
 
@@ -289,6 +294,7 @@ function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
     output: a.output + b.output,
     cacheRead: a.cacheRead + b.cacheRead,
     cacheWrite: a.cacheWrite + b.cacheWrite,
+    cost: a.cost + b.cost,
   };
 }
 

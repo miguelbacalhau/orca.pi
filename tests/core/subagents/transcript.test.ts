@@ -191,11 +191,17 @@ describe("transcript reduction of a recorded run", () => {
   });
 
   it("sums usage over settled messages, counting the streaming one live", () => {
-    const expected = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const expected = {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0,
+    };
     for (const event of events) {
       const message = event.message as {
         role?: string;
-        usage?: typeof expected;
+        usage?: Omit<typeof expected, "cost"> & { cost?: { total?: number } };
       };
       if (event.type !== "message_end" || message.role !== "assistant")
         continue;
@@ -203,6 +209,7 @@ describe("transcript reduction of a recorded run", () => {
       expected.output += message.usage?.output ?? 0;
       expected.cacheRead += message.usage?.cacheRead ?? 0;
       expected.cacheWrite += message.usage?.cacheWrite ?? 0;
+      expected.cost += message.usage?.cost?.total ?? 0;
     }
     expect(reduce(events).transcript.usage).toEqual(expected);
 
@@ -210,6 +217,30 @@ describe("transcript reduction of a recorded run", () => {
     const firstText = indexOf(events, update("text_delta"));
     for (const event of events.slice(0, firstText + 1)) reducer.apply(event);
     expect(reducer.transcript.usage.input).toBeGreaterThan(0);
+  });
+
+  it("sums cost from each message's usage.cost.total, and 0 when it is absent", () => {
+    const message = (usage: unknown) => ({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        usage,
+      },
+    });
+    const reducer = createTranscript({ id: "agent-1" });
+    reducer.apply(
+      message({ input: 10, output: 5, cost: { input: 0.1, total: 0.25 } }),
+    );
+    reducer.apply(message({ input: 1, output: 1 }));
+    reducer.apply(message({ input: 1, output: 1, cost: { total: 0.5 } }));
+    expect(reducer.transcript.usage).toEqual({
+      input: 12,
+      output: 7,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0.75,
+    });
   });
 
   it("moves each changed entry's rev and the transcript's with it", () => {

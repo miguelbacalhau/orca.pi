@@ -78,6 +78,9 @@ interface SpawnCall {
   options: SpawnChildOptions;
 }
 
+/** What a run whose messages report no usage spent. */
+const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -386,6 +389,58 @@ describe("runSubagent lifecycle", () => {
     expect(Date.parse(meta.startedAt)).not.toBeNaN();
   });
 
+  it("writes usage and cost into the sidecar and the result on every outcome", async () => {
+    const spent = (text: string, input: number, cost: number) =>
+      JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          usage: {
+            input,
+            output: 2,
+            cacheRead: 3,
+            cacheWrite: 4,
+            cost: { total: cost },
+          },
+        },
+      });
+    const outcomes = [
+      ["completed", (c: FakeChild) => c.emitClose(0)],
+      ["failed", (c: FakeChild) => c.emitClose(1)],
+    ] as const;
+    for (const [status, finish] of outcomes) {
+      const { handle, child } = run();
+      child.emitStdout(`${spent("one", 10, 0.5)}\n${spent("two", 5, 0.25)}\n`);
+      finish(child);
+      const usage = {
+        input: 15,
+        output: 4,
+        cacheRead: 6,
+        cacheWrite: 8,
+        cost: 0.75,
+      };
+      await expect(handle.wait()).resolves.toMatchObject({ status, usage });
+      expect(readSidecar(handle)).toMatchObject({ status, usage });
+    }
+    const { handle, child } = run();
+    child.emitStdout(`${spent("one", 10, 0.5)}\n`);
+    handle.kill();
+    child.emitClose(null);
+    const usage = {
+      input: 10,
+      output: 2,
+      cacheRead: 3,
+      cacheWrite: 4,
+      cost: 0.5,
+    };
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "aborted",
+      usage,
+    });
+    expect(readSidecar(handle)).toMatchObject({ status: "aborted", usage });
+  });
+
   it("resolves completed with the final assistant text on a zero exit", async () => {
     const { handle, child } = run({ parentModel: "parent/model" });
 
@@ -393,6 +448,7 @@ describe("runSubagent lifecycle", () => {
     child.emitClose(0);
 
     await expect(handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "completed",
       output: "last",
       exitCode: 0,
@@ -410,6 +466,7 @@ describe("runSubagent lifecycle", () => {
     child.emitClose(1);
 
     await expect(handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "failed",
       output: "",
       exitCode: 1,
@@ -428,6 +485,7 @@ describe("runSubagent lifecycle", () => {
     handle.kill();
 
     await expect(handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "aborted",
       output: "",
       exitCode: null,
@@ -463,6 +521,7 @@ describe("runSubagent lifecycle", () => {
       child.emitClose(0);
 
       await expect(handle.wait()).resolves.toEqual({
+        usage: NO_USAGE,
         status: "failed",
         output: row.output,
         exitCode: 0,
@@ -489,6 +548,7 @@ describe("runSubagent lifecycle", () => {
     child.emitClose(0);
 
     await expect(handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "completed",
       output: "recovered",
       exitCode: 0,
@@ -653,6 +713,7 @@ describe("runSubagent structured output", () => {
     child.emitClose(0);
 
     await expect(handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "completed",
       output: '{"answer":42}',
       exitCode: 0,
@@ -697,6 +758,7 @@ describe("runSubagent structured output", () => {
     failed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     failed.child.emitClose(1);
     await expect(failed.handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "failed",
       output: '{"answer":42}',
       exitCode: 1,
@@ -708,6 +770,7 @@ describe("runSubagent structured output", () => {
     killed.handle.kill();
     killed.child.emitClose(null);
     await expect(killed.handle.wait()).resolves.toEqual({
+      usage: NO_USAGE,
       status: "aborted",
       output: '{"answer":42}',
       exitCode: null,

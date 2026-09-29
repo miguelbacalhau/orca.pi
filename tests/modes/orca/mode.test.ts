@@ -140,7 +140,7 @@ function liveAgent(id: string, text: string): LiveAgent {
         },
       ],
       rev: 1,
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
       bytes: 0,
     },
   };

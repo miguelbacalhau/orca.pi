@@ -274,6 +274,7 @@ export function runSubagent(
       ...meta,
       status: "failed",
       endedAt: new Date().toISOString(),
+      usage: live.transcript.usage,
     });
     live.finalize({ status: "failed", errorMessage });
     liveAgent.status = "failed";
@@ -284,6 +285,7 @@ export function runSubagent(
       output: "",
       exitCode: null,
       errorMessage,
+      usage: live.transcript.usage,
     });
     const stillborn = { id, outputFile, metadataFile, wait, kill: () => {} };
     // Even a spawn that never started is the scope's to journal.
@@ -407,11 +409,14 @@ export function runSubagent(
     // reader tell a cancellation from a failure without guessing.
     const reason =
       finalStatus === "aborted" ? { abortReason: "owner" as const } : {};
+    // The live transcript is the one that counts usage, on every outcome.
+    const usage = live.transcript.usage;
     writeMetadata(metadataFile, {
       ...meta,
       status: finalStatus,
       ...reason,
       endedAt: new Date().toISOString(),
+      usage,
     });
     live.finalize({
       status: finalStatus,
@@ -424,6 +429,7 @@ export function runSubagent(
       exitCode,
       ...(finalError !== undefined ? { errorMessage: finalError } : {}),
       ...reason,
+      usage,
       ...(validated ?? {}),
     });
   }

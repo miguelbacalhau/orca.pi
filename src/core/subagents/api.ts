@@ -42,6 +42,13 @@ export type {
   ThinkingLevel,
 } from "./types.ts";
 export {
+  addUsage,
+  emptyUsage,
+  sumUsage,
+  type UsageSummary,
+  validUsage,
+} from "./usage.ts";
+export {
   createTranscriptView,
   type TranscriptView,
   type TranscriptViewOptions,

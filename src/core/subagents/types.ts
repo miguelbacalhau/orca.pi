@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExecutionScope } from "../execution/api.ts";
+import type { TokenUsage } from "./transcript.ts";
 
 /**
  * Thinking level accepted by a child pi process (`--thinking`), derived from the
@@ -40,6 +41,8 @@ export interface SubagentResult {
   errorMessage?: string;
   /** Set on `aborted`: the run's owner killed it, which is a cancellation. */
   abortReason?: "owner";
+  /** What the run spent, whatever its outcome. */
+  usage?: TokenUsage;
 }
 
 /** Caller handle returned by `spawnAgent`. */
@@ -64,6 +67,7 @@ export type StructuredSubagentResult<V> =
       output: string;
       exitCode: number | null;
       errorMessage?: string;
+      usage?: TokenUsage;
       value: V;
     }
   | {
@@ -72,6 +76,7 @@ export type StructuredSubagentResult<V> =
       exitCode: number | null;
       errorMessage?: string;
       abortReason?: "owner";
+      usage?: TokenUsage;
     };
 
 /** Caller handle returned by a schema'd `spawnAgent`. */
@@ -98,6 +103,12 @@ export interface AgentMetadata {
   abortReason?: "owner";
   startedAt: string;
   endedAt?: string;
+  /**
+   * Tokens and cost, written when the run settles, whatever its status.
+   * Absent means unreported: a sidecar older than usage accounting, or one
+   * still `running` because its host died.
+   */
+  usage?: TokenUsage;
   /** The orchestrating run and phase, when the spawn happened inside a spawn scope. */
   workflow?: SpawnAttribution;
 }

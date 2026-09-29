@@ -44,6 +44,7 @@ export function transcriptOf(labels: readonly string[]): Transcript {
       output: 500 * labels.length,
       cacheRead: 0,
       cacheWrite: 0,
+      cost: 0.01 * labels.length,
     },
     bytes: 0,
   };
