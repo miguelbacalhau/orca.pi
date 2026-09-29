@@ -61,6 +61,8 @@ describe("orcaPullRequestContext", () => {
     expect(context?.label).toBe("Orca run report for Two files");
     expect(context?.markdown).toContain("# Orca complete");
     expect(context?.markdown).toContain("R1: met — a.txt exists");
+    expect(context?.markdown).toContain("## Usage");
+    expect(context?.markdown).toContain("Unreported attempts: 0");
 
     // No run targets another branch.
     expect(await provider(ctx, "feature/other")).toBeUndefined();

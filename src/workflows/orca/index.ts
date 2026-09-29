@@ -37,8 +37,9 @@ import {
   type ControllerDeps,
   OrcaController,
   progress,
-  renderReport,
+  renderRunReport,
   reportSchema,
+  runUsage,
 } from "./controller.ts";
 import { provisioningSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
@@ -268,6 +269,7 @@ export default function orcaExtension(
           progress: view(active),
           resolutions: pendingResolutions(active),
           report: fs.existsSync(report) ? readJson(report, reportSchema) : null,
+          usage: runUsage(active),
         },
       };
     } catch (error) {
@@ -425,7 +427,7 @@ export default function orcaExtension(
       if (report)
         atomicText(
           path.join(manifest.directory, "report.md"),
-          renderReport(report),
+          renderRunReport(manifest, report),
         );
       const run = view(manifest);
       return result(

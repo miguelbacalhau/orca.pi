@@ -5,7 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { PullRequestContextProvider } from "../../core/github/api.ts";
-import { type Report, renderReport, reportSchema } from "./controller.ts";
+import { type Report, renderRunReport, reportSchema } from "./controller.ts";
 import { readJson, repository, runEntries } from "./store.ts";
 
 /**
@@ -46,7 +46,7 @@ export function orcaPullRequestContext(
       }
       return {
         label: `Orca run report for ${run.brief.content.title}`,
-        markdown: renderReport(report),
+        markdown: renderRunReport(run, report),
       };
     }
     return undefined;

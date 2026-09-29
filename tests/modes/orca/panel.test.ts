@@ -213,15 +213,15 @@ describe("orca sections", () => {
       }),
     );
     const { theme, bg } = themeWithSpies();
-    // Run (8 rows) and Work items (4) leave a 14-row agents box: 12 rows.
+    // Run (9 rows) and Work items (4) leave a 14-row agents box: 12 rows.
     const lines = renderOverview(
       panel({ agents: many }),
       { ...overview, focus: "agents", selectedAgent: "a-5" },
       100,
-      26,
+      27,
       theme,
     );
-    expect(lines).toHaveLength(26);
+    expect(lines).toHaveLength(27);
     const band = lines.slice(
       lines.findIndex((line) => line.includes("Agents")),
     );

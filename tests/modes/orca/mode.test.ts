@@ -31,7 +31,15 @@ import {
   readTail,
 } from "../../../src/modes/orca/mode.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
-import { agents, NOW, panel, RUN_ID, runList, state } from "./fixture.ts";
+import {
+  agent,
+  agents,
+  NOW,
+  panel,
+  RUN_ID,
+  runList,
+  state,
+} from "./fixture.ts";
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -550,6 +558,45 @@ describe("actions", () => {
     pending.resolve(panel());
     await flush();
     expect(t.render()).toContain("Two files");
+  });
+});
+
+describe("usage", () => {
+  it("totals each agent once: live while it runs, its sidecar once settled", async () => {
+    const spent = (input: number, cost: number) => ({
+      input,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost,
+    });
+    const running = agent();
+    const settled = agent({
+      id: "20260901-095000-plan-def456",
+      name: "plan",
+      status: "completed",
+      endedAt: "2026-09-01T10:00:00.000Z",
+      usage: spent(100, 0.5),
+    });
+    const t = setup(panel({ agents: [running, settled] }));
+    t.listAgents.mockReturnValue([running, settled]);
+    // Both are still in the live registry; only the running one streams.
+    for (const [entry, usage] of [
+      [running, spent(40, 0.25)],
+      [settled, spent(100, 0.5)],
+    ] as const) {
+      const live = liveAgent(entry.id, "hi");
+      t.live.agents.set(entry.id, {
+        ...live,
+        transcript: { ...live.transcript, usage },
+      });
+    }
+    await t.enter();
+    const drawn = t.render();
+    expect(drawn).toContain("usage 140 in 0 out $0.75");
+    expect(drawn).not.toContain("unreported");
+    expect(drawn).toContain("40 in 0 out $0.25");
+    expect(drawn).toContain("100 in 0 out $0.50");
   });
 });
 

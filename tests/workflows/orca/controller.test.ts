@@ -3,12 +3,17 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManualRecovery } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import { validate } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,
+  renderReport,
+  renderRunReport,
+  reportSchema,
   runIndicator,
 } from "../../../src/workflows/orca/controller.ts";
 import { Runtime, worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import {
+  digest,
   events,
   requestCancellation,
   view,
@@ -788,6 +793,62 @@ describe("worktree provisioning", () => {
   }, 60000);
 });
 describe("footer indicator", () => {
+  it("renders per-stage usage from the sidecars without storing it in report.json", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let n = 0;
+    // Each stage leaves the sidecar a real spawn would, with its spend.
+    const agent = fakeAgent(spec(), async (request) => {
+      const dir = request.options.storageRoot as string;
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `agent-${n++}.json`),
+        JSON.stringify({
+          id: `agent-${n}`,
+          name: `orca-${request.stage}`,
+          description: "",
+          pid: null,
+          model: null,
+          cwd: "/",
+          status: "completed",
+          startedAt: new Date().toISOString(),
+          usage: {
+            input: 100,
+            output: 10,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: 0.01,
+          },
+        }),
+      );
+      return undefined;
+    });
+    const { result } = await complete(f, agent);
+    expect(result.status).toBe("completed");
+    const markdown = fs.readFileSync(
+      path.join(f.manifest.directory, "report.md"),
+      "utf8",
+    );
+    expect(markdown).toContain("## Usage");
+    expect(markdown).toMatch(/\| implement \| 200 in · 20 out .* \| 2 \|/);
+    expect(markdown).toContain("Unreported attempts: 0");
+    expect(markdown).toContain("Research agents run before the run exists");
+    const file = path.join(f.manifest.directory, "report.json");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(saved).not.toHaveProperty("usage");
+    const ready = events(f.manifest.directory).findLast(
+      (e) => e.type === "report-ready",
+    )?.data as { digest: string };
+    expect(digest(saved)).toBe(ready.digest);
+    // Rendering again, as orca_run status does, changes nothing saved.
+    renderRunReport(f.manifest, saved);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(saved);
+    // A report from before usage accounting still validates.
+    expect(() =>
+      validate(reportSchema, { ...saved, usage: "unavailable" }, "report"),
+    ).not.toThrow();
+    expect(renderReport(saved)).toContain("Token usage: unavailable");
+  }, 30000);
   it("condenses the executing run into a short footer indicator", () => {
     const state = (patch: object) =>
       ({

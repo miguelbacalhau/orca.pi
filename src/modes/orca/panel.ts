@@ -4,7 +4,13 @@ import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
 import { type ModeColor, themeColor } from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
-import type { AgentMetadata } from "../../core/subagents/api.ts";
+import {
+  type AgentMetadata,
+  addUsage,
+  emptyUsage,
+  type TokenUsage,
+  validUsage,
+} from "../../core/subagents/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
 /**
@@ -36,6 +42,8 @@ export interface PanelView {
   live?: { agent: string; lines: string[] };
   /** The clock elapsed times are measured against. */
   now: number;
+  /** Live usage of running agents the subagents registry still holds, by id. */
+  liveUsage?: Readonly<Record<string, TokenUsage>>;
 }
 
 export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
@@ -105,6 +113,40 @@ function stageColor(stage: string, theme: Theme): ThemeColor {
   }
 }
 
+/** One agent's spend: live while it streams, else its sidecar's; absent when unreported. */
+function agentUsage(
+  agent: AgentMetadata,
+  view: PanelView,
+): TokenUsage | undefined {
+  return view.liveUsage?.[agent.id] ?? validUsage(agent.usage);
+}
+/**
+ * The run's spend over its agents, each counted once by id: a live agent's
+ * streaming usage stands in for its sidecar, never beside it.
+ */
+export function runTotal(
+  agents: readonly AgentMetadata[],
+  view: PanelView,
+): { total: TokenUsage; unreported: number } {
+  let total = emptyUsage();
+  let unreported = 0;
+  for (const agent of new Map(agents.map((a) => [a.id, a])).values()) {
+    const usage = agentUsage(agent, view);
+    if (usage === undefined) unreported++;
+    else total = addUsage(total, usage);
+  }
+  return { total, unreported };
+}
+function usageCell(usage: TokenUsage | undefined): string {
+  return usage === undefined ? "" : shortUsage(usage);
+}
+/** `12.3k in 4.5k out $0.12`. */
+export function shortUsage(usage: TokenUsage): string {
+  const count = (n: number) =>
+    n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+  return `${count(usage.input + usage.cacheRead + usage.cacheWrite)} in ${count(usage.output)} out $${usage.cost.toFixed(2)}`;
+}
+
 /** Stages grouped by the model that runs them: one row per distinct model. */
 function modelRows(run: RunPanel, theme: Theme): string[] {
   const models = run.manifest.options.models as Record<
@@ -126,8 +168,8 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
   );
 }
 
-/** Identity, status, target, worktree, and the launch options. */
-function headerRows(run: RunPanel, theme: Theme): string[] {
+/** Identity, status, target, worktree, spend, and the launch options. */
+function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   const { manifest, state } = run;
   const [word, color] = statusWord(state);
   const dot = theme.fg("dim", "  ·  ");
@@ -162,6 +204,10 @@ function headerRows(run: RunPanel, theme: Theme): string[] {
     run.worktree !== undefined
       ? `${theme.fg("dim", "worktree")} ${run.worktree}`
       : theme.fg("dim", `worktree ${run.worktreeProblem ?? "none yet"}`),
+  );
+  const spent = runTotal(run.agents, view);
+  rows.push(
+    `${theme.fg("dim", "usage")} ${shortUsage(spent.total)}${spent.unreported ? theme.fg("dim", ` · ${spent.unreported} unreported`) : ""}`,
   );
   const options = manifest.options;
   rows.push(
@@ -255,6 +301,7 @@ function agentRows(
           : theme.fg(colors[live], elapsed(ended - started)),
         theme.fg("dim", agent.model ?? ""),
         theme.fg("dim", agent.workflow?.phase ?? ""),
+        theme.fg("dim", usageCell(agentUsage(agent, view))),
       ];
     }),
   );
@@ -413,7 +460,7 @@ export function renderOverview(
       ? items.findIndex((item) => item.id === view.selectedItem)
       : -1;
   const fixed = [
-    ...section("Run", headerRows(run, theme), width, theme),
+    ...section("Run", headerRows(run, view, theme), width, theme),
     ...section("Work items", itemRows(run.state, view, theme), width, theme, {
       accent: accent(theme),
       focused: view.focus === "items",

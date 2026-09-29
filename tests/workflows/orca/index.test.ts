@@ -924,6 +924,64 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("keeps Usage in report.md through orca_run status and carries it in orca_context", async () => {
+    const h = await harness();
+    try {
+      const agents = path.join(h.manifest.directory, "agents");
+      fs.mkdirSync(agents, { recursive: true });
+      fs.writeFileSync(
+        path.join(agents, "a.json"),
+        JSON.stringify({
+          id: "a",
+          name: "orca-verify",
+          description: "",
+          pid: null,
+          model: null,
+          cwd: "/",
+          status: "failed",
+          startedAt: "2026-09-29T00:00:00.000Z",
+          usage: {
+            input: 5,
+            output: 1,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: 0.5,
+          },
+        }),
+      );
+      writeJson(path.join(h.manifest.directory, "report.json"), {
+        version: 1,
+        runId: h.manifest.id,
+        status: "blocked",
+        commit: h.manifest.baseCommit,
+        branch: h.manifest.targetRef,
+        branchVerified: false,
+        coverage: [],
+        items: [],
+        blockers: [],
+        retained: [],
+        evidence: h.manifest.directory,
+        findings: [],
+        deviations: [],
+        cleanupErrors: [],
+        usage: "unavailable",
+      });
+      selectRun(h.repo, h.manifest.id);
+      await h.call("orca_run", { runId: h.manifest.id, action: "status" });
+      const markdown = fs.readFileSync(
+        path.join(h.manifest.directory, "report.md"),
+        "utf8",
+      );
+      expect(markdown).toContain("## Usage");
+      expect(markdown).toContain("| verify | 0 in");
+      expect(markdown).toContain("$0.5000 | 1 |");
+      const context = data(await h.call("orca_context", {}));
+      expect(context.activeRun.usage.total.cost).toBe(0.5);
+      expect(context.activeRun.usage.byAgent["orca-verify"].attempts).toBe(1);
+    } finally {
+      await h.stop();
+    }
+  });
   it("dismisses a broken run's preparation, brief and run only after confirmation, and refuses an owned one", async () => {
     const h = await harness();
     try {

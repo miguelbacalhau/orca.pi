@@ -22,6 +22,7 @@ import {
   liveAgent,
   retainLiveAgent,
   subscribeLiveAgents,
+  type TokenUsage,
   type TranscriptView,
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
@@ -56,6 +57,8 @@ export {
   renderEvents,
   renderOverview,
   renderTranscript,
+  runTotal,
+  shortUsage,
   statusWord,
 } from "./panel.ts";
 
@@ -329,6 +332,17 @@ export function createOrcaMode(
   const runs = () => panel?.runs ?? [];
   const agentFile = (run: RunPanel, agent: AgentMetadata): string =>
     agent.outputFile ?? path.join(run.state.agents, `${agent.id}.txt`);
+  /** The streaming usage of every running agent the registry still holds. */
+  const liveUsage = (): Record<string, TokenUsage> => {
+    const host = getHost();
+    const usage: Record<string, TokenUsage> = {};
+    for (const agent of panel?.run?.agents ?? []) {
+      if (agent.status !== "running") continue;
+      const live = host.liveAgent(agent.id);
+      if (live !== undefined) usage[agent.id] = live.transcript.usage;
+    }
+    return usage;
+  };
   const view = (): PanelView => ({
     focus,
     selectedItem,
@@ -336,6 +350,7 @@ export function createOrcaMode(
     selectedRun,
     transcript,
     now: Date.now(),
+    liveUsage: liveUsage(),
   });
 
   /**

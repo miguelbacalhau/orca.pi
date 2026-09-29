@@ -14,6 +14,12 @@ import { fileIntegrationStore } from "../../core/integration/api.ts";
 import { runGraph } from "../../core/scheduler/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import {
+  listAgents,
+  sumUsage,
+  type TokenUsage,
+  type UsageSummary,
+} from "../../core/subagents/api.ts";
+import {
   declarePhase,
   defineWorkflow,
   implementPhase,
@@ -100,13 +106,49 @@ export const reportSchema = Type.Object(
     ),
     deviations: Type.Array(Type.String()),
     cleanupErrors: Type.Array(Type.String()),
-    usage: Type.Literal("unavailable"),
+    // Only in reports written before usage was read from the sidecars.
+    usage: Type.Optional(Type.Literal("unavailable")),
   },
   { additionalProperties: false },
 );
 export type Report = Static<typeof reportSchema>;
-export function renderReport(report: Report): string {
-  return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\nToken usage: unavailable\n`;
+/** `12.3k in · 4.5k out · 1.2k cache read · 0 cache write · $0.1234`. */
+export function formatUsage(usage: TokenUsage): string {
+  const count = (n: number) =>
+    n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+  return `${count(usage.input)} in · ${count(usage.output)} out · ${count(usage.cacheRead)} cache read · ${count(usage.cacheWrite)} cache write · $${usage.cost.toFixed(4)}`;
+}
+function renderUsage(usage: UsageSummary): string {
+  const rows = Object.entries(usage.byAgent)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([name, agent]) =>
+        `| ${name.replace(/^orca-/, "")} | ${formatUsage(agent.completed)} | ${formatUsage(agent.failedOrAborted)} | ${agent.attempts} |`,
+    );
+  return (
+    `## Usage\n\n` +
+    (rows.length
+      ? `| Stage | Completed | Failed or aborted | Attempts |\n| --- | --- | --- | --- |\n${rows.join("\n")}\n\n`
+      : "No agents recorded.\n\n") +
+    `Total: ${formatUsage(usage.total)}\n` +
+    `Unreported attempts: ${usage.unreported}\n\n` +
+    "Research agents run before the run exists and are not counted.\n"
+  );
+}
+/** Pure: the Markdown of `report`, with the run's usage when it is given. */
+export function renderReport(report: Report, usage?: UsageSummary): string {
+  return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\n${usage ? `\n${renderUsage(usage)}` : "Token usage: unavailable\n"}`;
+}
+/** Every attempt's spend, from the sidecars under the run's `agents/`. */
+export function runUsage(manifest: Manifest): UsageSummary {
+  return sumUsage(listAgents(path.join(manifest.directory, "agents")));
+}
+/**
+ * `report` as every caller renders it: with the run's usage read from its
+ * durable sidecars, so usage is never stored in the checkpointed report.
+ */
+export function renderRunReport(manifest: Manifest, report: Report): string {
+  return renderReport(report, runUsage(manifest));
 }
 const phaseLabels: Record<string, string> = {
   Preflight: "preflight",
@@ -133,7 +175,10 @@ export function runIndicator(
 }
 function saveReport(manifest: Manifest, report: Report): void {
   writeJson(path.join(manifest.directory, "report.json"), report);
-  atomicText(path.join(manifest.directory, "report.md"), renderReport(report));
+  atomicText(
+    path.join(manifest.directory, "report.md"),
+    renderRunReport(manifest, report),
+  );
 }
 /**
  * The worktrees this run created and that still exist, read from its own
@@ -271,7 +316,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             await verifyReceipt(runtime, e.data as Delivery);
         atomicText(
           path.join(manifest.directory, "report.md"),
-          renderReport(saved),
+          renderRunReport(manifest, saved),
         );
         return saved;
       }
@@ -294,7 +339,6 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         findings: [],
         deviations: [],
         cleanupErrors: [],
-        usage: "unavailable",
       };
       const runPhase = async <T>(
         index: number,
@@ -1026,7 +1070,7 @@ export class OrcaController {
         )
           throw new ManualRecovery("Archived blocked report changed");
         writeJson(`${archive}.json`, saved);
-        atomicText(`${archive}.md`, renderReport(saved));
+        atomicText(`${archive}.md`, renderRunReport(manifest, saved));
         event(manifest.directory, "resolution-reopened", {
           reportDigest: digest(saved),
           archive: `${archive}.json`,
