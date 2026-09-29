@@ -121,13 +121,36 @@ export interface OrcaModeHost {
   dispatch(line: string): void;
 }
 
+const agentLists = new Map<
+  string,
+  { mtimeMs: number; agents: AgentMetadata[] }
+>();
+/**
+ * `listAgents`, read again only when the directory changed: a sidecar is
+ * replaced by rename, which moves the directory's mtime.
+ */
+export function cachedAgents(dir: string): AgentMetadata[] {
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(dir).mtimeMs;
+  } catch {
+    agentLists.delete(dir);
+    return listAgents(dir);
+  }
+  const cached = agentLists.get(dir);
+  if (cached?.mtimeMs === mtimeMs) return cached.agents;
+  const agents = listAgents(dir);
+  agentLists.set(dir, { mtimeMs, agents });
+  return agents;
+}
+
 const HOST_KEY: unique symbol = Symbol.for("orca.pi/orca-host");
 
 export function installOrcaModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, OrcaModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (ctx) => readPanel(pi, ctx),
-    listAgents,
+    listAgents: cachedAgents,
     readTail,
     subscribe: (listener) => progress.subscribe(listener),
     liveAgent,
@@ -171,7 +194,11 @@ export async function readPanel(
   const manifest = activeRun(repo);
   if (manifest === undefined) return { runs: runChoices(repo) };
   const state = view(manifest);
-  const run: RunPanel = { manifest, state, agents: listAgents(state.agents) };
+  const run: RunPanel = {
+    manifest,
+    state,
+    agents: cachedAgents(state.agents),
+  };
   const snapshot = worktrees.get();
   if (snapshot !== undefined) {
     try {

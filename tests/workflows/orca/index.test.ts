@@ -11,7 +11,10 @@ import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
 import { refreshWorktrees, worktrees } from "../../../src/core/worktree/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
-import { OrcaController } from "../../../src/workflows/orca/controller.ts";
+import {
+  OrcaController,
+  progress,
+} from "../../../src/workflows/orca/controller.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import { pendingResolutions } from "../../../src/workflows/orca/resolution.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
@@ -37,6 +40,7 @@ import {
   requestCancellation,
   runEntries,
   savePreparation,
+  writeHeartbeat,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
 import { git } from "../../core/worktree/fixture.ts";
@@ -878,6 +882,45 @@ describe("Orca commands and conversation tools", () => {
       expect(start).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
+      await h.stop();
+    }
+  });
+  it("publishes progress only when what it shows changes, including a heartbeat going stale", async () => {
+    const h = await harness();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const published: string[][] = [];
+    const unsubscribe = progress.subscribe((states) =>
+      published.push(states.map((state) => state.status)),
+    );
+    try {
+      fs.mkdirSync(path.join(h.manifest.directory, "owner"));
+      fs.writeFileSync(
+        path.join(h.manifest.directory, "owner", "owner.jsonl"),
+        `${JSON.stringify({ type: "owner", token: "t" })}\n`,
+      );
+      writeHeartbeat(h.manifest.directory, "t");
+      await h.start();
+      // session_start clears the store, then the first refresh publishes.
+      expect(published).toEqual([[], ["running-recently-observed"]]);
+      vi.advanceTimersByTime(3000);
+      expect(published).toHaveLength(2);
+      event(h.manifest.directory, "phase", { phase: "Specification" });
+      vi.advanceTimersByTime(1000);
+      expect(published).toHaveLength(3);
+      vi.advanceTimersByTime(1000);
+      expect(published).toHaveLength(3);
+      // No file changes; only the clock moves past the recency window.
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+      vi.advanceTimersByTime(1000);
+      expect(published.at(-1)).toEqual(["owned-or-uncertain"]);
+      expect(published).toHaveLength(4);
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+      fs.rmSync(path.join(h.manifest.directory, "owner"), {
+        recursive: true,
+      });
       await h.stop();
     }
   });

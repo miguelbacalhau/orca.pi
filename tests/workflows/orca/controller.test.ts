@@ -174,6 +174,52 @@ describe("feature controller with real Git and deterministic stage agents", () =
       "Only specification-blocked",
     );
   }, 30000);
+  it("heartbeats into heartbeat.json rather than the journal", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let enter: () => void = () => {};
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage !== "spec") return undefined;
+      enter();
+      const scope = currentExecutionScope();
+      await new Promise<void>((_resolve, reject) =>
+        scope?.signal.addEventListener(
+          "abort",
+          () => reject(new Error("cancelled")),
+          { once: true },
+        ),
+      );
+    });
+    const controller = new OrcaController(f.pi, {
+      agent,
+      preflight: async () => {},
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await entered;
+    const file = path.join(f.manifest.directory, "heartbeat.json");
+    const beat = () =>
+      JSON.parse(fs.readFileSync(file, "utf8")) as {
+        token: string;
+        at: string;
+      };
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
+    const first = beat();
+    expect(first.token).toBe(view(f.manifest).owner?.token);
+    expect(view(f.manifest).status).toBe("running-recently-observed");
+    // Five seconds later by the poll's clock, it beats again.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 6000);
+    await vi.waitFor(() => expect(beat().at).not.toBe(first.at));
+    vi.restoreAllMocks();
+    run.cancel();
+    await run.done;
+    expect(
+      events(f.manifest.directory).some((e) => e.type === "heartbeat"),
+    ).toBe(false);
+  }, 30000);
   it("cancels an optional checkpoint and requires approval again on resume", async () => {
     const f = await fixture({ ...content, checkpoint: "review-once" });
     cleanups.push(f.bare.cleanup);

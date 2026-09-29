@@ -1,20 +1,24 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   briefDigest,
   briefDir,
   briefs,
+  entriesSignature,
   event,
   events,
+  journalLinesParsed,
   launchPreparation,
   loadManifest,
   type Manifest,
   preparationDir,
   type Repository,
+  type RunEntry,
   runEntries,
   savePreparation,
   view,
+  writeHeartbeat,
 } from "../../../src/workflows/orca/store.ts";
 import { content, fixture, options } from "./fixture.ts";
 
@@ -254,6 +258,179 @@ describe("per-run isolation", () => {
     expect(loadManifest(f.repo, crashed.id)).toEqual(manifest);
     expect(fs.existsSync(path.join(crashed.directory, "manifest.json"))).toBe(
       true,
+    );
+  });
+});
+
+describe("cheap reads", () => {
+  it("parses an unchanged journal once and an append's line alone", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    for (let i = 0; i < 5; i++)
+      event(f.manifest.directory, "phase", { phase: `P${i}` });
+    events(f.manifest.directory);
+    const parsed = journalLinesParsed();
+    const first = events(f.manifest.directory);
+    view(f.manifest);
+    expect(journalLinesParsed()).toBe(parsed);
+    expect(Object.isFrozen(first)).toBe(true);
+    event(f.manifest.directory, "phase", { phase: "P5" });
+    const grown = events(f.manifest.directory);
+    expect(journalLinesParsed()).toBe(parsed + 1);
+    expect(grown.map((e) => (e.data as { phase: string }).phase)).toEqual([
+      "P0",
+      "P1",
+      "P2",
+      "P3",
+      "P4",
+      "P5",
+    ]);
+  });
+
+  it("parses a replaced journal in full and still throws on a torn tail", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const file = path.join(f.manifest.directory, "events.jsonl");
+    for (let i = 0; i < 3; i++)
+      event(f.manifest.directory, "phase", { phase: `P${i}` });
+    events(f.manifest.directory);
+    // A rollback's new inode, even one the same length as before.
+    const text = fs.readFileSync(file, "utf8");
+    fs.writeFileSync(`${file}.tmp`, text.replace("P1", "Q1"));
+    fs.renameSync(`${file}.tmp`, file);
+    const parsed = journalLinesParsed();
+    expect(
+      events(f.manifest.directory).map(
+        (e) => (e.data as { phase: string }).phase,
+      ),
+    ).toEqual(["P0", "Q1", "P2"]);
+    expect(journalLinesParsed()).toBe(parsed + 3);
+    fs.appendFileSync(file, '{"version":1,');
+    expect(() => events(f.manifest.directory)).toThrow("Truncated");
+    expect(() => events(f.manifest.directory)).toThrow("Truncated");
+  });
+
+  it("takes the newer of heartbeat.json and a legacy heartbeat event for the current owner", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    fs.mkdirSync(path.join(f.manifest.directory, "owner"));
+    fs.writeFileSync(
+      path.join(f.manifest.directory, "owner", "owner.jsonl"),
+      `${JSON.stringify({ type: "owner", token: "t" })}\n`,
+    );
+    const status = () => view(f.manifest).status;
+    expect(status()).toBe("owned-or-uncertain");
+    writeHeartbeat(f.manifest.directory, "someone-else");
+    expect(status()).toBe("owned-or-uncertain");
+    writeHeartbeat(f.manifest.directory, "t");
+    expect(status()).toBe("running-recently-observed");
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+    expect(status()).toBe("owned-or-uncertain");
+    // An older build still journals heartbeats.
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    fs.writeFileSync(path.join(f.manifest.directory, "heartbeat.json"), "{");
+    expect(status()).toBe("owned-or-uncertain");
+    event(f.manifest.directory, "heartbeat", { token: "t" });
+    expect(status()).toBe("running-recently-observed");
+    vi.restoreAllMocks();
+  });
+
+  it("reconciles a preparation once it gains a launch.json", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const prep = savePreparation(f.repo, { ...content, title: "Later" });
+    const directory = preparationDir(f.repo, prep.id);
+    expect(runEntries(f.repo)).toHaveLength(1);
+    // Launch, then undo everything but the commit record.
+    const manifest = launchPreparation(
+      f.repo,
+      prep.id,
+      briefDigest(prep),
+      options(),
+      f.manifest.baseCommit,
+    );
+    fs.rmSync(briefDir(f.repo, manifest.brief.id), { recursive: true });
+    fs.rmSync(manifest.directory, { recursive: true });
+    expect(fs.existsSync(path.join(directory, "launch.json"))).toBe(true);
+    expect(
+      runEntries(f.repo).flatMap((e) =>
+        e.kind === "run" ? [e.manifest.id] : [],
+      ),
+    ).toContain(manifest.id);
+    // A memoized reconciliation notices its outputs vanishing.
+    fs.rmSync(manifest.directory, { recursive: true });
+    runEntries(f.repo);
+    expect(fs.existsSync(path.join(manifest.directory, "manifest.json"))).toBe(
+      true,
+    );
+  });
+
+  it("changes its signature with every field the panel renders", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const [entry] = runEntries(f.repo);
+    if (entry?.kind !== "run") throw new Error("not a run");
+    const base = entriesSignature([entry]);
+    expect(entriesSignature(runEntries(f.repo))).toBe(base);
+    const state = entry.state;
+    const item = {
+      id: "W1",
+      title: "t",
+      stage: "planned",
+      dependencies: [],
+      findings: 0,
+      blocker: "",
+      worktree: "",
+      branch: "",
+    };
+    const variants: Array<Partial<typeof state>> = [
+      { status: "running-recently-observed" },
+      { cancellation: "requested" },
+      { phase: "Planning" },
+      { items: [item] },
+      { resolutions: [{ id: "r", phase: "p", reason: "x", file: "f" }] },
+      { outcome: { status: "complete" } },
+      { owner: { token: "t" } },
+      { latest: [{ version: 1, at: "now", type: "phase", data: {} }] },
+      { recent: [{ version: 1, at: "now", type: "phase", data: {} }] },
+    ];
+    for (const over of variants)
+      expect(
+        entriesSignature([{ ...entry, state: { ...state, ...over } }]),
+      ).not.toBe(base);
+    for (const over of [
+      { stage: "implement" },
+      { findings: 1 },
+      { blocker: "b" },
+      { worktree: "/w" },
+      { branch: "b" },
+      { title: "u" },
+    ]) {
+      const one = [{ ...item }];
+      const other = [{ ...item, ...over }];
+      expect(
+        entriesSignature([{ ...entry, state: { ...state, items: one } }]),
+      ).not.toBe(
+        entriesSignature([{ ...entry, state: { ...state, items: other } }]),
+      );
+    }
+    expect(entriesSignature([{ ...entry, archived: true }])).not.toBe(base);
+    fs.mkdirSync(state.agents, { recursive: true });
+    expect(entriesSignature([entry])).not.toBe(base);
+    const broken: RunEntry = {
+      kind: "broken",
+      key: "k",
+      title: "t",
+      reason: "r",
+      owned: false,
+      paths: [],
+    };
+    expect(entriesSignature([broken])).not.toBe(
+      entriesSignature([{ ...broken, owned: true }]),
+    );
+    expect(entriesSignature([broken])).not.toBe(
+      entriesSignature([{ ...broken, reason: "other" }]),
     );
   });
 });

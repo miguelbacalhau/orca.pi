@@ -67,6 +67,7 @@ import {
   readJson,
   terminalEvent,
   view,
+  writeHeartbeat,
   writeJson,
 } from "./store.ts";
 
@@ -1092,7 +1093,7 @@ export class OrcaController {
     const poll = setInterval(() => {
       try {
         if (Date.now() - lastHeartbeat > 5000) {
-          event(manifest.directory, "heartbeat", { token: owner.token });
+          writeHeartbeat(manifest.directory, owner.token);
           lastHeartbeat = Date.now();
         }
         const control = path.join(manifest.directory, "control");
@@ -1119,10 +1120,9 @@ export class OrcaController {
           /* retained owner evidence */
         }
       }
+      // The footer spinner only: `progress` has one publisher, the
+      // workflow's refresh, which publishes when what it shows changes.
       try {
-        progress.set(
-          [...this.active.values()].map((run) => view(run.manifest)),
-        );
         ctx.ui.setStatus("orca", runIndicator(view(manifest), frame++));
       } catch {
         /* UI observers cannot alter durable execution */

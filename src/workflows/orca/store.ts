@@ -109,13 +109,32 @@ export function renderBrief(brief: Brief): string {
     `Doubt rule: ${c.doubtRule}; checkpoint: ${c.checkpoint}\n\nResearch: ${brief.research ? `${brief.research.status} at ${brief.research.branch} (${brief.research.commit}); ${brief.research.detail}` : "not yet performed"}\n`
   );
 }
+/**
+ * A fingerprint of the files as they are now: path, inode, size and mtime,
+ * or absence. Equal fingerprints mean a memoized read of them still holds.
+ */
+function fingerprint(files: string[]): string {
+  return files
+    .map((file) => {
+      try {
+        const stat = fs.statSync(file);
+        return `${file}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return `${file}:absent`;
+      }
+    })
+    .join("\n");
+}
+const briefReads = new Map<string, { fingerprint: string; brief: Brief }>();
 export function loadBrief(repo: Repository, key: string): Brief {
-  const brief = readJson(
-    path.join(briefDir(repo, key), "brief.json"),
-    briefSchema,
-  );
-  if (brief.id !== key) throw new Error("Brief identity mismatch");
+  const file = path.join(briefDir(repo, key), "brief.json");
   const reservation = path.join(briefDir(repo, key), "reservation.json");
+  const current = fingerprint([file, reservation]);
+  const cached = briefReads.get(file);
+  if (cached?.fingerprint === current) return structuredClone(cached.brief);
+  const brief = readJson(file, briefSchema);
+  if (brief.id !== key) throw new Error("Brief identity mismatch");
   if (fs.existsSync(reservation)) {
     const manifest = readJson(reservation, manifestSchema);
     brief.reservation = {
@@ -123,6 +142,7 @@ export function loadBrief(repo: Repository, key: string): Brief {
       manifestDigest: digest(manifest),
     };
   }
+  briefReads.set(file, { fingerprint: current, brief: structuredClone(brief) });
   return brief;
 }
 export function briefDigest(brief: Brief): string {
@@ -345,13 +365,87 @@ function validateEvent(value: unknown, label: string): OrcaEvent {
   validate(schema, entry.data, `${label}: ${entry.type}`);
   return entry;
 }
-export function events(directory: string): OrcaEvent[] {
-  const file = path.join(directory, "events.jsonl");
-  if (!fs.existsSync(file)) return [];
-  const lines = readDurableLines(file);
-  if (lines.truncated)
+/** What a journal held when last read, and where its complete lines end. */
+interface JournalCache {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  records: readonly OrcaEvent[];
+}
+const journals = new Map<string, JournalCache>();
+let linesParsed = 0;
+/** How many journal lines `events()` has parsed in this process; for tests. */
+export function journalLinesParsed(): number {
+  return linesParsed;
+}
+/** Parses complete lines, numbering them from `first` for the error. */
+function parseLines(file: string, text: string, first: number): OrcaEvent[] {
+  const lines = text.split("\n");
+  if (lines.pop() !== "")
     throw new Error(`Truncated Orca journal ${file}; manual recovery required`);
-  return lines.records.map((v) => validateEvent(v, file));
+  return lines.map((line, index) => {
+    linesParsed++;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      throw new Error(`corrupt journal ${file}:${first + index + 1}`);
+    }
+    return validateEvent(value, file);
+  });
+}
+/**
+ * The run's journal, strictly: a torn tail or a corrupt line throws. Reads
+ * are incremental: an unchanged file returns the records it last parsed, a
+ * file that grew on the same inode parses only its new lines, and anything
+ * else, such as the new inode a rolled-back append leaves, parses in full.
+ * The records are shared, so they are returned frozen.
+ */
+export function events(directory: string): readonly OrcaEvent[] {
+  const file = path.join(directory, "events.jsonl");
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    journals.delete(file);
+    return [];
+  }
+  const cached = journals.get(file);
+  if (
+    cached?.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeMs === stat.mtimeMs
+  )
+    return cached.records;
+  let records: OrcaEvent[] | undefined;
+  if (cached?.ino === stat.ino && stat.size > cached.size) {
+    // Only when the cached prefix still ends a line is it still a prefix.
+    const fd = fs.openSync(file, "r");
+    try {
+      const start = Math.max(0, cached.size - 1);
+      const buffer = Buffer.alloc(stat.size - start);
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+      if (cached.size === 0 || buffer[0] === 0x0a) {
+        const added = buffer.subarray(cached.size === 0 ? 0 : 1);
+        records = [
+          ...cached.records,
+          ...parseLines(file, added.toString("utf8"), cached.records.length),
+        ];
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  records ??= parseLines(file, fs.readFileSync(file, "utf8"), 0);
+  const frozen = Object.freeze(records);
+  journals.set(file, {
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    records: frozen,
+  });
+  return frozen;
 }
 export function event(directory: string, type: string, data: unknown): void {
   durableDirectory(directory);
@@ -626,7 +720,7 @@ export function runEntries(repo: Repository): RunEntry[] {
     const directory = path.join(preparations, key);
     if (dismissed.has(directory)) continue;
     try {
-      preparationLaunch(repo, key);
+      reconcile(repo, key);
     } catch (error) {
       entries.push(
         brokenRecord(
@@ -691,6 +785,43 @@ export function runEntries(repo: Repository): RunEntry[] {
     }
   }
   return entries;
+}
+/**
+ * What a listing shows, hashed: for a run, every field the `o` view and the
+ * footer render (status, which includes the heartbeat's recency window,
+ * cancellation, phase, items with their stages and findings, resolutions,
+ * outcome, owner, archival, the last event) plus its agents directory's
+ * mtime, which a sidecar replaced by rename moves; for a broken entry, what
+ * its row says. Equal signatures mean a republish would change nothing.
+ */
+export function entriesSignature(entries: readonly RunEntry[]): string {
+  const mtime = (directory: string) => {
+    try {
+      return fs.statSync(directory).mtimeMs;
+    } catch {
+      return null;
+    }
+  };
+  return digest(
+    entries.map((entry) =>
+      entry.kind === "broken"
+        ? [entry.key, entry.title, entry.reason, entry.owned]
+        : [
+            entry.manifest.id,
+            entry.archived,
+            entry.state.status,
+            entry.state.cancellation,
+            entry.state.phase,
+            entry.state.items,
+            entry.state.resolutions,
+            entry.state.outcome ?? null,
+            entry.state.owner?.token ?? null,
+            entry.state.latest.at(-1) ?? null,
+            entry.state.recent.length,
+            mtime(entry.state.agents),
+          ],
+    ),
+  );
 }
 /**
  * Moves a broken entry's records under `.orca/pi/broken/<key>/`, never
@@ -815,11 +946,25 @@ export const controlSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export function terminalEvent(history: OrcaEvent[]): OrcaEvent | undefined {
+export function terminalEvent(
+  history: readonly OrcaEvent[],
+): OrcaEvent | undefined {
   const reopened = history.findLastIndex(
     (e) => e.type === "resolution-reopened",
   );
   return history.slice(reopened + 1).findLast((e) => e.type === "terminal");
+}
+
+const heartbeatSchema = Type.Object(
+  { token: Type.String(), at: Type.String() },
+  { additionalProperties: false },
+);
+/** The owner's liveness evidence, replaced whole rather than journaled. */
+export function writeHeartbeat(directory: string, token: string): void {
+  writeJson(path.join(directory, "heartbeat.json"), {
+    token,
+    at: new Date().toISOString(),
+  });
 }
 
 export function requestCancellation(manifest: Manifest): string {
@@ -888,12 +1033,22 @@ export function view(manifest: Manifest) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  const heartbeat = history.findLast(
+  // The newer of `heartbeat.json` and a legacy journal heartbeat, which an
+  // older build still appends, for the current owner only.
+  const beat = validated(
+    path.join(manifest.directory, "heartbeat.json"),
+    heartbeatSchema,
+  );
+  const legacy = history.findLast(
     (e) =>
       e.type === "heartbeat" &&
       (e.data as { token?: string }).token === latestOwner?.token,
   );
-  const recent = heartbeat && Date.now() - Date.parse(heartbeat.at) < 10000;
+  const beats = [
+    beat && beat.token === latestOwner?.token ? Date.parse(beat.at) : NaN,
+    legacy ? Date.parse(legacy.at) : NaN,
+  ].filter(Number.isFinite);
+  const recent = beats.length > 0 && Date.now() - Math.max(...beats) < 10000;
   const control = path.join(manifest.directory, "control");
   const requests = fs.existsSync(control)
     ? fs
@@ -1147,6 +1302,36 @@ export function preparationLaunch(
   ensureJson(path.join(directory, "reservation.json"), manifest);
   materialize(repo, manifest);
   return manifest;
+}
+/**
+ * Reconciliations that held, by preparation: the files they read and wrote,
+ * fingerprinted. An unlaunched preparation is never memoized, so it is
+ * reconciled as soon as it gains a `launch.json`.
+ */
+const reconciled = new Map<string, { files: string[]; print: string }>();
+function reconcile(repo: Repository, key: string): void {
+  const directory = preparationDir(repo, key);
+  const launch = path.join(directory, "launch.json");
+  if (!fs.existsSync(launch)) {
+    reconciled.delete(directory);
+    return;
+  }
+  const cached = reconciled.get(directory);
+  if (cached && fingerprint(cached.files) === cached.print) return;
+  const manifest = preparationLaunch(repo, key);
+  if (!manifest) return;
+  const brief = briefDir(repo, manifest.brief.id);
+  const files = [
+    launch,
+    path.join(directory, "preparation.json"),
+    ...["brief.json", "brief.md", "reservation.json"].map((name) =>
+      path.join(brief, name),
+    ),
+    ...["manifest.json", "brief.md"].map((name) =>
+      path.join(manifest.directory, name),
+    ),
+  ];
+  reconciled.set(directory, { files, print: fingerprint(files) });
 }
 /** Called only after final extension-owned approval of this exact revision and configuration. */
 export function launchPreparation(

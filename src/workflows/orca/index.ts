@@ -59,6 +59,7 @@ import {
   atomicText,
   briefDigest,
   digest,
+  entriesSignature,
   event,
   id,
   launchPreparation,
@@ -229,14 +230,22 @@ export default function orcaExtension(
     currentRepo = await repository(pi, ctx.cwd);
     return currentRepo;
   };
-  // Throws only when the storage root cannot be listed: a run whose records
-  // are broken is a broken entry, not a failed refresh.
+  let published: string | undefined;
+  /**
+   * The one publisher of `progress`. It lists every run and publishes only
+   * when what the listing shows changed, so an idle tick costs no render.
+   * Throws only when the storage root cannot be listed: a run whose records
+   * are broken is a broken entry, not a failed refresh.
+   */
   const refresh = (repo: Repository) => {
-    const states = runEntries(repo).flatMap((entry) =>
-      entry.kind === "run" ? [entry.state] : [],
-    );
+    const entries = runEntries(repo);
+    const signature = entriesSignature(entries);
+    if (signature === published) return;
+    published = signature;
     try {
-      progress.set(states);
+      progress.set(
+        entries.flatMap((entry) => (entry.kind === "run" ? [entry.state] : [])),
+      );
     } catch {
       // UI observers cannot prevent an approved run from starting.
     }
@@ -769,6 +778,7 @@ export default function orcaExtension(
     currentCtx = ctx;
     // Selection lives as long as this session instance: nothing is restored.
     clearSelection();
+    published = undefined;
     progress.set([]);
     ctx.ui.setStatus("orca", undefined);
     try {
