@@ -78,7 +78,7 @@ preparation is not selected, point to `/orca list` for a run, or `/orca new
 
 For the active run, call `orca_run` with the exact runId and the user's chosen action:
 `status`, `continue`, or `cancel`. The user can also read the status themselves with
-`/orca status`, which calls no tool. `/orca retry` starts a resolution conversation for
+`/orca status`, and cancel with `/orca cancel`, neither of which calls a tool. `/orca retry` starts a resolution conversation for
 pending specification or planning blockers. Newly encountered blockers use this same
 chat flow after the controller drains. Never open a correction input or Resolve/Pause
 dialog. Explain what failed, why execution stopped, affected requirements, and what
@@ -119,8 +119,10 @@ launch approval. Editing generated Markdown does not amend execution contracts.
 the active selection and retains all reports, journals, briefs and worktrees. Completion
 does not automatically archive. There is currently no restore command.
 
-Do not promise execution across session replacement: switching, forking, reload and
-shutdown cancel and drain owned work. Unresolved owners require manual recovery.
+Do not promise execution across session replacement. While a run executes in this
+session, switching worktree or session, forking, `/new` and `/resume` are refused; point
+the user to waiting or `/orca cancel`. `/reload` and quitting cannot be refused and still
+cancel and drain owned work. Unresolved owners require manual recovery.
 Never steal locks or signal PIDs from metadata. A cancellation request is not proof
 of drain. Report requirement coverage separately from passing checks; link the durable
 report and deliverable. Checkout is offered after drain; landing and PRs are separate.

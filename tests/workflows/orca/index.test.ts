@@ -25,9 +25,11 @@ import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   archived,
   archiveRun,
+  briefDigest,
   briefs,
   event,
   events,
+  launchPreparation,
   loadPreparation,
   manifests,
   preparationDir,
@@ -147,6 +149,36 @@ function stubStart() {
         ({ manifest }) as ReturnType<OrcaController["start"]>,
     );
 }
+/** A start that registers a stand-in run as executing until `finish` is called. */
+function stubExecuting() {
+  let controller: OrcaController | undefined;
+  const start = vi
+    .spyOn(OrcaController.prototype, "start")
+    .mockImplementation(function (this: OrcaController, _ctx, _repo, manifest) {
+      controller = this;
+      const run = {
+        manifest,
+        done: Promise.resolve(),
+        cancel: () => this.active.delete(manifest.id),
+      } as unknown as ReturnType<OrcaController["start"]>;
+      this.active.set(manifest.id, run);
+      return run;
+    });
+  return {
+    start,
+    finish: (id: string) => controller?.active.delete(id),
+  };
+}
+function secondRun(h: Awaited<ReturnType<typeof harness>>) {
+  const prep = savePreparation(h.repo, { ...content, title: "Second" });
+  return launchPreparation(
+    h.repo,
+    prep.id,
+    briefDigest(prep),
+    { ...options(), slug: "second" },
+    h.manifest.baseCommit,
+  );
+}
 function retainBase(h: Awaited<ReturnType<typeof harness>>) {
   const cwd = path.join(h.repo.root, `orca-${h.manifest.options.slug}`);
   git(
@@ -247,6 +279,7 @@ describe("Orca commands and conversation tools", () => {
         "list",
         "status",
         "retry",
+        "cancel",
         "archive",
         "init",
         "doctor",
@@ -1178,6 +1211,78 @@ describe("Orca commands and conversation tools", () => {
       expect(fs.existsSync(owner.directory)).toBe(true);
     } finally {
       owner.release();
+      await h.stop();
+    }
+  });
+  it("refuses switching, forking, /new and /resume only while a run executes here", async () => {
+    const h = await harness();
+    const executing = stubExecuting();
+    const guard = (name: string) =>
+      h.hooks.get(name)?.({} as never, h.ctx) as unknown;
+    try {
+      // Awaiting resolution is not executing.
+      selectRun(h.repo, h.manifest.id);
+      pending(h);
+      expect(guard("session_before_switch")).toBeUndefined();
+      expect(guard("session_before_fork")).toBeUndefined();
+      expect(h.ctx.ui.notify).not.toHaveBeenCalled();
+      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
+      expect(executing.start).toHaveBeenCalledOnce();
+      for (const name of ["session_before_switch", "session_before_fork"]) {
+        expect(guard(name)).toEqual({ cancel: true });
+        expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+          `Orca run ${content.title} is executing here. Wait for it, or stop it with /orca cancel.`,
+          "warning",
+        );
+      }
+      executing.finish(h.manifest.id);
+      expect(guard("session_before_switch")).toBeUndefined();
+      expect(guard("session_before_fork")).toBeUndefined();
+    } finally {
+      await h.stop();
+    }
+  });
+  it("/orca cancel confirms, then cancels the executing run, or else the selected one", async () => {
+    const h = await harness();
+    const executing = stubExecuting();
+    const second = secondRun(h);
+    const owners = [h.manifest, second].map((run) =>
+      acquireOwnership(path.join(run.directory, "owner")),
+    );
+    const requests = (dir: string) =>
+      fs.existsSync(path.join(dir, "control"))
+        ? fs.readdirSync(path.join(dir, "control"))
+        : [];
+    try {
+      await h.orca("cancel");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "No run to cancel",
+        "info",
+      );
+      selectRun(h.repo, h.manifest.id);
+      // Declined: nothing is written.
+      h.ctx.ui.custom = approvalUI((component) =>
+        component.handleInput?.("\r"),
+      );
+      await h.orca("cancel");
+      expect(requests(h.manifest.directory)).toEqual([]);
+      h.ctx.ui.custom = approvalUI();
+      await h.orca("cancel");
+      expect(requests(h.manifest.directory)).toHaveLength(1);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("Cancellation requested"),
+        "info",
+      );
+      // The run executing here wins over the selection.
+      selectRun(h.repo, second.id);
+      await h.call("orca_run", { runId: second.id, action: "continue" });
+      expect(executing.start).toHaveBeenCalledOnce();
+      selectRun(h.repo, h.manifest.id);
+      await h.orca("cancel");
+      expect(requests(second.directory)).toHaveLength(1);
+      expect(requests(h.manifest.directory)).toHaveLength(1);
+    } finally {
+      for (const owner of owners) owner.release();
       await h.stop();
     }
   });

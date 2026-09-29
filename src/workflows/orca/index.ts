@@ -343,7 +343,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "orca",
     description:
-      "Orca: :orca [new|list|status|retry|archive|init|doctor|config] …",
+      "Orca: :orca [new|list|status|retry|cancel|archive|init|doctor|config] …",
   });
   pi.registerTool({
     name: "orca_run",
@@ -777,8 +777,23 @@ export default function orcaExtension(
     await controller.stopAll();
     await Promise.all([...researchScopes].map((scope) => scope.drain()));
   };
-  pi.on("session_before_switch", stop);
-  pi.on("session_before_fork", stop);
+  // A run executes inside this session instance, so a switch, fork, /new or
+  // /resume would kill it. Refuse those while one executes; /reload and
+  // quitting cannot be refused and still cancel and drain in shutdown.
+  const guard = (_event: unknown, ctx: ExtensionContext) => {
+    const running = [...controller.active.values()];
+    if (!running.length) return;
+    const titles = running
+      .map((run) => run.manifest.brief.content.title)
+      .join(", ");
+    ctx.ui.notify(
+      `Orca run ${titles} is executing here. Wait for it, or stop it with /orca cancel.`,
+      "warning",
+    );
+    return { cancel: true };
+  };
+  pi.on("session_before_switch", guard);
+  pi.on("session_before_fork", guard);
   pi.on("session_shutdown", async () => {
     await stop();
     unregisterContext();

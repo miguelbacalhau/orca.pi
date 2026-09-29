@@ -88,6 +88,8 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   explains the problem, proposes corrections, and runs research or an audit when needed. An
   explicit instruction such as "use the recommended fix and retry" authorizes one revision.
   Implementation, integration, and verification failures are terminal.
+- `/orca cancel` asks, after a confirmation, the run this session is executing (or, with none,
+  the selected run) to stop at its next checkpoint; it can be continued later.
 - `/orca archive` hides a drained run and clears selection, keeping its reports, journals, and
   worktrees. Completion never archives automatically.
 - `/orca init` sets a repository up for Orca: it checks the layout (pointing at
@@ -107,7 +109,8 @@ The `o` view is a screen in place of the chat showing the selected run live: hea
 items, and the agents taking the rest. `j`/`k` move the agent cursor and Enter opens that agent's
 transcript, which follows the cursor: a running agent streams live, drawn like the chat, and
 one that has finished shows the tail of its `.txt`. `e` opens the run's recent events; `esc`
-pops back, then leaves. `i` focuses work items and Enter switches to an item's worktree; `l`, `a`, and `c` send
+pops back, then leaves. `i` focuses work items and Enter switches to an item's worktree, which is
+refused while the run executes in this session; `l`, `a`, and `c` send
 `/orca list`, `archive`, and `config`. Without a selected run it lists the runs instead.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
@@ -165,8 +168,10 @@ a diff against the installed script, and only your approval writes `.orca/setup`
 provenance header. The doctor never writes into `.orca/secrets/`; its report names the files the
 install expects.
 
-**Cancellation and recovery.** The controller lives in the Pi session: switching, forking,
-reloading, or quitting cancels and drains owned work, and a drained interruption resumes from
+**Cancellation and recovery.** The controller lives in the Pi session. While a run executes,
+switching worktree or session, forking, `/new`, and `/resume` are refused with a notice naming
+the run; wait for it or stop it with `/orca cancel`. Reloading or quitting cannot be refused and
+still cancels and drains owned work, and a drained interruption resumes from
 its checkpoints through the conversation. Blockers on the spec or planning leave the run
 awaiting resolution for `/orca retry`. An abrupt host exit leaves ownership locks in place, and
 the extension never steals them. To recover by hand: preserve the run directory and every

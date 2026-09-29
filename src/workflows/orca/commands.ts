@@ -43,6 +43,7 @@ import {
   loadManifest,
   manifests,
   type Repository,
+  requestCancellation,
   savePreparation,
   view,
 } from "./store.ts";
@@ -50,7 +51,7 @@ import {
 /** What the verbs need from the wiring function's locals. */
 export interface OrcaCommandDeps {
   pi: ExtensionAPI;
-  controller: Pick<OrcaController, "start">;
+  controller: Pick<OrcaController, "start" | "active">;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
   /** Republish run progress for `repo`. */
   refresh(repo: Repository): void;
@@ -125,11 +126,13 @@ function configKeys(target: ConfigTarget): Array<{
  * `/orca`: the workflow's one slash command. `new` starts research and an
  * interview, `list` selects a run in place and loads its context,
  * `status` reports on the active run, `retry` opens the blocker discussion,
+ * `cancel` asks the executing or selected run to stop at its next checkpoint,
  * `archive` hides a drained run, `init` and `doctor` set up and diagnose
  * worktree provisioning, and `config` chooses the per-stage model and
  * thinking defaults. Execution never starts from here: every verb
- * either edits conversation targets, settings, or loads context, and the
- * controller is reached only through the `orca_*` tools.
+ * edits conversation targets or settings, loads context, or requests
+ * cancellation, and the controller is started only through the `orca_*`
+ * tools.
  */
 export function createOrcaCommand(
   deps: OrcaCommandDeps,
@@ -148,7 +151,7 @@ export function createOrcaCommand(
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
-      "Start, select, inspect, retry, archive, and configure Orca runs: /orca <verb>",
+      "Start, select, inspect, retry, cancel, archive, and configure Orca runs: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
@@ -306,6 +309,31 @@ export function createOrcaCommand(
               "error",
             );
           }
+        },
+      }),
+      cancel: noArgs({
+        usage: "",
+        description:
+          "cancel the run this session is executing, or else the selected run",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const executing = [...controller.active.values()];
+          const run =
+            executing.length === 1 ? executing[0].manifest : activeRun(repo);
+          if (!run) {
+            ctx.ui.notify("No run to cancel", "info");
+            return;
+          }
+          requireUI(ctx);
+          if (
+            !(await approveDocument(
+              ctx,
+              "Cancel Orca run",
+              `Cancel Orca run ${run.brief.content.title}? It stops at its next checkpoint and can be continued later.`,
+            ))
+          )
+            return;
+          ctx.ui.notify(requestCancellation(run), "info");
         },
       }),
       archive: noArgs({
