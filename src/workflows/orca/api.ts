@@ -11,15 +11,22 @@ export { validateSpec } from "./contracts.ts";
 export type { Report } from "./controller.ts";
 export { OrcaController, progress, renderReport } from "./controller.ts";
 export { activeRun, runChoices } from "./selection.ts";
-export type { Manifest, Repository } from "./store.ts";
+export type {
+  BrokenRecord,
+  Manifest,
+  Repository,
+  RunEntry,
+  RunRecord,
+  RunView,
+} from "./store.ts";
 export {
   archived,
   archiveRun,
   briefs,
   loadManifest,
-  manifests,
   repository,
   requestCancellation,
+  runEntries,
   view,
 } from "./store.ts";
 export { runWorktree } from "./worktree.ts";

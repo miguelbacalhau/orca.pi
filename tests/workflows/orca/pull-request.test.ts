@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -85,6 +86,38 @@ describe("orcaPullRequestContext", () => {
     );
     event(second.directory, "drained", { owner: "none", result: "completed" });
     archiveRun(second);
+    expect((await provider(ctx, "feature/two-files"))?.label).toBe(
+      "Orca run report for Two files",
+    );
+  });
+
+  it("skips a candidate whose report or records do not read for the next one", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const ctx = { cwd: f.bare.main } as ExtensionContext;
+    const provider = orcaPullRequestContext(exec as ExtensionAPI);
+    writeJson(
+      path.join(f.manifest.directory, "report.json"),
+      report(f.manifest.id, f.manifest.baseCommit),
+    );
+    const prep = savePreparation(f.repo, { ...content, title: "Second" });
+    const second = launchPreparation(
+      f.repo,
+      prep.id,
+      briefDigest(prep),
+      options(),
+      f.manifest.baseCommit,
+    );
+    fs.writeFileSync(path.join(second.directory, "report.json"), "{");
+    expect((await provider(ctx, "feature/two-files"))?.label).toBe(
+      "Orca run report for Two files",
+    );
+    // A broken run is never a candidate, and does not hide the others.
+    writeJson(
+      path.join(second.directory, "report.json"),
+      report(second.id, second.baseCommit),
+    );
+    fs.writeFileSync(path.join(second.directory, "events.jsonl"), "{");
     expect((await provider(ctx, "feature/two-files"))?.label).toBe(
       "Orca run report for Two files",
     );

@@ -8,12 +8,11 @@ import {
   launchPreparation,
   loadManifest,
   loadPreparation,
-  manifests,
   preparationDir,
   preparationLaunch,
   savePreparation,
 } from "../../../src/workflows/orca/store.ts";
-import { content, fixture, options } from "./fixture.ts";
+import { content, fixture, healthyRuns, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -32,7 +31,7 @@ describe("preparation launch transaction", () => {
       { status: "failed", branch: "main", commit: "", detail: "Unavailable" },
     );
     expect(briefs(f.repo)).toHaveLength(1);
-    expect(manifests(f.repo)).toHaveLength(1);
+    expect(healthyRuns(f.repo)).toHaveLength(1);
     expect(() =>
       launchPreparation(
         f.repo,
@@ -103,7 +102,7 @@ describe("preparation launch transaction", () => {
       // A crash may also retain the transaction lock: committed data remains reconcilable.
       fs.mkdirSync(`${preparationDir(f.repo, prep.id)}.lock`);
       expect(
-        manifests(f.repo)
+        healthyRuns(f.repo)
           .map((m) => m.id)
           .sort(),
       ).toEqual([f.manifest.id, launched.id].sort());

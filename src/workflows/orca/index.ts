@@ -50,6 +50,7 @@ import {
   clearSelection,
   currentPreparation,
   requirePreparation,
+  selectedRunProblem,
   selectPreparation,
   selectRun,
 } from "./selection.ts";
@@ -61,7 +62,6 @@ import {
   event,
   id,
   launchPreparation,
-  manifests,
   preparationDir,
   preparationLaunch,
   type Repository,
@@ -69,6 +69,7 @@ import {
   renderBrief,
   repository,
   requestCancellation,
+  runEntries,
   savePreparation,
   view,
 } from "./store.ts";
@@ -228,32 +229,50 @@ export default function orcaExtension(
     currentRepo = await repository(pi, ctx.cwd);
     return currentRepo;
   };
+  // Throws only when the storage root cannot be listed: a run whose records
+  // are broken is a broken entry, not a failed refresh.
   const refresh = (repo: Repository) => {
-    const states = manifests(repo).map(view);
+    const states = runEntries(repo).flatMap((entry) =>
+      entry.kind === "run" ? [entry.state] : [],
+    );
     try {
       progress.set(states);
     } catch {
       // UI observers cannot prevent an approved run from starting.
     }
   };
-  const snapshot = (ctx: ExtensionContext, repo: Repository) => {
+  /**
+   * The selected run's records, each read on its own: any that fails leaves
+   * no active run and says why, rather than failing the tool.
+   */
+  const activeSnapshot = (repo: Repository) => {
     const active = activeRun(repo);
+    if (!active) {
+      const problem = selectedRunProblem(repo);
+      return problem ? { activeRun: null, problem } : { activeRun: null };
+    }
+    try {
+      const report = path.join(active.directory, "report.json");
+      return {
+        activeRun: {
+          manifest: active,
+          progress: view(active),
+          resolutions: pendingResolutions(active),
+          report: fs.existsSync(report) ? readJson(report, reportSchema) : null,
+        },
+      };
+    } catch (error) {
+      return {
+        activeRun: null,
+        problem: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+  const snapshot = (ctx: ExtensionContext, repo: Repository) => {
     const configured = resolveModels(ctx, repo);
     return {
       repository: repo,
-      activeRun: active
-        ? {
-            manifest: active,
-            progress: view(active),
-            resolutions: pendingResolutions(active),
-            report: fs.existsSync(path.join(active.directory, "report.json"))
-              ? readJson(
-                  path.join(active.directory, "report.json"),
-                  reportSchema,
-                )
-              : null,
-          }
-        : null,
+      ...activeSnapshot(repo),
       preparation: currentPreparation(repo) ?? null,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       thinking: ctx.thinkingLevel,
@@ -754,9 +773,8 @@ export default function orcaExtension(
     ctx.ui.setStatus("orca", undefined);
     try {
       const repo = await getRepo(ctx);
-      refresh(repo);
       let unavailable = false;
-      refreshTimer = setInterval(() => {
+      const tick = () => {
         try {
           refresh(repo);
           if (unavailable) ctx.ui.setStatus("orca", undefined);
@@ -765,8 +783,12 @@ export default function orcaExtension(
           unavailable = true;
           ctx.ui.setStatus("orca", "! orca state unavailable");
         }
-      }, 1000);
+      };
+      // The timer comes first, so a storage root unreadable at startup
+      // recovers on its own once it reads again.
+      refreshTimer = setInterval(tick, 1000);
       refreshTimer.unref();
+      tick();
     } catch (error) {
       ctx.ui.notify(`Orca context unavailable: ${String(error)}`, "info");
     }

@@ -232,7 +232,7 @@ export async function commit(
   }
 }
 
-export { reserveUnoccupiedTarget } from "./access.ts";
+export { reserveUnoccupiedTarget, targetReserved } from "./access.ts";
 export {
   clearDefaultWorktree,
   locateRepo,

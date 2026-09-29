@@ -14,6 +14,10 @@ function accessPath(commonDir: string, ref: string): string {
 export function reserveUnoccupiedTarget(commonDir: string, ref: string) {
   return acquireOwnership(accessPath(commonDir, ref));
 }
+/** Whether `ref`'s reservation exists: a checkout or publication may still be using it. */
+export function targetReserved(commonDir: string, ref: string): boolean {
+  return fs.existsSync(accessPath(commonDir, ref));
+}
 export function assertCheckoutAllowed(commonDir: string, ref: string): void {
   if (fs.existsSync(accessPath(commonDir, ref)))
     throw new ManualRecovery(

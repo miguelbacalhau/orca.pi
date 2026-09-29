@@ -2,13 +2,14 @@ import type { PickItem } from "../../core/picker/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import type { Brief } from "./contracts.ts";
 import {
-  archived,
+  type BrokenRecord,
   loadManifest,
   loadPreparation,
   type Manifest,
-  manifests,
   type Repository,
-  view,
+  type RunRecord,
+  runEntries,
+  runEntry,
 } from "./store.ts";
 
 /**
@@ -37,9 +38,14 @@ function update(repo: Repository, patch: Partial<Selection>): void {
       : { repository: repo.commonDir, run: null, preparation: null };
   selection.set({ ...base, ...patch });
 }
+/** Refuses an archived run and one whose records are broken. */
 export function selectRun(repo: Repository, id: string | null): void {
-  if (id && archived(loadManifest(repo, id)))
-    throw new Error("Run is archived");
+  if (id) {
+    const entry = runEntry(repo, id);
+    if (entry.kind === "broken")
+      throw new Error(`Run ${id} is unreadable: ${entry.reason}`);
+    if (entry.archived) throw new Error("Run is archived");
+  }
   update(repo, { run: id });
 }
 export function selectPreparation(repo: Repository, id: string | null): void {
@@ -53,14 +59,31 @@ function selected(repo: Repository): Selection | undefined {
   const current = selection.get();
   return current?.repository === repo.commonDir ? current : undefined;
 }
+/**
+ * The selected run, when it can be acted on. A missing, archived, or broken
+ * target is no active run; the pointer is kept, so `selectedRunProblem`
+ * can still say what is wrong with it.
+ */
 export function activeRun(repo: Repository): Manifest | undefined {
   const id = selected(repo)?.run;
   if (!id) return undefined;
-  // Missing or archived targets never remain actionable. Corruption still fails closed.
-  const manifest = manifests(repo).find((run) => run.id === id);
-  return manifest && !archived(manifest)
-    ? loadManifest(repo, manifest.id)
-    : undefined;
+  try {
+    const entry = runEntry(repo, id);
+    return entry.kind === "run" && !entry.archived ? entry.manifest : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Why the selected run cannot be loaded, when one is selected and it cannot. */
+export function selectedRunProblem(repo: Repository): string | undefined {
+  const id = selected(repo)?.run;
+  if (!id) return undefined;
+  try {
+    loadManifest(repo, id);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 export function currentPreparation(repo: Repository): Brief | undefined {
   const id = selected(repo)?.preparation;
@@ -74,11 +97,24 @@ export function requirePreparation(repo: Repository, id: string): Brief {
     );
   return preparation;
 }
+/** The picker value of a broken row: its key behind this prefix. */
+export const BROKEN = "broken:";
+function isRun(entry: RunRecord | BrokenRecord): entry is RunRecord {
+  return entry.kind === "run";
+}
+/** A broken row's picker description: the reason, and why it cannot be dismissed. */
+export function brokenDescription(entry: BrokenRecord): string {
+  const reason = entry.reason.split("\n")[0];
+  return entry.owned ? `${reason} · owned; not dismissable` : reason;
+}
+/**
+ * The runs to pick from: attention first, then the newest, and every broken
+ * entry last as a `✕` row whose value is `broken:<key>`.
+ */
 export function runChoices(repo: Repository, activeId?: string): PickItem[] {
-  const runs = manifests(repo)
-    .filter((run) => !archived(run))
-    .map((manifest) => ({ manifest, state: view(manifest) }));
-  const attention = (run: (typeof runs)[number]) =>
+  const entries = runEntries(repo);
+  const runs = entries.filter(isRun).filter((run) => !run.archived);
+  const attention = (run: RunRecord) =>
     ["awaiting-resolution", "interrupted", "owned-or-uncertain"].includes(
       run.state.status,
     ) ||
@@ -93,9 +129,19 @@ export function runChoices(repo: Repository, activeId?: string): PickItem[] {
       ) ||
       a.manifest.id.localeCompare(b.manifest.id),
   );
-  return runs.map(({ manifest, state }) => ({
-    value: manifest.id,
-    label: `${manifest.id === activeId ? "● " : ""}${manifest.brief.content.title}${runs.filter((run) => run.manifest.brief.content.title === manifest.brief.content.title).length > 1 ? ` [${manifest.id.slice(-8)}]` : ""}`,
-    description: `${(state.outcome as { status?: string } | undefined)?.status ?? state.status} · ${state.phase}`,
-  }));
+  const broken = entries
+    .filter((entry): entry is BrokenRecord => entry.kind === "broken")
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return [
+    ...runs.map(({ manifest, state }) => ({
+      value: manifest.id,
+      label: `${manifest.id === activeId ? "● " : ""}${manifest.brief.content.title}${runs.filter((run) => run.manifest.brief.content.title === manifest.brief.content.title).length > 1 ? ` [${manifest.id.slice(-8)}]` : ""}`,
+      description: `${(state.outcome as { status?: string } | undefined)?.status ?? state.status} · ${state.phase}`,
+    })),
+    ...broken.map((entry) => ({
+      value: `${BROKEN}${entry.key}`,
+      label: `✕ ${entry.title}`,
+      description: brokenDescription(entry),
+    })),
+  ];
 }

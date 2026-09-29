@@ -14,6 +14,7 @@ import {
   type Exec,
   locateRepo,
   reserveUnoccupiedTarget,
+  targetReserved,
 } from "../../core/worktree/api.ts";
 import {
   type Brief,
@@ -378,38 +379,37 @@ export function briefs(repo: Repository): Brief[] {
     .map((key) => loadBrief(repo, key))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
-export function manifests(repo: Repository): Manifest[] {
-  reconcileLaunches(repo);
-  // Reservations are authoritative, including crashes before the run directory existed.
-  return briefs(repo)
-    .filter((b) => b.reservation)
-    .map((b) => {
-      const manifest = readJson(
-        path.join(briefDir(repo, b.id), "reservation.json"),
-        manifestSchema,
-      );
-      if (
-        manifest.repository !== repo.commonDir ||
-        manifest.root !== repo.root ||
-        manifest.directory !== runDir(repo, manifest.id) ||
-        manifest.brief.id !== b.id ||
-        manifest.briefDigest !== briefDigest(manifest.brief) ||
-        manifest.launchDigest !==
-          digest({
-            brief: manifest.briefDigest,
-            options: manifest.options,
-            baseCommit: manifest.baseCommit,
-          })
-      )
-        throw new Error(`Corrupt launch identity/digest: ${manifest.id}`);
-      return manifest;
-    });
+/** A run whose records read and validate: its frozen manifest and projection. */
+export interface RunRecord {
+  kind: "run";
+  manifest: Manifest;
+  state: RunView;
+  archived: boolean;
 }
-export function loadManifest(repo: Repository, key: string): Manifest {
-  const manifest = manifests(repo).find((m) => m.id === key);
-  if (!manifest) throw new Error(`Unknown reserved run ${key}`);
-  materialize(repo, manifest);
+/**
+ * Records that failed to read or validate: shown, never selected. `key` is
+ * the run id when one is known, else `preparation:<id>` or `brief:<id>`.
+ * `paths` are the directories whose association with it validated, which a
+ * dismissal would move; `owned` is whether any lock exists for any of them.
+ */
+export interface BrokenRecord {
+  kind: "broken";
+  key: string;
+  title: string;
+  reason: string;
+  owned: boolean;
+  paths: string[];
+}
+export type RunEntry = RunRecord | BrokenRecord;
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+function launchIdentity(repo: Repository, manifest: Manifest): void {
   if (
+    manifest.repository !== repo.commonDir ||
+    manifest.root !== repo.root ||
+    manifest.directory !== runDir(repo, manifest.id) ||
     manifest.briefDigest !== briefDigest(manifest.brief) ||
     manifest.launchDigest !==
       digest({
@@ -418,8 +418,278 @@ export function loadManifest(repo: Repository, key: string): Manifest {
         baseCommit: manifest.baseCommit,
       })
   )
-    throw new Error("Launch snapshot digest mismatch");
-  return manifest;
+    throw new Error(`Corrupt launch identity/digest: ${manifest.id}`);
+}
+/** Throws unless every record of the run reads and validates. */
+function runRecord(manifest: Manifest): RunRecord {
+  const file = path.join(manifest.directory, "manifest.json");
+  if (
+    fs.existsSync(file) &&
+    digest(readJson(file, manifestSchema)) !== digest(manifest)
+  )
+    throw new Error(`Immutable manifest changed: ${file}`);
+  return {
+    kind: "run",
+    manifest,
+    archived: archived(manifest),
+    state: view(manifest),
+  };
+}
+
+/** Best-effort parse for naming and associating records that failed to validate. */
+function looseJson(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+function looseTitle(value: unknown): string | undefined {
+  const title = (value as { content?: { title?: unknown } } | undefined)
+    ?.content?.title;
+  return typeof title === "string" && title !== "" ? title : undefined;
+}
+function validated<T extends TSchema>(
+  file: string,
+  schema: T,
+): Static<T> | undefined {
+  try {
+    return readJson(file, schema);
+  } catch {
+    return undefined;
+  }
+}
+/** The storage directories a broken record is associated with, each validated. */
+interface Association {
+  preparations: string[];
+  briefs: string[];
+  runs: string[];
+  targets: string[];
+}
+/**
+ * Associates by what validates: a preparation whose `launch.json` names the
+ * brief or run, a run whose `manifest.json` names the brief.
+ */
+function associate(
+  repo: Repository,
+  match: { brief?: string; run?: string },
+  known: Partial<Association>,
+): Association {
+  const found: Association = {
+    preparations: [...(known.preparations ?? [])],
+    briefs: [...(known.briefs ?? [])],
+    runs: [...(known.runs ?? [])],
+    targets: [...(known.targets ?? [])],
+  };
+  const names = (manifest: Manifest) =>
+    manifest.brief.id === match.brief || manifest.id === match.run;
+  const preparations = path.join(repo.storage, "preparations");
+  for (const key of directories(preparations)) {
+    const launch = validated(
+      path.join(preparations, key, "launch.json"),
+      launchSchema,
+    );
+    if (launch?.preparationId !== key || !names(launch.manifest)) continue;
+    found.preparations.push(path.join(preparations, key));
+    found.runs.push(launch.manifest.directory);
+    found.targets.push(launch.manifest.targetRef);
+  }
+  const runs = path.join(repo.storage, "runs");
+  for (const key of directories(runs)) {
+    const manifest = validated(
+      path.join(runs, key, "manifest.json"),
+      manifestSchema,
+    );
+    if (manifest?.id !== key || !names(manifest)) continue;
+    found.runs.push(path.join(runs, key));
+    found.targets.push(manifest.targetRef);
+  }
+  return found;
+}
+/** Whether a lineage lock the run's workflow allocated, or its journal names, exists. */
+function lineageOwned(run: string): boolean {
+  const lineages = path.join(run, "workflow", "lineages");
+  if (
+    fs.existsSync(lineages) &&
+    fs
+      .readdirSync(lineages)
+      .some((name) => fs.existsSync(path.join(lineages, name, "owner")))
+  )
+    return true;
+  const journal = path.join(run, "events.jsonl");
+  if (!fs.existsSync(journal)) return false;
+  // As far as the journal reads: an unreadable lineage line is a lock.
+  for (const line of fs.readFileSync(journal, "utf8").split("\n")) {
+    if (!line.includes('"workflow-lineage"')) continue;
+    const directory = (
+      looseLine(line) as { data?: { directory?: unknown } } | undefined
+    )?.data?.directory;
+    if (typeof directory !== "string") return true;
+    if (fs.existsSync(path.join(directory, "owner"))) return true;
+  }
+  return false;
+}
+function looseLine(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+/** Any lock for any associated directory; a probe that fails counts as one. */
+function associationOwned(repo: Repository, association: Association): boolean {
+  try {
+    return (
+      association.runs.some(
+        (run) => fs.existsSync(path.join(run, "owner")) || lineageOwned(run),
+      ) ||
+      association.preparations.some(
+        (preparation) =>
+          fs.existsSync(`${preparation}.lock`) ||
+          fs.existsSync(path.join(preparation, "research-owner")),
+      ) ||
+      association.targets.some((ref) => targetReserved(repo.commonDir, ref))
+    );
+  } catch {
+    return true;
+  }
+}
+function brokenRecord(
+  repo: Repository,
+  key: string,
+  title: string,
+  error: unknown,
+  association: Association,
+): BrokenRecord {
+  const paths = [
+    ...association.preparations,
+    ...association.briefs,
+    ...association.runs,
+  ].filter((entry, index, all) => all.indexOf(entry) === index);
+  return {
+    kind: "broken",
+    key,
+    title,
+    reason: reasonOf(error),
+    owned: associationOwned(repo, association),
+    paths: paths.filter((entry) => fs.existsSync(entry)),
+  };
+}
+
+/**
+ * Every run in the repository, each read in isolation: records that fail to
+ * read or validate become a broken entry instead of failing the listing.
+ * Launched preparations are reconciled first, then every reserved brief is
+ * a run. Throws only when the storage root itself cannot be listed.
+ */
+export function runEntries(repo: Repository): RunEntry[] {
+  const entries: RunEntry[] = [];
+  const preparations = path.join(repo.storage, "preparations");
+  for (const key of directories(preparations)) {
+    try {
+      preparationLaunch(repo, key);
+    } catch (error) {
+      const directory = path.join(preparations, key);
+      entries.push(
+        brokenRecord(
+          repo,
+          `preparation:${key}`,
+          looseTitle(
+            (
+              looseJson(path.join(directory, "launch.json")) as
+                | { manifest?: { brief?: unknown } }
+                | undefined
+            )?.manifest?.brief,
+          ) ??
+            looseTitle(looseJson(path.join(directory, "preparation.json"))) ??
+            key,
+          error,
+          { preparations: [directory], briefs: [], runs: [], targets: [] },
+        ),
+      );
+    }
+  }
+  const briefsRoot = path.join(repo.storage, "briefs");
+  for (const key of directories(briefsRoot)) {
+    const directory = path.join(briefsRoot, key);
+    let brief: Brief;
+    try {
+      brief = loadBrief(repo, key);
+    } catch (error) {
+      entries.push(
+        brokenRecord(
+          repo,
+          `brief:${key}`,
+          looseTitle(looseJson(path.join(directory, "brief.json"))) ?? key,
+          error,
+          associate(repo, { brief: key }, { briefs: [directory] }),
+        ),
+      );
+      continue;
+    }
+    if (!brief.reservation) continue;
+    const runId = brief.reservation.runId;
+    try {
+      const manifest = readJson(
+        path.join(directory, "reservation.json"),
+        manifestSchema,
+      );
+      if (manifest.brief.id !== key)
+        throw new Error(`Corrupt launch identity/digest: ${manifest.id}`);
+      launchIdentity(repo, manifest);
+      entries.push(runRecord(manifest));
+    } catch (error) {
+      const run = path.join(repo.storage, "runs", runId);
+      entries.push(
+        brokenRecord(
+          repo,
+          runId,
+          brief.content.title,
+          error,
+          associate(repo, { run: runId }, { briefs: [directory], runs: [run] }),
+        ),
+      );
+    }
+  }
+  return entries;
+}
+/**
+ * One run's entry. With `runs/<id>/manifest.json` present it reads that run
+ * alone: its manifest, its brief and reservation, which must agree, and its
+ * records. A launch that crashed before the manifest was materialized, or
+ * anything that fails, is looked up in the full listing instead.
+ */
+export function runEntry(repo: Repository, key: string): RunEntry {
+  let failure: unknown;
+  try {
+    const file = path.join(runDir(repo, key), "manifest.json");
+    if (fs.existsSync(file)) {
+      const manifest = readJson(file, manifestSchema);
+      if (manifest.id !== key) throw new Error(`Run identity mismatch: ${key}`);
+      launchIdentity(repo, manifest);
+      const brief = loadBrief(repo, manifest.brief.id);
+      if (brief.reservation?.manifestDigest !== digest(manifest))
+        throw new Error(`Run ${key} differs from its reservation`);
+      return runRecord(manifest);
+    }
+  } catch (error) {
+    failure = error;
+  }
+  const entry = runEntries(repo).find(
+    (candidate) =>
+      (candidate.kind === "run" ? candidate.manifest.id : candidate.key) ===
+      key,
+  );
+  if (!entry) throw failure ?? new Error(`Unknown reserved run ${key}`);
+  if (entry.kind === "run") materialize(repo, entry.manifest);
+  return entry;
+}
+/** The run's manifest; throws for an unknown run or one whose records are broken. */
+export function loadManifest(repo: Repository, key: string): Manifest {
+  const entry = runEntry(repo, key);
+  if (entry.kind === "broken")
+    throw new Error(`Run ${key} is unreadable: ${entry.reason}`);
+  return entry.manifest;
 }
 
 export const controlSchema = Type.Object(
@@ -655,6 +925,8 @@ export function view(manifest: Manifest) {
     outcome: terminal?.data,
   };
 }
+/** One run's projection, as `view()` builds it and the `progress` store carries it. */
+export type RunView = ReturnType<typeof view>;
 
 /** Internal interview state. It is never stored in briefs/ or runs/. */
 export function preparationDir(repo: Repository, key: string): string {
@@ -761,10 +1033,6 @@ export function preparationLaunch(
   ensureJson(path.join(directory, "reservation.json"), manifest);
   materialize(repo, manifest);
   return manifest;
-}
-function reconcileLaunches(repo: Repository): void {
-  for (const key of directories(path.join(repo.storage, "preparations")))
-    preparationLaunch(repo, key);
 }
 /** Called only after final extension-owned approval of this exact revision and configuration. */
 export function launchPreparation(

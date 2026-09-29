@@ -5,8 +5,8 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { PullRequestContextProvider } from "../../core/github/api.ts";
-import { renderReport, reportSchema } from "./controller.ts";
-import { archived, manifests, readJson, repository } from "./store.ts";
+import { type Report, renderReport, reportSchema } from "./controller.ts";
+import { readJson, repository, runEntries } from "./store.ts";
 
 /**
  * What `/pr create` learns from Orca: the report of the run that produced
@@ -16,25 +16,39 @@ import { archived, manifests, readJson, repository } from "./store.ts";
  * clears: the newest non-archived run targeting the branch that has a
  * `report.json`. A branch no run produced, or whose run has not reached a
  * report yet, drafts from git alone. `report.json` is the durable record and
- * is rendered the way Orca renders it for `report.md`.
+ * is rendered the way Orca renders it for `report.md`; a run whose records
+ * or report do not read is skipped for the next candidate.
  */
 export function orcaPullRequestContext(
   pi: ExtensionAPI,
 ): PullRequestContextProvider {
   return async (ctx: ExtensionContext, branch: string) => {
     const repo = await repository(pi, ctx.cwd);
-    const run = manifests(repo)
-      .filter((m) => m.targetRef === `refs/heads/${branch}` && !archived(m))
+    const candidates = runEntries(repo)
+      .flatMap((entry) =>
+        entry.kind === "run" &&
+        !entry.archived &&
+        entry.manifest.targetRef === `refs/heads/${branch}`
+          ? [entry.manifest]
+          : [],
+      )
       .filter((m) => fs.existsSync(path.join(m.directory, "report.json")))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-    if (run === undefined) return undefined;
-    const report = readJson(
-      path.join(run.directory, "report.json"),
-      reportSchema,
-    );
-    return {
-      label: `Orca run report for ${run.brief.content.title}`,
-      markdown: renderReport(report),
-    };
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    for (const run of candidates) {
+      let report: Report;
+      try {
+        report = readJson(
+          path.join(run.directory, "report.json"),
+          reportSchema,
+        );
+      } catch {
+        continue;
+      }
+      return {
+        label: `Orca run report for ${run.brief.content.title}`,
+        markdown: renderReport(report),
+      };
+    }
+    return undefined;
   };
 }

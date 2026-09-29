@@ -8,6 +8,7 @@ import {
   clearSelection,
   currentPreparation,
   runChoices,
+  selectedRunProblem,
   selection,
   selectPreparation,
   selectRun,
@@ -20,12 +21,11 @@ import {
   briefs,
   event,
   launchPreparation,
-  manifests,
   repository,
   savePreparation,
 } from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
-import { content, fixture, options } from "./fixture.ts";
+import { content, fixture, healthyRuns, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -53,7 +53,7 @@ describe("session selection and archive", () => {
     clearSelection();
     expect(currentPreparation(other.repo)).toBeUndefined();
   });
-  it("resolves a missing or archived selected run to nothing and fails closed on a corrupt manifest", async () => {
+  it("resolves a missing or archived selected run to nothing and shows a corrupt one as a broken row", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     selectRun(f.repo, f.manifest.id);
@@ -84,7 +84,24 @@ describe("session selection and archive", () => {
         options: { ...saved.options, concurrency: 1 },
       }),
     );
-    expect(() => activeRun(g.repo)).toThrow("launch artifact changed");
+    // The pointer stays, but a broken run is not active: it is a `✕` row.
+    expect(activeRun(g.repo)).toBeUndefined();
+    expect(selectedRunProblem(g.repo)).toContain("Corrupt launch identity");
+    expect(() => selectRun(g.repo, g.manifest.id)).toThrow("unreadable");
+    const rows = runChoices(g.repo);
+    expect(rows.map((row) => row.value)).toContain(`broken:${g.manifest.id}`);
+    expect(rows.find((row) => row.value === `broken:${g.manifest.id}`)).toEqual(
+      {
+        value: `broken:${g.manifest.id}`,
+        label: "✕ Two files",
+        description: expect.stringContaining("Corrupt launch identity"),
+      },
+    );
+    // The preparation's reconciliation fails on the same edit, separately.
+    expect(
+      rows.find((row) => row.value.startsWith("broken:preparation:"))
+        ?.description,
+    ).toContain("launch artifact changed");
   });
   it("lists all outcomes, favors attention, disambiguates titles, and excludes preparations and briefs", async () => {
     const f = await fixture();
@@ -124,7 +141,7 @@ describe("session selection and archive", () => {
     ]);
     expect(briefs(f.repo)).toHaveLength(2);
     expect(archived(f.manifest)).toBe(false);
-    expect(manifests(f.repo)).toHaveLength(2);
+    expect(healthyRuns(f.repo)).toHaveLength(2);
   });
   it("requires established drain and no unresolved owners, and prevents archived execution", async () => {
     const f = await fixture();

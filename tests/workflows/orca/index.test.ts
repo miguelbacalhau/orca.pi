@@ -31,7 +31,6 @@ import {
   events,
   launchPreparation,
   loadPreparation,
-  manifests,
   preparationDir,
   requestCancellation,
   savePreparation,
@@ -43,6 +42,7 @@ import {
   content,
   fakeAgent,
   fixture,
+  healthyRuns,
   options,
   spec,
 } from "./fixture.ts";
@@ -501,7 +501,7 @@ describe("Orca commands and conversation tools", () => {
       expect(first?.id).not.toBe(second?.id);
       expect(second?.content.title).toBe("same idea");
       expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(manifests(h.repo)).toHaveLength(1);
+      expect(healthyRuns(h.repo)).toHaveLength(1);
       expect(briefs(h.repo)).toHaveLength(1);
       expect(start).not.toHaveBeenCalled();
       const context = h.sendMessage.mock.calls.at(-1);
@@ -540,7 +540,7 @@ describe("Orca commands and conversation tools", () => {
       expect(prep.research?.detail).toContain("Research unavailable");
       expect(prep.approval).toBeUndefined();
       expect(briefs(h.repo)).toHaveLength(1);
-      expect(manifests(h.repo)).toHaveLength(1);
+      expect(healthyRuns(h.repo)).toHaveLength(1);
       const again = data(
         await h.call("orca_research", { preparationId: prep.id }),
       );
@@ -567,7 +567,7 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(data(output).status).toBe("preparation");
       expect(briefs(h.repo)).toHaveLength(1);
-      expect(manifests(h.repo)).toHaveLength(1);
+      expect(healthyRuns(h.repo)).toHaveLength(1);
       expect(currentPreparation(h.repo)?.id).toBe(prep.id);
       expect(start).not.toHaveBeenCalled();
       expect(
@@ -597,7 +597,7 @@ describe("Orca commands and conversation tools", () => {
       ).rejects.toThrow("Leftover worktree from a previous run");
       expect(confirm).not.toHaveBeenCalled();
       expect(start).not.toHaveBeenCalled();
-      expect(manifests(h.repo)).toHaveLength(1);
+      expect(healthyRuns(h.repo)).toHaveLength(1);
     } finally {
       await h.stop();
     }
@@ -621,7 +621,7 @@ describe("Orca commands and conversation tools", () => {
         }),
       ).rejects.toThrow("revision changed");
       expect(start).not.toHaveBeenCalled();
-      expect(manifests(h.repo)).toHaveLength(1);
+      expect(healthyRuns(h.repo)).toHaveLength(1);
     } finally {
       await h.stop();
     }
@@ -661,7 +661,7 @@ describe("Orca commands and conversation tools", () => {
         expect(active?.id).not.toBe(prep.id);
         expect(active?.brief.id).not.toBe(prep.id);
         expect(active?.brief.approval).toBeDefined();
-        expect(manifests(h.repo)).toHaveLength(2);
+        expect(healthyRuns(h.repo)).toHaveLength(2);
         expect(briefs(h.repo)).toHaveLength(2);
         expect(currentPreparation(h.repo)).toBeUndefined();
         expect(data(await h.call("orca_launch", params)).runId).toBe(
@@ -804,6 +804,56 @@ describe("Orca commands and conversation tools", () => {
       }
     },
   );
+  it("keeps the footer, /orca list and orca_context working beside a broken run", async () => {
+    const h = await harness();
+    const start = stubStart();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const second = secondRun(h);
+      await h.start();
+      selectRun(h.repo, second.id);
+      fs.writeFileSync(path.join(second.directory, "metadata.json"), "{");
+      vi.advanceTimersByTime(3000);
+      expect(h.ctx.ui.setStatus).not.toHaveBeenCalledWith(
+        "orca",
+        "! orca state unavailable",
+      );
+      // The selected run is broken: no active run, and the snapshot says why.
+      const context = data(await h.call("orca_context", {}));
+      expect(context.activeRun).toBeNull();
+      expect(context.problem).toContain("metadata.json");
+      // Picking its row explains it instead of selecting it.
+      h.ctx.ui.custom = approvalUI((component) =>
+        setImmediate(() => {
+          component.handleInput?.("j");
+          component.handleInput?.("\r");
+        }),
+      );
+      await h.orca("list");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("Second cannot be read"),
+        "warning",
+      );
+      await h.orca("list", `broken:${second.id}`);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("metadata.json"),
+        "warning",
+      );
+      await h.orca("list", second.id);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("Second cannot be read"),
+        "warning",
+      );
+      expect(activeRun(h.repo)).toBeUndefined();
+      // The healthy run is still selectable.
+      await h.orca("list", h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await h.stop();
+    }
+  });
   it("/orca list selects in place from any worktree, including one whose base worktree is missing", async () => {
     const h = await harness();
     const start = stubStart();

@@ -22,7 +22,9 @@ import type {
 import {
   briefDigest,
   launchPreparation,
+  type Repository,
   repository,
+  runEntries,
   savePreparation,
 } from "../../../src/workflows/orca/store.ts";
 import {
@@ -180,6 +182,12 @@ function copyRepo(): BareRepo {
     feature: path.join(root, "feature"),
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
+}
+/** The manifests of every run whose records read, as the listing returns them. */
+export function healthyRuns(repo: Repository) {
+  return runEntries(repo).flatMap((entry) =>
+    entry.kind === "run" ? [entry.manifest] : [],
+  );
 }
 export async function fixture(
   briefContent = structuredClone(content),

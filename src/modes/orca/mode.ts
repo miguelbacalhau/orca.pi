@@ -218,8 +218,9 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * the agents taking the rest. Enter on an agent pushes its transcript tail
  * and `e` pushes the run's recent events; Escape pops back, and from the
  * root leaves. The panel is read when the mode opens and on `r`; between
- * reads it follows the `progress` store the workflow publishes at one hertz
- * or better, keeping the last entry it saw when a publish omits the run.
+ * reads it follows the `progress` store the workflow publishes. A publish
+ * without a selected run, or one that omits it, reads the panel again: the
+ * run list refreshes, and a run that is gone or broken drops back to it.
  * An agent `core/subagents` still holds live streams its transcript with
  * pi's chat components as its child writes, and falls back to the `.txt`
  * tail once it is dismissed or evicted, or for one that never was live.
@@ -241,6 +242,8 @@ export function createOrcaMode(
   let selectedRun: string | undefined;
   let transcript: PanelView["transcript"];
   let tailPending = false;
+  /** Whether a publish-driven re-read of the panel is in flight. */
+  let rereading = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
   /** How many lines the last transcript frame could show. */
@@ -278,6 +281,7 @@ export function createOrcaMode(
     selectedRun = undefined;
     transcript = undefined;
     tailPending = false;
+    rereading = false;
   };
 
   /** Only the newest read in this visit and session may touch the view. */
@@ -397,18 +401,58 @@ export function createOrcaMode(
     }
   };
 
-  /** Follows the workflow's publishes for the selected run, for this visit. */
+  /**
+   * Reads the panel again without blanking it, one read at a time: a
+   * publish said the run list changed, or the selected run left it. A run
+   * that is gone or broken drops back to the list, on the overview.
+   */
+  const reread = (mode: ModeContext): void => {
+    if (rereading) return;
+    const { host, isCurrent } = guard();
+    rereading = true;
+    host
+      .readPanel(mode.ctx)
+      .then((next) => {
+        if (!isCurrent()) return;
+        rereading = false;
+        if (next.convertible) return;
+        const changed = next.run?.manifest.id !== panel?.run?.manifest.id;
+        panel = next;
+        if (changed) {
+          definition.screens.reset(mode);
+          focus = undefined;
+          selectedItem = undefined;
+          selectedAgent = undefined;
+          transcript = undefined;
+        }
+        settle(mode);
+        if (next.run === undefined) {
+          if (selectedRun === undefined) selectedRun = next.runs[0]?.value;
+          focus = selectedRun === undefined ? undefined : "runs";
+        } else syncTranscript(mode);
+        mode.requestRender();
+      })
+      .catch(() => {
+        // The next publish tries again; `r` reports a failure.
+        if (isCurrent()) rereading = false;
+      });
+  };
+
+  /** Follows the workflow's publishes, for this visit. */
   const observe = (mode: ModeContext): void => {
     unsubscribe?.();
     const { host, isCurrent } = guard();
     unsubscribe = host.subscribe((states) => {
-      if (!isCurrent()) return;
-      const run = panel?.run;
-      if (run === undefined || panel === undefined) return;
-      const next = states.find((state) => state.id === run.manifest.id);
-      // The controller's owned-only publish omits runs owned elsewhere;
-      // the workflow timer's next tick carries them again.
-      if (next === undefined) return;
+      if (!isCurrent() || panel === undefined) return;
+      const run = panel.run;
+      const next =
+        run === undefined
+          ? undefined
+          : states.find((state) => state.id === run.manifest.id);
+      if (run === undefined || next === undefined) {
+        reread(mode);
+        return;
+      }
       panel = {
         ...panel,
         run: { ...run, state: next, agents: host.listAgents(next.agents) },
@@ -428,6 +472,7 @@ export function createOrcaMode(
     panel = undefined;
     transcript = undefined;
     tailPending = false;
+    rereading = false;
     mode.requestRender();
     host
       .readPanel(mode.ctx)
@@ -446,10 +491,8 @@ export function createOrcaMode(
           // The run list is all there is: the cursor starts on its first row.
           if (selectedRun === undefined) selectedRun = next.runs[0]?.value;
           focus = selectedRun === undefined ? undefined : "runs";
-        } else {
-          observe(mode);
-          loadTail(mode);
-        }
+        } else loadTail(mode);
+        observe(mode);
         mode.requestRender();
       })
       .catch((error: unknown) => {

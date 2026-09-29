@@ -33,6 +33,8 @@ import type { OrcaController } from "./controller.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
+  BROKEN,
+  brokenDescription,
   runChoices,
   selectPreparation,
   selectRun,
@@ -41,9 +43,9 @@ import {
   archived,
   archiveRun,
   loadManifest,
-  manifests,
   type Repository,
   requestCancellation,
+  runEntries,
   savePreparation,
   view,
 } from "./store.ts";
@@ -210,8 +212,24 @@ export function createOrcaCommand(
             if (!picked) return;
             chosen = picked.value;
           }
-          const run = manifests(repo).find((run) => run.id === chosen);
-          if (!run || archived(run)) {
+          const key = chosen.startsWith(BROKEN)
+            ? chosen.slice(BROKEN.length)
+            : chosen;
+          const entry = runEntries(repo).find(
+            (candidate) =>
+              (candidate.kind === "run"
+                ? candidate.manifest.id
+                : candidate.key) === key,
+          );
+          if (entry?.kind === "broken") {
+            ctx.ui.notify(
+              `Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`,
+              "warning",
+            );
+            return;
+          }
+          const run = entry?.manifest;
+          if (!run || entry.archived) {
             ctx.ui.notify(
               "That run is no longer available. Open /orca list again.",
               "info",

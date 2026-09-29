@@ -554,7 +554,7 @@ describe("actions", () => {
 });
 
 describe("live updates", () => {
-  it("follows the run's publishes and keeps the last state when one omits it", async () => {
+  it("follows the run's publishes and reads again when one omits it", async () => {
     const t = setup();
     await t.enter();
     t.listAgents.mockClear();
@@ -564,7 +564,11 @@ describe("live updates", () => {
       `/r/.orca/pi/runs/${RUN_ID}/agents`,
     );
     t.publish([state({ id: "other-run-0000000000ab", phase: "Setup" })]);
-    expect(t.render()).toContain("Verification");
+    // One read at a time, however many publishes omit the run.
+    t.publish([]);
+    expect(t.readPanel).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(t.render()).toContain("Implementation");
     expect(t.render()).not.toContain("Setup");
     t.publish([state({ status: "owned-or-uncertain" })]);
     expect(t.render()).toContain("stale      3m12s");
@@ -641,13 +645,51 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("› Two files");
     t.send("k");
     expect(t.render()).toContain("› Other run");
-    expect(t.subscribe).not.toHaveBeenCalled();
+    expect(t.subscribe).toHaveBeenCalledOnce();
     expect(t.def.onEscape?.(t.mode)).toBe(false);
     // Neither items nor events exist without a run: the keys do nothing.
     t.send("i");
     t.send("e");
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("› Other run");
+  });
+
+  it("refreshes the list on a publish while no run is selected, and routes a broken row", async () => {
+    const t = setup(runList());
+    await t.enter();
+    t.send("j");
+    const broken = {
+      value: "broken:bad-run-0000000000ab",
+      label: "✕ Bad run",
+      description: "Corrupt or unreadable artifact · owned; not dismissable",
+    };
+    t.readPanel.mockResolvedValue({ runs: [...runList().runs, broken] });
+    t.publish([]);
+    await flush();
+    expect(t.render()).toContain("✕ Bad run");
+    expect(t.render()).toContain("owned; not dismissable");
+    // The cursor stays on its row.
+    expect(t.render()).toContain("› Other run");
+    t.send("j");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledWith(
+      "/orca list broken:bad-run-0000000000ab",
+    );
+  });
+
+  it("drops back to the list when the selected run leaves a publish", async () => {
+    const t = setup();
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    expect(t.render()).toContain("Transcript");
+    t.readPanel.mockResolvedValue(runList());
+    t.publish([state({ id: "other-run-0000000000ab" })]);
+    await flush();
+    expect(t.def.screens.depth).toBe(1);
+    expect(t.render()).toContain("Orca runs");
+    expect(t.render()).toContain("› Two files");
   });
 
   it("reports a current failure and leaves the mode", async () => {
