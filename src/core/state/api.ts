@@ -30,9 +30,12 @@
  * switch (`/worktree switch`) alike — and takes every subscriber with it. A
  * store owner therefore repopulates its store from a durable source inside
  * `session_start`, never only at import scope, and never treats the store
- * as the sole home of a fact. Stores are not shared across separate jiti
- * load graphs (demo harnesses loaded with `-e`, third-party extensions) and
- * are never persisted.
+ * as the sole home of a fact. A store may instead hold a deliberately
+ * non-durable pointer to durable facts, which its owner resets in
+ * `session_start` so it lives exactly as long as the session instance:
+ * Orca's run and preparation selection is the example. Stores are not shared
+ * across separate jiti load graphs (demo harnesses loaded with `-e`,
+ * third-party extensions) and are never persisted.
  *
  * Two registries are deliberately not stores and do survive a replacement,
  * anchored on `globalThis`: the modal registry, and `core/subagents`'s live

@@ -4,7 +4,6 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
-  SessionEntry,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,9 +17,10 @@ import { pendingResolutions } from "../../../src/workflows/orca/resolution.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   activeRun,
+  clearSelection,
   currentPreparation,
   selectRun,
-} from "../../../src/workflows/orca/session.ts";
+} from "../../../src/workflows/orca/selection.ts";
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   archived,
@@ -47,6 +47,7 @@ import {
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
+  clearSelection();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -70,9 +71,7 @@ async function harness(agent: StageRunner = research) {
     string,
     (event: never, ctx: ExtensionContext) => Promise<void>
   >();
-  const entries: SessionEntry[] = [];
   f.ctx.sessionManager = {
-    getBranch: () => entries,
     getSessionFile: () => undefined,
     getSessionId: () => f.manifest.id,
   } as unknown as ExtensionContext["sessionManager"];
@@ -94,8 +93,6 @@ async function harness(agent: StageRunner = research) {
   const pi = {
     ...f.pi,
     exec,
-    appendEntry: (customType: string, data: unknown) =>
-      entries.push({ type: "custom", customType, data } as SessionEntry),
     registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
     registerCommand: (
       name: string,
@@ -120,12 +117,15 @@ async function harness(agent: StageRunner = research) {
   /** `/orca <verb> <args>` through the registered handler. */
   const orca = (verb: string, args = "") =>
     command("orca", args === "" ? verb : `${verb} ${args}`);
-  const start = () => hooks.get("session_start")?.({} as never, f.ctx);
+  const start = (reason = "startup") =>
+    hooks.get("session_start")?.(
+      { type: "session_start", reason } as never,
+      f.ctx,
+    );
   const stop = () => hooks.get("session_shutdown")?.({} as never, f.ctx);
   return {
     ...f,
     pi,
-    entries,
     tools,
     commands,
     sendMessage,
@@ -170,7 +170,7 @@ function retainBase(h: Awaited<ReturnType<typeof harness>>) {
 }
 async function prepare(h: Awaited<ReturnType<typeof harness>>) {
   await h.orca("new", "A new idea");
-  const prep = currentPreparation(h.ctx, h.repo);
+  const prep = currentPreparation(h.repo);
   if (!prep) throw new Error("No preparation");
   await h.call("orca_research", { preparationId: prep.id, baseRef: "main" });
   return loadPreparation(h.repo, prep.id);
@@ -203,7 +203,7 @@ describe("Orca commands and conversation tools", () => {
         "error",
       );
       expect(fs.readdirSync(preparations)).toEqual(before);
-      expect(h.entries).toEqual([]);
+      expect(currentPreparation(h.repo)).toBeUndefined();
       await h.orca("");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("/orca new <description>"),
@@ -365,7 +365,7 @@ describe("Orca commands and conversation tools", () => {
       fs.rmSync(path.join(h.repo.root, ".orca", "configs", "orca.json"));
       Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
       await h.orca("new", "Another idea");
-      const next = currentPreparation(h.ctx, h.repo);
+      const next = currentPreparation(h.repo);
       await h.call("orca_research", { preparationId: next?.id });
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
@@ -385,7 +385,7 @@ describe("Orca commands and conversation tools", () => {
         "feature/x",
       );
       await h.orca("new", "A new idea");
-      const prep = currentPreparation(h.ctx, h.repo);
+      const prep = currentPreparation(h.repo);
       if (!prep) throw new Error("No preparation");
       await h.call("orca_research", { preparationId: prep.id });
       expect(loadPreparation(h.repo, prep.id).research?.commit).toBe(
@@ -433,7 +433,7 @@ describe("Orca commands and conversation tools", () => {
         "No active run. Select one with /orca list.",
         "info",
       );
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       await h.orca("status");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("Orca interrupted · Setup"),
@@ -460,14 +460,14 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     const start = stubStart();
     try {
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       await h.orca("new", " same idea ");
-      const first = currentPreparation(h.ctx, h.repo);
+      const first = currentPreparation(h.repo);
       await h.orca("new", "same idea");
-      const second = currentPreparation(h.ctx, h.repo);
+      const second = currentPreparation(h.repo);
       expect(first?.id).not.toBe(second?.id);
       expect(second?.content.title).toBe("same idea");
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       expect(manifests(h.repo)).toHaveLength(1);
       expect(briefs(h.repo)).toHaveLength(1);
       expect(start).not.toHaveBeenCalled();
@@ -486,13 +486,13 @@ describe("Orca commands and conversation tools", () => {
           revision: 1,
           content,
         }),
-      ).rejects.toThrow("current conversation target");
+      ).rejects.toThrow("not selected in this session");
     } finally {
       await h.stop();
     }
   });
   // Success is covered wherever a test prepares; failure must still persist.
-  it("records failed isolated research and restores its grounding", async () => {
+  it("records failed isolated research and returns it again without rerunning", async () => {
     const agent = vi.fn<StageRunner>(async (request) => {
       expect(request.options.tools).toEqual(["read", "grep", "find", "ls"]);
       expect(request.options.noExtensions).toBe(true);
@@ -508,13 +508,11 @@ describe("Orca commands and conversation tools", () => {
       expect(prep.approval).toBeUndefined();
       expect(briefs(h.repo)).toHaveLength(1);
       expect(manifests(h.repo)).toHaveLength(1);
-      await h.call("orca_research", { preparationId: prep.id });
-      expect(agent).toHaveBeenCalledOnce();
-      await h.start();
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        prep.research?.detail.replaceAll('"', '\\"'),
+      const again = data(
+        await h.call("orca_research", { preparationId: prep.id }),
       );
-      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
+      expect(again.research).toBe(prep.research?.detail);
+      expect(agent).toHaveBeenCalledOnce();
       expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
     } finally {
       await h.stop();
@@ -537,7 +535,7 @@ describe("Orca commands and conversation tools", () => {
       expect(data(output).status).toBe("preparation");
       expect(briefs(h.repo)).toHaveLength(1);
       expect(manifests(h.repo)).toHaveLength(1);
-      expect(currentPreparation(h.ctx, h.repo)?.id).toBe(prep.id);
+      expect(currentPreparation(h.repo)?.id).toBe(prep.id);
       expect(start).not.toHaveBeenCalled();
       expect(
         fs.existsSync(
@@ -625,14 +623,14 @@ describe("Orca commands and conversation tools", () => {
         expect(shown).toContain(
           "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
         );
-        const active = activeRun(h.ctx, h.repo);
+        const active = activeRun(h.repo);
         expect(active?.id).toBe(launched.runId);
         expect(active?.id).not.toBe(prep.id);
         expect(active?.brief.id).not.toBe(prep.id);
         expect(active?.brief.approval).toBeDefined();
         expect(manifests(h.repo)).toHaveLength(2);
         expect(briefs(h.repo)).toHaveLength(2);
-        expect(currentPreparation(h.ctx, h.repo)).toBeUndefined();
+        expect(currentPreparation(h.repo)).toBeUndefined();
         expect(data(await h.call("orca_launch", params)).runId).toBe(
           launched.runId,
         );
@@ -689,8 +687,8 @@ describe("Orca commands and conversation tools", () => {
       expect(starts).toHaveBeenCalledOnce();
       expect(starts.mock.calls[0]).toHaveLength(3);
       expect(h.ctx.cwd).toBe(cwd);
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(launched.runId);
-      expect(currentPreparation(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)?.id).toBe(launched.runId);
+      expect(currentPreparation(h.repo)).toBeUndefined();
       const running = starts.mock.results[0]?.value as ReturnType<
         OrcaController["start"]
       >;
@@ -709,7 +707,7 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     const start = stubStart();
     const selected = () => {
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
         content.outcome,
       );
@@ -721,18 +719,15 @@ describe("Orca commands and conversation tools", () => {
         component.handleInput?.("\x1b"),
       );
       await h.orca("list");
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)).toBeUndefined();
       expect(h.sendMessage).not.toHaveBeenCalled();
       h.ctx.ui.custom = approvalUI((component) =>
         setImmediate(() => component.handleInput?.("\r")),
       );
       await h.orca("list");
       selected();
-      await h.start();
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
-      expect(start).not.toHaveBeenCalled();
       // By id, the picker never opens.
-      selectRun(h.pi, h.repo, null);
+      selectRun(h.repo, null);
       const picker = vi.fn();
       h.ctx.ui.custom = picker as unknown as ExtensionContext["ui"]["custom"];
       await h.orca("list", h.manifest.id);
@@ -743,21 +738,39 @@ describe("Orca commands and conversation tools", () => {
         expect.stringContaining("no longer available"),
         "info",
       );
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       expect(h.sendMessage).toHaveBeenCalledTimes(sent);
-      selectRun(h.pi, h.repo, null);
+      selectRun(h.repo, null);
       archiveRun(h.manifest);
       await h.orca("list", h.manifest.id);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("no longer available"),
         "info",
       );
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)).toBeUndefined();
       expect(picker).not.toHaveBeenCalled();
     } finally {
       await h.stop();
     }
   });
+  it.each(["startup", "reload", "new", "resume", "fork"])(
+    "session_start clears the selection and appends no message, reason=%s",
+    async (reason) => {
+      const h = await harness();
+      try {
+        selectRun(h.repo, h.manifest.id);
+        await h.orca("new", "An idea");
+        expect(currentPreparation(h.repo)).toBeDefined();
+        h.sendMessage.mockClear();
+        await h.start(reason);
+        expect(activeRun(h.repo)).toBeUndefined();
+        expect(currentPreparation(h.repo)).toBeUndefined();
+        expect(h.sendMessage).not.toHaveBeenCalled();
+      } finally {
+        await h.stop();
+      }
+    },
+  );
   it("/orca list selects in place from any worktree, including one whose base worktree is missing", async () => {
     const h = await harness();
     const start = stubStart();
@@ -767,15 +780,15 @@ describe("Orca commands and conversation tools", () => {
     try {
       for (const cwd of [h.bare.main, h.bare.feature, base]) {
         Object.assign(h.ctx, { cwd });
-        selectRun(h.pi, h.repo, null);
+        selectRun(h.repo, null);
         await h.orca("list", h.manifest.id);
-        expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+        expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       }
       git(h.repo.commonDir, "worktree", "remove", base);
       Object.assign(h.ctx, { cwd: h.bare.main });
-      selectRun(h.pi, h.repo, null);
+      selectRun(h.repo, null);
       await h.orca("list", h.manifest.id);
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       expect(h.sendMessage).toHaveBeenCalledTimes(4);
       expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
         content.outcome,
@@ -802,11 +815,11 @@ describe("Orca commands and conversation tools", () => {
     try {
       const listed = h.orca("list", h.manifest.id);
       await vi.waitFor(() => expect(waiting).toBe(true));
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)).toBeUndefined();
       expect(h.sendMessage).not.toHaveBeenCalled();
       idle();
       await listed;
-      expect(activeRun(h.ctx, h.repo)?.id).toBe(h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
       expect(h.sendMessage).toHaveBeenCalledOnce();
     } finally {
       await h.stop();
@@ -820,7 +833,7 @@ describe("Orca commands and conversation tools", () => {
         setImmediate(() => component.handleInput?.("\r"));
       });
       await h.orca("list");
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)).toBeUndefined();
       expect(h.sendMessage).not.toHaveBeenCalled();
       expect(h.ctx.ui.notify).toHaveBeenCalledWith(
         expect.stringContaining("no longer available"),
@@ -838,7 +851,7 @@ describe("Orca commands and conversation tools", () => {
   it("archives only after confirmation and clears the selection", async () => {
     const h = await harness();
     try {
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       h.ctx.ui.custom = approvalUI((component) =>
         component.handleInput?.("\r"),
       );
@@ -847,7 +860,7 @@ describe("Orca commands and conversation tools", () => {
       h.ctx.ui.custom = approvalUI();
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(true);
-      expect(activeRun(h.ctx, h.repo)).toBeUndefined();
+      expect(activeRun(h.repo)).toBeUndefined();
       expect(
         fs.existsSync(path.join(h.manifest.directory, "manifest.json")),
       ).toBe(true);
@@ -865,7 +878,7 @@ describe("Orca commands and conversation tools", () => {
         expect.stringContaining("/orca list"),
         "info",
       );
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       await h.orca("retry");
       expect(start).not.toHaveBeenCalled();
       pending(h);
@@ -914,7 +927,7 @@ describe("Orca commands and conversation tools", () => {
       vi.spyOn(runtime, "validateModels").mockResolvedValue();
       const start = stubStart();
       try {
-        selectRun(h.pi, h.repo, h.manifest.id);
+        selectRun(h.repo, h.manifest.id);
         const request = pending(h);
         const params = {
           runId: h.manifest.id,
@@ -956,7 +969,9 @@ describe("Orca commands and conversation tools", () => {
             path.join(h.manifest.directory, "resolutions/spec-0.response.json"),
           ),
         ).toBe(false);
+        // Findings are durable; only the selection needs redoing.
         await h.start();
+        await h.orca("list", h.manifest.id);
         expect(
           data(await h.call("orca_context", {})).activeRun.resolutions[0]
             .investigations,
@@ -974,7 +989,7 @@ describe("Orca commands and conversation tools", () => {
     });
     vi.spyOn(runtime, "validateModels").mockResolvedValue();
     try {
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       const request = pending(h);
       const output = data(
         await h.call("orca_investigate", {
@@ -1018,7 +1033,7 @@ describe("Orca commands and conversation tools", () => {
       });
       vi.spyOn(runtime, "validateModels").mockResolvedValue();
       try {
-        selectRun(h.pi, h.repo, h.manifest.id);
+        selectRun(h.repo, h.manifest.id);
         const request = pending(h);
         const investigation = h.call("orca_investigate", {
           runId: h.manifest.id,
@@ -1090,7 +1105,7 @@ describe("Orca commands and conversation tools", () => {
     h.ctx.ui.input = vi.fn();
     h.ctx.ui.custom = vi.fn();
     try {
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
       await starts.mock.results[0].value.done;
       expect(generated).toBe(2);
@@ -1140,7 +1155,7 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     const owner = acquireOwnership(path.join(h.manifest.directory, "owner"));
     try {
-      selectRun(h.pi, h.repo, h.manifest.id);
+      selectRun(h.repo, h.manifest.id);
       pending(h);
       await h.orca("retry");
       expect(h.ctx.ui.notify).toHaveBeenCalledWith(

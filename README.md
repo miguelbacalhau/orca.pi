@@ -71,8 +71,10 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   ref, per-stage models, reviewer, checks, and limits. Approving creates the run and starts
   execution right where the session is; declining creates nothing.
 - `/orca list [<id>]` selects a run across the repository's worktrees and loads its context
-  here, without starting anything or changing worktree. Selection is per Pi session and is not
-  execution ownership.
+  here, without starting anything or changing worktree. Selection is not execution ownership,
+  and it lasts for this Pi session only: `/new`, `/resume`, `/fork`, `/reload`, a worktree
+  switch, or quitting clears it, and `/orca list` selects again. An unfinished interview does
+  not survive either; its saved revisions stay on disk and `/orca new` starts it over.
 - Run worktrees sit beside yours, named after the slug the way the Claude plugin names them:
   `orca-<slug>` is the base, `orca-<slug>-W1` an item, and the item branches are
   `feature/<slug>-W1`. The base is kept when the run finishes, so a new run with the same slug

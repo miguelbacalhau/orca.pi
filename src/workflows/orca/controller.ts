@@ -53,7 +53,6 @@ import {
   saveResolution,
 } from "./resolution.ts";
 import { Runtime, validateModels } from "./runtime.ts";
-import { runIndicator } from "./session.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
   archived,
@@ -107,6 +106,29 @@ export const reportSchema = Type.Object(
 export type Report = Static<typeof reportSchema>;
 export function renderReport(report: Report): string {
   return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\nToken usage: unavailable\n`;
+}
+const phaseLabels: Record<string, string> = {
+  Preflight: "preflight",
+  Specification: "spec",
+  Planning: "plan",
+  Implementation: "build",
+  Verification: "verify",
+};
+const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+/** The footer's short indicator for the run this session is executing. */
+export function runIndicator(
+  state: ReturnType<typeof view>,
+  frame: number,
+): string {
+  if (state.resolutions.length) return "! orca needs you";
+  if (state.cancellation === "cancelling" || state.cancellation === "requested")
+    return "✕ orca cancelling";
+  const label = phaseLabels[state.phase] ?? state.phase.toLowerCase();
+  const progress =
+    state.phase === "Implementation" && state.items.length
+      ? ` ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length}`
+      : "";
+  return `${spinner[frame % spinner.length]} orca ${label}${progress}`;
 }
 function saveReport(manifest: Manifest, report: Report): void {
   writeJson(path.join(manifest.directory, "report.json"), report);

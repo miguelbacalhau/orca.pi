@@ -151,8 +151,8 @@ export function orcaModeHost(): OrcaModeHost {
 }
 
 /**
- * Reads the selected run through the workflow's api: the manifest the
- * session branch names, its projection, its base worktree resolved against
+ * Reads the selected run through the workflow's api: the manifest this
+ * session selected, its projection, its base worktree resolved against
  * the `worktrees` store, and its agent sidecars. Without a selected run it
  * reads the same attention-first list the picker offers. A conventional
  * checkout reads as convertible instead of failing, so the mode can offer
@@ -168,7 +168,7 @@ export async function readPanel(
     return { runs: [], convertible: true };
   }
   const repo = await repository(pi, ctx.cwd);
-  const manifest = activeRun(ctx, repo);
+  const manifest = activeRun(repo);
   if (manifest === undefined) return { runs: runChoices(repo) };
   const state = view(manifest);
   const run: RunPanel = { manifest, state, agents: listAgents(state.agents) };

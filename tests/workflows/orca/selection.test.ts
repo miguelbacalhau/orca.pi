@@ -1,26 +1,22 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  SessionEntry,
-} from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import {
   activeRun,
+  clearSelection,
   currentPreparation,
-  restoreTargets,
   runChoices,
-  runIndicator,
+  selection,
   selectPreparation,
   selectRun,
-} from "../../../src/workflows/orca/session.ts";
+} from "../../../src/workflows/orca/selection.ts";
 import {
   archived,
   archiveRun,
   briefDigest,
+  briefDir,
   briefs,
   event,
   launchPreparation,
@@ -33,58 +29,62 @@ import { content, fixture, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
+  clearSelection();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
-function session() {
-  const entries: SessionEntry[] = [];
-  const pi = {
-    appendEntry: (customType: string, data: unknown) =>
-      entries.push({ type: "custom", customType, data } as SessionEntry),
-  } as unknown as ExtensionAPI;
-  const ctx = {
-    sessionManager: { getBranch: () => entries },
-  } as unknown as ExtensionContext;
-  return { pi, ctx, entries };
-}
-describe("session selection, archive and footer", () => {
-  it("shares runs across worktrees but isolates selections by session and repository", async () => {
+describe("session selection and archive", () => {
+  it("a selection for another repository is not active", async () => {
     const f = await fixture();
     const other = await fixture();
     cleanups.push(f.bare.cleanup, other.bare.cleanup);
-    const a = session();
-    const b = session();
-    selectRun(a.pi, f.repo, f.manifest.id);
-    expect(activeRun(a.ctx, await repository(exec, f.bare.feature))?.id).toBe(
+    selectRun(f.repo, f.manifest.id);
+    // Every worktree of a repository resolves to the same selection.
+    expect(activeRun(await repository(exec, f.bare.feature))?.id).toBe(
       f.manifest.id,
     );
-    expect(activeRun(b.ctx, f.repo)).toBeUndefined();
-    expect(activeRun(a.ctx, other.repo)).toBeUndefined();
-    restoreTargets(a.pi, a.ctx, other.repo);
-    expect(activeRun(a.ctx, f.repo)).toBeUndefined();
-    selectRun(a.pi, f.repo, f.manifest.id);
-    archiveRun(f.manifest);
-    expect(activeRun(a.ctx, f.repo)).toBeUndefined();
-    restoreTargets(a.pi, a.ctx, f.repo);
-    expect(a.entries.at(-1)).toMatchObject({ data: { id: null } });
+    expect(activeRun(other.repo)).toBeUndefined();
+    const prep = savePreparation(other.repo, content);
+    selectPreparation(other.repo, prep.id);
+    expect(currentPreparation(other.repo)?.id).toBe(prep.id);
+    // One session, one repository: selecting in another replaces the target.
+    expect(activeRun(other.repo)).toBeUndefined();
+    expect(activeRun(f.repo)).toBeUndefined();
+    expect(currentPreparation(f.repo)).toBeUndefined();
+    clearSelection();
+    expect(currentPreparation(other.repo)).toBeUndefined();
   });
-  it("restores preparations and repairs activation after a committed launch interruption", async () => {
+  it("resolves a missing or archived selected run to nothing and fails closed on a corrupt manifest", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const s = session();
-    selectRun(s.pi, f.repo, f.manifest.id);
-    const prep = savePreparation(f.repo, content);
-    selectPreparation(s.pi, f.repo, prep.id);
-    expect(restoreTargets(s.pi, s.ctx, f.repo).preparation).toEqual(prep);
-    expect(currentPreparation(s.ctx, f.repo)).toEqual(prep);
-    const launched = launchPreparation(
-      f.repo,
-      prep.id,
-      briefDigest(prep),
-      options(),
-      f.manifest.baseCommit,
+    selectRun(f.repo, f.manifest.id);
+    expect(activeRun(f.repo)?.id).toBe(f.manifest.id);
+    selection.set({
+      repository: f.repo.commonDir,
+      run: "run-missing",
+      preparation: null,
+    });
+    expect(activeRun(f.repo)).toBeUndefined();
+    selectRun(f.repo, f.manifest.id);
+    archiveRun(f.manifest);
+    expect(activeRun(f.repo)).toBeUndefined();
+    expect(() => selectRun(f.repo, f.manifest.id)).toThrow("archived");
+
+    const g = await fixture();
+    cleanups.push(g.bare.cleanup);
+    selectRun(g.repo, g.manifest.id);
+    const reservation = path.join(
+      briefDir(g.repo, g.manifest.brief.id),
+      "reservation.json",
     );
-    expect(restoreTargets(s.pi, s.ctx, f.repo).active?.id).toBe(launched.id);
-    expect(currentPreparation(s.ctx, f.repo)).toBeUndefined();
+    const saved = JSON.parse(fs.readFileSync(reservation, "utf8"));
+    fs.writeFileSync(
+      reservation,
+      JSON.stringify({
+        ...saved,
+        options: { ...saved.options, concurrency: 1 },
+      }),
+    );
+    expect(() => activeRun(g.repo)).toThrow("launch artifact changed");
   });
   it("lists all outcomes, favors attention, disambiguates titles, and excludes preparations and briefs", async () => {
     const f = await fixture();
@@ -125,43 +125,6 @@ describe("session selection, archive and footer", () => {
     expect(briefs(f.repo)).toHaveLength(2);
     expect(archived(f.manifest)).toBe(false);
     expect(manifests(f.repo)).toHaveLength(2);
-  });
-  it("condenses the executing run into a short footer indicator", () => {
-    const state = (patch: object) =>
-      ({
-        phase: "Setup",
-        items: [],
-        resolutions: [],
-        cancellation: "none",
-        ...patch,
-      }) as unknown as Parameters<typeof runIndicator>[0];
-    expect(runIndicator(state({ phase: "Specification" }), 0)).toBe(
-      "⠋ orca spec",
-    );
-    expect(runIndicator(state({ phase: "Planning" }), 1)).toBe("⠙ orca plan");
-    expect(runIndicator(state({ phase: "Setup" }), 10)).toBe("⠋ orca setup");
-    expect(
-      runIndicator(
-        state({
-          phase: "Implementation",
-          items: [{ stage: "succeeded" }, { stage: "implement" }],
-        }),
-        0,
-      ),
-    ).toBe("⠋ orca build 1/2");
-    expect(
-      runIndicator(
-        state({
-          phase: "Planning",
-          resolutions: [{}],
-          cancellation: "cancelling",
-        }),
-        0,
-      ),
-    ).toBe("! orca needs you");
-    expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
-      "✕ orca cancelling",
-    );
   });
   it("requires established drain and no unresolved owners, and prevents archived execution", async () => {
     const f = await fixture();

@@ -36,7 +36,7 @@ import {
   runChoices,
   selectPreparation,
   selectRun,
-} from "./session.ts";
+} from "./selection.ts";
 import {
   archived,
   archiveRun,
@@ -172,7 +172,7 @@ export function createOrcaCommand(
             doubtRule: "prefer-smaller-scope",
             checkpoint: "straight-through",
           });
-          selectPreparation(pi, repo, preparation.id);
+          selectPreparation(repo, preparation.id);
           loadContext(
             ctx,
             repo,
@@ -192,7 +192,7 @@ export function createOrcaCommand(
           // one for the row the user chose there.
           let chosen = rest[0];
           if (chosen === undefined) {
-            const choices = runChoices(repo, activeRun(ctx, repo)?.id);
+            const choices = runChoices(repo, activeRun(repo)?.id);
             if (!choices.length) {
               ctx.ui.notify(
                 "No runs. Use /orca new <description> to start new work.",
@@ -226,7 +226,7 @@ export function createOrcaCommand(
           }
           // Selection never moves the session: the run's worktrees are
           // reached only by explicit navigation.
-          selectRun(pi, repo, manifest.id);
+          selectRun(repo, manifest.id);
           refresh(repo);
           loadContext(
             ctx,
@@ -242,7 +242,7 @@ export function createOrcaCommand(
         description: "report the active run's status",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
-          const run = activeRun(ctx, repo);
+          const run = activeRun(repo);
           if (!run) {
             ctx.ui.notify(NO_ACTIVE_RUN, "info");
             return;
@@ -269,7 +269,7 @@ export function createOrcaCommand(
         description: "discuss a specification or planning blocker in chat",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
-          const run = activeRun(ctx, repo);
+          const run = activeRun(repo);
           if (!run) {
             ctx.ui.notify(NO_ACTIVE_RUN, "info");
             return;
@@ -313,7 +313,7 @@ export function createOrcaCommand(
         description: "archive the active drained run, keeping its evidence",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
-          const run = activeRun(ctx, repo);
+          const run = activeRun(repo);
           if (!run) {
             ctx.ui.notify(NO_ACTIVE_RUN, "info");
             return;
@@ -328,7 +328,7 @@ export function createOrcaCommand(
           )
             return;
           archiveRun(loadManifest(repo, run.id));
-          selectRun(pi, repo, null);
+          selectRun(repo, null);
           refresh(repo);
           loadContext(
             ctx,

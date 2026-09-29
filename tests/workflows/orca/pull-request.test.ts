@@ -2,35 +2,25 @@ import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
-  SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Report } from "../../../src/workflows/orca/controller.ts";
 import { orcaPullRequestContext } from "../../../src/workflows/orca/pull-request.ts";
-import { selectRun } from "../../../src/workflows/orca/session.ts";
-import { writeJson } from "../../../src/workflows/orca/store.ts";
+import {
+  archiveRun,
+  briefDigest,
+  event,
+  launchPreparation,
+  savePreparation,
+  writeJson,
+} from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
-import { fixture } from "./fixture.ts";
+import { content, fixture, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
-
-/** A pi that can run git for `repository()` and record a run selection. */
-function session(cwd: string) {
-  const entries: SessionEntry[] = [];
-  const pi = {
-    ...exec,
-    appendEntry: (customType: string, data: unknown) =>
-      entries.push({ type: "custom", customType, data } as SessionEntry),
-  } as unknown as ExtensionAPI;
-  const ctx = {
-    cwd,
-    sessionManager: { getBranch: () => entries },
-  } as unknown as ExtensionContext;
-  return { pi, ctx };
-}
 
 function report(runId: string, commit: string): Report {
   return {
@@ -53,33 +43,50 @@ function report(runId: string, commit: string): Report {
 }
 
 describe("orcaPullRequestContext", () => {
-  it("renders the selected run's report for its own branch, and nothing otherwise", async () => {
+  it("renders the report of the run that targets the branch, with nothing selected", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const s = session(f.bare.main);
-    const provider = orcaPullRequestContext(s.pi);
+    const ctx = { cwd: f.bare.main } as ExtensionContext;
+    const provider = orcaPullRequestContext(exec as ExtensionAPI);
 
-    // No selection: git alone.
-    expect(await provider(s.ctx, "feature/two-files")).toBeUndefined();
-
-    // Selected, but the run has not produced a report yet.
-    selectRun(s.pi, f.repo, f.manifest.id);
-    expect(await provider(s.ctx, "feature/two-files")).toBeUndefined();
+    // The run has not produced a report yet: git alone.
+    expect(await provider(ctx, "feature/two-files")).toBeUndefined();
 
     writeJson(
       path.join(f.manifest.directory, "report.json"),
       report(f.manifest.id, f.manifest.baseCommit),
     );
-    const context = await provider(s.ctx, "feature/two-files");
+    const context = await provider(ctx, "feature/two-files");
     expect(context?.label).toBe("Orca run report for Two files");
     expect(context?.markdown).toContain("# Orca complete");
     expect(context?.markdown).toContain("R1: met — a.txt exists");
 
-    // A run for another branch says nothing about this one.
-    expect(await provider(s.ctx, "feature/other")).toBeUndefined();
+    // No run targets another branch.
+    expect(await provider(ctx, "feature/other")).toBeUndefined();
 
-    // Deselecting drops it again.
-    selectRun(s.pi, f.repo, null);
-    expect(await provider(s.ctx, "feature/two-files")).toBeUndefined();
+    // The newest reported run for the branch wins; an archived one is ignored.
+    const prep = savePreparation(f.repo, { ...content, title: "Second" });
+    const second = launchPreparation(
+      f.repo,
+      prep.id,
+      briefDigest(prep),
+      options(),
+      f.manifest.baseCommit,
+    );
+    expect((await provider(ctx, "feature/two-files"))?.label).toBe(
+      "Orca run report for Two files",
+    );
+    writeJson(
+      path.join(second.directory, "report.json"),
+      report(second.id, second.baseCommit),
+    );
+    expect((await provider(ctx, "feature/two-files"))?.label).toBe(
+      "Orca run report for Second",
+    );
+    event(second.directory, "drained", { owner: "none", result: "completed" });
+    archiveRun(second);
+    expect((await provider(ctx, "feature/two-files"))?.label).toBe(
+      "Orca run report for Two files",
+    );
   });
 });

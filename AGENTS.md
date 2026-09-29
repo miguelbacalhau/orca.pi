@@ -84,6 +84,8 @@ through a recording `pi` stub; extend it whenever a wiring line is added.
   session) inside `session_start`, never only at import scope, and never treats the store as the
   sole home of a fact. Every session replacement — `/reload`, `/new`, `/resume`, `/fork`, a
   worktree switch — re-imports the extension and recreates every store at its initial value.
+  A store may instead hold a deliberately non-durable pointer to durable facts, which its owner
+  resets in `session_start`; Orca's run and preparation selection is the example.
   Two registries are deliberate exceptions, anchored on `globalThis` so they outlive the
   re-import: the modal registry, and `core/subagents`'s live agents. The live registry holds
   process state (running children and their in-memory transcripts), not facts; the durable

@@ -47,12 +47,12 @@ import { pendingResolutions } from "./resolution.ts";
 import { validateModels, worktreeName } from "./runtime.ts";
 import {
   activeRun,
+  clearSelection,
   currentPreparation,
   requirePreparation,
-  restoreTargets,
   selectPreparation,
   selectRun,
-} from "./session.ts";
+} from "./selection.ts";
 import { readTools, stageRunner } from "./stage-runner.ts";
 import {
   atomicText,
@@ -200,7 +200,12 @@ async function preflight(
   return base;
 }
 
-/** Registers conversation targets and durable actions; execution stays in the controller. */
+/**
+ * Registers the `/orca` command and the conversation tools; execution stays in
+ * the controller. Which run and preparation the conversation targets is an
+ * in-memory selection cleared in every `session_start`; everything else is
+ * durable under `.orca/pi/`.
+ */
 export default function orcaExtension(
   pi: ExtensionAPI,
   deps: ControllerDeps = {},
@@ -208,8 +213,7 @@ export default function orcaExtension(
   const controller = new OrcaController(pi, {
     ...deps,
     onResolution: (ctx, repo, manifest) => {
-      if (activeRun(ctx, repo)?.id === manifest.id)
-        discussResolution(ctx, repo);
+      if (activeRun(repo)?.id === manifest.id) discussResolution(ctx, repo);
     },
   });
   const researchScopes = new Set<ExecutionScope>();
@@ -233,7 +237,7 @@ export default function orcaExtension(
     }
   };
   const snapshot = (ctx: ExtensionContext, repo: Repository) => {
-    const active = activeRun(ctx, repo);
+    const active = activeRun(repo);
     const configured = resolveModels(ctx, repo);
     return {
       repository: repo,
@@ -250,7 +254,7 @@ export default function orcaExtension(
               : null,
           }
         : null,
-      preparation: currentPreparation(ctx, repo) ?? null,
+      preparation: currentPreparation(repo) ?? null,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       thinking: ctx.thinkingLevel,
       defaults: {
@@ -361,7 +365,7 @@ export default function orcaExtension(
     execute: async (_id, params, signal, _update, ctx) => {
       signal?.throwIfAborted();
       const repo = await getRepo(ctx);
-      const manifest = activeRun(ctx, repo);
+      const manifest = activeRun(repo);
       if (!manifest || manifest.id !== params.runId)
         throw new Error("Run is not active. Select it with /orca list.");
       if (params.action === "continue") {
@@ -420,7 +424,7 @@ export default function orcaExtension(
     ),
     execute: async (_id, params, signal, _update, ctx) => {
       const repo = await getRepo(ctx);
-      const manifest = activeRun(ctx, repo);
+      const manifest = activeRun(repo);
       if (!manifest || manifest.id !== params.runId)
         throw new Error("Run is not active. Select it with /orca list.");
       const investigation = await investigateResolution(
@@ -456,7 +460,7 @@ export default function orcaExtension(
     execute: async (_id, params, signal, _update, ctx) => {
       signal?.throwIfAborted();
       const repo = await getRepo(ctx);
-      const manifest = activeRun(ctx, repo);
+      const manifest = activeRun(repo);
       if (!manifest || manifest.id !== params.runId)
         throw new Error("Run is not active. Select it with /orca list.");
       if (view(manifest).status === "finished")
@@ -498,7 +502,7 @@ export default function orcaExtension(
     execute: async (_id, params, signal, _update, ctx) => {
       signal?.throwIfAborted();
       const repo = await getRepo(ctx);
-      let brief = requirePreparation(ctx, repo, params.preparationId);
+      let brief = requirePreparation(repo, params.preparationId);
       if (preparationLaunch(repo, brief.id))
         throw new Error("Preparation already launched");
       if (brief.research)
@@ -619,7 +623,7 @@ export default function orcaExtension(
     ),
     execute: async (_id, params, _signal, _update, ctx) => {
       const repo = await getRepo(ctx);
-      requirePreparation(ctx, repo, params.preparationId);
+      requirePreparation(repo, params.preparationId);
       const preparation = savePreparation(repo, params.content, {
         id: params.preparationId,
         revision: params.revision,
@@ -655,17 +659,17 @@ export default function orcaExtension(
           digest(previous.options) !== digest(params.options)
         )
           throw new Error("Launch approval changed");
-        const preparation = currentPreparation(ctx, repo);
+        const preparation = currentPreparation(repo);
         if (
           preparation?.id !== params.preparationId &&
-          activeRun(ctx, repo)?.id !== previous.id
+          activeRun(repo)?.id !== previous.id
         )
           throw new Error(
-            "Launch is not the current conversation target. Use /orca list.",
+            "Launch is not selected in this session; use /orca list.",
           );
-        selectRun(pi, repo, previous.id);
+        selectRun(repo, previous.id);
         if (preparation?.id === params.preparationId)
-          selectPreparation(pi, repo, null);
+          selectPreparation(repo, null);
         refresh(repo);
         return result(
           {
@@ -676,7 +680,7 @@ export default function orcaExtension(
           "Orca run already created · ask to continue if interrupted",
         );
       }
-      const preparation = requirePreparation(ctx, repo, params.preparationId);
+      const preparation = requirePreparation(repo, params.preparationId);
       if (preparation.revision !== params.revision)
         throw new Error("Preparation revision changed");
       if (!preparation.research)
@@ -710,7 +714,7 @@ export default function orcaExtension(
           { status: "preparation", reason: "Human declined" },
           "Launch declined · preparation remains unfinished",
         );
-      requirePreparation(ctx, repo, params.preparationId);
+      requirePreparation(repo, params.preparationId);
       const manifest = launchPreparation(
         repo,
         preparation.id,
@@ -718,8 +722,8 @@ export default function orcaExtension(
         params.options,
         baseCommit,
       );
-      selectRun(pi, repo, manifest.id);
-      selectPreparation(pi, repo, null);
+      selectRun(repo, manifest.id);
+      selectPreparation(repo, null);
       refresh(repo);
       try {
         controller.start(ctx, repo, manifest);
@@ -744,20 +748,13 @@ export default function orcaExtension(
     if (refreshTimer) clearInterval(refreshTimer);
     currentRepo = undefined;
     currentCtx = ctx;
+    // Selection lives as long as this session instance: nothing is restored.
+    clearSelection();
     progress.set([]);
     ctx.ui.setStatus("orca", undefined);
     try {
       const repo = await getRepo(ctx);
-      const restored = restoreTargets(pi, ctx, repo);
       refresh(repo);
-      if (restored.active || restored.preparation)
-        loadContext(
-          ctx,
-          repo,
-          "Orca context restored. No execution authorized by restoration.",
-          false,
-          "Orca context restored",
-        );
       let unavailable = false;
       refreshTimer = setInterval(() => {
         try {

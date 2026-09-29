@@ -3,7 +3,10 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ManualRecovery } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
-import { OrcaController } from "../../../src/workflows/orca/controller.ts";
+import {
+  OrcaController,
+  runIndicator,
+} from "../../../src/workflows/orca/controller.ts";
 import { Runtime, worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import {
   events,
@@ -737,4 +740,43 @@ describe("worktree provisioning", () => {
     );
     expect(base.slice(1).every((line) => line === "")).toBe(true);
   }, 60000);
+});
+describe("footer indicator", () => {
+  it("condenses the executing run into a short footer indicator", () => {
+    const state = (patch: object) =>
+      ({
+        phase: "Setup",
+        items: [],
+        resolutions: [],
+        cancellation: "none",
+        ...patch,
+      }) as unknown as Parameters<typeof runIndicator>[0];
+    expect(runIndicator(state({ phase: "Specification" }), 0)).toBe(
+      "⠋ orca spec",
+    );
+    expect(runIndicator(state({ phase: "Planning" }), 1)).toBe("⠙ orca plan");
+    expect(runIndicator(state({ phase: "Setup" }), 10)).toBe("⠋ orca setup");
+    expect(
+      runIndicator(
+        state({
+          phase: "Implementation",
+          items: [{ stage: "succeeded" }, { stage: "implement" }],
+        }),
+        0,
+      ),
+    ).toBe("⠋ orca build 1/2");
+    expect(
+      runIndicator(
+        state({
+          phase: "Planning",
+          resolutions: [{}],
+          cancellation: "cancelling",
+        }),
+        0,
+      ),
+    ).toBe("! orca needs you");
+    expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
+      "✕ orca cancelling",
+    );
+  });
 });

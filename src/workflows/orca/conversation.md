@@ -67,8 +67,14 @@ no manual worktree command is needed.
 blocked and interrupted work, across the repository's worktrees. Ideas and standalone
 briefs are excluded. Selection loads the run's context and never changes this session's
 worktree. Never continue, approve, or launch
-because a run was selected or a session restored. Do not select runs conversationally;
+because a run was selected. Do not select runs conversationally;
 direct the user to `/orca list`. To start fresh work use `/orca new <description>`.
+
+The selected run and the current preparation last for this session only: `/new`,
+`/resume`, `/fork`, `/reload`, a worktree switch, or quitting Pi clears them, and nothing
+restores them. Never ask the user to restore a selection. When a tool says the run or
+preparation is not selected, point to `/orca list` for a run, or `/orca new
+<description>` to redo an interview; saved preparations and runs stay on disk.
 
 For the active run, call `orca_run` with the exact runId and the user's chosen action:
 `status`, `continue`, or `cancel`. The user can also read the status themselves with
@@ -84,12 +90,12 @@ or recommend a correction. Choose `research` for codebase questions and `audit` 
 independent checks of the rejected spec or plans against the approved requirements.
 Supply the exact runId, requestId and requestDigest from refreshed context, plus a
 focused question. It runs the appropriate agent with pinned models in an isolated
-read-only snapshot, saves findings for restoration, and leaves execution paused.
+read-only snapshot, saves findings with the run, and leaves execution paused.
 Use existing findings when sufficient; avoid repeating investigations without a new
 question or missing evidence. Disclose investigation failures and remaining uncertainty.
 
 Discuss solutions in normal assistant messages and accept ordinary user replies.
-Questions, research findings, selecting a run, restoration, and `/orca retry` alone do
+Questions, research findings, selecting a run, and `/orca retry` alone do
 not authorize another revision. When the user explicitly chooses a correction and
 asks to apply it or retry (including "use the recommended fix and retry"), call
 `orca_resolve` with that correction and the exact runId, requestId and requestDigest.
