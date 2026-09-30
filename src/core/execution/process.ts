@@ -3,26 +3,78 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ManualRecovery } from "./recovery.ts";
 import type { ExecutionScope } from "./scope.ts";
 
-/** POSIX registration gate. EOF before 'go' means the parent died: execute nothing. */
+/**
+ * The POSIX gate every owned child runs behind. EOF before `go` means the
+ * parent died before registration: execute nothing (status 125). After `go`,
+ * stdin stays open as the parent's lifeline: a watchdog reads it, and on EOF
+ * (the parent died) sends TERM to the whole group, then KILL five seconds
+ * later, from a subshell the gate cannot cancel. The command itself reads
+ * EOF from /dev/null at once. The TERM trap keeps a group TERM from killing
+ * the gate before its command; the wait re-runs only after a trap, so it
+ * never waits on a reused pid.
+ */
+const GATE = `trap 'term=1' TERM
+IFS= read -r permit && [ "$permit" = go ] || exit 125
+exec 3<&0
+"$@" </dev/null 3<&- &
+child=$!
+( trap '' TERM
+  while IFS= read -r _ <&3; do :; done
+  ( kill -TERM 0; sleep 5; kill -KILL 0 ) & ) </dev/null >/dev/null 2>&1 &
+watch=$!
+exec 3<&-
+while :; do term=; wait "$child"; rc=$?; [ -z "$term" ] && break; done
+kill -KILL "$watch" 2>/dev/null
+wait "$watch" 2>/dev/null
+exit "$rc"`;
+
+/** `/bin/sh` arguments that run `command args` behind the gate. */
 export function gatedCommand(command: string, args: string[]): string[] {
-  return [
-    "-c",
-    'IFS= read -r permit && [ "$permit" = go ] || exit 125; exec "$@"',
-    "orca-child",
-    command,
-    ...args,
-  ];
+  return ["-c", GATE, "orca-child", command, ...args];
 }
 
-export function assertProcessGroupStopped(pid: number | undefined): void {
-  if (pid === undefined) return;
+/**
+ * Signals group `pid`, ignoring a group that is gone (`ESRCH`) or holds only
+ * zombies (`EPERM` on macOS). Returns whether the signal was sent.
+ */
+export function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
   try {
-    process.kill(-pid, 0);
+    process.kill(-pid, signal);
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH" || code === "EPERM") return false;
     throw error;
   }
-  throw new ManualRecovery(`child process group ${pid} still exists`);
+}
+
+const STOPPED_RETRY_MS = 50;
+const STOPPED_WAIT_MS = 1000;
+
+/**
+ * Resolves once group `pid` is gone. On macOS a group of zombies reports
+ * `EPERM` until they are reparented, so `EPERM` is retried for a second
+ * before it, or a live group, becomes `ManualRecovery`.
+ */
+export async function assertProcessGroupStopped(
+  pid: number | undefined,
+): Promise<void> {
+  if (pid === undefined) return;
+  const deadline = Date.now() + STOPPED_WAIT_MS;
+  for (;;) {
+    try {
+      process.kill(-pid, 0);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return;
+      if (code !== "EPERM") throw error;
+      if (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, STOPPED_RETRY_MS));
+        continue;
+      }
+    }
+    throw new ManualRecovery(`child process group ${pid} still exists`);
+  }
 }
 
 /** Owned children must not daemonize or escape their process group. */
@@ -57,8 +109,16 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
         child.on("error", (error) => {
           failure = error;
         });
+        // Nothing the command started may outlive it, and a leftover holding
+        // the pipes open would hold `close` back.
+        child.on("exit", () => {
+          if (child.pid) signalGroup(child.pid, "SIGKILL");
+        });
         child.on("close", (code) => {
           exited = true;
+          if (child.pid) signalGroup(child.pid, "SIGKILL");
+          // The group is gone, so the lifeline closes without waking a watchdog.
+          child.stdin.destroy();
           resolve(code ?? 1);
         });
       });
@@ -98,13 +158,15 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
             kill,
             drain: async () => {
               await done;
-              assertProcessGroupStopped(child.pid);
+              await assertProcessGroupStopped(child.pid);
             },
           },
         );
         signal.throwIfAborted();
         permitted = true;
-        child.stdin.end("go\n");
+        // Never end stdin while the child lives: EOF would start the gate's
+        // escalation.
+        child.stdin.write("go\n");
         const code = await done;
         if (failure) throw failure;
         return { stdout, stderr, code, killed };

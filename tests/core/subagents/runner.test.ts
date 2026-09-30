@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type TSchema, Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExecutionScope } from "../../../src/core/execution/api.ts";
 import { createTranscriber } from "../../../src/core/subagents/events.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type SpawnChildOptions,
   type SpawnedChild,
 } from "../../../src/core/subagents/runner.ts";
+import { withExecutionScope } from "../../../src/core/subagents/scope.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
@@ -852,6 +854,63 @@ describe("explicit stage storage and child capabilities", () => {
     expect(fs.existsSync(path.join(f.parentCwd, ".pi"))).toBe(false);
     f.child.emitClose(0);
     await f.handle.wait();
+  });
+});
+
+/** The lifeline a gated child reads: every write, and whether it was ended. */
+class FakeStdin extends EventEmitter {
+  writes: string[] = [];
+  ended = false;
+  destroyed = false;
+  write(data: string): boolean {
+    this.writes.push(data);
+    return true;
+  }
+  end(data: string): void {
+    if (data) this.writes.push(data);
+    this.ended = true;
+  }
+  destroy(): this {
+    this.destroyed = true;
+    return this;
+  }
+}
+
+describe("gated children", () => {
+  /** A child behind the gate, with no pid so no real group is ever signalled. */
+  function gated() {
+    const child = new FakeChild();
+    child.pid = undefined;
+    const stdin = new FakeStdin();
+    Object.assign(child, { stdin });
+    const scope = new ExecutionScope();
+    const f = withExecutionScope(scope, () => run({}, child));
+    return { ...f, stdin, scope };
+  }
+
+  it("spawns through the gate and completes while its stdin stays open", async () => {
+    const f = gated();
+    expect(f.call.command).toBe("/bin/sh");
+    expect(f.call.options.detached).toBe(true);
+    expect(f.stdin.writes).toEqual(["go\n"]);
+    expect(f.stdin.ended).toBe(false);
+    f.child.emitSpawn();
+    f.child.emitStdout(`${assistantEvent("done")}\n`);
+    f.child.emitClose(0);
+    expect((await f.handle.wait()).status).toBe("completed");
+    expect(f.stdin.ended).toBe(false);
+    f.scope.close();
+    await f.scope.drain();
+  });
+
+  it("reports a signalled child as aborted", async () => {
+    const f = gated();
+    f.child.emitSpawn();
+    f.handle.kill();
+    expect(f.child.signals).toEqual(["SIGTERM"]);
+    // The gate reports its command's signal as 128+N.
+    f.child.emitClose(143);
+    expect((await f.handle.wait()).status).toBe("aborted");
   });
 });
 

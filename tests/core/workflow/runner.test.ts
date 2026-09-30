@@ -37,7 +37,7 @@ const spawnedChildren = vi.hoisted(() => [] as FakeChild[]);
 class FakeChild {
   pid: number | undefined = undefined;
   killed = false;
-  stdin = { end: () => {}, on: () => {} };
+  stdin = { write: () => true, end: () => {}, destroy: () => {}, on: () => {} };
   stdout = new EventEmitter();
   stderr = new EventEmitter();
   signals: string[] = [];
@@ -91,7 +91,7 @@ vi.mock("../../../src/core/execution/process.ts", async (importOriginal) => {
         currentExecCalls.push({ command, args, cwd: options?.cwd });
         return { stdout: "ok\n", stderr: "", code: 0, killed: false };
       },
-    assertProcessGroupStopped: () => {},
+    assertProcessGroupStopped: async () => {},
   };
 });
 let currentExecCalls: Harness["execCalls"] = [];

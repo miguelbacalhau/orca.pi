@@ -149,6 +149,35 @@ describe("runSetup", () => {
     await until(() => !alive(leftover), "the leftover to die");
   });
 
+  it("registers the group through onSpawn before the script runs", async () => {
+    const { root, worktree } = plainRoot();
+    const marker = path.join(root, "ran");
+    script(root, `: > "${marker}"`);
+    const seen: boolean[] = [];
+    const run = await runSetup(root, worktree, "created", {
+      onSpawn: () => {
+        seen.push(fs.existsSync(marker));
+      },
+    });
+    expect(run.outcome).toBe("ok");
+    expect(seen).toEqual([false]);
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
+  it("never runs the script when onSpawn throws, and rejects with its error", async () => {
+    const { root, worktree } = plainRoot();
+    const marker = path.join(root, "ran");
+    script(root, `: > "${marker}"`);
+    await expect(
+      runSetup(root, worktree, "created", {
+        onSpawn: () => {
+          throw new Error("registration failed");
+        },
+      }),
+    ).rejects.toThrow("registration failed");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it("on abort, kills the whole process group and rejects", async () => {
     // The timeout takes the same path: both call the envelope's terminate.
     const { root, worktree } = plainRoot();

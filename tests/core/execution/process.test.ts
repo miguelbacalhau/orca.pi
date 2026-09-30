@@ -1,0 +1,250 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ExecutionScope,
+  gatedCommand,
+  scopedExec,
+} from "../../../src/core/execution/api.ts";
+
+const directories: string[] = [];
+function temp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-process-"));
+  directories.push(dir);
+  return dir;
+}
+const leftovers: number[] = [];
+afterEach(() => {
+  for (const pid of leftovers.splice(0)) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+  for (const dir of directories.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Whether group `pid` still exists; a group of zombies (EPERM) counts as gone. */
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ESRCH" && code !== "EPERM";
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pidFrom(file: string): Promise<number> {
+  await vi.waitFor(
+    () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
+    { timeout: 5000, interval: 10 },
+  );
+  return Number(fs.readFileSync(file, "utf8"));
+}
+
+interface Gated {
+  child: ChildProcess;
+  closed: Promise<{ code: number | null; at: number }>;
+}
+
+/** Spawns `command args` behind the gate the way owners do, without a permit yet. */
+function gate(shell: string, command: string, args: string[]): Gated {
+  const child = spawn(shell, gatedCommand(command, args), {
+    detached: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdin?.on("error", () => {});
+  if (child.pid) leftovers.push(child.pid);
+  const closed = new Promise<{ code: number | null; at: number }>((resolve) =>
+    child.on("close", (code) => resolve({ code, at: Date.now() })),
+  );
+  return { child, closed };
+}
+
+const shells = [
+  "/bin/sh",
+  ...(fs.existsSync("/bin/dash") ? ["/bin/dash"] : []),
+];
+
+for (const shell of shells) {
+  describe(`the gate on ${shell}`, () => {
+    it("propagates the command's status, and a refused gate gives 125", async () => {
+      const ran = gate(shell, "/bin/sh", ["-c", "exit 7"]);
+      ran.child.stdin?.write("go\n");
+      expect((await ran.closed).code).toBe(7);
+      ran.child.stdin?.destroy();
+
+      const file = path.join(temp(), "effect");
+      const refused = gate(shell, "/bin/sh", [
+        "-c",
+        'echo effect > "$1"',
+        "sh",
+        file,
+      ]);
+      refused.child.stdin?.end();
+      expect((await refused.closed).code).toBe(125);
+      expect(fs.existsSync(file)).toBe(false);
+    });
+
+    it("closes promptly after the command exits, with the group gone", async () => {
+      const marker = path.join(temp(), "exited");
+      const ran = gate(shell, "/bin/sh", [
+        "-c",
+        'sleep 0.3; : > "$1"',
+        "sh",
+        marker,
+      ]);
+      ran.child.stdin?.write("go\n");
+      const { code, at } = await ran.closed;
+      expect(code).toBe(0);
+      expect(at - fs.statSync(marker).mtimeMs).toBeLessThan(200);
+      const pid = ran.child.pid as number;
+      await vi.waitFor(() => expect(groupAlive(pid)).toBe(false), {
+        timeout: 200,
+        interval: 10,
+      });
+      ran.child.stdin?.destroy();
+    });
+
+    it("gives stdin EOF to the command at once", async () => {
+      const ran = gate(shell, "/bin/sh", ["-c", "cat; exit 3"]);
+      ran.child.stdin?.write("go\n");
+      expect((await ran.closed).code).toBe(3);
+      ran.child.stdin?.destroy();
+    });
+
+    it("reports a TERM-trapping command's own status", async () => {
+      const ready = path.join(temp(), "ready");
+      const ran = gate(shell, "/bin/sh", [
+        "-c",
+        'trap "exit 9" TERM; echo $$ > "$1"; while :; do sleep 0.05; done',
+        "sh",
+        ready,
+      ]);
+      ran.child.stdin?.write("go\n");
+      await pidFrom(ready);
+      process.kill(-(ran.child.pid as number), "SIGTERM");
+      expect((await ran.closed).code).toBe(9);
+      ran.child.stdin?.destroy();
+    });
+  });
+}
+
+describe("scopedExec", () => {
+  it("leaves no TERM-ignoring grandchild once a cancelled drain resolves", async () => {
+    const pidFile = path.join(temp(), "grandchild.pid");
+    const scope = new ExecutionScope();
+    const pending = scopedExec(scope)("/bin/sh", [
+      "-c",
+      `(trap '' TERM; exec sleep 30) & echo $! > "${pidFile}"; wait`,
+    ]);
+    const grandchild = await pidFrom(pidFile);
+    leftovers.push(grandchild);
+    scope.cancel();
+    expect((await pending).killed).toBe(true);
+    scope.close();
+    await scope.drain();
+    expect(alive(grandchild)).toBe(false);
+  });
+
+  it("kills what a command left running once it exits", async () => {
+    const pidFile = path.join(temp(), "leftover.pid");
+    const scope = new ExecutionScope();
+    const result = await scopedExec(scope)("/bin/sh", [
+      "-c",
+      `(trap '' TERM; exec sleep 30) & echo $! > "${pidFile}"`,
+    ]);
+    expect(result.code).toBe(0);
+    const leftover = await pidFrom(pidFile);
+    leftovers.push(leftover);
+    scope.close();
+    await scope.drain();
+    await vi.waitFor(() => expect(alive(leftover)).toBe(false), {
+      timeout: 1000,
+      interval: 10,
+    });
+  });
+});
+
+it("an owner's SIGKILL stops every gated group within 6 s, and nothing else", async () => {
+  const dir = temp();
+  const module = path.resolve("src/core/execution/api.ts");
+  const pids = path.join(dir, "pids");
+  const script = `import { spawn } from "node:child_process";
+    import * as fs from "node:fs";
+    import { gatedCommand } from ${JSON.stringify(module)};
+    const lines = [];
+    for (let i = 0; i < 3; i++) {
+      const ready = ${JSON.stringify(dir)} + "/ready-" + i;
+      const child = spawn("/bin/sh", gatedCommand("/bin/sh", ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; wait", "sh", ready]), { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+      child.stdin.write("go\\n");
+      lines.push("gate " + child.pid + " " + ready);
+    }
+    const free = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    free.unref();
+    lines.push("free " + free.pid);
+    fs.writeFileSync(${JSON.stringify(pids)}, lines.join("\\n") + "\\n");
+    setInterval(() => {}, 1000);`;
+  const owner = spawn("bun", ["-e", script], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const closed = new Promise<void>((resolve) =>
+    owner.on("close", () => resolve()),
+  );
+  let free: number | undefined;
+  const gates: number[] = [];
+  try {
+    // Starting bun and importing the module can take seconds on a loaded machine.
+    await vi.waitFor(
+      () =>
+        expect(
+          fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
+        ).toBe(true),
+      { timeout: 15_000, interval: 50 },
+    );
+    const lines = fs.readFileSync(pids, "utf8").trim().split("\n");
+    const grandchildren: number[] = [];
+    for (const line of lines) {
+      const [kind, pid, ready] = line.split(" ");
+      if (kind === "free") free = Number(pid);
+      else {
+        gates.push(Number(pid));
+        leftovers.push(Number(pid));
+        const grandchild = await pidFrom(ready);
+        leftovers.push(grandchild);
+        grandchildren.push(grandchild);
+      }
+    }
+    owner.kill("SIGKILL");
+    await closed;
+    const killed = Date.now();
+    await vi.waitFor(
+      () => {
+        for (const pid of gates) expect(groupAlive(pid)).toBe(false);
+        for (const pid of grandchildren) expect(alive(pid)).toBe(false);
+      },
+      { timeout: 6000, interval: 50 },
+    );
+    expect(Date.now() - killed).toBeLessThan(6000);
+    expect(free && alive(free)).toBe(true);
+  } finally {
+    owner.kill("SIGKILL");
+    await closed;
+    if (free) process.kill(free, "SIGKILL");
+  }
+}, 30_000);

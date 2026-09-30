@@ -113,7 +113,7 @@ describe("execution ownership", () => {
   });
 });
 
-it("a surviving child blocks takeover after its owner process crashes", async () => {
+it("an owned child dies within 6 s of its owner process's SIGKILL", async () => {
   const dir = temp();
   const lock = path.join(dir, "owner");
   const marker = path.join(dir, "started");
@@ -121,7 +121,7 @@ it("a surviving child blocks takeover after its owner process crashes", async ()
   const script = `import { acquireOwnership, ExecutionScope, scopedExec } from ${JSON.stringify(module)};
     const owner = acquireOwnership(${JSON.stringify(lock)});
     const scope = new ExecutionScope(owner);
-    await scopedExec(scope)('/bin/sh', ['-c', 'echo started > "$1"; exec sleep 30', 'sh', ${JSON.stringify(marker)}]);`;
+    await scopedExec(scope)('/bin/sh', ['-c', 'trap "" TERM; echo $$ > "$1"; exec sleep 30', 'sh', ${JSON.stringify(marker)}]);`;
   const ownerProcess = spawn("bun", ["-e", script], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -131,24 +131,23 @@ it("a surviving child blocks takeover after its owner process crashes", async ()
   let childPid: number | undefined;
   try {
     // Starting bun and importing the module can take seconds on a loaded machine.
-    await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true), {
-      timeout: 15_000,
-      interval: 50,
-    });
-    const records = fs
-      .readFileSync(path.join(lock, "owner.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    childPid = records.find((record) => record.type === "child").pid;
+    await vi.waitFor(
+      () => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n$/),
+      { timeout: 15_000, interval: 50 },
+    );
+    childPid = Number(fs.readFileSync(marker, "utf8"));
     ownerProcess.kill("SIGKILL");
     await closed;
-    expect(childPid).toBeTypeOf("number");
-    expect(() => process.kill(childPid as number, 0)).not.toThrow();
-    expect(() => acquireOwnership(lock)).toThrow("manual recovery");
+    const pid = childPid;
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), {
+      timeout: 6000,
+      interval: 50,
+    });
   } finally {
     ownerProcess.kill("SIGKILL");
     await closed;
-    if (childPid) process.kill(-childPid, "SIGKILL");
+    try {
+      if (childPid) process.kill(childPid, "SIGKILL");
+    } catch {}
   }
 }, 30_000);

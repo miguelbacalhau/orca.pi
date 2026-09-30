@@ -4,7 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Static, TSchema } from "typebox";
-import { assertProcessGroupStopped, gatedCommand } from "../execution/api.ts";
+import {
+  assertProcessGroupStopped,
+  gatedCommand,
+  signalGroup,
+} from "../execution/api.ts";
 import { createJsonlReader, createTranscriber } from "./events.ts";
 import {
   addLiveAgent,
@@ -41,7 +45,9 @@ export interface SpawnedChild {
   pid?: number | undefined;
   killed: boolean;
   stdin?: {
+    write(data: string): unknown;
     end(data: string): void;
+    destroy(): unknown;
     on(event: string, listener: () => void): unknown;
   } | null;
   stdout: NodeJS.EventEmitter | null;
@@ -434,7 +440,18 @@ export function runSubagent(
     });
   }
 
+  // Nothing the gated command started may outlive it, a TERM-ignoring
+  // grandchild included, and a leftover holding the pipes open would hold
+  // `close` back. Once the group is gone the lifeline closes without waking
+  // the gate's watchdog.
+  child.on("exit", () => {
+    if (scope?.execution && child.pid) signalGroup(child.pid, "SIGKILL");
+  });
   child.on("close", (code: number | null) => {
+    if (scope?.execution && child.pid) {
+      signalGroup(child.pid, "SIGKILL");
+      child.stdin?.destroy();
+    }
     if (killRequested) {
       settle("aborted", code);
       return;
@@ -525,7 +542,9 @@ export function runSubagent(
         kill,
         drain: async () => {
           await closed;
-          assertProcessGroupStopped(scope?.execution ? child.pid : undefined);
+          await assertProcessGroupStopped(
+            scope?.execution ? child.pid : undefined,
+          );
         },
       },
     );
@@ -536,7 +555,9 @@ export function runSubagent(
       scope.execution.assertOpen();
       if (!child.stdin) throw new Error("registration gate has no stdin");
       permitted = true;
-      child.stdin.end("go\n");
+      // Never end stdin while the child lives: EOF would start the gate's
+      // escalation.
+      child.stdin.write("go\n");
     }
   } catch (error) {
     kill();

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { gatedCommand, signalGroup } from "../execution/api.ts";
 import type { Exec } from "../worktree/api.ts";
 
 /**
@@ -101,8 +102,10 @@ export interface EnvelopeOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   /**
-   * Called once the process group exists, so an owner can register it for
-   * crash recovery and drain. `exited` resolves once the group is gone.
+   * Called once the process group exists and before the script may run, so
+   * an owner can register it for drain. A throw stops the script from ever
+   * running and rejects the envelope. `exited` resolves once the group is
+   * gone.
    */
   onSpawn?: (child: {
     pid: number;
@@ -134,18 +137,10 @@ function tailBuffer() {
   };
 }
 
-/** Signals the whole process group `pid` leads; a vanished group is not an error. */
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-}
-
 /**
- * Runs `bash <args>` in its own process group with stdin closed and both
- * streams captured. At the cap the whole group gets TERM, then KILL five
+ * Runs `bash <args>` in its own process group, behind the execution gate,
+ * with stdin closed and both streams captured. The gate's lifeline makes the
+ * group die with this process. At the cap the whole group gets TERM, then KILL five
  * seconds later, so a grandchild (a pnpm under a make under the script)
  * dies too; abort does the same. When the leader exits, whatever it left
  * running in its group is killed: the contract forbids servers and
@@ -162,23 +157,25 @@ export function runEnvelope(
       reject(options.signal.reason);
       return;
     }
-    const child = spawn("bash", args, {
+    const child = spawn("/bin/sh", gatedCommand("bash", args), {
       cwd: options.cwd,
       env: { ...process.env, ...options.env },
       detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    child.stdin.on("error", () => {});
     const output = tailBuffer();
     child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => output.push(chunk));
     let timedOut = false;
     let settled = false;
+    let refusal: { error: unknown } | undefined;
     let grace: ReturnType<typeof setTimeout> | undefined;
     const terminate = () => {
       if (child.pid === undefined || child.exitCode !== null) return;
-      killGroup(child.pid, "SIGTERM");
+      signalGroup(child.pid, "SIGTERM");
       grace ??= setTimeout(() => {
-        if (child.pid !== undefined) killGroup(child.pid, "SIGKILL");
+        if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
       }, KILL_GRACE_MS);
     };
     const timer = setTimeout(() => {
@@ -193,7 +190,7 @@ export function runEnvelope(
     });
     child.on("exit", () => {
       // The leader is gone; nothing it started may outlive it.
-      if (child.pid !== undefined) killGroup(child.pid, "SIGKILL");
+      if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
     });
     child.on("error", (error) => {
       if (settled) return;
@@ -205,12 +202,18 @@ export function runEnvelope(
       reject(error);
     });
     child.on("close", (code, signal) => {
+      // The lifeline closes only once the group is gone.
+      child.stdin.destroy();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (grace) clearTimeout(grace);
       options.signal?.removeEventListener("abort", onAbort);
       markExited();
+      if (refusal) {
+        reject(refusal.error);
+        return;
+      }
       if (options.signal?.aborted) {
         reject(options.signal.reason);
         return;
@@ -225,8 +228,16 @@ export function runEnvelope(
       });
     });
     if (child.pid !== undefined) {
-      options.onSpawn?.({ pid: child.pid, kill: terminate, exited });
+      try {
+        options.onSpawn?.({ pid: child.pid, kill: terminate, exited });
+      } catch (error) {
+        // EOF before `go`: the gate exits without running the script.
+        refusal = { error };
+        child.stdin.end();
+        return;
+      }
     }
+    child.stdin.write("go\n");
   });
 }
 

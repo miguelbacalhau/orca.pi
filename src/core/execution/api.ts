@@ -37,6 +37,7 @@ export {
   assertProcessGroupStopped,
   gatedCommand,
   scopedExec,
+  signalGroup,
 } from "./process.ts";
 export { ManualRecovery } from "./recovery.ts";
 export type { OwnedChild } from "./scope.ts";
