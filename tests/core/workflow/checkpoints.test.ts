@@ -162,7 +162,7 @@ describe("checkpointed steps", () => {
     ).rejects.toThrow("disk full");
     expect(effect).not.toHaveBeenCalled();
   });
-  it("separates a truncated tail from corrupt complete records and validates saved schemas", async () => {
+  it("separates a torn tail from corrupt complete records and validates saved schemas", async () => {
     const file = path.join(temp(), "journal.jsonl");
     const record = {
       id: definition.id,
@@ -171,12 +171,20 @@ describe("checkpointed steps", () => {
       attempt: 1,
       status: "completed",
       output: 8,
-    };
+    } as Checkpoint;
     fs.writeFileSync(file, `${JSON.stringify(record)}\n{"id":`);
     const store = journalCheckpointStore(file);
     const step = createStepRunner(new ExecutionScope(), store);
     expect(await step(definition, { n: 1 }, async () => 0)).toBe(8);
-    expect(fs.existsSync(`${file}.truncated`)).toBe(true);
+    // Reading leaves the tail; the next write keeps it aside and cuts it off.
+    expect(fs.readFileSync(file, "utf8").endsWith('{"id":')).toBe(true);
+    store.write({ ...record, id: "other" });
+    expect(store.read()).toEqual([record, { ...record, id: "other" }]);
+    const kept = fs
+      .readdirSync(path.dirname(file))
+      .filter((name) => name !== "journal.jsonl");
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/^journal\.jsonl\.torn-/);
     fs.writeFileSync(file, "bad\n");
     expect(() => store.read()).toThrow("corrupt journal");
     expect(() => harness([{} as Checkpoint])).toThrow("malformed");

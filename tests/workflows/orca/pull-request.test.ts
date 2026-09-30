@@ -119,7 +119,7 @@ describe("orcaPullRequestContext", () => {
       path.join(second.directory, "report.json"),
       report(second.id, second.baseCommit),
     );
-    fs.writeFileSync(path.join(second.directory, "events.jsonl"), "{");
+    fs.writeFileSync(path.join(second.directory, "events.jsonl"), "{\n");
     expect((await provider(ctx, "feature/two-files"))?.label).toBe(
       "Orca run report for Two files",
     );

@@ -11,21 +11,8 @@ export function journalCheckpointStore(
   return {
     read() {
       if (!fs.existsSync(file)) return [];
-      const { records, truncated } = readDurableLines(file);
-      if (truncated) {
-        // The incomplete append was never acknowledged. Keep its bytes for diagnosis
-        // and continue in a repaired file while holding exclusive lineage ownership.
-        fs.copyFileSync(file, `${file}.truncated`);
-        const fd = fs.openSync(file, "r+");
-        try {
-          const text = fs.readFileSync(file);
-          fs.ftruncateSync(fd, text.lastIndexOf(10) + 1);
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
-        }
-      }
-      return records;
+      // A torn tail was never acknowledged; the next write cuts it off.
+      return readDurableLines(file).records;
     },
     write(checkpoint) {
       durableAppend(file, checkpoint);

@@ -390,11 +390,13 @@ let linesParsed = 0;
 export function journalLinesParsed(): number {
   return linesParsed;
 }
-/** Parses complete lines, numbering them from `first` for the error. */
+/**
+ * Parses complete lines, numbering them from `first` for the error. A torn
+ * tail was never acknowledged, so it is left out; the next append cuts it.
+ */
 function parseLines(file: string, text: string, first: number): OrcaEvent[] {
   const lines = text.split("\n");
-  if (lines.pop() !== "")
-    throw new Error(`Truncated Orca journal ${file}; manual recovery required`);
+  lines.pop();
   return lines.map((line, index) => {
     linesParsed++;
     let value: unknown;
@@ -407,7 +409,7 @@ function parseLines(file: string, text: string, first: number): OrcaEvent[] {
   });
 }
 /**
- * The run's journal, strictly: a torn tail or a corrupt line throws. Reads
+ * The run's journal: a corrupt line throws, and a torn tail is left out. Reads
  * are incremental: an unchanged file returns the records it last parsed, a
  * file that grew on the same inode parses only its new lines, and anything
  * else, such as the new inode a rolled-back append leaves, parses in full.

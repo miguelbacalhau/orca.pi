@@ -210,11 +210,8 @@ export function fileIntegrationStore(file: string): IntegrationStore {
   return {
     read() {
       if (!fs.existsSync(file)) return undefined;
-      const { records, truncated } = readDurableLines(file);
-      if (truncated)
-        throw new ManualRecovery(
-          `truncated integration journal ${file}; preserve and inspect its final intent`,
-        );
+      // A torn tail was never acknowledged; the next write cuts it off.
+      const { records } = readDurableLines(file);
       for (const record of records)
         if (!Check(recordSchema, record))
           throw new Error("malformed integration record");

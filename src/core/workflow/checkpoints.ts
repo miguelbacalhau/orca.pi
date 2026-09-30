@@ -175,7 +175,7 @@ export function createStepRunner(
       } catch (error) {
         // A failed append may have left a partial line in the shared ledger.
         // No sibling may acknowledge later intent until a new owner reloads
-        // and validates (or repairs a truncated tail of) that ledger.
+        // and validates that ledger, leaving out a torn tail.
         scope.cancel();
         throw error;
       }

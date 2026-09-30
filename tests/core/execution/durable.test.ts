@@ -115,3 +115,54 @@ describe("durableAppend rollback", () => {
     expect(readDurableLines(other).records).toEqual([{ n: 1 }]);
   });
 });
+
+describe("durableAppend repairs a torn tail", () => {
+  it("keeps the tail in a .torn- copy and continues on a new inode", () => {
+    const file = path.join(temp(), "events.jsonl");
+    durableAppend(file, { n: 1 });
+    fs.appendFileSync(file, '{"n":');
+    const inode = fs.statSync(file).ino;
+    expect(readDurableLines(file)).toEqual({
+      records: [{ n: 1 }],
+      truncated: true,
+    });
+    durableAppend(file, { n: 2 });
+    expect(fs.readFileSync(file, "utf8")).toBe('{"n":1}\n{"n":2}\n');
+    expect(fs.statSync(file).ino).not.toBe(inode);
+    const copies = fs
+      .readdirSync(path.dirname(file))
+      .filter((name) => name.startsWith("events.jsonl.torn-"));
+    expect(copies).toHaveLength(1);
+    expect(
+      fs.readFileSync(path.join(path.dirname(file), copies[0]), "utf8"),
+    ).toBe('{"n":1}\n{"n":');
+  });
+
+  it("cuts a file that holds nothing but a torn line", () => {
+    const file = path.join(temp(), "events.jsonl");
+    fs.writeFileSync(file, '{"n":');
+    durableAppend(file, { n: 1 });
+    expect(readDurableLines(file).records).toEqual([{ n: 1 }]);
+  });
+
+  it("leaves a clean file where it is", () => {
+    const file = path.join(temp(), "events.jsonl");
+    durableAppend(file, { n: 1 });
+    const inode = fs.statSync(file).ino;
+    durableAppend(file, { n: 2 });
+    expect(fs.statSync(file).ino).toBe(inode);
+    expect(fs.readdirSync(path.dirname(file))).toEqual(["events.jsonl"]);
+  });
+
+  it("still refuses a poisoned path, torn or not", () => {
+    const file = path.join(temp(), "events.jsonl");
+    durableAppend(file, { n: 1 });
+    expect(() => appendWith(failing("fsync", 2))(file, { n: 2 })).toThrow(
+      /unwritable after a failed rollback/,
+    );
+    fs.appendFileSync(file, '{"n":');
+    expect(() => durableAppend(file, { n: 3 })).toThrow(
+      /unwritable after a failed rollback/,
+    );
+  });
+});

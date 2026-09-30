@@ -1085,10 +1085,6 @@ export class OrcaController {
         )
           throw new Error("Workflow storage identity mismatch");
         const journal = readDurableLines(prior.journalFile);
-        if (journal.truncated)
-          throw new ManualRecovery(
-            "Truncated workflow journal; inspect and preserve the last intent",
-          );
         const started = readJournal(prior.journalFile).some(
           (e) => e.type === "run_start",
         );

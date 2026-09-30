@@ -40,9 +40,10 @@
  * lineage directory that every successor shares; ownership of that lineage is
  * acquired before the checkpoint journal is loaded, so an older journal still
  * sees the latest evidence. `journalCheckpointStore` fsyncs records and their
- * directory, retains a truncated final line in `.truncated`, and validates
- * every record. Custom `CheckpointStore`s must be crash-durable and accessed
- * under the same ownership. `kill()` and `wait()` report cancellation at once;
+ * directory, ignores a torn final line (the next write keeps it in a
+ * `.torn-<utc>` copy and cuts it off), and validates every record. Custom
+ * `CheckpointStore`s must be crash-durable and accessed under the same
+ * ownership. `kill()` and `wait()` report cancellation at once;
  * await `drain()` before treating owned work as stopped. Exec methods use the
  * owned POSIX process runner from `core/execution`; never detach effects from
  * callbacks or spawn unmanaged children.

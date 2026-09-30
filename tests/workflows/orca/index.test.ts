@@ -1068,7 +1068,7 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     try {
       const second = secondRun(h);
-      fs.appendFileSync(path.join(second.directory, "events.jsonl"), "{");
+      fs.appendFileSync(path.join(second.directory, "events.jsonl"), "{\n");
       const broken = runEntries(h.repo).find((e) => e.kind === "broken");
       if (broken?.kind !== "broken") throw new Error("not broken");
       expect(broken.paths).toHaveLength(3);

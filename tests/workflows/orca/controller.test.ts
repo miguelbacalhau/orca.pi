@@ -231,6 +231,41 @@ describe("feature controller with real Git and deterministic stage agents", () =
     ).toBe(false);
     expect(view(f.manifest).status).toBe("interrupted");
   }, 30000);
+  it("continues after a torn previous workflow journal", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let blocked = true;
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage !== "spec" || !blocked) return undefined;
+      blocked = false;
+      const scope = currentExecutionScope();
+      await new Promise<void>((_resolve, reject) =>
+        scope?.signal.addEventListener(
+          "abort",
+          () => reject(new Error("cancelled")),
+          { once: true },
+        ),
+      );
+    });
+    const controller = new OrcaController(f.pi, {
+      agent,
+      preflight: async () => {},
+    });
+    const first = controller.start(f.ctx, f.repo, f.manifest);
+    await vi.waitFor(() => expect(blocked).toBe(false));
+    first.cancel();
+    await first.done;
+    const workflow = events(f.manifest.directory).findLast(
+      (e) => e.type === "workflow",
+    )?.data as { journalFile: string };
+    fs.appendFileSync(workflow.journalFile, '{"type":"phase_st');
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    await resumed.done;
+    expect(await resumed.handle.wait()).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+  }, 30000);
   it("cancels an optional checkpoint and requires approval again on resume", async () => {
     const f = await fixture({ ...content, checkpoint: "review-once" });
     cleanups.push(f.bare.cleanup);

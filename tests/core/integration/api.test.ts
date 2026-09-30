@@ -253,6 +253,21 @@ describe("verified integration", { timeout: 15000 }, () => {
     expect(h.target()).toBe(advanced);
     expect(h.run).toHaveBeenCalledOnce();
   });
+  it("reads a torn journal as its last complete record and publishes from it", async () => {
+    const h = harness();
+    h.options.onProgress = async (at) => {
+      if (at === "intent") throw new Error("interrupt");
+    };
+    await expect(integrate(h.options)).rejects.toThrow("interrupt");
+    // The crash tore the next append.
+    fs.appendFileSync(h.file, '{"operationId":"op1","phase":"pub');
+    expect((h.store.read() as IntegrationRecord).phase).toBe("intent");
+    h.options.onProgress = undefined;
+    const result = await integrate(h.options);
+    expect(result.status).toBe("integrated");
+    expect(h.run).toHaveBeenCalledOnce();
+    expect((h.store.read() as IntegrationRecord).phase).toBe("published");
+  });
   it("serializes concurrent publishers by repository and full target ref", async () => {
     const h = harness();
     let reached = () => {};

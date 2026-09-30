@@ -15,6 +15,7 @@ import {
   preparationDir,
   type Repository,
   type RunEntry,
+  requestCancellation,
   runEntries,
   savePreparation,
   view,
@@ -52,9 +53,9 @@ describe("shared feature storage", () => {
     cleanups.push(f.bare.cleanup);
     fs.writeFileSync(
       path.join(f.manifest.directory, "events.jsonl"),
-      '{"partial":',
+      'not json\n{"partial":',
     );
-    expect(() => events(f.manifest.directory)).toThrow("Truncated");
+    expect(() => events(f.manifest.directory)).toThrow("corrupt journal");
     fs.writeFileSync(
       path.join(briefDir(f.repo, f.brief.id), "brief.json"),
       "{}",
@@ -155,7 +156,7 @@ describe("feature progress projection", () => {
 });
 
 describe("per-run isolation", () => {
-  it("lists one healthy run beside every kind of broken one, each with its own paths", async () => {
+  it("lists healthy runs, a torn one among them, beside every kind of broken one, each with its own paths", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const base = f.manifest.baseCommit;
@@ -187,8 +188,13 @@ describe("per-run isolation", () => {
 
     const entries = runEntries(f.repo);
     expect(
-      entries.flatMap((e) => (e.kind === "run" ? [e.manifest.id] : [])),
-    ).toEqual([f.manifest.id]);
+      entries.flatMap((e) => (e.kind === "run" ? [e.manifest.id] : [])).sort(),
+    ).toEqual([f.manifest.id, torn.id].sort());
+    // The torn tail was never acknowledged: the run reads without it.
+    expect(view(torn).phase).toBe("Specification");
+    expect(requestCancellation(torn)).toBe(
+      "The run is interrupted; nothing is running.",
+    );
     const broken = Object.fromEntries(
       entries.flatMap((e) => (e.kind === "broken" ? [[e.key, e]] : [])),
     );
@@ -200,7 +206,6 @@ describe("per-run isolation", () => {
         `brief:${reservation.brief.id}`,
         metadata.id,
         middle.id,
-        torn.id,
         control.id,
       ].sort(),
     );
@@ -213,18 +218,26 @@ describe("per-run isolation", () => {
       title: "Corrupt reservation",
       paths: run(reservation),
     });
-    for (const m of [metadata, middle, torn, control])
+    for (const m of [metadata, middle, control])
       expect(broken[m.id]).toMatchObject({
         title: m.brief.content.title,
         owned: false,
         paths: run(m),
       });
-    expect(broken[torn.id]?.reason).toContain("Truncated");
     expect(broken[middle.id]?.reason).toContain("corrupt journal");
 
     expect(loadManifest(f.repo, f.manifest.id).id).toBe(f.manifest.id);
-    for (const m of [unlaunched, reservation, metadata, middle, torn, control])
+    expect(loadManifest(f.repo, torn.id).id).toBe(torn.id);
+    for (const m of [unlaunched, reservation, metadata, middle, control])
       expect(() => loadManifest(f.repo, m.id)).toThrow();
+    // The next append keeps the tail aside and continues the journal.
+    event(torn.directory, "phase", { phase: "Planning" });
+    expect(view(torn).phase).toBe("Planning");
+    expect(
+      fs
+        .readdirSync(torn.directory)
+        .some((name) => name.startsWith("events.jsonl.torn-")),
+    ).toBe(true);
   });
 
   it("marks a broken entry owned while any of its locks exists", async () => {
@@ -294,7 +307,7 @@ describe("cheap reads", () => {
     ]);
   });
 
-  it("parses a replaced journal in full and still throws on a torn tail", async () => {
+  it("parses a replaced journal in full and leaves out a torn tail", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const file = path.join(f.manifest.directory, "events.jsonl");
@@ -313,8 +326,17 @@ describe("cheap reads", () => {
     ).toEqual(["P0", "Q1", "P2"]);
     expect(journalLinesParsed()).toBe(parsed + 3);
     fs.appendFileSync(file, '{"version":1,');
-    expect(() => events(f.manifest.directory)).toThrow("Truncated");
-    expect(() => events(f.manifest.directory)).toThrow("Truncated");
+    expect(events(f.manifest.directory)).toHaveLength(3);
+    // Completing the tail on the same inode is read as the new line it is.
+    fs.appendFileSync(
+      file,
+      `"at":"2026-09-01T00:00:00.000Z","type":"phase","data":{"phase":"P3"}}\n`,
+    );
+    expect(
+      events(f.manifest.directory).map(
+        (e) => (e.data as { phase: string }).phase,
+      ),
+    ).toEqual(["P0", "Q1", "P2", "P3"]);
   });
 
   it("reads liveness from the owner lock's beat, never from heartbeats", async () => {
