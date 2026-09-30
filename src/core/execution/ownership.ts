@@ -400,3 +400,62 @@ function owned(
     },
   };
 }
+
+// ---- locks left by older builds -----------------------------------------
+
+/** What a legacy lock's `owner.jsonl` recorded, as far as its first line reads. */
+export interface LegacyOwner {
+  pid?: number;
+  host?: string;
+  /** Whether that pid runs on this host now; undefined when unknowable. */
+  running?: boolean;
+}
+export function describeLegacy(directory: string): LegacyOwner {
+  let first: { pid?: unknown; host?: unknown } = {};
+  try {
+    first = JSON.parse(
+      fs
+        .readFileSync(path.join(directory, "owner.jsonl"), "utf8")
+        .split("\n")[0],
+    );
+  } catch {
+    /* an empty lock directory records nothing */
+  }
+  const pid =
+    Number.isInteger(first?.pid) && (first.pid as number) > 0
+      ? (first.pid as number)
+      : undefined;
+  const host = typeof first?.host === "string" ? first.host : undefined;
+  const running =
+    pid === undefined || host === undefined
+      ? undefined
+      : host === os.hostname()
+        ? pidExists(pid)
+        : undefined;
+  return {
+    ...(pid !== undefined ? { pid } : {}),
+    ...(host !== undefined ? { host } : {}),
+    ...(running !== undefined ? { running } : {}),
+  };
+}
+
+/**
+ * Takes over a lock an older build left, on the user's confirmation: its
+ * children were not gated, so nothing proves them stopped. Under the
+ * reclaim mutex of generation `legacy-<inode>` it re-probes and renames the
+ * directory to `<dir>.legacy-<utc>.lock`, where it is kept as evidence (and
+ * its inode cannot be reused while the takeover is decided). Returns
+ * whether this call moved it.
+ */
+export function takeOverLegacy(directory: string): boolean {
+  const probe = probeOwnership(directory);
+  if (probe.verdict !== "legacy") return false;
+  const inode = fs.lstatSync(directory).ino;
+  return underReclaimMutex(directory, `legacy-${inode}`, probe, () => {
+    if (probeOwnership(directory).verdict !== "legacy") return false;
+    if (fs.lstatSync(directory).ino !== inode) return false;
+    const stamp = new Date().toISOString().replace(/[-:.]/g, "");
+    moveAway(directory, `${directory}.legacy-${stamp}.lock`);
+    return true;
+  });
+}

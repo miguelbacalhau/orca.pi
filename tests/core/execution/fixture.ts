@@ -48,11 +48,15 @@ export function plantLock(
 }
 
 /** Plants the lock an older build left: a directory holding `owner.jsonl`. */
-export function plantLegacyLock(dir: string, token = randomUUID()): string {
+export function plantLegacyLock(
+  dir: string,
+  owner: { token?: string; pid?: number } = {},
+): string {
+  const token = owner.token ?? randomUUID();
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, "owner.jsonl"),
-    `${JSON.stringify({ type: "owner", token, pid: 999_999, host: os.hostname() })}\n`,
+    `${JSON.stringify({ type: "owner", token, pid: owner.pid ?? 999_999, host: os.hostname() })}\n`,
   );
   return token;
 }

@@ -3,6 +3,7 @@ import { defineStore } from "../../core/state/api.ts";
 import type { Brief } from "./contracts.ts";
 import {
   type BrokenRecord,
+  legacyLocks,
   loadManifest,
   loadPreparation,
   type Manifest,
@@ -99,6 +100,8 @@ export function requirePreparation(repo: Repository, id: string): Brief {
 }
 /** The picker value of a broken row: its key behind this prefix. */
 export const BROKEN = "broken:";
+/** The picker value of the row that takes over locks older builds left. */
+export const LEGACY = "legacy-locks";
 function isRun(entry: RunRecord | BrokenRecord): entry is RunRecord {
   return entry.kind === "run";
 }
@@ -109,9 +112,15 @@ export function brokenDescription(entry: BrokenRecord): string {
 }
 /**
  * The runs to pick from: attention first, then the newest, and every broken
- * entry last as a `✕` row whose value is `broken:<key>`.
+ * entry last as a `✕` row whose value is `broken:<key>`. With `legacy`,
+ * which only `/orca list` asks for since it scans every lock location, one
+ * more `✕` row offers to take over the locks older builds left.
  */
-export function runChoices(repo: Repository, activeId?: string): PickItem[] {
+export function runChoices(
+  repo: Repository,
+  activeId?: string,
+  options: { legacy?: boolean } = {},
+): PickItem[] {
   const entries = runEntries(repo);
   const runs = entries.filter(isRun).filter((run) => !run.archived);
   const attention = (run: RunRecord) =>
@@ -143,5 +152,17 @@ export function runChoices(repo: Repository, activeId?: string): PickItem[] {
       label: `✕ ${entry.title}`,
       description: brokenDescription(entry),
     })),
+    ...legacyChoice(repo, options.legacy === true),
+  ];
+}
+function legacyChoice(repo: Repository, scan: boolean): PickItem[] {
+  const count = scan ? legacyLocks(repo).length : 0;
+  if (count === 0) return [];
+  return [
+    {
+      value: LEGACY,
+      label: `✕ ${count} lock${count === 1 ? "" : "s"} left by an older Orca build`,
+      description: "review and take them over",
+    },
   ];
 }

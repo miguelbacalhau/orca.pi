@@ -6,15 +6,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   acquireOwnership,
   BEAT_MS,
+  describeLegacy,
   OwnershipUnavailable,
   probeOwnership,
+  takeOverLegacy,
 } from "../../../src/core/execution/api.ts";
 import {
   bootId,
   ownStart,
   startOf,
 } from "../../../src/core/execution/identity.ts";
-import { deadPid, plantLock } from "./fixture.ts";
+import { deadPid, plantLegacyLock, plantLock } from "./fixture.ts";
 
 const directories: string[] = [];
 function temp() {
@@ -261,5 +263,64 @@ describe("across processes", () => {
     expect(tokyo).not.toBe("null");
     expect(tokyo).toBe(utc);
     expect(tokyo).toBe(startOf(pid));
+  }, 30_000);
+});
+
+describe("locks left by older builds", () => {
+  it("are taken over only on request, and kept aside as evidence", async () => {
+    const parent = temp();
+    const dir = path.join(parent, "lock");
+    const pid = await deadPid();
+    plantLegacyLock(dir, { pid });
+    expect(describeLegacy(dir)).toEqual({
+      pid,
+      host: os.hostname(),
+      running: false,
+    });
+    expect(() => acquireOwnership(dir)).toThrow("older Orca build");
+    expect(takeOverLegacy(dir)).toBe(true);
+    const kept = fs.readdirSync(parent);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/^lock\.legacy-\d{8}T\d{9}Z\.lock$/);
+    expect(fs.readdirSync(path.join(parent, kept[0]))).toEqual(["owner.jsonl"]);
+    expect(takeOverLegacy(dir)).toBe(false);
+    acquireOwnership(dir).release();
+  });
+
+  it("describe an empty lock as recording nothing, and leave v2 locks alone", async () => {
+    const dir = path.join(temp(), "lock");
+    fs.mkdirSync(dir);
+    expect(describeLegacy(dir)).toEqual({});
+    fs.rmdirSync(dir);
+    plantLock(dir, { pid: await deadPid() });
+    expect(takeOverLegacy(dir)).toBe(false);
+    expect(fs.existsSync(path.join(dir, "owner.json"))).toBe(true);
+  });
+
+  it("are moved by exactly one of two concurrent takeovers", async () => {
+    const parent = temp();
+    const dir = path.join(parent, "lock");
+    const start = path.join(parent, "start");
+    plantLegacyLock(dir);
+    const script = `import * as fs from "node:fs";
+      import { takeOverLegacy } from ${api};
+      while (!fs.existsSync(${JSON.stringify(start)})) await new Promise((r) => setTimeout(r, 5));
+      try {
+        console.log(takeOverLegacy(${JSON.stringify(dir)}) ? "moved" : "stopped");
+      } catch (error) {
+        console.log(error.name);
+      }`;
+    const racers = [bun(script), bun(script)];
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    fs.writeFileSync(start, "");
+    const results = await Promise.all(racers);
+    expect(results.filter((result) => result === "moved")).toHaveLength(1);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(
+      fs.readdirSync(parent).filter((name) => name.includes(".legacy-")),
+    ).toHaveLength(1);
+    expect(
+      fs.readdirSync(parent).filter((name) => name.includes(".reclaim-")),
+    ).toEqual([]);
   }, 30_000);
 });

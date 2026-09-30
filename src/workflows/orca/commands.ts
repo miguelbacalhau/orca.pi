@@ -9,6 +9,7 @@ import {
   noArgs,
   UsageError,
 } from "../../core/command/api.ts";
+import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import {
@@ -35,6 +36,7 @@ import {
   activeRun,
   BROKEN,
   brokenDescription,
+  LEGACY,
   runChoices,
   selectPreparation,
   selectRun,
@@ -43,6 +45,8 @@ import {
   archived,
   archiveRun,
   dismissBroken,
+  type LegacyLock,
+  legacyLocks,
   loadManifest,
   type Repository,
   requestCancellation,
@@ -80,6 +84,65 @@ export interface OrcaCommandDeps {
 
 export const NO_ACTIVE_RUN = "No active run. Select one with /orca list.";
 
+/** What the takeover dialog says about one legacy lock's recorded owner. */
+function legacyLine(lock: LegacyLock): string {
+  const owner =
+    lock.pid === undefined
+      ? "no owner recorded"
+      : `pid ${lock.pid}${lock.host ? ` on ${lock.host}` : ""}`;
+  const now =
+    lock.running === undefined
+      ? "cannot be checked from here"
+      : lock.running
+        ? "**running now**"
+        : "not running";
+  return `- \`${lock.directory}\` — ${owner}, ${now}`;
+}
+
+/**
+ * Lists the locks older builds left and, once the user approves, takes each
+ * over: it moves aside, kept as evidence, and the next acquirer is free.
+ */
+async function takeOverLegacyLocks(
+  ctx: ExtensionCommandContext,
+  repo: Repository,
+): Promise<void> {
+  const locks = legacyLocks(repo);
+  if (locks.length === 0) {
+    ctx.ui.notify("No locks left by an older Orca build remain.", "info");
+    return;
+  }
+  requireUI(ctx);
+  const approved = await approveDocument(
+    ctx,
+    "Take over locks left by an older Orca build",
+    [
+      `An older Orca build left ${locks.length === 1 ? "this lock" : `these ${locks.length} locks`}. Processes that build started were not tied to Pi's lifetime, so they may still be running, and they are not stopped automatically: stop any that are before you continue.`,
+      "",
+      ...locks.map(legacyLine),
+      "",
+      "Taking a lock over moves it aside to `<lock>.legacy-<time>.lock`, where it is kept as evidence, and frees what it guarded.",
+    ].join("\n"),
+  );
+  if (!approved) return;
+  const moved: string[] = [];
+  const failed: string[] = [];
+  for (const lock of locks) {
+    try {
+      if (takeOverLegacy(lock.directory)) moved.push(lock.directory);
+    } catch (error) {
+      failed.push(`${lock.directory}: ${String(error)}`);
+    }
+  }
+  ctx.ui.notify(
+    [
+      `Took over ${moved.length} lock${moved.length === 1 ? "" : "s"} left by an older Orca build.`,
+      ...failed,
+    ].join("\n"),
+    failed.length ? "warning" : "info",
+  );
+}
+
 /** One line per fact the `orca_run` tool's `status` action summarizes. */
 export function runSummary(run: ReturnType<typeof view>): string {
   const outcome = run.outcome as { status?: string } | undefined;
@@ -87,7 +150,7 @@ export function runSummary(run: ReturnType<typeof view>): string {
     finished: `Orca ${outcome?.status ?? "finished"}`,
     "awaiting-resolution": "Orca needs your input",
     "running-recently-observed": "Orca running",
-    "owned-or-uncertain": `Orca owner unobserved: ${run.lock.reason}`,
+    "owned-or-uncertain": `Orca owner unobserved: ${run.lock.reason}${run.lock.verdict === "legacy" ? "; take it over from /orca list" : ""}`,
     interrupted: "Orca interrupted",
   };
   const cancellation: Record<string, string> = {
@@ -191,7 +254,7 @@ export function createOrcaCommand(
       list: {
         usage: "[id]",
         description:
-          "pick a run (or take <id>) and load its context; a ✕ row offers dismissal",
+          "pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a run id");
           const repo = await getRepo(ctx);
@@ -199,7 +262,9 @@ export function createOrcaCommand(
           // one for the row the user chose there.
           let chosen = rest[0];
           if (chosen === undefined) {
-            const choices = runChoices(repo, activeRun(repo)?.id);
+            const choices = runChoices(repo, activeRun(repo)?.id, {
+              legacy: true,
+            });
             if (!choices.length) {
               ctx.ui.notify(
                 "No runs. Use /orca new <description> to start new work.",
@@ -213,6 +278,11 @@ export function createOrcaCommand(
             });
             if (!picked) return;
             chosen = picked.value;
+          }
+          if (chosen === LEGACY) {
+            await takeOverLegacyLocks(ctx, repo);
+            refresh(repo);
+            return;
           }
           const key = chosen.startsWith(BROKEN)
             ? chosen.slice(BROKEN.length)

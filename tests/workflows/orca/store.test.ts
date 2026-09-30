@@ -10,6 +10,7 @@ import {
   events,
   journalLinesParsed,
   launchPreparation,
+  legacyLocks,
   loadManifest,
   type Manifest,
   preparationDir,
@@ -20,7 +21,11 @@ import {
   savePreparation,
   view,
 } from "../../../src/workflows/orca/store.ts";
-import { deadPid, plantLock } from "../../core/execution/fixture.ts";
+import {
+  deadPid,
+  plantLegacyLock,
+  plantLock,
+} from "../../core/execution/fixture.ts";
 import { content, fixture, options } from "./fixture.ts";
 
 /** Another launched run; without its preparation unless `keep`, as a legacy run has none. */
@@ -267,6 +272,47 @@ describe("per-run isolation", () => {
     expect(owned()).toBe(false);
     plantLock(lineage, { pid: await deadPid() });
     expect(owned()).toBe(false);
+  });
+
+  it("lists the locks older builds left at every lock location, and nothing else", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const run = f.manifest.directory;
+    const preparations = path.join(f.repo.storage, "preparations");
+    const legacy = [
+      path.join(run, "owner"),
+      path.join(run, "workflow", "lineages", "l1", "owner"),
+      path.join(preparations, "preparation-a.lock"),
+      path.join(preparations, "preparation-b", "research-owner"),
+      path.join(f.repo.storage, "doctor", "owner"),
+      path.join(f.repo.commonDir, "orca-checkouts", "abc"),
+      path.join(f.repo.commonDir, "orca-integration", "operation-op1.lock"),
+    ];
+    // An owner.jsonl lock, or a bare directory a crashed mkdir left.
+    for (const [index, dir] of legacy.entries()) {
+      if (index % 2) fs.mkdirSync(dir, { recursive: true });
+      else plantLegacyLock(dir);
+    }
+    // Not legacy: a v2 lock, a lock's kept artifact, a candidate worktree.
+    plantLock(path.join(run, "workflow", "lineages", "l2", "owner"));
+    fs.mkdirSync(
+      path.join(
+        f.repo.commonDir,
+        "orca-checkouts",
+        "abc.legacy-20260930T000000000Z.lock",
+      ),
+    );
+    fs.mkdirSync(
+      path.join(f.repo.commonDir, "orca-integration", "candidate-op1"),
+    );
+    expect(
+      legacyLocks(f.repo)
+        .map((lock) => lock.directory)
+        .sort(),
+    ).toEqual([...legacy].sort());
+    expect(
+      legacyLocks(f.repo).find((lock) => lock.directory === legacy[0]),
+    ).toMatchObject({ pid: 999_999 });
   });
 
   it("finds a launch that crashed before its run directory existed", async () => {

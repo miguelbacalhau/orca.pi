@@ -32,6 +32,7 @@ export {
   syncDirectory,
 } from "./durable.ts";
 export type {
+  LegacyOwner,
   OwnerRecord,
   Ownership,
   Probe,
@@ -40,10 +41,12 @@ export type {
 export {
   acquireOwnership,
   BEAT_MS,
+  describeLegacy,
   lockArtifact,
   OwnershipUnavailable,
   probeOwnership,
   STALE_MS,
+  takeOverLegacy,
 } from "./ownership.ts";
 export {
   assertProcessGroupStopped,

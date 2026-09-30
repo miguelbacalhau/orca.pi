@@ -4,8 +4,11 @@ import * as path from "node:path";
 import { type Static, type TSchema, Type } from "typebox";
 import {
   acquireOwnership,
+  describeLegacy,
   durableAppend,
   durableDirectory,
+  type LegacyOwner,
+  lockArtifact,
   type Ownership,
   OwnershipUnavailable,
   type Probe,
@@ -999,6 +1002,60 @@ export function acquireRunOwner(manifest: Manifest): Ownership {
     }
   }
   return owner;
+}
+
+/** A lock an older build left, with what its record says about its owner. */
+export interface LegacyLock extends LegacyOwner {
+  directory: string;
+}
+/**
+ * Every lock an older Orca build left at the fixed lock locations: run
+ * owners and workflow lineages, preparation transaction and research
+ * locks, the doctor's, checkout reservations, and integration locks. A
+ * lock's own artifacts (temp, released, kept legacy) are not locks. Scans
+ * the disk, so only `/orca list` calls it.
+ */
+export function legacyLocks(repo: Repository): LegacyLock[] {
+  const entries = (directory: string, filter: (name: string) => boolean) => {
+    try {
+      return fs
+        .readdirSync(directory)
+        .filter((name) => !lockArtifact(name) && filter(name))
+        .map((name) => path.join(directory, name));
+    } catch {
+      return [];
+    }
+  };
+  const any = () => true;
+  const runs = entries(path.join(repo.storage, "runs"), any);
+  const preparations = path.join(repo.storage, "preparations");
+  const candidates = [
+    ...runs.map((run) => path.join(run, "owner")),
+    ...runs.flatMap((run) =>
+      entries(path.join(run, "workflow", "lineages"), any).map((lineage) =>
+        path.join(lineage, "owner"),
+      ),
+    ),
+    ...entries(preparations, (name) => name.endsWith(".lock")),
+    ...entries(preparations, (name) => !name.endsWith(".lock")).map(
+      (preparation) => path.join(preparation, "research-owner"),
+    ),
+    path.join(repo.storage, "doctor", "owner"),
+    ...entries(path.join(repo.commonDir, "orca-checkouts"), any),
+    ...entries(path.join(repo.commonDir, "orca-integration"), (name) =>
+      name.endsWith(".lock"),
+    ),
+  ];
+  return candidates.flatMap((directory) => {
+    try {
+      return fs.lstatSync(directory).isDirectory() &&
+        probeOwnership(directory).verdict === "legacy"
+        ? [{ directory, ...describeLegacy(directory) }]
+        : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** The token of a legacy lock's `owner.jsonl`, as far as its first line reads. */

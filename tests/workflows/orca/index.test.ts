@@ -48,7 +48,11 @@ import {
   savePreparation,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
-import { deadPid, plantLock } from "../../core/execution/fixture.ts";
+import {
+  deadPid,
+  plantLegacyLock,
+  plantLock,
+} from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
   approvalUI,
@@ -1546,6 +1550,82 @@ describe("Orca commands and conversation tools", () => {
         `feature/${h.manifest.options.slug}`,
       );
       expect(added.branch).toBe(`feature/${h.manifest.options.slug}`);
+    } finally {
+      await h.stop();
+    }
+  }, 60000);
+
+  it("offers the locks older builds left as one /orca list row, and takes them over on approval", async () => {
+    const h = await harness(fakeAgent());
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    const starts = vi.spyOn(OrcaController.prototype, "start");
+    const owner = path.join(h.manifest.directory, "owner");
+    const reservation = path.join(
+      h.repo.commonDir,
+      "orca-checkouts",
+      createHash("sha256").update(h.manifest.targetRef).digest("hex"),
+    );
+    plantLegacyLock(owner);
+    fs.mkdirSync(reservation, { recursive: true });
+    // The picker filters on typed text, so the arrow key moves to the row.
+    const pickLegacy = approvalUI((component) =>
+      setImmediate(() => {
+        component.handleInput?.("\x1b[B");
+        component.handleInput?.("\r");
+      }),
+    );
+    const dialogs = (answer: ExtensionContext["ui"]["custom"]) => {
+      let opened = 0;
+      h.ctx.ui.custom = ((factory, options) =>
+        (opened++ === 0 ? pickLegacy : answer)(
+          factory,
+          options,
+        )) as ExtensionContext["ui"]["custom"];
+    };
+    try {
+      // The mode's periodic list never scans for them.
+      expect(runChoices(h.repo).map((choice) => choice.value)).toEqual([
+        h.manifest.id,
+      ]);
+      expect(runChoices(h.repo, undefined, { legacy: true }).at(-1)).toEqual({
+        value: "legacy-locks",
+        label: "✕ 2 locks left by an older Orca build",
+        description: "review and take them over",
+      });
+      selectRun(h.repo, h.manifest.id);
+      await expect(
+        h.call("orca_run", { runId: h.manifest.id, action: "continue" }),
+      ).rejects.toThrow("older Orca build");
+      // Declined: everything stays where it is.
+      dialogs(approvalUI((component) => component.handleInput?.("\r")));
+      await h.orca("list");
+      expect(fs.existsSync(path.join(owner, "owner.jsonl"))).toBe(true);
+      expect(fs.existsSync(reservation)).toBe(true);
+      dialogs(approvalUI());
+      await h.orca("list");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Took over 2 locks left by an older Orca build.",
+        "info",
+      );
+      expect(fs.existsSync(owner)).toBe(false);
+      expect(fs.existsSync(reservation)).toBe(false);
+      expect(
+        fs
+          .readdirSync(h.manifest.directory)
+          .filter((name) => name.startsWith("owner.legacy-")),
+      ).toHaveLength(1);
+      expect(
+        runChoices(h.repo, undefined, { legacy: true }).map(
+          (choice) => choice.value,
+        ),
+      ).toEqual([h.manifest.id]);
+      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
+      const resumed = starts.mock.results.at(-1)?.value;
+      await resumed.done;
+      expect(await resumed.handle.wait()).toMatchObject({
+        status: "completed",
+        value: { status: "complete" },
+      });
     } finally {
       await h.stop();
     }
