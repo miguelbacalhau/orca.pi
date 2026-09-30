@@ -10,20 +10,33 @@
  * quiescence.
  *
  * `scopedExec(scope)` launches a detached process group through a shell gate:
- * the child runs its command only after its identity has been fsynced into the
- * owner record, so EOF at the gate (including an owner crash mid-registration)
- * executes nothing. Cancellation terminates the group and drain checks that it
- * is gone. Children must not daemonize, escape their group, or start remote
- * work without a separate recovery contract.
+ * the child runs its command only once registered with its scope, so EOF at
+ * the gate (including an owner crash mid-registration) executes nothing.
+ * After that, the gate's stdin is the owner's lifeline: when the owner dies,
+ * its watchdog sends TERM to the group and KILL 5 s later, so every owned
+ * child dies within 5 s of its owner. When the command exits, the owner kills
+ * whatever it left in its group. Cancellation terminates the group and drain
+ * checks that it is gone. Children must not daemonize, escape their group, or
+ * start remote work without a separate recovery contract.
  *
- * `acquireOwnership(path)` is an exclusive mkdir on a local filesystem that
- * records a random owner token, host, PID, and child identities. It never
- * takes over an existing directory: an absent PID, a terminal record, elapsed
- * time, or a reused PID is not proof of safety, so a crash, an uncertain
- * identity, or a surviving child requires manual recovery (`ManualRecovery`).
- * Release only after drain succeeds; a failed drain retains ownership. These
- * locks coordinate cooperative Orca callers and are not OS-level exclusion, a
- * distributed lease, or a network-filesystem protocol.
+ * `acquireOwnership(path)` installs a directory holding `owner.json` (token,
+ * PID, start time, boot id, host) by renaming a complete temp directory into
+ * place, and touches it every 2 s while held. A lock whose beat is 15 s old
+ * and whose owner is gone (another boot, no such PID, or a PID with a
+ * different start time) is stale: its owner died long enough ago that its
+ * children are gone too, so the next acquirer takes it over and
+ * `Ownership.reclaimed` names the previous owner. A live owner on this host
+ * is never taken over, whatever its beat says, and nothing is killed on the
+ * strength of a recorded PID. A held lock, or one an older build left without
+ * `owner.json`, throws `OwnershipUnavailable`; `takeOverLegacy` moves the
+ * latter aside on the user's confirmation. Release only after drain succeeds;
+ * a failed drain retains ownership until its process exits. These locks
+ * coordinate cooperative Orca callers on one host and are not OS-level
+ * exclusion, a distributed lease, or a network-filesystem protocol.
+ *
+ * `durableAppend` fsyncs one JSON line, cutting off a torn tail an earlier
+ * crash left (kept in `<file>.torn-<utc>`); `readDurableLines` leaves such a
+ * tail out.
  */
 export {
   durableAppend,

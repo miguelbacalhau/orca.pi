@@ -125,7 +125,10 @@ does not automatically archive. There is currently no restore command.
 Do not promise execution across session replacement. While a run executes in this
 session, switching worktree or session, forking, `/new` and `/resume` are refused; point
 the user to waiting or `/orca cancel`. `/reload` and quitting cannot be refused and still
-cancel and drain owned work. Unresolved owners require manual recovery.
-Never steal locks or signal PIDs from metadata. A cancellation request is not proof
-of drain. Report requirement coverage separately from passing checks; link the durable
+cancel and drain owned work. After a crash the run's processes stop by themselves and the
+run reads `interrupted` once its owner's lock goes stale; continuing it takes the locks
+over. Never remove locks or signal PIDs from metadata yourself; locks an older build left
+are taken over only through the `/orca list` row. An `interrupted` run whose latest attempt
+journaled `recovery-required` stopped on a known inconsistency: state that reason before
+offering to continue. A cancellation request is not proof of drain. Report requirement coverage separately from passing checks; link the durable
 report and deliverable. Checkout is offered after drain; landing and PRs are separate.

@@ -298,6 +298,14 @@ describe("orca sections", () => {
     expect(
       eventDetail(event("review", { key: "W1", round: 1, findings: [{}, {}] })),
     ).toBe("W1 round 1: 2 findings");
+    expect(
+      eventDetail(
+        event("reclaimed", {
+          previous: { token: "t", pid: 4242, host: "h", at: "" },
+          pid: 7,
+        }),
+      ),
+    ).toBe("from crashed pid 4242");
     expect(eventDetail(event("terminal", { status: "complete" }))).toBe(
       "complete",
     );

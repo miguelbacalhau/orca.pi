@@ -139,8 +139,8 @@ each time the report is rendered: tokens and cost per stage, split into complete
 or aborted attempts, the attempt count, and how many attempts reported nothing. Research
 agents run before the run exists and are not counted. Merging into the base and opening a
 pull request stay manual; `/pr create` on that branch drafts from the run's report. While a
-run executes, its owner writes `heartbeat.json` in the run directory every five seconds; a run
-owned by a session that stopped heartbeating shows as unobserved.
+run executes, its owner touches the run's lock every two seconds; a run whose owner is alive
+but stopped beating shows as unobserved, and one whose owner is gone shows as interrupted.
 
 **Prerequisites.** Launch needs the bare layout, explicit integration check commands, and
 optional setup and cleanup commands that return a candidate to exactly its initial state.
@@ -187,13 +187,16 @@ switching worktree or session, forking, `/new`, and `/resume` are refused with a
 the run; wait for it or stop it with `/orca cancel`. Reloading or quitting cannot be refused and
 still cancels and drains owned work, and a drained interruption resumes from
 its checkpoints through the conversation. Blockers on the spec or planning leave the run
-awaiting resolution for `/orca retry`. An abrupt host exit leaves ownership locks in place, and
-the extension never steals them. To recover by hand: preserve the run directory and every
-worktree; prove that the controller and all of its child process groups have stopped (a
-missing PID or an old timestamp is not proof); reconcile recorded intents against refs and
-receipts without force-removing candidates; and only then remove the ownership directories,
-select the run, and ask to continue. If a checkpoint cannot reconcile, start a new run rather
-than editing the frozen inputs.
+awaiting resolution for `/orca retry`. If Pi dies abruptly, every process the run started
+stops within 5 seconds: each runs behind a gate that watches Pi's pipe. About 15 seconds after
+Pi's last sign of life, the run shows `interrupted` in `/orca list`, and asking to continue
+takes over its locks and resumes from its checkpoints. A journal line the crash cut short is
+ignored, and the next write moves its bytes to a `*.torn-<time>` file beside the journal. An
+integration preparation the crash interrupted is prepared again. Locks left by an older Orca
+build, whose processes were not tied to Pi, appear as one `✕` row in `/orca list`; picking it
+lists them and takes them over once you confirm. A run that stopped on an inconsistency it
+could not reconcile also shows `interrupted`, with the reason in its journal; if a checkpoint
+cannot reconcile, start a new run rather than editing the frozen inputs.
 
 ## Themes
 

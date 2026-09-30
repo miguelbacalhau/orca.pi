@@ -51,7 +51,7 @@ export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
 /**
  * A sidecar's `running` is not trusted on its own: it stays `running`
  * forever when the host died. An agent is running only while the run is
- * owned and heartbeating; otherwise the same sidecar is stale.
+ * owned and its owner lock beats; otherwise the same sidecar is stale.
  */
 export function liveness(agent: AgentMetadata, state: RunState): Liveness {
   if (agent.status !== "running") return agent.status;
@@ -347,6 +347,10 @@ export function eventDetail(event: RunState["recent"][number]): string {
       return text("reason");
     case "drained":
       return text("result");
+    case "reclaimed": {
+      const previous = data.previous as { pid?: unknown } | undefined;
+      return `from crashed pid ${String(previous?.pid ?? "?")}`;
+    }
     case "owner":
     case "heartbeat":
     case "workflow":
