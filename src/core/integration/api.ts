@@ -23,11 +23,13 @@
  * expected-value `update-ref`; a moved target returns `stale-target` and needs
  * a newly prepared operation.
  *
- * After an interruption, an intent whose target is still at the expected
- * commit continues from the retained candidate, and a target already at the
- * candidate reconstructs the receipt without repeating merge or checks.
- * Anything else raises `ManualRecovery`; unresolved intent and candidate refs
- * must never be discarded to get around it. Success returns a receipt and a
+ * After an interruption, an unfinished preparation (a crash, a throw, a
+ * cancellation, or failed checks) discards its candidate and prepares again,
+ * since nothing was published before intent. An intent whose target is still
+ * at the expected commit continues from the retained candidate, and a target
+ * already at the candidate reconstructs the receipt without repeating merge
+ * or checks. Anything else raises `ManualRecovery`; unresolved intent and
+ * candidate refs must never be discarded to get around it. Success returns a receipt and a
  * separate cleanup outcome; a missing receipt is not evidence that publication
  * failed, and a published commit is never rolled back. Git runs with
  * `core.fsync=all` so retained objects and refs share the durability boundary.
@@ -328,6 +330,14 @@ export async function integrate(
         reason:
           "target is checked out; exclusive checkout publication is not supported",
       };
+    if (record?.phase === "preparing") {
+      // Found under the operation lock, a preparation always stopped: a
+      // crash, a throw, a cancellation, or failed checks a continue retries.
+      // Nothing was published, since intent comes first, so its scratch
+      // candidate is discarded and prepared again against today's target.
+      await git.discardCandidate(record.candidatePath, record.candidateRef);
+      record = undefined;
+    }
     if (!record) {
       record = {
         operationId: options.operationId,
@@ -400,10 +410,6 @@ export async function integrate(
       persist(record);
       await options.onProgress?.("prepared");
     }
-    if (record.phase === "preparing")
-      throw new ManualRecovery(
-        "preparation interrupted; inspect the retained candidate before starting a new operation",
-      );
     const { candidate, tree, trackedDigest, checks } = record;
     if (
       !candidate ||

@@ -113,6 +113,58 @@ describe("verified integration", { timeout: 15000 }, () => {
       fs.existsSync((h.store.read() as IntegrationRecord).candidatePath),
     ).toBe(true);
   });
+  describe("an interrupted preparation", () => {
+    it.each([
+      "a candidate worktree and ref",
+      "neither",
+      "only the ref",
+    ] as const)(
+      "is discarded and prepared again with %s left",
+      async (left) => {
+        const h = harness();
+        h.run.mockRejectedValueOnce(new Error("crash"));
+        await expect(integrate(h.options)).rejects.toThrow("crash");
+        const saved = h.store.read() as IntegrationRecord;
+        expect(saved.phase).toBe("preparing");
+        expect(fs.existsSync(saved.candidatePath)).toBe(true);
+        if (left !== "a candidate worktree and ref")
+          git(
+            h.repo.main,
+            "worktree",
+            "remove",
+            "--force",
+            saved.candidatePath,
+          );
+        if (left === "neither")
+          git(h.repo.main, "update-ref", "-d", saved.candidateRef);
+        const result = await integrate(h.options);
+        expect(result.status).toBe("integrated");
+        if (result.status === "integrated")
+          expect(h.target()).toBe(result.receipt.acceptedCommit);
+        expect(h.run).toHaveBeenCalledTimes(2);
+      },
+    );
+    it("is prepared again after a cancellation", async () => {
+      const h = harness();
+      const controller = new AbortController();
+      h.run.mockImplementationOnce(async () => {
+        controller.abort(new Error("cancelled"));
+        throw new Error("cancelled");
+      });
+      await expect(
+        integrate({ ...h.options, signal: controller.signal }),
+      ).rejects.toThrow("cancelled");
+      expect((await integrate(h.options)).status).toBe("integrated");
+      expect(h.run).toHaveBeenCalledTimes(2);
+    });
+    it("runs failed checks again on a continue", async () => {
+      const h = harness();
+      h.run.mockResolvedValueOnce({ ok: false });
+      expect((await integrate(h.options)).status).toBe("checks-failed");
+      expect((await integrate(h.options)).status).toBe("integrated");
+      expect(h.run).toHaveBeenCalledTimes(2);
+    });
+  });
   it.each(["file", "index", "commit", "hidden-file"])(
     "rejects a check that changes the candidate %s",
     async (change) => {

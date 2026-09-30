@@ -178,6 +178,25 @@ export function integrationGit(exec: Exec, cwd: string) {
       if (actual !== expected) return false;
       throw new Error(`conditional publication failed: ${result.stderr}`);
     },
+    /**
+     * Throws away an interrupted preparation's scratch candidate: its
+     * worktree, forced, and its retained ref. Idempotent, so a crash part
+     * way through just discards again.
+     */
+    async discardCandidate(directory: string, ref: string) {
+      if (fs.existsSync(directory)) {
+        await run(["worktree", "remove", "--force", directory]).catch(() => "");
+        // A crash inside `worktree add` can leave a directory git never registered.
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+      await run(["worktree", "prune"]);
+      if (
+        (await run(["rev-parse", "--verify", "--quiet", ref]).catch(
+          () => "",
+        )) !== ""
+      )
+        await run(["update-ref", "-d", ref]);
+    },
     async removeCandidate(directory: string, ref: string, commit: string) {
       // Never force-remove a checkout that a check or a person modified.
       await run(["worktree", "remove", directory]);
