@@ -1,0 +1,265 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  acquireOwnership,
+  BEAT_MS,
+  OwnershipUnavailable,
+  probeOwnership,
+} from "../../../src/core/execution/api.ts";
+import {
+  bootId,
+  ownStart,
+  startOf,
+} from "../../../src/core/execution/identity.ts";
+import { deadPid, plantLock } from "./fixture.ts";
+
+const directories: string[] = [];
+function temp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-ownership-"));
+  directories.push(dir);
+  return dir;
+}
+const children: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill("SIGKILL");
+  for (const dir of directories.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** A live process that is not this one. */
+async function livePid(): Promise<number> {
+  const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  children.push(child);
+  await new Promise((resolve) => child.on("spawn", resolve));
+  return child.pid as number;
+}
+
+describe("acquireOwnership", () => {
+  it("installs a lock holding only owner.json, and releases it without leftovers", () => {
+    const parent = temp();
+    const dir = path.join(parent, "lock");
+    const owner = acquireOwnership(dir);
+    expect(fs.readdirSync(dir)).toEqual(["owner.json"]);
+    const record = JSON.parse(
+      fs.readFileSync(path.join(dir, "owner.json"), "utf8"),
+    );
+    expect(record).toMatchObject({
+      v: 2,
+      token: owner.token,
+      pid: process.pid,
+      start: ownStart(),
+      boot: bootId(),
+    });
+    expect(owner.reclaimed).toBeUndefined();
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "held",
+      beating: true,
+    });
+    expect(() => acquireOwnership(dir)).toThrow(OwnershipUnavailable);
+    owner.release();
+    owner.release();
+    expect(fs.readdirSync(parent)).toEqual([]);
+    acquireOwnership(dir).release();
+  });
+
+  it("beats: a held lock's mtime advances", async () => {
+    const dir = path.join(temp(), "lock");
+    const owner = acquireOwnership(dir);
+    const file = path.join(dir, "owner.json");
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, old, old);
+    await vi.waitFor(
+      () =>
+        expect(fs.statSync(file).mtimeMs).toBeGreaterThan(Date.now() - 5000),
+      { timeout: BEAT_MS * 2, interval: 50 },
+    );
+    owner.release();
+  });
+});
+
+describe("probeOwnership", () => {
+  it("reads a missing lock as free and a lock without owner.json as legacy", () => {
+    const dir = path.join(temp(), "lock");
+    expect(probeOwnership(dir).verdict).toBe("free");
+    fs.mkdirSync(dir);
+    expect(probeOwnership(dir).verdict).toBe("legacy");
+    fs.writeFileSync(path.join(dir, "owner.jsonl"), '{"type":"owner"}\n');
+    expect(probeOwnership(dir).verdict).toBe("legacy");
+    expect(() => acquireOwnership(dir)).toThrow("older Orca build");
+  });
+
+  it("holds a fresh beat, whoever the owner was", async () => {
+    const dir = path.join(temp(), "lock");
+    plantLock(dir, { pid: await deadPid() }, 1000);
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "held",
+      beating: true,
+    });
+  });
+
+  it("takes over a stale beat whose pid is gone, naming the previous owner", async () => {
+    const dir = path.join(temp(), "lock");
+    const pid = await deadPid();
+    const token = plantLock(dir, { pid });
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "stale",
+      reason: `pid ${pid} is gone`,
+      beating: false,
+    });
+    const owner = acquireOwnership(dir);
+    expect(owner.reclaimed).toMatchObject({ token, pid });
+    expect(probeOwnership(dir).owner?.token).toBe(owner.token);
+    owner.release();
+    expect(fs.readdirSync(path.dirname(dir))).toEqual([]);
+  });
+
+  it("never takes a stale beat whose pid is alive", async () => {
+    const dir = path.join(temp(), "lock");
+    const pid = await livePid();
+    plantLock(dir, { pid, start: startOf(pid) });
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "held",
+      beating: false,
+    });
+    expect(probeOwnership(dir).reason).toMatch(/is alive but has not beaten/);
+    expect(() => acquireOwnership(dir)).toThrow(OwnershipUnavailable);
+  });
+
+  it("reads a live pid with a different start as reused", async () => {
+    const dir = path.join(temp(), "lock");
+    const pid = await livePid();
+    plantLock(dir, { pid, start: "Thu Jan  1 00:00:00 1970" });
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "stale",
+      reason: `pid ${pid} was reused`,
+    });
+  });
+
+  it("reads a different boot as stale", async () => {
+    const dir = path.join(temp(), "lock");
+    plantLock(dir, { pid: await livePid(), boot: "another-boot" });
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "stale",
+      reason: "machine restarted",
+    });
+  });
+
+  it("holds a live pid whose start was unreadable", async () => {
+    const dir = path.join(temp(), "lock");
+    plantLock(dir, { pid: await livePid(), start: null });
+    expect(probeOwnership(dir).verdict).toBe("held");
+  });
+});
+
+describe("the reclaim mutex", () => {
+  it("does not block on a reclaimer that crashed inside it", async () => {
+    const dir = path.join(temp(), "lock");
+    const token = plantLock(dir, { pid: await deadPid() });
+    fs.writeFileSync(
+      `${dir}.reclaim-${token}-0.lock`,
+      JSON.stringify({ pid: await deadPid(), start: null, boot: bootId() }),
+    );
+    const owner = acquireOwnership(dir);
+    expect(owner.reclaimed?.token).toBe(token);
+    owner.release();
+    expect(fs.readdirSync(path.dirname(dir))).toEqual([]);
+  });
+
+  it("backs off while a live reclaimer holds it", async () => {
+    const dir = path.join(temp(), "lock");
+    const token = plantLock(dir, { pid: await deadPid() });
+    const pid = await livePid();
+    fs.writeFileSync(
+      `${dir}.reclaim-${token}-0.lock`,
+      JSON.stringify({ pid, start: startOf(pid), boot: bootId() }),
+    );
+    expect(() => acquireOwnership(dir)).toThrow(
+      `being reclaimed by pid ${pid}`,
+    );
+    expect(probeOwnership(dir).owner?.token).toBe(token);
+  });
+});
+
+/** Runs `script` in a fresh bun process, resolving with its trimmed stdout. */
+function bun(script: string, env: NodeJS.ProcessEnv = process.env) {
+  const child = spawn("bun", ["-e", script], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env,
+  });
+  children.push(child);
+  let out = "";
+  child.stdout.on("data", (data) => {
+    out += data;
+  });
+  return new Promise<string>((resolve) =>
+    child.on("close", () => resolve(out.trim())),
+  );
+}
+const api = JSON.stringify(path.resolve("src/core/execution/api.ts"));
+const identity = JSON.stringify(path.resolve("src/core/execution/identity.ts"));
+
+describe("across processes", () => {
+  it("lets exactly one of three racing reclaimers take a stale lock", async () => {
+    const dir = path.join(temp(), "lock");
+    const start = path.join(path.dirname(dir), "start");
+    const token = plantLock(dir, { pid: await deadPid() });
+    const script = `import * as fs from "node:fs";
+      import { acquireOwnership } from ${api};
+      while (!fs.existsSync(${JSON.stringify(start)})) await new Promise((r) => setTimeout(r, 5));
+      try {
+        const owner = acquireOwnership(${JSON.stringify(dir)});
+        console.log("won " + owner.token + " " + owner.reclaimed?.token);
+      } catch (error) {
+        console.log(error.name);
+      }`;
+    const racers = [bun(script), bun(script), bun(script)];
+    // Every racer is polling before the start.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    fs.writeFileSync(start, "");
+    const results = await Promise.all(racers);
+    const winners = results.filter((result) => result.startsWith("won "));
+    expect(winners).toHaveLength(1);
+    expect(
+      results.filter((result) => result === "OwnershipUnavailable"),
+    ).toHaveLength(2);
+    const [, winner, reclaimed] = winners[0].split(" ");
+    expect(reclaimed).toBe(token);
+    expect(probeOwnership(dir).owner?.token).toBe(winner);
+    expect(
+      fs.readdirSync(path.dirname(dir)).filter((name) => name !== "start"),
+    ).toEqual(["lock"]);
+  }, 30_000);
+
+  it("never shows the lock without its owner record", async () => {
+    const dir = path.join(temp(), "lock");
+    const done = bun(`import { acquireOwnership } from ${api};
+      for (let i = 0; i < 300; i++) acquireOwnership(${JSON.stringify(dir)}).release();
+      console.log("done");`);
+    let finished = false;
+    void done.then(() => {
+      finished = true;
+    });
+    const verdicts = new Set<string>();
+    while (!finished) {
+      verdicts.add(probeOwnership(dir).verdict);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(await done).toBe("done");
+    expect(verdicts.has("legacy")).toBe(false);
+  }, 30_000);
+
+  it("reads the same start whatever the reader's time zone", async () => {
+    const pid = await livePid();
+    const read = `import { startOf } from ${identity}; console.log(startOf(${pid}));`;
+    const [tokyo, utc] = await Promise.all([
+      bun(read, { ...process.env, TZ: "Asia/Tokyo" }),
+      bun(read, { ...process.env, TZ: "UTC" }),
+    ]);
+    expect(tokyo).not.toBe("null");
+    expect(tokyo).toBe(utc);
+    expect(tokyo).toBe(startOf(pid));
+  }, 30_000);
+});

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { acquireOwnership, ManualRecovery } from "../execution/api.ts";
+import {
+  acquireOwnership,
+  OwnershipUnavailable,
+  probeOwnership,
+} from "../execution/api.ts";
 
 function accessPath(commonDir: string, ref: string): string {
   return path.join(
@@ -14,13 +17,23 @@ function accessPath(commonDir: string, ref: string): string {
 export function reserveUnoccupiedTarget(commonDir: string, ref: string) {
   return acquireOwnership(accessPath(commonDir, ref));
 }
-/** Whether `ref`'s reservation exists: a checkout or publication may still be using it. */
+/**
+ * Whether `ref`'s reservation is held or left by an older build: a checkout
+ * or publication may still be using it. A stale reservation is not.
+ */
 export function targetReserved(commonDir: string, ref: string): boolean {
-  return fs.existsSync(accessPath(commonDir, ref));
+  const { verdict } = probeOwnership(accessPath(commonDir, ref));
+  return verdict === "held" || verdict === "legacy";
 }
 export function assertCheckoutAllowed(commonDir: string, ref: string): void {
-  if (fs.existsSync(accessPath(commonDir, ref)))
-    throw new ManualRecovery(
-      `branch ${ref} is reserved for unoccupied publication; wait for its owner to drain`,
+  const directory = accessPath(commonDir, ref);
+  const probe = probeOwnership(directory);
+  if (probe.verdict === "held" || probe.verdict === "legacy")
+    throw new OwnershipUnavailable(
+      directory,
+      probe,
+      probe.verdict === "legacy"
+        ? `branch ${ref} is reserved by a lock an older Orca build left; take it over from /orca list`
+        : `branch ${ref} is reserved for unoccupied publication; wait for its owner to drain`,
     );
 }

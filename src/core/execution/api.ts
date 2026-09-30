@@ -31,8 +31,20 @@ export {
   readDurableLines,
   syncDirectory,
 } from "./durable.ts";
-export type { Ownership } from "./ownership.ts";
-export { acquireOwnership } from "./ownership.ts";
+export type {
+  OwnerRecord,
+  Ownership,
+  Probe,
+  Verdict,
+} from "./ownership.ts";
+export {
+  acquireOwnership,
+  BEAT_MS,
+  lockArtifact,
+  OwnershipUnavailable,
+  probeOwnership,
+  STALE_MS,
+} from "./ownership.ts";
 export {
   assertProcessGroupStopped,
   gatedCommand,

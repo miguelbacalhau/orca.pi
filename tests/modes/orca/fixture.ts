@@ -115,6 +115,7 @@ export const state = (over: Partial<RunState> = {}): RunState => ({
   status: "running-recently-observed",
   owned: true,
   owner: { token: "owner-token" },
+  lock: { verdict: "held", reason: "held by pid 1 on host" },
   cancellation: "none",
   latest: [],
   recent: [

@@ -123,7 +123,7 @@ export async function deriveSetup(
   const directory = path.join(repo.storage, "doctor");
   fs.mkdirSync(directory, { recursive: true });
   const owner = acquireOwnership(path.join(directory, "owner"));
-  const scope = new ExecutionScope(owner, options.signal);
+  const scope = new ExecutionScope(options.signal);
   options.scopes?.add(scope);
   try {
     const exec: Exec = { exec: scopedExec(scope) };

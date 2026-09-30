@@ -5,11 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import {
-  acquireOwnership,
-  ManualRecovery,
-  readDurableLines,
-} from "../../core/execution/api.ts";
+import { ManualRecovery, readDurableLines } from "../../core/execution/api.ts";
 import { fileIntegrationStore } from "../../core/integration/api.ts";
 import { runGraph } from "../../core/scheduler/api.ts";
 import { defineStore } from "../../core/state/api.ts";
@@ -61,19 +57,20 @@ import {
 import { Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
+  acquireRunOwner,
   archived,
   atomicText,
   controlSchema,
   digest,
   event,
   events,
+  lockPresent,
   type Manifest,
   materialize,
   type Repository,
   readJson,
   terminalEvent,
   view,
-  writeHeartbeat,
   writeJson,
 } from "./store.ts";
 
@@ -955,7 +952,7 @@ export class OrcaController {
     if (this.active.has(manifest.id))
       throw new Error("Run already owned by this session");
     materialize(repo, manifest);
-    const owner = acquireOwnership(path.join(manifest.directory, "owner"));
+    const owner = acquireRunOwner(manifest);
     let access: ReturnType<typeof reserveUnoccupiedTarget>;
     try {
       if (archived(manifest)) throw new Error("Run is archived");
@@ -1103,9 +1100,10 @@ export class OrcaController {
         else {
           const lineage = history.findLast((e) => e.type === "workflow-lineage")
             ?.data as { directory: string } | undefined;
-          if (lineage && fs.existsSync(path.join(lineage.directory, "owner")))
-            throw new ManualRecovery(
-              `Workflow allocation was interrupted with ownership at ${lineage.directory}; establish quiescence first`,
+          // A stale lineage lock is taken over by the workflow itself.
+          if (lineage && lockPresent(path.join(lineage.directory, "owner")))
+            throw new Error(
+              `Workflow allocation was interrupted with ownership at ${lineage.directory}; wait for its owner to drain`,
             );
         }
       }
@@ -1132,14 +1130,9 @@ export class OrcaController {
       handle.kill();
     };
     const acknowledged = new Set<string>();
-    let lastHeartbeat = 0;
     let frame = 0;
     const poll = setInterval(() => {
       try {
-        if (Date.now() - lastHeartbeat > 5000) {
-          writeHeartbeat(manifest.directory, owner.token);
-          lastHeartbeat = Date.now();
-        }
         const control = path.join(manifest.directory, "control");
         for (const filename of fs.existsSync(control)
           ? fs.readdirSync(control).filter((f) => f.endsWith(".json"))
@@ -1175,20 +1168,20 @@ export class OrcaController {
     const done = (async () => {
       const result = await handle.wait();
       try {
+        // Only a failed drain retains the reservation and ownership: after a
+        // clean one nothing this run started is left, so even a result that
+        // needs recovery releases them, with its reason in the journal.
         await handle.drain();
-        // A nested integration scope can retain surviving children even when the
-        // workflow's own scope drained. Preserve the enclosing target reservation
-        // and ownership whenever its result requires manual recovery.
-        if (
+        const recovery =
           result.status === "failed" &&
           result.error.includes("manual recovery required:")
-        ) {
+            ? result.error
+            : undefined;
+        if (recovery)
           event(manifest.directory, "recovery-required", {
-            reason: result.error,
+            reason: recovery,
             owner: owner.token,
           });
-          throw new ManualRecovery(result.error);
-        }
         event(manifest.directory, "drained", {
           owner: owner.token,
           result: result.status,
@@ -1209,8 +1202,10 @@ export class OrcaController {
               ? `Orca ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
               : pending.length
                 ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca list, then use /orca retry`
-                : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
-            "info",
+                : recovery
+                  ? `Orca interrupted: ${recovery}\nSelect ${manifest.id} with /orca list and ask to continue`
+                  : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
+            recovery ? "warning" : "info",
           );
         } catch {
           /* observer only */

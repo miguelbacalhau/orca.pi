@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Ownership } from "./ownership.ts";
 
 export interface OwnedChild {
   kill(): void;
@@ -8,6 +7,8 @@ export interface OwnedChild {
 }
 
 export class ExecutionScope {
+  /** Attributes spawns made inside this scope when no run encloses it. */
+  readonly id = randomUUID();
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
   private closed = false;
@@ -16,10 +17,7 @@ export class ExecutionScope {
   private readonly scopes = new Set<ExecutionScope>();
   private readonly unlink?: () => void;
 
-  constructor(
-    readonly ownership?: Ownership,
-    signal?: AbortSignal,
-  ) {
+  constructor(signal?: AbortSignal) {
     this.signal = this.controller.signal;
     const cancel = () => this.cancel();
     signal?.addEventListener("abort", cancel, { once: true });
@@ -34,7 +32,7 @@ export class ExecutionScope {
 
   fork(): ExecutionScope {
     this.assertOpen();
-    const scope = new ExecutionScope(this.ownership, this.signal);
+    const scope = new ExecutionScope(this.signal);
     this.scopes.add(scope);
     return scope;
   }
@@ -56,15 +54,11 @@ export class ExecutionScope {
     return promise;
   }
 
-  /** Persist before opening a child's registration gate. A failed write closes the gate. */
-  registerChild(
-    identity: { id: string; pid: number | null },
-    child: OwnedChild,
-  ): void {
+  /** Register before opening a child's gate; a closed scope kills it instead. */
+  registerChild(child: OwnedChild): void {
     this.children.add(child);
     try {
       this.assertOpen();
-      this.ownership?.record({ type: "child", ...identity });
     } catch (error) {
       child.kill();
       throw error;

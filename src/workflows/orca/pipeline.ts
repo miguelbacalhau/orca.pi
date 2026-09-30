@@ -56,10 +56,10 @@ async function ownedIntegration(
   void drained.catch(() => {});
   let confirmed = false;
   try {
-    runtime.wf.scope.registerChild(
-      { id: `integration/${options.operationId}`, pid: null },
-      { kill: () => controller.abort(), drain: () => drained },
-    );
+    runtime.wf.scope.registerChild({
+      kill: () => controller.abort(),
+      drain: () => drained,
+    });
     const result = await integrate({
       ...options,
       signal: AbortSignal.any([runtime.wf.signal, controller.signal]),

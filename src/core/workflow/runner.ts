@@ -96,7 +96,7 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
   } catch (error) {
     startupError = error;
   }
-  const execution = new ExecutionScope(ownership, opts.signal);
+  const execution = new ExecutionScope(opts.signal);
   const { signal } = execution;
   const ownedPi = new Proxy(pi, {
     get(target, key) {

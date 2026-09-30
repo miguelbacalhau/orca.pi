@@ -35,7 +35,7 @@ export function withExecutionScope<T>(
   return storage.run(
     {
       ...(parent ?? {
-        runId: execution.ownership?.token ?? "execution",
+        runId: execution.id,
         phase: "step",
         onSpawn: () => {},
       }),

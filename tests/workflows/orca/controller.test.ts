@@ -18,6 +18,11 @@ import {
   requestCancellation,
   view,
 } from "../../../src/workflows/orca/store.ts";
+import {
+  deadPid,
+  plantLegacyLock,
+  plantLock,
+} from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
   approvalUI,
@@ -179,7 +184,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
       "Only specification-blocked",
     );
   }, 30000);
-  it("heartbeats into heartbeat.json rather than the journal", async () => {
+  it("beats the run's owner lock rather than writing a heartbeat", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     let enter: () => void = () => {};
@@ -204,26 +209,27 @@ describe("feature controller with real Git and deterministic stage agents", () =
     });
     const run = controller.start(f.ctx, f.repo, f.manifest);
     await entered;
-    const file = path.join(f.manifest.directory, "heartbeat.json");
-    const beat = () =>
-      JSON.parse(fs.readFileSync(file, "utf8")) as {
-        token: string;
-        at: string;
-      };
-    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
-    const first = beat();
-    expect(first.token).toBe(view(f.manifest).owner?.token);
+    const file = path.join(f.manifest.directory, "owner", "owner.json");
+    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(record.token).toBe(view(f.manifest).owner?.token);
     expect(view(f.manifest).status).toBe("running-recently-observed");
-    // Five seconds later by the poll's clock, it beats again.
-    const now = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(now + 6000);
-    await vi.waitFor(() => expect(beat().at).not.toBe(first.at));
-    vi.restoreAllMocks();
+    // An old mtime is beaten fresh again.
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, old, old);
+    expect(view(f.manifest).status).toBe("owned-or-uncertain");
+    await vi.waitFor(
+      () => expect(view(f.manifest).status).toBe("running-recently-observed"),
+      { timeout: 5000 },
+    );
     run.cancel();
     await run.done;
     expect(
+      fs.existsSync(path.join(f.manifest.directory, "heartbeat.json")),
+    ).toBe(false);
+    expect(
       events(f.manifest.directory).some((e) => e.type === "heartbeat"),
     ).toBe(false);
+    expect(view(f.manifest).status).toBe("interrupted");
   }, 30000);
   it("cancels an optional checkpoint and requires approval again on resume", async () => {
     const f = await fixture({ ...content, checkpoint: "review-once" });
@@ -269,22 +275,48 @@ describe("feature controller with real Git and deterministic stage agents", () =
       ),
     ).toBe(false);
   }, 30000);
-  it("leaves unacknowledged cancellation and ownership evidence for an unreachable owner", async () => {
+  it("leaves a live owner's lock alone, whatever its beat says", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    fs.mkdirSync(path.join(f.manifest.directory, "owner"));
-    fs.writeFileSync(
-      path.join(f.manifest.directory, "owner", "owner.jsonl"),
-      `${JSON.stringify({ type: "owner", token: "unreachable", pid: 999999 })}\n`,
-    );
+    // This process is alive: an old beat does not make its lock stale.
+    const token = plantLock(path.join(f.manifest.directory, "owner"));
+    expect(view(f.manifest)).toMatchObject({
+      status: "owned-or-uncertain",
+      owned: true,
+      owner: { token },
+      lock: { verdict: "held" },
+    });
     expect(requestCancellation(f.manifest)).toContain("awaiting");
-    expect(view(f.manifest).status).toBe("owned-or-uncertain");
     const controller = new OrcaController(f.pi);
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
-      "ownership exists",
+      "is held",
     );
     expect(events(f.manifest.directory)).toHaveLength(0);
-    expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(true);
+  });
+  it("sends no cancellation to a crashed owner, and refuses a legacy lock", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const owner = path.join(f.manifest.directory, "owner");
+    plantLock(owner, { pid: await deadPid() });
+    expect(view(f.manifest)).toMatchObject({
+      status: "interrupted",
+      owned: false,
+      lock: { verdict: "stale" },
+    });
+    expect(requestCancellation(f.manifest)).toBe(
+      "The run is interrupted; nothing is running.",
+    );
+    expect(fs.existsSync(path.join(f.manifest.directory, "control"))).toBe(
+      false,
+    );
+    fs.rmSync(owner, { recursive: true });
+    plantLegacyLock(owner);
+    expect(view(f.manifest).status).toBe("owned-or-uncertain");
+    expect(requestCancellation(f.manifest)).toContain("older Orca build");
+    expect(() =>
+      new OrcaController(f.pi).start(f.ctx, f.repo, f.manifest),
+    ).toThrow("older Orca build");
+    expect(fs.existsSync(path.join(owner, "owner.jsonl"))).toBe(true);
   });
 });
 
@@ -609,14 +641,42 @@ describe("feature publication evidence", () => {
 });
 
 describe("nested ownership recovery", () => {
-  it("retains feature ownership and target exclusion when a nested operation cannot establish drain", async () => {
+  it("releases ownership after a recovery failure that drained cleanly", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const controller = new OrcaController(f.pi, {
       agent: fakeAgent(),
       preflight: async () => {
-        throw new ManualRecovery("nested process group still exists");
+        throw new ManualRecovery("candidate no longer matches");
       },
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await run.done;
+    expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(false);
+    const types = events(f.manifest.directory).map((e) => e.type);
+    expect(types.slice(-3)).toEqual([
+      "recovery-required",
+      "drained",
+      "interrupted",
+    ]);
+    expect(view(f.manifest).status).toBe("interrupted");
+  });
+  it("retains feature ownership and target exclusion when a nested operation cannot establish drain", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const agent = fakeAgent(spec(), async (request) => {
+      if (request.stage !== "spec") return undefined;
+      currentExecutionScope()?.registerChild({
+        kill() {},
+        drain: async () => {
+          throw new ManualRecovery("nested process group still exists");
+        },
+      });
+      return undefined;
+    });
+    const controller = new OrcaController(f.pi, {
+      agent,
+      preflight: async () => {},
     });
     const run = controller.start(f.ctx, f.repo, f.manifest);
     await expect(run.done).rejects.toThrow("nested process group still exists");
@@ -624,11 +684,8 @@ describe("nested ownership recovery", () => {
     expect(events(f.manifest.directory).some((e) => e.type === "drained")).toBe(
       false,
     );
-    expect(
-      events(f.manifest.directory).some((e) => e.type === "recovery-required"),
-    ).toBe(true);
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
-      "ownership exists",
+      "is held",
     );
   });
 });

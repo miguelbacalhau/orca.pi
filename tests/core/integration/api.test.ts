@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OwnershipUnavailable } from "../../../src/core/execution/api.ts";
 import {
   fileIntegrationStore,
   type IntegrationOptions,
@@ -276,13 +277,14 @@ describe("verified integration", { timeout: 15000 }, () => {
           throw new Error("publisher stopped before barrier");
         }),
       ]);
-      const other = await integrate({
-        ...h.options,
-        operationId: "op2",
-        store: fileIntegrationStore(path.join(h.repo.root, "other.jsonl")),
-        onProgress: undefined,
-      });
-      expect(other.status).toBe("manual-recovery");
+      await expect(
+        integrate({
+          ...h.options,
+          operationId: "op2",
+          store: fileIntegrationStore(path.join(h.repo.root, "other.jsonl")),
+          onProgress: undefined,
+        }),
+      ).rejects.toThrow(OwnershipUnavailable);
     } finally {
       release();
       await first;
@@ -335,7 +337,7 @@ describe("verified integration", { timeout: 15000 }, () => {
   });
   // Crash takeover itself is covered in tests/core/execution; after-cas is the
   // harder state: published, receipt missing, owner dead.
-  it("retains cross-process ownership after an actual crash at after-cas", async () => {
+  it("holds a crashed publisher's locks until their beat is old, then completes its receipt", async () => {
     const point = "after-cas";
     const h = harness();
     const api = path.resolve("src/core/integration/api.ts");
@@ -359,7 +361,16 @@ describe("verified integration", { timeout: 15000 }, () => {
     const saved = h.store.read() as IntegrationRecord;
     expect(saved.phase).toBe("intent");
     expect(h.target()).toBe(saved.candidate);
-    expect((await integrate(h.options)).status).toBe("manual-recovery");
+    await expect(integrate(h.options)).rejects.toThrow(OwnershipUnavailable);
+    // The dead owner's beat ages past the stale threshold.
+    const root = path.join(h.repo.commonDir, "orca-integration");
+    const old = new Date(Date.now() - 20_000);
+    for (const name of fs.readdirSync(root).filter((n) => n.endsWith(".lock")))
+      fs.utimesSync(path.join(root, name, "owner.json"), old, old);
+    const result = await integrate(h.options);
+    expect(result.status).toBe("integrated");
+    if (result.status === "integrated")
+      expect(result.receipt.acceptedCommit).toBe(saved.candidate);
     expect(h.run).not.toHaveBeenCalled();
   });
 });

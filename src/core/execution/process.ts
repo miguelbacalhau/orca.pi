@@ -152,16 +152,13 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
           ? undefined
           : setTimeout(kill, options.timeout);
       try {
-        scope.registerChild(
-          { id: scope.operationId(command), pid: child.pid ?? null },
-          {
-            kill,
-            drain: async () => {
-              await done;
-              await assertProcessGroupStopped(child.pid);
-            },
+        scope.registerChild({
+          kill,
+          drain: async () => {
+            await done;
+            await assertProcessGroupStopped(child.pid);
           },
-        );
+        });
         signal.throwIfAborted();
         permitted = true;
         // Never end stdin while the child lives: EOF would start the gate's

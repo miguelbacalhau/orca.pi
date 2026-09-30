@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
@@ -7,9 +8,13 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import { acquireOwnership, STALE_MS } from "../../../src/core/execution/api.ts";
 import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
-import { refreshWorktrees, worktrees } from "../../../src/core/worktree/api.ts";
+import {
+  addWorktree,
+  refreshWorktrees,
+  worktrees,
+} from "../../../src/core/worktree/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,
@@ -22,6 +27,7 @@ import {
   activeRun,
   clearSelection,
   currentPreparation,
+  runChoices,
   selectRun,
 } from "../../../src/workflows/orca/selection.ts";
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
@@ -40,9 +46,9 @@ import {
   requestCancellation,
   runEntries,
   savePreparation,
-  writeHeartbeat,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
+import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
   approvalUI,
@@ -863,8 +869,8 @@ describe("Orca commands and conversation tools", () => {
       expect(dialogs).toBe(2);
       expect(fs.existsSync(second.directory)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
-      // A lock makes the same row only explain itself.
-      fs.mkdirSync(path.join(second.directory, "owner"));
+      // A held lock makes the same row only explain itself.
+      plantLock(path.join(second.directory, "owner"), {}, 0);
       await h.orca("list", `broken:${second.id}`);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("metadata.json"),
@@ -885,7 +891,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("publishes progress only when what it shows changes, including a heartbeat going stale", async () => {
+  it("publishes progress only when what it shows changes, including a beat going stale", async () => {
     const h = await harness();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const published: string[][] = [];
@@ -893,12 +899,8 @@ describe("Orca commands and conversation tools", () => {
       published.push(states.map((state) => state.status)),
     );
     try {
-      fs.mkdirSync(path.join(h.manifest.directory, "owner"));
-      fs.writeFileSync(
-        path.join(h.manifest.directory, "owner", "owner.jsonl"),
-        `${JSON.stringify({ type: "owner", token: "t" })}\n`,
-      );
-      writeHeartbeat(h.manifest.directory, "t");
+      // A live owner (this process) that beat just now.
+      plantLock(path.join(h.manifest.directory, "owner"), {}, 0);
       await h.start();
       // session_start clears the store, then the first refresh publishes.
       expect(published).toEqual([[], ["running-recently-observed"]]);
@@ -909,9 +911,9 @@ describe("Orca commands and conversation tools", () => {
       expect(published).toHaveLength(3);
       vi.advanceTimersByTime(1000);
       expect(published).toHaveLength(3);
-      // No file changes; only the clock moves past the recency window.
+      // No file changes; only the clock moves past the stale threshold.
       const now = Date.now();
-      vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+      vi.spyOn(Date, "now").mockReturnValue(now + STALE_MS + 1000);
       vi.advanceTimersByTime(1000);
       expect(published.at(-1)).toEqual(["owned-or-uncertain"]);
       expect(published).toHaveLength(4);
@@ -1372,7 +1374,7 @@ describe("Orca commands and conversation tools", () => {
             requestDigest: request.requestDigest,
             resolution: "Persist roots",
           }),
-        ).rejects.toThrow("ownership exists");
+        ).rejects.toThrow("is held");
         if (action === "shutdown") await h.stop();
         else
           await h.call("orca_run", { runId: h.manifest.id, action: "cancel" });
@@ -1472,6 +1474,83 @@ describe("Orca commands and conversation tools", () => {
     }
   }, 30000);
 
+  it("continues a crashed run by taking over its owner, reservation and lineage", async () => {
+    let blocked = true;
+    const h = await harness(
+      fakeAgent(spec(), async (request) => {
+        if (request.stage !== "spec" || !blocked) return undefined;
+        blocked = false;
+        const scope = currentExecutionScope();
+        return new Promise((_resolve, reject) =>
+          scope?.signal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled")),
+            { once: true },
+          ),
+        );
+      }),
+    );
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    const starts = vi.spyOn(OrcaController.prototype, "start");
+    try {
+      selectRun(h.repo, h.manifest.id);
+      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
+      await vi.waitFor(() => expect(blocked).toBe(false));
+      const first = starts.mock.results[0].value;
+      first.cancel();
+      await first.done;
+      // The crash: every lock the run held stays behind, its owner gone.
+      const lineage = events(h.manifest.directory).findLast(
+        (e) => e.type === "workflow-lineage",
+      )?.data as { directory: string };
+      const pid = await deadPid();
+      event(h.manifest.directory, "owner", { token: "crashed" });
+      plantLock(path.join(h.manifest.directory, "owner"), {
+        pid,
+        token: "crashed",
+      });
+      plantLock(path.join(lineage.directory, "owner"), { pid });
+      const reservation = path.join(
+        h.repo.commonDir,
+        "orca-checkouts",
+        createHash("sha256").update(h.manifest.targetRef).digest("hex"),
+      );
+      plantLock(reservation, { pid });
+      clearSelection();
+      expect(
+        runChoices(h.repo).find((choice) => choice.value === h.manifest.id)
+          ?.description,
+      ).toContain("interrupted");
+      await h.orca("list", h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
+      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
+      const resumed = starts.mock.results.at(-1)?.value;
+      await resumed.done;
+      expect(await resumed.handle.wait()).toMatchObject({
+        status: "completed",
+        value: { status: "complete" },
+      });
+      expect(
+        events(h.manifest.directory).find((e) => e.type === "reclaimed")?.data,
+      ).toMatchObject({ previous: { token: "crashed", pid } });
+      for (const lock of [
+        path.join(h.manifest.directory, "owner"),
+        path.join(lineage.directory, "owner"),
+        reservation,
+      ])
+        expect(fs.existsSync(lock)).toBe(false);
+      archiveRun(h.manifest);
+      await refreshWorktrees(h.pi, h.bare.main);
+      const added = await addWorktree(
+        h.pi,
+        `feature/${h.manifest.options.slug}`,
+      );
+      expect(added.branch).toBe(`feature/${h.manifest.options.slug}`);
+    } finally {
+      await h.stop();
+    }
+  }, 60000);
+
   it("preserves ownership, cancellation and explicit continuation actions", async () => {
     const h = await harness();
     const owner = acquireOwnership(path.join(h.manifest.directory, "owner"));
@@ -1485,7 +1564,7 @@ describe("Orca commands and conversation tools", () => {
       );
       await expect(
         h.call("orca_run", { runId: h.manifest.id, action: "continue" }),
-      ).rejects.toThrow("ownership exists");
+      ).rejects.toThrow("is held");
       expect(
         data(
           await h.call("orca_run", { runId: h.manifest.id, action: "status" }),

@@ -536,18 +536,15 @@ export function runSubagent(
 
   const handle = { id, outputFile, metadataFile, wait, kill };
   try {
-    scope?.execution?.registerChild(
-      { id, pid: child.pid ?? null },
-      {
-        kill,
-        drain: async () => {
-          await closed;
-          await assertProcessGroupStopped(
-            scope?.execution ? child.pid : undefined,
-          );
-        },
+    scope?.execution?.registerChild({
+      kill,
+      drain: async () => {
+        await closed;
+        await assertProcessGroupStopped(
+          scope?.execution ? child.pid : undefined,
+        );
       },
-    );
+    });
     writeMetadata(metadataFile, meta);
     addLiveAgent(liveAgent);
     scope?.onSpawn(handle, definition);

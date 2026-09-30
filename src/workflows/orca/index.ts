@@ -542,7 +542,7 @@ export default function orcaExtension(
         );
       const directory = preparationDir(repo, brief.id);
       const owner = acquireOwnership(path.join(directory, "research-owner"));
-      const scope = new ExecutionScope(owner, signal);
+      const scope = new ExecutionScope(signal);
       researchScopes.add(scope);
       const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
       const branch = params.baseRef ?? defaultBase(worktrees.get()) ?? "HEAD";
@@ -571,10 +571,10 @@ export default function orcaExtension(
               secrets: false,
               signal: scope.signal,
               onSpawn: (child) =>
-                scope.registerChild(
-                  { id: "provision/research", pid: child.pid },
-                  { kill: child.kill, drain: () => child.exited },
-                ),
+                scope.registerChild({
+                  kill: child.kill,
+                  drain: () => child.exited,
+                }),
             },
           ),
         );

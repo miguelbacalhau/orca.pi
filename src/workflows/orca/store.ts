@@ -7,7 +7,9 @@ import {
   durableAppend,
   durableDirectory,
   type Ownership,
-  readDurableLines,
+  OwnershipUnavailable,
+  type Probe,
+  probeOwnership,
   syncDirectory,
 } from "../../core/execution/api.ts";
 import { integrationReceiptSchema } from "../../core/integration/api.ts";
@@ -230,7 +232,17 @@ export type OrcaEvent = Static<typeof eventSchema>;
 const string = Type.String();
 const payloadSchemas: Record<string, TSchema> = {
   owner: Type.Object({ token: string }),
+  // Only older builds journal heartbeats; the lock's beat replaced them.
   heartbeat: Type.Object({ token: string }),
+  reclaimed: Type.Object({
+    previous: Type.Object({
+      token: string,
+      pid: Type.Integer(),
+      host: string,
+      at: string,
+    }),
+    pid: Type.Integer(),
+  }),
   workflow: Type.Object({
     id: identifier,
     journalFile: string,
@@ -594,14 +606,22 @@ function associate(
     .filter((entry) => !dismissed.has(entry) && fs.existsSync(entry))
     .sort((a, b) => order(a) - order(b));
 }
-/** Whether a lineage lock the run's workflow allocated, or its journal names, exists. */
+/**
+ * Whether the lock at `directory` counts: it is held, or an older build left
+ * it. A stale lock does not; the next acquirer takes it over.
+ */
+export function lockPresent(directory: string): boolean {
+  const { verdict } = probeOwnership(directory);
+  return verdict === "held" || verdict === "legacy";
+}
+/** Whether a lineage lock the run's workflow allocated, or its journal names, counts. */
 function lineageOwned(run: string): boolean {
   const lineages = path.join(run, "workflow", "lineages");
   if (
     fs.existsSync(lineages) &&
     fs
       .readdirSync(lineages)
-      .some((name) => fs.existsSync(path.join(lineages, name, "owner")))
+      .some((name) => lockPresent(path.join(lineages, name, "owner")))
   )
     return true;
   const journal = path.join(run, "events.jsonl");
@@ -613,7 +633,7 @@ function lineageOwned(run: string): boolean {
       looseLine(line) as { data?: { directory?: unknown } } | undefined
     )?.data?.directory;
     if (typeof directory !== "string") return true;
-    if (fs.existsSync(path.join(directory, "owner"))) return true;
+    if (lockPresent(path.join(directory, "owner"))) return true;
   }
   return false;
 }
@@ -637,17 +657,17 @@ function targetsOf(paths: string[]): string[] {
   return refs.filter((ref): ref is string => typeof ref === "string");
 }
 /**
- * Whether any lock exists for the records under `paths`: a run's owner or
+ * Whether any lock counts for the records under `paths`: a run's owner or
  * workflow lineage, a preparation's transaction or research lock, or the
  * deliverable's checkout reservation. Locks in `held` are the caller's own.
- * A probe that fails counts as a lock.
+ * A stale lock does not count, and a probe that fails counts as a lock.
  */
 function pathsOwned(
   repo: Repository,
   paths: string[],
   held: ReadonlySet<string> = new Set(),
 ): boolean {
-  const lock = (entry: string) => !held.has(entry) && fs.existsSync(entry);
+  const lock = (entry: string) => !held.has(entry) && lockPresent(entry);
   try {
     return (
       paths.some((entry) => {
@@ -810,6 +830,7 @@ export function entriesSignature(entries: readonly RunEntry[]): string {
             entry.manifest.id,
             entry.archived,
             entry.state.status,
+            entry.state.lock.verdict,
             entry.state.cancellation,
             entry.state.phase,
             entry.state.items,
@@ -889,8 +910,9 @@ export function dismissBroken(repo: Repository, key: string): void {
     for (const lock of held) {
       // A run's owner lock moved with its run: remove it where it is now.
       const run = path.dirname(lock.directory);
-      if (fs.existsSync(lock.directory)) lock.release();
-      else if (paths.includes(run))
+      const left = !fs.existsSync(lock.directory);
+      lock.release();
+      if (left && paths.includes(run))
         fs.rmSync(path.join(moved(run), "owner"), {
           recursive: true,
           force: true,
@@ -955,38 +977,53 @@ export function terminalEvent(
   return history.slice(reopened + 1).findLast((e) => e.type === "terminal");
 }
 
-const heartbeatSchema = Type.Object(
-  { token: Type.String(), at: Type.String() },
-  { additionalProperties: false },
-);
-/** The owner's liveness evidence, replaced whole rather than journaled. */
-export function writeHeartbeat(directory: string, token: string): void {
-  writeJson(path.join(directory, "heartbeat.json"), {
-    token,
-    at: new Date().toISOString(),
-  });
+/**
+ * Takes the run's owner lock, the one lock controller startup, archival and
+ * investigation share. Taking over a crashed owner's lock journals
+ * `reclaimed`, so the run says why it came back.
+ */
+export function acquireRunOwner(manifest: Manifest): Ownership {
+  const owner = acquireOwnership(path.join(manifest.directory, "owner"));
+  if (owner.reclaimed) {
+    try {
+      const { token, pid, host, at } = owner.reclaimed;
+      event(manifest.directory, "reclaimed", {
+        previous: { token, pid, host, at },
+        pid: process.pid,
+      });
+    } catch (error) {
+      owner.release();
+      throw error;
+    }
+  }
+  return owner;
+}
+
+/** The token of a legacy lock's `owner.jsonl`, as far as its first line reads. */
+function legacyToken(directory: string): string | undefined {
+  try {
+    const first = fs
+      .readFileSync(path.join(directory, "owner.jsonl"), "utf8")
+      .split("\n")[0];
+    const token = (looseLine(first) as { token?: unknown } | undefined)?.token;
+    return typeof token === "string" ? token : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function requestCancellation(manifest: Manifest): string {
   if (terminalEvent(events(manifest.directory))) return "Run already finished";
-  const ownerFile = path.join(manifest.directory, "owner", "owner.jsonl");
-  if (!fs.existsSync(ownerFile))
-    return "No active owner; open /orca list to continue the run or inspect recovery evidence";
-  const records = readDurableLines(ownerFile);
-  const owner = validate(
-    Type.Object(
-      { type: Type.Literal("owner"), token: Type.String() },
-      { additionalProperties: true },
-    ),
-    records.records[0],
-    "owner",
-  );
-  if (records.truncated)
-    throw new Error("Uncertain owner; preserve ownership evidence");
+  const directory = path.join(manifest.directory, "owner");
+  const lock = probeOwnership(directory);
+  if (lock.verdict === "legacy")
+    return new OwnershipUnavailable(directory, lock).message;
+  if (lock.verdict !== "held" || !lock.owner)
+    return "The run is interrupted; nothing is running.";
   const request = {
     id: id("cancel"),
     runId: manifest.id,
-    owner: owner.token,
+    owner: lock.owner.token,
     at: new Date().toISOString(),
   };
   writeJson(
@@ -1012,43 +1049,18 @@ export function view(manifest: Manifest) {
             (e.data as { id: string }).id === request.id,
         ),
     );
-  const owner = fs.existsSync(path.join(manifest.directory, "owner"));
+  // The owner lock beats while its owner lives; its probe is the run's liveness.
+  const ownerLock = path.join(manifest.directory, "owner");
+  const lock: Probe = probeOwnership(ownerLock);
+  const owner = lock.verdict === "held" || lock.verdict === "legacy";
   let latestOwner = history.findLast((e) => e.type === "owner")?.data as
     | { token: string }
     | undefined;
-  if (owner) {
-    latestOwner = undefined;
-    try {
-      const evidence = readDurableLines(
-        path.join(manifest.directory, "owner", "owner.jsonl"),
-      );
-      if (evidence.truncated)
-        throw new Error("Corrupt truncated ownership evidence");
-      latestOwner = validate(
-        Type.Object({ type: Type.Literal("owner"), token: string }),
-        evidence.records[0],
-        "Orca owner",
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+  if (lock.owner) latestOwner = { token: lock.owner.token };
+  else if (lock.verdict === "legacy") {
+    const token = legacyToken(ownerLock);
+    latestOwner = token === undefined ? undefined : { token };
   }
-  // The newer of `heartbeat.json` and a legacy journal heartbeat, which an
-  // older build still appends, for the current owner only.
-  const beat = validated(
-    path.join(manifest.directory, "heartbeat.json"),
-    heartbeatSchema,
-  );
-  const legacy = history.findLast(
-    (e) =>
-      e.type === "heartbeat" &&
-      (e.data as { token?: string }).token === latestOwner?.token,
-  );
-  const beats = [
-    beat && beat.token === latestOwner?.token ? Date.parse(beat.at) : NaN,
-    legacy ? Date.parse(legacy.at) : NaN,
-  ].filter(Number.isFinite);
-  const recent = beats.length > 0 && Date.now() - Math.max(...beats) < 10000;
   const control = path.join(manifest.directory, "control");
   const requests = fs.existsSync(control)
     ? fs
@@ -1170,13 +1182,15 @@ export function view(manifest: Manifest) {
       ? "finished"
       : resolutions.length
         ? "awaiting-resolution"
-        : owner
-          ? recent
-            ? "running-recently-observed"
-            : "owned-or-uncertain"
-          : "interrupted",
+        : lock.verdict === "held" && lock.beating
+          ? "running-recently-observed"
+          : owner
+            ? "owned-or-uncertain"
+            : "interrupted",
     owned: owner,
     owner: latestOwner,
+    /** What the owner lock's probe found, and why. */
+    lock: { verdict: lock.verdict, reason: lock.reason },
     cancellation:
       cancelling && (!drained || drained.at < cancelling.at)
         ? "cancelling"
@@ -1393,30 +1407,21 @@ export function archived(manifest: Manifest): boolean {
   return fs.existsSync(file) ? readJson(file, metadataSchema).archived : false;
 }
 
-/** Uses the same owner lock as controller startup to close archive/start races. */
+/**
+ * Uses the same owner lock as controller startup to close archive/start
+ * races. Holding it is the proof that any prior owner and its children are
+ * gone.
+ */
 export function archiveRun(manifest: Manifest): void {
-  const owner = acquireOwnership(path.join(manifest.directory, "owner"));
+  const owner = acquireRunOwner(manifest);
   try {
     const history = events(manifest.directory);
-    const prior = history.findLast((entry) => entry.type === "owner");
-    if (
-      prior &&
-      !history.some(
-        (entry) =>
-          entry.type === "drained" &&
-          (entry.data as { owner: string }).owner ===
-            (prior.data as { token: string }).token,
-      )
-    )
-      throw new Error(
-        "Run has not established drain; preserve recovery evidence",
-      );
     const lineage = history.findLast(
       (entry) => entry.type === "workflow-lineage",
     )?.data as { directory: string } | undefined;
-    if (lineage && fs.existsSync(path.join(lineage.directory, "owner")))
+    if (lineage && lockPresent(path.join(lineage.directory, "owner")))
       throw new Error(
-        "Unresolved workflow owner; establish drain before archiving",
+        "Unresolved workflow owner; wait for it to drain before archiving",
       );
     const target = reserveUnoccupiedTarget(
       manifest.repository,

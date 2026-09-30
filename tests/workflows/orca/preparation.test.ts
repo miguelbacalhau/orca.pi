@@ -12,6 +12,7 @@ import {
   preparationLaunch,
   savePreparation,
 } from "../../../src/workflows/orca/store.ts";
+import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { content, fixture, healthyRuns, options } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -100,7 +101,9 @@ describe("preparation launch transaction", () => {
       if (boundary === "before-reservation")
         fs.unlinkSync(path.join(directory, "reservation.json"));
       // A crash may also retain the transaction lock: committed data remains reconcilable.
-      fs.mkdirSync(`${preparationDir(f.repo, prep.id)}.lock`);
+      plantLock(`${preparationDir(f.repo, prep.id)}.lock`, {
+        pid: await deadPid(),
+      });
       expect(
         healthyRuns(f.repo)
           .map((m) => m.id)

@@ -1,11 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import {
-  acquireOwnership,
-  ExecutionScope,
-  scopedExec,
-} from "../../core/execution/api.ts";
+import { ExecutionScope, scopedExec } from "../../core/execution/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
@@ -21,6 +17,7 @@ import { pendingResolutions } from "./resolution.ts";
 import { validateModels } from "./runtime.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
 import {
+  acquireRunOwner,
   archived,
   controlSchema,
   event,
@@ -47,8 +44,8 @@ export async function investigateResolution(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const owner = acquireOwnership(path.join(manifest.directory, "owner"));
-  const scope = new ExecutionScope(owner, signal);
+  const owner = acquireRunOwner(manifest);
+  const scope = new ExecutionScope(signal);
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
   const cwd = path.join(repo.root, `orca-investigation-${id("snapshot")}`);
@@ -113,10 +110,10 @@ export async function investigateResolution(
             secrets: false,
             signal: scope.signal,
             onSpawn: (child) =>
-              scope.registerChild(
-                { id: "provision/investigation", pid: child.pid },
-                { kill: child.kill, drain: () => child.exited },
-              ),
+              scope.registerChild({
+                kill: child.kill,
+                drain: () => child.exited,
+              }),
           },
         ),
       );

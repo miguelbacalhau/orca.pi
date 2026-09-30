@@ -276,7 +276,7 @@ describe("workflow lineage", () => {
     );
     expect(await competing.wait()).toMatchObject({
       status: "failed",
-      error: expect.stringContaining("ownership exists"),
+      error: expect.stringContaining("is held"),
     });
     await competing.drain();
     finish();

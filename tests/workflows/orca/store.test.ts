@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   briefDigest,
   briefDir,
@@ -18,8 +18,8 @@ import {
   runEntries,
   savePreparation,
   view,
-  writeHeartbeat,
 } from "../../../src/workflows/orca/store.ts";
+import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { content, fixture, options } from "./fixture.ts";
 
 /** Another launched run; without its preparation unless `keep`, as a legacy run has none. */
@@ -234,6 +234,7 @@ describe("per-run isolation", () => {
     const owned = () =>
       runEntries(f.repo).find((e) => e.kind === "broken")?.owned;
     expect(owned()).toBe(false);
+    // An older build's lock, a bare directory, counts.
     const lock = path.join(f.manifest.directory, "owner");
     fs.mkdirSync(lock);
     expect(owned()).toBe(true);
@@ -247,6 +248,12 @@ describe("per-run isolation", () => {
     );
     fs.mkdirSync(lineage, { recursive: true });
     expect(owned()).toBe(true);
+    // A crashed owner's lock does not count: the next acquirer takes it over.
+    fs.rmSync(lineage, { recursive: true });
+    plantLock(lock, { pid: await deadPid() });
+    expect(owned()).toBe(false);
+    plantLock(lineage, { pid: await deadPid() });
+    expect(owned()).toBe(false);
   });
 
   it("finds a launch that crashed before its run directory existed", async () => {
@@ -310,30 +317,27 @@ describe("cheap reads", () => {
     expect(() => events(f.manifest.directory)).toThrow("Truncated");
   });
 
-  it("takes the newer of heartbeat.json and a legacy heartbeat event for the current owner", async () => {
+  it("reads liveness from the owner lock's beat, never from heartbeats", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    fs.mkdirSync(path.join(f.manifest.directory, "owner"));
-    fs.writeFileSync(
-      path.join(f.manifest.directory, "owner", "owner.jsonl"),
-      `${JSON.stringify({ type: "owner", token: "t" })}\n`,
-    );
-    const status = () => view(f.manifest).status;
-    expect(status()).toBe("owned-or-uncertain");
-    writeHeartbeat(f.manifest.directory, "someone-else");
-    expect(status()).toBe("owned-or-uncertain");
-    writeHeartbeat(f.manifest.directory, "t");
-    expect(status()).toBe("running-recently-observed");
-    const now = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
-    expect(status()).toBe("owned-or-uncertain");
-    // An older build still journals heartbeats.
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    fs.writeFileSync(path.join(f.manifest.directory, "heartbeat.json"), "{");
-    expect(status()).toBe("owned-or-uncertain");
-    event(f.manifest.directory, "heartbeat", { token: "t" });
-    expect(status()).toBe("running-recently-observed");
-    vi.restoreAllMocks();
+    const lock = path.join(f.manifest.directory, "owner");
+    const token = plantLock(lock, {}, 1000);
+    const state = () => view(f.manifest);
+    expect(state()).toMatchObject({
+      status: "running-recently-observed",
+      owner: { token },
+    });
+    // Its owner, this process, is alive: an old beat is uncertain, not gone.
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(path.join(lock, "owner.json"), old, old);
+    expect(state().status).toBe("owned-or-uncertain");
+    expect(state().lock.reason).toMatch(/has not beaten/);
+    // An older build's journaled heartbeat proves nothing.
+    event(f.manifest.directory, "heartbeat", { token });
+    expect(state().status).toBe("owned-or-uncertain");
+    fs.rmSync(lock, { recursive: true });
+    plantLock(lock, { pid: await deadPid() });
+    expect(state()).toMatchObject({ status: "interrupted", owned: false });
   });
 
   it("reconciles a preparation once it gains a launch.json", async () => {

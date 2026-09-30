@@ -202,10 +202,10 @@ export class Runtime {
         secrets: true,
         signal: this.wf.signal,
         onSpawn: (child) =>
-          this.wf.scope?.registerChild(
-            { id: `provision/${key}`, pid: child.pid },
-            { kill: child.kill, drain: () => child.exited },
-          ),
+          this.wf.scope?.registerChild({
+            kill: child.kill,
+            drain: () => child.exited,
+          }),
       },
     );
     let warning = provisionWarning(result);

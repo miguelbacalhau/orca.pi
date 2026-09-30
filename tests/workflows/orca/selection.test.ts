@@ -20,10 +20,12 @@ import {
   briefDir,
   briefs,
   event,
+  events,
   launchPreparation,
   repository,
   savePreparation,
 } from "../../../src/workflows/orca/store.ts";
+import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { exec } from "../../core/worktree/fixture.ts";
 import { content, fixture, healthyRuns, options } from "./fixture.ts";
 
@@ -143,19 +145,20 @@ describe("session selection and archive", () => {
     expect(archived(f.manifest)).toBe(false);
     expect(healthyRuns(f.repo)).toHaveLength(2);
   });
-  it("requires established drain and no unresolved owners, and prevents archived execution", async () => {
+  it("refuses a held owner, takes over a crashed one, and prevents archived execution", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const owner = acquireOwnership(path.join(f.manifest.directory, "owner"));
-    expect(() => archiveRun(f.manifest)).toThrow("ownership exists");
+    const lock = path.join(f.manifest.directory, "owner");
+    const owner = acquireOwnership(lock);
+    expect(() => archiveRun(f.manifest)).toThrow("is held");
     owner.release();
+    // A crashed owner never drained; holding its lock is proof enough.
     event(f.manifest.directory, "owner", { token: "previous" });
-    expect(() => archiveRun(f.manifest)).toThrow("not established drain");
-    event(f.manifest.directory, "drained", {
-      owner: "previous",
-      result: "aborted",
-    });
+    const token = plantLock(lock, { pid: await deadPid() });
     archiveRun(f.manifest);
+    expect(
+      events(f.manifest.directory).find((e) => e.type === "reclaimed")?.data,
+    ).toMatchObject({ previous: { token }, pid: process.pid });
     expect(() =>
       new OrcaController(f.pi).start(f.ctx, f.repo, f.manifest),
     ).toThrow("archived");

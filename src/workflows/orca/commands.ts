@@ -87,7 +87,7 @@ export function runSummary(run: ReturnType<typeof view>): string {
     finished: `Orca ${outcome?.status ?? "finished"}`,
     "awaiting-resolution": "Orca needs your input",
     "running-recently-observed": "Orca running",
-    "owned-or-uncertain": "Orca ownership needs checking",
+    "owned-or-uncertain": `Orca owner unobserved: ${run.lock.reason}`,
     interrupted: "Orca interrupted",
   };
   const cancellation: Record<string, string> = {

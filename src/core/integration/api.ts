@@ -250,7 +250,7 @@ export async function integrate(
       status: "unsupported-target",
       reason: "a full branch ref is required",
     };
-  const probeScope = new ExecutionScope(undefined, options.signal);
+  const probeScope = new ExecutionScope(options.signal);
   let repository: string;
   try {
     repository = await integrationGit(
@@ -270,11 +270,11 @@ export async function integrate(
       path.join(root, `operation-${options.operationId}.lock`),
     );
   } catch (error) {
-    if (error instanceof ManualRecovery)
-      return { status: "manual-recovery", reason: error.message };
+    // Nothing started, so nothing is left to drain.
+    options.onDrained?.();
     throw error;
   }
-  const scope = new ExecutionScope(owner, options.signal);
+  const scope = new ExecutionScope(options.signal);
   const exec = scopedExec(scope);
   const git = integrationGit({ exec }, repository);
   const persist = (record: IntegrationRecord) => {
@@ -438,10 +438,6 @@ export async function integrate(
     // remains until these have drained, including on callback/persistence failures.
     const key = createHash("sha256").update(options.targetRef).digest("hex");
     publicationOwner = acquireOwnership(path.join(root, `target-${key}.lock`));
-    publicationOwner.record({
-      type: "operation",
-      operationLock: owner.directory,
-    });
     if (await git.occupied(record.targetRef))
       return {
         status: "unsupported-target",

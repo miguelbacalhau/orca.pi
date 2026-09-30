@@ -7,6 +7,7 @@ import {
   acquireOwnership,
   ExecutionScope,
   gatedCommand,
+  OwnershipUnavailable,
   scopedExec,
 } from "../../../src/core/execution/api.ts";
 
@@ -22,11 +23,10 @@ afterEach(() => {
 });
 
 describe("execution ownership", () => {
-  it("refuses an existing owner irrespective of recorded PID or terminal status", () => {
+  it("refuses a held lock until its owner releases it", () => {
     const dir = path.join(temp(), "lock");
     const owner = acquireOwnership(dir);
-    owner.record({ pid: 999999999, status: "completed" });
-    expect(() => acquireOwnership(dir)).toThrow("manual recovery");
+    expect(() => acquireOwnership(dir)).toThrow(OwnershipUnavailable);
     owner.release();
     acquireOwnership(dir).release();
   });
@@ -41,25 +41,23 @@ describe("execution ownership", () => {
     await new Promise((resolve) => child.on("close", resolve));
     expect(fs.existsSync(file)).toBe(false);
   });
-  it("records and drains owned subprocesses and propagates cancellation", async () => {
-    const dir = temp();
-    const owner = acquireOwnership(path.join(dir, "lock"));
-    const scope = new ExecutionScope(owner);
+  it("drains owned subprocesses and propagates cancellation", async () => {
+    const marker = path.join(temp(), "started");
+    const scope = new ExecutionScope();
     const exec = scopedExec(scope);
     expect((await exec("/bin/echo", ["hello"])).stdout).toBe("hello\n");
-    const pending = exec("/bin/sleep", ["30"]);
-    const childRecords = () =>
-      fs
-        .readFileSync(path.join(owner.directory, "owner.jsonl"), "utf8")
-        .split("\n")
-        .filter((line) => line.includes('"type":"child"')).length;
-    // Cancel only once the sleeper is registered, never on a timer.
-    await vi.waitFor(() => expect(childRecords()).toBe(2));
+    const pending = exec("/bin/sh", [
+      "-c",
+      ': > "$1"; exec sleep 30',
+      "sh",
+      marker,
+    ]);
+    // Cancel only once the sleeper runs, never on a timer.
+    await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true));
     scope.cancel();
     expect((await pending).killed).toBe(true);
     scope.close();
     await scope.drain();
-    owner.release();
   });
   it("kills late children and drains independently of cancellation request", async () => {
     const scope = new ExecutionScope();
@@ -76,10 +74,7 @@ describe("execution ownership", () => {
     scope.close();
     const kill = vi.fn();
     expect(() =>
-      scope.registerChild(
-        { id: "late", pid: 123 },
-        { kill, drain: async () => {} },
-      ),
+      scope.registerChild({ kill, drain: async () => {} }),
     ).toThrow();
     expect(kill).toHaveBeenCalledOnce();
     await expect(scope.run("b", async () => {})).rejects.toThrow();
@@ -93,24 +88,6 @@ describe("execution ownership", () => {
     await pending;
     await drain;
   });
-  it("failed registration prevents child effects", async () => {
-    const dir = temp();
-    const file = path.join(dir, "effect");
-    const scope = new ExecutionScope({
-      directory: dir,
-      token: "test",
-      record() {
-        throw new Error("disk full");
-      },
-      release() {},
-    });
-    await expect(
-      scopedExec(scope)("/bin/sh", ["-c", 'echo effect > "$1"', "sh", file]),
-    ).rejects.toThrow("disk full");
-    scope.close();
-    await scope.drain();
-    expect(fs.existsSync(file)).toBe(false);
-  });
 });
 
 it("an owned child dies within 6 s of its owner process's SIGKILL", async () => {
@@ -120,7 +97,7 @@ it("an owned child dies within 6 s of its owner process's SIGKILL", async () => 
   const module = path.resolve("src/core/execution/api.ts");
   const script = `import { acquireOwnership, ExecutionScope, scopedExec } from ${JSON.stringify(module)};
     const owner = acquireOwnership(${JSON.stringify(lock)});
-    const scope = new ExecutionScope(owner);
+    const scope = new ExecutionScope();
     await scopedExec(scope)('/bin/sh', ['-c', 'trap "" TERM; echo $$ > "$1"; exec sleep 30', 'sh', ${JSON.stringify(marker)}]);`;
   const ownerProcess = spawn("bun", ["-e", script], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -143,6 +120,14 @@ it("an owned child dies within 6 s of its owner process's SIGKILL", async () => 
       timeout: 6000,
       interval: 50,
     });
+    // Its lock still beats from the crash; once that beat is old, the next
+    // acquirer takes the lock over without asking.
+    expect(() => acquireOwnership(lock)).toThrow(OwnershipUnavailable);
+    const old = new Date(Date.now() - 20_000);
+    fs.utimesSync(path.join(lock, "owner.json"), old, old);
+    const next = acquireOwnership(lock);
+    expect(next.reclaimed?.pid).toBe(ownerProcess.pid);
+    next.release();
   } finally {
     ownerProcess.kill("SIGKILL");
     await closed;
