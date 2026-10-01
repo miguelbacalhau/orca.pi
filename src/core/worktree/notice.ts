@@ -7,12 +7,12 @@ import {
 
 /**
  * The git mode's voice: the `modeGit` key its themes define, else pi's
- * accent. It lives here, below the mode, because core cannot reach a mode
+ * string color, orange in its built-in themes. It lives here, below the mode, because core cannot reach a mode
  * and worktrees and pull requests both speak as git in the chat.
  */
 export const GIT: NoticeSource = {
   name: "git",
-  color: { key: "modeGit", fallback: "accent" },
+  color: { key: "modeGit", fallback: "syntaxString" },
 };
 
 /** The entry type of `/worktree` and `/commit` outcomes in the transcript. */

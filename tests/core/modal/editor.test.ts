@@ -929,22 +929,25 @@ describe("the mode box's colors", () => {
     expect(inverse).not.toHaveBeenCalled();
   });
 
-  it("renders insert tinted accent, border and label", () => {
-    expect(createInsertMode().color).toBe("accent");
+  it("renders insert tinted its own color, border and label", () => {
+    expect(createInsertMode().color).toEqual({
+      key: "modeInsert",
+      fallback: "mdLink",
+    });
 
     const { editor, fg, inverse } = insertingEditor();
     (editor as CustomEditor).focused = true;
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("accent", "│ INSERT │");
-    expect(fg).toHaveBeenCalledWith("accent", "─".repeat(67));
-    expect(fg).toHaveBeenCalledWith("accent", "│");
+    expect(fg).toHaveBeenCalledWith("modeInsert", "│ INSERT │");
+    expect(fg).toHaveBeenCalledWith("modeInsert", "─".repeat(67));
+    expect(fg).toHaveBeenCalledWith("modeInsert", "│");
     expect(inverse).not.toHaveBeenCalled();
     fg.mockClear();
     (editor as CustomEditor).focused = false;
     editor.render(80);
-    expect(fg).not.toHaveBeenCalledWith("accent", "─".repeat(67));
-    expect(fg).not.toHaveBeenCalledWith("accent", "│");
+    expect(fg).not.toHaveBeenCalledWith("modeInsert", "─".repeat(67));
+    expect(fg).not.toHaveBeenCalledWith("modeInsert", "│");
   });
 
   it("falls back to plain dim text for a mode that declares no color", () => {
@@ -1716,8 +1719,8 @@ describe("the floating insert popup", () => {
       `│${"   b.ts".padEnd(67, " ")}│`,
       `╰${RULE}╯`,
     ]);
-    expect(fg).toHaveBeenCalledWith("accent", `╭${RULE}╮`);
-    expect(fg).toHaveBeenCalledWith("accent", "│");
+    expect(fg).toHaveBeenCalledWith("modeInsert", `╭${RULE}╮`);
+    expect(fg).toHaveBeenCalledWith("modeInsert", "│");
   });
 
   it("leaves the editor's height alone, so the menu sits where it did", () => {

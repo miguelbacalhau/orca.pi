@@ -76,9 +76,10 @@
 
     "bashMode": "green",
 
+    "modeInsert": "blue",
     "modeGit": 208,
     "modeOrca": "magenta",
-    "modeAgents": 212,
+    "modeAgents": "yellow",
     "modePick": "yellow"
   }
 }

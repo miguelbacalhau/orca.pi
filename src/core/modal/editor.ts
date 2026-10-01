@@ -294,7 +294,9 @@ export function createInsertMode(): ModeDefinition {
     name: "insert",
     textInput: true,
     entryKey: "i",
-    color: "accent",
+    // The `modeInsert` key its themes define, else pi's link blue: pi's own
+    // accent is violet in its built-in themes, orca's color.
+    color: { key: "modeInsert", fallback: "mdLink" },
     handleInput(data, mode) {
       mode.passthrough(data);
     },

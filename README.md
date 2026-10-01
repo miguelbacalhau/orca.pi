@@ -220,11 +220,13 @@ and a tool failure rendered by the generic result renderer is distinguished only
 `themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it. Unlike
 `terminal`, it tints message and tool boxes. Select it with `"theme": "onedark"`.
 
-Both themes also define `modeGit`, `modeOrca`, `modeAgents`, and `modePick`, keys beyond pi's
-own that give each of this package's modes its own color: orange, purple, pink, and yellow. No ANSI slot is orange
-or pink, so `terminal`'s `modeGit` and `modeAgents` are the fixed 256-color indices 208 and 212,
-its only colors that do not follow the terminal's palette. The same keys color each mode's chip
-in the chat. Under a theme without these keys, each mode falls back to a pi key.
+Both themes also define `modeInsert`, `modeGit`, `modeOrca`, `modeAgents`, and `modePick`, keys
+beyond pi's own that give each of this package's modes its own color: blue, orange, purple,
+yellow, and yellow. No ANSI slot is orange, so `terminal`'s `modeGit` is the fixed 256-color
+index 208, its only color that does not follow the terminal's palette. The same keys color each
+mode's chip in the chat. Under a theme without these keys, each mode falls back to a pi key
+picked for its hue in pi's built-in themes: insert to `mdLink`, git to `syntaxString`, orca to
+`customMessageLabel`, and agents and pick to `warning`.
 
 ## How it is built
 

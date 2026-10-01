@@ -7,9 +7,9 @@ import type { LiveAgent } from "../../core/subagents/api.ts";
 
 /**
  * The agents mode's own accent: the `modeAgents` key its themes define, else
- * pi's type-highlight color, so the mode reads apart from insert's blue.
+ * pi's yellow warning color, so the mode reads apart from insert's blue.
  */
-export const ACCENT: ModeColor = { key: "modeAgents", fallback: "syntaxType" };
+export const ACCENT: ModeColor = { key: "modeAgents", fallback: "warning" };
 
 /** The roster's width, borders included. */
 export const ROSTER_WIDTH = 24;
