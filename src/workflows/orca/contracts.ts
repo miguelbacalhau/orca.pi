@@ -416,14 +416,19 @@ export function attributeObjections(
   }
   return objections;
 }
+const blocking = (f: Review["findings"][number]): boolean =>
+  f.severity === "critical" || f.severity === "high";
+/** Critical/high findings block until fixed; medium/low never block. */
 export function reviewBlocks(review: Review): boolean {
   unique(
     review.findings.map((f) => f.id),
     "finding IDs",
   );
-  return review.findings.some((f) =>
-    f.severity === "critical" || f.severity === "high"
-      ? f.disposition !== "fixed"
-      : f.disposition === "open",
+  return review.findings.some((f) => blocking(f) && f.disposition !== "fixed");
+}
+/** Medium/low findings still open: worth one repair round, then reported. */
+export function reviewOpen(review: Review): Review["findings"] {
+  return review.findings.filter(
+    (f) => !blocking(f) && f.disposition === "open",
   );
 }

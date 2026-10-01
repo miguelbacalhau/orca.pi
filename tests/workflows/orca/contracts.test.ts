@@ -3,6 +3,7 @@ import {
   assertAssessment,
   attributeObjections,
   reviewBlocks,
+  reviewOpen,
   validateSpec,
 } from "../../../src/workflows/orca/contracts.ts";
 import { content, options, spec } from "./fixture.ts";
@@ -84,6 +85,26 @@ describe("feature execution contracts", () => {
     expect(
       reviewBlocks({ findings: [{ ...finding, disposition: "fixed" }] }),
     ).toBe(false);
+  });
+  it("never blocks on open medium/low findings, but lists them as open", () => {
+    const finding = {
+      id: "F1",
+      severity: "medium" as const,
+      location: "a:1",
+      rationale: "nit",
+      disposition: "open" as const,
+      evidence: "diff",
+    };
+    const review = {
+      findings: [
+        finding,
+        { ...finding, id: "F2", severity: "low" as const },
+        { ...finding, id: "F3", disposition: "accepted" as const },
+        { ...finding, id: "F4", severity: "high" as const },
+      ],
+    };
+    expect(reviewBlocks({ findings: review.findings.slice(0, 3) })).toBe(false);
+    expect(reviewOpen(review).map((f) => f.id)).toEqual(["F1", "F2"]);
   });
   it("attributes objections to the items they name, or to all", () => {
     expect(

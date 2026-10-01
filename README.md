@@ -141,7 +141,9 @@ final spec revision is invalid or a planner fails or reports a blocker twice. Ev
 planned before any is built. A
 completion-driven scheduler then runs each item on its own branch and worktree: implement, run
 the project's checks, get an independent review, at most two repair rounds, and commit the exact
-reviewed tree. Publication into the run's `feature/<slug>` branch is serialized and verified:
+reviewed tree. Only critical or high findings and failing checks block an item; open medium or
+low findings get one repair round of their own, and whatever survives it is listed under the
+report's unresolved findings. Publication into the run's `feature/<slug>` branch is serialized and verified:
 a candidate merge is checked in a detached worktree and only a clean, unoccupied target is
 updated. Final acceptance runs after everything lands, and a `report.md` is written with the
 run's evidence under `<root>/.orca/pi/`. Its Usage section is read from the agents' sidecars

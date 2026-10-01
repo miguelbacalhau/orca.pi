@@ -17,6 +17,7 @@ import {
   planSchema,
   type Review,
   reviewBlocks,
+  reviewOpen,
   reviewSchema,
   type Spec,
   VERSION,
@@ -276,6 +277,19 @@ export async function reviewAndCommit(
     previous = saved.previous;
     message = saved.message;
   }
+  // Open medium/low findings earn one repair round of their own; a fresh
+  // reviewer keeps finding nits, so whatever survives it is only reported.
+  let polished = events(runtime.manifest.directory).some((e) => {
+    if (e.type !== "review") return false;
+    const r = e.data as Static<typeof savedReviewSchema>;
+    return (
+      r.key === key &&
+      r.round < (saved?.round ?? 0) &&
+      !reviewBlocks(r) &&
+      reviewOpen(r).length > 0 &&
+      r.checks.every((c) => c.ok)
+    );
+  });
   for (
     let round = saved?.round ?? 0;
     round <= runtime.manifest.options.repairRounds;
@@ -380,7 +394,13 @@ export async function reviewAndCommit(
         checks,
       });
     }
-    if (!reviewBlocks(review) && checks.every((c) => c.ok)) {
+    const blocked = reviewBlocks(review) || !checks.every((c) => c.ok);
+    const polish =
+      !blocked &&
+      !polished &&
+      reviewOpen(review).length > 0 &&
+      round < runtime.manifest.options.repairRounds;
+    if (!blocked && !polish) {
       event(runtime.manifest.directory, "review-accepted", {
         key,
         ...snapshot,
@@ -398,6 +418,7 @@ export async function reviewAndCommit(
     }
     if (round === runtime.manifest.options.repairRounds)
       throw new Error(`Review/check repair limit exhausted: ${key}`);
+    polished ||= polish;
     previous = review;
     if (!runtime.stageFinished(`${key}/repair/round-${round + 1}`))
       await runtime.setup(cwd, `${key}-repair-${round}`);

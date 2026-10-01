@@ -441,6 +441,43 @@ describe("feature review and recovery boundaries", () => {
       ),
     ).toHaveLength(2);
   }, 30000);
+  it("gives open medium/low findings one repair round, then reports them without blocking", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let repairs = 0;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = JSON.parse(request.prompt).context;
+      if (request.stage === "repair" && input.item?.id === "W1") repairs++;
+      // A reviewer that finds a fresh nit every round never converges.
+      if (request.stage === "review" && input.item?.id === "W1")
+        return {
+          findings: [
+            {
+              id: `F${input.previous.findings.length + repairs}`,
+              severity: "medium",
+              location: "a.txt:1",
+              rationale: "Could be tidier",
+              disposition: "open",
+              evidence: "current diff",
+            },
+          ],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(repairs).toBe(1);
+    const markdown = fs.readFileSync(
+      path.join(f.manifest.directory, "report.md"),
+      "utf8",
+    );
+    expect(markdown).toContain(
+      "## Unresolved findings\n\n- W1 F2 (medium, open) a.txt:1 — Could be tidier",
+    );
+    expect(markdown).not.toContain("W1 F0");
+  }, 30000);
   it("repairs whole-feature verification and verifies the new immutable tip again", async () => {
     // One repair round is all this needs; each extra round is a full verification.
     const f = await fixture(undefined, { ...options(), repairRounds: 1 });

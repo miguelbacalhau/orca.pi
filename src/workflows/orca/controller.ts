@@ -133,9 +133,25 @@ function renderUsage(usage: UsageSummary): string {
     "Research agents run before the run exists and are not counted.\n"
   );
 }
+/** Each review key's last round findings that were not fixed. */
+function renderUnresolved(findings: Report["findings"]): string {
+  const last = new Map<string, Report["findings"][number]>();
+  for (const review of findings)
+    if ((last.get(review.item)?.round ?? -1) <= review.round)
+      last.set(review.item, review);
+  const rows = [...last.values()].flatMap((review) =>
+    review.findings
+      .filter((f) => f.disposition !== "fixed")
+      .map(
+        (f) =>
+          `- ${review.item} ${f.id} (${f.severity}, ${f.disposition}) ${f.location} — ${f.rationale}`,
+      ),
+  );
+  return rows.length ? rows.join("\n") : "None";
+}
 /** Pure: the Markdown of `report`, with the run's usage when it is given. */
 export function renderReport(report: Report, usage?: UsageSummary): string {
-  return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\n${usage ? `\n${renderUsage(usage)}` : "Token usage: unavailable\n"}`;
+  return `# Orca ${report.status}\n\nBranch: ${report.branch}\nCommit: ${report.commit}\nBranch checks: ${report.branchVerified ? "passed" : "failed or unavailable"}\n\n## Requirement coverage\n\n${report.coverage.map((r) => `- ${r.briefId}: ${r.met ? "met" : "UNMET"} — ${r.evidence}`).join("\n")}\n\n## Items\n\n${report.items.map((i) => `- ${i.id}: ${i.status} ${i.detail}`).join("\n")}\n\n## Blockers\n\n${report.blockers.join("\n")}\n\n## Unresolved findings\n\n${renderUnresolved(report.findings)}\n\n## Retained work\n\n${report.retained.join("\n")}\n\nEvidence, findings, checks and cleanup errors: ${report.evidence}\n${usage ? `\n${renderUsage(usage)}` : "Token usage: unavailable\n"}`;
 }
 /** Every attempt's spend, from the sidecars under the run's `agents/`. */
 export function runUsage(manifest: Manifest): UsageSummary {
