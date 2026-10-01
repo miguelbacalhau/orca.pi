@@ -17,8 +17,7 @@ modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the
 extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
 lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
 `g` opens the git view and `o` the Orca run view. When a command asks for a decision, the input
-switches to pick mode (labelled PICK): the question stays in the input, the choices float above
-it, Enter picks and Esc cancels, and the mode you were in comes back afterwards. Orca shows the
+switches to pick mode (labelled PICK): the input holds the question and the choices, Enter picks and Esc cancels, and the mode you were in comes back afterwards. Orca shows the
 document it asks about (a launch brief, a breakdown, the doctor's report) in the chat first, and
 records what you decided there too.
 

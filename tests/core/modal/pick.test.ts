@@ -37,7 +37,7 @@ beforeEach(() => {
   registerMode(createPickMode());
 });
 
-/** A modal editor on a stub TUI; `menu()` renders the floating menu box. */
+/** A modal editor on a stub TUI; `menu()` renders the choice rows of the input. */
 function setup() {
   const overlays: { component: Component; options?: OverlayOptions }[] = [];
   const tui = {
@@ -90,11 +90,13 @@ function setup() {
   const send = (...keys: string[]) => {
     for (const key of keys) editor.handleInput(key);
   };
-  const menu = () =>
-    overlays
-      .find((entry) => entry.options?.anchor === "bottom-left")
-      ?.component.render(60)
-      .join("\n") ?? "";
+  // The choices are rows of the input itself, never an overlay.
+  const menu = () => {
+    const frame = editor.render(80);
+    if (!frame.some((row) => row.includes("PICK"))) return "";
+    expect(overlays).toEqual([]);
+    return frame.filter((row) => /│ +(→ | {2})\S/.test(row)).join("\n");
+  };
   return { ctx, ui, editor, factory, create, send, menu };
 }
 
@@ -104,7 +106,7 @@ const choices = [
 ];
 
 describe("pick mode", () => {
-  it("holds the input with the question, floats the choices, and returns to the mode it left", async () => {
+  it("holds the input with the question, shows the choices, and returns to the mode it left", async () => {
     const h = setup();
     h.send("i", "d", "r", "a", "f", "t");
     const answer = pick(h.ctx, { title: "Install provisioning?", choices });
@@ -122,6 +124,22 @@ describe("pick mode", () => {
     expect(h.editor.render(80).join("\n")).toContain("INSERT");
     expect(h.editor.getText()).toBe("draft");
     expect(h.menu()).toBe("");
+  });
+
+  it("lists the choices in the input under the question, the chat left uncovered", () => {
+    const h = setup();
+    void pick(h.ctx, { title: "Install provisioning?", choices });
+    const frame = h.editor.render(80);
+    const question = frame.findIndex((row) =>
+      row.includes("Install provisioning?"),
+    );
+    const install = frame.findIndex((row) => row.includes("→ Install"));
+    expect(question).toBeGreaterThan(0);
+    expect(install).toBeGreaterThan(question);
+    expect(frame[install]).toMatch(/→ Install {2}write \.orca\/setup/);
+    expect(frame[install + 1]).toContain("  Decline");
+    expect(frame[install + 2]?.trimEnd().endsWith("╯")).toBe(true);
+    expect(h.menu()).toContain("→ Install");
   });
 
   it("starts on the initial choice, wraps with j/k, and shows its message", async () => {

@@ -1,5 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+  Key,
+  matchesKey,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import { modeByName } from "./registry.ts";
 import type { ModeDefinition } from "./types.ts";
 
@@ -94,8 +99,8 @@ export function pickAvailable(): boolean {
 
 /**
  * Asks the user to choose one of `choices` in the input itself: the editor
- * switches to pick mode, its box reads PICK, the choices float above the
- * input, and the mode it left comes back once the pick resolves. Resolves
+ * switches to pick mode, its box reads PICK, the choices are listed in the
+ * input under the question, and the mode it left comes back once the pick resolves. Resolves
  * to the chosen label, or undefined on Esc, on abort, or when the session
  * ends first. Picks asked while one is open wait their turn. Without a modal
  * editor, pi's own selector asks instead.
@@ -162,7 +167,9 @@ export async function confirm(
 
 /**
  * Pick mode: no entry key, so only a pick reaches it. The input holds the
- * question and its message, the menu box the choices; ↑↓, j/k, or Tab move,
+ * question, its message, and the choices — inside the input rather than
+ * floating over the chat, whose last lines are often what the pick is
+ * about. ↑↓, j/k, or Tab move,
  * Enter picks, and Esc or Ctrl+C cancel. Every other key is swallowed, so a
  * waiting draft is kept as it was.
  */
@@ -213,6 +220,10 @@ export function createPickMode(): ModeDefinition {
         `  ↑↓ choose · Enter pick · Esc cancel${waiting > 0 ? ` · ${waiting} more waiting` : ""}`,
       );
       const message = pending.request.message?.replace(/\n+$/, "");
+      const { choices } = pending.request;
+      const labelWidth = Math.max(
+        ...choices.map((choice) => visibleWidth(choice.label)),
+      );
       return [
         `${theme.bold(pending.request.title)}${hint}`,
         ...(message
@@ -220,13 +231,17 @@ export function createPickMode(): ModeDefinition {
               .split("\n")
               .flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)))
           : []),
+        "",
+        ...choices.map((choice, index) => {
+          const selected = index === pending.selected;
+          const label = `${selected ? "→ " : "  "}${choice.label}`;
+          const description =
+            choice.description === undefined
+              ? ""
+              : `${" ".repeat(labelWidth - visibleWidth(choice.label) + 2)}${theme.fg("dim", choice.description)}`;
+          return `${selected ? theme.fg("accent", theme.bold(label)) : label}${description}`;
+        }),
       ];
-    },
-    menu() {
-      const pending = current();
-      return pending === undefined
-        ? undefined
-        : { items: pending.request.choices, selected: pending.selected };
     },
   };
 }
