@@ -1,15 +1,27 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
 import {
   type Component,
-  Key,
   Markdown,
   type MarkdownTheme,
-  matchesKey,
-  type TUI,
-  truncateToWidth,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
+import { pick, pickAvailable } from "../../core/modal/api.ts";
+import { ChipLines, chip } from "../../core/notice/api.ts";
+import { ORCA, orcaNotice } from "./notice.ts";
 
-type Action = "accept" | "details" | "decline";
+/** The entry type of a document Orca asks the user to decide on. */
+export const ORCA_DOCUMENT = "orca:document";
+
+/** What a document entry persists: the summary, and the full text if any. */
+export interface DocumentData {
+  title: string;
+  summary: string;
+  details?: string;
+}
 
 function markdownTheme(theme: Theme): MarkdownTheme {
   return {
@@ -30,152 +42,78 @@ function markdownTheme(theme: Theme): MarkdownTheme {
   };
 }
 
-/**
- * Decide on a Markdown summary while keeping the decision controls on screen.
- * With `details`, a third action opens the full Markdown document for reading;
- * Esc returns from it to the decision.
- */
-export function createApprovalComponent(params: {
-  tui: TUI;
-  theme: Theme;
-  title: string;
-  document: string;
-  details?: string;
-  signal?: AbortSignal;
-  labels?: { accept: string; decline: string; details?: string };
-  done: (approved: boolean) => void;
-}): Component & { dispose(): void } {
-  const { tui, theme, title, signal, done } = params;
-  const md = markdownTheme(theme);
-  const summary = new Markdown(params.document, 0, 0, md);
-  const details =
-    params.details === undefined
-      ? undefined
-      : new Markdown(params.details, 0, 0, md);
-  const actions: Action[] = details
-    ? ["accept", "details", "decline"]
-    : ["accept", "decline"];
-  const accept = params.labels?.accept ?? "Approve";
-  const decline = params.labels?.decline ?? "Decline";
-  const label = {
-    accept,
-    decline,
-    details: params.labels?.details ?? "Full document",
-  };
-  let selected = actions.length - 1;
-  let reading = false;
-  let offset = 0;
-  let pageSize = 1;
-  let lineCount = 0;
-  let finished = false;
-  const dispose = () => {
-    finished = true;
-    signal?.removeEventListener("abort", abort);
-  };
-  const finish = (value: boolean) => {
-    if (finished) return;
-    dispose();
-    done(value);
-  };
-  const abort = () => finish(false);
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
+function isDocumentData(data: unknown): data is DocumentData {
+  const candidate = data as Partial<DocumentData> | undefined;
+  return (
+    typeof candidate?.title === "string" &&
+    typeof candidate.summary === "string" &&
+    (candidate.details === undefined || typeof candidate.details === "string")
+  );
+}
 
+/**
+ * A document in the chat: the Orca chip and its title, then the Markdown
+ * hung under the title's first column. Collapsed it shows the summary and
+ * says how to see the rest; expanded, the full document.
+ */
+export function renderDocument(
+  theme: Theme,
+  data: DocumentData,
+  expanded: boolean,
+  pad = 1,
+): Component {
+  const lead = `${chip(theme, ORCA)} `;
+  const more = data.details !== undefined && !expanded;
+  const head = new ChipLines(
+    lead,
+    theme.fg("text", theme.bold(data.title)),
+    more ? [theme.fg("dim", "ctrl+o expands the full document")] : [],
+    pad,
+  );
+  const body = new Markdown(
+    expanded && data.details !== undefined ? data.details : data.summary,
+    0,
+    0,
+    markdownTheme(theme),
+  );
+  const hang = " ".repeat(pad + visibleWidth(lead));
   return {
     render(width) {
-      // Match the overlay's one-row top/bottom margins. Only the body scrolls.
-      const height = Math.max(1, tui.terminal.rows - 2);
-      const body = reading && details ? details : summary;
-      const lines = body.render(width);
-      lineCount = lines.length;
-      const choices = reading
-        ? `Esc back to ${accept.toLowerCase()} / ${decline.toLowerCase()}`
-        : actions
-            .map((action, i) =>
-              i === selected ? `[${label[action]}]` : ` ${label[action]} `,
-            )
-            .join(" ");
-      const footer = [
-        theme.fg("accent", choices),
-        theme.fg(
-          "dim",
-          reading
-            ? "Enter / Esc back"
-            : width < 40
-              ? "Tab choose · Enter OK"
-              : `Tab choose · Enter confirm · Esc ${decline.toLowerCase()}`,
-        ),
-        theme.fg(
-          "dim",
-          width < 40
-            ? "↑↓ scroll · PgUp/PgDn"
-            : "↑↓ / j k scroll · PgUp/PgDn · Home/End",
-        ),
-      ].slice(0, Math.max(1, height - 2));
-      pageSize = Math.max(0, height - footer.length - 2);
-      offset = Math.max(0, Math.min(offset, lineCount - pageSize));
-      const position = `${lineCount ? offset + 1 : 0}–${Math.min(offset + pageSize, lineCount)} / ${lineCount}`;
-      const heading = reading ? `${title} · ${label.details}` : title;
-      const rendered = [
-        theme.fg("accent", theme.bold(heading)),
-        ...lines.slice(offset, offset + pageSize),
-        theme.fg("dim", position),
-        ...footer,
+      const room = Math.max(1, width - 2 * pad - visibleWidth(lead));
+      return [
+        ...head.render(width),
+        "",
+        ...body.render(room).map((line) => hang + line),
       ];
-      // At extremely short terminal heights, retain the decision row first.
-      return (height < 3 ? [theme.fg("accent", choices)] : rendered).map(
-        (line) => truncateToWidth(line, width),
-      );
     },
     invalidate() {
-      summary.invalidate();
-      details?.invalidate();
+      head.invalidate();
+      body.invalidate();
     },
-    handleInput(data) {
-      if (finished) return;
-      if (matchesKey(data, Key.ctrl("c"))) {
-        finish(false);
-        return;
-      }
-      if (reading) {
-        if (
-          matchesKey(data, Key.escape) ||
-          matchesKey(data, Key.enter) ||
-          matchesKey(data, "q")
-        ) {
-          reading = false;
-          offset = 0;
-          tui.requestRender();
-          return;
-        }
-      } else if (matchesKey(data, Key.escape)) {
-        finish(false);
-        return;
-      } else if (matchesKey(data, Key.enter)) {
-        if (actions[selected] !== "details") {
-          finish(actions[selected] === "accept");
-          return;
-        }
-        reading = true;
-        offset = 0;
-      } else if (matchesKey(data, Key.tab) || matchesKey(data, Key.right))
-        selected = (selected + 1) % actions.length;
-      else if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.left))
-        selected = (selected + actions.length - 1) % actions.length;
-      if (matchesKey(data, Key.up) || matchesKey(data, "k")) offset--;
-      else if (matchesKey(data, Key.down) || matchesKey(data, "j")) offset++;
-      else if (matchesKey(data, Key.pageUp)) offset -= Math.max(1, pageSize);
-      else if (matchesKey(data, Key.pageDown)) offset += Math.max(1, pageSize);
-      else if (matchesKey(data, Key.home)) offset = 0;
-      else if (matchesKey(data, Key.end)) offset = lineCount;
-      offset = Math.max(0, Math.min(offset, lineCount - pageSize));
-      tui.requestRender();
-    },
-    dispose,
   };
 }
 
+/** Registers how document entries draw in the chat. */
+export function registerDocuments(pi: ExtensionAPI): void {
+  pi.registerEntryRenderer<DocumentData>(
+    ORCA_DOCUMENT,
+    (entry, options, theme) =>
+      isDocumentData(entry.data)
+        ? renderDocument(theme, entry.data, options.expanded)
+        : undefined,
+  );
+}
+
+/**
+ * Decide on a Markdown document. In the TUI the document lands in the chat
+ * as a lasting entry, and the decision is a pick in the input: accept, the
+ * full document when there is one — it expands the entry in place and asks
+ * again — or decline, which is selected first. The decision is recorded in
+ * the chat too, unless the pick was aborted or the session ended under it.
+ * Elsewhere pi's confirm dialog asks, with the full document as its message.
+ */
 export async function approveDocument(
+  pi: ExtensionAPI,
   ctx: ExtensionContext,
   title: string,
   document: string,
@@ -185,19 +123,56 @@ export async function approveDocument(
     labels?: { accept: string; decline: string; details?: string };
   } = {},
 ): Promise<boolean> {
-  if (options.signal?.aborted) return false;
+  const { signal, details } = options;
+  if (signal?.aborted) return false;
   if (ctx.mode !== "tui")
-    return ctx.ui.confirm(title, options.details ?? document, options);
-  return ctx.ui.custom<boolean>(
-    (tui, theme, _keys, done) =>
-      createApprovalComponent({
-        tui,
-        theme,
-        title,
-        document,
-        ...options,
-        done,
-      }),
-    { overlay: true, overlayOptions: { width: "100%", margin: 1 } },
-  );
+    return ctx.ui.confirm(
+      title,
+      details ?? document,
+      signal ? { signal } : undefined,
+    );
+  pi.appendEntry<DocumentData>(ORCA_DOCUMENT, {
+    title,
+    summary: document,
+    ...(details === undefined ? {} : { details }),
+  });
+  const accept = options.labels?.accept ?? "Approve";
+  const decline = options.labels?.decline ?? "Decline";
+  const full = options.labels?.details ?? "Full document";
+  const modal = pickAvailable();
+  for (;;) {
+    const expanded = ctx.ui.getToolsExpanded();
+    const choices = [
+      { label: accept },
+      ...(details === undefined
+        ? []
+        : [
+            {
+              label: full,
+              description: expanded
+                ? "collapse the document in the chat back to its summary"
+                : "expand the document in the chat",
+            },
+          ]),
+      { label: decline },
+    ];
+    const choice = await pick(ctx, {
+      title,
+      choices,
+      initial: choices.length - 1,
+      signal,
+    });
+    if (details !== undefined && choice === full) {
+      ctx.ui.setToolsExpanded(!expanded);
+      continue;
+    }
+    const approved = choice === accept;
+    if (!signal?.aborted && !(modal && !pickAvailable()))
+      orcaNotice(
+        pi,
+        `${approved ? "Approved" : "Declined"}: ${title}`,
+        approved ? "success" : "info",
+      );
+    return approved;
+  }
 }

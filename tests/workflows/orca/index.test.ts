@@ -57,8 +57,10 @@ import {
 } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
+  answer,
   approvalUI,
   content,
+  decline,
   fakeAgent,
   fixture,
   healthyRuns,
@@ -596,9 +598,7 @@ describe("Orca commands and conversation tools", () => {
     vi.spyOn(runtime, "validateModels").mockResolvedValue();
     try {
       const prep = await prepare(h);
-      h.ctx.ui.custom = approvalUI((component) =>
-        component.handleInput?.("\r"),
-      );
+      h.ctx.ui.select = decline;
       const output = await h.call("orca_launch", {
         preparationId: prep.id,
         revision: prep.revision,
@@ -624,7 +624,7 @@ describe("Orca commands and conversation tools", () => {
     vi.spyOn(runtime, "validateModels").mockResolvedValue();
     try {
       const prep = await prepare(h);
-      const confirm = vi.spyOn(h.ctx.ui, "custom");
+      const confirm = vi.spyOn(h.ctx.ui, "select");
       const leftover = path.join(h.repo.root, `orca-${options().slug}`);
       fs.mkdirSync(leftover);
       await expect(
@@ -647,10 +647,9 @@ describe("Orca commands and conversation tools", () => {
     vi.spyOn(runtime, "validateModels").mockResolvedValue();
     try {
       const prep = await prepare(h);
-      h.ctx.ui.custom = approvalUI((component) => {
+      h.ctx.ui.select = answer((_title, labels) => {
         savePreparation(h.repo, { ...content, title: "Changed" }, prep);
-        component.handleInput?.("\t");
-        component.handleInput?.("\r");
+        return labels[0];
       });
       await expect(
         h.call("orca_launch", {
@@ -678,12 +677,14 @@ describe("Orca commands and conversation tools", () => {
       try {
         const prep = await prepare(h);
         let shown = "";
-        h.ctx.ui.custom = approvalUI((component) => {
-          shown = component.render(200).join("\n");
-          component.handleInput?.("\t");
-          component.handleInput?.("\r");
+        h.ctx.ui.select = answer((_title, labels) => {
+          shown = h.appendEntry.mock.calls
+            .filter(([type]) => type === "orca:document")
+            .map(([, data]) => (data as { summary: string }).summary)
+            .join("\n");
+          return labels[0];
         });
-        const confirm = vi.spyOn(h.ctx.ui, "custom");
+        const confirm = vi.spyOn(h.ctx.ui, "select");
         const params = {
           preparationId: prep.id,
           revision: prep.revision,
@@ -902,15 +903,11 @@ describe("Orca commands and conversation tools", () => {
           component.handleInput?.("\r");
         }),
       );
-      const decline = approvalUI((component) => component.handleInput?.("\r"));
-      let dialogs = 0;
-      h.ctx.ui.custom = ((factory, options) =>
-        (dialogs++ === 0 ? picker : decline)(
-          factory,
-          options,
-        )) as ExtensionContext["ui"]["custom"];
+      const select = vi.fn(decline);
+      h.ctx.ui.custom = picker;
+      h.ctx.ui.select = select;
       await h.orca("list");
-      expect(dialogs).toBe(2);
+      expect(select).toHaveBeenCalledOnce();
       expect(fs.existsSync(second.directory)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
       // A held lock makes the same row only explain itself.
@@ -1048,12 +1045,10 @@ describe("Orca commands and conversation tools", () => {
       expect(() => dismissBroken(h.repo, second.id)).toThrow("owned");
       fs.rmdirSync(lock);
       // Declining moves nothing.
-      h.ctx.ui.custom = approvalUI((component) =>
-        component.handleInput?.("\r"),
-      );
+      h.ctx.ui.select = decline;
       await h.orca("list", `broken:${second.id}`);
       expect(fs.existsSync(second.directory)).toBe(true);
-      h.ctx.ui.custom = approvalUI();
+      h.ctx.ui.select = answer();
       await h.orca("list", `broken:${second.id}`);
       const target = path.join(h.repo.storage, "broken", second.id);
       for (const moved of [
@@ -1219,12 +1214,10 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     try {
       selectRun(h.repo, h.manifest.id);
-      h.ctx.ui.custom = approvalUI((component) =>
-        component.handleInput?.("\r"),
-      );
+      h.ctx.ui.select = decline;
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(false);
-      h.ctx.ui.custom = approvalUI();
+      h.ctx.ui.select = answer();
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
@@ -1471,6 +1464,7 @@ describe("Orca commands and conversation tools", () => {
     const starts = vi.spyOn(OrcaController.prototype, "start");
     h.ctx.ui.input = vi.fn();
     h.ctx.ui.custom = vi.fn();
+    h.ctx.ui.select = vi.fn();
     try {
       selectRun(h.repo, h.manifest.id);
       await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
@@ -1512,6 +1506,7 @@ describe("Orca commands and conversation tools", () => {
         "No eligible",
       );
       expect(h.ctx.ui.custom).not.toHaveBeenCalled();
+      expect(h.ctx.ui.select).not.toHaveBeenCalled();
       expect(h.ctx.ui.input).not.toHaveBeenCalled();
     } finally {
       await h.stop();
@@ -1614,13 +1609,9 @@ describe("Orca commands and conversation tools", () => {
         component.handleInput?.("\r");
       }),
     );
-    const dialogs = (answer: ExtensionContext["ui"]["custom"]) => {
-      let opened = 0;
-      h.ctx.ui.custom = ((factory, options) =>
-        (opened++ === 0 ? pickLegacy : answer)(
-          factory,
-          options,
-        )) as ExtensionContext["ui"]["custom"];
+    const dialogs = (approval: ExtensionContext["ui"]["select"]) => {
+      h.ctx.ui.custom = pickLegacy;
+      h.ctx.ui.select = approval;
     };
     try {
       // The mode's periodic list never scans for them.
@@ -1637,11 +1628,11 @@ describe("Orca commands and conversation tools", () => {
         h.call("orca_run", { runId: h.manifest.id, action: "continue" }),
       ).rejects.toThrow("older Orca build");
       // Declined: everything stays where it is.
-      dialogs(approvalUI((component) => component.handleInput?.("\r")));
+      dialogs(decline);
       await h.orca("list");
       expect(fs.existsSync(path.join(owner, "owner.jsonl"))).toBe(true);
       expect(fs.existsSync(reservation)).toBe(true);
-      dialogs(approvalUI());
+      dialogs(answer());
       await h.orca("list");
       expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
         level: "success",
@@ -1748,12 +1739,10 @@ describe("Orca commands and conversation tools", () => {
       );
       selectRun(h.repo, h.manifest.id);
       // Declined: nothing is written.
-      h.ctx.ui.custom = approvalUI((component) =>
-        component.handleInput?.("\r"),
-      );
+      h.ctx.ui.select = decline;
       await h.orca("cancel");
       expect(requests(h.manifest.directory)).toEqual([]);
-      h.ctx.ui.custom = approvalUI();
+      h.ctx.ui.select = answer();
       await h.orca("cancel");
       expect(requests(h.manifest.directory)).toHaveLength(1);
       expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {

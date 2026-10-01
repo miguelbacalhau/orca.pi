@@ -78,6 +78,7 @@
 
     "modeGit": 208,
     "modeOrca": "magenta",
-    "modeAgents": 212
+    "modeAgents": 212,
+    "modePick": "yellow"
   }
 }

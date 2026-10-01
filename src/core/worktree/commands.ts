@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { defineCommand, UsageError, type Verb } from "../command/api.ts";
+import { confirm } from "../modal/api.ts";
 import { pick } from "../picker/api.ts";
 import {
   provisionWarning,
@@ -227,7 +228,8 @@ async function offerSwitch(
   if (snapshot === undefined) {
     throw new Error(`${root} does not read as a bare-repo layout after all`);
   }
-  const go = await inv.ctx.ui.confirm(
+  const go = await confirm(
+    inv.ctx,
     "Switch worktree",
     `Switch the session into ${path.basename(worktree)}?`,
   );
@@ -244,7 +246,8 @@ async function convertCheckout(
   const { pi, ctx } = inv;
   const { root, branch, slug, untracked } = report;
   const files = `${untracked.length} untracked ${untracked.length === 1 ? "file" : "files"}`;
-  const go = await ctx.ui.confirm(
+  const go = await confirm(
+    ctx,
     "Convert to bare layout",
     [
       `${root} is a conventional checkout on ${branch} with ${files}.`,
@@ -280,7 +283,8 @@ async function convertCheckout(
       "warning",
     );
   } else if (rest.deletable.length > 0) {
-    const clean = await ctx.ui.confirm(
+    const clean = await confirm(
+      ctx,
       "Delete the old checkout",
       `Delete from ${root}:\n${rest.deletable.map((name) => `  ${name}`).join("\n")}\nEverything is in ${slug} already.`,
     );
@@ -303,7 +307,8 @@ async function cloneCheckout(
 ): Promise<void> {
   const { pi, ctx } = inv;
   const root = cloneTarget(ctx.cwd, url, target);
-  const go = await ctx.ui.confirm(
+  const go = await confirm(
+    ctx,
     "Clone into bare layout",
     `Clone ${url} into ${root}/.bare with a worktree for its default branch?`,
   );
@@ -424,7 +429,8 @@ const command = defineCommand<WorktreeInvocation>({
           `Added ${added.name} on ${added.branch ?? "detached HEAD"}`,
           "success",
         );
-        const go = await inv.ctx.ui.confirm(
+        const go = await confirm(
+          inv.ctx,
           "Worktree added",
           `Added ${added.name} on ${added.branch ?? "detached HEAD"}. Switch to it?`,
         );
@@ -479,7 +485,8 @@ const command = defineCommand<WorktreeInvocation>({
         }
         let force = false;
         if (await isDirty(pi, entry.path)) {
-          force = await ctx.ui.confirm(
+          force = await confirm(
+            ctx,
             "Uncommitted changes",
             `${entry.name} has uncommitted changes. Remove it and discard them?`,
           );
@@ -492,7 +499,8 @@ const command = defineCommand<WorktreeInvocation>({
         removeSessionDir(entry.path);
         let branchNote = "";
         if (entry.branch !== undefined) {
-          const drop = await ctx.ui.confirm(
+          const drop = await confirm(
+            ctx,
             "Delete branch",
             `Also delete branch ${entry.branch}?`,
           );
@@ -635,7 +643,8 @@ export async function runCommitCommand(
       );
     }
     message = result.value.message.trim();
-    const go = await ctx.ui.confirm(
+    const go = await confirm(
+      ctx,
       staged ? "Commit staged changes" : "Commit all pending changes",
       message,
     );

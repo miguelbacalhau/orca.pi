@@ -87,7 +87,8 @@
 
     "modeGit": "orange",
     "modeOrca": "magenta",
-    "modeAgents": "pink"
+    "modeAgents": "pink",
+    "modePick": "yellow"
   },
   "export": {
     "pageBg": "bgDark",

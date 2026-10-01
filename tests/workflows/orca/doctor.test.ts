@@ -20,7 +20,7 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile } from "../../core/worktree/fixture.ts";
-import { approvalUI, fixture } from "./fixture.ts";
+import { decline, fixture } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -177,28 +177,41 @@ describe("/orca doctor", { timeout: 20000 }, () => {
 
     expect(requests).toHaveLength(2);
     expect(JSON.parse(requests[1].prompt).userAnswer).toBe("we run make deps");
-    expect(f.notify).toHaveBeenCalledWith(
-      expect.stringContaining("How are deps installed?"),
-      "warning",
-    );
+    expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
+      level: "warning",
+      text: expect.stringContaining("How are deps installed?"),
+    });
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
-    expect(f.notify).toHaveBeenLastCalledWith("Nothing installed", "info");
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "info",
+      text: expect.stringMatching(/^Nothing installed\. Report: /),
+    });
   });
 
   it("installs nothing when the user declines, whatever the agent wrote", async () => {
-    const f = await setup({
-      // Enter on the default selection: decline.
-      custom: approvalUI((component) => component.handleInput?.("\r")),
-    });
+    const f = await setup({ select: decline });
     const { agent } = doctorAgent(answer());
 
     await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
 
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
-    expect(f.notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^Nothing installed\. Report: /),
-      "info",
+    // The report sits in the chat, and so does what became of it.
+    expect(f.pi.appendEntry).toHaveBeenCalledWith(
+      "orca:document",
+      expect.objectContaining({
+        title: "Install worktree provisioning",
+        summary: expect.stringContaining("## Provisioning: derived"),
+        details: expect.stringContaining("### Verification output"),
+      }),
     );
+    expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
+      level: "info",
+      text: "Declined: Install worktree provisioning",
+    });
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "info",
+      text: expect.stringMatching(/^Nothing installed\. Report: /),
+    });
   });
 
   it("shows the state first and runs nothing when the deep pass is declined", async () => {
@@ -208,10 +221,10 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
 
     expect(requests).toEqual([]);
-    expect(f.notify).toHaveBeenCalledWith(
-      ".orca/setup: absent — worktrees get tracked files only\n.orca/secrets: absent",
-      "warning",
-    );
+    expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
+      level: "warning",
+      text: ".orca/setup: absent — worktrees get tracked files only\n.orca/secrets: absent",
+    });
   });
 
   it("points outside a bare layout at /worktree init", async () => {

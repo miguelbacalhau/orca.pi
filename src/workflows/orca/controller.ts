@@ -569,6 +569,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               digest(contract),
               async () => {
                 const approved = await approveDocument(
+                  wf.pi,
                   wf.ctx,
                   "Approve feature breakdown",
                   renderSpec(contract),

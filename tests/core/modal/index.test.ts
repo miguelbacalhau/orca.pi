@@ -233,7 +233,7 @@ describe("session_start wiring", () => {
     // Its own earlier seed is replaced, not kept and not read as a conflict.
     expect(modalRegistry().modes.get("insert")).not.toBe(seededInsert);
     expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
-    expect(modalRegistry().modes.size).toBe(3);
+    expect(modalRegistry().modes.size).toBe(4);
     expect(modalRegistry().commands.size).toBe(2);
   });
 
@@ -267,7 +267,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("cmd")).not.toBe(staleCmd);
     expect(modalRegistry().commands.get("abort")).not.toBe(staleAbort);
     expect(modalRegistry().commands.get("quit")).not.toBe(staleQuit);
-    expect(modalRegistry().modes.size).toBe(3);
+    expect(modalRegistry().modes.size).toBe(4);
     expect(modalRegistry().commands.size).toBe(2);
     expect(slot.factory).toBeTypeOf("function");
   });
@@ -291,7 +291,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("insert")?.color).toBe("accent");
     expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
-    expect(modalRegistry().modes.size).toBe(3);
+    expect(modalRegistry().modes.size).toBe(4);
     expect(modalRegistry().commands.size).toBe(2);
     expect(slot.factory).toBeTypeOf("function");
   });
@@ -471,7 +471,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("cmd")?.entryKey).toBe(":");
     expect(modalRegistry().modes.get("sub")).toBe(sibling);
-    expect(modalRegistry().modes.size).toBe(4);
+    expect(modalRegistry().modes.size).toBe(5);
   });
 });
 

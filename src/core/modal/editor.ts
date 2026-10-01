@@ -19,6 +19,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { themeColor } from "./color.ts";
+import { attachPickHost, detachPickHost, PICK, type PickHost } from "./pick.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import { routeNormal } from "./router.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
@@ -354,6 +355,26 @@ class ModalEditor extends CustomEditor {
   private dock: { frame: number; value: Dock } | undefined;
   private previousHardwareCursor: boolean | undefined;
   private inputPadding = MIN_INPUT_PADDING;
+  /** The mode a pick interrupted, which its end returns to. */
+  private pickReturn: string | undefined;
+  /** How the pick queue switches this editor into pick mode and back. */
+  readonly pickHost: PickHost = {
+    open: () => {
+      if (this.modeName === PICK) {
+        this.tui.requestRender();
+        return;
+      }
+      this.pickReturn = this.modeName;
+      this.switchTo(PICK);
+    },
+    close: () => {
+      if (this.modeName !== PICK) return;
+      const back = this.pickReturn ?? NORMAL;
+      this.pickReturn = undefined;
+      this.switchTo(back === NORMAL || modeByName(back) ? back : NORMAL);
+    },
+    requestRender: () => this.tui.requestRender(),
+  };
 
   constructor(
     tui: TUI,
@@ -459,6 +480,7 @@ class ModalEditor extends CustomEditor {
       // box was drawing before any assignment.
       this.forwardProperty("borderColor", base, this.borderColor);
     }
+    attachPickHost(this.pickHost);
   }
 
   /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
@@ -1375,14 +1397,18 @@ export function modalEditorFactory(
   previous: EditorFactory | undefined,
 ): EditorFactory & { dispose(): void } {
   let editor: ModalEditor | undefined;
-  const dispose = () => {
+  // A replaced editor hands waiting picks to its successor; a disposed
+  // factory means the session is ending, so they resolve as cancelled.
+  const retire = (decline: boolean) => {
     if (editor) {
       editor.focused = false;
       editor.hideOverlays();
+      detachPickHost(editor.pickHost, decline);
     }
   };
+  const dispose = () => retire(true);
   const factory: EditorFactory = (tui, theme, keybindings) => {
-    dispose();
+    retire(false);
     editor = new ModalEditor(
       tui,
       theme,

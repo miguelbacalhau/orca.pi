@@ -30,7 +30,7 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
   import workflows or register anything with Pi.
 - `src/modes/<name>/` — modal-editor modes, the layer above workflows. The substrate's own
-  normal, insert, and cmd modes stay inside `core/modal`.
+  normal, insert, cmd, shell, and pick modes stay inside `core/modal`.
 - `themes/` — the one package directory Pi auto-discovers.
 - `demo/<name>/` — manual harnesses, loaded only by a `demo:<name>` script; never reached from
   the entry.
@@ -87,10 +87,11 @@ through a recording `pi` stub; extend it whenever a wiring line is added.
   worktree switch — re-imports the extension and recreates every store at its initial value.
   A store may instead hold a deliberately non-durable pointer to durable facts, which its owner
   resets in `session_start`; Orca's run and preparation selection is the example.
-  Two registries are deliberate exceptions, anchored on `globalThis` so they outlive the
-  re-import: the modal registry, and `core/subagents`'s live agents. The live registry holds
-  process state (running children and their in-memory transcripts), not facts; the durable
-  record of a spawn stays its `.txt`/`.json` pair.
+  Three registries are deliberate exceptions, anchored on `globalThis` so they outlive the
+  re-import: the modal registry, the modal pick queue, and `core/subagents`'s live agents. The
+  live registry holds process state (running children and their in-memory transcripts), not
+  facts; the durable record of a spawn stays its `.txt`/`.json` pair. The pick queue holds only
+  questions still waiting for an answer, and a session that ends declines them.
 - Never add `src`, `src/core`, `src/modes`, `src/workflows`, or any other directory to
   `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files there are discovery-shaped: anything that
   makes Pi scan those directories loads `modal`, `git`, or `agents` as separate extensions

@@ -8,6 +8,7 @@ import {
   type EditorFactory,
   modalEditorFactory,
 } from "./editor.ts";
+import { createPickMode } from "./pick.ts";
 import {
   commandByName,
   modalRegistry,
@@ -126,7 +127,12 @@ function displacedModeNames(modes: ModeDefinition[]): string[] {
  * describes, colors and all. Every wire installs the current ones.
  */
 function seedRegistry(): void {
-  const modes = [createInsertMode(), createCmdMode(), createShellMode()];
+  const modes = [
+    createInsertMode(),
+    createCmdMode(),
+    createShellMode(),
+    createPickMode(),
+  ];
   const commands = builtinCommands();
 
   const conflicts = [
@@ -192,10 +198,10 @@ function installEditor(ctx: ExtensionContext): () => void {
 
 /**
  * Core module of the orca.pi extension: it takes over the editor slot with the
- * modal editor and seeds the registry with insert mode, cmd mode, shell mode, and the
- * builtin commands. Sibling modules — other core modules, demo harnesses, and
- * third-party extensions — add their own modes and commands through
- * `./api.ts`.
+ * modal editor and seeds the registry with insert mode, cmd mode, shell mode,
+ * pick mode, and the builtin commands. Sibling modules — other core modules,
+ * demo harnesses, and third-party extensions — add their own modes and
+ * commands through `./api.ts`.
  *
  * The wiring happens on `session_start` rather than at module scope, because
  * only the event carries the context that says whether this is a TUI session

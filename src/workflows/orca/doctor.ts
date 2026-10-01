@@ -10,6 +10,7 @@ import {
   ExecutionScope,
   scopedExec,
 } from "../../core/execution/api.ts";
+import { confirm } from "../../core/modal/api.ts";
 import {
   countSecrets,
   installSetup,
@@ -407,7 +408,8 @@ export async function runDoctor(
   }
   const repo = await repository(deps.pi, ctx.cwd);
   const status = await setupStatus(deps.pi, repo.root);
-  ctx.ui.notify(
+  orcaNotice(
+    deps.pi,
     describeStatus(status, countSecrets(repo.root)),
     status.state === "current" ? "info" : "warning",
   );
@@ -415,14 +417,15 @@ export async function runDoctor(
     mode === "init"
       ? "Set up worktree provisioning now? The doctor derives .orca/setup from this repository's own evidence."
       : "Run the doctor's deep pass? It re-derives .orca/setup from this repository's own evidence.";
-  const go = await ctx.ui.confirm(
+  const go = await confirm(
+    ctx,
     mode === "init" ? "Worktree provisioning" : "Orca doctor",
     `${offer}\nIt creates a throwaway worktree, runs a candidate install in it, removes it, and takes a few minutes. Nothing is installed without your approval.`,
   );
   if (!go) return;
   let answer: string | undefined;
   for (;;) {
-    ctx.ui.notify("Doctor deriving worktree provisioning…", "info");
+    orcaNotice(deps.pi, "Doctor deriving worktree provisioning…");
     const diagnosis = await deriveSetup(ctx, repo, {
       agent: deps.agent,
       exec: deps.pi,
@@ -435,8 +438,9 @@ export async function runDoctor(
     const reportFile = path.join(repo.storage, "doctor", "report.md");
     atomicText(reportFile, `${rendered.details}\n`);
     if (diagnosis.answer.outcome === "undetermined") {
-      ctx.ui.notify(
-        `The doctor could not derive a script it would stand behind.\n\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\n\nReport: ${reportFile}`,
+      orcaNotice(
+        deps.pi,
+        `The doctor could not derive a script it would stand behind.\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\nReport: ${reportFile}`,
         "warning",
       );
       const reply = await ctx.ui.input(
@@ -444,7 +448,7 @@ export async function runDoctor(
         "What do you run in a fresh clone before you can build?",
       );
       if (!reply?.trim()) {
-        ctx.ui.notify("Nothing installed", "info");
+        orcaNotice(deps.pi, `Nothing installed. Report: ${reportFile}`);
         return;
       }
       answer = reply.trim();
@@ -460,6 +464,7 @@ export async function runDoctor(
       return;
     }
     const approved = await approveDocument(
+      deps.pi,
       ctx,
       "Install worktree provisioning",
       rendered.summary,
@@ -473,7 +478,7 @@ export async function runDoctor(
       },
     );
     if (!approved) {
-      ctx.ui.notify(`Nothing installed. Report: ${reportFile}`, "info");
+      orcaNotice(deps.pi, `Nothing installed. Report: ${reportFile}`);
       return;
     }
     const fingerprint = await installSetup(

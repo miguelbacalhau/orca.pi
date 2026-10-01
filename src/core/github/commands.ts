@@ -6,6 +6,7 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { prDrafterAgent } from "../../agents/pr-drafter.ts";
 import { defineCommand, noArgs, UsageError, words } from "../command/api.ts";
+import { confirm } from "../modal/api.ts";
 import { spawnAgent } from "../subagents/api.ts";
 import { refreshWorktrees } from "../worktree/api.ts";
 import {
@@ -499,7 +500,8 @@ async function runReady(
     ctx.ui.notify(`#${pr.number} is already ready for review`, "info");
     return;
   }
-  const go = await ctx.ui.confirm(
+  const go = await confirm(
+    ctx,
     "Mark ready for review",
     `Ready ${headline(pr)}?`,
   );
@@ -587,7 +589,8 @@ async function runCreate(
   const title = result.value.title.trim();
   const body = result.value.body.trim();
 
-  const go = await ctx.ui.confirm(
+  const go = await confirm(
+    ctx,
     ready ? "Open pull request" : "Open draft pull request",
     [
       `${branch} → ${base} in ${repo.slug}`,

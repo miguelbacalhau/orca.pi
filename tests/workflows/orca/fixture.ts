@@ -50,7 +50,31 @@ export const content: BriefContent = {
   checkpoint: "straight-through",
 };
 
-/** Exercise the actual approval component; callers control the human response. */
+/**
+ * Answers an approval. Without a modal editor its pick falls back to pi's
+ * selector, so `choose` gets the title and the labels offered; an abort
+ * resolves it undefined. Accepts — the first label — by default.
+ */
+export function answer(
+  choose: (
+    title: string,
+    labels: string[],
+  ) => string | undefined | Promise<string | undefined> = (_title, labels) =>
+    labels[0],
+): ExtensionContext["ui"]["select"] {
+  return (title, labels, options) =>
+    new Promise((resolve) => {
+      options?.signal?.addEventListener("abort", () => resolve(undefined), {
+        once: true,
+      });
+      Promise.resolve(choose(title, labels)).then(resolve);
+    });
+}
+
+/** Declines an approval: its last label. */
+export const decline = answer((_title, labels) => labels.at(-1));
+
+/** Exercise an actual custom component; callers control the human response. */
 export function approvalUI(
   onOpen: (component: Component) => void = (component) => {
     component.handleInput?.("\t");
@@ -214,6 +238,9 @@ export async function fixture(
       setWidget() {},
       confirm: async () => true,
       custom: approvalUI(),
+      select: answer(),
+      getToolsExpanded: () => false,
+      setToolsExpanded() {},
       input: async () => "",
     },
   } as unknown as ExtensionContext;

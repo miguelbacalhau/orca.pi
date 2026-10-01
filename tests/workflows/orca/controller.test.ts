@@ -25,7 +25,7 @@ import {
 } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
-  approvalUI,
+  answer,
   content,
   fakeAgent,
   fixture,
@@ -273,8 +273,9 @@ describe("feature controller with real Git and deterministic stage agents", () =
     const entered = new Promise<void>((resolve) => {
       enter = resolve;
     });
-    f.ctx.ui.custom = approvalUI(() => {
+    f.ctx.ui.select = answer(() => {
       enter();
+      return new Promise(() => {});
     });
     const controller = new OrcaController(f.pi, {
       agent: fakeAgent(),
@@ -297,7 +298,10 @@ describe("feature controller with real Git and deterministic stage agents", () =
     const asked = new Promise<void>((resolve) => {
       reopened = resolve;
     });
-    f.ctx.ui.custom = approvalUI(() => reopened());
+    f.ctx.ui.select = answer(() => {
+      reopened();
+      return new Promise(() => {});
+    });
     const resumed = controller.start(f.ctx, f.repo, f.manifest);
     await asked;
     requestCancellation(f.manifest);

@@ -21,7 +21,7 @@ import {
 } from "../../core/provision/api.ts";
 import { withExecutionScope } from "../../core/subagents/api.ts";
 import { integrationGit, worktrees } from "../../core/worktree/api.ts";
-import { approveDocument } from "./approval.ts";
+import { approveDocument, registerDocuments } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
@@ -356,6 +356,7 @@ export default function orcaExtension(
       ),
   );
   registerNotices(pi, ORCA_NOTICE, ORCA);
+  registerDocuments(pi);
   const orca = createOrcaCommand({
     pi,
     controller,
@@ -735,6 +736,7 @@ export default function orcaExtension(
         await provisioningSummary(pi, repo.root, params.options.baseRef),
       );
       const approved = await approveDocument(
+        pi,
         ctx,
         "Approve and run Orca",
         launch.summary,

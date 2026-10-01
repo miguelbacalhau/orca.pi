@@ -16,7 +16,11 @@ pi install git:github.com/miguelbacalhau/orca.pi@v0.1.0
 modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the `:` commands the
 extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
 lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
-`g` opens the git view and `o` the Orca run view.
+`g` opens the git view and `o` the Orca run view. When a command asks for a decision, the input
+switches to pick mode (labelled PICK): the question stays in the input, the choices float above
+it, Enter picks and Esc cancels, and the mode you were in comes back afterwards. Orca shows the
+document it asks about (a launch brief, a breakdown, the doctor's report) in the chat first, and
+records what you decided there too.
 
 **Worktrees as a first-class citizen.** The extension expects a bare-repo layout: `.bare/` holds
 the repository and every checkout is a worktree beside it. `/worktree init` gives a conventional
@@ -216,8 +220,8 @@ and a tool failure rendered by the generic result renderer is distinguished only
 `themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it. Unlike
 `terminal`, it tints message and tool boxes. Select it with `"theme": "onedark"`.
 
-Both themes also define `modeGit`, `modeOrca`, and `modeAgents`, keys beyond pi's own that give
-each of this package's modes its own color: orange, purple, and pink. No ANSI slot is orange
+Both themes also define `modeGit`, `modeOrca`, `modeAgents`, and `modePick`, keys beyond pi's
+own that give each of this package's modes its own color: orange, purple, pink, and yellow. No ANSI slot is orange
 or pink, so `terminal`'s `modeGit` and `modeAgents` are the fixed 256-color indices 208 and 212,
 its only colors that do not follow the terminal's palette. The same keys color each mode's chip
 in the chat. Under a theme without these keys, each mode falls back to a pi key.

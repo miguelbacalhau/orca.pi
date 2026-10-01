@@ -116,6 +116,7 @@ async function takeOverLegacyLocks(
   }
   requireUI(ctx);
   const approved = await approveDocument(
+    pi,
     ctx,
     "Take over locks left by an older Orca build",
     [
@@ -311,6 +312,7 @@ export function createOrcaCommand(
             requireUI(ctx);
             if (
               !(await approveDocument(
+                pi,
                 ctx,
                 "Dismiss broken Orca run",
                 `${notice}\n\nDismiss it? Nothing is deleted: its records move under \`.orca/pi/broken/${entry.key}/\`:\n\n${entry.paths.map((entry) => `- ${entry}`).join("\n")}`,
@@ -442,6 +444,7 @@ export function createOrcaCommand(
           requireUI(ctx);
           if (
             !(await approveDocument(
+              pi,
               ctx,
               "Cancel Orca run",
               `Cancel Orca run ${run.brief.content.title}? It stops at its next checkpoint and can be continued later.`,
@@ -464,6 +467,7 @@ export function createOrcaCommand(
           requireUI(ctx);
           if (
             !(await approveDocument(
+              pi,
               ctx,
               "Archive Orca run",
               `Archive ${run.brief.content.title}? Reports, journals, briefs, and worktrees are retained. The run must have drained and have no unresolved owner.`,
