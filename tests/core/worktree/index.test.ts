@@ -41,6 +41,9 @@ function fakePi(flag?: string) {
     registerFlag: (name: string) => {
       calls.push(["registerFlag", name]);
     },
+    registerEntryRenderer: (type: string) => {
+      calls.push(["registerEntryRenderer", type]);
+    },
     getFlag: () => flag,
     on: (event: string, registered: unknown) => {
       calls.push(["on", event]);
@@ -87,12 +90,13 @@ afterEach(() => {
 });
 
 describe("worktree wiring", () => {
-  it("registers the commands, the flag, the session_start hook, :worktree, and :wt", () => {
+  it("registers the commands, the flag, :worktree, :wt, the notices, and the session_start hook", () => {
     const { calls, sendUserMessage } = fakePi();
     expect(calls).toEqual([
       ["registerCommand", "worktree"],
       ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
+      ["registerEntryRenderer", "worktree:notice"],
       ["on", "session_start"],
     ]);
     for (const name of ["worktree", "wt"]) {

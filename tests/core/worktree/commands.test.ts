@@ -172,9 +172,16 @@ describe("runWorktreeCommand", () => {
 
   afterEach(() => {
     worktrees.set(undefined);
+    appendEntry.mockClear();
   });
 
-  const pi = exec as unknown as ExtensionAPI;
+  const appendEntry = vi.fn();
+  const pi = { ...exec, appendEntry } as unknown as ExtensionAPI;
+  /** The transcript entry a git-voiced worktree notice appends. */
+  const notice = (text: unknown, level = "info") => [
+    "worktree:notice",
+    { level, text },
+  ];
 
   /** A TUI command context over `cwd` whose dialogs answer from `answers`. */
   function fakeCtx(cwd: string, answers: boolean[] = []) {
@@ -258,7 +265,9 @@ describe("runWorktreeCommand", () => {
     await runWorktreeCommand(pi, ctx, "default");
     expect(notify).toHaveBeenLastCalledWith("No default worktree set", "info");
     await runWorktreeCommand(pi, ctx, "default main");
-    expect(notify).toHaveBeenLastCalledWith("Default worktree: main", "info");
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice("Default worktree: main"),
+    );
     expect(
       git(
         repo.commonDir,
@@ -291,6 +300,9 @@ describe("runWorktreeCommand", () => {
       expect.stringContaining("topic-a"),
     );
     expect(switchSession).not.toHaveBeenCalled();
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice("Added topic-a on topic/a", "success"),
+    );
     expect(fs.existsSync(path.join(repo.root, "topic-a", "README.md"))).toBe(
       true,
     );
@@ -340,17 +352,15 @@ describe("runWorktreeCommand", () => {
   });
 
   it("merges a worktree's branch into the default", async () => {
-    const { ctx, notify } = fakeCtx(repo.main);
+    const { ctx } = fakeCtx(repo.main);
     await runWorktreeCommand(pi, ctx, "merge feature");
-    expect(notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^Merged feature into main/),
-      "info",
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice(expect.stringMatching(/^Merged feature into main/), "success"),
     );
     expect(fs.existsSync(path.join(repo.main, "feature.txt"))).toBe(true);
     await runWorktreeCommand(pi, ctx, "merge feature into main");
-    expect(notify).toHaveBeenLastCalledWith(
-      "main already contains feature",
-      "info",
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice("main already contains feature"),
     );
   });
 
@@ -368,14 +378,13 @@ describe("runWorktreeCommand", () => {
     fs.mkdirSync(sessionDir, { recursive: true });
     fs.writeFileSync(path.join(sessionDir, "s.jsonl"), "{}\n");
 
-    const { ctx, notify } = fakeCtx(repo.main, [true]);
+    const { ctx } = fakeCtx(repo.main, [true]);
     await runWorktreeCommand(pi, ctx, "remove topic-a");
     expect(fs.existsSync(topicA)).toBe(false);
     expect(fs.existsSync(sessionDir)).toBe(false);
     expect(git(repo.commonDir, "branch", "--list", "topic/a")).toBe("");
-    expect(notify).toHaveBeenLastCalledWith(
-      "Removed topic-a and branch topic/a",
-      "info",
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice("Removed topic-a and branch topic/a", "success"),
     );
     expect(worktrees.get()?.entries.map((e) => e.name)).not.toContain(
       "topic-a",
@@ -402,7 +411,9 @@ describe("runWorktreeCommand", () => {
     expect(git(repo.commonDir, "branch", "--list", "topic/b")).toContain(
       "topic/b",
     );
-    expect(removed.notify).toHaveBeenLastCalledWith("Removed topic-b", "info");
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice("Removed topic-b", "success"),
+    );
   });
 
   it("leaves the active worktree for the default and re-dispatches the removal", async () => {
@@ -516,8 +527,13 @@ describe("runWorktreeCommand", () => {
         "Switch worktree",
       ]);
       expect(confirm.mock.calls[1]?.[1]).toContain("  README.md");
+      expect(appendEntry.mock.calls).toEqual([
+        notice(
+          "Converted: main is a clean checkout of main with 3 untracked files moved in",
+          "success",
+        ),
+      ]);
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Converted: main is a clean checkout of main with 3 untracked files moved in",
         "Old checkout kept at the root",
         "Run /orca init to set up worktree provisioning.",
       ]);
@@ -542,9 +558,14 @@ describe("runWorktreeCommand", () => {
         true,
       ]);
       await runWorktreeCommand(pi, ctx, "init");
+      expect(appendEntry.mock.calls).toEqual([
+        notice(
+          "Converted: main is a clean checkout of main with 3 untracked files moved in",
+          "success",
+        ),
+        notice("Deleted .gitignore, README.md, scratch, src"),
+      ]);
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Converted: main is a clean checkout of main with 3 untracked files moved in",
-        "Deleted .gitignore, README.md, scratch, src",
         "Run /orca init to set up worktree provisioning.",
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
@@ -616,9 +637,11 @@ describe("runWorktreeCommand", () => {
         "Clone into bare layout",
         "Switch worktree",
       ]);
-      expect(accepted.notify).toHaveBeenCalledWith(
-        `Cloned into ${root}: main checks out main, the default`,
-        "info",
+      expect(appendEntry).toHaveBeenCalledWith(
+        ...notice(
+          `Cloned into ${root}: main checks out main, the default`,
+          "success",
+        ),
       );
       expect(fs.existsSync(path.join(root, "main", "README.md"))).toBe(true);
       expect(worktrees.get()?.root).toBe(root);

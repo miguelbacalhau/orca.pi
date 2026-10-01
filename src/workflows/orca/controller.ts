@@ -40,6 +40,7 @@ import {
   validateSpec,
   verificationSchema,
 } from "./contracts.ts";
+import { orcaNotice } from "./notice.ts";
 import {
   type Delivery,
   executeItem,
@@ -1193,16 +1194,42 @@ export class OrcaController {
         owner.release();
         try {
           const pending = view(manifest).resolutions;
-          ctx.ui.notify(
-            result.status === "completed"
-              ? `Orca ${result.value.status}: ${manifest.targetRef}\n${manifest.directory}/report.md${result.value.status === "complete" ? `\nCheckout with /worktree add feature/${manifest.options.slug}` : `\n${result.value.blockers[0]?.split("\n")[0].slice(0, 240) ?? "Inspect the report for unmet requirements"}`}`
-              : pending.length
-                ? `Orca needs your resolution\n\n${pending.map((request) => `${request.phase}: ${request.reason}`).join("\n\n")}\n\nSelect ${manifest.options.slug} with /orca list, then use /orca retry`
-                : recovery
-                  ? `Orca interrupted: ${recovery}\nSelect ${manifest.id} with /orca list and ask to continue`
-                  : `Orca interrupted: select ${manifest.id} with /orca list and ask to continue`,
-            recovery ? "warning" : "info",
-          );
+          const branch = manifest.targetRef.replace(/^refs\/heads\//, "");
+          const report = `${manifest.directory}/report.md`;
+          const resume = `Select ${manifest.id} with /orca list and ask to continue`;
+          if (result.status === "completed")
+            orcaNotice(
+              this.pi,
+              [
+                `Run ${result.value.status} · ${branch}`,
+                report,
+                result.value.status === "complete"
+                  ? `Check it out with /worktree add ${branch}`
+                  : (result.value.blockers[0]?.split("\n")[0].slice(0, 240) ??
+                    "Inspect the report for unmet requirements"),
+              ].join("\n"),
+              result.value.status === "complete" ? "success" : "warning",
+            );
+          else if (pending.length)
+            orcaNotice(
+              this.pi,
+              [
+                `Run needs your resolution · ${branch}`,
+                ...pending.map(
+                  (request) => `${request.phase}: ${request.reason}`,
+                ),
+                `Select ${manifest.options.slug} with /orca list, then use /orca retry`,
+              ].join("\n"),
+              "warning",
+            );
+          else
+            orcaNotice(
+              this.pi,
+              recovery
+                ? `Run interrupted · ${branch}\n${recovery}\n${resume}`
+                : `Run interrupted · ${branch}\n${resume}`,
+              recovery ? "warning" : "info",
+            );
         } catch {
           /* observer only */
         }
@@ -1229,7 +1256,7 @@ export class OrcaController {
     })();
     void done.catch((error) => {
       try {
-        ctx.ui.notify(`Orca recovery required: ${String(error)}`, "error");
+        orcaNotice(this.pi, `Recovery required\n${String(error)}`, "error");
       } catch {
         /* observer only */
       }

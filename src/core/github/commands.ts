@@ -27,6 +27,7 @@ import {
   openInBrowser,
   pushBranch,
 } from "./gh.ts";
+import { githubNotice } from "./notice.ts";
 import type {
   PrResolution,
   PullRequest,
@@ -510,7 +511,7 @@ async function runReady(
   if (commonDir !== undefined) {
     await refreshIndex(pi, commonDir, { force: true });
   }
-  ctx.ui.notify(`#${pr.number} is ready for review`, "info");
+  githubNotice(pi, `#${pr.number} is ready for review`, "success");
 }
 
 /**
@@ -614,5 +615,5 @@ async function runCreate(
   if (commonDir !== undefined) {
     await refreshIndex(pi, commonDir, { force: true });
   }
-  ctx.ui.notify(`Opened ${ready ? "" : "draft "}${url}`, "info");
+  githubNotice(pi, `Opened ${ready ? "" : "draft "}${url}`, "success");
 }

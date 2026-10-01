@@ -11,16 +11,14 @@ import {
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
+import { ORCA } from "../../workflows/orca/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
 /**
- * Orca's own accent: the `modeOrca` key its themes define, else pi's
- * purple, so the mode reads apart from insert's blue.
+ * Orca's own accent, shared with its chips in the chat, so the mode reads
+ * apart from insert's blue and as the voice of every Orca line.
  */
-export const ACCENT: ModeColor = {
-  key: "modeOrca",
-  fallback: "customMessageLabel",
-};
+export const ACCENT: ModeColor = ORCA.color;
 
 /** The key `ACCENT` draws with under `theme`. */
 function accent(theme: Theme): ThemeColor {

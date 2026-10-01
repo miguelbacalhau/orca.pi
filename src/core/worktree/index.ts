@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerSlashAlias } from "../modal/api.ts";
+import { registerNotices } from "../notice/api.ts";
 import { refreshWorktrees } from "./api.ts";
 import {
   runCommitCommand,
@@ -9,12 +10,14 @@ import {
   worktreeArgumentCompletions,
 } from "./commands.ts";
 import { autoSwitchEnabled, locateRepo } from "./git.ts";
+import { GIT, WORKTREE_NOTICE } from "./notice.ts";
 
 /**
  * Core module of the orca.pi extension: bare-repo worktrees as a first-class
  * citizen. Registers `/worktree` (picker, switch, default, add, remove,
  * merge, init), `/commit`, the modal `:worktree` alias and its short form `:wt`,
- * the `--worktree <name>` flag, and the `session_start` hook that fills the
+ * the `--worktree <name>` flag, the git-voiced notices those commands leave in
+ * the transcript, and the `session_start` hook that fills the
  * `worktrees` store from git and, at startup only, lands the session in a
  * worktree when pi was launched at the bare root.
  *
@@ -41,6 +44,7 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
     "Worktrees: :worktree [switch|default|add|remove|merge|init] …";
   registerSlashAlias(pi, { name: "worktree", description });
   registerSlashAlias(pi, { name: "wt", target: "worktree", description });
+  registerNotices(pi, WORKTREE_NOTICE, GIT);
 
   pi.on("session_start", async (event, ctx) => {
     const location = await locateRepo(pi, ctx.cwd);

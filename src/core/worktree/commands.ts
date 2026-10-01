@@ -45,6 +45,7 @@ import {
   inspectCheckout,
   leftovers,
 } from "./init.ts";
+import { worktreeNotice } from "./notice.ts";
 import { removeSessionDir } from "./session.ts";
 import type {
   MergeResult,
@@ -263,11 +264,12 @@ async function convertCheckout(
     ...(result.clean ? [] : [`${slug} has changes against ${branch}`]),
     ...result.missing.map((entry) => `${entry} did not arrive in ${slug}`),
   ];
-  ctx.ui.notify(
+  worktreeNotice(
+    pi,
     problems.length === 0
       ? `Converted: ${slug} is a clean checkout of ${branch} with ${result.moved} untracked ${result.moved === 1 ? "file" : "files"} moved in`
       : `Converted with problems:\n${problems.join("\n")}`,
-    problems.length === 0 ? "info" : "warning",
+    problems.length === 0 ? "success" : "warning",
   );
 
   await provision(inv, root, result.worktree);
@@ -284,7 +286,7 @@ async function convertCheckout(
     );
     if (clean) {
       const deleted = cleanupConversion(report);
-      ctx.ui.notify(`Deleted ${deleted.join(", ")}`, "info");
+      worktreeNotice(pi, `Deleted ${deleted.join(", ")}`);
     } else {
       ctx.ui.notify("Old checkout kept at the root", "info");
     }
@@ -310,9 +312,10 @@ async function cloneCheckout(
     return;
   }
   const result = await cloneBare(pi, url, root);
-  ctx.ui.notify(
+  worktreeNotice(
+    pi,
     `Cloned into ${root}: ${result.slug} checks out ${result.branch}, the default`,
-    "info",
+    "success",
   );
   await provision(inv, root, result.worktree);
   provisioningHint(inv, root);
@@ -393,7 +396,7 @@ const command = defineCommand<WorktreeInvocation>({
         const entry = resolve(snapshot, target);
         await setDefaultWorktree(inv.pi, snapshot.commonDir, entry.name);
         await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
-        inv.ctx.ui.notify(`Default worktree: ${entry.name}`, "info");
+        worktreeNotice(inv.pi, `Default worktree: ${entry.name}`);
       },
     },
     add: {
@@ -416,6 +419,11 @@ const command = defineCommand<WorktreeInvocation>({
         const added = await addWorktree(inv.pi, snapshot, branch, from);
         await provision(inv, snapshot.root, added.path);
         const refreshed = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
+        worktreeNotice(
+          inv.pi,
+          `Added ${added.name} on ${added.branch ?? "detached HEAD"}`,
+          "success",
+        );
         const go = await inv.ctx.ui.confirm(
           "Worktree added",
           `Added ${added.name} on ${added.branch ?? "detached HEAD"}. Switch to it?`,
@@ -498,7 +506,7 @@ const command = defineCommand<WorktreeInvocation>({
           }
         }
         await refreshWorktrees(pi, ctx.cwd, location);
-        ctx.ui.notify(`Removed ${entry.name}${branchNote}`, "info");
+        worktreeNotice(pi, `Removed ${entry.name}${branchNote}`, "success");
       },
     },
     merge: {
@@ -528,9 +536,14 @@ const command = defineCommand<WorktreeInvocation>({
         }
         const into = resolve(snapshot, intoRef);
         const result = await mergeWorktree(inv.pi, source.name, into.name);
-        inv.ctx.ui.notify(
+        worktreeNotice(
+          inv.pi,
           describeMerge(result, source.name, into.name),
-          result.status === "conflict" ? "warning" : "info",
+          result.status === "merged"
+            ? "success"
+            : result.status === "conflict"
+              ? "warning"
+              : "info",
         );
       },
     },
@@ -632,8 +645,9 @@ export async function runCommitCommand(
     }
   }
   const { sha } = await commit(pi, ctx.cwd, message, { all: !staged });
-  ctx.ui.notify(
+  worktreeNotice(
+    pi,
     `Committed ${sha.slice(0, 7)}: ${message.split("\n")[0]}`,
-    "info",
+    "success",
   );
 }

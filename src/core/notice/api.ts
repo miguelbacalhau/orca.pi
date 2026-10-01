@@ -1,0 +1,140 @@
+import type {
+  ExtensionAPI,
+  Theme,
+  ThemeColor,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { type ModeColor, themeColor } from "../modal/api.ts";
+
+/**
+ * Who speaks in the transcript: the name the chip shows uppercased, in the
+ * color of the mode that owns it, so a line in the chat reads as the same
+ * voice as the mode box in the editor.
+ */
+export interface NoticeSource {
+  name: string;
+  color: ModeColor;
+}
+
+export type NoticeLevel = "info" | "success" | "warning" | "error";
+
+/** What a notice entry persists: its owner's renderer supplies the source. */
+export interface NoticeData {
+  level: NoticeLevel;
+  /** The first line is the headline; any further lines are its detail. */
+  text: string;
+}
+
+/** Each level's glyph after the chip, and the color of the headline. */
+const LEVELS: Record<
+  NoticeLevel,
+  { glyph?: { text: string; color: ThemeColor }; headline: ThemeColor }
+> = {
+  info: { headline: "text" },
+  success: { glyph: { text: "✓", color: "success" }, headline: "text" },
+  warning: { glyph: { text: "!", color: "warning" }, headline: "warning" },
+  error: { glyph: { text: "✕", color: "error" }, headline: "error" },
+};
+
+/** The source's name as a solid chip in its color. */
+export function chip(theme: Theme, source: NoticeSource): string {
+  return theme.bold(
+    theme.inverse(
+      theme.fg(
+        themeColor(theme, source.color),
+        ` ${source.name.toUpperCase()} `,
+      ),
+    ),
+  );
+}
+
+/**
+ * A chip-led block: `lead` before the headline's first row, and every other
+ * row — the headline's wraps and each detail line — hung under the
+ * headline's first column, so the chip stands alone in its column.
+ */
+export class ChipLines implements Component {
+  constructor(
+    private readonly lead: string,
+    private readonly headline: string,
+    private readonly detail: readonly string[] = [],
+    private readonly pad = 0,
+  ) {}
+
+  invalidate(): void {}
+
+  render(width: number): string[] {
+    const indent = visibleWidth(this.lead);
+    const room = Math.max(1, width - 2 * this.pad - indent);
+    const margin = " ".repeat(this.pad);
+    const hang = margin + " ".repeat(indent);
+    const rows = wrapTextWithAnsi(this.headline, room).map(
+      (row, index) => (index === 0 ? margin + this.lead : hang) + row,
+    );
+    for (const line of this.detail)
+      for (const row of wrapTextWithAnsi(line, room)) rows.push(hang + row);
+    return rows;
+  }
+}
+
+/** One notice drawn: the chip, the level's glyph, the headline, then the detail dimmed. */
+export function renderNotice(
+  theme: Theme,
+  source: NoticeSource,
+  data: NoticeData,
+  pad = 1,
+): Component {
+  const [headline = "", ...detail] = data.text.split("\n");
+  const { glyph, headline: color } = LEVELS[data.level];
+  const lead = `${chip(theme, source)} ${glyph === undefined ? "" : `${theme.fg(glyph.color, glyph.text)} `}`;
+  return new ChipLines(
+    lead,
+    theme.fg(color, headline),
+    detail.map((line) => theme.fg("muted", line)),
+    pad,
+  );
+}
+
+function isNoticeData(data: unknown): data is NoticeData {
+  const candidate = data as Partial<NoticeData> | undefined;
+  return (
+    typeof candidate?.text === "string" &&
+    typeof candidate.level === "string" &&
+    Object.hasOwn(LEVELS, candidate.level)
+  );
+}
+
+/**
+ * Registers how `customType` entries draw: as notices of `source`. A notice
+ * is a session entry, never a message, so it stays in the transcript across
+ * `/resume` without ever reaching the model.
+ */
+export function registerNotices(
+  pi: ExtensionAPI,
+  customType: string,
+  source: NoticeSource,
+): void {
+  pi.registerEntryRenderer<NoticeData>(customType, (entry, _options, theme) =>
+    isNoticeData(entry.data)
+      ? renderNotice(theme, source, entry.data)
+      : undefined,
+  );
+}
+
+/**
+ * Records a lasting outcome — a run that finished, a worktree removed, a pull
+ * request opened — as a `customType` notice. Transient progress and replies
+ * to a query stay `ctx.ui.notify`.
+ */
+export function announce(
+  pi: ExtensionAPI,
+  customType: string,
+  text: string,
+  level: NoticeLevel = "info",
+): void {
+  pi.appendEntry<NoticeData>(customType, { level, text });
+}

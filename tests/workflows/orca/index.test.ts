@@ -5,6 +5,8 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  MessageRenderer,
+  Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -99,6 +101,7 @@ async function harness(agent: StageRunner = research) {
   f.ctx.ui.setStatus = vi.fn();
   const sendMessage = vi.fn();
   const sendUserMessage = vi.fn<ExtensionAPI["sendUserMessage"]>();
+  const appendEntry = vi.fn<ExtensionAPI["appendEntry"]>();
   const exec = vi.fn<ExtensionAPI["exec"]>((command, args, opts) =>
     command === "pi"
       ? Promise.resolve({
@@ -124,6 +127,8 @@ async function harness(agent: StageRunner = research) {
     sendMessage,
     sendUserMessage,
     registerMessageRenderer: vi.fn(),
+    registerEntryRenderer: vi.fn(),
+    appendEntry,
   } as unknown as ExtensionAPI;
   wireOrca(pi, { agent });
   const call = async (name: string, params: unknown) => {
@@ -149,6 +154,7 @@ async function harness(agent: StageRunner = research) {
     commands,
     sendMessage,
     sendUserMessage,
+    appendEntry,
     hooks,
     exec,
     call,
@@ -769,6 +775,40 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   }, 30000);
+  it("speaks as Orca in the chat: a chip on its context lines and tool titles", async () => {
+    const h = await harness();
+    // Only the chip is drawn visibly, so the rows read as plain text.
+    const theme = {
+      fg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      inverse: (text: string) => `[${text}]`,
+      getFgAnsi: () => "",
+    } as unknown as Theme;
+    try {
+      await h.orca("new", "Add retry backoff");
+      const message = h.sendMessage.mock.calls.at(-1)?.[0];
+      const render = vi
+        .mocked(h.pi.registerMessageRenderer)
+        .mock.calls.find(([type]) => type === "orca:context")?.[1] as
+        | MessageRenderer
+        | undefined;
+      const rows = (expanded: boolean) =>
+        render?.(message, { expanded, outputPad: 1 }, theme)?.render(200);
+      expect(rows(false)).toEqual([" [ ORCA ] Orca interview started"]);
+      expect(rows(true)).toEqual([
+        " [ ORCA ] Orca interview started",
+        "          New preparation: research this idea, then interview in this conversation.",
+      ]);
+      expect(
+        h.tools
+          .get("orca_launch")
+          ?.renderCall?.({} as never, theme, {} as never)
+          .render(80),
+      ).toEqual(["[ ORCA ] Launch Orca run"]);
+    } finally {
+      await h.stop();
+    }
+  });
   it("selects by picker or by id without starting, and Escape or a stale id preserves context", async () => {
     const h = await harness();
     const start = stubStart();
@@ -1603,10 +1643,10 @@ describe("Orca commands and conversation tools", () => {
       expect(fs.existsSync(reservation)).toBe(true);
       dialogs(approvalUI());
       await h.orca("list");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "Took over 2 locks left by an older Orca build.",
-        "info",
-      );
+      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+        level: "success",
+        text: "Took over 2 locks left by an older Orca build.",
+      });
       expect(fs.existsSync(owner)).toBe(false);
       expect(fs.existsSync(reservation)).toBe(false);
       expect(
@@ -1716,10 +1756,10 @@ describe("Orca commands and conversation tools", () => {
       h.ctx.ui.custom = approvalUI();
       await h.orca("cancel");
       expect(requests(h.manifest.directory)).toHaveLength(1);
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("Cancellation requested"),
-        "info",
-      );
+      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+        level: "info",
+        text: expect.stringContaining("Cancellation requested"),
+      });
       // The run executing here wins over the selection.
       selectRun(h.repo, second.id);
       await h.call("orca_run", { runId: second.id, action: "continue" });

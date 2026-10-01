@@ -14,6 +14,7 @@ import {
 } from "../../core/execution/api.ts";
 import { registerPullRequestContext } from "../../core/github/api.ts";
 import { registerSlashAlias } from "../../core/modal/api.ts";
+import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
@@ -43,6 +44,7 @@ import {
 } from "./controller.ts";
 import { provisioningSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
+import { ORCA, ORCA_NOTICE } from "./notice.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
 import { validateModels, worktreeName } from "./runtime.ts";
@@ -142,7 +144,10 @@ function toolPresentation(
 ): Pick<ToolDefinition, "renderCall" | "renderResult"> {
   return {
     renderCall: (_args, theme) =>
-      new Text(theme.fg("toolTitle", theme.bold(label)), 0, 0),
+      new ChipLines(
+        `${chip(theme, ORCA)} `,
+        theme.fg("toolTitle", theme.bold(label)),
+      ),
     renderResult: (output, { isPartial }, theme, context) => {
       const details = output.details as { summary?: string } | undefined;
       const content = () =>
@@ -315,7 +320,7 @@ export default function orcaExtension(
       customType: "orca:context",
       content: `${instructions.trim()}\n\n## Conversation context\n\n${JSON.stringify({ request, capturedAt: new Date().toISOString(), ...snapshot(ctx, repo) }, null, 2)}`,
       display: true,
-      details: { summary },
+      details: { summary, request },
     };
   };
   const loadContext = (
@@ -337,15 +342,20 @@ export default function orcaExtension(
       true,
       "Orca blocker · discussing solutions",
     );
-  pi.registerMessageRenderer<{ summary: string }>(
+  // Padded as pi pads its own messages; expanded, it says what was asked.
+  pi.registerMessageRenderer<{ summary: string; request?: string }>(
     "orca:context",
-    (message, _options, theme) =>
-      new Text(
-        theme.fg("muted", message.details?.summary ?? "Orca context loaded"),
-        0,
-        0,
+    (message, options, theme) =>
+      new ChipLines(
+        `${chip(theme, ORCA)} `,
+        theme.fg("text", message.details?.summary ?? "Orca context loaded"),
+        options.expanded && message.details?.request
+          ? [theme.fg("muted", message.details.request)]
+          : [],
+        options.outputPad,
       ),
   );
+  registerNotices(pi, ORCA_NOTICE, ORCA);
   const orca = createOrcaCommand({
     pi,
     controller,

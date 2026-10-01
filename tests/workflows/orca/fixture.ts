@@ -8,7 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
-import { afterAll } from "vitest";
+import { afterAll, vi } from "vitest";
 import {
   type BriefContent,
   type RunOptions,
@@ -217,7 +217,11 @@ export async function fixture(
       input: async () => "",
     },
   } as unknown as ExtensionContext;
-  const pi = exec as ExtensionAPI;
+  // Notices are recorded, so a test can read what the transcript was told.
+  const appendEntry = vi.fn<ExtensionAPI["appendEntry"]>();
+  const pi = { ...exec, appendEntry } as unknown as ExtensionAPI & {
+    appendEntry: typeof appendEntry;
+  };
   const preparation = savePreparation(repo, briefContent);
   const manifest = launchPreparation(
     repo,

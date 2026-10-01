@@ -16,6 +16,7 @@ export {
   renderReport,
   renderRunReport,
 } from "./controller.ts";
+export { ORCA } from "./notice.ts";
 export { activeRun, runChoices } from "./selection.ts";
 export type {
   BrokenRecord,

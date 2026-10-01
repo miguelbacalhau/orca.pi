@@ -108,10 +108,10 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     expect(await setupStatus(f.pi, f.bare.root)).toMatchObject({
       state: "current",
     });
-    expect(f.notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/^Installed .*\.orca\/setup[\s\S]*\.npmrc/),
-      "info",
-    );
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "success",
+      text: expect.stringMatching(/^Installed .*\.orca\/setup[\s\S]*\.npmrc/),
+    });
     // The throwaway worktree is gone and ownership released.
     expect(
       fs.readdirSync(f.bare.root).filter((n) => n.startsWith("orca-doctor-")),
@@ -135,10 +135,12 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     expect(revision.verification.tail).toContain("no lockfile");
     expect(JSON.parse(requests[2].prompt).revision.repairRoundsLeft).toBe(0);
     expect(fs.existsSync(setupFile(f.bare.root))).toBe(false);
-    expect(f.notify).toHaveBeenLastCalledWith(
-      expect.stringMatching(/still fails verification.*nothing installed/),
-      "warning",
-    );
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "warning",
+      text: expect.stringMatching(
+        /still fails verification.*nothing installed/,
+      ),
+    });
   });
 
   it("fails a candidate that dirties the tree and asks for a revision", async () => {

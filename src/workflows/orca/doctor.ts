@@ -31,6 +31,7 @@ import {
 import { approveDocument } from "./approval.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
+import { orcaNotice } from "./notice.ts";
 import { readTools, type StageRunner } from "./stage-runner.ts";
 import { atomicText, type Repository, repository } from "./store.ts";
 
@@ -451,7 +452,8 @@ export async function runDoctor(
     }
     const verification = diagnosis.verification;
     if (verification === undefined || !verified(verification)) {
-      ctx.ui.notify(
+      orcaNotice(
+        deps.pi,
         `The candidate still fails verification after ${REPAIR_ROUNDS} repair rounds; nothing installed.\n${verification ? renderVerification(verification) : ""}\nReport: ${reportFile}`,
         "warning",
       );
@@ -484,9 +486,10 @@ export async function runDoctor(
         trunk: diagnosis.trunk,
       },
     );
-    ctx.ui.notify(
+    orcaNotice(
+      deps.pi,
       `Installed ${file} (fingerprint ${fingerprint.slice(0, 12)}). New worktrees are provisioned with it.${diagnosis.answer.report.secretsExpected.trim() ? `\nSecrets it expects, to add under ${path.join(repo.root, ".orca", "secrets")}:\n${diagnosis.answer.report.secretsExpected.trim()}` : ""}`,
-      "info",
+      "success",
     );
     return;
   }

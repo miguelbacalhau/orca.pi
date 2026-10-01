@@ -58,6 +58,13 @@ model and thinking level. On a narrow terminal the session name and token totals
 first. While this session executes an Orca run, it shows a short indicator: `⠋ orca spec`,
 `⠋ orca build 3/7`, `! orca needs you`, or `✕ orca cancelling`.
 
+**Chat lines that say who spoke.** What a mode leaves in the chat leads with a solid chip in that
+mode's color: `ORCA` on Orca's context lines, its tool calls, and a run's outcome; `GIT` on a
+worktree added, removed, or merged, a commit, and a pull request opened or marked ready; `AGENTS`
+when a subagent of this session that no workflow owns fails. A `✓`, `!`, or `✕` after the chip
+gives the outcome. These lines are session entries, so they come back on `/resume` and never
+reach the model; progress and replies to a query stay Pi's own transient lines.
+
 **Orca**, the feature workflow, described next.
 
 ## Orca
@@ -212,13 +219,14 @@ and a tool failure rendered by the generic result renderer is distinguished only
 Both themes also define `modeGit`, `modeOrca`, and `modeAgents`, keys beyond pi's own that give
 each of this package's modes its own color: orange, purple, and pink. No ANSI slot is orange
 or pink, so `terminal`'s `modeGit` and `modeAgents` are the fixed 256-color indices 208 and 212,
-its only colors that do not follow the terminal's palette. Under a theme without these keys, each mode falls back to a pi key.
+its only colors that do not follow the terminal's palette. The same keys color each mode's chip
+in the chat. Under a theme without these keys, each mode falls back to a pi key.
 
 ## How it is built
 
 Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub,
 footer, and the pure libraries behind them: subagents, picker, menu, layout, command, state,
-workflow, execution, scheduler, integration), one workflow under `workflows/orca`, its subagent
+workflow, execution, scheduler, integration, notice), one workflow under `workflows/orca`, its subagent
 definitions under `agents/`, and three modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
 is discovered at runtime, and each module is consumed only through its `api.ts`. The rules are
 in `AGENTS.md`. Tests live under `tests/`, mirroring the source tree.

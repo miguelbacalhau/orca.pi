@@ -208,13 +208,19 @@ afterEach(() => {
 
 describe("runPrCommand", () => {
   const pi = (over: (command: string, args: string[]) => unknown) =>
-    readyRepo((command, args) => {
-      const answer = over(command, args);
-      if (answer !== undefined) {
-        return answer as { stdout?: string; code?: number };
-      }
-      return worktreeCalls(command, args);
-    }) as unknown as ExtensionAPI & { calls: { args: string[] }[] };
+    Object.assign(
+      readyRepo((command, args) => {
+        const answer = over(command, args);
+        if (answer !== undefined) {
+          return answer as { stdout?: string; code?: number };
+        }
+        return worktreeCalls(command, args);
+      }),
+      { appendEntry: vi.fn() },
+    ) as unknown as ExtensionAPI & {
+      calls: { args: string[] }[];
+      appendEntry: ReturnType<typeof vi.fn>;
+    };
 
   it("prints the usage on help, on a bare /pr, and on a bad line", async () => {
     const { ctx, notify } = fakeCtx();
@@ -401,13 +407,16 @@ describe("runPrCommand", () => {
       if (command === "gh" && args[1] === "ready") return { stdout: "" };
       return undefined;
     });
-    const { ctx, confirm, notify } = fakeCtx();
+    const { ctx, confirm } = fakeCtx();
     await runPrCommand(exec, ctx, "ready");
     expect(confirm).toHaveBeenCalledWith(
       "Mark ready for review",
       expect.stringContaining("#128 feat: add auth"),
     );
-    expect(said(notify)).toContain("#128 is ready for review");
+    expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
+      level: "success",
+      text: "#128 is ready for review",
+    });
   });
 
   it("leaves a pull request that is already out of draft alone", async () => {

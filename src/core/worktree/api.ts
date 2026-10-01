@@ -21,6 +21,7 @@ import type {
   WorktreeSnapshot,
 } from "./types.ts";
 
+export { GIT } from "./notice.ts";
 export { sessionDirFor } from "./session.ts";
 export type { SwitchOutcome } from "./switch.ts";
 export { switchToWorktree } from "./switch.ts";

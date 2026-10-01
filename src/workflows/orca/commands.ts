@@ -31,6 +31,7 @@ import {
 } from "./config.ts";
 import { stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
+import { orcaNotice } from "./notice.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
@@ -104,6 +105,7 @@ function legacyLine(lock: LegacyLock): string {
  * over: it moves aside, kept as evidence, and the next acquirer is free.
  */
 async function takeOverLegacyLocks(
+  pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   repo: Repository,
 ): Promise<void> {
@@ -134,12 +136,13 @@ async function takeOverLegacyLocks(
       failed.push(`${lock.directory}: ${String(error)}`);
     }
   }
-  ctx.ui.notify(
+  orcaNotice(
+    pi,
     [
       `Took over ${moved.length} lock${moved.length === 1 ? "" : "s"} left by an older Orca build.`,
       ...failed,
     ].join("\n"),
-    failed.length ? "warning" : "info",
+    failed.length ? "warning" : "success",
   );
 }
 
@@ -280,7 +283,7 @@ export function createOrcaCommand(
             chosen = picked.value;
           }
           if (chosen === LEGACY) {
-            await takeOverLegacyLocks(ctx, repo);
+            await takeOverLegacyLocks(pi, ctx, repo);
             refresh(repo);
             return;
           }
@@ -316,9 +319,9 @@ export function createOrcaCommand(
               return;
             dismissBroken(repo, entry.key);
             refresh(repo);
-            ctx.ui.notify(
+            orcaNotice(
+              pi,
               `Dismissed ${entry.title} to .orca/pi/broken/${entry.key}/`,
-              "info",
             );
             return;
           }
@@ -445,7 +448,7 @@ export function createOrcaCommand(
             ))
           )
             return;
-          ctx.ui.notify(requestCancellation(run), "info");
+          orcaNotice(pi, requestCancellation(run));
         },
       }),
       archive: noArgs({

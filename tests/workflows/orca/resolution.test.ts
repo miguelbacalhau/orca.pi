@@ -253,7 +253,6 @@ describe("human resolution of feature contract blockers", () => {
   it("revises a rejected spec once, pauses only when the final revision is invalid, and retains the answer across an interruption", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const notify = vi.spyOn(f.ctx.ui, "notify");
     f.ctx.ui.custom = vi.fn();
     const answers = vi.fn(async () => input);
     f.ctx.ui.input = answers;
@@ -314,10 +313,10 @@ describe("human resolution of feature contract blockers", () => {
     await paused.done;
     expect(view(f.manifest).status).toBe("awaiting-resolution");
     expect(view(f.manifest).cancellation).toBe("drained");
-    expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining("Omitted approved requirement R2"),
-      "info",
-    );
+    expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
+      level: "warning",
+      text: expect.stringContaining("Omitted approved requirement R2"),
+    });
     expect(
       events(f.manifest.directory).some((e) => e.type === "terminal"),
     ).toBe(false);

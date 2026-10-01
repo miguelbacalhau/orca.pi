@@ -1,14 +1,18 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerSlashAlias } from "../modal/api.ts";
+import { registerNotices } from "../notice/api.ts";
+import { GIT } from "../worktree/api.ts";
 import {
   PR_DESCRIPTION,
   prArgumentCompletions,
   runPrCommand,
 } from "./commands.ts";
+import { GITHUB_NOTICE } from "./notice.ts";
 
 /**
  * Core module of the orca.pi extension: the active worktree's pull request,
- * through `gh`. Registers `/pr` and the modal `:pr` alias, and deliberately
+ * through `gh`. Registers `/pr`, the modal `:pr` alias, and the git-voiced
+ * notices `/pr` leaves in the transcript, and deliberately
  * registers no `session_start` handler — every session replacement, a
  * worktree switch included, re-imports this module, and paying a `gh` round
  * trip per switch for a surface that may never be opened is the wrong
@@ -25,4 +29,5 @@ export default function githubExtension(pi: ExtensionAPI): void {
     name: "pr",
     description: "Pull requests: :pr [show|comments|checks|web|create|ready] …",
   });
+  registerNotices(pi, GITHUB_NOTICE, GIT);
 }

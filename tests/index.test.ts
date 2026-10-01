@@ -20,6 +20,9 @@ describe("orca.pi extension root entry", () => {
       registerMessageRenderer: (name: string) => {
         calls.push(["registerMessageRenderer", name]);
       },
+      registerEntryRenderer: (name: string) => {
+        calls.push(["registerEntryRenderer", name]);
+      },
       registerTool: (tool: { name: string }) => {
         calls.push(["registerTool", tool.name]);
       },
@@ -41,8 +44,10 @@ describe("orca.pi extension root entry", () => {
       ["registerCommand", "worktree"],
       ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
+      ["registerEntryRenderer", "worktree:notice"],
       ["on", "session_start"],
       ["registerCommand", "pr"],
+      ["registerEntryRenderer", "github:notice"],
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "input"],
@@ -54,6 +59,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_compact"],
       ["on", "session_tree"],
       ["registerMessageRenderer", "orca:context"],
+      ["registerEntryRenderer", "orca:notice"],
       ["registerCommand", "orca"],
       ["registerTool", "orca_run"],
       ["registerTool", "orca_investigate"],
@@ -68,7 +74,9 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["registerEntryRenderer", "agents:notice"],
       ["on", "session_start"],
+      ["on", "session_shutdown"],
       ["on", "session_start"],
       ["on", "session_shutdown"],
     ]);

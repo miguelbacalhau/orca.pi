@@ -16,6 +16,7 @@ import {
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import {
+  GIT,
   refreshWorktrees,
   type WorktreeSnapshot,
   worktrees,
@@ -551,8 +552,8 @@ export function createGitMode(
   const definition = createScreenMode({
     name: "git",
     entryKey: "g",
-    // The `modeGit` key its themes define, else pi's accent.
-    color: { key: "modeGit", fallback: "accent" },
+    // The voice its worktree and pull request lines speak with in the chat.
+    color: GIT.color,
     root: overview,
     onEnter: (mode) => {
       reset();

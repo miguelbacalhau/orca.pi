@@ -46,8 +46,9 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls.
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `state`, `workflow`,
-  `execution`, `scheduler`, `integration`, `provision`, `subagents`) registers nothing and has
-  no `index.ts`. Its value is its `api.ts`.
+  `execution`, `scheduler`, `integration`, `provision`, `subagents`, `notice`) registers nothing
+  and has no `index.ts`. Its value is its `api.ts`; any registration it offers, like
+  `registerNotices`, runs only when its caller's wiring calls it.
 
 Across a module boundary, a module is consumed only through its `api.ts`, by relative path with
 an explicit `.ts` extension (`../<name>/api.ts` from inside `core/`, `../../core/<name>/api.ts`
