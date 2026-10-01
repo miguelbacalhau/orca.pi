@@ -16,8 +16,18 @@ function themeWithSpies(ansi = false) {
   const inverse = vi.fn((text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  return { theme: { fg, inverse } as unknown as Theme, fg, inverse };
+  // Every key resolves, `modeGit` included, as under this package's themes.
+  const getFgAnsi = () => "";
+  return {
+    theme: { fg, inverse, getFgAnsi } as unknown as Theme,
+    fg,
+    inverse,
+  };
 }
+
+/** Whether `fg` drew a box border in `role`. */
+const bordered = (fg: ReturnType<typeof themeWithSpies>["fg"], role: string) =>
+  fg.mock.calls.some(([r, text]) => r === role && /[┌│└]/.test(text));
 const panel: GitPanel = {
   snapshot: {
     root: "/r",
@@ -75,11 +85,11 @@ describe("git sections", () => {
     }
     expect(lines.at(-1)).toMatch(/^└.*┘ └.*┘$/);
     expect(lines.join("\n")).not.toContain("›");
-    expect(fg.mock.calls.some(([role]) => role === "borderAccent")).toBe(false);
+    expect(bordered(fg, "modeGit")).toBe(false);
     expect(inverse).not.toHaveBeenCalled();
     expect(fg).toHaveBeenCalledWith("success", "*");
     expect(fg).toHaveBeenCalledWith("text", "feature");
-    expect(fg).toHaveBeenCalledWith("accent", "feature/x");
+    expect(fg).toHaveBeenCalledWith("modeGit", "feature/x");
   });
 
   it("confines selection to Worktrees and keeps simple titles while selecting elsewhere", () => {
@@ -101,11 +111,11 @@ describe("git sections", () => {
     expect(rendered).not.toContain("Status ·");
     expect(rendered).not.toContain("Log ·");
     expect(rendered).not.toContain("esc clear focus");
-    expect(fg).toHaveBeenCalledWith("accent", "feature/x");
-    expect(fg).toHaveBeenCalledWith("accent", "abc1234");
+    expect(fg).toHaveBeenCalledWith("modeGit", "feature/x");
+    expect(fg).toHaveBeenCalledWith("modeGit", "abc1234");
     expect(
       fg.mock.calls
-        .filter(([role]) => role === "borderAccent")
+        .filter(([role]) => role === "modeGit")
         .every(([, text]) => !text.includes("Status") && !text.includes("Log")),
     ).toBe(true);
   });
@@ -131,7 +141,7 @@ describe("git sections", () => {
       expect(fg).toHaveBeenCalledWith("warning", code);
     expect(fg).toHaveBeenCalledWith("toolDiffRemoved", "D");
     for (const code of ["?", "R", "C"])
-      expect(fg).toHaveBeenCalledWith("accent", code);
+      expect(fg).toHaveBeenCalledWith("modeGit", code);
     expect(fg).not.toHaveBeenCalledWith("warning", "mixed.ts");
   });
 
@@ -350,9 +360,7 @@ describe("the Pull requests box", () => {
     expect(drawn.find((line) => line.includes("#128"))).toContain("› #128");
     expect(inverse).toHaveBeenCalledTimes(1);
     expect(inverse.mock.calls[0]?.[0]).toContain("#128");
-    expect(
-      fg.mock.calls.filter(([role]) => role === "borderAccent").length,
-    ).toBeGreaterThan(0);
+    expect(bordered(fg, "modeGit")).toBe(true);
     expect(drawn.find((line) => line.includes(" main"))).not.toContain("›");
   });
 

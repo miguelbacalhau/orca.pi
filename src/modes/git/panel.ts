@@ -24,11 +24,21 @@ import {
   shape,
   windowed,
 } from "../../core/layout/api.ts";
-import type {
-  WorktreeEntry,
-  WorktreeSnapshot,
+import { type ModeColor, themeColor } from "../../core/modal/api.ts";
+import {
+  GIT,
+  type WorktreeEntry,
+  type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
 import type { GitPanel } from "./mode.ts";
+
+/** Git's own accent, the color it speaks with in the chat. */
+export const ACCENT: ModeColor = GIT.color;
+
+/** The key `ACCENT` draws with under `theme`. */
+function accent(theme: Theme): ThemeColor {
+  return themeColor(theme, ACCENT);
+}
 
 const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 /**
@@ -113,9 +123,9 @@ function statusLine(line: string, theme: Theme): string {
     M: "warning",
     T: "warning",
     D: "toolDiffRemoved",
-    "?": "accent",
-    R: "accent",
-    C: "accent",
+    "?": accent(theme),
+    R: accent(theme),
+    C: accent(theme),
   };
   return (
     Array.from(pair, (char) =>
@@ -127,8 +137,8 @@ function statusLine(line: string, theme: Theme): string {
 function logLine(line: string, theme: Theme): string {
   const space = line.indexOf(" ");
   return space < 0
-    ? theme.fg("accent", line)
-    : theme.fg("accent", line.slice(0, space)) + line.slice(space);
+    ? theme.fg(accent(theme), line)
+    : theme.fg(accent(theme), line.slice(0, space)) + line.slice(space);
 }
 
 function checkColor(pr: PullRequest): ThemeColor {
@@ -191,15 +201,15 @@ function pullRequestRows(
       const ahead = index.ahead.get(pr.number);
       const word = decisionWord(pr);
       return [
-        `${row === selected ? "›" : " "} ${theme.fg(
-          pr.isDraft ? "dim" : "accent",
+        `${row === selected ? theme.fg(accent(theme), "›") : " "} ${theme.fg(
+          pr.isDraft ? "dim" : accent(theme),
           hyperlink(`#${pr.number}`, pr.url),
         )}`,
         ahead === undefined || ahead === 0
           ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
           : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`),
         word === "" ? "" : theme.fg(decisionColor(pr), word),
-        theme.fg("accent", pr.branch),
+        theme.fg(accent(theme), pr.branch),
       ];
     }),
   );
@@ -246,11 +256,11 @@ function worktreeRows(
         "…",
       );
       return [
-        `${index === selected ? "›" : " "} ${theme.fg("text", name)}${
+        `${index === selected ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", name)}${
           mark === "" ? "" : ` ${theme.fg("success", "*")}`
         }`,
         theme.fg(
-          entry.branch === undefined ? "dim" : "accent",
+          entry.branch === undefined ? "dim" : accent(theme),
           truncateToWidth(branchText(entry), branchWidth, "…"),
         ),
       ];
@@ -269,8 +279,8 @@ function threadLines(
   thread.comments.forEach((comment, index) => {
     lines.push(
       index === 0
-        ? `  :${thread.line ?? "?"}  ${theme.fg("accent", comment.author)}`
-        : `  ↳ ${theme.fg("accent", comment.author)}`,
+        ? `  :${thread.line ?? "?"}  ${theme.fg(accent(theme), comment.author)}`
+        : `  ↳ ${theme.fg(accent(theme), comment.author)}`,
     );
     lines.push(
       ...wrapTextWithAnsi(comment.body.trim(), Math.max(8, width - 4)).map(
@@ -303,7 +313,7 @@ function reviewRows(
   const showAll = view.showAll === true;
 
   const lines = [
-    `${theme.fg("accent", `#${subject.number}`)} ${subject.title}`,
+    `${theme.fg(accent(theme), `#${subject.number}`)} ${subject.title}`,
     theme.fg(
       "dim",
       [
@@ -345,7 +355,7 @@ function reviewRows(
     lines.push("", theme.fg("dim", "Reviews"));
     for (const review of reviews) {
       lines.push(
-        `  ${theme.fg("accent", review.author)}  ${theme.fg("dim", review.state)}`,
+        `  ${theme.fg(accent(theme), review.author)}  ${theme.fg("dim", review.state)}`,
       );
     }
   }
@@ -448,6 +458,7 @@ export function renderOverview(
     pullRequests = [
       padTo("", leftWidth),
       ...section("Pull requests", shown.rows, leftWidth, theme, {
+        accent: accent(theme),
         focused: view.focus === "prs",
         selected: shown.selected,
         height: prHeight,
@@ -468,6 +479,7 @@ export function renderOverview(
   const left = fill(
     [
       ...section("Worktrees", worktrees, leftWidth, theme, {
+        accent: accent(theme),
         focused: view.focus === "worktrees",
         selected,
         height: height - pullRequests.length,
@@ -511,7 +523,8 @@ export function renderReview(
       ),
       width,
       theme,
-      { height },
+      // The screen's only box, so it always wears the accent.
+      { accent: accent(theme), focused: true, height },
     ),
     width,
     height,

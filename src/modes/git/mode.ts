@@ -16,12 +16,12 @@ import {
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import {
-  GIT,
   refreshWorktrees,
   type WorktreeSnapshot,
   worktrees,
 } from "../../core/worktree/api.ts";
 import {
+  ACCENT,
   type Focus,
   type PanelView,
   type PullRequestIndex,
@@ -553,7 +553,7 @@ export function createGitMode(
     name: "git",
     entryKey: "g",
     // The voice its worktree and pull request lines speak with in the chat.
-    color: GIT.color,
+    color: ACCENT,
     root: overview,
     onEnter: (mode) => {
       reset();
