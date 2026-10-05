@@ -125,6 +125,15 @@ function composePromptText(
   return `${systemPrompt}\n\n${instruction}`;
 }
 
+/**
+ * Providers that pi's own built-in extensions register, by provider id.
+ * `--no-extensions` turns those off too, so a child pinned to one of their
+ * models loads just that extension back.
+ */
+const builtinProviders: Readonly<Record<string, string>> = {
+  "llama.cpp": "builtin:llama.cpp",
+};
+
 /** Child argv, in a fixed order so it is deterministic to assert against. */
 function buildChildArgs(params: {
   prompt: string;
@@ -253,7 +262,11 @@ export function runSubagent(
     promptFile: promptFile?.file,
   });
   const flags: string[] = [];
-  if (opts.noExtensions) flags.push("--no-extensions");
+  if (opts.noExtensions) {
+    flags.push("--no-extensions");
+    const builtin = builtinProviders[model?.split("/")[0] ?? ""];
+    if (builtin !== undefined) flags.push("-e", builtin);
+  }
   if (opts.approve) flags.push("--approve");
   if (opts.tools !== undefined)
     flags.push(

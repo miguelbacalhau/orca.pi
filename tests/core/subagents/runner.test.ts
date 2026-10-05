@@ -854,6 +854,17 @@ describe("explicit stage storage and child capabilities", () => {
       ]),
     );
     expect(fs.existsSync(path.join(f.parentCwd, ".pi"))).toBe(false);
+    expect(f.call.args).not.toContain("-e");
+    f.child.emitClose(0);
+    await f.handle.wait();
+  });
+
+  it("loads back the built-in extension that supplies an isolated child's model", async () => {
+    const f = run({
+      opts: { noExtensions: true, model: "llama.cpp/qwen3-8b" },
+    });
+    expect(argAfter(f.call.args, "--no-extensions")).toBe("-e");
+    expect(argAfter(f.call.args, "-e")).toBe("builtin:llama.cpp");
     f.child.emitClose(0);
     await f.handle.wait();
   });

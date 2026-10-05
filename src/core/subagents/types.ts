@@ -24,7 +24,10 @@ export interface SpawnOptions {
   storageRoot?: string;
   /** Built-in tool allowlist; an empty list disables tools. */
   tools?: readonly string[];
-  /** Disable discovered extensions in isolated stage agents. */
+  /**
+   * Disable discovered extensions in isolated stage agents, except the
+   * built-in one that supplies the child's model's provider.
+   */
   noExtensions?: boolean;
   /** Trust the selected snapshot for this child only. */
   approve?: boolean;
