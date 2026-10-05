@@ -231,12 +231,16 @@ picked for its hue in pi's built-in themes: insert to `mdLink`, git to `syntaxSt
 
 ## How it is built
 
-Everything that ships is under `src/`: modules under `core/` (the modal editor, worktrees, GitHub,
-footer, and the pure libraries behind them: subagents, picker, menu, layout, command, state,
-workflow, execution, scheduler, integration, notice), one workflow under `workflows/orca`, its subagent
-definitions under `agents/`, and three modes under `modes/`. `src/index.ts` wires them in a fixed order; nothing
-is discovered at runtime, and each module is consumed only through its `api.ts`. The rules are
-in `AGENTS.md`. Tests live under `tests/`, mirroring the source tree.
+Everything that ships is under `src/`, in four layers that import only downward. `core/` holds
+libraries with explicit inputs (worktrees, GitHub, subagents, picker, menu, layout, command,
+state, theme, workflow, execution, scheduler, integration, provision, notice) plus the modal
+editor and the footer, header, mentions, and rules registrars. `session/` holds what a session
+knows and says about each domain: the worktree and GitHub read models, `/worktree`, `/commit`,
+`/pr`, and the agents' notices. Above it sit one workflow under `workflows/orca`, its subagent
+definitions under `agents/`, and three modes under `modes/` that own only their view.
+`src/index.ts` wires them in a fixed order; nothing is discovered at runtime, and each module is
+consumed only through its `api.ts`. The rules are in `AGENTS.md`. Tests live under `tests/`,
+mirroring the source tree.
 
 ## Local development
 
