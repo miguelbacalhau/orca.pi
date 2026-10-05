@@ -25,11 +25,11 @@ import {
   windowed,
 } from "../../core/layout/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
-import {
-  GIT,
-  type WorktreeEntry,
-  type WorktreeSnapshot,
+import type {
+  WorktreeEntry,
+  WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
+import { GIT } from "../../session/worktrees/api.ts";
 import type { GitPanel } from "./mode.ts";
 
 /** Git's own accent, the color it speaks with in the chat. */

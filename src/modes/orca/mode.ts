@@ -26,7 +26,8 @@ import {
   type TranscriptView,
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
-import { locateRepo, worktrees } from "../../core/worktree/api.ts";
+import { locateRepo } from "../../core/worktree/api.ts";
+import { worktrees } from "../../session/worktrees/api.ts";
 import {
   activeRun,
   type Manifest,

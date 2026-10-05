@@ -1,7 +1,8 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { worktrees } from "../../session/worktrees/api.ts";
 import type { Exec } from "../execution/api.ts";
 import { defineStore } from "../state/api.ts";
-import { resolveWorktree, worktrees } from "../worktree/api.ts";
+import { resolveWorktree } from "../worktree/api.ts";
 import {
   countAhead,
   fetchDetail,

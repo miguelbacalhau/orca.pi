@@ -5,55 +5,51 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { defineCommand, UsageError, type Verb } from "../command/api.ts";
-import { confirm } from "../modal/api.ts";
-import { pick } from "../picker/api.ts";
+import {
+  commitDrafter,
+  commitDraftPrompt,
+  commitMessageSchema,
+} from "../../agents/commit-drafter.ts";
+import {
+  defineCommand,
+  UsageError,
+  type Verb,
+} from "../../core/command/api.ts";
+import { confirm } from "../../core/modal/api.ts";
+import { pick } from "../../core/picker/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
   refusedSecrets,
   setupFile,
-} from "../provision/api.ts";
-import { spawnAgent } from "../subagents/api.ts";
-import {
-  commit,
-  mergeWorktree,
-  refreshWorktrees,
-  resolveWorktree,
-  switchToWorktree,
-  worktrees,
-} from "./api.ts";
-import {
-  commitDrafter,
-  commitDraftPrompt,
-  commitMessageSchema,
-} from "./commit-agent.ts";
+} from "../../core/provision/api.ts";
+import { spawnAgent } from "../../core/subagents/api.ts";
 import {
   addWorktree,
-  deleteBranch,
-  isDirty,
-  locateRepo,
-  removeWorktree,
-  setDefaultWorktree,
-  stagedFiles,
-} from "./git.ts";
-import {
   type CheckoutReport,
   cleanupConversion,
   cloneBare,
   cloneTarget,
+  commit,
   convertToBare,
+  deleteBranch,
   inspectCheckout,
+  isDirty,
   leftovers,
-} from "./init.ts";
-import { worktreeNotice } from "./notice.ts";
+  locateRepo,
+  type MergeResult,
+  merge,
+  type RepoLocation,
+  removeWorktree,
+  resolveWorktree,
+  stagedFiles,
+  type WorktreeEntry,
+  type WorktreeSnapshot,
+} from "../../core/worktree/api.ts";
+import { announceWorktreeAdded, worktreeNotice } from "./notice.ts";
 import { removeSessionDir } from "./session.ts";
-import type {
-  MergeResult,
-  RepoLocation,
-  WorktreeEntry,
-  WorktreeSnapshot,
-} from "./types.ts";
+import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
+import { switchToWorktree } from "./switch.ts";
 
 /** One `/worktree` invocation: the runner and the session it runs in. */
 export interface WorktreeInvocation {
@@ -388,7 +384,7 @@ const command = defineCommand<WorktreeInvocation>({
         const [target] = rest;
         const at = await locate(inv);
         if (at === undefined) return;
-        const { location, snapshot } = at;
+        const { snapshot } = at;
         if (target === undefined) {
           inv.ctx.ui.notify(
             snapshot.default === undefined
@@ -399,8 +395,7 @@ const command = defineCommand<WorktreeInvocation>({
           return;
         }
         const entry = resolve(snapshot, target);
-        await setDefaultWorktree(inv.pi, snapshot.commonDir, entry.name);
-        await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
+        await setDefault(inv.pi, inv.ctx.cwd, entry.name);
         worktreeNotice(inv.pi, `Default worktree: ${entry.name}`);
       },
     },
@@ -424,11 +419,7 @@ const command = defineCommand<WorktreeInvocation>({
         const added = await addWorktree(inv.pi, snapshot, branch, from);
         await provision(inv, snapshot.root, added.path);
         const refreshed = await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
-        worktreeNotice(
-          inv.pi,
-          `Added ${added.name} on ${added.branch ?? "detached HEAD"}`,
-          "success",
-        );
+        announceWorktreeAdded(inv.pi, added);
         const go = await confirm(
           inv.ctx,
           "Worktree added",
@@ -534,8 +525,13 @@ const command = defineCommand<WorktreeInvocation>({
         }
         const at = await locate(inv);
         if (at === undefined) return;
-        const { snapshot } = at;
+        const { location, snapshot } = at;
         const source = resolve(snapshot, sourceRef);
+        if (source.branch === undefined) {
+          throw new Error(
+            `worktree "${source.name}" is detached; nothing to merge`,
+          );
+        }
         const intoRef = intoRefWord ?? snapshot.default;
         if (intoRef === undefined) {
           throw new Error(
@@ -543,7 +539,17 @@ const command = defineCommand<WorktreeInvocation>({
           );
         }
         const into = resolve(snapshot, intoRef);
-        const result = await mergeWorktree(inv.pi, source.name, into.name);
+        if (into.path === source.path) {
+          throw new Error(`cannot merge "${source.name}" into itself`);
+        }
+        // `git merge --no-ff` inside the target checkout; on conflict the
+        // merge stays in progress there for the agent to resolve.
+        let result: MergeResult;
+        try {
+          result = await merge(inv.pi, into.path, source.branch);
+        } finally {
+          await refreshWorktrees(inv.pi, inv.ctx.cwd, location);
+        }
         worktreeNotice(
           inv.pi,
           describeMerge(result, source.name, into.name),
@@ -653,7 +659,13 @@ export async function runCommitCommand(
       return;
     }
   }
-  const { sha } = await commit(pi, ctx.cwd, message, { all: !staged });
+  let sha: string;
+  try {
+    ({ sha } = await commit(pi, ctx.cwd, message, { all: !staged }));
+  } finally {
+    // The commit moves a branch head the panels show.
+    await refreshWorktrees(pi, ctx.cwd);
+  }
   worktreeNotice(
     pi,
     `Committed ${sha.slice(0, 7)}: ${message.split("\n")[0]}`,

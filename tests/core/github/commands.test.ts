@@ -14,7 +14,7 @@ import {
   runPrCommand,
 } from "../../../src/core/github/commands.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
-import { worktrees } from "../../../src/core/worktree/api.ts";
+import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
   detailPayload,
   prRow,

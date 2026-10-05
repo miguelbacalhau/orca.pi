@@ -15,11 +15,8 @@ import {
   type Screen,
   type ScreenStack,
 } from "../../core/modal/api.ts";
-import {
-  refreshWorktrees,
-  type WorktreeSnapshot,
-  worktrees,
-} from "../../core/worktree/api.ts";
+import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
+import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
 import {
   ACCENT,
   type Focus,

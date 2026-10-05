@@ -5,10 +5,10 @@ import wireHeader from "./core/header/index.ts";
 import wireMentions from "./core/mentions/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireRules from "./core/rules/index.ts";
-import wireWorktree from "./core/worktree/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireGit from "./modes/git/index.ts";
 import wireOrcaMode from "./modes/orca/index.ts";
+import wireWorktrees from "./session/worktrees/index.ts";
 import wireOrca from "./workflows/orca/index.ts";
 
 /**
@@ -31,12 +31,12 @@ import wireOrca from "./workflows/orca/index.ts";
  * whenever a wiring line is added here.
  */
 export default function orcaExtension(pi: ExtensionAPI): void {
-  wireWorktree(pi);
   wireGithub(pi);
   wireFooter(pi);
   wireHeader(pi);
   wireMentions(pi);
   wireRules(pi);
+  wireWorktrees(pi);
   wireOrca(pi);
   wireGit(pi);
   wireOrcaMode(pi);

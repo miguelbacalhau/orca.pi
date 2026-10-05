@@ -1,9 +1,7 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-  refreshWorktrees,
-  type WorktreeSnapshot,
-} from "../../src/core/worktree/api.ts";
+import type { WorktreeSnapshot } from "../../src/core/worktree/api.ts";
+import { refreshWorktrees } from "../../src/session/worktrees/api.ts";
 
 /** The widget key under the editor; setting it again replaces the line. */
 const WIDGET_KEY = "worktree-demo";
@@ -47,7 +45,7 @@ export function statusLine(snapshot: WorktreeSnapshot | undefined): string {
 }
 
 /**
- * Harness for `core/worktree`. `/worktree-demo` prints the walkthrough, the
+ * Harness for `session/worktrees`. `/worktree-demo` prints the walkthrough, the
  * `session_start` hook draws a status line under the editor from the
  * snapshot. The `modes/git` module supplies the git mode separately. The harness reads
  * that snapshot itself: pi gives every `-e` extension its own load graph,

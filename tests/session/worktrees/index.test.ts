@@ -13,12 +13,17 @@ import {
   it,
   vi,
 } from "vitest";
+import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { registerCommand } from "../../../src/core/modal/api.ts";
-import type { CommandDefinition } from "../../../src/core/modal/types.ts";
-import { worktrees } from "../../../src/core/worktree/api.ts";
-import { setSharedConfig } from "../../../src/core/worktree/git.ts";
-import worktreeExtension from "../../../src/core/worktree/index.ts";
-import { type BareRepo, createBareRepo, exec, git } from "./fixture.ts";
+import worktreeExtension from "../../../src/session/worktrees/index.ts";
+import { store as worktrees } from "../../../src/session/worktrees/store.ts";
+import {
+  type BareRepo,
+  createBareRepo,
+  exec,
+  git,
+  setSharedConfig,
+} from "../../core/worktree/fixture.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const DISPATCH_KEY = Symbol.for("orca.pi/alias/wt");
@@ -161,7 +166,7 @@ describe("session_start", () => {
   });
 
   it("never dispatches outside TUI mode", async () => {
-    await setSharedConfig(exec, repo.commonDir, "orca.defaultWorktree", "main");
+    setSharedConfig(repo.commonDir, "orca.defaultWorktree", "main");
     const { handler, sendUserMessage } = fakePi();
     const ctx = {
       cwd: repo.root,
@@ -208,12 +213,7 @@ describe("session_start", () => {
   });
 
   it("switches to the default at the bare root, on startup only", async () => {
-    await setSharedConfig(
-      exec,
-      repo.commonDir,
-      "orca.defaultWorktree",
-      "feature",
-    );
+    setSharedConfig(repo.commonDir, "orca.defaultWorktree", "feature");
     const { handler, sendUserMessage } = fakePi();
     await handler(
       { type: "session_start", reason: "reload" },
@@ -233,13 +233,8 @@ describe("session_start", () => {
   });
 
   it("stays put when orca.worktree.autoSwitch is off", async () => {
-    await setSharedConfig(exec, repo.commonDir, "orca.defaultWorktree", "main");
-    await setSharedConfig(
-      exec,
-      repo.commonDir,
-      "orca.worktree.autoSwitch",
-      "false",
-    );
+    setSharedConfig(repo.commonDir, "orca.defaultWorktree", "main");
+    setSharedConfig(repo.commonDir, "orca.worktree.autoSwitch", "false");
     const { handler, sendUserMessage } = fakePi();
     await handler(
       { type: "session_start", reason: "startup" },
@@ -250,12 +245,7 @@ describe("session_start", () => {
   });
 
   it("honors --worktree from anywhere in the layout, autoSwitch notwithstanding", async () => {
-    await setSharedConfig(
-      exec,
-      repo.commonDir,
-      "orca.worktree.autoSwitch",
-      "false",
-    );
+    setSharedConfig(repo.commonDir, "orca.worktree.autoSwitch", "false");
     const { handler, sendUserMessage } = fakePi("feature");
     await handler(
       { type: "session_start", reason: "startup" },

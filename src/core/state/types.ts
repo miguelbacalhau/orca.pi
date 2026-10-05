@@ -22,3 +22,10 @@ export interface Store<T> {
   /** Adds `listener`; the returned function removes it again. */
   subscribe(listener: Listener<T>): Unsubscribe;
 }
+
+/**
+ * What a store's owner exports to its consumers: reading and subscribing,
+ * never `set`. The owner keeps the `Store` itself and writes through named
+ * operations of its own.
+ */
+export type ReadonlyStore<T> = Pick<Store<T>, "get" | "subscribe">;

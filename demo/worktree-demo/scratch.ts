@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { sessionDirFor } from "../../src/core/worktree/api.ts";
+import { sessionDirFor } from "../../src/session/worktrees/api.ts";
 
 /** A committer identity, so the scratch history builds in any environment. */
 const GIT_ENV = {

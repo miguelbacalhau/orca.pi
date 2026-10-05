@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { GIT } from "../../session/worktrees/api.ts";
 import { registerSlashAlias } from "../modal/api.ts";
 import { registerNotices } from "../notice/api.ts";
-import { GIT } from "../worktree/api.ts";
 import {
   PR_DESCRIPTION,
   prArgumentCompletions,

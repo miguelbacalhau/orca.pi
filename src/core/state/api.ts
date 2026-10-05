@@ -44,9 +44,14 @@
  * stays its `.txt`/`.json` pair.
  */
 
-import type { Listener, Store, Unsubscribe } from "./types.ts";
+import type { Listener, ReadonlyStore, Store, Unsubscribe } from "./types.ts";
 
-export type { Listener, Store, Unsubscribe } from "./types.ts";
+export type {
+  Listener,
+  ReadonlyStore,
+  Store,
+  Unsubscribe,
+} from "./types.ts";
 
 /**
  * Creates a store holding `initialValue`. `T` is inferred from the argument or
@@ -81,4 +86,12 @@ export function defineStore<T>(initialValue: T): Store<T> {
       };
     },
   };
+}
+
+/**
+ * The read-only face of `store`: a fresh object holding only its `get` and
+ * `subscribe`, so a consumer that casts cannot reach `set` either.
+ */
+export function readonly<T>(store: Store<T>): ReadonlyStore<T> {
+  return { get: store.get, subscribe: store.subscribe };
 }

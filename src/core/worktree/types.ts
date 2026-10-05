@@ -50,7 +50,7 @@ export interface WorktreeSnapshot {
   entries: WorktreeEntry[];
 }
 
-/** Outcome of `mergeWorktree`; a conflict leaves the merge in progress in the target checkout. */
+/** Outcome of `merge`; a conflict leaves the merge in progress in the target checkout. */
 export type MergeResult =
   | { status: "merged"; sha: string }
   | { status: "up-to-date" }

@@ -25,7 +25,8 @@ import {
   verified,
   verifySetup,
 } from "../../core/provision/api.ts";
-import { locateRepo, refreshWorktrees } from "../../core/worktree/api.ts";
+import { locateRepo } from "../../core/worktree/api.ts";
+import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import { approveDocument } from "./approval.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";

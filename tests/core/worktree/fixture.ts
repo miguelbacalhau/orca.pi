@@ -146,3 +146,19 @@ export function createConventionalRepo(branch = "main"): ConventionalRepo {
     cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
   };
 }
+
+/** Sets `key` in the shared config of the bare repository at `commonDir`. */
+export function setSharedConfig(
+  commonDir: string,
+  key: string,
+  value: string,
+): void {
+  git(
+    commonDir,
+    "config",
+    "--file",
+    path.join(commonDir, "config"),
+    key,
+    value,
+  );
+}

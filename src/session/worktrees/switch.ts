@@ -1,13 +1,15 @@
 import * as path from "node:path";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { assertCheckoutAllowed } from "./access.ts";
+import {
+  assertCheckoutAllowed,
+  type WorktreeSnapshot,
+} from "../../core/worktree/api.ts";
 import { holdRender } from "./render-hold.ts";
 import {
   type PreparedSession,
   prepareSession,
   removeSessionFile,
 } from "./session.ts";
-import type { WorktreeSnapshot } from "./types.ts";
 
 /** What the switch primitive does with session files and the screen; replaced by tests. */
 export interface SwitchDeps {

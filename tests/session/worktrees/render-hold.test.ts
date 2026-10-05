@@ -1,6 +1,6 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { holdRender } from "../../../src/core/worktree/render-hold.ts";
+import { holdRender } from "../../../src/session/worktrees/render-hold.ts";
 
 /** A TUI whose frames are counted, with `doRender` on its prototype as pi-tui's is. */
 class FakeTui {

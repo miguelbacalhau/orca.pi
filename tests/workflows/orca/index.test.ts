@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -15,11 +16,8 @@ import {
   currentExecutionScope,
   STALE_MS,
 } from "../../../src/core/execution/api.ts";
-import {
-  addWorktree,
-  refreshWorktrees,
-  worktrees,
-} from "../../../src/core/worktree/api.ts";
+import { addWorktree } from "../../../src/core/worktree/api.ts";
+import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,
@@ -469,7 +467,8 @@ describe("Orca commands and conversation tools", () => {
         git(h.bare.feature, "rev-parse", "HEAD"),
       );
     } finally {
-      worktrees.set(undefined);
+      // Outside any repository: leaves no snapshot behind for later tests.
+      await refreshWorktrees(h.pi, os.tmpdir());
       await h.stop();
     }
   });

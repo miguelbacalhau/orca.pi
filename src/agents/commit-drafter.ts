@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import type { AgentDefinition } from "../subagents/api.ts";
+import type { AgentDefinition } from "../core/subagents/api.ts";
 
 /** What `/commit` asks the drafting subagent for. */
 export const commitMessageSchema = Type.Object({

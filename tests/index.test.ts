@@ -8,7 +8,7 @@ import { modeByName } from "../src/core/modal/api.ts";
 import orcaExtension from "../src/index.ts";
 
 describe("orca.pi extension root entry", () => {
-  it("wires worktree, github, footer, header, mentions, rules, orca, git, orca mode, agents mode, then modal last", () => {
+  it("wires github, footer, header, mentions, rules, then worktrees, orca, git, orca mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -41,11 +41,6 @@ describe("orca.pi extension root entry", () => {
     orcaExtension(pi);
 
     expect(calls).toEqual([
-      ["registerCommand", "worktree"],
-      ["registerCommand", "commit"],
-      ["registerFlag", "worktree"],
-      ["registerEntryRenderer", "worktree:notice"],
-      ["on", "session_start"],
       ["registerCommand", "pr"],
       ["registerEntryRenderer", "github:notice"],
       ["on", "session_start"],
@@ -58,6 +53,11 @@ describe("orca.pi extension root entry", () => {
       ["on", "tool_result"],
       ["on", "session_compact"],
       ["on", "session_tree"],
+      ["registerCommand", "worktree"],
+      ["registerCommand", "commit"],
+      ["registerFlag", "worktree"],
+      ["registerEntryRenderer", "worktree:notice"],
+      ["on", "session_start"],
       ["registerMessageRenderer", "orca:context"],
       ["registerEntryRenderer", "orca:notice"],
       ["registerEntryRenderer", "orca:document"],

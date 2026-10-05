@@ -1,11 +1,11 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
   type ReplacedSessionContext,
   type SwitchDeps,
   switchToWorktree,
-} from "../../../src/core/worktree/switch.ts";
-import type { WorktreeSnapshot } from "../../../src/core/worktree/types.ts";
+} from "../../../src/session/worktrees/switch.ts";
 
 const snapshot: WorktreeSnapshot = {
   root: "/repo",

@@ -2,7 +2,7 @@
  * Launcher for the worktree demo: `bun run demo:worktree`.
  *
  * The other demos load their harness into pi at the repository root. This
- * one cannot: the point of `core/worktree` is where pi *starts* — at a bare
+ * one cannot: the point of `session/worktrees` is where pi *starts* — at a bare
  * root, it lands in the default worktree — and pi reads its cwd once, at
  * startup. So this script builds a scratch bare-repo layout, starts pi
  * there with the worktree module, git mode, the modal substrate (for `:wt`), and the
@@ -33,7 +33,7 @@ const child = spawn(
     "--tui-mode",
     "fullscreen",
     "--no-extensions",
-    ...extension("src/core/worktree/index.ts"),
+    ...extension("src/session/worktrees/index.ts"),
     ...extension("src/modes/git/index.ts"),
     ...extension("src/core/modal/index.ts"),
     ...extension("demo/worktree-demo/index.ts"),

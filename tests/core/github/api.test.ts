@@ -13,7 +13,7 @@ import {
 } from "../../../src/core/github/api.ts";
 import type { PullRequest } from "../../../src/core/github/types.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
-import { worktrees } from "../../../src/core/worktree/api.ts";
+import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
   detailPayload,
   prRow,

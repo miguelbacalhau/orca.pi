@@ -20,7 +20,8 @@ import {
   provisionWarning,
   provisionWorktree,
 } from "../../core/provision/api.ts";
-import { integrationGit, worktrees } from "../../core/worktree/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
+import { worktrees } from "../../session/worktrees/api.ts";
 import { approveDocument, registerDocuments } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";

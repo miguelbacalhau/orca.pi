@@ -7,8 +7,8 @@ import {
   removeSessionDir,
   removeSessionFile,
   sessionDirFor,
-} from "../../../src/core/worktree/session.ts";
-import { createAgentDir } from "./fixture.ts";
+} from "../../../src/session/worktrees/session.ts";
+import { createAgentDir } from "../../core/worktree/fixture.ts";
 
 let agent: ReturnType<typeof createAgentDir>;
 

@@ -6,7 +6,7 @@
  * `declarePhase` and implemented in any file with `implementPhase`; the
  * workflow file passes implementations to `wf.phase` in whatever order and
  * under whatever conditionals plain TypeScript allows. Phase code calls the
- * core APIs directly (`spawnAgent`, `pi.exec`, `commit`, `mergeWorktree`,
+ * core APIs directly (`spawnAgent`, `pi.exec`, `commit`, `merge`,
  * `addWorktree`). Context exec methods register owned subprocesses and carry
  * cancellation; arbitrary callback code remains cooperative. Spawns inherit
  * the workflow or step scope, so cancellation terminates them and drain waits

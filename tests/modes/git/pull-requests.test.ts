@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
-import { worktrees } from "../../../src/core/worktree/api.ts";
 import { readPullRequests } from "../../../src/modes/git/mode.ts";
+import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
   prRow,
   readyRepo,

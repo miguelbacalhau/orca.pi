@@ -5,10 +5,10 @@ import type {
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { prDrafterAgent } from "../../agents/pr-drafter.ts";
+import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import { defineCommand, noArgs, UsageError, words } from "../command/api.ts";
 import { confirm } from "../modal/api.ts";
 import { spawnAgent } from "../subagents/api.ts";
-import { refreshWorktrees } from "../worktree/api.ts";
 import {
   checkGlyph,
   ensureDetail,

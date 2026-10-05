@@ -16,14 +16,15 @@ import {
   it,
   vi,
 } from "vitest";
-import { worktrees } from "../../../src/core/worktree/api.ts";
 import {
+  runCommitCommand,
   runWorktreeCommand,
   WORKTREE_USAGE,
   worktreeArgumentCompletions,
-} from "../../../src/core/worktree/commands.ts";
-import { sessionDirFor } from "../../../src/core/worktree/session.ts";
-import type { ReplacedSessionContext } from "../../../src/core/worktree/switch.ts";
+} from "../../../src/session/worktrees/commands.ts";
+import { sessionDirFor } from "../../../src/session/worktrees/session.ts";
+import { store as worktrees } from "../../../src/session/worktrees/store.ts";
+import type { ReplacedSessionContext } from "../../../src/session/worktrees/switch.ts";
 import {
   type BareRepo,
   commitFile,
@@ -32,7 +33,7 @@ import {
   createConventionalRepo,
   exec,
   git,
-} from "./fixture.ts";
+} from "../../core/worktree/fixture.ts";
 
 describe("worktreeArgumentCompletions", () => {
   const entry = (p: string, branch: string | undefined) => ({
@@ -361,6 +362,30 @@ describe("runWorktreeCommand", () => {
     await runWorktreeCommand(pi, ctx, "merge feature into main");
     expect(appendEntry).toHaveBeenLastCalledWith(
       ...notice("main already contains feature"),
+    );
+  });
+
+  /** The head the store holds for the checkout named `name`. */
+  const storedHead = (name: string) =>
+    worktrees.get()?.entries.find((entry) => entry.name === name)?.head;
+
+  it("refreshes the store after a merge moves the target's head", async () => {
+    commitFile(repo.feature, "merge-refresh.txt", "x\n");
+    const { ctx } = fakeCtx(repo.main);
+    await runWorktreeCommand(pi, ctx, "merge feature");
+    expect(storedHead("main")).toBe(git(repo.main, "rev-parse", "HEAD"));
+  });
+
+  it("commits with the given message and refreshes the store", async () => {
+    await runWorktreeCommand(pi, fakeCtx(repo.feature).ctx, "default");
+    const before = storedHead("feature");
+    fs.writeFileSync(path.join(repo.feature, "commit-refresh.txt"), "x\n");
+    await runCommitCommand(pi, fakeCtx(repo.feature).ctx, "chore: refresh");
+    const head = git(repo.feature, "rev-parse", "HEAD");
+    expect(head).not.toBe(before);
+    expect(storedHead("feature")).toBe(head);
+    expect(appendEntry).toHaveBeenLastCalledWith(
+      ...notice(`Committed ${head.slice(0, 7)}: chore: refresh`, "success"),
     );
   });
 

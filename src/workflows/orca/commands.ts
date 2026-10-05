@@ -12,11 +12,7 @@ import {
 import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { pick } from "../../core/picker/api.ts";
-import {
-  clearDefaultWorktree,
-  refreshWorktrees,
-  setDefaultWorktree,
-} from "../../core/worktree/api.ts";
+import { refreshWorktrees, setDefault } from "../../session/worktrees/api.ts";
 import { approveDocument } from "./approval.ts";
 import {
   configDefinition,
@@ -516,10 +512,7 @@ export function createOrcaCommand(
                 snapshot && {
                   snapshot,
                   write: async (name) => {
-                    await (name === null
-                      ? clearDefaultWorktree(pi, snapshot.commonDir)
-                      : setDefaultWorktree(pi, snapshot.commonDir, name));
-                    await refreshWorktrees(pi, ctx.cwd);
+                    await setDefault(pi, ctx.cwd, name ?? undefined);
                   },
                 },
               ),
