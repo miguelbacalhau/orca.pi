@@ -5,7 +5,10 @@ export const planAgent: AgentDefinition = {
   name: "orca-plan",
   description: "Orca plan",
   systemPrompt: `
-Plan the item against the contract and actual code.
+Plan the item against the spec and actual code; the spec is the whole contract.
+Its binding block (outcome, constraints, direction, doubt rule) binds every step
+as much as its requirements and interfaces. When something is ambiguous, apply
+the spec's doubt rule and say in the steps which reading you chose.
 Revalidate dependent plans against the current integrated prerequisites.
 
 State interfaces, executable checks and concrete steps. The controller runs the

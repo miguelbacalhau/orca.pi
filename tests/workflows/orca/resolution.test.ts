@@ -250,6 +250,74 @@ describe("human resolution of feature contract blockers", () => {
     expect(generated).toBe(3);
     expect(reviewed).toBe(1);
   }, 30000);
+  it("refuses to reopen a spec-blocked run whose rejected draft predates cited constraints and direction", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let generated = 0;
+    const controller = new OrcaController(f.pi, {
+      preflight: async () => {},
+      agent: fakeAgent(spec(), async (request) => {
+        const context = contextOf(request);
+        if (request.stage === "spec" && ++generated === 2) return invalid();
+        if (request.stage === "reconcile" && !context.plans) return rejected;
+      }),
+    });
+    const paused = controller.start(f.ctx, f.repo, f.manifest);
+    await paused.done;
+    // Rewrite the rejected draft as runs saved it before this format, and
+    // close the run with a blocked report, as an older version did.
+    const key = "spec/revision-1";
+    const {
+      constraints: _constraints,
+      direction: _direction,
+      ...legacy
+    } = invalid();
+    writeJson(
+      path.join(f.manifest.directory, "verification", "spec-revision-1.json"),
+      legacy,
+    );
+    event(f.manifest.directory, "stage-completed", {
+      key,
+      digest: digest(legacy),
+    });
+    const old: Report = {
+      version: 1,
+      runId: f.manifest.id,
+      status: "blocked",
+      commit: f.manifest.baseCommit,
+      branch: f.manifest.targetRef,
+      branchVerified: false,
+      coverage: [],
+      items: [],
+      blockers: rejected.blockers,
+      retained: [],
+      evidence: f.manifest.directory,
+      findings: [],
+      deviations: [],
+      cleanupErrors: [],
+    };
+    writeJson(path.join(f.manifest.directory, "report.json"), old);
+    event(f.manifest.directory, "report-ready", { digest: digest(old) });
+    event(f.manifest.directory, "terminal", {
+      status: "blocked",
+      commit: old.commit,
+      report: path.join(f.manifest.directory, "report.md"),
+    });
+    const before = events(f.manifest.directory).length;
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "predates specs that carry the brief's constraints and direction",
+    );
+    expect(generated).toBe(2);
+    expect(
+      events(f.manifest.directory)
+        .slice(before)
+        .some((e) => e.type === "resolution-reopened"),
+    ).toBe(false);
+    expect(fs.existsSync(path.join(f.manifest.directory, "reports"))).toBe(
+      false,
+    );
+    expect(view(f.manifest).status).toBe("finished");
+  }, 30000);
   it("revises a rejected spec once, pauses only when the final revision is invalid, and retains the answer across an interruption", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);

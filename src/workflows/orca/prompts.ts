@@ -1,6 +1,9 @@
 import {
+  type BriefContent,
+  briefCitations,
   type Command,
   type Decline,
+  type DoubtRule,
   type Finding,
   fixLocation,
   type Item,
@@ -31,12 +34,71 @@ export function agentItem(item: Item) {
   const { integrationChecks: _gates, acceptance, ...rest } = item;
   return { ...rest, acceptance: acceptance.map(agentCheck) };
 }
+/** What each doubt rule asks of an agent facing an ambiguity. */
+export const doubtRules: Record<DoubtRule, string> = {
+  "prefer-smaller-scope":
+    "when something is ambiguous, take the narrower reading that still meets every requirement",
+  "prefer-complete":
+    "when something is ambiguous, take the reading that delivers the requirements most completely",
+};
+export function doubtRule(rule: DoubtRule): string {
+  return `${rule}: ${doubtRules[rule]}. Neither rule permits dropping a requirement.`;
+}
+const bindingRule =
+  "Binding on every stage, as much as the requirements and interfaces: work toward the outcome, never violate a constraint, follow the direction, and resolve ambiguity with the doubt rule. They carry the approved brief, which no stage after spec review reads.";
+/**
+ * The agent view of the spec: the brief's outcome, constraints, direction
+ * and doubt rule grouped and labeled as binding, and the items without the
+ * controller's gates.
+ */
 export function agentSpec(spec: Spec) {
+  const {
+    outcome,
+    constraints,
+    direction,
+    doubtRule: rule,
+    items,
+    finalAcceptance,
+    ...rest
+  } = spec;
   return {
-    ...spec,
-    items: spec.items.map(agentItem),
-    finalAcceptance: spec.finalAcceptance.map(agentCheck),
+    binding: {
+      rule: bindingRule,
+      outcome,
+      constraints,
+      direction,
+      doubtRule: doubtRule(rule),
+    },
+    ...rest,
+    items: items.map(agentItem),
+    finalAcceptance: finalAcceptance.map(agentCheck),
   };
+}
+/**
+ * The agent view of the approved brief, for the stages that translate or
+ * judge against it (spec, spec review, verification, investigation): its
+ * constraints and direction under the IDs spec entries cite, and without
+ * the controller's checkpoint.
+ */
+export function agentBrief(brief: BriefContent) {
+  const {
+    checkpoint: _checkpoint,
+    constraints: _constraints,
+    direction: _direction,
+    ...rest
+  } = brief;
+  return { ...rest, ...briefCitations(brief) };
+}
+const cited = (entries: Spec["constraints"]): string[] =>
+  entries.map((entry) => `${entry.briefIds.join(", ")}: ${entry.text}`);
+/** The spec's binding block as Markdown sections: what every stage after spec review is held to. */
+export function bindingSections(spec: Spec): string[] {
+  return [
+    `Outcome: ${spec.outcome}`,
+    `Constraints (binding):\n${list(cited(spec.constraints))}`,
+    `Direction (binding):\n${list(cited(spec.direction))}`,
+    `Doubt rule (binding): ${doubtRule(spec.doubtRule)}`,
+  ];
 }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -83,7 +145,8 @@ export interface RepairContext {
   commands?: AgentCheck[];
   checks?: CheckResult[];
   conflict?: { source: string; target: string; files: string[] };
-  verification?: { brief: { id: string; text: string }[]; assessment: unknown };
+  /** A failed whole-feature verification: the verifier's assessment, keyed by brief requirement IDs. */
+  verification?: { assessment: unknown };
 }
 
 const list = (lines: readonly string[], none = "None."): string =>
@@ -108,7 +171,11 @@ function tail(detail: string, limit: number): string {
 function owned(item: Item): string {
   return `Owned files: ${item.files.join(", ")}. Changing any other file is out of contract.`;
 }
-/** The item's requirements, acceptance, the spec's interfaces and non-goals, and the plan's intent. */
+/**
+ * The item's requirements and acceptance, the spec's binding outcome,
+ * constraints, direction and doubt rule, its interfaces and non-goals, and
+ * the plan's intent.
+ */
 function yardstick(spec: Spec, item: Item, plan: unknown): string {
   const requirements = item.requirements.map((id) => {
     const requirement = spec.requirements.find((r) => r.id === id);
@@ -125,6 +192,7 @@ function yardstick(spec: Spec, item: Item, plan: unknown): string {
     "## Yardstick",
     `Requirements this item implements:\n${list(requirements)}`,
     `Acceptance checks:\n${list(item.acceptance.map((c) => `${c.id}: \`${agentCheck(c).run}\``))}`,
+    ...bindingSections(spec),
     `Spec interfaces (a hard contract):\n${list(spec.interfaces, "None declared.")}`,
     `Spec non-goals:\n${list(spec.nonGoals)}`,
     planIntent(plan),
@@ -195,8 +263,9 @@ function findingLine(f: Finding): string {
 /**
  * The review request: the subject, the yardstick, the controller's check
  * results as evidence, the previous findings, and the repair's declines.
- * The brief is not in it: the spec already translated it, and the item is
- * judged against its own share of that translation.
+ * The brief is not in it: the spec already translated it, outcome,
+ * constraints, direction and doubt rule included, and the item is judged
+ * against its own share of that translation.
  */
 export function reviewPrompt(context: ReviewContext): string {
   const { item } = context;
@@ -274,7 +343,7 @@ export function repairPrompt(context: RepairContext): string {
       ? [
           [
             "## Verification",
-            `Approved brief requirements:\n${list(context.verification.brief.map((r) => `${r.id}: ${r.text}`))}`,
+            `The assessment names brief requirement IDs; these spec requirements carry them:\n${list(context.spec.requirements.map((r) => `${r.briefIds.join(", ")} → ${r.id}: ${r.text}`))}`,
             `Assessment of the assembled feature:\n\n${fenced(JSON.stringify(context.verification.assessment, null, 2), "json")}`,
           ].join("\n\n"),
         ]

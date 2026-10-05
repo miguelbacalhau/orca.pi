@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
+import { Check } from "typebox/value";
 import { ManualRecovery, readDurableLines } from "../../core/execution/api.ts";
 import { fileIntegrationStore } from "../../core/integration/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
@@ -31,15 +32,17 @@ import {
   assertAssessment,
   assessmentSchema,
   attributeObjections,
+  bindSpec,
   fixLocation,
   type Item,
   planSchema,
   type Review,
   reconciliationSchema,
   recordedReviewSchema,
+  recordedSpecSchema,
   repairSchema,
   type Spec,
-  specSchema,
+  specDraftSchema,
   VERSION,
   validateSpec,
   verificationSchema,
@@ -56,6 +59,7 @@ import {
 import {
   agentCheck,
   agentSpec,
+  bindingSections,
   type RepairContext,
   repairPrompt,
 } from "./prompts.ts";
@@ -229,10 +233,22 @@ function retainedWorktrees(
   );
   return [...new Set(paths)].filter((cwd) => fs.existsSync(cwd));
 }
-/** The contract as agents and the approval see it: without the controller's gates. */
+/**
+ * The contract as agents and the approval see it: the brief's binding
+ * outcome, constraints, direction and doubt rule first, and no controller
+ * gates.
+ */
 function renderSpec(contract: Spec): string {
   const spec = agentSpec(contract);
-  return `# Execution contract\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.run}`).join("; ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
+  const io = [
+    ...(contract.inputs.length
+      ? [`Inputs:\n${contract.inputs.map((i) => `- ${i}`).join("\n")}`]
+      : []),
+    ...(contract.outputs.length
+      ? [`Outputs:\n${contract.outputs.map((o) => `- ${o}`).join("\n")}`]
+      : []),
+  ];
+  return `# Execution contract\n\n## Binding\n\n${[...bindingSections(contract), ...io].join("\n\n")}\n\n## Requirements\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.run}`).join("; ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
 }
 
 function assessmentReason(assessment: Static<typeof assessmentSchema>): string {
@@ -292,7 +308,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
       );
       const specFile = path.join(manifest.directory, "spec.json");
       if (fs.existsSync(specFile)) {
-        const fingerprint = digest(readJson(specFile, specSchema));
+        const fingerprint = digest(readJson(specFile, recordedSpecSchema));
         if (
           !events(manifest.directory).some(
             (e) =>
@@ -388,6 +404,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                   "Startup probe only: read README.md if present, then return ok=true. Do not modify files.",
               },
               Type.Object({ ok: Type.Literal(true) }),
+              { brief: false },
             );
           }
           await wf.step(
@@ -471,13 +488,15 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               `spec/revision-${revision}`,
               snapshot,
               { options: manifest.options, feedback },
-              specSchema,
+              specDraftSchema,
+              { brief: true },
             );
+            // The draft as it would bind; validation and review decide whether it does.
+            let contract = bindSpec(generated, manifest.brief.content);
             atomicText(
               path.join(manifest.directory, "spec.md"),
-              `> Draft — pending validation and review.\n\n${renderSpec(generated)}`,
+              `> Draft — pending validation and review.\n\n${renderSpec(contract)}`,
             );
-            let contract = generated;
             let assessment: Static<typeof assessmentSchema> | undefined;
             let failure: unknown;
             try {
@@ -501,6 +520,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                     "Spec review: check semantic coverage and intermediate integration feasibility; block only on critical or high problems.",
                 },
                 assessmentSchema,
+                { brief: true },
               );
               try {
                 assertAssessment(assessment, manifest.brief.content);
@@ -666,6 +686,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                       snapshot,
                       { spec, item, feedback },
                       planSchema,
+                      { brief: false },
                     ),
                 });
                 return [...outcomes].map(([id, outcome]) => ({
@@ -705,6 +726,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                         "Plan reconciliation: report only conflicts between these plans or with a contract the spec defines.",
                     },
                     reconciliationSchema,
+                    { brief: false },
                   );
             if (!troubles.length && reconciliation.clean) return plans;
             const reason =
@@ -820,6 +842,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               cwd,
               { spec, plans, items: report.items, checks, commit: tip },
               verificationSchema,
+              { brief: true },
             );
             report.commit = tip;
             report.branchVerified = checks.every((c) => c.ok);
@@ -908,14 +931,10 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                 plan: plans,
                 commands: item.acceptance.map(agentCheck),
                 checks,
-                verification: {
-                  brief: manifest.brief.content.requirements,
-                  assessment,
-                },
+                verification: { assessment },
               } satisfies RepairContext,
               repairSchema,
-              true,
-              repairPrompt,
+              { compose: repairPrompt, mutating: true },
             );
             const commit = await reviewAndCommit(
               runtime,
@@ -1072,10 +1091,17 @@ export class OrcaController {
             "verification",
             `${generatedData.key.replaceAll("/", "-")}.json`,
           ),
-          specSchema,
+          recordedSpecSchema,
         );
         if (digest(candidate) !== generatedData.digest)
           throw new ManualRecovery("Rejected specification artifact changed");
+        // A draft from before specs cited the brief's constraints and
+        // direction: its journaled spec step no longer replays, so a new
+        // revision could never start. Refuse before touching the records.
+        if (!Check(specDraftSchema, candidate))
+          throw new Error(
+            "This run's specification predates specs that carry the brief's constraints and direction, so it cannot be reopened; start the feature again with /orca new",
+          );
         let rejected = false;
         try {
           validateSpec(candidate, manifest.brief.content, manifest.options);

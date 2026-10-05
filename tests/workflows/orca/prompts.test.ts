@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
+  agentBrief,
   agentCheck,
   agentContext,
   agentSpec,
@@ -8,7 +9,7 @@ import {
   repairPrompt,
   reviewPrompt,
 } from "../../../src/workflows/orca/prompts.ts";
-import { command, content, options, spec } from "./fixture.ts";
+import { command, content, contract, options } from "./fixture.ts";
 
 const finding: Finding = {
   id: "F1",
@@ -20,11 +21,11 @@ const finding: Finding = {
   fixLocation: "local-code",
 };
 function reviewContext(): ReviewContext {
-  const contract = spec();
-  contract.interfaces = ["a.txt holds its own name"];
-  const item = contract.items[0];
+  const spec = contract();
+  spec.interfaces = ["a.txt holds its own name"];
+  const item = spec.items[0];
   return {
-    spec: contract,
+    spec,
     item,
     plan: {
       steps: ["Write a.txt"],
@@ -48,7 +49,7 @@ function reviewContext(): ReviewContext {
 
 describe("agent view of the contract", () => {
   it("leaves the controller's gates and check timeouts out of the spec", () => {
-    const view = agentSpec(spec());
+    const view = agentSpec(contract());
     expect(JSON.stringify(view)).not.toContain("integrationChecks");
     expect(JSON.stringify(view)).not.toContain("timeout");
     expect(view.items[0].acceptance).toEqual([
@@ -59,12 +60,46 @@ describe("agent view of the contract", () => {
       { id: "final", run: "test -f b.txt" },
     ]);
   });
+  it("groups the brief's outcome, constraints, direction and doubt rule as binding", () => {
+    const view = agentSpec(contract());
+    expect(view.binding).toEqual({
+      rule: expect.stringContaining("Binding on every stage"),
+      outcome: content.outcome,
+      constraints: [
+        { briefIds: ["C1"], text: "W1 writes only a.txt and W2 only b.txt" },
+      ],
+      direction: [{ briefIds: ["D1"], text: "Each file holds its own name" }],
+      doubtRule: expect.stringContaining(
+        "prefer-smaller-scope: when something is ambiguous, take the narrower reading",
+      ),
+    });
+    expect(view.inputs).toEqual([]);
+    expect(view.outputs).toEqual(content.outputs);
+    expect(view).not.toHaveProperty("outcome");
+    expect(view).not.toHaveProperty("doubtRule");
+  });
+  it("shows the brief to the stages that read it with citable constraints and direction", () => {
+    const view = agentBrief({
+      ...content,
+      constraints: ["First", "Second"],
+      direction: ["Only"],
+    });
+    expect(view.constraints).toEqual([
+      { id: "C1", text: "First" },
+      { id: "C2", text: "Second" },
+    ]);
+    expect(view.direction).toEqual([{ id: "D1", text: "Only" }]);
+    expect(view.requirements).toEqual(content.requirements);
+    expect(view.doubtRule).toBe(content.doubtRule);
+    // Whether to ask the human at the spec is the controller's.
+    expect(view).not.toHaveProperty("checkpoint");
+  });
   it("reduces JSON stage contexts to what agents need", () => {
-    const contract = spec();
+    const spec = contract();
     const view = agentContext({
       options: options(),
-      spec: contract,
-      item: contract.items[1],
+      spec,
+      item: spec.items[1],
       feedback: "",
     }) as Record<string, unknown>;
     const text = JSON.stringify(view);
@@ -95,8 +130,18 @@ describe("review prompt", () => {
     expect(prompt).toContain("### A1 (`test -f a.txt`): passed");
     expect(prompt).toContain("### project (`git diff --check`): FAILED");
     expect(prompt).toContain("a.txt:1: trailing whitespace");
+    // The spec's binding block is the yardstick too.
+    expect(prompt).toContain(`Outcome: ${content.outcome}`);
+    expect(prompt).toContain(
+      "Constraints (binding):\n- C1: W1 writes only a.txt and W2 only b.txt",
+    );
+    expect(prompt).toContain(
+      "Direction (binding):\n- D1: Each file holds its own name",
+    );
+    expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
     // The brief, the controller's gates and the plan's validation stay out.
-    expect(prompt).not.toContain(content.outcome);
+    expect(prompt).not.toContain(content.title);
+    expect(prompt).not.toContain(content.constraints[0]);
     expect(prompt).not.toContain("integrationChecks");
     expect(prompt).not.toContain("integration-ci");
   });
@@ -148,14 +193,36 @@ describe("repair prompt", () => {
     expect(prompt).toContain("### project (`git diff --check`): FAILED");
     expect(prompt).toContain("a.txt:1: trailing whitespace");
     expect(prompt).not.toContain("### A1");
-    expect(prompt).not.toContain(content.outcome);
+    expect(prompt).toContain("Constraints (binding):\n- C1:");
+    expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
+    expect(prompt).not.toContain(content.title);
+    expect(prompt).not.toContain(content.constraints[0]);
+  });
+  it("maps a failed verification to spec requirements without the brief", () => {
+    const spec = contract();
+    const prompt = repairPrompt({
+      spec,
+      item: { ...spec.items[0], id: "final-repair-0" },
+      plan: [],
+      verification: {
+        assessment: {
+          coverage: [{ briefId: "R2", met: false, evidence: "b.txt empty" }],
+          blockers: [],
+        },
+      },
+    });
+    expect(prompt).toContain("Repair the whole-feature verification failures");
+    expect(prompt).toContain("- R2 → S2: Deliver b.txt");
+    expect(prompt).toContain('"evidence": "b.txt empty"');
+    expect(prompt).not.toContain("Approved brief requirements");
+    expect(prompt).not.toContain(content.title);
   });
   it("describes an integration conflict", () => {
-    const contract = spec();
+    const spec = contract();
     const prompt = repairPrompt({
-      spec: contract,
+      spec,
       item: {
-        ...contract.items[0],
+        ...spec.items[0],
         id: "W1-conflict-0",
         files: ["a.txt", "b.txt"],
       },

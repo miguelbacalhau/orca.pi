@@ -153,8 +153,15 @@ pane's `↑in ↓out $cost` form. Without a selected run it lists the runs inste
 and it drops back to that list when the selected run is gone or turns unreadable.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
-implementation. An independent review checks the spec against the brief; blocking findings get
-one automatic revision, which is final. Plans are reconciled only for conflicts between them: a
+implementation. The spec carries everything in the brief that binds the work: the brief's
+outcome, inputs, outputs and doubt rule are copied into it verbatim, and its constraints and
+direction are restated for the codebase, each entry citing the brief's `C1`, `C2`, … or `D1`,
+`D2`, … (numbered in brief order). A spec that leaves a brief requirement, constraint or
+direction uncited goes back to the spec stage. An independent review checks the spec against the
+brief; blocking findings get one automatic revision, which is final. From then on the spec is the
+only authority: planners, implementers, reviewers and repairs read the spec, never the brief,
+and resolve ambiguity with its doubt rule. Only the spec stage, its review, final verification
+and a blocker's investigation read the brief. Plans are reconciled only for conflicts between them: a
 conflict gets one automatic replan, and one that survives travels with the item into its
 implementation and review instead of stopping the run. The run pauses for you only when a
 final spec revision is invalid or a planner fails or reports a blocker twice. Every item is

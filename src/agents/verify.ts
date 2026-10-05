@@ -7,7 +7,8 @@ export const verifyAgent: AgentDefinition = {
   systemPrompt: `
 Independently assess the immutable assembled feature against EVERY approved brief
 requirement through spec/item/acceptance mappings and actual code.
-Missing mappings or blocked delivery are unmet even when checks pass.
+Missing mappings or blocked delivery are unmet even when checks pass. The brief's
+constraints and direction bind the delivery too: a violated one is a blocker.
 
 Cite concrete evidence for each requirement.
 Return blockers and repair guidance.

@@ -437,8 +437,7 @@ export async function reviewAndCommit(
               diff,
             } satisfies ReviewContext,
             reviewSchema,
-            false,
-            reviewPrompt,
+            { compose: reviewPrompt },
           ),
         );
     if (!recorded) {
@@ -522,8 +521,7 @@ export async function reviewAndCommit(
         checks,
       } satisfies RepairContext,
       repairSchema,
-      true,
-      repairPrompt,
+      { compose: repairPrompt, mutating: true },
     );
     if (repair.blockers.length)
       throw new Error(
@@ -747,8 +745,7 @@ export async function publish(
         conflict: { source: current, target, files: result.conflicts },
       } satisfies RepairContext,
       repairSchema,
-      true,
-      repairPrompt,
+      { compose: repairPrompt, mutating: true },
     );
     current = await reviewAndCommit(
       runtime,
@@ -794,6 +791,7 @@ export async function executeItem(
     cwd,
     { spec, item, plans, integratedTip: tip },
     planSchema,
+    { brief: false },
   );
   if (plan.blockers.length)
     throw new Error(`Plan no longer valid: ${plan.blockers.join("; ")}`);
@@ -816,7 +814,7 @@ export async function executeItem(
     cwd,
     { spec, item, plan: carried, tip },
     changeSchema,
-    true,
+    { brief: false, mutating: true },
   );
   const commit = await reviewAndCommit(
     runtime,

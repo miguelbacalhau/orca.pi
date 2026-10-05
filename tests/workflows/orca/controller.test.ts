@@ -193,6 +193,116 @@ describe("feature controller with real Git and deterministic stage agents", () =
       ),
     ).toBe(false);
   }, 30000);
+  it("binds the brief's verbatim fields into the spec and sends the brief only to spec, spec review and verification", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const requests: Array<{
+      stage: string;
+      context: ReturnType<typeof contextOf>;
+      prompt: string;
+    }> = [];
+    const { result } = await complete(
+      f,
+      fakeAgent(spec(), async (request) => {
+        requests.push({
+          stage: request.stage,
+          context: contextOf(request),
+          prompt: request.prompt,
+        });
+        return undefined;
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(f.manifest.directory, "spec.json"), "utf8"),
+    );
+    expect(saved).toMatchObject({
+      outcome: content.outcome,
+      inputs: content.inputs,
+      outputs: content.outputs,
+      doubtRule: content.doubtRule,
+      constraints: spec().constraints,
+      direction: spec().direction,
+    });
+    const markdown = fs.readFileSync(
+      path.join(f.manifest.directory, "spec.md"),
+      "utf8",
+    );
+    expect(markdown).toContain(`## Binding\n\nOutcome: ${content.outcome}`);
+    expect(markdown).toContain(
+      "Constraints (binding):\n- C1: W1 writes only a.txt and W2 only b.txt",
+    );
+    const json = (r: (typeof requests)[number]) => JSON.parse(r.prompt);
+    const reading = requests.filter(
+      (r) =>
+        r.stage === "spec" ||
+        r.stage === "verify" ||
+        (r.stage === "reconcile" && !r.context.plans),
+    );
+    expect(new Set(reading.map((r) => r.stage))).toEqual(
+      new Set(["spec", "reconcile", "verify"]),
+    );
+    for (const r of reading) {
+      const { brief } = json(r);
+      expect(brief.constraints).toEqual([
+        { id: "C1", text: content.constraints[0] },
+      ]);
+      expect(brief.direction).toEqual([
+        { id: "D1", text: content.direction[0] },
+      ]);
+      expect(brief).not.toHaveProperty("checkpoint");
+    }
+    const rest = requests.filter((r) => !reading.includes(r));
+    // One startup probe per distinct model, here the first stage's.
+    expect(new Set(rest.map((r) => r.stage))).toEqual(
+      new Set(["research", "plan", "reconcile", "implement", "review"]),
+    );
+    for (const r of rest) {
+      expect(r.prompt).not.toContain(content.title);
+      expect(r.prompt).not.toContain(content.constraints[0]);
+      if (r.prompt.startsWith("{")) expect(json(r)).not.toHaveProperty("brief");
+    }
+    for (const r of rest.filter(
+      (r) => r.stage === "plan" || r.stage === "implement",
+    )) {
+      const { binding } = json(r).context.spec;
+      expect(binding.rule).toContain("Binding on every stage");
+      expect(binding.outcome).toBe(content.outcome);
+      expect(binding.constraints).toEqual(spec().constraints);
+      expect(binding.direction).toEqual(spec().direction);
+      expect(binding.doubtRule).toMatch(/^prefer-smaller-scope: when/);
+    }
+  }, 30000);
+  it("sends a brief direction the spec does not cite back to the spec stage", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const feedback: string[] = [];
+    const { result } = await complete(
+      f,
+      fakeAgent(spec(), async (request) => {
+        if (request.stage !== "spec") return undefined;
+        feedback.push(contextOf(request).feedback);
+        return feedback.length === 1 ? { ...spec(), direction: [] } : spec();
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(feedback).toHaveLength(2);
+    expect(JSON.parse(feedback[1]).review).toContain(
+      `Omitted approved direction D1: ${content.direction[0]}`,
+    );
+    expect(
+      events(f.manifest.directory).find((e) => e.type === "spec-revise")?.data,
+    ).toMatchObject({
+      revision: 0,
+      reason: expect.stringContaining("Omitted approved direction D1"),
+    });
+  }, 30000);
   it("keeps saying the run needs the user after it drains, until it no longer does", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
@@ -616,7 +726,7 @@ describe("feature review and recovery boundaries", () => {
     ).toMatchObject([{ id: "A2" }, { id: "project" }]);
     expect(w1[0].prompt).toContain("evidence, not requests");
     expect(w1[0].prompt).not.toContain("integrationChecks");
-    expect(w1[0].prompt).not.toContain(content.outcome);
+    expect(w1[0].prompt).not.toContain(content.title);
     expect(repairs).toHaveLength(1);
     expect(repairs[0]).toContain(
       "### marked (`sh -c ! grep -q broken a.txt 2>/dev/null`): FAILED",

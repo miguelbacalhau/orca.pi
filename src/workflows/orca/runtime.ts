@@ -29,7 +29,7 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
-import { agentContext } from "./prompts.ts";
+import { agentBrief, agentContext } from "./prompts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
 
@@ -61,6 +61,17 @@ export function worktreeName(
   const slug = manifest.options.slug;
   return key === "base" ? `orca-${slug}` : `orca-${slug}-${key}`;
 }
+/**
+ * How a stage's prompt is made, stated at every call. A JSON prompt is the
+ * agent view of the context, with the approved brief only when `brief` says
+ * so: the spec stage, spec review and verification translate or judge
+ * against the brief, and every stage after spec review reads the spec
+ * alone. A composed prompt is what `compose` writes from the context, and
+ * never carries the brief. `mutating` grants the write tools.
+ */
+export type StagePrompt<C> =
+  | { brief: boolean; mutating?: boolean }
+  | { compose: (context: C) => string; mutating?: boolean };
 export class Runtime {
   readonly git;
   readonly identity: string;
@@ -82,10 +93,10 @@ export class Runtime {
     this.identity = digest(manifest);
   }
   /**
-   * Runs a stage agent as a journaled step whose input is `context`. Without
-   * `compose`, the agent gets the brief and the agent view of `context` as
-   * JSON; with it, the prompt `compose` writes. Only the context is
-   * journaled, so `compose` must be a pure function of it.
+   * Runs a stage agent as a journaled step whose input is `context`, with
+   * the prompt `prompt` describes. Only the context is journaled, so a
+   * composed prompt must be a pure function of it, and the approved brief is
+   * the manifest's, which never changes.
    */
   async stage<T extends TSchema, C = unknown>(
     stage: Stage,
@@ -93,10 +104,10 @@ export class Runtime {
     cwd: string,
     context: C,
     schema: T,
-    mutating = false,
-    compose?: (context: C) => string,
+    prompt: StagePrompt<C>,
   ): Promise<Static<T>> {
     const m = this.manifest;
+    const mutating = prompt.mutating ?? false;
     const input = {
       manifest: this.identity,
       cwd,
@@ -137,15 +148,18 @@ export class Runtime {
               await this.agent({
                 stage,
                 schema,
-                prompt: compose
-                  ? [compose(context), provisioning]
-                      .filter((part) => part !== undefined)
-                      .join("\n\n")
-                  : JSON.stringify({
-                      brief: m.brief.content,
-                      context: agentContext(context),
-                      ...(provisioning ? { provisioning } : {}),
-                    }),
+                prompt:
+                  "compose" in prompt
+                    ? [prompt.compose(context), provisioning]
+                        .filter((part) => part !== undefined)
+                        .join("\n\n")
+                    : JSON.stringify({
+                        ...(prompt.brief
+                          ? { brief: agentBrief(m.brief.content) }
+                          : {}),
+                        context: agentContext(context),
+                        ...(provisioning ? { provisioning } : {}),
+                      }),
                 context,
                 options: {
                   prompt: "",

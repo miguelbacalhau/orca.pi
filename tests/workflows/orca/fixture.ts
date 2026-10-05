@@ -11,8 +11,11 @@ import type { Static, TSchema } from "typebox";
 import { afterAll, vi } from "vitest";
 import {
   type BriefContent,
+  bindSpec,
+  briefCitations,
   type RunOptions,
   type Spec,
+  type SpecDraft,
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
 import { worktreeName } from "../../../src/workflows/orca/runtime.ts";
@@ -44,10 +47,10 @@ export const content: BriefContent = {
     { id: "R2", text: "Deliver b.txt" },
   ],
   nonGoals: ["No UI"],
-  direction: [],
+  direction: ["Write each file's own name into it"],
   inputs: [],
   outputs: ["a.txt", "b.txt"],
-  constraints: [],
+  constraints: ["Write nothing outside a.txt and b.txt"],
   doubtRule: "prefer-smaller-scope",
   checkpoint: "straight-through",
 };
@@ -129,7 +132,8 @@ export function options(): RunOptions {
     environmentPolicy: "No setup outputs or credentials",
   };
 }
-export function spec(): Spec {
+/** What the spec stage returns: the draft, citing the brief's C1 and D1. */
+export function spec(): SpecDraft {
   return {
     requirements: ["1", "2"].map((n) => ({
       id: `S${n}`,
@@ -137,6 +141,10 @@ export function spec(): Spec {
       text: content.requirements[Number(n) - 1].text,
       acceptanceIds: [`A${n}`],
     })),
+    constraints: [
+      { briefIds: ["C1"], text: "W1 writes only a.txt and W2 only b.txt" },
+    ],
+    direction: [{ briefIds: ["D1"], text: "Each file holds its own name" }],
     nonGoals: ["No UI"],
     assumptions: [],
     interfaces: [],
@@ -161,6 +169,19 @@ export function spec(): Spec {
       { id: "final", command: "test", args: ["-f", "b.txt"], timeout: 10000 },
     ],
   };
+}
+/** The contract the controller binds from `spec()` and the fixture brief. */
+export function contract(): Spec {
+  return bindSpec(spec(), content);
+}
+/** Every brief ID spec review covers: requirements, constraints, direction. */
+export function coveredIds(brief: BriefContent = content): string[] {
+  const citations = briefCitations(brief);
+  return [
+    ...brief.requirements.map((r) => r.id),
+    ...citations.constraints.map((c) => c.id),
+    ...citations.direction.map((d) => d.id),
+  ];
 }
 /**
  * One bare repository per test file, built on first use and copied for each
@@ -293,10 +314,10 @@ export function fakeAgent(
       value = { clean: true, issues: [] };
     else if (request.stage === "reconcile")
       value = {
-        coverage: content.requirements.map((r) => ({
-          briefId: r.id,
+        coverage: coveredIds().map((id) => ({
+          briefId: id,
           preserved: true,
-          evidence: r.text,
+          evidence: `${id} preserved`,
         })),
         blockers: [],
       };

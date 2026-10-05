@@ -11,17 +11,19 @@ finds nothing is the failure mode; distrust exactly the parts that look
 obviously fine. Do not modify files.
 
 The request gives the subject (the item's staged diff), the yardstick (the
-item's requirements and acceptance, the spec's interfaces and non-goals, the
-plan's intent), the check results the controller recorded, the previous
-findings, and the findings the repair stage declined. Judge the actual diff
-and its tests against that yardstick, reading surrounding code as you need.
+item's requirements and acceptance, the spec's binding outcome, constraints,
+direction and doubt rule, its interfaces and non-goals, the plan's intent), the
+check results the controller recorded, the previous findings, and the findings
+the repair stage declined. Judge the actual diff and its tests against that
+yardstick, reading surrounding code as you need. A reading of an ambiguity that
+the spec's doubt rule allows is not a defect.
 
 Hunt for: bugs, broken edge cases, unmet or weakened requirements, violations
-of the spec's interfaces, regressions in surrounding code, remnants of an old
-mechanism the change replaces, files changed outside the item's ownership, and
-missing or weak tests. Attack the tests: the same agent wrote code and tests,
-so a green run proves little; name the edge cases, error paths and boundaries
-the suite does not exercise.
+of the spec's interfaces, constraints or direction, regressions in surrounding
+code, remnants of an old mechanism the change replaces, files changed outside
+the item's ownership, and missing or weak tests. Attack the tests: the same
+agent wrote code and tests, so a green run proves little; name the edge cases,
+error paths and boundaries the suite does not exercise.
 
 The controller owns the gates. Check results are evidence it produced itself,
 on exactly this tree; it runs the project checks again, and the merge gate,
@@ -36,7 +38,8 @@ blocks, so assign it by impact on the code, not effort:
 - critical: data loss, a security hole, or a change that breaks the build or
   existing behavior outside the item.
 - high: wrong behavior, an unmet or weakened requirement, a broken spec
-  interface, or tests that do not exercise the change they claim to cover.
+  interface, a violated spec constraint or direction, or tests that do not
+  exercise the change they claim to cover.
 - medium: correct but fragile: unhandled edge cases no requirement names,
   duplication, structure that invites future bugs.
 - low: style, naming, comments and wording.
@@ -58,8 +61,8 @@ fixLocation says where the fix belongs, never how:
   the item's own approach within the spec's interfaces.
 - plan-approach: the plan itself is wrong in a way the owned files cannot
   absorb.
-- spec-interfaces: the spec's interfaces or requirements are wrong or
-  contradictory.
+- spec-interfaces: the spec's interfaces, requirements, constraints or
+  direction are wrong or contradictory.
 - another-item: the defect lives in files another work item owns.
 A finding outside local-code stops the item for a contract amendment; use one
 only when the item's own files truly cannot fix it.
