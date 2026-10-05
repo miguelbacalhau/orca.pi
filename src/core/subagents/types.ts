@@ -119,6 +119,22 @@ export interface SpawnAttribution {
 }
 
 /**
+ * What a spawn inherits from whoever spawns it: plain data, so a library can
+ * spawn without a session. `session/agents`' `spawnOptions(ctx)` reads it off
+ * a pi context.
+ */
+export interface SpawnParent {
+  /** The child's default cwd, and where its transcript is stored. */
+  cwd: string;
+  /** `provider/id`, used when neither the call nor the definition names one. */
+  model?: string;
+  /** Used when neither the call nor the definition sets one. */
+  thinking?: ThinkingLevel;
+  /** Recorded on the live agent, so the spawning session can find it again. */
+  sessionId?: string;
+}
+
+/**
  * An orchestrating run's claim on every spawn made inside `withSpawnScope`.
  * `onSpawn` is called synchronously for each `spawnAgent` inside the scope,
  * right before the handle is returned to the caller, so the run can journal

@@ -3,6 +3,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { spawnAgent } from "../../src/core/subagents/api.ts";
+import { spawnOptions } from "../../src/session/agents/api.ts";
 import { repoReporter, repoReportSchema, repoScout } from "./agent.ts";
 
 const PROMPT =
@@ -74,7 +75,9 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
     ): Promise<void> => {
       const report = createReporter(ctx);
 
-      const handle = spawnAgent(ctx, repoScout, { prompt: PROMPT });
+      const handle = spawnAgent(spawnOptions(ctx), repoScout, {
+        prompt: PROMPT,
+      });
       report(`spawned "${repoScout.name}" as ${handle.id}`);
       report(`output:  ${handle.outputFile}`);
       report(`sidecar: ${handle.metadataFile}`);
@@ -103,14 +106,14 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
     ): Promise<void> => {
       const report = createReporter(ctx);
 
-      const conforming = spawnAgent(ctx, repoReporter, {
+      const conforming = spawnAgent(spawnOptions(ctx), repoReporter, {
         prompt: CONFORMING_PROMPT,
         outputSchema: repoReportSchema,
       });
       report(`spawned conforming "${repoReporter.name}" as ${conforming.id}`);
       report(`  output: ${conforming.outputFile}`);
 
-      const fenced = spawnAgent(ctx, repoReporter, {
+      const fenced = spawnAgent(spawnOptions(ctx), repoReporter, {
         prompt: FENCED_PROMPT,
         outputSchema: repoReportSchema,
       });

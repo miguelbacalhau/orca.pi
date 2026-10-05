@@ -648,7 +648,7 @@ describe("runWorkflow", () => {
         files,
         { concurrency: 2, signal: p.signal },
         async (file) => {
-          const result = await spawnAgent(p.ctx, agent, {
+          const result = await spawnAgent({ cwd: p.cwd }, agent, {
             prompt: `review ${file}`,
             cwd: p.cwd,
           }).wait();
@@ -717,7 +717,9 @@ describe("runWorkflow", () => {
     const h = harness();
     const agent = { name: "worker", description: "", systemPrompt: "" };
     const spawning = implementPhase(review, async (p, { files }) => {
-      const handle = spawnAgent(p.ctx, agent, { prompt: files.join(" ") });
+      const handle = spawnAgent({ cwd: p.cwd }, agent, {
+        prompt: files.join(" "),
+      });
       const result = await handle.wait();
       return { findings: [result.output] };
     });

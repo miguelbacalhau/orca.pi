@@ -1,18 +1,18 @@
 /**
  * Assertions for the public `spawnAgent` boundary. Most are compile-time:
  * `expectTypeOf` erases at runtime, and the sample calls live inside closures
- * that are never invoked, since `ctx` and `agent` are declaration-only, so the
+ * that are never invoked, since `parent` and `agent` are declaration-only, so the
  * real verdict there is delivered by `tsc --noEmit`. The last block is a runtime
  * test of what api.ts hands the runner, with the runner itself mocked out so
  * nothing is ever spawned.
  */
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { spawnAgent, sumUsage } from "../../../src/core/subagents/api.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
+  SpawnParent,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,
@@ -39,15 +39,15 @@ vi.mock("../../../src/core/subagents/runner.ts", () => ({
 const schema = Type.Object({ answer: Type.Number() });
 type Value = Static<typeof schema>;
 
-declare const ctx: ExtensionContext;
+declare const parent: SpawnParent;
 declare const agent: AgentDefinition;
 
 describe("spawnAgent types", () => {
   it("returns the structured handle and narrowed result only with a schema", () => {
     const structured = () =>
-      spawnAgent(ctx, agent, { prompt: "p", outputSchema: schema });
-    const bare = () => spawnAgent(ctx, agent, { prompt: "p" });
-    const bareWait = () => spawnAgent(ctx, agent, { prompt: "p" }).wait();
+      spawnAgent(parent, agent, { prompt: "p", outputSchema: schema });
+    const bare = () => spawnAgent(parent, agent, { prompt: "p" });
+    const bareWait = () => spawnAgent(parent, agent, { prompt: "p" }).wait();
 
     expectTypeOf(structured).returns.toEqualTypeOf<
       StructuredSubagentHandle<Value>
@@ -72,9 +72,9 @@ describe("spawnAgent types", () => {
 });
 
 describe("spawnAgent schema forwarding", () => {
-  const runtimeCtx = {
+  const runtimeParent: SpawnParent = {
     cwd: "/tmp/not-used-by-the-mocked-runner",
-  } as unknown as ExtensionContext;
+  };
   const runtimeAgent: AgentDefinition = {
     name: "forwarder",
     description: "checks what reaches the runner",
@@ -99,7 +99,7 @@ describe("spawnAgent schema forwarding", () => {
       },
     };
 
-    spawnAgent(runtimeCtx, runtimeAgent, opts);
+    spawnAgent(runtimeParent, runtimeAgent, opts);
 
     expect(reads).toBe(1);
     expect(runnerCalls).toHaveLength(1);

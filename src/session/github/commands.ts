@@ -27,6 +27,7 @@ import {
 import { confirm } from "../../core/modal/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
+import { spawnOptions } from "../agents/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
 import { type PullRequestContext, pullRequestContext } from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
@@ -582,7 +583,7 @@ async function runCreate(
       : `Drafting the pull request from ${context.map((c) => c.label).join(", ")}…`,
     "info",
   );
-  const handle = spawnAgent(ctx, prDrafterAgent, {
+  const handle = spawnAgent(spawnOptions(ctx), prDrafterAgent, {
     prompt: prDraftPrompt(base, branch, context),
     outputSchema: pullRequestDraftSchema,
   });

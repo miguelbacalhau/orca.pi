@@ -1,9 +1,9 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { runSubagent } from "./runner.ts";
 import type {
   AgentDefinition,
   SpawnOptions,
+  SpawnParent,
   StructuredSubagentHandle,
   SubagentHandle,
 } from "./types.ts";
@@ -30,6 +30,7 @@ export type {
   AgentMetadata,
   SpawnAttribution,
   SpawnOptions,
+  SpawnParent,
   SpawnScope,
   StructuredSubagentHandle,
   StructuredSubagentResult,
@@ -50,26 +51,17 @@ export {
   type TranscriptViewOptions,
 } from "./view.ts";
 
-/** The spawning session's id; a context without a session manager has none. */
-function sessionIdOf(ctx: ExtensionContext): string | undefined {
-  try {
-    return ctx.sessionManager?.getSessionId();
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Spawns a child pi process running `definition` on `opts.prompt` and returns a
  * handle to it.
  *
- * Model and thinking level resolve `opts` → `definition` → the parent session,
- * and are omitted entirely (letting the child use its own defaults) when no
- * source supplies them. The child runs in `opts.cwd`, but its output file and
- * sidecar default to the spawning session's `.pi/subagents/`. `storageRoot`
- * supplies an independent transcript directory.
- *
- * Works in every mode: it never touches `ctx.ui` and has no mode guard.
+ * Model and thinking level resolve `opts` → `definition` → `parent`, and are
+ * omitted entirely (letting the child use its own defaults) when no source
+ * supplies them. The child runs in `opts.cwd`, but its output file and
+ * sidecar default to `<parent.cwd>/.pi/subagents/`. `storageRoot` supplies an
+ * independent transcript directory. `parent` is plain data — a session hands
+ * over its own with `session/agents`' `spawnOptions(ctx)` — so this works in
+ * every mode and needs no UI.
  *
  * Every spawn is also a `LiveAgent` of the spawning session, with a live
  * transcript of the child's stream, for as long as `live.ts` retains it.
@@ -81,29 +73,27 @@ function sessionIdOf(ctx: ExtensionContext): string | undefined {
  * detail in `errorMessage` and the raw text still on `output`.
  */
 export function spawnAgent<T extends TSchema>(
-  ctx: ExtensionContext,
+  parent: SpawnParent,
   definition: AgentDefinition,
   opts: SpawnOptions & { outputSchema: T },
 ): StructuredSubagentHandle<Static<T>>;
 export function spawnAgent(
-  ctx: ExtensionContext,
+  parent: SpawnParent,
   definition: AgentDefinition,
   opts: SpawnOptions & { outputSchema?: undefined },
 ): SubagentHandle;
 export function spawnAgent(
-  ctx: ExtensionContext,
+  parent: SpawnParent,
   definition: AgentDefinition,
   opts: SpawnOptions & { outputSchema?: TSchema },
 ): SubagentHandle | StructuredSubagentHandle<unknown> {
   const base = {
     definition,
     opts,
-    parentCwd: ctx.cwd,
-    parentModel: ctx.model
-      ? `${ctx.model.provider}/${ctx.model.id}`
-      : undefined,
-    parentThinking: ctx.thinkingLevel,
-    sessionId: sessionIdOf(ctx),
+    parentCwd: parent.cwd,
+    parentModel: parent.model,
+    parentThinking: parent.thinking,
+    sessionId: parent.sessionId,
   };
   // Read the schema exactly once: `opts` is caller-supplied, so an accessor that
   // answers differently on a second read must not be able to return a structured
