@@ -233,9 +233,10 @@ cannot reconcile, start a new run rather than editing the frozen inputs.
 ## Themes
 
 `themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it, and says
-it is a dark theme. It tints message and tool boxes and draws tool output in a lighter gray
-than comments (`#9da5b4`) so the output stays readable on its box. Select it with `/settings`
-or `"theme": "onedark"` in `settings.json`.
+it is a dark theme. It tints message and tool boxes, draws tool output in a lighter gray than
+comments (`#9da5b4`) so the output stays readable on its box, and draws `muted` text in
+`#7f848e` rather than the comment gray so it still reads on a selected row. Select it with
+`/settings` or `"theme": "onedark"` in `settings.json`.
 
 It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`, `modeAgents`, and
 `modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
