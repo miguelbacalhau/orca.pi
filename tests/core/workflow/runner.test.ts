@@ -173,7 +173,7 @@ const review = declarePhase(
 const undeclared = declarePhase("Undeclared", Type.Object({}), Type.Object({}));
 
 const scopeImpl = implementPhase(scope, async (p, { base }) => {
-  const result = await p.pi.exec("git", ["diff", "--name-only", base], {
+  const result = await p.exec.exec("git", ["diff", "--name-only", base], {
     cwd: p.cwd,
     signal: p.signal,
   });
@@ -203,7 +203,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, { base: "main" });
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, { base: "main" });
 
     expect(run.id).toMatch(/^\d{8}-\d{6}-review-[0-9a-f]{6}$/);
     expect(run.journalFile).toBe(
@@ -290,7 +290,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, {}, { cwd: other });
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {}, { cwd: other });
 
     expect(await run.wait()).toEqual({
       status: "completed",
@@ -400,9 +400,8 @@ describe("runWorkflow", () => {
       });
 
       const run = runWorkflow(
-        h.pi,
-        h.ctx,
-        definition as Parameters<typeof runWorkflow>[2],
+        { cwd: h.ctx.cwd },
+        definition as Parameters<typeof runWorkflow>[1],
         args,
       );
 
@@ -450,7 +449,9 @@ describe("runWorkflow", () => {
       },
     });
 
-    expect(await runWorkflow(h.pi, h.ctx, definition, {}).wait()).toEqual({
+    expect(
+      await runWorkflow({ cwd: h.ctx.cwd }, definition, {}).wait(),
+    ).toEqual({
       status: "completed",
       value: {},
     });
@@ -474,7 +475,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {});
     const result = await run.wait();
 
     expect(result).toEqual({
@@ -517,7 +518,9 @@ describe("runWorkflow", () => {
       },
     });
 
-    expect(await runWorkflow(h.pi, h.ctx, definition, {}).wait()).toEqual({
+    expect(
+      await runWorkflow({ cwd: h.ctx.cwd }, definition, {}).wait(),
+    ).toEqual({
       status: "failed",
       error: "between phases",
     });
@@ -560,7 +563,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const failed = runWorkflow(h.pi, h.ctx, failing, {});
+    const failed = runWorkflow({ cwd: h.ctx.cwd }, failing, {});
     expect(await failed.wait()).toEqual({
       status: "failed",
       error: 'gate "typecheck" failed: TS2322',
@@ -574,7 +577,7 @@ describe("runWorkflow", () => {
       detail: "TS2322",
     });
 
-    expect(await runWorkflow(h.pi, h.ctx, catching, {}).wait()).toEqual({
+    expect(await runWorkflow({ cwd: h.ctx.cwd }, catching, {}).wait()).toEqual({
       status: "completed",
       value: { retried: true },
     });
@@ -606,7 +609,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {});
     await vi.waitFor(() => expect(signalSeen).toBeDefined());
     expect(await raceSettled(run.wait())).toBe("pending");
     run.kill();
@@ -672,7 +675,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {});
     await vi.waitFor(() => expect(spawnedChildren).toHaveLength(2));
 
     // Two in flight (the batch's concurrency), attributed and journaled.
@@ -734,7 +737,7 @@ describe("runWorkflow", () => {
       },
     });
 
-    const run = runWorkflow(h.pi, h.ctx, definition, {});
+    const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {});
     await vi.waitFor(() => expect(spawnedChildren).toHaveLength(1));
     spawnedChildren[0]?.finish("looks fine");
 
@@ -768,7 +771,7 @@ describe("explicit workflow storage and durable launch linkage", () => {
         return null;
       },
     });
-    const handle = runWorkflow(h.pi, h.ctx, definition, null, {
+    const handle = runWorkflow({ cwd: h.ctx.cwd }, definition, null, {
       storageRoot,
       onAllocated: (paths) => {
         expect(path.dirname(paths.journalFile)).toBe(storageRoot);
@@ -802,7 +805,7 @@ describe("explicit workflow storage and durable launch linkage", () => {
       },
     });
     expect(() =>
-      runWorkflow(h.pi, h.ctx, definition, null, {
+      runWorkflow({ cwd: h.ctx.cwd }, definition, null, {
         storageRoot: makeTempDir(),
         onAllocated: () => {
           throw new Error("link failure");

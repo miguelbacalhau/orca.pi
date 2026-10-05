@@ -60,7 +60,7 @@ describe("run worktree naming", () => {
     // A workflow context that runs every step once, without a journal, so the
     // executor's arrival logic is exercised directly.
     const wf = {
-      pi: f.pi,
+      exec: f.pi,
       signal: new AbortController().signal,
       step: async (
         _definition: unknown,
@@ -872,7 +872,7 @@ describe("worktree provisioning", () => {
     cleanups.push(f.bare.cleanup);
     provisioned(f, "echo out > leftover.txt");
     const wf = {
-      pi: f.pi,
+      exec: f.pi,
       signal: new AbortController().signal,
       step: async (
         _definition: unknown,

@@ -25,7 +25,7 @@ export const reviewWorkflow = defineWorkflow({
     const scoped = await wf.phase(scopeImpl, args);
     const found = await wf.phase(reviewImpl, scoped);
     await wf.gate("typecheck", async () => {
-      const result = await wf.pi.exec("bun", ["run", "typecheck"], {
+      const result = await wf.exec.exec("bun", ["run", "typecheck"], {
         cwd: wf.cwd,
         signal: wf.signal,
       });
@@ -51,7 +51,7 @@ export default function workflowDemoExtension(pi: ExtensionAPI): void {
       ctx: ExtensionCommandContext,
     ): Promise<void> => {
       const base = args.trim() === "" ? "main" : args.trim();
-      const run = runWorkflow(pi, ctx, reviewWorkflow, { base });
+      const run = runWorkflow({ cwd: ctx.cwd }, reviewWorkflow, { base });
       watchRun(ctx, run, reviewWorkflow.name);
     },
   });

@@ -21,6 +21,7 @@ import {
   implementPhase,
   readJournal,
   runWorkflow,
+  type WorkflowContext,
   type WorkflowHandle,
 } from "../../core/workflow/api.ts";
 import { reserveUnoccupiedTarget } from "../../core/worktree/api.ts";
@@ -55,7 +56,7 @@ import {
   resolveBlocker,
   saveResolution,
 } from "./resolution.ts";
-import { Runtime, validateModels } from "./runtime.ts";
+import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import {
   acquireRunOwner,
@@ -277,11 +278,11 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
     args: Type.Null(),
     result: reportSchema,
     phases,
-    async run(wf) {
+    async run(wf: WorkflowContext<OrcaHost>) {
       const runtime = new Runtime(
         wf,
         manifest,
-        deps.agent ?? stageRunner(wf.ctx),
+        deps.agent ?? stageRunner(wf.host.ctx),
       );
       const specFile = path.join(manifest.directory, "spec.json");
       if (fs.existsSync(specFile)) {
@@ -363,7 +364,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
       };
       try {
         const snapshot = await runPhase(0, async () => {
-          await (deps.preflight ?? validateModels)(wf.ctx, manifest);
+          await (deps.preflight ?? validateModels)(wf.host.ctx, manifest);
           const cwd = await runtime.snapshot("base", manifest.baseCommit);
           const seen = new Set<string>();
           for (const [stage, model] of Object.entries(
@@ -585,15 +586,15 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               digest(contract),
               async () => {
                 const approved = await approveDocument(
-                  wf.pi,
-                  wf.ctx,
+                  wf.host.pi,
+                  wf.host.ctx,
                   "Approve feature breakdown",
                   renderSpec(contract),
                   { signal: wf.signal },
                 );
                 wf.signal.throwIfAborted();
                 if (approved) return "";
-                const input = await wf.ctx.ui.input(
+                const input = await wf.host.ctx.ui.input(
                   "Feedback within the approved brief (empty stops execution)",
                   "Revise interfaces, ownership, or decomposition",
                   { signal: wf.signal },
@@ -1123,14 +1124,19 @@ export class OrcaController {
       }
       if (options.resolution) saveResolution(manifest, options.resolution);
       event(manifest.directory, "owner", { token: owner.token });
-      handle = runWorkflow(this.pi, ctx, workflow(manifest, this.deps), null, {
-        cwd: manifest.repository,
-        storageRoot: path.join(manifest.directory, "workflow"),
-        previousJournal,
-        onAllocated: (paths) => event(manifest.directory, "workflow", paths),
-        onLineage: (lineage) =>
-          event(manifest.directory, "workflow-lineage", lineage),
-      });
+      handle = runWorkflow(
+        { cwd: ctx.cwd, host: { pi: this.pi, ctx } },
+        workflow(manifest, this.deps),
+        null,
+        {
+          cwd: manifest.repository,
+          storageRoot: path.join(manifest.directory, "workflow"),
+          previousJournal,
+          onAllocated: (paths) => event(manifest.directory, "workflow", paths),
+          onLineage: (lineage) =>
+            event(manifest.directory, "workflow-lineage", lineage),
+        },
+      );
     } catch (error) {
       access.release();
       owner.release();

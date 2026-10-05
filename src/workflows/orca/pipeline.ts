@@ -341,7 +341,7 @@ export async function reviewAndCommit(
         },
         async () => {
           const checks = await runtime.commands(
-            runtime.wf.pi,
+            runtime.wf.exec,
             cwd,
             item.acceptance,
             `${key}-acceptance-${round}`,
@@ -622,7 +622,7 @@ export async function publish(
       { cwd, current, target },
       async (p) => {
         p.intent({ cwd, current, target });
-        const merged = await runtime.wf.pi.exec(
+        const merged = await runtime.wf.exec.exec(
           "git",
           ["merge", "--no-commit", "--no-ff", current],
           { cwd },

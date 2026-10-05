@@ -216,7 +216,7 @@ describe("workflow lineage", () => {
   it("cancels before body/gate startup", async () => {
     const body = vi.fn(async () => ({}));
     const h = setup(body);
-    const handle = runWorkflow(h.pi, h.ctx, h.definition, {});
+    const handle = runWorkflow({ cwd: h.ctx.cwd }, h.definition, {});
     handle.kill();
     expect((await handle.wait()).status).toBe("aborted");
     await handle.drain();
@@ -228,12 +228,11 @@ describe("workflow lineage", () => {
       await wf.step(definition, { n: 1 }, calls);
       return {};
     });
-    const first = runWorkflow(h.pi, h.ctx, h.definition, {});
+    const first = runWorkflow({ cwd: h.ctx.cwd }, h.definition, {});
     await first.wait();
     await first.drain();
     const second = runWorkflow(
-      h.pi,
-      h.ctx,
+      { cwd: h.ctx.cwd },
       h.definition,
       {},
       { previousJournal: first.journalFile },
@@ -241,8 +240,7 @@ describe("workflow lineage", () => {
     await second.wait();
     await second.drain();
     const third = runWorkflow(
-      h.pi,
-      h.ctx,
+      { cwd: h.ctx.cwd },
       h.definition,
       {},
       { previousJournal: first.journalFile },
@@ -271,13 +269,12 @@ describe("workflow lineage", () => {
       });
       return {};
     });
-    const first = runWorkflow(h.pi, h.ctx, h.definition, {});
+    const first = runWorkflow({ cwd: h.ctx.cwd }, h.definition, {});
     await ready;
     first.kill();
     await first.wait();
     const competing = runWorkflow(
-      h.pi,
-      h.ctx,
+      { cwd: h.ctx.cwd },
       h.definition,
       {},
       { previousJournal: first.journalFile },
@@ -298,8 +295,7 @@ describe("workflow lineage", () => {
       ),
     ).toHaveLength(0);
     const resumed = runWorkflow(
-      h.pi,
-      h.ctx,
+      { cwd: h.ctx.cwd },
       h.definition,
       {},
       { previousJournal: first.journalFile },
@@ -321,8 +317,7 @@ it("closed phase scopes reject later step calls", async () => {
     output: Type.Object({}),
   };
   const handle = runWorkflow(
-    {} as ExtensionAPI,
-    { cwd } as ExtensionContext,
+    { cwd },
     {
       name: "late",
       description: "",

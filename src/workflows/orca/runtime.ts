@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
 import { type Exec, ManualRecovery } from "../../core/execution/api.ts";
 import {
@@ -15,6 +18,12 @@ import { integrationGit } from "../../core/worktree/api.ts";
 import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
+
+/** What an Orca run's body gets as `wf.host`: the session that started it, for its dialogs and spawns. */
+export interface OrcaHost {
+  pi: ExtensionAPI;
+  ctx: ExtensionContext;
+}
 
 export async function validateModels(
   ctx: ExtensionContext,
@@ -52,11 +61,11 @@ export class Runtime {
     );
   }
   constructor(
-    readonly wf: WorkflowContext,
+    readonly wf: WorkflowContext<OrcaHost>,
     readonly manifest: Manifest,
     readonly agent: StageRunner,
   ) {
-    this.git = integrationGit(wf.pi, manifest.repository);
+    this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
   }
   async stage<T extends TSchema>(
@@ -194,7 +203,7 @@ export class Runtime {
    */
   async provision(key: string, cwd: string, arrival: Arrival): Promise<void> {
     const result = await provisionWorktree(
-      this.wf.pi,
+      this.wf.exec,
       this.manifest.root,
       cwd,
       arrival,
@@ -249,7 +258,7 @@ export class Runtime {
     try {
       return await body();
     } finally {
-      await placeSecrets(this.wf.pi, this.manifest.root, cwd).catch(
+      await placeSecrets(this.wf.exec, this.manifest.root, cwd).catch(
         (error: unknown) =>
           event(this.manifest.directory, "cleanup-error", {
             cwd,
@@ -447,7 +456,7 @@ export class Runtime {
         await this.setup(cwd, key);
         let evidence: Static<typeof schema>;
         try {
-          evidence = await this.commands(this.wf.pi, cwd, commands, key);
+          evidence = await this.commands(this.wf.exec, cwd, commands, key);
         } finally {
           await this.cleanup(cwd, key);
         }

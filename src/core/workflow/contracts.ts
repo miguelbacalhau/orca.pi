@@ -38,9 +38,13 @@ export function implementPhase<In extends TSchema, Out extends TSchema>(
  * An identity with inference: ties `run`'s `args` parameter to the `args`
  * schema and its return value to the `result` schema.
  */
-export function defineWorkflow<Args extends TSchema, Result extends TSchema>(
-  definition: WorkflowDefinition<Args, Result>,
-): WorkflowDefinition<Args, Result> {
+export function defineWorkflow<
+  Args extends TSchema,
+  Result extends TSchema,
+  Host = undefined,
+>(
+  definition: WorkflowDefinition<Args, Result, Host>,
+): WorkflowDefinition<Args, Result, Host> {
   return definition;
 }
 

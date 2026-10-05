@@ -6,20 +6,23 @@
  * `declarePhase` and implemented in any file with `implementPhase`; the
  * workflow file passes implementations to `wf.phase` in whatever order and
  * under whatever conditionals plain TypeScript allows. Phase code calls the
- * core APIs directly (`spawnAgent`, `pi.exec`, `commit`, `merge`,
- * `addWorktree`). Context exec methods register owned subprocesses and carry
+ * core APIs directly (`spawnAgent`, `commit`, `merge`, `addWorktree`), handing
+ * them `wf.exec` or `p.exec`: those register owned subprocesses and carry
  * cancellation; arbitrary callback code remains cooperative. Spawns inherit
  * the workflow or step scope, so cancellation terminates them and drain waits
  * for their exit. Checkpointed steps add durable intent and explicit recovery.
  *
  * Nothing is registered or discovered: a workflow runs because the user's own
  * extension code registered a command (or a tool) that imports it and calls
- * `runWorkflow`. Each run leaves `<id>.jsonl` (the journal) and `<id>.json`
- * (the sidecar) under `<ctx.cwd>/.pi/workflows/`, or `opts.storageRoot`.
+ * `runWorkflow({ cwd, host }, …)`. `host` is opaque to the runner and reaches
+ * the body as `wf.host`: a workflow that asks the user things gets its
+ * session from there. Each run leaves `<id>.jsonl` (the journal) and
+ * `<id>.json` (the sidecar) under `<cwd>/.pi/workflows/`, or
+ * `opts.storageRoot`.
  * `onAllocated` and `onLineage` let an owner link both identities durably before
  * execution effects. Working directory and journal storage are independent.
  *
- * The runner is silent: it never touches `ctx.ui`, so by default a run prints
+ * The runner is silent: it never touches a UI, so by default a run prints
  * nothing to the chat, the status line, or anywhere else. `wf.log` and
  * `p.log` write to the journal only. Every workflow implements its own
  * logging surface, in the command or tool that starts it: tail the journal
@@ -79,6 +82,7 @@ export type {
   RunWorkflowOptions,
   WorkflowContext,
   WorkflowDefinition,
+  WorkflowEnvironment,
   WorkflowHandle,
   WorkflowMetadata,
   WorkflowResult,

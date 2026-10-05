@@ -1,9 +1,5 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
-import type { ExecutionScope } from "../execution/api.ts";
+import type { Exec, ExecutionScope } from "../execution/api.ts";
 import type { Lineage } from "./checkpoint-store.ts";
 import type { Checkpoint, StepRunner } from "./checkpoints.ts";
 
@@ -25,15 +21,15 @@ export interface PhaseImplementation<In extends TSchema, Out extends TSchema> {
   run(p: PhaseContext, input: Static<In>): Promise<Static<Out>>;
 }
 
-/** What a phase body gets: the run's identity, pi, and the run's abort signal. */
+/** What a phase body gets: the run's identity, an owned exec, and the run's abort signal. */
 export interface PhaseContext {
   readonly scope: ExecutionScope;
   step: StepRunner;
   readonly runId: string;
   /** The phase's title. */
   readonly phase: string;
-  readonly pi: ExtensionAPI;
-  readonly ctx: ExtensionContext;
+  /** Runs a process owned by this phase: cancelled with it, drained before it ends. */
+  readonly exec: Exec;
   /** The run's working directory; pass it to whatever the phase calls. */
   readonly cwd: string;
   /** Aborted by `WorkflowHandle.kill()`; pass it to `pi.exec` and `batch`. */
@@ -42,13 +38,22 @@ export interface PhaseContext {
   log(message: string): void;
 }
 
-/** What a workflow body gets: sequential phases, gates, and the run's identity. */
-export interface WorkflowContext {
+/**
+ * What a workflow body gets: sequential phases, gates, the run's identity,
+ * an owned exec, and the `host` its starter passed to `runWorkflow`.
+ */
+export interface WorkflowContext<Host = undefined> {
   readonly scope: ExecutionScope;
   step: StepRunner;
   readonly runId: string;
-  readonly pi: ExtensionAPI;
-  readonly ctx: ExtensionContext;
+  /** Runs a process owned by the run: cancelled with it, drained before it ends. */
+  readonly exec: Exec;
+  /**
+   * Whatever the code that started the run handed over — a session's `pi`
+   * and `ctx`, for a workflow that asks the user things. The runner passes it
+   * through without looking at it.
+   */
+  readonly host: Host;
   readonly cwd: string;
   readonly signal: AbortSignal;
   /**
@@ -73,6 +78,7 @@ export type GateVerdict = { ok: true } | { ok: false; detail: string };
 export interface WorkflowDefinition<
   Args extends TSchema,
   Result extends TSchema,
+  Host = undefined,
 > {
   readonly name: string;
   readonly description: string;
@@ -80,8 +86,17 @@ export interface WorkflowDefinition<
   readonly result: Result;
   /** Every contract `run` may pass to `wf.phase`; the journal header lists them up front. */
   readonly phases: readonly PhaseContract<TSchema, TSchema>[];
-  run(wf: WorkflowContext, args: Static<Args>): Promise<Static<Result>>;
+  run(wf: WorkflowContext<Host>, args: Static<Args>): Promise<Static<Result>>;
 }
+
+/**
+ * Where a run starts from: a directory, and the opaque value its body gets
+ * as `wf.host`, which a workflow without one leaves out.
+ */
+export type WorkflowEnvironment<Host = undefined> = {
+  /** The starter's directory: the default working directory and journal home. */
+  cwd: string;
+} & (undefined extends Host ? { host?: Host } : { host: Host });
 
 export interface RunWorkflowOptions {
   /** Journal directory independent of the working directory. */
@@ -92,7 +107,7 @@ export interface RunWorkflowOptions {
     journalFile: string;
     metadataFile: string;
   }): void;
-  /** The run's working directory; defaults to `ctx.cwd`. */
+  /** The run's working directory; defaults to the environment's `cwd`. */
   cwd?: string;
   /** Synchronous durable linkage before acquiring lineage ownership. */
   onLineage?(lineage: { id: string; directory: string }): void;

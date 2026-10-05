@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import {
   acquireOwnership,
@@ -33,6 +29,7 @@ import type {
   RunWorkflowOptions,
   WorkflowContext,
   WorkflowDefinition,
+  WorkflowEnvironment,
   WorkflowHandle,
   WorkflowMetadata,
   WorkflowResult,
@@ -50,7 +47,7 @@ interface Killable {
 /**
  * Starts `definition` on `args` and returns a handle to the run.
  *
- * Synchronous: it allocates the id and files under `<ctx.cwd>/.pi/workflows/`,
+ * Synchronous: it allocates the id and files under `<env.cwd>/.pi/workflows/`,
  * validates `args`, starts `run` on the microtask queue, and returns. The
  * handle's `wait()` never rejects: a thrown error inside `run` (a validation
  * failure and `GateFailed` included) settles `failed` with the message and the
@@ -61,19 +58,26 @@ interface Killable {
  * phase body runs inside a spawn scope, so every `spawnAgent` made inside it
  * is journaled as an `agent` line and killed by `kill()`.
  *
- * Never touches `ctx.ui`: the journal and the sidecar are the only output.
- * The caller owns whatever surface shows the run to the user.
+ * Never touches a UI: the journal and the sidecar are the only output, and
+ * the caller owns whatever surface shows the run to the user. `env.host` is
+ * handed to the body as `wf.host` untouched, so a workflow that needs a
+ * session (to ask the user something) gets it from its starter, not from
+ * the runner. `wf.exec` and `p.exec` run owned processes, which is why the
+ * runner takes no exec of its own.
  */
-export function runWorkflow<Args extends TSchema, Result extends TSchema>(
-  pi: ExtensionAPI,
-  ctx: ExtensionContext,
-  definition: WorkflowDefinition<Args, Result>,
+export function runWorkflow<
+  Args extends TSchema,
+  Result extends TSchema,
+  Host = undefined,
+>(
+  env: WorkflowEnvironment<Host>,
+  definition: WorkflowDefinition<Args, Result, Host>,
   args: Static<Args>,
   opts: RunWorkflowOptions = {},
 ): WorkflowHandle<Static<Result>> {
-  const cwd = opts.cwd ?? ctx.cwd;
+  const cwd = opts.cwd ?? env.cwd;
   const { id, journalFile, metadataFile } = createRunPaths(
-    opts.storageRoot ?? workflowsDir(ctx.cwd),
+    opts.storageRoot ?? workflowsDir(env.cwd),
     definition.name,
   );
   opts.onAllocated?.({ id, journalFile, metadataFile });
@@ -99,11 +103,6 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
   }
   const execution = new ExecutionScope(opts.signal);
   const { signal } = execution;
-  const ownedPi = new Proxy(pi, {
-    get(target, key) {
-      return key === "exec" ? scopedExec(execution) : Reflect.get(target, key);
-    },
-  });
   const phases = definition.phases.map((contract) => contract.title);
 
   const meta: WorkflowMetadata = {
@@ -216,14 +215,7 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
       },
       runId: id,
       phase: title,
-      pi: new Proxy(pi, {
-        get(target, key) {
-          return key === "exec"
-            ? scopedExec(phaseExecution)
-            : Reflect.get(target, key);
-        },
-      }),
-      ctx,
+      exec: { exec: scopedExec(phaseExecution) },
       cwd,
       signal,
       log: (message) =>
@@ -322,12 +314,12 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
       startupError = error;
     }
   }
-  const wf: WorkflowContext = {
+  const wf: WorkflowContext<Host> = {
     scope: execution,
     step,
     runId: id,
-    pi: ownedPi,
-    ctx,
+    exec: { exec: scopedExec(execution) },
+    host: env.host as Host,
     cwd,
     signal,
     phase: (impl, input) =>

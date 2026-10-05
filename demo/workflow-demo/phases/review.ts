@@ -1,6 +1,5 @@
 import { spawnAgent } from "../../../src/core/subagents/api.ts";
 import { batch, implementPhase } from "../../../src/core/workflow/api.ts";
-import { spawnOptions } from "../../../src/session/agents/api.ts";
 import { fileReviewer } from "../agent.ts";
 import { review, reviewOutputSchema } from "../contracts.ts";
 
@@ -20,7 +19,7 @@ export default implementPhase(review, async (p, { files }) => {
     files,
     { concurrency: CONCURRENCY, signal: p.signal },
     async (file) => {
-      const result = await spawnAgent(spawnOptions(p.ctx), fileReviewer, {
+      const result = await spawnAgent({ cwd: p.cwd }, fileReviewer, {
         prompt: `Review the file ${file} and report your findings.`,
         cwd: p.cwd,
         outputSchema: reviewOutputSchema,

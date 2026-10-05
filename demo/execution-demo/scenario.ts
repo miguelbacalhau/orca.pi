@@ -2,10 +2,6 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
   fileIntegrationStore,
@@ -20,7 +16,7 @@ import {
 } from "../../src/core/workflow/api.ts";
 
 /** Deterministic scratch-repository walkthrough; no model calls or project mutations. */
-export async function runExecutionDemo(pi: ExtensionAPI): Promise<{
+export async function runExecutionDemo(): Promise<{
   reusedSteps: number;
   verificationRuns: number;
   reconciledPublication: boolean;
@@ -193,16 +189,14 @@ export async function runExecutionDemo(pi: ExtensionAPI): Promise<{
         return {};
       },
     });
-    const ctx = { cwd: root } as ExtensionContext;
-    const first = runWorkflow(pi, ctx, workflow, {});
+    const first = runWorkflow({ cwd: root }, workflow, {});
     handles.push(first);
     const firstResult = await first.wait();
     await first.drain();
     if (firstResult.status !== "failed")
       throw new Error("expected injected interruption");
     const second = runWorkflow(
-      pi,
-      ctx,
+      { cwd: root },
       workflow,
       {},
       { previousJournal: first.journalFile },

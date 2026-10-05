@@ -14,7 +14,7 @@ const MAX_FILES = 4;
  */
 export default implementPhase(scope, async (p, { base }) => {
   const exec = (args: string[]) =>
-    p.pi.exec("git", args, { cwd: p.cwd, signal: p.signal });
+    p.exec.exec("git", args, { cwd: p.cwd, signal: p.signal });
 
   let listing = await exec(["diff", "--name-only", `${base}...HEAD`]);
   if (listing.code === 0 && listing.stdout.trim() === "") {
