@@ -44,7 +44,7 @@ export async function openMenu(
     );
   }
   validateDefinition(def);
-  const filePath = settingsFile(ctx, def);
+  const filePath = settingsFile(ctx.cwd, def);
   // The component renders what it is handed verbatim, so it gets the complete
   // effective-value map — never the raw stored record, which may miss keys or
   // hold values the declaration has since dropped.
@@ -71,9 +71,9 @@ export async function openMenu(
   }
 }
 
-/** Where `def`'s settings live for this session: its own directory or the cwd's. */
-function settingsFile(ctx: ExtensionContext, def: MenuDefinition): string {
-  return settingsFilePath(ctx.cwd, def.file, def.directory);
+/** Where `def`'s settings live for `cwd`: its own directory or the cwd's. */
+function settingsFile(cwd: string, def: MenuDefinition): string {
+  return settingsFilePath(cwd, def.file, def.directory);
 }
 
 /** The declared property for `key`, or a throw naming the unknown key. */
@@ -103,12 +103,12 @@ function fileProperty(def: MenuDefinition, key: string): MenuProperty {
  * declared option. Works in every mode; no TUI needed.
  */
 export function getSetting(
-  ctx: ExtensionContext,
+  cwd: string,
   def: MenuDefinition,
   key: string,
 ): string {
   const prop = fileProperty(def, key);
-  return effectiveValue(prop, readSettings(settingsFile(ctx, def)));
+  return effectiveValue(prop, readSettings(settingsFile(cwd, def)));
 }
 
 /**
@@ -118,12 +118,12 @@ export function getSetting(
  * default. Throws on an undeclared or external key. Works in every mode; no TUI needed.
  */
 export function storedSetting(
-  ctx: ExtensionContext,
+  cwd: string,
   def: MenuDefinition,
   key: string,
 ): string | undefined {
   fileProperty(def, key);
-  const stored = readSettings(settingsFile(ctx, def));
+  const stored = readSettings(settingsFile(cwd, def));
   return Object.hasOwn(stored, key) ? stored[key] : undefined;
 }
 
@@ -133,7 +133,7 @@ export function storedSetting(
  * propagates any fs failure to its caller. Works in every mode; no TUI needed.
  */
 export function setSetting(
-  ctx: ExtensionContext,
+  cwd: string,
   def: MenuDefinition,
   key: string,
   value: string,
@@ -142,5 +142,5 @@ export function setSetting(
   if (!prop.options.some((option) => option.value === value)) {
     throw new Error(`value "${value}" is not a declared option of "${key}"`);
   }
-  writeSetting(settingsFile(ctx, def), key, value);
+  writeSetting(settingsFile(cwd, def), key, value);
 }

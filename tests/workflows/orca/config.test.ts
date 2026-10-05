@@ -141,11 +141,11 @@ describe("resolveModels", () => {
     const b = ctx(path.join(r.root, "other-worktree"));
     const def = configDefinition(a, r);
     expect(def.directory).toBe(path.join(r.root, ".orca", "configs"));
-    setSetting(a, def, "default.model", "fake/other");
-    setSetting(a, def, "default.thinking", "high");
-    setSetting(a, def, "review.model", "fake/model");
-    setSetting(a, def, "review.thinking", "inherit");
-    setSetting(a, def, "verify.thinking", "low");
+    setSetting(a.cwd, def, "default.model", "fake/other");
+    setSetting(a.cwd, def, "default.thinking", "high");
+    setSetting(a.cwd, def, "review.model", "fake/model");
+    setSetting(a.cwd, def, "review.thinking", "inherit");
+    setSetting(a.cwd, def, "verify.thinking", "low");
 
     const resolved = resolveModels(b, r);
 
@@ -169,7 +169,7 @@ describe("resolveModels", () => {
     const r = repo();
     const a = ctx(r.worktree);
     const def = configDefinition(a, r);
-    setSetting(a, def, "default.model", "fake/other");
+    setSetting(a.cwd, def, "default.model", "fake/other");
 
     const inherited = resolveModels(a, r);
     expect(inherited.tools.doctor).toEqual({
@@ -179,8 +179,8 @@ describe("resolveModels", () => {
     // Never part of the run contract's stage table.
     expect(Object.keys(inherited.models)).toEqual([...stages]);
 
-    setSetting(a, def, "doctor.model", "fake/model");
-    setSetting(a, def, "doctor.thinking", "high");
+    setSetting(a.cwd, def, "doctor.model", "fake/model");
+    setSetting(a.cwd, def, "doctor.thinking", "high");
     expect(resolveModels(a, r).tools.doctor).toEqual({
       model: "fake/model",
       thinking: "high",
@@ -196,8 +196,8 @@ describe("resolveModels", () => {
       ],
     });
     const def = configDefinition(wide, r);
-    setSetting(wide, def, "implement.model", "gone/model");
-    setSetting(wide, def, "default.model", "fake/model");
+    setSetting(wide.cwd, def, "implement.model", "gone/model");
+    setSetting(wide.cwd, def, "default.model", "fake/model");
 
     const resolved = resolveModels(ctx(r.worktree), r);
 
@@ -216,8 +216,8 @@ describe("resolveModels", () => {
       ],
     });
     const def = configDefinition(wide, r);
-    setSetting(wide, def, "default.model", "gone/model");
-    setSetting(wide, def, "plan.model", "inherit");
+    setSetting(wide.cwd, def, "default.model", "gone/model");
+    setSetting(wide.cwd, def, "plan.model", "inherit");
     fs.writeFileSync(
       path.join(configDirectory(r), "orca.json"),
       JSON.stringify({ ...stored(r), "plan.thinking": "deep" }),

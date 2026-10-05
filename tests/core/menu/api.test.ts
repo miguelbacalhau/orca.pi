@@ -314,10 +314,10 @@ describe("custom directory", () => {
     const a = plainCtx(path.join(tmp, "worktree-a"));
     const b = plainCtx(path.join(tmp, "worktree-b"));
 
-    setSetting(a, shared.def, "sound", "off");
+    setSetting(a.cwd, shared.def, "sound", "off");
 
-    expect(getSetting(b, shared.def, "sound")).toBe("off");
-    expect(storedSetting(b, shared.def, "sound")).toBe("off");
+    expect(getSetting(b.cwd, shared.def, "sound")).toBe("off");
+    expect(storedSetting(b.cwd, shared.def, "sound")).toBe("off");
     expect(fs.existsSync(path.join(tmp, "worktree-a"))).toBe(false);
     expect(fs.existsSync(path.join(tmp, "worktree-b"))).toBe(false);
   });
@@ -327,12 +327,12 @@ describe("storedSetting", () => {
   it("returns undefined with no settings file and for an unset key", () => {
     const cwd = makeTempDir();
 
-    expect(storedSetting(plainCtx(cwd), def, "color")).toBeUndefined();
+    expect(storedSetting(cwd, def, "color")).toBeUndefined();
 
     seedSettings(cwd, '{"sound":"off"}');
 
-    expect(storedSetting(plainCtx(cwd), def, "color")).toBeUndefined();
-    expect(storedSetting(plainCtx(cwd), def, "sound")).toBe("off");
+    expect(storedSetting(cwd, def, "color")).toBeUndefined();
+    expect(storedSetting(cwd, def, "sound")).toBe("off");
   });
 
   it("returns a stored value that is no longer a declared option", () => {
@@ -340,8 +340,8 @@ describe("storedSetting", () => {
     seedSettings(cwd, '{"color":"chartreuse"}');
 
     // The pair is what lets a caller tell a stale value from a real default.
-    expect(storedSetting(plainCtx(cwd), def, "color")).toBe("chartreuse");
-    expect(getSetting(plainCtx(cwd), def, "color")).toBe("red");
+    expect(storedSetting(cwd, def, "color")).toBe("chartreuse");
+    expect(getSetting(cwd, def, "color")).toBe("red");
   });
 });
 
@@ -390,22 +390,24 @@ describe("getSetting", () => {
     const cwd = makeTempDir();
     const ctx = plainCtx(cwd);
     // Without a settings file, and without a TUI, the declared defaults.
-    expect(getSetting(ctx, def, "color")).toBe("red");
-    expect(getSetting(ctx, def, "sound")).toBe("on");
+    expect(getSetting(ctx.cwd, def, "color")).toBe("red");
+    expect(getSetting(ctx.cwd, def, "sound")).toBe("on");
 
     seedSettings(cwd, '{"color":"blue"}');
 
-    expect(getSetting(ctx, def, "color")).toBe("blue");
+    expect(getSetting(ctx.cwd, def, "color")).toBe("blue");
   });
 
   it("throws on an undeclared key in getSetting, storedSetting, and setSetting", () => {
     const cwd = makeTempDir();
     const ctx = plainCtx(cwd);
-    expect(() => getSetting(ctx, def, "nope")).toThrow(/unknown setting key/);
-    expect(() => storedSetting(ctx, def, "nope")).toThrow(
+    expect(() => getSetting(ctx.cwd, def, "nope")).toThrow(
       /unknown setting key/,
     );
-    expect(() => setSetting(ctx, def, "nope", "red")).toThrow(
+    expect(() => storedSetting(ctx.cwd, def, "nope")).toThrow(
+      /unknown setting key/,
+    );
+    expect(() => setSetting(ctx.cwd, def, "nope", "red")).toThrow(
       /unknown setting key/,
     );
     expect(storedSettings(cwd)).toBeUndefined();
@@ -417,16 +419,16 @@ describe("setSetting", () => {
     const cwd = makeTempDir();
     const ctx = plainCtx(cwd);
 
-    setSetting(ctx, def, "color", "blue");
+    setSetting(ctx.cwd, def, "color", "blue");
 
-    expect(getSetting(ctx, def, "color")).toBe("blue");
+    expect(getSetting(ctx.cwd, def, "color")).toBe("blue");
     expect(storedSettings(cwd)).toEqual({ color: "blue" });
   });
 
   it("throws on a value that is not a declared option", () => {
     const cwd = makeTempDir();
 
-    expect(() => setSetting(plainCtx(cwd), def, "color", "mauve")).toThrow(
+    expect(() => setSetting(cwd, def, "color", "mauve")).toThrow(
       /not a declared option/,
     );
     expect(storedSettings(cwd)).toBeUndefined();
@@ -471,8 +473,10 @@ describe("external properties", () => {
     const ctx = plainCtx(makeTempDir());
     const definition = external([]);
     const refusal = 'setting "sound" is external';
-    expect(() => getSetting(ctx, definition, "sound")).toThrow(refusal);
-    expect(() => storedSetting(ctx, definition, "sound")).toThrow(refusal);
-    expect(() => setSetting(ctx, definition, "sound", "on")).toThrow(refusal);
+    expect(() => getSetting(ctx.cwd, definition, "sound")).toThrow(refusal);
+    expect(() => storedSetting(ctx.cwd, definition, "sound")).toThrow(refusal);
+    expect(() => setSetting(ctx.cwd, definition, "sound", "on")).toThrow(
+      refusal,
+    );
   });
 });

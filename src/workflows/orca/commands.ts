@@ -549,9 +549,9 @@ export function createOrcaCommand(
                 `unknown thinking level "${thinking}"; expected ${target === "default" ? SESSION : INHERIT} or one of ${thinkingLevels.join(", ")}`,
               );
             for (const row of keys) {
-              setSetting(ctx, def, row.model, model);
+              setSetting(ctx.cwd, def, row.model, model);
               if (thinking !== undefined)
-                setSetting(ctx, def, row.thinking, thinking);
+                setSetting(ctx.cwd, def, row.thinking, thinking);
             }
           }
           ctx.ui.notify(renderModels(resolveModels(ctx, repo)), "info");

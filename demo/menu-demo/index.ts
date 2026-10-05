@@ -77,7 +77,7 @@ function errorMessage(error: unknown): string {
 /** "sound=off theme=system" — every declared key read back via `getSetting`. */
 function currentValues(ctx: ExtensionCommandContext): string {
   return DEMO_MENU.properties
-    .map((prop) => `${prop.key}=${getSetting(ctx, DEMO_MENU, prop.key)}`)
+    .map((prop) => `${prop.key}=${getSetting(ctx.cwd, DEMO_MENU, prop.key)}`)
     .join(" ");
 }
 
@@ -126,10 +126,10 @@ export default function menuDemoExtension(pi: ExtensionAPI): void {
 
         // 4 — UI-free round-trip: flip the boolean and read it straight back.
         const flipped =
-          getSetting(ctx, DEMO_MENU, "sound") === "on" ? "off" : "on";
-        setSetting(ctx, DEMO_MENU, "sound", flipped);
+          getSetting(ctx.cwd, DEMO_MENU, "sound") === "on" ? "off" : "on";
+        setSetting(ctx.cwd, DEMO_MENU, "sound", flipped);
         report.result(
-          `setSetting sound=${flipped}; getSetting reads back: ${getSetting(ctx, DEMO_MENU, "sound")}`,
+          `setSetting sound=${flipped}; getSetting reads back: ${getSetting(ctx.cwd, DEMO_MENU, "sound")}`,
         );
       } catch (error) {
         report.result(`programmatic round-trip failed: ${errorMessage(error)}`);

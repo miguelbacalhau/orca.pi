@@ -252,8 +252,8 @@ export function resolveModels(
   const def = configDefinition(ctx, repo);
   const fallbacks: string[] = [];
   const read = (key: string): string => {
-    const stored = storedSetting(ctx, def, key);
-    const effective = getSetting(ctx, def, key);
+    const stored = storedSetting(ctx.cwd, def, key);
+    const effective = getSetting(ctx.cwd, def, key);
     if (stored !== undefined && stored !== effective) fallbacks.push(key);
     return effective;
   };
