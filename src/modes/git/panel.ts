@@ -425,7 +425,6 @@ export function renderOverview(
     view.focus === "worktrees"
       ? snapshot.entries.findIndex((entry) => entry.path === view.selectedPath)
       : -1;
-  const highlight = (row: string) => theme.inverse(row);
 
   // Retain two columns even at narrow widths; each box clips its own content.
   const gap = width >= 5 ? 1 : 0;
@@ -464,7 +463,6 @@ export function renderOverview(
         focused: view.focus === "prs",
         selected: shown.selected,
         height: prHeight,
-        highlight,
       }),
     ];
   }
@@ -493,7 +491,6 @@ export function renderOverview(
         focused: view.focus === "worktrees",
         selected: shownWorktrees.selected,
         height: worktreesHeight,
-        highlight,
       }),
       ...pullRequests,
     ],

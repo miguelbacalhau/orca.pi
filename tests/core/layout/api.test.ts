@@ -22,8 +22,8 @@ const red = (text: string) => `\x1b[31m${text}\x1b[39m`;
 
 function spyTheme() {
   const fg = vi.fn((_role: string, text: string) => text);
-  const bg = vi.fn((_role: string, text: string) => `\x1b[7m${text}\x1b[27m`);
-  return { theme: { fg, bg } as unknown as Theme, fg, bg };
+  const inverse = vi.fn((text: string) => `\x1b[7m${text}\x1b[27m`);
+  return { theme: { fg, inverse } as unknown as Theme, fg, inverse };
 }
 
 describe("padding", () => {
@@ -142,13 +142,13 @@ describe("section", () => {
   });
 
   it("accents a focused border and marks the selected row its caller's way", () => {
-    const { theme, fg, bg } = spyTheme();
+    const { theme, fg, inverse } = spyTheme();
     const lines = section("T", ["one", "two"], 10, theme, {
       focused: true,
       selected: 1,
     });
     expect(lines[2]).toContain("\x1b[7m two    \x1b[27m");
-    expect(bg).toHaveBeenCalledExactlyOnceWith("selectedBg", " two    ");
+    expect(inverse).toHaveBeenCalledExactlyOnceWith(" two    ");
     expect(fg.mock.calls.some(([role]) => role === "borderAccent")).toBe(true);
     expect(fg.mock.calls.some(([role]) => role === "borderMuted")).toBe(false);
 

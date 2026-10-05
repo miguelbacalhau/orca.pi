@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   agentLabel,
   box,
@@ -19,6 +19,7 @@ import { liveAgent } from "./fixture.ts";
 const theme = {
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
+  inverse: (text: string) => text,
 } as unknown as Theme;
 
 describe("tiling", () => {
@@ -131,5 +132,19 @@ describe("the roster", () => {
     expect(lines).toHaveLength(10);
     expect(lines.join("\n")).toContain("agent-14");
     expect(lines[1]).toContain("… 8 more");
+  });
+
+  it("marks the cursor's row in inverse video, which dim text survives", () => {
+    const inverse = vi.fn((text: string) => text);
+    const rows = ["a", "b"].map((id) => ({
+      agent: liveAgent(id),
+      mark: "hidden" as const,
+    }));
+    renderRoster(rows, "b", true, 40, 10, {
+      ...theme,
+      inverse,
+    } as unknown as Theme);
+    expect(inverse).toHaveBeenCalledOnce();
+    expect(inverse.mock.calls[0]?.[0]).toContain("○ b");
   });
 });

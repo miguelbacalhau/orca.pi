@@ -232,9 +232,7 @@ export function renderRoster(
         : row.mark === "hidden"
           ? theme.fg("dim", line)
           : line;
-    return row.agent.id === cursor && active
-      ? theme.bg("selectedBg", line)
-      : styled;
+    return row.agent.id === cursor && active ? theme.inverse(line) : styled;
   });
   const shown = windowed(
     body,
