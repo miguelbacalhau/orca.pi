@@ -8,7 +8,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type ModeColor, themeColor } from "../modal/api.ts";
+import { type ModeColor, themeColor } from "../theme/api.ts";
 
 /**
  * Who speaks in the transcript: the name the chip shows uppercased, in the

@@ -14,15 +14,13 @@
  * registers a `:` command that dispatches to a `/` command of pi's, surviving
  * the extension re-import a worktree switch causes. `createScreenMode` builds
  * a mode whose full-height view is a stack of screens: a root plus the
- * details pushed from it, popped one at a time by Escape. `themeColor`
- * resolves a mode's color — possibly a key of its own that the active theme
- * may lack — to the key it draws with, for a mode's own rendering.
+ * details pushed from it, popped one at a time by Escape. A mode's color is
+ * a `core/theme` `ModeColor`.
  * `pick` asks the user to choose in the input itself, in the built-in pick
  * mode; `confirm` is its yes-or-no form.
  */
 export type { SlashAlias } from "./alias.ts";
 export { registerSlashAlias } from "./alias.ts";
-export { themeColor } from "./color.ts";
 export {
   confirm,
   type PickChoice,
@@ -34,8 +32,6 @@ export { modeByName, registerCommand, registerMode } from "./registry.ts";
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export type {
   CommandDefinition,
-  CustomModeColor,
-  ModeColor,
   ModeContext,
   ModeDefinition,
   ModeMenu,

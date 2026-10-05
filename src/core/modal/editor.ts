@@ -18,7 +18,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { themeColor } from "./color.ts";
+import { themeColor } from "../theme/api.ts";
 import { attachPickHost, detachPickHost, PICK, type PickHost } from "./pick.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import { routeNormal } from "./router.ts";

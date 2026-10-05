@@ -1,5 +1,5 @@
+import type { ModeColor } from "../theme/api.ts";
 import type {
-  ModeColor,
   ModeContext,
   ModeDefinition,
   Screen,

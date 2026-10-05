@@ -2,8 +2,8 @@ import * as path from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { fill, padTo } from "../../core/layout/api.ts";
-import { type ModeColor, themeColor } from "../../core/modal/api.ts";
 import type { LiveAgent } from "../../core/subagents/api.ts";
+import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 
 /**
  * The agents mode's own accent: the `modeAgents` key its themes define, else

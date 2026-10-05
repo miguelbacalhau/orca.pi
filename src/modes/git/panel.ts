@@ -24,7 +24,7 @@ import {
   shape,
   windowed,
 } from "../../core/layout/api.ts";
-import { type ModeColor, themeColor } from "../../core/modal/api.ts";
+import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 import {
   GIT,
   type WorktreeEntry,

@@ -1,9 +1,6 @@
-import type {
-  ExtensionContext,
-  Theme,
-  ThemeColor,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
+import type { ModeColor } from "../theme/api.ts";
 
 /**
  * What a mode is handed on every keypress: the session context plus the
@@ -39,21 +36,6 @@ export interface ModeMenu {
   items: ModeMenuItem[];
   selected: number;
 }
-
-/**
- * A theme key of a mode's own, beyond pi's closed `ThemeColor` set. Pi's
- * loader keeps every entry of a theme's `colors`, so a theme can give each
- * mode a hue without borrowing a key pi paints something else with. Under a
- * theme without the key — pi's built-ins, anyone else's — the mode draws in
- * `fallback`.
- */
-export interface CustomModeColor {
-  key: string;
-  fallback: ThemeColor;
-}
-
-/** A pi theme key, or a mode's own key with its fallback. */
-export type ModeColor = ThemeColor | CustomModeColor;
 
 /** A mode as registered by the substrate itself or by a sibling module. */
 export interface ModeDefinition {

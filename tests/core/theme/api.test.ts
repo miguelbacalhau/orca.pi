@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { themeColor } from "../../../src/core/modal/color.ts";
+import { themeColor } from "../../../src/core/theme/api.ts";
 
 /** A theme that defines exactly `keys`, throwing like pi's on any other. */
 function themeWith(...keys: string[]): Theme {

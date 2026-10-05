@@ -2,7 +2,6 @@ import * as path from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
-import { type ModeColor, themeColor } from "../../core/modal/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import {
   type AgentMetadata,
@@ -11,6 +10,7 @@ import {
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
+import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { ORCA } from "../../workflows/orca/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
