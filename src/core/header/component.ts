@@ -44,7 +44,7 @@ export function createHeader(
       const keyWidth = Math.max(0, ...hints().map((h) => visibleWidth(h.key)));
       const text = [
         ...ORCA_WORDMARK.map((row) => theme.bold(theme.fg("accent", row))),
-        theme.fg("dim", `on pi v${version}`),
+        theme.fg("muted", `on pi v${version}`),
         "",
         ...hints().map(
           (h) =>

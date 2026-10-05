@@ -176,7 +176,7 @@ export async function confirm(
 export function createPickMode(): ModeDefinition {
   return {
     name: PICK,
-    color: { key: "modePick", fallback: "warning" },
+    color: { key: "modePick", fallback: ["warning", "mdHeading"] },
     onEscape() {
       current()?.settle(undefined);
       return true;
@@ -238,7 +238,7 @@ export function createPickMode(): ModeDefinition {
           const description =
             choice.description === undefined
               ? ""
-              : `${" ".repeat(labelWidth - visibleWidth(choice.label) + 2)}${theme.fg("dim", choice.description)}`;
+              : `${" ".repeat(labelWidth - visibleWidth(choice.label) + 2)}${theme.fg("muted", choice.description)}`;
           return `${selected ? theme.fg("accent", theme.bold(label)) : label}${description}`;
         }),
       ];

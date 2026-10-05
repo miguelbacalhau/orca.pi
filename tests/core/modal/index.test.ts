@@ -21,7 +21,14 @@ import type { ModeDefinition } from "../../../src/core/modal/types.ts";
 const ESC = "\x1b";
 const ENTER = "\r";
 const PASTE = `${ESC}[200~pasted${ESC}[201~`;
-const INSERT_COLOR = { key: "modeInsert", fallback: "mdLink" };
+const CMD_COLOR = {
+  key: "modeCmd",
+  fallback: ["mdCode", "syntaxVariable", "syntaxOperator"],
+};
+const INSERT_COLOR = {
+  key: "modeInsert",
+  fallback: ["mdLink", "syntaxKeyword"],
+};
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const PREVIOUS_KEY = Symbol.for("orca.pi/modal-previous-factory");
@@ -263,7 +270,7 @@ describe("session_start wiring", () => {
     expect(() => start(wire(), fakeCtx("tui", slot).ctx)).not.toThrow();
 
     expect(modalRegistry().modes.get("insert")?.color).toEqual(INSERT_COLOR);
-    expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
+    expect(modalRegistry().modes.get("cmd")?.color).toEqual(CMD_COLOR);
     expect(modalRegistry().modes.get("insert")).not.toBe(staleInsert);
     expect(modalRegistry().modes.get("cmd")).not.toBe(staleCmd);
     expect(modalRegistry().commands.get("abort")).not.toBe(staleAbort);
@@ -291,7 +298,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("legacy-insert")).toBeUndefined();
     expect(modalRegistry().modes.get("insert")?.entryKey).toBe("i");
     expect(modalRegistry().modes.get("insert")?.color).toEqual(INSERT_COLOR);
-    expect(modalRegistry().modes.get("cmd")?.color).toBe("error");
+    expect(modalRegistry().modes.get("cmd")?.color).toEqual(CMD_COLOR);
     expect(modalRegistry().modes.size).toBe(4);
     expect(modalRegistry().commands.size).toBe(2);
     expect(slot.factory).toBeTypeOf("function");

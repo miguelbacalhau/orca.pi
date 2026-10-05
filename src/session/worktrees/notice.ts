@@ -9,7 +9,7 @@ import type { WorktreeEntry } from "../../core/worktree/api.ts";
 
 /**
  * The git voice: the `modeGit` key its themes define, else pi's string
- * color, orange in its built-in themes. It lives in the session layer, below
+ * color, orange in its built-in themes (`GIT_COLOR`). It lives in the session layer, below
  * the git mode, because worktrees, pull requests, and Orca's run worktrees
  * all speak as git in the chat and none of them can reach a mode.
  */

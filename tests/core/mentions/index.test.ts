@@ -144,7 +144,7 @@ describe("mentions wiring", () => {
     );
   });
 
-  it("renders one dim line per file, never the content", () => {
+  it("renders one muted line per file, never the content", () => {
     const { renderers } = wired();
     const fg = vi.fn((_color: string, text: string) => text);
     const theme = { fg } as unknown as Theme;
@@ -182,6 +182,9 @@ describe("mentions wiring", () => {
       "  ⎿ loaded src/ (1 entry)",
       "  ⎿ loaded shot.png (image)",
     ]);
-    expect(fg).toHaveBeenCalledWith("dim", expect.stringContaining("⎿ loaded"));
+    expect(fg).toHaveBeenCalledWith(
+      "muted",
+      expect.stringContaining("⎿ loaded"),
+    );
   });
 });

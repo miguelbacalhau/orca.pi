@@ -42,6 +42,7 @@ function wire() {
 const theme = {
   fg: (_role: string, text: string) => text,
   bg: (_role: string, text: string) => text,
+  bold: (text: string) => text,
 } as unknown as Theme;
 
 describe("orca mode wiring", () => {

@@ -139,9 +139,6 @@ function executeLine(buffer: string, mode: ModeContext): void {
   mode.switchTo("normal");
 }
 
-/** The modal editor replaces the fallback cell with the focused hardware cursor. */
-const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[0m`;
-
 /**
  * Grapheme segmenter, mirroring how pi-tui measures width: clipping walks whole
  * clusters so a base char and its combining marks are kept or dropped together.
@@ -242,7 +239,12 @@ export function createCmdMode(): ModeDefinition {
   return createLineMode({
     name: "cmd",
     entryKey: ":",
-    color: "error",
+    // The `modeCmd` key its themes define, cyan, else a pi key of a hue no
+    // status color claims: red would read as an error.
+    color: {
+      key: "modeCmd",
+      fallback: ["mdCode", "syntaxVariable", "syntaxOperator"],
+    },
     prefix: "",
   });
 }
@@ -256,7 +258,8 @@ export function createShellMode(): ModeDefinition {
   return createLineMode({
     name: "sh",
     entryKey: "!",
-    color: "warning",
+    // Pi's own color for its bash line, which this mode runs.
+    color: "bashMode",
     prefix: "!",
   });
 }
@@ -459,11 +462,16 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       }
       // Anything else (escape sequences, control chords, pastes) is swallowed.
     },
-    render(width, _theme) {
+    render(width, theme) {
       // One column is reserved for the cursor; on overflow the head of the
-      // line is clipped so the most recent input stays visible.
+      // line is clipped so the most recent input stays visible. The modal
+      // editor replaces the fallback cell with the focused hardware cursor.
       const line = displayedLine().slice(prefix.length);
-      return [clipToTail(line, Math.max(0, width - 1)) + CURSOR];
+      return [
+        clipToTail(line, Math.max(0, width - 1)) +
+          CURSOR_MARKER +
+          theme.inverse(" "),
+      ];
     },
     menu(): ModeMenu {
       return {

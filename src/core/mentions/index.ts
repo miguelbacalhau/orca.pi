@@ -113,7 +113,7 @@ export default function mentionsExtension(pi: ExtensionAPI): void {
     (message, options, theme) =>
       new Text(
         theme.fg(
-          "dim",
+          "muted",
           (message.details?.files ?? []).map(describeFile).join("\n"),
         ),
         options.outputPad,

@@ -18,7 +18,7 @@ import {
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
-import { type ModeColor, themeColor } from "../../core/theme/api.ts";
+import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
   ORCA,
@@ -146,7 +146,7 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
   const total = Object.keys(models).length;
   return [...byModel].map(
     ([model, stages]) =>
-      `${theme.fg(accent(theme), model)}  ${theme.fg("dim", stages.length === total ? "all stages" : stages.join(", "))}`,
+      `${theme.fg(accent(theme), model)}  ${theme.fg("muted", stages.length === total ? "all stages" : stages.join(", "))}`,
   );
 }
 
@@ -158,7 +158,7 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   const rows = [
     [
       theme.fg("text", manifest.brief.content.title),
-      theme.fg("dim", manifest.id.slice(-8)),
+      theme.fg("muted", manifest.id.slice(-8)),
       theme.fg(status.color, `${status.symbol} ${status.word}`),
       theme.fg(accent(theme), phaseName(state.phase)),
     ].join(dot),
@@ -179,23 +179,23 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   }
   rows.push(
     [
-      `${theme.fg("dim", "target")} ${theme.fg(accent(theme), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
-      `${theme.fg("dim", "base")} ${manifest.baseCommit.slice(0, 7)}`,
+      `${theme.fg("muted", "target")} ${theme.fg(themeColor(theme, GIT_COLOR), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
+      `${theme.fg("muted", "base")} ${manifest.baseCommit.slice(0, 7)}`,
     ].join(dot),
   );
   rows.push(
     run.worktree !== undefined
-      ? `${theme.fg("dim", "worktree")} ${run.worktree}`
-      : theme.fg("dim", `worktree ${run.worktreeProblem ?? "none yet"}`),
+      ? `${theme.fg("muted", "worktree")} ${run.worktree}`
+      : theme.fg("muted", `worktree ${run.worktreeProblem ?? "none yet"}`),
   );
   const spent = runTotal(run.agents, view);
   rows.push(
-    `${theme.fg("dim", "usage")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("dim", ` · ${spent.unreported} unreported`) : ""}`,
+    `${theme.fg("muted", "usage")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
   );
   const options = manifest.options;
   rows.push(
     theme.fg(
-      "dim",
+      "muted",
       [
         `concurrency ${options.concurrency}`,
         `repair ${options.repairRounds}`,
@@ -221,16 +221,19 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
         focused && item.id === view.selectedItem
           ? theme.fg(accent(theme), "›")
           : " ";
+      // The item's branch, or its worktree when detached on a conflict.
       const where =
-        item.branch !== "" ? item.branch : path.basename(item.worktree);
+        item.branch !== ""
+          ? theme.fg(themeColor(theme, GIT_COLOR), item.branch)
+          : theme.fg("muted", path.basename(item.worktree));
       return [
         `${cursor} ${theme.fg("text", item.id)}`,
         theme.fg(stageColor(item.stage, theme), item.stage),
         theme.fg("text", item.title),
         item.dependencies.length > 0
-          ? theme.fg("dim", `← ${item.dependencies.join(",")}`)
+          ? theme.fg("muted", `← ${item.dependencies.join(",")}`)
           : "",
-        theme.fg("dim", where),
+        where,
         item.findings > 0
           ? theme.fg(
               "warning",
@@ -282,12 +285,12 @@ function agentRows(
         Number.isNaN(started)
           ? ""
           : theme.fg(colors[live], elapsed(ended - started)),
-        theme.fg("dim", agent.model ?? ""),
+        theme.fg("muted", agent.model ?? ""),
         theme.fg(
-          "dim",
+          "muted",
           agent.workflow === undefined ? "" : phaseName(agent.workflow.phase),
         ),
-        theme.fg("dim", usageCell(agentUsage(agent, view))),
+        theme.fg("muted", usageCell(agentUsage(agent, view))),
       ];
     }),
   );
@@ -362,7 +365,7 @@ function eventRows(state: RunState, depth: number, theme: Theme): string[] {
   }
   return state.recent.slice(-Math.max(0, depth)).map((event) => {
     const detail = eventDetail(event);
-    return `${theme.fg("dim", event.at.slice(11, 19))}  ${theme.fg(accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
+    return `${theme.fg("muted", event.at.slice(11, 19))}  ${theme.fg(accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
   });
 }
 
@@ -405,7 +408,7 @@ function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
     const description =
       run.description === undefined
         ? ""
-        : `  ${theme.fg("dim", run.description)}`;
+        : `  ${theme.fg("muted", run.description)}`;
     return `${cursor} ${theme.fg("text", run.label)}${description}`;
   });
 }

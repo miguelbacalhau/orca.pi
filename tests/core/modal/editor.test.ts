@@ -388,6 +388,23 @@ describe("modal caret", () => {
     expect(editor.render(80).join("\n")).toContain(`query${CURSOR_MARKER} `);
   });
 
+  it("strips a themed inverse cursor cell, which ends its inverse alone", () => {
+    registerMode({
+      name: "search",
+      entryKey: "s",
+      textInput: true,
+      handleInput() {},
+      render: () => [
+        `query${CURSOR_MARKER}\x1b[7m \x1b[27m\x1b[2mtail\x1b[22m`,
+      ],
+    });
+    const { editor } = createEditor();
+    (editor as CustomEditor).focused = true;
+    send(editor, "s");
+    const output = editor.render(80).join("\n");
+    expect(output).toContain(`query${CURSOR_MARKER} \x1b[2mtail\x1b[22m`);
+  });
+
   it("keeps the draft cursor steady in normal and navigation modes", () => {
     registerMode({ name: "navigation", entryKey: "n", handleInput() {} });
     const { editor, tui } = createEditor();
@@ -932,7 +949,7 @@ describe("the mode box's colors", () => {
   it("renders insert tinted its own color, border and label", () => {
     expect(createInsertMode().color).toEqual({
       key: "modeInsert",
-      fallback: "mdLink",
+      fallback: ["mdLink", "syntaxKeyword"],
     });
 
     const { editor, fg, inverse } = insertingEditor();
@@ -1002,13 +1019,13 @@ describe("fixed box geometry", () => {
     registerMode({
       name: "own",
       entryKey: "o",
-      color: { key: "modeOwn", fallback: "accent" },
+      color: { key: "modeOwn", fallback: ["accent"] },
       handleInput: () => {},
     });
     registerMode({
       name: "absent",
       entryKey: "a",
-      color: { key: "modeAbsent", fallback: "error" },
+      color: { key: "modeAbsent", fallback: ["error"] },
       handleInput: () => {},
     });
     const { editor, fg } = createEditor();

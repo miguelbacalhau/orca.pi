@@ -8,8 +8,8 @@ import { AGENTS, elapsed } from "../../session/agents/api.ts";
 
 /**
  * The agents mode's own accent, the color agents speak with in the chat: the
- * `modeAgents` key its themes define, else pi's yellow warning color, so the
- * mode reads apart from insert's blue.
+ * `modeAgents` key its themes define, else pi's periwinkle, so the mode
+ * reads apart from every other mode and from the warning color.
  */
 export const ACCENT: ModeColor = AGENTS.color;
 
@@ -164,7 +164,9 @@ export function box(
   const label = truncateToWidth(` ${title} `, Math.max(0, inner - 1), "…");
   const lines = [
     border("┌") +
-      (focused ? theme.fg(accent, label) : theme.fg("mdHeading", label)) +
+      (focused
+        ? theme.fg(accent, label)
+        : theme.bold(theme.fg("text", label))) +
       border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
   ];
   for (let row = 0; row < height - 2; row++) {
@@ -230,7 +232,7 @@ export function renderRoster(
     body,
     rows.findIndex((row) => row.agent.id === cursor),
     height - 2 - (overflow > 0 ? 1 : 0),
-    (count) => theme.fg("muted", padTo(` … ${count} more`, inner)),
+    (count) => theme.fg("dim", padTo(` … ${count} more`, inner)),
   ).rows;
   if (overflow > 0)
     shown.push(theme.fg("muted", padTo(` +${overflow} not tiled`, inner)));

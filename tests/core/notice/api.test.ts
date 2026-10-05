@@ -17,7 +17,7 @@ import {
 
 const ORCA: NoticeSource = {
   name: "orca",
-  color: { key: "modeOrca", fallback: "customMessageLabel" },
+  color: { key: "modeOrca", fallback: ["customMessageLabel"] },
 };
 
 /**
@@ -51,7 +51,7 @@ describe("chip", () => {
   it("falls back when the theme lacks the source's key", () => {
     const absent = {
       name: "git",
-      color: { key: "modeAbsent", fallback: "accent" },
+      color: { key: "modeAbsent", fallback: ["accent"] },
     } as const;
     expect(chip(tagged, absent)).toBe("*[<accent> GIT </>]*");
   });

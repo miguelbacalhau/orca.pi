@@ -3,13 +3,13 @@ import { announce, type NoticeSource } from "../../core/notice/api.ts";
 import { type AgentsSource, liveSource } from "./source.ts";
 
 /**
- * The agents voice: the `modeAgents` key its themes define, else pi's
- * warning color. The agents mode draws its box in the same color, so a line
- * in the chat reads as the mode that holds the transcript.
+ * The agents voice: the `modeAgents` key its themes define (pink), else
+ * pi's periwinkle. The agents mode draws its box in the same color, so a
+ * line in the chat reads as the mode that holds the transcript.
  */
 export const AGENTS: NoticeSource = {
   name: "agents",
-  color: { key: "modeAgents", fallback: "warning" },
+  color: { key: "modeAgents", fallback: ["thinkingMedium", "syntaxVariable"] },
 };
 
 /** The entry type of a failed subagent's line in the transcript. */

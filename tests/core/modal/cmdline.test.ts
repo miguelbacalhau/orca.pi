@@ -29,10 +29,12 @@ const SHIFT_TAB = "\x1b[Z";
 /** Lets every pending microtask and timer-less continuation run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const theme = { inverse: (text: string) => text } as unknown as Theme;
+const theme = {
+  inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
+} as unknown as Theme;
 
 /** Cursor position plus the fallback cell used when the editor is unfocused. */
-const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[0m`;
+const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[27m`;
 
 /** A spied ExtensionContext exposing only what cmd mode touches. */
 function spiedCtx() {

@@ -27,7 +27,18 @@ function themeWithSpies(ansi = false) {
   const inverse = vi.fn((text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  return { theme: { fg, inverse } as unknown as Theme, fg, inverse };
+  // Pi's keys, each its own escape; this package's own keys are absent, as
+  // under a theme other than its own.
+  const getFgAnsi = (key: string) => {
+    if (key.startsWith("mode")) throw new Error(`Unknown theme color: ${key}`);
+    return key;
+  };
+  const bold = (text: string) => text;
+  return {
+    theme: { fg, inverse, bold, getFgAnsi } as unknown as Theme,
+    fg,
+    inverse,
+  };
 }
 const overview: PanelView = { now: NOW };
 /** The screen is a fixed 40 rows unless a test is about its height. */
@@ -100,7 +111,7 @@ describe("orca sections", () => {
     );
     expect(text).toContain("plan       completed  45s    fake/model  plan");
     for (const title of ["Run", "Work items", "Agents"]) {
-      expect(fg).toHaveBeenCalledWith("mdHeading", ` ${title} `);
+      expect(fg).toHaveBeenCalledWith("text", ` ${title} `);
     }
     expect(fg).toHaveBeenCalledWith("accent", "running");
     expect(fg).toHaveBeenCalledWith("accent", "3m12s");

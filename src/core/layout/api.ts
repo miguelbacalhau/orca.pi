@@ -177,7 +177,7 @@ export function section(
   const label = truncateToWidth(` ${title} `, inner, "");
   const lines = [
     border("┌") +
-      theme.fg("mdHeading", label) +
+      theme.bold(theme.fg("text", label)) +
       border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
   ];
   for (let index = 0; index < height - 2; index++) {

@@ -23,7 +23,7 @@ import {
   shape,
   windowed,
 } from "../../core/layout/api.ts";
-import { type ModeColor, themeColor } from "../../core/theme/api.ts";
+import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
 import type {
   WorktreeEntry,
   WorktreeSnapshot,
@@ -209,9 +209,9 @@ function pullRequestRows(
         )}`,
         ahead === undefined || ahead === 0
           ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
-          : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`),
+          : theme.fg("muted", ahead < 0 ? "↑?" : `↑${ahead}`),
         word === "" ? "" : theme.fg(decisionColor(pr), word),
-        theme.fg(accent(theme), plainText(pr.branch)),
+        theme.fg(themeColor(theme, GIT_COLOR), plainText(pr.branch)),
       ];
     }),
   );
@@ -262,7 +262,7 @@ function worktreeRows(
           mark === "" ? "" : ` ${theme.fg("success", "*")}`
         }`,
         theme.fg(
-          entry.branch === undefined ? "dim" : accent(theme),
+          entry.branch === undefined ? "dim" : themeColor(theme, GIT_COLOR),
           truncateToWidth(branchText(entry), branchWidth, "…"),
         ),
       ];
@@ -277,7 +277,7 @@ function threadLines(
   theme: Theme,
 ): string[] {
   const hunk = plainText(thread.diffHunk).split("\n")[0]?.trim() ?? "";
-  const lines = hunk === "" ? [] : [theme.fg("dim", `  ${hunk}`)];
+  const lines = hunk === "" ? [] : [theme.fg("muted", `  ${hunk}`)];
   thread.comments.forEach((comment, index) => {
     const author = theme.fg(accent(theme), plainText(comment.author));
     lines.push(
@@ -306,7 +306,7 @@ function reviewRows(
   theme: Theme,
 ): string[] {
   if (subject === undefined) {
-    return [theme.fg("dim", "No pull request for this worktree")];
+    return [theme.fg("dim", "(no pull request for this worktree)")];
   }
   const detail = view.detail;
   if (detail === undefined || detail.number !== subject.number) {
@@ -316,15 +316,14 @@ function reviewRows(
 
   const lines = [
     `${theme.fg(accent(theme), `#${subject.number}`)} ${plainText(subject.title)}`,
-    theme.fg(
-      "dim",
-      [
-        `${plainText(subject.branch)} → ${plainText(subject.base)}`,
+    [
+      `${theme.fg(themeColor(theme, GIT_COLOR), plainText(subject.branch))} ${theme.fg("dim", "→")} ${theme.fg(themeColor(theme, GIT_COLOR), plainText(subject.base))}`,
+      ...[
         ...(subject.isDraft ? ["draft"] : []),
         `checks ${checkGlyph(subject.checks)}`.trimEnd(),
         subject.reviewDecision ?? "no review yet",
-      ].join("  ·  "),
-    ),
+      ].map((part) => theme.fg("muted", part)),
+    ].join(theme.fg("dim", "  ·  ")),
   ];
 
   const groups = unresolvedThreads(detail, {
@@ -335,7 +334,7 @@ function reviewRows(
   // the count of what did not fit.
   let drawn = 0;
   for (const group of groups) {
-    lines.push("", theme.fg("dim", plainText(group.path)));
+    lines.push("", theme.fg("muted", plainText(group.path)));
     for (const thread of group.threads) {
       const block = threadLines(thread, width, theme);
       if (lines.length + block.length > depth - 1) continue;
@@ -345,7 +344,7 @@ function reviewRows(
   }
   const total = groups.reduce((sum, group) => sum + group.threads.length, 0);
   if (total === 0) {
-    lines.push("", theme.fg("dim", "No unresolved review threads"));
+    lines.push("", theme.fg("dim", "(no unresolved review threads)"));
   } else if (total > drawn) {
     lines.push(theme.fg("dim", `… ${total - drawn} more threads`));
   }
@@ -354,10 +353,10 @@ function reviewRows(
     ? detail.reviews
     : detail.reviews.filter((review) => !review.isBot);
   if (reviews.length > 0) {
-    lines.push("", theme.fg("dim", "Reviews"));
+    lines.push("", theme.fg("muted", "Reviews"));
     for (const review of reviews) {
       lines.push(
-        `  ${theme.fg(accent(theme), plainText(review.author))}  ${theme.fg("dim", plainText(review.state))}`,
+        `  ${theme.fg(accent(theme), plainText(review.author))}  ${theme.fg("muted", plainText(review.state))}`,
       );
     }
   }
@@ -366,11 +365,11 @@ function reviewRows(
   if (hidden > 0) {
     lines.push(
       "",
-      theme.fg("dim", `${hidden} resolved or from bots (A to show)`),
+      theme.fg("muted", `${hidden} resolved or from bots (A to show)`),
     );
   }
   if (detail.truncated) {
-    lines.push("", theme.fg("dim", "more on GitHub than one page shows"));
+    lines.push("", theme.fg("muted", "more on GitHub than one page shows"));
   }
   return lines;
 }

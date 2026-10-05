@@ -297,7 +297,7 @@ export function createInsertMode(): ModeDefinition {
     entryKey: "i",
     // The `modeInsert` key its themes define, else pi's link blue: pi's own
     // accent is violet in its built-in themes, orca's color.
-    color: { key: "modeInsert", fallback: "mdLink" },
+    color: { key: "modeInsert", fallback: ["mdLink", "syntaxKeyword"] },
     handleInput(data, mode) {
       mode.passthrough(data);
     },
@@ -809,9 +809,11 @@ class ModalEditor extends CustomEditor {
   render(width: number): string[] {
     this.frame++;
     const frame = this.renderFrame(width);
-    // Pi draws an inverse cell after its hardware cursor marker. Remove only
-    // that cell's styling, keeping its grapheme and the marker (including IME
-    // placement). Other inverse text and wrapped editors stay intact.
+    // Pi draws an inverse cell after its hardware cursor marker, and so does
+    // cmd mode, through the theme. Remove only that cell's styling, keeping
+    // its grapheme and the marker (including IME placement). Other inverse
+    // text and wrapped editors stay intact: the rest of the line keeps its
+    // styling, so the cell is cut out rather than the line stripped.
     const out = this.inputActive
       ? frame.map((line) =>
           line
@@ -819,8 +821,8 @@ class ModalEditor extends CustomEditor {
             .map((part, index) =>
               index === 0
                 ? part
-                : // biome-ignore lint/suspicious/noControlCharactersInRegex: Pi's inverse cursor uses these exact ANSI sequences.
-                  part.replace(/^\x1b\[7m(.*?)\x1b\[0m/u, "$1"),
+                : // biome-ignore lint/suspicious/noControlCharactersInRegex: an inverse cursor cell is exactly these ANSI sequences.
+                  part.replace(/^\x1b\[7m(.*?)\x1b\[(?:0|27)m/u, "$1"),
             )
             .join(CURSOR_MARKER),
         )

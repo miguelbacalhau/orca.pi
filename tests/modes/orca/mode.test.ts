@@ -62,6 +62,7 @@ vi.mock("../../../src/workflows/orca/api.ts", async (importOriginal) => {
 const theme = {
   fg: (_: string, text: string) => text,
   bg: (_role: string, text: string) => text,
+  bold: (text: string) => text,
   inverse: (text: string) => text,
 } as unknown as Theme;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));

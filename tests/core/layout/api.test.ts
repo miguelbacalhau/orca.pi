@@ -23,7 +23,8 @@ const red = (text: string) => `\x1b[31m${text}\x1b[39m`;
 function spyTheme() {
   const fg = vi.fn((_role: string, text: string) => text);
   const inverse = vi.fn((text: string) => `\x1b[7m${text}\x1b[27m`);
-  return { theme: { fg, inverse } as unknown as Theme, fg, inverse };
+  const bold = (text: string) => text;
+  return { theme: { fg, inverse, bold } as unknown as Theme, fg, inverse };
 }
 
 describe("padding", () => {

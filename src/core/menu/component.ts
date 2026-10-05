@@ -209,7 +209,7 @@ export function createMenuComponent(params: {
     const tabs = pages.map((entry, index) =>
       index === page
         ? accent(theme.bold(` ${entry.title} `))
-        : dim(` ${entry.title} `),
+        : muted(` ${entry.title} `),
     );
     return [padTo(` ${tabs.join(dim("│"))}`, width)];
   };
@@ -283,7 +283,7 @@ export function createMenuComponent(params: {
       );
     });
     if (current.rows.length > MAX_VISIBLE) {
-      lines.push(dim(`  (${cursor.row + 1}/${current.rows.length})`));
+      lines.push(muted(`  (${cursor.row + 1}/${current.rows.length})`));
     }
     const description = highlighted()?.description;
     if (description) lines.push(muted(`  ${description}`));

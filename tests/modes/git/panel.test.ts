@@ -19,7 +19,12 @@ function themeWithSpies(ansi = false) {
   // Every key resolves, `modeGit` included, as under this package's themes.
   const getFgAnsi = () => "";
   return {
-    theme: { fg, inverse, getFgAnsi } as unknown as Theme,
+    theme: {
+      fg,
+      inverse,
+      getFgAnsi,
+      bold: (text: string) => text,
+    } as unknown as Theme,
     fg,
     inverse,
   };
@@ -81,7 +86,7 @@ describe("git sections", () => {
     expect(lines[5]).toMatch(/^│ +│ ┌ Log .*┐$/);
     expect(lines[1]).toContain("main *   main");
     for (const title of ["Worktrees", "Status", "Log"]) {
-      expect(fg).toHaveBeenCalledWith("mdHeading", ` ${title} `);
+      expect(fg).toHaveBeenCalledWith("text", ` ${title} `);
     }
     expect(lines.at(-1)).toMatch(/^└.*┘ └.*┘$/);
     expect(lines.join("\n")).not.toContain("›");
@@ -537,8 +542,8 @@ describe("the review screen", () => {
     );
     expect(lines).toHaveLength(HEIGHT);
     expect(lines[0]).toMatch(/^┌ Pull request .*┐$/);
-    expect(fg).not.toHaveBeenCalledWith("mdHeading", " Log ");
-    expect(fg).not.toHaveBeenCalledWith("mdHeading", " Worktrees ");
+    expect(fg).not.toHaveBeenCalledWith("text", " Log ");
+    expect(fg).not.toHaveBeenCalledWith("text", " Worktrees ");
     expect(lines.at(-1)).toMatch(/^└─+┘$/);
     const text = lines.join("\n");
     expect(text).toContain("#128 feat: add auth");
@@ -554,7 +559,7 @@ describe("the review screen", () => {
   it("describes the active checkout when nothing is selected", () => {
     // `main` is active and has no pull request.
     expect(review(panel, { prs: index() }).join("\n")).toContain(
-      "No pull request for this worktree",
+      "(no pull request for this worktree)",
     );
     const active = {
       ...panel,
@@ -633,7 +638,7 @@ describe("the review screen", () => {
       HEIGHT,
       theme,
     ).join("\n");
-    expect(quiet).toContain("No unresolved review threads");
+    expect(quiet).toContain("(no unresolved review threads)");
     expect(quiet).toContain("2 resolved or from bots (A to show)");
     const loud = renderReview(
       panel,
