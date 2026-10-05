@@ -26,8 +26,9 @@ import { resetGithubStore } from "./fixture.ts";
  * spawn anything, so the one boundary is replaced with a fixed answer.
  */
 const drafts = vi.hoisted(() => ({ prompts: [] as string[] }));
-vi.mock("../../../src/core/subagents/api.ts", () => ({
-  spawnAgent: (_ctx: unknown, _agent: unknown, opts: { prompt: string }) => {
+vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  spawnAgent: (_parent: unknown, _agent: unknown, opts: { prompt: string }) => {
     drafts.prompts.push(opts.prompt);
     return {
       wait: async () => ({

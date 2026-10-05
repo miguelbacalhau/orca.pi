@@ -7,7 +7,7 @@ import type {
   Transcript,
   TranscriptEntry,
 } from "../../../src/core/subagents/api.ts";
-import type { AgentsSource } from "../../../src/modes/agents/mode.ts";
+import type { AgentsSource } from "../../../src/session/agents/api.ts";
 
 let revs = 0;
 

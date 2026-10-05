@@ -1,4 +1,4 @@
-import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import { fill } from "../../core/layout/api.ts";
 import {
@@ -10,13 +10,14 @@ import {
 } from "../../core/modal/api.ts";
 import {
   createTranscriptView,
-  dismissLiveAgent,
   type LiveAgent,
-  liveAgents,
-  retainLiveAgent,
-  subscribeLiveAgents,
   type TranscriptView,
 } from "../../core/subagents/api.ts";
+import {
+  type AgentsSource,
+  liveSource,
+  sessionIdOf,
+} from "../../session/agents/api.ts";
 import {
   ACCENT,
   beside,
@@ -34,10 +35,10 @@ import {
   tile,
 } from "./panel.ts";
 
+export { elapsed } from "../../session/agents/api.ts";
 export {
   agentLabel,
   compact,
-  elapsed,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,
@@ -49,34 +50,6 @@ export {
 
 /** How often a running agent's spinner and clock move with nothing streaming. */
 export const TICK_MS = 200;
-
-/** The spawning session's id; a context without a session manager has none. */
-export function sessionIdOf(ctx: ExtensionContext): string {
-  try {
-    return ctx.sessionManager?.getSessionId() ?? "";
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Where the mode reads agents from: the live registry of `core/subagents`,
- * which is already anchored across reloads, so no per-session host is
- * needed. Tests hand in their own.
- */
-export interface AgentsSource {
-  liveAgents(sessionId: string): readonly LiveAgent[];
-  subscribe(sessionId: string, listener: () => void): () => void;
-  retain(id: string): () => void;
-  dismiss(id: string): void;
-}
-
-export const liveSource: AgentsSource = {
-  liveAgents,
-  subscribe: subscribeLiveAgents,
-  retain: retainLiveAgent,
-  dismiss: dismissLiveAgent,
-};
 
 /** One tiled agent's view and the lease that keeps its agent retained. */
 interface Pane {
@@ -427,7 +400,7 @@ export function createAgentsMode(
     onEnter(mode) {
       leave();
       visit = mode;
-      sessionId = sessionIdOf(mode.ctx);
+      sessionId = sessionIdOf(mode.ctx) ?? "";
       unsubscribe = source.subscribe(sessionId, () => mode.requestRender());
       // Spinners and clocks move even while nothing streams.
       ticker = setInterval(() => {

@@ -5,7 +5,6 @@ import {
   agentLabel,
   box,
   compact,
-  elapsed,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,
@@ -13,6 +12,7 @@ import {
   split,
   tile,
 } from "../../../src/modes/agents/panel.ts";
+import { elapsed } from "../../../src/session/agents/api.ts";
 import { liveAgent } from "./fixture.ts";
 
 const theme = {

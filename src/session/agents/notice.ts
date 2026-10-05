@@ -1,13 +1,29 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { announce, type NoticeSource } from "../../core/notice/api.ts";
-import { type AgentsSource, liveSource } from "./mode.ts";
-import { ACCENT, elapsed } from "./panel.ts";
+import { type AgentsSource, liveSource } from "./source.ts";
 
-/** The agents mode's voice in the chat: its own accent, as on its mode box. */
-export const AGENTS: NoticeSource = { name: "agents", color: ACCENT };
+/**
+ * The agents voice: the `modeAgents` key its themes define, else pi's
+ * warning color. The agents mode draws its box in the same color, so a line
+ * in the chat reads as the mode that holds the transcript.
+ */
+export const AGENTS: NoticeSource = {
+  name: "agents",
+  color: { key: "modeAgents", fallback: "warning" },
+};
 
 /** The entry type of a failed subagent's line in the transcript. */
 export const AGENTS_NOTICE = "agents:notice";
+
+/** `4m12s`, `1h03m`, `9s`. */
+export function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60)
+    return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
+}
 
 /**
  * Says in the chat when one of `sessionId`'s subagents fails, pointing at

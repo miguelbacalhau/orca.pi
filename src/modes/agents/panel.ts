@@ -4,12 +4,14 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { fill, padTo } from "../../core/layout/api.ts";
 import type { LiveAgent } from "../../core/subagents/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
+import { AGENTS, elapsed } from "../../session/agents/api.ts";
 
 /**
- * The agents mode's own accent: the `modeAgents` key its themes define, else
- * pi's yellow warning color, so the mode reads apart from insert's blue.
+ * The agents mode's own accent, the color agents speak with in the chat: the
+ * `modeAgents` key its themes define, else pi's yellow warning color, so the
+ * mode reads apart from insert's blue.
  */
-export const ACCENT: ModeColor = { key: "modeAgents", fallback: "warning" };
+export const ACCENT: ModeColor = AGENTS.color;
 
 /** The roster's width, borders included. */
 export const ROSTER_WIDTH = 24;
@@ -109,16 +111,6 @@ export function rosterOrder(agents: readonly LiveAgent[]): LiveAgent[] {
     else group.push(agent);
   }
   return [...groups.values()].flat();
-}
-
-/** `4m12s`, `1h03m`, `9s`. */
-export function elapsed(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60)
-    return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
 /** `950`, `38k`, `1.2M`. */
