@@ -166,6 +166,13 @@ describe("feature controller with real Git and deterministic stage agents", () =
       error: expect.stringContaining("Waiting for your resolution"),
     });
     expect(view(f.manifest).status).toBe("awaiting-resolution");
+    // The notice names the run as /orca list takes it: by id.
+    const notice = f.pi.appendEntry.mock.calls.find(
+      ([type]) => type === "orca:notice",
+    )?.[1] as { text: string } | undefined;
+    expect(notice?.text).toContain(
+      `Select ${f.manifest.id} with /orca list, then use /orca retry`,
+    );
     expect(fs.existsSync(path.join(f.manifest.directory, "report.json"))).toBe(
       false,
     );

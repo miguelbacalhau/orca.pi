@@ -1242,7 +1242,7 @@ export class OrcaController {
                 ...pending.map(
                   (request) => `${request.phase}: ${request.reason}`,
                 ),
-                `Select ${manifest.options.slug} with /orca list, then use /orca retry`,
+                `Select ${manifest.id} with /orca list, then use /orca retry`,
               ].join("\n"),
               "warning",
             );
