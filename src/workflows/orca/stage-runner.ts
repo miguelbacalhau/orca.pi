@@ -35,6 +35,8 @@ const agents: Record<AgentKind, AgentDefinition> = {
 export interface AgentRequest<T extends TSchema = TSchema> {
   stage: AgentKind;
   prompt: string;
+  /** The structured context `prompt` was composed from. Only the prompt reaches the agent. */
+  context?: unknown;
   schema: T;
   options: SpawnOptions;
 }

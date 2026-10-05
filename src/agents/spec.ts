@@ -12,7 +12,9 @@ Stable requirement IDs must map to implementing items W1, W2, etc. and executabl
 acceptance checks. Assign exact relative files with exclusive ownership;
 consolidate items sharing files.
 
-Every intermediate integration must pass the configured project checks.
+Every intermediate integration must pass the configured project checks
+(projectChecks): name the ones each item's integration must pass in its
+integrationChecks. The controller runs them; they are not acceptance checks.
 Stage compatible API migrations; never make a prerequisite require its dependent
 to pass. Whole-feature checks belong in finalAcceptance.
 Do not modify files.

@@ -12,17 +12,33 @@ import {
   integrate,
 } from "../../core/integration/api.ts";
 import {
+  type Command,
   changeSchema,
+  type Decline,
+  declineSchema,
+  type Finding,
+  fixLocation,
   type Item,
   planSchema,
   type Review,
+  recordedReviewSchema,
+  repairSchema,
+  repeatedFindings,
   reviewBlocks,
+  reviewEscalations,
   reviewOpen,
   reviewSchema,
   type Spec,
   VERSION,
   validate,
 } from "./contracts.ts";
+import {
+  agentCheck,
+  type RepairContext,
+  type ReviewContext,
+  repairPrompt,
+  reviewPrompt,
+} from "./prompts.ts";
 import type { Runtime } from "./runtime.ts";
 import { digest, event, events, readJson, writeJson } from "./store.ts";
 
@@ -218,6 +234,62 @@ async function commitReviewed(
   );
 }
 
+/**
+ * The checks a review round runs on the staged tree: the item's acceptance,
+ * then the project checks its integration must pass, each ID once (an
+ * acceptance check wins a shared ID). Publication runs the project checks
+ * again on the merge candidate.
+ */
+export function reviewChecks(
+  item: Item,
+  projectChecks: readonly Command[],
+): Command[] {
+  const accepted = new Set(item.acceptance.map((c) => c.id));
+  return [
+    ...item.acceptance,
+    ...projectChecks.filter(
+      (c) => item.integrationChecks.includes(c.id) && !accepted.has(c.id),
+    ),
+  ];
+}
+const checkResultsSchema = Type.Array(
+  Type.Object({
+    id: Type.String(),
+    ok: Type.Boolean(),
+    detail: Type.String(),
+  }),
+);
+export const savedReviewSchema = Type.Object({
+  key: Type.String(),
+  round: Type.Integer(),
+  tree: Type.String(),
+  bytes: Type.String(),
+  message: Type.String(),
+  previous: recordedReviewSchema,
+  findings: recordedReviewSchema.properties.findings,
+  checks: checkResultsSchema,
+  // What the review was told the last repair declined; absent before declines.
+  declines: Type.Optional(Type.Array(declineSchema)),
+});
+type SavedReview = Static<typeof savedReviewSchema>;
+const summary = (f: Finding) =>
+  `${f.id} (${f.severity}, ${fixLocation(f)}) at ${f.location} — ${f.rationale}`;
+
+/**
+ * Checks, reviews and repairs an item's staged work until a review accepts
+ * it, then commits exactly the reviewed tree. The controller owns the gates:
+ * it runs every check before each review and hands failures to repair with
+ * their output; agents see results only as evidence.
+ *
+ * A round ends the item instead of repairing when
+ * - a critical/high finding's fix belongs outside the item (plan, spec or
+ *   another item): a contract amendment, which no repair round can make;
+ * - a repair left the reviewed tree unchanged and the review repeats a
+ *   blocking finding without rebutting the repair's decline, or a check
+ *   fails again: the next round would see exactly the same evidence.
+ * A decline alone never unblocks: the next fresh review weighs it, and only
+ * its findings block.
+ */
 export async function reviewAndCommit(
   runtime: Runtime,
   key: string,
@@ -229,6 +301,7 @@ export async function reviewAndCommit(
   change: Static<typeof changeSchema>,
 ): Promise<string> {
   let previous: Review = { findings: [] };
+  let declines: Decline[] = [];
   let message = change.message;
   if (change.blockers.length)
     throw new Error(
@@ -251,45 +324,30 @@ export async function reviewAndCommit(
       committed.bytes,
       committed.message,
     );
-  const savedReviewSchema = Type.Object({
-    key: Type.String(),
-    round: Type.Integer(),
-    tree: Type.String(),
-    bytes: Type.String(),
-    message: Type.String(),
-    previous: reviewSchema,
-    findings: reviewSchema.properties.findings,
-    checks: Type.Array(
-      Type.Object({
-        id: Type.String(),
-        ok: Type.Boolean(),
-        detail: Type.String(),
-      }),
-    ),
-  });
-  const lastReview = events(runtime.manifest.directory).findLast(
-    (e) => e.type === "review" && (e.data as { key?: string }).key === key,
-  );
-  const saved = lastReview
-    ? validate(savedReviewSchema, lastReview.data, "saved review")
-    : undefined;
+  const reviews: SavedReview[] = events(runtime.manifest.directory)
+    .filter(
+      (e) => e.type === "review" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(savedReviewSchema, e.data, "saved review"));
+  const saved = reviews.at(-1);
+  // The round before the saved one, as the deadlock check compares against it.
+  let prior: Pick<SavedReview, "tree" | "bytes" | "checks"> | undefined =
+    saved && reviews.findLast((r) => r.round === saved.round - 1);
   if (saved) {
     previous = saved.previous;
+    declines = saved.declines ?? [];
     message = saved.message;
   }
   // Open medium/low findings earn one repair round of their own; a fresh
   // reviewer keeps finding nits, so whatever survives it is only reported.
-  let polished = events(runtime.manifest.directory).some((e) => {
-    if (e.type !== "review") return false;
-    const r = e.data as Static<typeof savedReviewSchema>;
-    return (
-      r.key === key &&
+  let polished = reviews.some(
+    (r) =>
       r.round < (saved?.round ?? 0) &&
       !reviewBlocks(r) &&
       reviewOpen(r).length > 0 &&
-      r.checks.every((c) => c.ok)
-    );
-  });
+      r.checks.every((c) => c.ok),
+  );
+  const commands = reviewChecks(item, runtime.manifest.options.checks);
   for (
     let round = saved?.round ?? 0;
     round <= runtime.manifest.options.repairRounds;
@@ -300,7 +358,7 @@ export async function reviewAndCommit(
     const checkedSchema = Type.Object({
       tree: Type.String(),
       bytes: Type.String(),
-      checks: savedReviewSchema.properties.checks,
+      checks: checkResultsSchema,
     });
     const recorded = saved?.round === round ? saved : undefined;
     const snapshot =
@@ -333,18 +391,20 @@ export async function reviewAndCommit(
             },
           },
         },
+        // The checks are the step's identity: a journal that ran only the
+        // acceptance checks never replays as this round's evidence.
         {
           manifest: runtime.identity,
           cwd,
           parent,
-          acceptance: item.acceptance,
+          checks: commands,
         },
         async () => {
           const checks = await runtime.commands(
             runtime.wf.exec,
             cwd,
-            item.acceptance,
-            `${key}-acceptance-${round}`,
+            commands,
+            `${key}-checks-${round}`,
           );
           await runtime.cleanup(cwd, `${key}-${round}`);
           return { ...(await stageOwned(runtime, cwd, item.files)), checks };
@@ -356,7 +416,7 @@ export async function reviewAndCommit(
       : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
-    const review = recorded
+    const review: Review = recorded
       ? { findings: recorded.findings }
       : await runtime.withoutSecrets(cwd, () =>
           runtime.stage(
@@ -368,13 +428,17 @@ export async function reviewAndCommit(
               item,
               plan,
               previous,
+              declines,
               parent,
               tree: snapshot.tree,
               bytes: snapshot.bytes,
+              commands: commands.map(agentCheck),
               checks,
               diff,
-            },
+            } satisfies ReviewContext,
             reviewSchema,
+            false,
+            reviewPrompt,
           ),
         );
     if (!recorded) {
@@ -392,7 +456,26 @@ export async function reviewAndCommit(
         previous,
         findings: review.findings,
         checks,
+        declines,
       });
+    }
+    const escalated = reviewEscalations(review);
+    if (escalated.length)
+      throw new Error(
+        `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
+      );
+    if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
+      const repeated = repeatedFindings(previous, review, declines);
+      const failing = checks.filter(
+        (c) => !c.ok && prior?.checks.some((p) => p.id === c.id && !p.ok),
+      );
+      if (repeated.length || failing.length)
+        throw new Error(
+          `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${[
+            ...repeated.map((f) => `the review repeated ${summary(f)}`),
+            ...failing.map((c) => `check ${c.id} failed again`),
+          ].join("; ")}`,
+        );
     }
     const blocked = reviewBlocks(review) || !checks.every((c) => c.ok);
     const polish =
@@ -403,7 +486,9 @@ export async function reviewAndCommit(
     if (!blocked && !polish) {
       event(runtime.manifest.directory, "review-accepted", {
         key,
-        ...snapshot,
+        tree: snapshot.tree,
+        bytes: snapshot.bytes,
+        checks,
         message,
       });
       return commitReviewed(
@@ -420,21 +505,34 @@ export async function reviewAndCommit(
       throw new Error(`Review/check repair limit exhausted: ${key}`);
     polished ||= polish;
     previous = review;
+    prior = snapshot;
     if (!runtime.stageFinished(`${key}/repair/round-${round + 1}`))
       await runtime.setup(cwd, `${key}-repair-${round}`);
     const repair = await runtime.stage(
       "repair",
       `${key}/repair/round-${round + 1}`,
       cwd,
-      { spec, item, plan, review, checks },
-      changeSchema,
+      {
+        spec,
+        item,
+        plan,
+        parent,
+        review,
+        commands: commands.map(agentCheck),
+        checks,
+      } satisfies RepairContext,
+      repairSchema,
       true,
+      repairPrompt,
     );
     if (repair.blockers.length)
       throw new Error(
         `Contract amendment required: ${repair.blockers.join("; ")}`,
       );
     message = repair.message;
+    declines = repair.declines.filter((d) =>
+      review.findings.some((f) => f.id === d.finding),
+    );
   }
   throw new Error("Unreachable review state");
 }
@@ -644,14 +742,13 @@ export async function publish(
       cwd,
       {
         spec,
-        plans,
+        plan: plans,
         item: repairItem,
-        source: current,
-        target,
-        conflicts: result.conflicts,
-      },
-      changeSchema,
+        conflict: { source: current, target, files: result.conflicts },
+      } satisfies RepairContext,
+      repairSchema,
       true,
+      repairPrompt,
     );
     current = await reviewAndCommit(
       runtime,

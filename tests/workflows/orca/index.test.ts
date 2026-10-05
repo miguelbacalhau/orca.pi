@@ -62,6 +62,7 @@ import {
   answer,
   approvalUI,
   content,
+  contextOf,
   decline,
   fakeAgent,
   fixture,
@@ -1489,7 +1490,7 @@ describe("Orca commands and conversation tools", () => {
     let reviewed = 0;
     const h = await harness(
       fakeAgent(spec(), async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         // Review rejects, and the automatic revision drops a requirement:
         // only that invalid final revision reaches the human.
         if (request.stage === "spec" && ++generated === 2) {

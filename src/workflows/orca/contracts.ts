@@ -231,26 +231,43 @@ export const reconciliationSchema = Type.Object(
   { clean: Type.Boolean(), issues: strings },
   { additionalProperties: false },
 );
+/**
+ * Where a finding's fix belongs. Only `local-code` is repairable inside the
+ * item; the others need the plan, the spec or another item amended.
+ */
+const fixLocationSchema = Type.Union([
+  Type.Literal("local-code"),
+  Type.Literal("plan-approach"),
+  Type.Literal("spec-interfaces"),
+  Type.Literal("another-item"),
+]);
+export type FixLocation = Static<typeof fixLocationSchema>;
+const findingProperties = {
+  id: identifier,
+  severity: Type.Union([
+    Type.Literal("critical"),
+    Type.Literal("high"),
+    Type.Literal("medium"),
+    Type.Literal("low"),
+  ]),
+  location: text,
+  rationale: text,
+  disposition: Type.Union([
+    Type.Literal("open"),
+    Type.Literal("fixed"),
+    Type.Literal("accepted"),
+  ]),
+  evidence: text,
+};
+/** What a reviewer returns: every finding says where its fix belongs. */
 export const reviewSchema = Type.Object(
   {
     findings: Type.Array(
       Type.Object(
         {
-          id: identifier,
-          severity: Type.Union([
-            Type.Literal("critical"),
-            Type.Literal("high"),
-            Type.Literal("medium"),
-            Type.Literal("low"),
-          ]),
-          location: text,
-          rationale: text,
-          disposition: Type.Union([
-            Type.Literal("open"),
-            Type.Literal("fixed"),
-            Type.Literal("accepted"),
-          ]),
-          evidence: text,
+          ...findingProperties,
+          fixLocation: fixLocationSchema,
+          rebuttal: Type.Optional(text),
         },
         { additionalProperties: false },
       ),
@@ -258,9 +275,39 @@ export const reviewSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export type Review = Static<typeof reviewSchema>;
+/**
+ * A review as runs record it. Reviews saved before fix locations existed
+ * have none, and read as `local-code`.
+ */
+export const recordedReviewSchema = Type.Object(
+  {
+    findings: Type.Array(
+      Type.Object(
+        {
+          ...findingProperties,
+          fixLocation: Type.Optional(fixLocationSchema),
+          rebuttal: Type.Optional(text),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type Review = Static<typeof recordedReviewSchema>;
+export type Finding = Review["findings"][number];
 export const changeSchema = Type.Object(
   { message: text, summary: text, blockers: strings },
+  { additionalProperties: false },
+);
+/** A finding the repair stage rejected, and why: the next review weighs the reason. */
+export const declineSchema = Type.Object(
+  { finding: identifier, reason: text },
+  { additionalProperties: false },
+);
+export type Decline = Static<typeof declineSchema>;
+export const repairSchema = Type.Object(
+  { ...changeSchema.properties, declines: Type.Array(declineSchema) },
   { additionalProperties: false },
 );
 export const verificationSchema = Type.Object(
@@ -433,19 +480,62 @@ export function attributeObjections(
   }
   return objections;
 }
-const blocking = (f: Review["findings"][number]): boolean =>
+const blocking = (f: Finding): boolean =>
   f.severity === "critical" || f.severity === "high";
-/** Critical/high findings block until fixed; medium/low never block. */
+const unfixed = (f: Finding): boolean =>
+  blocking(f) && f.disposition !== "fixed";
+export function fixLocation(f: Finding): FixLocation {
+  return f.fixLocation ?? "local-code";
+}
+/**
+ * Critical/high findings block until fixed, wherever their fix belongs, and
+ * cannot be accepted away; medium/low never block.
+ */
 export function reviewBlocks(review: Review): boolean {
   unique(
     review.findings.map((f) => f.id),
     "finding IDs",
   );
-  return review.findings.some((f) => blocking(f) && f.disposition !== "fixed");
+  return review.findings.some(unfixed);
 }
-/** Medium/low findings still open: worth one repair round, then reported. */
-export function reviewOpen(review: Review): Review["findings"] {
+/**
+ * Medium/low findings still open whose fix is local: worth one repair round,
+ * then reported. One whose fix belongs elsewhere is only reported.
+ */
+export function reviewOpen(review: Review): Finding[] {
   return review.findings.filter(
-    (f) => !blocking(f) && f.disposition === "open",
+    (f) =>
+      !blocking(f) &&
+      f.disposition === "open" &&
+      fixLocation(f) === "local-code",
+  );
+}
+/**
+ * Blocking findings whose fix belongs outside the item: no repair round can
+ * reach them, so they stop the item for a contract amendment instead.
+ */
+export function reviewEscalations(review: Review): Finding[] {
+  return review.findings.filter(
+    (f) => unfixed(f) && fixLocation(f) !== "local-code",
+  );
+}
+/**
+ * The blocking findings `review` repeats from `previous` once a repair left
+ * the reviewed tree unchanged: same ID, blocking both times, and not newly
+ * justified. Only a rebuttal of the repair's decline justifies a repeat; the
+ * rest would come back unchanged however many rounds remain.
+ */
+export function repeatedFindings(
+  previous: Review,
+  review: Review,
+  declines: readonly Decline[],
+): Finding[] {
+  const before = new Set(previous.findings.filter(unfixed).map((f) => f.id));
+  const declined = new Set(declines.map((d) => d.finding));
+  return review.findings.filter(
+    (f) =>
+      unfixed(f) &&
+      before.has(f.id) &&
+      !(declined.has(f.id) && f.rebuttal !== undefined),
   );
 }

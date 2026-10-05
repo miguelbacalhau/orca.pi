@@ -262,6 +262,13 @@ export async function fixture(
   const brief = manifest.brief;
   return { bare, repo, pi, ctx, brief, manifest };
 }
+/**
+ * The structured context a stage request was composed from, as its journal
+ * holds it: a JSON copy, so tests read it however the prompt was written.
+ */
+export function contextOf(request: AgentRequest) {
+  return JSON.parse(JSON.stringify(request.context ?? null));
+}
 export function fakeAgent(
   contract = spec(),
   hook?: (request: AgentRequest) => Promise<unknown | undefined>,
@@ -269,7 +276,7 @@ export function fakeAgent(
   return async <T extends TSchema>(
     request: AgentRequest<T>,
   ): Promise<Static<T>> => {
-    const context = JSON.parse(request.prompt).context;
+    const context = contextOf(request);
     const override = await hook?.(request);
     if (override !== undefined) return override as Static<T>;
     let value: unknown;
@@ -303,6 +310,7 @@ export function fakeAgent(
         message: `feat: ${context.item.title}`,
         summary: "Created owned file",
         blockers: [],
+        ...(request.stage === "repair" ? { declines: [] } : {}),
       };
     } else if (request.stage === "review") value = { findings: [] };
     else if (request.stage === "verify")

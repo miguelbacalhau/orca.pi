@@ -1,0 +1,283 @@
+import {
+  type Command,
+  type Decline,
+  type Finding,
+  fixLocation,
+  type Item,
+  type Review,
+  type Spec,
+} from "./contracts.ts";
+
+/**
+ * What agents see of a run's contract. The controller owns the gates: which
+ * project checks an item's integration must pass, how long a check may run,
+ * and the launch options are its instructions, not an agent's. Agents get the
+ * requirements, items, files and what each acceptance check runs, and check
+ * results only as evidence the controller recorded.
+ */
+export interface AgentCheck {
+  id: string;
+  run: string;
+}
+export interface CheckResult {
+  id: string;
+  ok: boolean;
+  detail: string;
+}
+export function agentCheck(command: Command): AgentCheck {
+  return { id: command.id, run: [command.command, ...command.args].join(" ") };
+}
+export function agentItem(item: Item) {
+  const { integrationChecks: _gates, acceptance, ...rest } = item;
+  return { ...rest, acceptance: acceptance.map(agentCheck) };
+}
+export function agentSpec(spec: Spec) {
+  return {
+    ...spec,
+    items: spec.items.map(agentItem),
+    finalAcceptance: spec.finalAcceptance.map(agentCheck),
+  };
+}
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The agent view of a JSON stage context: its `spec` and `item` without the
+ * controller's gates, and launch `options` reduced to the project checks a
+ * spec names in each item's integrationChecks.
+ */
+export function agentContext(context: unknown): unknown {
+  if (!isRecord(context)) return context;
+  const { options, ...view } = context;
+  if (isRecord(view.spec) && Array.isArray(view.spec.items))
+    view.spec = agentSpec(view.spec as Spec);
+  if (isRecord(view.item) && Array.isArray(view.item.acceptance))
+    view.item = agentItem(view.item as Item);
+  if (isRecord(options) && Array.isArray(options.checks))
+    view.projectChecks = (options.checks as Command[]).map(agentCheck);
+  return view;
+}
+
+/** The context an item review is composed from; it is journaled as the step input. */
+export interface ReviewContext {
+  spec: Spec;
+  item: Item;
+  /** The item's plan, or every item's plans for a run-wide repair item. */
+  plan: unknown;
+  previous: Review;
+  declines: Decline[];
+  parent: string;
+  tree: string;
+  bytes: string;
+  commands: AgentCheck[];
+  checks: CheckResult[];
+  diff: string;
+}
+/** The context a repair is composed from: review findings, a conflict, or a failed verification. */
+export interface RepairContext {
+  spec: Spec;
+  item: Item;
+  plan: unknown;
+  parent?: string;
+  review?: Review;
+  commands?: AgentCheck[];
+  checks?: CheckResult[];
+  conflict?: { source: string; target: string; files: string[] };
+  verification?: { brief: { id: string; text: string }[]; assessment: unknown };
+}
+
+const list = (lines: readonly string[], none = "None."): string =>
+  lines.length ? lines.map((line) => `- ${line}`).join("\n") : none;
+/** A fenced block no line of `body` can close early. */
+function fenced(body: string, info = ""): string {
+  const longest = Math.max(
+    2,
+    ...[...body.matchAll(/`+/g)].map((m) => m[0].length),
+  );
+  const fence = "`".repeat(longest + 1);
+  return `${fence}${info}\n${body}\n${fence}`;
+}
+/** The end of a check's output: where runners print their verdict. */
+function tail(detail: string, limit: number): string {
+  const trimmed = detail.trim();
+  return trimmed.length > limit
+    ? `…${trimmed.slice(trimmed.length - limit)}`
+    : trimmed;
+}
+
+function owned(item: Item): string {
+  return `Owned files: ${item.files.join(", ")}. Changing any other file is out of contract.`;
+}
+/** The item's requirements, acceptance, the spec's interfaces and non-goals, and the plan's intent. */
+function yardstick(spec: Spec, item: Item, plan: unknown): string {
+  const requirements = item.requirements.map((id) => {
+    const requirement = spec.requirements.find((r) => r.id === id);
+    return requirement ? `${id}: ${requirement.text}` : id;
+  });
+  const others = spec.items
+    .filter(
+      (other) =>
+        other.id !== item.id &&
+        !other.files.every((file) => item.files.includes(file)),
+    )
+    .map((other) => `${other.id} (${other.title}): ${other.files.join(", ")}`);
+  return [
+    "## Yardstick",
+    `Requirements this item implements:\n${list(requirements)}`,
+    `Acceptance checks:\n${list(item.acceptance.map((c) => `${c.id}: \`${agentCheck(c).run}\``))}`,
+    `Spec interfaces (a hard contract):\n${list(spec.interfaces, "None declared.")}`,
+    `Spec non-goals:\n${list(spec.nonGoals)}`,
+    planIntent(plan),
+    ...(others.length
+      ? [`Other work items, which own their files:\n${list(others)}`]
+      : []),
+  ].join("\n\n");
+}
+/**
+ * A plan's steps, interfaces and carried objections. Its own validation
+ * list is left out: checks are the controller's to run, not a reviewer's
+ * to demand.
+ */
+function planIntent(plan: unknown): string {
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((v): v is string => typeof v === "string")
+      : [];
+  const one = (value: unknown): string[] => {
+    if (!isRecord(value)) return [];
+    const objections = strings(value.objections);
+    return [
+      `Steps:\n${list(strings(value.steps))}`,
+      `Interfaces:\n${list(strings(value.interfaces))}`,
+      ...(objections.length
+        ? [
+            `Reconciliation objections carried on the plan; check each against the diff:\n${list(objections)}`,
+          ]
+        : []),
+    ];
+  };
+  if (!Array.isArray(plan)) return ["Plan intent:", ...one(plan)].join("\n\n");
+  return [
+    "Plans of the items involved:",
+    ...plan.flatMap((entry) =>
+      isRecord(entry)
+        ? [
+            `### ${String(entry.id)}`,
+            ...one({
+              ...(isRecord(entry.plan) ? entry.plan : {}),
+              objections: entry.objections,
+            }),
+          ]
+        : [],
+    ),
+  ].join("\n\n");
+}
+function checkLines(
+  commands: readonly AgentCheck[],
+  checks: readonly CheckResult[],
+  passedTail: number,
+  failedTail: number,
+): string {
+  return checks
+    .map((check) => {
+      const run = commands.find((c) => c.id === check.id)?.run;
+      const head = `### ${check.id}${run ? ` (\`${run}\`)` : ""}: ${check.ok ? "passed" : "FAILED"}`;
+      const output = tail(check.detail, check.ok ? passedTail : failedTail);
+      return output ? `${head}\n\n${fenced(output)}` : head;
+    })
+    .join("\n\n");
+}
+function findingLine(f: Finding): string {
+  const where = fixLocation(f);
+  return `${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in ${where}`}) at ${f.location}: ${f.rationale} Evidence: ${f.evidence}${f.rebuttal ? ` Rebuttal of the decline: ${f.rebuttal}` : ""}`;
+}
+
+/**
+ * The review request: the subject, the yardstick, the controller's check
+ * results as evidence, the previous findings, and the repair's declines.
+ * The brief is not in it: the spec already translated it, and the item is
+ * judged against its own share of that translation.
+ */
+export function reviewPrompt(context: ReviewContext): string {
+  const { item } = context;
+  return [
+    `# Review work item ${item.id}: ${item.title}`,
+    [
+      "## Subject",
+      `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item)} Read surrounding code as you need; judge this diff and its tests.`,
+      context.diff.trim() ? fenced(context.diff, "diff") : "The diff is empty.",
+    ].join("\n\n"),
+    yardstick(context.spec, item, context.plan),
+    [
+      "## Check results (evidence)",
+      "The controller ran these checks itself, on exactly this staged tree, before this review. They are evidence, not requests. The controller runs the project checks again, and the merge gate, when it integrates the item; that is not this review's concern. Never raise a finding that asks for check output, a CI run or other evidence of process.",
+      checkLines(context.commands, context.checks, 600, 4000) ||
+        "No checks ran.",
+    ].join("\n\n"),
+    ...(context.previous.findings.length
+      ? [
+          [
+            "## Previous findings",
+            "Re-check each against the current diff. Keep the ID of a finding that persists; mark it fixed only when the current diff proves it.",
+            list(context.previous.findings.map(findingLine)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(context.declines.length
+      ? [
+          [
+            "## Declined by the repair stage",
+            "The repair stage rejected these findings, with its reasons. Re-raise a declined finding only if its reason is wrong: keep its ID and say why in its rebuttal. Otherwise drop it, or mark a medium or low one accepted.",
+            list(context.declines.map((d) => `${d.finding}: ${d.reason}`)),
+          ].join("\n\n"),
+        ]
+      : []),
+    "Return every finding; an empty list is a legitimate clean pass.",
+  ].join("\n\n");
+}
+
+/** The repair request: what to resolve, in which files, against which yardstick. */
+export function repairPrompt(context: RepairContext): string {
+  const { item } = context;
+  const findings = (context.review?.findings ?? []).filter(
+    (f) => f.disposition === "open" && fixLocation(f) === "local-code",
+  );
+  const failed = (context.checks ?? []).filter((c) => !c.ok);
+  const task = context.conflict
+    ? `Resolve the merge in progress in this worktree: ${context.conflict.source} merged into ${context.conflict.target}. Conflicted files:\n${list(context.conflict.files)}`
+    : context.verification
+      ? "Repair the whole-feature verification failures below."
+      : `Resolve the review findings and failed checks below. The item's changes are staged against parent commit ${context.parent ?? "HEAD"}; \`git diff HEAD\` shows them.`;
+  return [
+    `# Repair work item ${item.id}: ${item.title}`,
+    ["## Task", task, owned(item)].join("\n\n"),
+    yardstick(context.spec, item, context.plan),
+    ...(findings.length
+      ? [
+          [
+            "## Findings to resolve",
+            "Fix each in the owned files, adding the tests a finding says are missing, or decline it with a concrete reason.",
+            list(findings.map(findingLine)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(failed.length
+      ? [
+          [
+            "## Failed checks",
+            "The controller ran these on the staged tree and they failed. Fix the cause in the owned files; the controller runs every check again on your result.",
+            checkLines(context.commands ?? [], failed, 600, 8000),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(context.verification
+      ? [
+          [
+            "## Verification",
+            `Approved brief requirements:\n${list(context.verification.brief.map((r) => `${r.id}: ${r.text}`))}`,
+            `Assessment of the assembled feature:\n\n${fenced(JSON.stringify(context.verification.assessment, null, 2), "json")}`,
+          ].join("\n\n"),
+        ]
+      : []),
+  ].join("\n\n");
+}

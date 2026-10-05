@@ -29,6 +29,7 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
+import { agentContext } from "./prompts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
 
@@ -80,13 +81,20 @@ export class Runtime {
     this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
   }
-  async stage<T extends TSchema>(
+  /**
+   * Runs a stage agent as a journaled step whose input is `context`. Without
+   * `compose`, the agent gets the brief and the agent view of `context` as
+   * JSON; with it, the prompt `compose` writes. Only the context is
+   * journaled, so `compose` must be a pure function of it.
+   */
+  async stage<T extends TSchema, C = unknown>(
     stage: Stage,
     key: string,
     cwd: string,
-    context: unknown,
+    context: C,
     schema: T,
     mutating = false,
+    compose?: (context: C) => string,
   ): Promise<Static<T>> {
     const m = this.manifest;
     const input = {
@@ -129,11 +137,16 @@ export class Runtime {
               await this.agent({
                 stage,
                 schema,
-                prompt: JSON.stringify({
-                  brief: m.brief.content,
-                  ...{ context },
-                  ...(provisioning ? { provisioning } : {}),
-                }),
+                prompt: compose
+                  ? [compose(context), provisioning]
+                      .filter((part) => part !== undefined)
+                      .join("\n\n")
+                  : JSON.stringify({
+                      brief: m.brief.content,
+                      context: agentContext(context),
+                      ...(provisioning ? { provisioning } : {}),
+                    }),
+                context,
                 options: {
                   prompt: "",
                   cwd,

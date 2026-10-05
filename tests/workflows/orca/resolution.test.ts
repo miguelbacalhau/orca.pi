@@ -22,7 +22,7 @@ import {
   view,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
-import { content, fakeAgent, fixture, spec } from "./fixture.ts";
+import { content, contextOf, fakeAgent, fixture, spec } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -180,7 +180,7 @@ describe("human resolution of feature contract blockers", () => {
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         if (request.stage === "spec" && ++generated === 2) return invalid();
         if (request.stage === "spec" && generated === 3) {
           // The resolution's revision is all this needs; stop there.
@@ -266,7 +266,7 @@ describe("human resolution of feature contract blockers", () => {
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         if (request.stage === "spec") {
           generated++;
           const feedback = context.feedback ? JSON.parse(context.feedback) : {};
@@ -380,7 +380,7 @@ describe("human resolution of feature contract blockers", () => {
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         if (request.stage === "plan" && !context.plans) {
           calls++;
           if (!context.feedback?.resolution)
@@ -418,7 +418,7 @@ describe("human resolution of feature contract blockers", () => {
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(contract, async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         // Planners see their item's real dependencies.
         if (request.stage === "plan" && !context.plans)
           expect(context.item.dependencies).toEqual(
@@ -454,7 +454,7 @@ describe("human resolution of feature contract blockers", () => {
     const controller = new OrcaController(f.pi, {
       preflight: async () => {},
       agent: fakeAgent(spec(), async (request) => {
-        const context = JSON.parse(request.prompt).context;
+        const context = contextOf(request);
         if (request.stage === "plan" && !context.plans) {
           planned++;
           return {

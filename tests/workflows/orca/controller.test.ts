@@ -5,7 +5,7 @@ import {
   currentExecutionScope,
   ManualRecovery,
 } from "../../../src/core/execution/api.ts";
-import { validate } from "../../../src/workflows/orca/contracts.ts";
+import { VERSION, validate } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,
   renderReport,
@@ -29,7 +29,9 @@ import {
 import { git } from "../../core/worktree/fixture.ts";
 import {
   answer,
+  command,
   content,
+  contextOf,
   fakeAgent,
   fixture,
   options,
@@ -448,7 +450,7 @@ describe("feature review and recovery boundaries", () => {
     });
     let repairCalls = 0;
     const agent = fakeAgent(spec(), async (request) => {
-      const input = JSON.parse(request.prompt).context;
+      const input = contextOf(request);
       if (
         request.stage === "review" &&
         input.item?.id === "W1" &&
@@ -463,6 +465,7 @@ describe("feature review and recovery boundaries", () => {
               rationale: "Needs repair",
               disposition: "open",
               evidence: "current diff",
+              fixLocation: "local-code",
             },
           ],
         };
@@ -525,7 +528,7 @@ describe("feature review and recovery boundaries", () => {
     cleanups.push(f.bare.cleanup);
     let repairs = 0;
     const agent = fakeAgent(spec(), async (request) => {
-      const input = JSON.parse(request.prompt).context;
+      const input = contextOf(request);
       if (request.stage === "repair" && input.item?.id === "W1") repairs++;
       // A reviewer that finds a fresh nit every round never converges.
       if (request.stage === "review" && input.item?.id === "W1")
@@ -538,6 +541,7 @@ describe("feature review and recovery boundaries", () => {
               rationale: "Could be tidier",
               disposition: "open",
               evidence: "current diff",
+              fixLocation: "local-code",
             },
           ],
         };
@@ -557,6 +561,373 @@ describe("feature review and recovery boundaries", () => {
     );
     expect(markdown).not.toContain("W1 F0");
   }, 30000);
+  it("runs the project checks before each review and hands their failures to repair", async () => {
+    // Fails while W1's file says "broken"; passes where there is no a.txt.
+    const marked = {
+      id: "marked",
+      command: "sh",
+      args: ["-c", "! grep -q broken a.txt 2>/dev/null"],
+      timeout: 10000,
+    };
+    const f = await fixture(undefined, {
+      ...options(),
+      checks: [command, marked],
+    });
+    cleanups.push(f.bare.cleanup);
+    const contract = spec();
+    contract.items[0].integrationChecks = ["project", "marked"];
+    const reviews: Array<{ id: string; checks: unknown; prompt: string }> = [];
+    const repairs: string[] = [];
+    const agent = fakeAgent(contract, async (request) => {
+      const input = contextOf(request);
+      if (request.stage === "implement" && input.item.id === "W1") {
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "broken\n",
+        );
+        return { message: "feat: a", summary: "Wrote a", blockers: [] };
+      }
+      if (request.stage === "review")
+        reviews.push({
+          id: input.item.id,
+          checks: input.checks,
+          prompt: request.prompt,
+        });
+      if (request.stage === "repair") repairs.push(request.prompt);
+    });
+    const { result } = await complete(f, agent);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    const w1 = reviews.filter((r) => r.id === "W1");
+    expect(w1[0].checks).toMatchObject([
+      { id: "A1", ok: true },
+      { id: "project", ok: true },
+      { id: "marked", ok: false },
+    ]);
+    expect(w1[1].checks).toMatchObject([
+      { id: "A1", ok: true },
+      { id: "project", ok: true },
+      { id: "marked", ok: true },
+    ]);
+    expect(
+      reviews.find((r) => r.id === "W2")?.checks as Array<{ id: string }>,
+    ).toMatchObject([{ id: "A2" }, { id: "project" }]);
+    expect(w1[0].prompt).toContain("evidence, not requests");
+    expect(w1[0].prompt).not.toContain("integrationChecks");
+    expect(w1[0].prompt).not.toContain(content.outcome);
+    expect(repairs).toHaveLength(1);
+    expect(repairs[0]).toContain(
+      "### marked (`sh -c ! grep -q broken a.txt 2>/dev/null`): FAILED",
+    );
+  }, 30000);
+  it("escalates a blocking finding whose fix belongs outside the item without a repair round", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let repairs = 0;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = contextOf(request);
+      if (request.stage === "repair") repairs++;
+      if (request.stage === "review" && input.item.id === "W1")
+        return {
+          findings: [
+            {
+              id: "F1",
+              severity: "high",
+              location: "spec interfaces",
+              rationale: "The interface contradicts S1",
+              disposition: "open",
+              evidence: "spec",
+              fixLocation: "spec-interfaces",
+            },
+          ],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        items: [
+          {
+            id: "W1",
+            status: "failed",
+            detail: expect.stringContaining(
+              "Contract amendment required: review of W1 found what its own files cannot fix: F1 (high, spec-interfaces)",
+            ),
+          },
+          { id: "W2", status: "succeeded" },
+        ],
+      },
+    });
+    expect(repairs).toBe(0);
+  }, 30000);
+  it("stops on a blocking finding repeated over a repair that changed nothing", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let repairs = 0;
+    // The deadlock the runs hit: a finding no code change answers, and a
+    // repair that reruns CI and changes nothing.
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = contextOf(request);
+      if (request.stage === "repair" && input.item.id === "W1") {
+        repairs++;
+        return {
+          message: "feat: a",
+          summary: "Ran CI; it passes",
+          blockers: [],
+          declines: [],
+        };
+      }
+      if (request.stage === "review" && input.item.id === "W1")
+        return {
+          findings: [
+            {
+              id: "F1",
+              severity: "high",
+              location: "W1 validation",
+              rationale: "No integration-ci evidence",
+              disposition: "open",
+              evidence: "none supplied",
+              fixLocation: "local-code",
+            },
+          ],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        items: [
+          {
+            id: "W1",
+            status: "failed",
+            detail: expect.stringContaining(
+              "Unresolvable finding on W1: the repair left the reviewed tree unchanged and the review repeated F1 (high, local-code)",
+            ),
+          },
+          { id: "W2", status: "succeeded" },
+        ],
+      },
+    });
+    expect(repairs).toBe(1);
+    const markdown = fs.readFileSync(
+      path.join(f.manifest.directory, "report.md"),
+      "utf8",
+    );
+    expect(markdown).toContain(
+      "- W1: failed Error: Unresolvable finding on W1",
+    );
+  }, 30000);
+  it("hands a repair's declines to the next review, which may drop the finding", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const reason = "S1 asks for exactly this text";
+    const seen: Array<{ declines: unknown; prompt: string }> = [];
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = contextOf(request);
+      if (request.stage === "repair" && input.item.id === "W1")
+        return {
+          message: "feat: a",
+          summary: "Declined F1",
+          blockers: [],
+          declines: [
+            { finding: "F1", reason },
+            { finding: "F9", reason: "No such finding" },
+          ],
+        };
+      if (request.stage === "review" && input.item.id === "W1") {
+        seen.push({ declines: input.declines, prompt: request.prompt });
+        if (!input.previous.findings.length)
+          return {
+            findings: [
+              {
+                id: "F1",
+                severity: "high",
+                location: "a.txt:1",
+                rationale: "Wrong text",
+                disposition: "open",
+                evidence: "diff",
+                fixLocation: "local-code",
+              },
+            ],
+          };
+      }
+    });
+    const { result } = await complete(f, agent);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(seen).toHaveLength(2);
+    expect(seen[0].declines).toEqual([]);
+    // Only declines of findings the review raised travel on.
+    expect(seen[1].declines).toEqual([{ finding: "F1", reason }]);
+    expect(seen[1].prompt).toContain(`- F1: ${reason}`);
+    const saved = events(f.manifest.directory).filter(
+      (e) =>
+        e.type === "review" &&
+        (e.data as { key: string; round: number }).key === "W1",
+    );
+    expect(
+      saved.map((e) => (e.data as { declines: unknown }).declines),
+    ).toEqual([[], [{ finding: "F1", reason }]]);
+  }, 30000);
+  it("repairs again when the review rebuts a decline", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let repairs = 0;
+    const agent = fakeAgent(spec(), async (request) => {
+      const input = contextOf(request);
+      if (request.stage === "repair" && input.item.id === "W1") {
+        // The first repair declines and changes nothing; the second fixes.
+        if (++repairs === 1)
+          return {
+            message: "feat: a",
+            summary: "Declined F1",
+            blockers: [],
+            declines: [{ finding: "F1", reason: "Looks right to me" }],
+          };
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "fixed\n",
+        );
+        return {
+          message: "feat: a",
+          summary: "Fixed F1",
+          blockers: [],
+          declines: [],
+        };
+      }
+      if (request.stage === "review" && input.item.id === "W1" && repairs < 2)
+        return {
+          findings: [
+            {
+              id: "F1",
+              severity: "high",
+              location: "a.txt:1",
+              rationale: "Wrong text",
+              disposition: "open",
+              evidence: "diff",
+              fixLocation: "local-code",
+              ...(repairs === 1
+                ? { rebuttal: "S1 says the file holds 'fixed'" }
+                : {}),
+            },
+          ],
+        };
+    });
+    const { result } = await complete(f, agent);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(repairs).toBe(2);
+  }, 30000);
+  it("stops when a check fails again over a repair that changed nothing", async () => {
+    const marked = {
+      id: "marked",
+      command: "sh",
+      args: ["-c", "! grep -q broken a.txt 2>/dev/null"],
+      timeout: 10000,
+    };
+    const f = await fixture(undefined, {
+      ...options(),
+      checks: [command, marked],
+    });
+    cleanups.push(f.bare.cleanup);
+    const contract = spec();
+    contract.items[0].integrationChecks = ["project", "marked"];
+    let repairs = 0;
+    const agent = fakeAgent(contract, async (request) => {
+      const input = contextOf(request);
+      if (
+        (request.stage === "implement" || request.stage === "repair") &&
+        input.item.id === "W1"
+      ) {
+        if (request.stage === "repair") repairs++;
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "broken\n",
+        );
+        return {
+          message: "feat: a",
+          summary: "Wrote a",
+          blockers: [],
+          ...(request.stage === "repair" ? { declines: [] } : {}),
+        };
+      }
+    });
+    const { result } = await complete(f, agent);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        items: [
+          {
+            id: "W1",
+            status: "failed",
+            detail: expect.stringContaining(
+              "Unresolvable finding on W1: the repair left the reviewed tree unchanged and check marked failed again",
+            ),
+          },
+          { id: "W2", status: "succeeded" },
+        ],
+      },
+    });
+    expect(repairs).toBe(1);
+  }, 30000);
+  it("reads findings saved before fix locations and reports where a fix belongs", () => {
+    const report = {
+      version: VERSION,
+      runId: "run",
+      status: "blocked" as const,
+      commit: "c",
+      branch: "b",
+      branchVerified: true,
+      coverage: [],
+      items: [],
+      blockers: [],
+      retained: [],
+      evidence: "dir",
+      findings: [
+        {
+          item: "W1",
+          round: 0,
+          findings: [
+            {
+              id: "F1",
+              severity: "medium" as const,
+              location: "a.txt:1",
+              rationale: "Saved before fix locations",
+              disposition: "open" as const,
+              evidence: "diff",
+            },
+            {
+              id: "F2",
+              severity: "low" as const,
+              location: "spec",
+              rationale: "Interface name drifts",
+              disposition: "open" as const,
+              evidence: "spec",
+              fixLocation: "spec-interfaces" as const,
+            },
+          ],
+        },
+      ],
+      deviations: [],
+      cleanupErrors: [],
+    };
+    const markdown = renderReport(validate(reportSchema, report, "report"));
+    expect(markdown).toContain(
+      "- W1 F1 (medium, open) a.txt:1 — Saved before fix locations",
+    );
+    expect(markdown).toContain(
+      "- W1 F2 (low, open, fix in spec-interfaces) spec — Interface name drifts",
+    );
+  });
   it("repairs whole-feature verification and verifies the new immutable tip again", async () => {
     // One repair round is all this needs; each extra round is a full verification.
     const f = await fixture(undefined, { ...options(), repairRounds: 1 });
@@ -621,7 +992,7 @@ describe("feature review and recovery boundaries", () => {
       ],
     });
     const agent = fakeAgent(contract, async (request) => {
-      const input = JSON.parse(request.prompt).context;
+      const input = contextOf(request);
       if (request.stage === "review" && input.item?.id === "W1")
         fs.writeFileSync(
           path.join(request.options.cwd as string, "a.txt"),
@@ -651,7 +1022,7 @@ describe("feature review and recovery boundaries", () => {
 function competingWriter(f: Awaited<ReturnType<typeof fixture>>) {
   let moved = false;
   return fakeAgent(spec(), async (request) => {
-    const input = JSON.parse(request.prompt).context;
+    const input = contextOf(request);
     if (request.stage === "review" && input.item?.id === "W1" && !moved) {
       moved = true;
       const external = path.join(f.bare.root, "external-writer");
@@ -746,7 +1117,7 @@ describe("feature publication evidence", () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const agent = fakeAgent(spec(), async (request) => {
-      const input = JSON.parse(request.prompt).context;
+      const input = contextOf(request);
       if (request.stage === "review" && input.item?.id === "W1")
         git(
           f.bare.commonDir,
@@ -772,7 +1143,7 @@ describe("feature publication evidence", () => {
     cleanups.push(f.bare.cleanup);
     let occupied = false;
     const agent = fakeAgent(spec(), async (request) => {
-      const input = JSON.parse(request.prompt).context;
+      const input = contextOf(request);
       if (request.stage === "review" && input.item?.id && !occupied) {
         occupied = true;
         git(
@@ -979,7 +1350,10 @@ describe("worktree provisioning", () => {
       f,
       fakeAgent(spec(), async (request) => {
         const cwd = request.options.cwd as string;
-        const line = JSON.parse(request.prompt).provisioning;
+        // Review and repair prompts are composed text; the rest are JSON.
+        const line = request.prompt.startsWith("{")
+          ? JSON.parse(request.prompt).provisioning
+          : request.prompt.match(/^Provisioning: .*$/m)?.[0];
         prompts.set(cwd, [...(prompts.get(cwd) ?? []), line ?? ""]);
         return undefined;
       }),

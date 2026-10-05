@@ -3,8 +3,15 @@ import {
   assertAssessment,
   attributeObjections,
   canonicalModel,
+  type Finding,
+  recordedReviewSchema,
+  repairSchema,
+  repeatedFindings,
   reviewBlocks,
+  reviewEscalations,
   reviewOpen,
+  reviewSchema,
+  validate,
   validateSpec,
 } from "../../../src/workflows/orca/contracts.ts";
 import { content, options, spec } from "./fixture.ts";
@@ -106,6 +113,114 @@ describe("feature execution contracts", () => {
     };
     expect(reviewBlocks({ findings: review.findings.slice(0, 3) })).toBe(false);
     expect(reviewOpen(review).map((f) => f.id)).toEqual(["F1", "F2"]);
+  });
+  it("requires a fix location from reviewers but reads saved findings without one as local", () => {
+    const saved = {
+      id: "F1",
+      severity: "medium" as const,
+      location: "a:1",
+      rationale: "nit",
+      disposition: "open" as const,
+      evidence: "diff",
+    };
+    expect(() =>
+      validate(reviewSchema, { findings: [saved] }, "review"),
+    ).toThrow("Invalid review");
+    const recorded = validate(
+      recordedReviewSchema,
+      { findings: [saved] },
+      "saved review",
+    );
+    expect(reviewOpen(recorded).map((f) => f.id)).toEqual(["F1"]);
+    expect(reviewEscalations(recorded)).toEqual([]);
+    expect(
+      validate(
+        reviewSchema,
+        {
+          findings: [
+            { ...saved, fixLocation: "local-code", rebuttal: "Still wrong" },
+          ],
+        },
+        "review",
+      ).findings,
+    ).toHaveLength(1);
+  });
+  it("escalates blocking findings whose fix belongs outside the item, and only reports the rest", () => {
+    const finding: Finding = {
+      id: "F1",
+      severity: "high",
+      location: "a:1",
+      rationale: "interface contradicts R1",
+      disposition: "open",
+      evidence: "spec",
+      fixLocation: "spec-interfaces",
+    };
+    const review = {
+      findings: [
+        finding,
+        { ...finding, id: "F2", fixLocation: "local-code" as const },
+        { ...finding, id: "F3", disposition: "fixed" as const },
+        { ...finding, id: "F4", severity: "medium" as const },
+      ],
+    };
+    expect(reviewEscalations(review).map((f) => f.id)).toEqual(["F1"]);
+    // A non-local medium earns no repair round: no repair can reach it.
+    expect(reviewOpen(review)).toEqual([]);
+    expect(reviewBlocks(review)).toBe(true);
+  });
+  it("finds blocking findings a review repeats without rebutting the repair's decline", () => {
+    const finding: Finding = {
+      id: "F1",
+      severity: "high",
+      location: "a:1",
+      rationale: "no CI evidence",
+      disposition: "open",
+      evidence: "none",
+      fixLocation: "local-code",
+    };
+    const previous = {
+      findings: [
+        finding,
+        { ...finding, id: "F2" },
+        { ...finding, id: "F3", severity: "low" as const },
+      ],
+    };
+    const review = {
+      findings: [
+        finding,
+        { ...finding, id: "F2", rebuttal: "The reason misreads R1" },
+        { ...finding, id: "F3" },
+        { ...finding, id: "F4" },
+      ],
+    };
+    const declines = [{ finding: "F2", reason: "R1 asks for this" }];
+    // F2 is newly justified; F3 was not blocking before; F4 is new.
+    expect(
+      repeatedFindings(previous, review, declines).map((f) => f.id),
+    ).toEqual(["F1"]);
+    // A rebuttal of a finding the repair never declined justifies nothing.
+    expect(repeatedFindings(previous, review, []).map((f) => f.id)).toEqual([
+      "F1",
+      "F2",
+    ]);
+    expect(
+      repeatedFindings(
+        previous,
+        { findings: [{ ...finding, disposition: "fixed" }] },
+        [],
+      ),
+    ).toEqual([]);
+  });
+  it("requires a repair to say which findings it declined", () => {
+    const change = { message: "fix: a", summary: "Fixed", blockers: [] };
+    expect(() => validate(repairSchema, change, "repair")).toThrow();
+    expect(
+      validate(
+        repairSchema,
+        { ...change, declines: [{ finding: "F1", reason: "Wrong premise" }] },
+        "repair",
+      ).declines,
+    ).toEqual([{ finding: "F1", reason: "Wrong premise" }]);
   });
   it("attributes objections to the items they name, or to all", () => {
     expect(

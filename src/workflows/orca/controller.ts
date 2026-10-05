@@ -31,11 +31,13 @@ import {
   assertAssessment,
   assessmentSchema,
   attributeObjections,
-  changeSchema,
+  fixLocation,
   type Item,
   planSchema,
+  type Review,
   reconciliationSchema,
-  reviewSchema,
+  recordedReviewSchema,
+  repairSchema,
   type Spec,
   specSchema,
   VERSION,
@@ -51,6 +53,12 @@ import {
   reviewAndCommit,
   verifyReceipt,
 } from "./pipeline.ts";
+import {
+  agentCheck,
+  agentSpec,
+  type RepairContext,
+  repairPrompt,
+} from "./prompts.ts";
 import {
   type ResolutionAnswer,
   ResolutionPending,
@@ -102,7 +110,7 @@ export const reportSchema = Type.Object(
       Type.Object({
         item: Type.String(),
         round: Type.Integer(),
-        findings: reviewSchema.properties.findings,
+        findings: recordedReviewSchema.properties.findings,
       }),
     ),
     deviations: Type.Array(Type.String()),
@@ -145,10 +153,10 @@ function renderUnresolved(findings: Report["findings"]): string {
   const rows = [...last.values()].flatMap((review) =>
     review.findings
       .filter((f) => f.disposition !== "fixed")
-      .map(
-        (f) =>
-          `- ${review.item} ${f.id} (${f.severity}, ${f.disposition}) ${f.location} — ${f.rationale}`,
-      ),
+      .map((f) => {
+        const where = fixLocation(f);
+        return `- ${review.item} ${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in ${where}`}) ${f.location} — ${f.rationale}`;
+      }),
   );
   return rows.length ? rows.join("\n") : "None";
 }
@@ -221,8 +229,10 @@ function retainedWorktrees(
   );
   return [...new Set(paths)].filter((cwd) => fs.existsSync(cwd));
 }
-function renderSpec(spec: Spec): string {
-  return `# Execution contract\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.command} ${c.args.join(" ")}`).join("; ")}\nIntegration checks: ${i.integrationChecks.join(", ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
+/** The contract as agents and the approval see it: without the controller's gates. */
+function renderSpec(contract: Spec): string {
+  const spec = agentSpec(contract);
+  return `# Execution contract\n\n${spec.requirements.map((r) => `- ${r.id} ← ${r.briefIds.join(", ")}: ${r.text} (acceptance: ${r.acceptanceIds.join(", ")})`).join("\n")}\n\n${spec.items.map((i) => `## ${i.id}: ${i.title}\n\nDependencies: ${i.dependencies.join(", ") || "none"}\nFiles: ${i.files.join(", ")}\nRequirements: ${i.requirements.join(", ")}\nAcceptance: ${i.acceptance.map((c) => `${c.id}: ${c.run}`).join("; ")}\n`).join("\n")}\n\n## Full contract\n\n\`\`\`json\n${JSON.stringify(spec, null, 2)}\n\`\`\`\n`;
 }
 
 function assessmentReason(assessment: Static<typeof assessmentSchema>): string {
@@ -892,9 +902,20 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               "repair",
               `${key}/repair`,
               repairCwd,
-              { spec, item, plans, checks, assessment },
-              changeSchema,
+              {
+                spec,
+                item,
+                plan: plans,
+                commands: item.acceptance.map(agentCheck),
+                checks,
+                verification: {
+                  brief: manifest.brief.content.requirements,
+                  assessment,
+                },
+              } satisfies RepairContext,
+              repairSchema,
               true,
+              repairPrompt,
             );
             const commit = await reviewAndCommit(
               runtime,
@@ -931,7 +952,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
           const r = e.data as {
             key: string;
             round: number;
-            findings: Static<typeof reviewSchema>["findings"];
+            findings: Review["findings"];
           };
           return { item: r.key, round: r.round, findings: r.findings };
         });
