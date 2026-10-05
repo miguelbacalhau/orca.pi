@@ -25,8 +25,7 @@ import {
   verified,
   verifySetup,
 } from "../../core/provision/api.ts";
-import { locateRepo } from "../../core/worktree/api.ts";
-import { refreshWorktrees } from "../../session/worktrees/api.ts";
+import { locateRepo, readSnapshot } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";
@@ -100,7 +99,9 @@ async function trunkWorktree(
   ctx: ExtensionContext,
   trunk: string | undefined,
 ): Promise<string> {
-  const snapshot = await refreshWorktrees(exec, ctx.cwd);
+  // A read of its own: the doctor only looks, so the session's read model
+  // is not its to refresh.
+  const snapshot = await readSnapshot(exec, ctx.cwd);
   return (
     snapshot?.entries.find((entry) => entry.branch === trunk)?.path ??
     snapshot?.default ??
