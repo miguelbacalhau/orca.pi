@@ -6,6 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { Static, TSchema } from "typebox";
 import {
   assertProcessGroupStopped,
+  currentExecutionScope,
   gatedCommand,
   signalGroup,
 } from "../execution/api.ts";
@@ -27,6 +28,7 @@ import type {
   AgentDefinition,
   AgentMetadata,
   SpawnOptions,
+  SpawnScope,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,
@@ -174,11 +176,18 @@ export function runSubagent(
   const thinking =
     opts.thinking ?? definition.thinking ?? config.parentThinking;
   const childCwd = opts.cwd ?? parentCwd;
-  // Read once, synchronously: the scope is whatever async context the caller
-  // spawned from, and it must not drift while the handle is being built.
-  const scope = currentSpawnScope();
-  scope?.execution?.assertOpen();
-  if (scope?.execution && process.platform === "win32")
+  // Read once, synchronously: the scopes are whatever async context the
+  // caller spawned from, and they must not drift while the handle is built.
+  // An owned step outside any spawn scope still attributes its spawns, to
+  // the step's own scope id.
+  const execution = currentExecutionScope();
+  const scope: SpawnScope | undefined =
+    currentSpawnScope() ??
+    (execution
+      ? { runId: execution.id, phase: "step", onSpawn: () => {} }
+      : undefined);
+  execution?.assertOpen();
+  if (execution && process.platform === "win32")
     throw new Error("owned subagents require POSIX");
 
   // The store owns ids and file naming end to end; outputFile is already
@@ -261,13 +270,13 @@ export function runSubagent(
   let child: SpawnedChild;
   try {
     child = (deps.spawn ?? defaultSpawn)(
-      scope?.execution ? "/bin/sh" : PI_BINARY,
-      scope?.execution ? gatedCommand(PI_BINARY, args) : args,
+      execution ? "/bin/sh" : PI_BINARY,
+      execution ? gatedCommand(PI_BINARY, args) : args,
       {
         cwd: childCwd,
         shell: false,
-        stdio: [scope?.execution ? "pipe" : "ignore", "pipe", "pipe"],
-        ...(scope?.execution ? { detached: true } : {}),
+        stdio: [execution ? "pipe" : "ignore", "pipe", "pipe"],
+        ...(execution ? { detached: true } : {}),
       },
     );
   } catch (error) {
@@ -358,7 +367,7 @@ export function runSubagent(
   let settled = false;
   let spawned = false;
   let killRequested = false;
-  let permitted = !scope?.execution;
+  let permitted = !execution;
   let killEscalated = false;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -445,10 +454,10 @@ export function runSubagent(
   // `close` back. Once the group is gone the lifeline closes without waking
   // the gate's watchdog.
   child.on("exit", () => {
-    if (scope?.execution && child.pid) signalGroup(child.pid, "SIGKILL");
+    if (execution && child.pid) signalGroup(child.pid, "SIGKILL");
   });
   child.on("close", (code: number | null) => {
-    if (scope?.execution && child.pid) {
+    if (execution && child.pid) {
       signalGroup(child.pid, "SIGKILL");
       child.stdin?.destroy();
     }
@@ -462,7 +471,7 @@ export function runSubagent(
   /** Signals the child, recording an undeliverable signal in the trace. */
   function sendSignal(signal: NodeJS.Signals): boolean {
     let delivered: boolean;
-    if (scope?.execution && child.pid && child.stdin) {
+    if (execution && child.pid && child.stdin) {
       try {
         process.kill(-child.pid, signal);
         delivered = true;
@@ -536,20 +545,18 @@ export function runSubagent(
 
   const handle = { id, outputFile, metadataFile, wait, kill };
   try {
-    scope?.execution?.registerChild({
+    execution?.registerChild({
       kill,
       drain: async () => {
         await closed;
-        await assertProcessGroupStopped(
-          scope?.execution ? child.pid : undefined,
-        );
+        await assertProcessGroupStopped(execution ? child.pid : undefined);
       },
     });
     writeMetadata(metadataFile, meta);
     addLiveAgent(liveAgent);
     scope?.onSpawn(handle, definition);
-    if (scope?.execution) {
-      scope.execution.assertOpen();
+    if (execution) {
+      execution.assertOpen();
       if (!child.stdin) throw new Error("registration gate has no stdin");
       permitted = true;
       // Never end stdin while the child lives: EOF would start the gate's

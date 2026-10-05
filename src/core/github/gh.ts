@@ -1,9 +1,9 @@
 import * as path from "node:path";
+import type { Exec } from "../execution/api.ts";
 import type {
   Capability,
   CheckRollup,
   CheckRun,
-  Exec,
   PullRequest,
   PullRequestDetail,
   RepoRef,

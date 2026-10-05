@@ -7,6 +7,7 @@ import {
   describeLegacy,
   durableAppend,
   durableDirectory,
+  type Exec,
   type LegacyOwner,
   lockArtifact,
   type Ownership,
@@ -17,7 +18,6 @@ import {
 } from "../../core/execution/api.ts";
 import { integrationReceiptSchema } from "../../core/integration/api.ts";
 import {
-  type Exec,
   locateRepo,
   reserveUnoccupiedTarget,
   targetReserved,

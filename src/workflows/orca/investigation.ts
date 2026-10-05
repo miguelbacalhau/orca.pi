@@ -1,12 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { ExecutionScope, scopedExec } from "../../core/execution/api.ts";
+import {
+  ExecutionScope,
+  scopedExec,
+  withExecutionScope,
+} from "../../core/execution/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
 } from "../../core/provision/api.ts";
-import { withExecutionScope } from "../../core/subagents/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import {
   type InvestigationRecord,

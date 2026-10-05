@@ -1,15 +1,3 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-/**
- * Whatever runs `gh` and `git` for this module. `pi.exec` satisfies it
- * structurally, so production code hands over the `ExtensionAPI` itself and
- * tests hand over a stub answering with recorded payloads; the module never
- * spawns a process of its own. Declared here rather than imported from
- * `core/worktree`: the two aliases are structurally identical, and no
- * consumer of this module should drag in another one for a type alias.
- */
-export type Exec = Pick<ExtensionAPI, "exec">;
-
 /** Identity of the GitHub repository behind the layout's `origin`. */
 export interface RepoRef {
   /** `github.com`, or a GitHub Enterprise host. */

@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Exec } from "../worktree/api.ts";
+import type { Exec } from "../execution/api.ts";
 
 /**
  * What placement did with one file of `.orca/secrets/`, named after the

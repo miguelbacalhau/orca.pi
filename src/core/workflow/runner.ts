@@ -12,6 +12,7 @@ import {
   ExecutionScope,
   type Ownership,
   scopedExec,
+  withExecutionScope,
 } from "../execution/api.ts";
 import { type SpawnScope, withSpawnScope } from "../subagents/api.ts";
 import { abortError } from "./batch.ts";
@@ -209,7 +210,9 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
       scope: phaseExecution,
       step: (definition, input, run) => {
         phaseExecution.assertOpen();
-        return withSpawnScope(scope, () => step(definition, input, run));
+        return withExecutionScope(phaseExecution, () =>
+          withSpawnScope(scope, () => step(definition, input, run)),
+        );
       },
       runId: id,
       phase: title,
@@ -229,7 +232,6 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     const scope: SpawnScope = {
       runId: id,
       phase: title,
-      execution: phaseExecution,
       onSpawn: (handle, agent) => {
         if (signal.aborted || settled) handle.kill();
         handles.push(handle);
@@ -245,7 +247,9 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     };
 
     try {
-      const output = await withSpawnScope(scope, () => impl.run(p, input));
+      const output = await withExecutionScope(phaseExecution, () =>
+        withSpawnScope(scope, () => impl.run(p, input)),
+      );
       const outputFailure = describeSchemaFailure(
         `output of phase "${title}"`,
         contract.output,
@@ -367,17 +371,18 @@ export function runWorkflow<Args extends TSchema, Result extends TSchema>(
     body = Promise.resolve()
       .then(() => {
         execution.assertOpen();
-        return withSpawnScope(
-          {
-            runId: id,
-            phase: "workflow",
-            execution,
-            onSpawn: (handle) => {
-              handles.push(handle);
-              if (signal.aborted || settled) handle.kill();
+        return withExecutionScope(execution, () =>
+          withSpawnScope(
+            {
+              runId: id,
+              phase: "workflow",
+              onSpawn: (handle) => {
+                handles.push(handle);
+                if (signal.aborted || settled) handle.kill();
+              },
             },
-          },
-          () => definition.run(wf, args),
+            () => definition.run(wf, args),
+          ),
         );
       })
       .then(async (value) => {

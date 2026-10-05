@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Exec } from "../execution/api.ts";
 import { defineStore } from "../state/api.ts";
 import { resolveWorktree, worktrees } from "../worktree/api.ts";
 import {
@@ -13,7 +14,6 @@ import {
 import type {
   Capability,
   CheckRollup,
-  Exec,
   PrResolution,
   PullRequest,
   PullRequestDetail,
@@ -33,7 +33,6 @@ export type {
   Capability,
   CheckRollup,
   CheckRun,
-  Exec,
   PrResolution,
   PullRequest,
   PullRequestDetail,

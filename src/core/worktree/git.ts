@@ -1,10 +1,10 @@
 import * as path from "node:path";
+import type { Exec } from "../execution/api.ts";
 import { reserveUnoccupiedTarget } from "./access.ts";
 import { parseWorktreeList, slugForBranch } from "./porcelain.ts";
 import type {
   CommitOptions,
   CommitResult,
-  Exec,
   MergeResult,
   RepoLocation,
   WorktreeEntry,

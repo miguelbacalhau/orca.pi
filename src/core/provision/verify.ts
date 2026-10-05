@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type Exec, integrationGit } from "../worktree/api.ts";
+import type { Exec } from "../execution/api.ts";
+import { integrationGit } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
   resolveTrunk,

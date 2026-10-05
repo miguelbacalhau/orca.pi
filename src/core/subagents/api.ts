@@ -18,11 +18,7 @@ export {
   retainLiveAgent,
   subscribeLiveAgents,
 } from "./live.ts";
-export {
-  currentExecutionScope,
-  withExecutionScope,
-  withSpawnScope,
-} from "./scope.ts";
+export { withSpawnScope } from "./scope.ts";
 export { listAgents } from "./store.ts";
 export type {
   TokenUsage,

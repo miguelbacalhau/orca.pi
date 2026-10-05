@@ -10,8 +10,11 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireOwnership, STALE_MS } from "../../../src/core/execution/api.ts";
-import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import {
+  acquireOwnership,
+  currentExecutionScope,
+  STALE_MS,
+} from "../../../src/core/execution/api.ts";
 import {
   addWorktree,
   refreshWorktrees,

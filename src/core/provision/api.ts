@@ -12,7 +12,7 @@
  * into the one line a notification or a stage prompt carries. Registers
  * nothing with Pi.
  */
-import type { Exec } from "../worktree/api.ts";
+import type { Exec } from "../execution/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
   type Arrival,

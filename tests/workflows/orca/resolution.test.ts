@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import { currentExecutionScope } from "../../../src/core/execution/api.ts";
 import type { StepRunner } from "../../../src/core/workflow/api.ts";
 import {
   OrcaController,

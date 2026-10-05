@@ -1,13 +1,3 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-/**
- * Whatever runs git for this module. `pi.exec` satisfies it structurally, so
- * production code hands over the `ExtensionAPI` itself and tests hand over a
- * stub built on `node:child_process`; the module never spawns a process of
- * its own.
- */
-export type Exec = Pick<ExtensionAPI, "exec">;
-
 /** One line of `git worktree list --porcelain`, the bare entry excluded. */
 export interface WorktreeEntry {
   /** Absolute path of the checkout, as git reports it. */

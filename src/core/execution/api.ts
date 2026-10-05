@@ -34,10 +34,26 @@
  * coordinate cooperative Orca callers on one host and are not OS-level
  * exclusion, a distributed lease, or a network-filesystem protocol.
  *
+ * `withExecutionScope(scope, fn)` makes `scope` the ambient owner of
+ * everything `fn` starts, through every `await`; `currentExecutionScope()`
+ * reads it back, so a nested checkpoint or a subagent spawn registers with
+ * the step that owns it without being handed the scope.
+ *
  * `durableAppend` fsyncs one JSON line, cutting off a torn tail an earlier
  * crash left (kept in `<file>.torn-<utc>`); `readDurableLines` leaves such a
  * tail out.
  */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/**
+ * Whatever runs a process for a library: `pi.exec` satisfies it
+ * structurally, so production code hands over the `ExtensionAPI` itself and
+ * tests hand over a stub. A library that takes an `Exec` never spawns a
+ * process of its own, and never needs more of pi than this.
+ */
+export type Exec = Pick<ExtensionAPI, "exec">;
+
+export { currentExecutionScope, withExecutionScope } from "./ambient.ts";
 export {
   durableAppend,
   durableDirectory,

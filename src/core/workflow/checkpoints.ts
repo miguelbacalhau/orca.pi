@@ -3,11 +3,12 @@ import type { Static, TSchema } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import {
+  currentExecutionScope,
   type ExecutionScope,
   ManualRecovery,
   scopedExec,
+  withExecutionScope,
 } from "../execution/api.ts";
-import { currentExecutionScope, withExecutionScope } from "../subagents/api.ts";
 import { describeSchemaFailure } from "./contracts.ts";
 
 export interface Checkpoint {

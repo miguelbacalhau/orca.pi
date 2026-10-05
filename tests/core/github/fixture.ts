@@ -5,8 +5,8 @@
  * directory reaches the network or needs `gh` installed.
  */
 import type { ExecResult } from "@earendil-works/pi-coding-agent";
+import type { Exec } from "../../../src/core/execution/api.ts";
 import { github } from "../../../src/core/github/api.ts";
-import type { Exec } from "../../../src/core/github/types.ts";
 
 /** The `github` store as a fresh session has it. */
 export function resetGithubStore(): void {

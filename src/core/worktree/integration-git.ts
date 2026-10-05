@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Exec } from "./types.ts";
+import type { Exec } from "../execution/api.ts";
 
 // Git can enumerate another worktree before its commondir file is initialized.
 // Serialize registry reads/mutations from integration clients in this process.

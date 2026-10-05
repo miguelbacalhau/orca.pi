@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import type { Exec } from "../execution/api.ts";
 import { defineStore } from "../state/api.ts";
 import {
   addWorktree as gitAddWorktree,
@@ -14,7 +15,6 @@ import { removeSessionDir } from "./session.ts";
 import type {
   CommitOptions,
   CommitResult,
-  Exec,
   MergeResult,
   RepoLocation,
   WorktreeEntry,
@@ -28,7 +28,6 @@ export { switchToWorktree } from "./switch.ts";
 export type {
   CommitOptions,
   CommitResult,
-  Exec,
   MergeResult,
   RepoLocation,
   WorktreeEntry,

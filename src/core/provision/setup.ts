@@ -3,8 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Exec } from "../execution/api.ts";
 import { gatedCommand, signalGroup } from "../execution/api.ts";
-import type { Exec } from "../worktree/api.ts";
 
 /**
  * Why a worktree is being provisioned, passed to the script as

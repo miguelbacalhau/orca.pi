@@ -11,7 +11,6 @@
  * new handle to `scope.onSpawn`. Outside a scope nothing changes.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ExecutionScope } from "../execution/api.ts";
 import type { SpawnScope } from "./types.ts";
 
 const storage = new AsyncLocalStorage<SpawnScope>();
@@ -24,28 +23,4 @@ export function withSpawnScope<T>(scope: SpawnScope, fn: () => T): T {
 /** The scope the current async context runs in, or undefined outside one. */
 export function currentSpawnScope(): SpawnScope | undefined {
   return storage.getStore();
-}
-
-/** Narrows inherited attribution to an owned step's lifetime. */
-export function withExecutionScope<T>(
-  execution: ExecutionScope,
-  fn: () => T,
-): T {
-  const parent = storage.getStore();
-  return storage.run(
-    {
-      ...(parent ?? {
-        runId: execution.id,
-        phase: "step",
-        onSpawn: () => {},
-      }),
-      execution,
-    },
-    fn,
-  );
-}
-
-/** The owning scope inherited by a nested checkpoint or callback. */
-export function currentExecutionScope(): ExecutionScope | undefined {
-  return storage.getStore()?.execution;
 }

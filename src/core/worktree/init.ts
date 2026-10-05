@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Exec } from "../execution/api.ts";
 import {
   DEFAULT_WORKTREE_KEY,
   git,
@@ -8,7 +9,6 @@ import {
   setSharedConfig,
 } from "./git.ts";
 import { slugForBranch } from "./porcelain.ts";
-import type { Exec } from "./types.ts";
 
 /** `git rev-parse --path-format` arrived in 2.31; it resolves the git dir without guessing. */
 const MIN_GIT = [2, 31] as const;

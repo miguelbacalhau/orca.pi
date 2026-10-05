@@ -4,7 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type TSchema, Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ExecutionScope } from "../../../src/core/execution/api.ts";
+import {
+  ExecutionScope,
+  withExecutionScope,
+} from "../../../src/core/execution/api.ts";
 import { createTranscriber } from "../../../src/core/subagents/events.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
@@ -13,7 +16,6 @@ import {
   type SpawnChildOptions,
   type SpawnedChild,
 } from "../../../src/core/subagents/runner.ts";
-import { withExecutionScope } from "../../../src/core/subagents/scope.ts";
 import type {
   AgentDefinition,
   AgentMetadata,

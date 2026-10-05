@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManualRecovery } from "../../../src/core/execution/api.ts";
-import { currentExecutionScope } from "../../../src/core/subagents/api.ts";
+import {
+  currentExecutionScope,
+  ManualRecovery,
+} from "../../../src/core/execution/api.ts";
 import { validate } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,

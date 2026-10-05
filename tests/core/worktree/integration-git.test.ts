@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { Exec } from "../../../src/core/execution/api.ts";
 import { integrationGit } from "../../../src/core/worktree/integration-git.ts";
-import type { Exec } from "../../../src/core/worktree/types.ts";
 import { createBareRepo, exec } from "./fixture.ts";
 
 describe("integration worktree registry operations", () => {

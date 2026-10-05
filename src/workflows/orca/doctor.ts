@@ -7,8 +7,10 @@ import type {
 import { type Static, Type } from "typebox";
 import {
   acquireOwnership,
+  type Exec,
   ExecutionScope,
   scopedExec,
+  withExecutionScope,
 } from "../../core/execution/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import {
@@ -23,12 +25,7 @@ import {
   verified,
   verifySetup,
 } from "../../core/provision/api.ts";
-import { withExecutionScope } from "../../core/subagents/api.ts";
-import {
-  type Exec,
-  locateRepo,
-  refreshWorktrees,
-} from "../../core/worktree/api.ts";
+import { locateRepo, refreshWorktrees } from "../../core/worktree/api.ts";
 import { approveDocument } from "./approval.ts";
 import { resolveModels } from "./config.ts";
 import { validate } from "./contracts.ts";

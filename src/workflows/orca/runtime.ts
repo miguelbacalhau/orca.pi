@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
-import { ManualRecovery } from "../../core/execution/api.ts";
+import { type Exec, ManualRecovery } from "../../core/execution/api.ts";
 import {
   type Arrival,
   placeSecrets,
@@ -11,7 +11,7 @@ import {
   removeSecrets,
 } from "../../core/provision/api.ts";
 import type { WorkflowContext } from "../../core/workflow/api.ts";
-import { type Exec, integrationGit } from "../../core/worktree/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
 import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
