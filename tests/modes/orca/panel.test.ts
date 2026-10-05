@@ -2,7 +2,6 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
-  elapsed,
   eventDetail,
   type PanelView,
   renderEvents,
@@ -514,7 +513,7 @@ describe("orca sections", () => {
   });
 });
 
-describe("status words and elapsed times", () => {
+describe("status words", () => {
   it("names a finished run by its outcome", () => {
     expect(
       statusWord(
@@ -524,12 +523,5 @@ describe("status words and elapsed times", () => {
     expect(
       statusWord(state({ status: "finished", outcome: { status: "blocked" } })),
     ).toEqual(["blocked", "error"]);
-  });
-
-  it("formats seconds, minutes, and hours", () => {
-    expect(elapsed(42_000)).toBe("42s");
-    expect(elapsed(192_000)).toBe("3m12s");
-    expect(elapsed(3_900_000)).toBe("1h05m");
-    expect(elapsed(-5)).toBe("0s");
   });
 });

@@ -14,10 +14,12 @@ import {
   type AgentMetadata,
   addUsage,
   emptyUsage,
+  formatUsage,
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
+import { elapsed } from "../../session/agents/api.ts";
 import { ORCA } from "../../workflows/orca/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
@@ -72,16 +74,6 @@ export function orderedAgents(
     ...agents.filter((agent) => liveness(agent, state) === "running"),
     ...agents.filter((agent) => liveness(agent, state) !== "running"),
   ];
-}
-
-/** `42s`, `3m12s`, `1h05m`. */
-export function elapsed(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60)
-    return `${minutes}m${String(seconds % 60).padStart(2, "0")}s`;
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
 /** The status word and its color: what the footer says, in one word. */
@@ -143,13 +135,7 @@ export function runTotal(
   return { total, unreported };
 }
 function usageCell(usage: TokenUsage | undefined): string {
-  return usage === undefined ? "" : shortUsage(usage);
-}
-/** `12.3k in 4.5k out $0.12`. */
-export function shortUsage(usage: TokenUsage): string {
-  const count = (n: number) =>
-    n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
-  return `${count(usage.input + usage.cacheRead + usage.cacheWrite)} in ${count(usage.output)} out $${usage.cost.toFixed(2)}`;
+  return usage === undefined ? "" : formatUsage(usage);
 }
 
 /** Stages grouped by the model that runs them: one row per distinct model. */
@@ -212,7 +198,7 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   );
   const spent = runTotal(run.agents, view);
   rows.push(
-    `${theme.fg("dim", "usage")} ${shortUsage(spent.total)}${spent.unreported ? theme.fg("dim", ` · ${spent.unreported} unreported`) : ""}`,
+    `${theme.fg("dim", "usage")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("dim", ` · ${spent.unreported} unreported`) : ""}`,
   );
   const options = manifest.options;
   rows.push(

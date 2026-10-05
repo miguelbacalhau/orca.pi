@@ -2,7 +2,7 @@ import * as path from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { fill, padTo, windowed } from "../../core/layout/api.ts";
-import type { LiveAgent } from "../../core/subagents/api.ts";
+import { formatUsage, type LiveAgent } from "../../core/subagents/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { AGENTS, elapsed } from "../../session/agents/api.ts";
 
@@ -113,13 +113,6 @@ export function rosterOrder(agents: readonly LiveAgent[]): LiveAgent[] {
   return [...groups.values()].flat();
 }
 
-/** `950`, `38k`, `1.2M`. */
-export function compact(count: number): string {
-  if (count < 1000) return String(count);
-  if (count < 1_000_000) return `${Math.round(count / 1000)}k`;
-  return `${(count / 1_000_000).toFixed(1)}M`;
-}
-
 /** The status glyph: a spinner while running; a cancellation is never `✕`. */
 export function statusGlyph(agent: LiveAgent, now: number): string {
   switch (agent.status) {
@@ -134,20 +127,19 @@ export function statusGlyph(agent: LiveAgent, now: number): string {
   }
 }
 
-/** A pane's title: status, name, label, model, elapsed time, and tokens. */
+/** A pane's title: status, name, label, model, elapsed time, and spend. */
 export function paneTitle(
   agent: LiveAgent,
   now: number,
   following: boolean,
 ): string {
-  const usage = agent.transcript.usage;
   const model = agent.model?.split("/").at(-1);
   return [
     `${statusGlyph(agent, now)} ${agent.name}`,
     agentLabel(agent),
     ...(model === undefined ? [] : [model]),
     elapsed((agent.endedAt ?? now) - agent.startedAt),
-    compact(usage.input + usage.output),
+    formatUsage(agent.transcript.usage),
     ...(following ? [] : ["scrolled"]),
   ].join(" · ");
 }

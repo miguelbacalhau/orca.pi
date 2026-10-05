@@ -78,3 +78,24 @@ export function sumUsage(agents: readonly AgentMetadata[]): UsageSummary {
   }
   return summary;
 }
+
+/** `950`, `38.2k`, `1.2M`: one decimal from a thousand up. */
+export function formatCount(count: number): string {
+  if (count < 1000) return String(count);
+  // 999,950 would round to `1000.0k`; it reads as `1.0M` instead.
+  if (count < 999_950) return `${(count / 1000).toFixed(1)}k`;
+  return `${(count / 1_000_000).toFixed(1)}M`;
+}
+
+/**
+ * `↑12.3k ↓4.5k $0.12`: fresh input, output, and the cost when it is known
+ * and not zero. Cache reads and writes are not input here: they are the
+ * footer's own `R` and `W`.
+ */
+export function formatUsage(usage: TokenUsage): string {
+  const cost =
+    Number.isFinite(usage.cost) && usage.cost > 0
+      ? ` $${usage.cost.toFixed(2)}`
+      : "";
+  return `↑${formatCount(usage.input)} ↓${formatCount(usage.output)}${cost}`;
+}

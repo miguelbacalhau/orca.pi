@@ -612,10 +612,10 @@ describe("usage", () => {
     }
     await t.enter();
     const drawn = t.render();
-    expect(drawn).toContain("usage 140 in 0 out $0.75");
+    expect(drawn).toContain("usage ↑140 ↓0 $0.75");
     expect(drawn).not.toContain("unreported");
-    expect(drawn).toContain("40 in 0 out $0.25");
-    expect(drawn).toContain("100 in 0 out $0.50");
+    expect(drawn).toContain("↑40 ↓0 $0.25");
+    expect(drawn).toContain("↑100 ↓0 $0.50");
   });
 });
 

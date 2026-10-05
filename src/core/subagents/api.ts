@@ -41,6 +41,8 @@ export type {
 export {
   addUsage,
   emptyUsage,
+  formatCount,
+  formatUsage,
   sumUsage,
   type UsageSummary,
   validUsage,

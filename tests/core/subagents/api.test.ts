@@ -8,7 +8,12 @@
  */
 import { type Static, type TSchema, Type } from "typebox";
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { spawnAgent, sumUsage } from "../../../src/core/subagents/api.ts";
+import {
+  formatCount,
+  formatUsage,
+  spawnAgent,
+  sumUsage,
+} from "../../../src/core/subagents/api.ts";
 import type {
   AgentDefinition,
   AgentMetadata,
@@ -158,5 +163,30 @@ describe("sumUsage", () => {
     expect(summary.byAgent["orca-review"]?.attempts).toBe(4);
     expect(summary.byAgent["orca-review"]?.completed).toEqual(usage(2, 0.125));
     expect(summary.byAgent["orca-plan"]).toMatchObject({ attempts: 1 });
+  });
+});
+
+describe("usage formatting", () => {
+  it("formats counts with one decimal from a thousand up", () => {
+    expect(formatCount(0)).toBe("0");
+    expect(formatCount(950)).toBe("950");
+    expect(formatCount(1000)).toBe("1.0k");
+    expect(formatCount(38_200)).toBe("38.2k");
+    expect(formatCount(999_949)).toBe("999.9k");
+    expect(formatCount(999_950)).toBe("1.0M");
+    expect(formatCount(1_250_000)).toBe("1.3M");
+  });
+
+  it("leaves cache reads and writes out of input, and an unknown or zero cost out", () => {
+    const usage = {
+      input: 12_300,
+      output: 4_500,
+      cacheRead: 90_000,
+      cacheWrite: 7_000,
+      cost: 0.123,
+    };
+    expect(formatUsage(usage)).toBe("↑12.3k ↓4.5k $0.12");
+    expect(formatUsage({ ...usage, cost: 0 })).toBe("↑12.3k ↓4.5k");
+    expect(formatUsage({ ...usage, cost: Number.NaN })).toBe("↑12.3k ↓4.5k");
   });
 });

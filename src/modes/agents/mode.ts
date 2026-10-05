@@ -38,7 +38,6 @@ import {
 export { elapsed } from "../../session/agents/api.ts";
 export {
   agentLabel,
-  compact,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,

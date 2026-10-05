@@ -48,8 +48,8 @@ import {
   renderTranscript,
 } from "./panel.ts";
 
+export { elapsed } from "../../session/agents/api.ts";
 export {
-  elapsed,
   eventDetail,
   type Focus,
   type Liveness,
@@ -60,7 +60,6 @@ export {
   renderOverview,
   renderTranscript,
   runTotal,
-  shortUsage,
   statusWord,
 } from "./panel.ts";
 

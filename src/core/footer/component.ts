@@ -10,16 +10,10 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { formatCount } from "../subagents/api.ts";
 
 /** Columns kept clear at either end of the row. */
 const PADDING_X = 1;
-
-const compact = (n: number): string =>
-  n < 1000
-    ? String(n)
-    : n < 1_000_000
-      ? `${(n / 1000).toFixed(1)}k`
-      : `${(n / 1_000_000).toFixed(1)}m`;
 
 /** Keep paths, names, and extension statuses on one physical terminal row. */
 const singleLine = (text: string): string =>
@@ -85,10 +79,10 @@ export function createFooter(
         }
       }
       const tokens = [
-        totals.input ? `↑${compact(totals.input)}` : "",
-        totals.output ? `↓${compact(totals.output)}` : "",
-        totals.cacheRead ? `R${compact(totals.cacheRead)}` : "",
-        totals.cacheWrite ? `W${compact(totals.cacheWrite)}` : "",
+        totals.input ? `↑${formatCount(totals.input)}` : "",
+        totals.output ? `↓${formatCount(totals.output)}` : "",
+        totals.cacheRead ? `R${formatCount(totals.cacheRead)}` : "",
+        totals.cacheWrite ? `W${formatCount(totals.cacheWrite)}` : "",
       ]
         .filter(Boolean)
         .join(" ");

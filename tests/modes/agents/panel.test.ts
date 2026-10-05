@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   agentLabel,
   box,
-  compact,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,
@@ -90,22 +89,19 @@ describe("labels and titles", () => {
       startedAt: 0,
     });
     expect(paneTitle(agent, 252_000, true)).toMatch(
-      /^. implement · W3 · scripted · 4m12s · 2k$/,
+      /^. implement · W3 · scripted · 4m12s · ↑1\.0k ↓500 \$0\.01$/,
     );
     const done = { ...agent, status: "completed" as const, endedAt: 9_000 };
     expect(paneTitle(done, 252_000, false)).toBe(
-      "✓ implement · W3 · scripted · 9s · 2k · scrolled",
+      "✓ implement · W3 · scripted · 9s · ↑1.0k ↓500 $0.01 · scrolled",
     );
     expect(paneTitle({ ...agent, status: "aborted" }, 0, true)).toMatch(/^■/);
     expect(paneTitle({ ...agent, status: "failed" }, 0, true)).toMatch(/^✕/);
   });
 
-  it("formats times and counts compactly", () => {
+  it("formats times compactly", () => {
     expect(elapsed(9_400)).toBe("9s");
     expect(elapsed(3_780_000)).toBe("1h03m");
-    expect(compact(950)).toBe("950");
-    expect(compact(38_200)).toBe("38k");
-    expect(compact(1_250_000)).toBe("1.3M");
   });
 
   it("boxes exactly its size, whatever the title", () => {

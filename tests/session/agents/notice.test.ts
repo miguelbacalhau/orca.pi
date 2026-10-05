@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import { watchFailures } from "../../../src/session/agents/notice.ts";
+import { elapsed, watchFailures } from "../../../src/session/agents/notice.ts";
 import { FakeSource, liveAgent } from "../../modes/agents/fixture.ts";
 
 function watched(...seed: ReturnType<typeof liveAgent>[]) {
@@ -58,5 +58,14 @@ describe("watchFailures", () => {
     source.emit();
     expect(appendEntry).not.toHaveBeenCalled();
     expect(source.listeners.size).toBe(0);
+  });
+});
+
+describe("elapsed", () => {
+  it("formats seconds, minutes, and hours", () => {
+    expect(elapsed(42_000)).toBe("42s");
+    expect(elapsed(192_000)).toBe("3m12s");
+    expect(elapsed(3_900_000)).toBe("1h05m");
+    expect(elapsed(-5)).toBe("0s");
   });
 });
