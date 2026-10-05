@@ -887,6 +887,31 @@ describe("Orca commands and conversation tools", () => {
       }
     },
   );
+  it("starts silently in an ordinary checkout, and still says when the layout is broken", async () => {
+    const h = await harness();
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "orca-plain-"));
+    cleanups.push(() => fs.rmSync(checkout, { recursive: true, force: true }));
+    git(checkout, "init", "-q");
+    const cwd = h.ctx.cwd;
+    try {
+      h.ctx.cwd = checkout;
+      await h.start();
+      expect(h.ctx.ui.notify).not.toHaveBeenCalled();
+
+      h.ctx.cwd = cwd;
+      git(h.repo.commonDir, "config", "extensions.worktreeConfig", "true");
+      await h.start();
+      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Orca context unavailable: extensions\.worktreeConfig/,
+        ),
+        "info",
+      );
+    } finally {
+      h.ctx.cwd = cwd;
+      await h.stop();
+    }
+  });
   it("keeps the footer, /orca list and orca_context working beside a broken run", async () => {
     const h = await harness();
     const start = stubStart();

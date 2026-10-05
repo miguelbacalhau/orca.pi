@@ -43,9 +43,22 @@ export interface Repository {
   root: string;
   storage: string;
 }
+/**
+ * Thrown by `repository` in a conventional checkout `/worktree init` could
+ * convert: no layout yet rather than a broken one.
+ */
+export class NotBareLayout extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "NotBareLayout";
+  }
+}
 export async function repository(exec: Exec, cwd: string): Promise<Repository> {
   const location = await locateRepo(exec, cwd);
-  if (location.kind === "none") throw new Error(location.reason);
+  if (location.kind === "none")
+    throw location.convertible
+      ? new NotBareLayout(location.reason)
+      : new Error(location.reason);
   const commonDir = fs.realpathSync(location.commonDir);
   const root = path.dirname(commonDir);
   return { commonDir, root, storage: path.join(root, ".orca", "pi") };

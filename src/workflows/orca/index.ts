@@ -72,6 +72,7 @@ import {
   event,
   id,
   launchPreparation,
+  NotBareLayout,
   preparationDir,
   preparationLaunch,
   type Repository,
@@ -820,6 +821,8 @@ export default function orcaExtension(
       refreshTimer.unref();
       tick();
     } catch (error) {
+      // An ordinary checkout is simply not Orca's place; say nothing there.
+      if (error instanceof NotBareLayout) return;
       ctx.ui.notify(`Orca context unavailable: ${errorMessage(error)}`, "info");
     }
   });
