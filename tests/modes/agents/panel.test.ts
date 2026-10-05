@@ -130,17 +130,18 @@ describe("the roster", () => {
     expect(lines[1]).toContain("… 8 more");
   });
 
-  it("marks the cursor's row in inverse video, which dim text survives", () => {
-    const inverse = vi.fn((text: string) => text);
+  it("marks the cursor's row with the theme's selection background", () => {
+    const bg = vi.fn((_role: string, text: string) => text);
     const rows = ["a", "b"].map((id) => ({
       agent: liveAgent(id),
       mark: "hidden" as const,
     }));
     renderRoster(rows, "b", true, 40, 10, {
       ...theme,
-      inverse,
+      bg,
     } as unknown as Theme);
-    expect(inverse).toHaveBeenCalledOnce();
-    expect(inverse.mock.calls[0]?.[0]).toContain("○ b");
+    expect(bg).toHaveBeenCalledOnce();
+    expect(bg.mock.calls[0]?.[0]).toBe("selectedBg");
+    expect(bg.mock.calls[0]?.[1]).toContain("○ b");
   });
 });

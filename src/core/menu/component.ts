@@ -274,7 +274,7 @@ export function createMenuComponent(params: {
           ? value(prop)
           : padTo(value(prop), columnWidths[index] ?? 0);
         return selected && index === cursor.column
-          ? theme.inverse(accent(text))
+          ? theme.bg("selectedBg", accent(text))
           : text;
       });
       const label = padTo(row.label, labelWidth);

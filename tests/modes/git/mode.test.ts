@@ -14,7 +14,7 @@ import { detail, index } from "./fixture.ts";
 const theme = {
   fg: (_: string, text: string) => text,
   bold: (text: string) => text,
-  inverse: (text: string) => text,
+  bg: (_role: string, text: string) => text,
 } as unknown as Theme;
 const entry = (name: string) => ({
   path: `/r/${name}`,

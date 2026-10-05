@@ -24,7 +24,7 @@ function themeWithSpies(ansi = false) {
   const fg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[36m${text}\x1b[39m` : text,
   );
-  const inverse = vi.fn((text: string) =>
+  const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
   // Pi's keys, each its own escape; this package's own keys are absent, as
@@ -35,9 +35,9 @@ function themeWithSpies(ansi = false) {
   };
   const bold = (text: string) => text;
   return {
-    theme: { fg, inverse, bold, getFgAnsi } as unknown as Theme,
+    theme: { fg, bg, bold, getFgAnsi } as unknown as Theme,
     fg,
-    inverse,
+    bg,
   };
 }
 const overview: PanelView = { now: NOW };
@@ -78,7 +78,7 @@ const drawTranscript = (
 
 describe("orca sections", () => {
   it("stacks Run, Work items, and Agents with the header facts", () => {
-    const { theme, fg, inverse } = themeWithSpies();
+    const { theme, fg, bg } = themeWithSpies();
     const lines = renderOverview(panel(), overview, 100, HEIGHT, theme);
     expect(lines).toHaveLength(HEIGHT);
     expect(lines[0]).toMatch(/^┌ Run .*┐$/);
@@ -117,7 +117,7 @@ describe("orca sections", () => {
     expect(fg).toHaveBeenCalledWith("accent", "3m12s");
     expect(fg).toHaveBeenCalledWith("dim", "completed");
     expect(text).not.toContain("›");
-    expect(inverse).not.toHaveBeenCalled();
+    expect(bg).not.toHaveBeenCalled();
     expect(
       fg.mock.calls.some(
         ([role]) => role === "customMessageLabel" && text === "┌",
@@ -126,7 +126,7 @@ describe("orca sections", () => {
   });
 
   it("draws the cursor and accent border only in the focused section", () => {
-    const { theme, fg, inverse } = themeWithSpies(true);
+    const { theme, fg, bg } = themeWithSpies(true);
     const lines = renderOverview(
       panel(),
       { ...overview, focus: "items", selectedItem: "W2", selectedAgent: "x" },
@@ -134,8 +134,8 @@ describe("orca sections", () => {
       HEIGHT,
       theme,
     );
-    expect(inverse).toHaveBeenCalledTimes(1);
-    const selected = stripTerminalSequences(inverse.mock.calls[0]?.[0] ?? "");
+    expect(bg).toHaveBeenCalledTimes(1);
+    const selected = stripTerminalSequences(bg.mock.calls[0]?.[1] ?? "");
     expect(selected).toContain("› W2");
     // One section carries orca's purple accent border: one top-left corner.
     expect(
@@ -226,7 +226,7 @@ describe("orca sections", () => {
         endedAt: i === 14 ? undefined : "2026-09-01T10:00:00.000Z",
       }),
     );
-    const { theme, inverse } = themeWithSpies();
+    const { theme, bg } = themeWithSpies();
     // Run (9 rows) and Work items (4) leave a 14-row agents box: 12 rows.
     const lines = renderOverview(
       panel({ agents: many }),
@@ -246,8 +246,8 @@ describe("orca sections", () => {
     expect(band[1]).toContain("… 1 more");
     expect(band.at(-2)).toContain("… 4 more");
     expect(band.join("\n")).toContain("› agent-5");
-    expect(inverse).toHaveBeenCalledOnce();
-    expect(inverse.mock.calls[0]?.[0]).toContain("› agent-5");
+    expect(bg).toHaveBeenCalledOnce();
+    expect(bg.mock.calls[0]?.[1]).toContain("› agent-5");
     const top = renderOverview(
       panel({ agents: many }),
       overview,

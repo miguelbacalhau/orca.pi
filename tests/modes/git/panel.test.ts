@@ -13,7 +13,7 @@ function themeWithSpies(ansi = false) {
   const fg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[36m${text}\x1b[39m` : text,
   );
-  const inverse = vi.fn((text: string) =>
+  const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
   // Every key resolves, `modeGit` included, as under this package's themes.
@@ -21,12 +21,12 @@ function themeWithSpies(ansi = false) {
   return {
     theme: {
       fg,
-      inverse,
+      bg,
       getFgAnsi,
       bold: (text: string) => text,
     } as unknown as Theme,
     fg,
-    inverse,
+    bg,
   };
 }
 
@@ -74,7 +74,7 @@ const renderPanel = (
 
 describe("git sections", () => {
   it("borders Worktrees on the left and Status above Log on the right", () => {
-    const { theme, fg, inverse } = themeWithSpies();
+    const { theme, fg, bg } = themeWithSpies();
     const lines = renderPanel(panel, overview, 100, theme);
     expect(lines).toHaveLength(HEIGHT);
     expect(lines[0]).toMatch(/^┌ Worktrees .*┐ ┌ Status .*┐$/);
@@ -91,22 +91,22 @@ describe("git sections", () => {
     expect(lines.at(-1)).toMatch(/^└.*┘ └.*┘$/);
     expect(lines.join("\n")).not.toContain("›");
     expect(bordered(fg, "modeGit")).toBe(false);
-    expect(inverse).not.toHaveBeenCalled();
+    expect(bg).not.toHaveBeenCalled();
     expect(fg).toHaveBeenCalledWith("success", "*");
     expect(fg).toHaveBeenCalledWith("text", "feature");
     expect(fg).toHaveBeenCalledWith("modeGit", "feature/x");
   });
 
   it("confines selection to Worktrees and keeps simple titles while selecting elsewhere", () => {
-    const { theme, fg, inverse } = themeWithSpies(true);
+    const { theme, fg, bg } = themeWithSpies(true);
     const lines = renderPanel(
       panel,
       { focus: "worktrees", selectedPath: "/r/feature" },
       100,
       theme,
     );
-    expect(inverse).toHaveBeenCalledTimes(1);
-    const selected = stripTerminalSequences(inverse.mock.calls[0]?.[0] ?? "");
+    expect(bg).toHaveBeenCalledTimes(1);
+    const selected = stripTerminalSequences(bg.mock.calls[0]?.[1] ?? "");
     expect(selected).toContain("› feature");
     expect(selected).not.toContain("notes.md");
     expect(selected).not.toContain("│");
@@ -355,7 +355,7 @@ describe("the Pull requests box", () => {
   });
 
   it("takes the focus and the selection, leaving Worktrees without either", () => {
-    const { theme, fg, inverse } = themeWithSpies();
+    const { theme, fg, bg } = themeWithSpies();
     const drawn = renderPanel(
       panel,
       { focus: "prs", selectedPr: 128, prs: index() },
@@ -363,8 +363,8 @@ describe("the Pull requests box", () => {
       theme,
     ).map(stripTerminalSequences);
     expect(drawn.find((line) => line.includes("#128"))).toContain("› #128");
-    expect(inverse).toHaveBeenCalledTimes(1);
-    expect(inverse.mock.calls[0]?.[0]).toContain("#128");
+    expect(bg).toHaveBeenCalledTimes(1);
+    expect(bg.mock.calls[0]?.[1]).toContain("#128");
     expect(bordered(fg, "modeGit")).toBe(true);
     expect(drawn.find((line) => line.includes(" main"))).not.toContain("›");
   });
@@ -393,7 +393,7 @@ describe("the Pull requests box", () => {
       name: `wt-${i}`,
       branch: `b/${i}`,
     }));
-    const { theme, inverse } = themeWithSpies();
+    const { theme, bg } = themeWithSpies();
     const drawn = renderPanel(
       { ...panel, snapshot: { ...base, entries } },
       { focus: "worktrees", selectedPath: "/r/wt-14" },
@@ -403,8 +403,8 @@ describe("the Pull requests box", () => {
     );
     expect(drawn).toHaveLength(10);
     expect(drawn.join("\n")).toContain("› wt-14");
-    expect(inverse).toHaveBeenCalledTimes(1);
-    expect(inverse.mock.calls[0]?.[0]).toContain("wt-14");
+    expect(bg).toHaveBeenCalledTimes(1);
+    expect(bg.mock.calls[0]?.[1]).toContain("wt-14");
     expect(drawn[1]).toMatch(/… 8 more/);
   });
 

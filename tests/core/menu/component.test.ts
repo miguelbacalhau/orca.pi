@@ -32,7 +32,7 @@ const SHIFT_TAB = `${ESC}[Z`;
 const theme = {
   fg: (_c: string, t: string) => t,
   bold: (t: string) => t,
-  inverse: (t: string) => `[${t}]`,
+  bg: (_c: string, t: string) => `[${t}]`,
 } as unknown as Theme;
 const tui = { requestRender: () => {} } as unknown as TUI;
 

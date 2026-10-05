@@ -144,11 +144,7 @@ export interface SectionOptions {
   selected?: number;
   /** Borders included. Default: as tall as its rows. */
   height?: number;
-  /**
-   * How the selected row is marked. Default: inverse video, which stays
-   * legible whatever colors the row's own text wears; a `selectedBg` fill
-   * can share its color with `dim` and `muted`, as the terminal theme's does.
-   */
+  /** How the selected row is marked. Default: the theme's `selectedBg`. */
   highlight?: (row: string) => string;
 }
 
@@ -169,7 +165,7 @@ export function section(
     accent = "borderAccent",
     selected = -1,
     height = rows.length + 2,
-    highlight = (row: string) => theme.inverse(row),
+    highlight = (row: string) => theme.bg("selectedBg", row),
   } = options;
   const inner = Math.max(0, width - 2);
   const border = (text: string) =>
