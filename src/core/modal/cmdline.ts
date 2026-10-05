@@ -239,12 +239,8 @@ export function createCmdMode(): ModeDefinition {
   return createLineMode({
     name: "cmd",
     entryKey: ":",
-    // The `modeCmd` key its themes define, cyan, else a pi key of a hue no
-    // status color claims: red would read as an error.
-    color: {
-      key: "modeCmd",
-      fallback: ["mdCode", "syntaxVariable", "syntaxOperator"],
-    },
+    // The `modeCmd` key its themes define, red, else pi's error red.
+    color: { key: "modeCmd", fallback: ["error"] },
     prefix: "",
   });
 }
@@ -258,9 +254,9 @@ export function createShellMode(): ModeDefinition {
   return createLineMode({
     name: "sh",
     entryKey: "!",
-    // Yellow: pi's `bashMode` is green in this package's themes, the color
-    // of normal mode and of a finished run.
-    color: "warning",
+    // The `modeShell` key its themes define, yellow, else pi's warning
+    // yellow: pi's `bashMode` is green, normal mode's color.
+    color: { key: "modeShell", fallback: ["warning"] },
     prefix: "!",
   });
 }

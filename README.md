@@ -243,11 +243,9 @@ it is a dark theme. Unlike `terminal`, it tints message and tool boxes, and it d
 in a lighter gray than comments (`#9da5b4`) so the output stays readable on its box. Select it
 with `"theme": "onedark"`.
 
-Both themes also define `modeInsert`, `modeCmd`, `modeGit`, `modeOrca`, `modeAgents`, and
-`modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
-cyan, orange, purple, pink, and yellow; normal mode is green and shell mode is yellow, pi's
-`warning`. None of them borrows the accent, success, or error color, so a mode never reads as
-a status. No ANSI slot is orange or pink, so `terminal`'s `modeGit` and `modeAgents` are the
+Both themes also define `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`,
+`modeAgents`, and `modePick`, keys beyond pi's own that give each of this package's modes its
+own color: blue, red, yellow, orange, purple, pink, and yellow; normal mode is green. No ANSI slot is orange or pink, so `terminal`'s `modeGit` and `modeAgents` are the
 fixed 256-color indices 208 and 211 (`onedark` uses the same pink, `#ff87af`), its only colors
 that do not follow the terminal's palette. The same keys color each mode's chip in the chat,
 and `modeGit` colors every branch name, in the footer, the git view, and the `o` view.
@@ -255,7 +253,7 @@ and `modeGit` colors every branch name, in the footer, the git view, and the `o`
 Under a theme without these keys, each mode falls back to the first of a short list of pi keys,
 picked for its hue in pi's built-in themes, that differs from that theme's accent, success, and
 error colors, or to the last when none does: insert to `mdLink` or `syntaxKeyword`; cmd to
-`mdCode`, `syntaxVariable`, or `syntaxOperator`; git to `syntaxString` or `warning`; orca to
+`error`; shell to `warning`; git to `syntaxString` or `warning`; orca to
 `customMessageLabel`, `thinkingXhigh`, or `thinkingHigh`; agents to `thinkingMedium` or
 `syntaxVariable`; and pick to `warning` or `mdHeading`.
 

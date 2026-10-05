@@ -21,10 +21,7 @@ import type { ModeDefinition } from "../../../src/core/modal/types.ts";
 const ESC = "\x1b";
 const ENTER = "\r";
 const PASTE = `${ESC}[200~pasted${ESC}[201~`;
-const CMD_COLOR = {
-  key: "modeCmd",
-  fallback: ["mdCode", "syntaxVariable", "syntaxOperator"],
-};
+const CMD_COLOR = { key: "modeCmd", fallback: ["error"] };
 const INSERT_COLOR = {
   key: "modeInsert",
   fallback: ["mdLink", "syntaxKeyword"],

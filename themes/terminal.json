@@ -77,7 +77,8 @@
     "bashMode": "green",
 
     "modeInsert": "blue",
-    "modeCmd": "cyan",
+    "modeCmd": "red",
+    "modeShell": "yellow",
     "modeGit": 208,
     "modeOrca": "magenta",
     "modeAgents": 211,
