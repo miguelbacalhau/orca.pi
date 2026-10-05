@@ -107,7 +107,15 @@ describe("windowed", () => {
   it("returns everything that fits untouched, has no selection without a cursor, and no rows without room", () => {
     expect(windowed(rows, 3, 10, more)).toEqual({ rows, selected: 3 });
     expect(windowed(rows, -1, 4, more).selected).toBe(-1);
-    expect(windowed(rows, 2, 1, more)).toEqual({ rows: [], selected: -1 });
+    expect(windowed(rows, 2, 1, more)).toEqual({
+      rows: [rows[2]],
+      selected: 0,
+    });
+    expect(windowed(rows, -1, 1, more)).toEqual({
+      rows: [rows[0]],
+      selected: -1,
+    });
+    expect(windowed(rows, 2, 0, more)).toEqual({ rows: [], selected: -1 });
   });
 });
 

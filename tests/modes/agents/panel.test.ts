@@ -8,6 +8,7 @@ import {
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,
+  renderRoster,
   rosterOrder,
   split,
   tile,
@@ -117,5 +118,18 @@ describe("labels and titles", () => {
     );
     expect(lines).toHaveLength(5);
     for (const line of lines) expect(visibleWidth(line)).toBe(30);
+  });
+});
+
+describe("the roster", () => {
+  it("keeps the cursor's agent on screen in a long roster", () => {
+    const rows = Array.from({ length: 15 }, (_, i) => ({
+      agent: liveAgent(`agent-${i}`),
+      mark: "shown" as const,
+    }));
+    const lines = renderRoster(rows, "agent-14", true, 40, 10, theme);
+    expect(lines).toHaveLength(10);
+    expect(lines.join("\n")).toContain("agent-14");
+    expect(lines[1]).toContain("… 8 more");
   });
 });

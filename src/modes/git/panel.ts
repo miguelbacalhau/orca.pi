@@ -466,6 +466,14 @@ export function renderOverview(
     ];
   }
 
+  const worktreesHeight = height - pullRequests.length;
+  const shownWorktrees = windowed(
+    worktrees,
+    selected,
+    worktreesHeight - 2,
+    (count) => theme.fg("dim", `… ${count} more`),
+  );
+
   const right = fill(
     [
       ...section("Status", status, rightWidth, theme, { height: statusHeight }),
@@ -477,11 +485,11 @@ export function renderOverview(
   );
   const left = fill(
     [
-      ...section("Worktrees", worktrees, leftWidth, theme, {
+      ...section("Worktrees", shownWorktrees.rows, leftWidth, theme, {
         accent: accent(theme),
         focused: view.focus === "worktrees",
-        selected,
-        height: height - pullRequests.length,
+        selected: shownWorktrees.selected,
+        height: worktreesHeight,
         highlight,
       }),
       ...pullRequests,

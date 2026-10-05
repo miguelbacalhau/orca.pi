@@ -420,6 +420,43 @@ describe("orca sections", () => {
     expect(listed.at(-1)).toMatch(/^└─+┘$/);
   });
 
+  it("keeps the selected run and its cursor on screen in a long list", () => {
+    const runs = Array.from({ length: 15 }, (_, i) => ({
+      value: `run-${i}`,
+      label: `Run ${i}`,
+    }));
+    const lines = draw(
+      { focus: "runs", selectedRun: "run-14" },
+      { runs },
+      80,
+      10,
+    ).split("\n");
+    expect(lines).toHaveLength(10);
+    expect(lines.join("\n")).toContain("› Run 14");
+    expect(lines[1]).toContain("… 8 more");
+    expect(lines.at(-1)).toMatch(/^└─+┘$/);
+  });
+
+  it("keeps the selected last work item and the agents box on screen", () => {
+    const items = Array.from({ length: 20 }, (_, i) =>
+      item({ id: `W${i + 1}`, title: `Item ${i + 1}` }),
+    );
+    const lines = draw(
+      { focus: "items", selectedItem: "W20" },
+      panel({ state: state({ items }) }),
+      100,
+      24,
+    ).split("\n");
+    const text = lines.join("\n");
+    expect(lines).toHaveLength(24);
+    expect(text).toContain("› W20");
+    expect(text).toContain("… ");
+    // The agents box still shows, with at least one agent in it.
+    expect(text).toContain("Agents");
+    expect(text).toContain("implement  running");
+    expect(lines.at(-1)).toMatch(/^└─+┘$/);
+  });
+
   const agentId = "20260901-100000-implement-abc123";
   const views: PanelView[] = [
     overview,

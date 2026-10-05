@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { fill, padTo } from "../../core/layout/api.ts";
+import { fill, padTo, windowed } from "../../core/layout/api.ts";
 import type { LiveAgent } from "../../core/subagents/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { AGENTS, elapsed } from "../../session/agents/api.ts";
@@ -210,7 +210,10 @@ export function rosterLine(row: RosterRow, width: number): string {
   return `${glyph} ${padTo(truncateToWidth(agent.name, room, "…"), room)} ${label}`;
 }
 
-/** The roster box: every listed agent, the cursor's row highlighted. */
+/**
+ * The roster box: the listed agents windowed around the cursor, its row
+ * highlighted.
+ */
 export function renderRoster(
   rows: readonly RosterRow[],
   cursor: string | undefined,
@@ -233,9 +236,15 @@ export function renderRoster(
       ? theme.bg("selectedBg", line)
       : styled;
   });
+  const shown = windowed(
+    body,
+    rows.findIndex((row) => row.agent.id === cursor),
+    height - 2 - (overflow > 0 ? 1 : 0),
+    (count) => theme.fg("muted", padTo(` … ${count} more`, inner)),
+  ).rows;
   if (overflow > 0)
-    body.push(theme.fg("muted", padTo(` +${overflow} not tiled`, inner)));
-  return box("agents", body, width, height, theme, active);
+    shown.push(theme.fg("muted", padTo(` +${overflow} not tiled`, inner)));
+  return box("agents", shown, width, height, theme, active);
 }
 
 /** Lines centred in a `width`×`height` area, dimmed. */

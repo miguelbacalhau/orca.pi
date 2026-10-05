@@ -380,6 +380,29 @@ describe("the Pull requests box", () => {
     expect(drawn.filter((line) => /… \d+ more/.test(line)).length).toBe(2);
   });
 
+  it("keeps the selected worktree on screen in a long list", () => {
+    const base = panel.snapshot as NonNullable<GitPanel["snapshot"]>;
+    const entries = Array.from({ length: 15 }, (_, i) => ({
+      ...base.entries[0],
+      path: `/r/wt-${i}`,
+      name: `wt-${i}`,
+      branch: `b/${i}`,
+    }));
+    const { theme, inverse } = themeWithSpies();
+    const drawn = renderPanel(
+      { ...panel, snapshot: { ...base, entries } },
+      { focus: "worktrees", selectedPath: "/r/wt-14" },
+      100,
+      theme,
+      10,
+    );
+    expect(drawn).toHaveLength(10);
+    expect(drawn.join("\n")).toContain("› wt-14");
+    expect(inverse).toHaveBeenCalledTimes(1);
+    expect(inverse.mock.calls[0]?.[0]).toContain("wt-14");
+    expect(drawn[1]).toMatch(/… 8 more/);
+  });
+
   it("cuts a crowded worktree row, the wider column first, never below its cap", () => {
     const entry = panel.snapshot?.entries[1];
     if (entry === undefined) throw new Error("fixture");

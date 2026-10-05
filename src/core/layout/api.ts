@@ -83,7 +83,8 @@ export function grid(rows: string[][], gap = COLUMN_GAP): string[] {
  * At most `depth` of `rows`, windowed around `cursor` with a `more` row for
  * what is elided either side. An elision row costs one of the depth, so the
  * window shrinks by one for each side that needs one: the widest window
- * that still fits wins. `selected` is the cursor's place in what is
+ * that still fits wins; a depth of one has no room for either, so it is
+ * the cursor's row alone. `selected` is the cursor's place in what is
  * returned, `-1` when there is no cursor.
  */
 export function windowed(
@@ -108,7 +109,11 @@ export function windowed(
       selected: cursor < 0 ? -1 : cursor - start + (start > 0 ? 1 : 0),
     };
   }
-  return { rows: [], selected: -1 };
+  if (depth < 1) return { rows: [], selected: -1 };
+  return {
+    rows: rows.slice(Math.max(0, cursor), Math.max(0, cursor) + 1),
+    selected: cursor < 0 ? -1 : 0,
+  };
 }
 
 export interface SectionOptions {

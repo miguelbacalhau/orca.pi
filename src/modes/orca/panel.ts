@@ -437,19 +437,26 @@ export function renderOverview(
 ): string[] {
   [width, height] = shape(width, height);
   if (panel === undefined) return fill(["loading…"], width, height);
+  const more = (count: number) => theme.fg("dim", `… ${count} more`);
   const run = panel.run;
   if (run === undefined) {
     const selected =
       view.focus === "runs"
         ? panel.runs.findIndex((entry) => entry.value === view.selectedRun)
         : -1;
+    const shown = windowed(
+      runRows(panel.runs, view, theme),
+      selected,
+      height - 2,
+      more,
+    );
     return fill(
       // The list is the screen's only box, so it always wears the accent;
       // focus still decides the cursor and the selected row.
-      section("Orca runs", runRows(panel.runs, view, theme), width, theme, {
+      section("Orca runs", shown.rows, width, theme, {
         accent: accent(theme),
         focused: true,
-        selected,
+        selected: shown.selected,
         height,
       }),
       width,
@@ -461,20 +468,36 @@ export function renderOverview(
     view.focus === "items"
       ? items.findIndex((item) => item.id === view.selectedItem)
       : -1;
-  const fixed = [
-    ...section("Run", headerRows(run, view, theme), width, theme),
-    ...section("Work items", itemRows(run.state, view, theme), width, theme, {
-      accent: accent(theme),
-      focused: view.focus === "items",
-      selected: selectedItem,
-    }),
-  ];
-  // The agents box is whatever is left, never less than one row of agents.
-  const agentsHeight = Math.max(3, height - fixed.length);
+  const header = headerRows(run, view, theme);
+  const itemList = itemRows(run.state, view, theme);
+  // Heights are settled before anything is drawn: the agents box keeps one
+  // row of agents and the work items one row of items, then the header
+  // takes what it needs of the rest, and the items what is left after it.
+  const floor = 3;
+  const itemsFloor = Math.min(itemList.length + 2, floor);
+  let headerHeight = Math.min(
+    header.length + 2,
+    Math.max(0, height - itemsFloor - floor),
+  );
+  if (headerHeight < floor) headerHeight = 0;
+  const itemsHeight = Math.min(
+    itemList.length + 2,
+    Math.max(itemsFloor, height - headerHeight - floor),
+  );
+  const shownItems = windowed(itemList, selectedItem, itemsHeight - 2, more);
+  const agentsHeight = Math.max(floor, height - headerHeight - itemsHeight);
   const { rows, selected } = agentRows(run, view, agentsHeight - 2, theme);
   return fill(
     [
-      ...fixed,
+      ...(headerHeight === 0
+        ? []
+        : section("Run", header, width, theme, { height: headerHeight })),
+      ...section("Work items", shownItems.rows, width, theme, {
+        accent: accent(theme),
+        focused: view.focus === "items",
+        selected: shownItems.selected,
+        height: itemsHeight,
+      }),
       ...section("Agents", rows, width, theme, {
         accent: accent(theme),
         focused: view.focus === "agents",
