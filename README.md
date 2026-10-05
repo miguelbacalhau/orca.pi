@@ -10,6 +10,8 @@ Pi loads the TypeScript directly.
 pi install git:github.com/miguelbacalhau/orca.pi@v0.1.0
 ```
 
+Built and tested against Pi 1.0.3.
+
 ## What you get
 
 **A modal editor.** The extension takes over Pi's editor with normal, insert, cmd, and shell

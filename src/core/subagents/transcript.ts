@@ -1,5 +1,6 @@
 import {
   type AssistantMessage,
+  type JsonObject,
   parseStreamingJson,
   type TextContent,
   type ToolCall,
@@ -628,7 +629,9 @@ export function createTranscript(options: { id: string }): TranscriptReducer {
           type: "toolCall",
           id: event.toolCallId,
           name: typeof event.toolName === "string" ? event.toolName : "tool",
-          arguments: isObject(event.args) ? event.args : {},
+          // The event was parsed from the child's JSON stream, so its
+          // arguments are JSON by construction.
+          arguments: isObject(event.args) ? (event.args as JsonObject) : {},
         });
         entry.started = true;
         touch(entry);

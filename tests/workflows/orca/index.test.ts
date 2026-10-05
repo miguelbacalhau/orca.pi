@@ -6,6 +6,7 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  ExtensionToolContext,
   MessageRenderer,
   Theme,
   ToolDefinition,
@@ -137,7 +138,13 @@ async function harness(agent: StageRunner = research) {
   const call = async (name: string, params: unknown) => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`Missing tool ${name}`);
-    return tool.execute("test", params, undefined, undefined, f.ctx);
+    return tool.execute(
+      "test",
+      params,
+      undefined,
+      undefined,
+      f.ctx as ExtensionToolContext,
+    );
   };
   const command = (name: string, args = "") =>
     commands.get(name)?.handler(args, f.ctx as ExtensionCommandContext);
