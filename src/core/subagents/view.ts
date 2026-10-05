@@ -14,6 +14,7 @@ import {
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import { plainText } from "../layout/api.ts";
 import type { LiveAgent } from "./live.ts";
 import type {
   NoticeEntry,
@@ -235,7 +236,8 @@ export function createTranscriptView(
 
   function noticeComponent(entry: NoticeEntry): Component {
     const color = entry.level === "error" ? "error" : "muted";
-    const text = entry.text
+    // A notice carries the child's stderr: it is drawn, never obeyed.
+    const text = plainText(entry.text)
       .split("\n")
       .map((line) => theme?.fg(color, line) ?? line)
       .join("\n");

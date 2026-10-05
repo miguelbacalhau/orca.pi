@@ -18,6 +18,7 @@ import {
   fitColumns,
   grid,
   padTo,
+  plainText,
   section,
   shape,
   windowed,
@@ -114,7 +115,8 @@ export function pullRequestOf(
     : pullRequestFor(index.prs, entry.branch);
 }
 
-function statusLine(line: string, theme: Theme): string {
+function statusLine(raw: string, theme: Theme): string {
+  const line = plainText(raw);
   const pair = line.slice(0, 2);
   if (CONFLICTS.has(pair)) return theme.fg("error", pair) + line.slice(2);
   const roles: Record<string, ThemeColor> = {
@@ -133,7 +135,8 @@ function statusLine(line: string, theme: Theme): string {
   );
 }
 
-function logLine(line: string, theme: Theme): string {
+function logLine(raw: string, theme: Theme): string {
+  const line = plainText(raw);
   const space = line.indexOf(" ");
   return space < 0
     ? theme.fg(accent(theme), line)
@@ -202,13 +205,13 @@ function pullRequestRows(
       return [
         `${row === selected ? theme.fg(accent(theme), "›") : " "} ${theme.fg(
           pr.isDraft ? "dim" : accent(theme),
-          hyperlink(`#${pr.number}`, pr.url),
+          hyperlink(`#${pr.number}`, plainText(pr.url)),
         )}`,
         ahead === undefined || ahead === 0
           ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
           : theme.fg("dim", ahead < 0 ? "↑?" : `↑${ahead}`),
         word === "" ? "" : theme.fg(decisionColor(pr), word),
-        theme.fg(accent(theme), pr.branch),
+        theme.fg(accent(theme), plainText(pr.branch)),
       ];
     }),
   );
@@ -273,18 +276,18 @@ function threadLines(
   width: number,
   theme: Theme,
 ): string[] {
-  const hunk = thread.diffHunk.split("\n")[0]?.trim() ?? "";
+  const hunk = plainText(thread.diffHunk).split("\n")[0]?.trim() ?? "";
   const lines = hunk === "" ? [] : [theme.fg("dim", `  ${hunk}`)];
   thread.comments.forEach((comment, index) => {
+    const author = theme.fg(accent(theme), plainText(comment.author));
     lines.push(
-      index === 0
-        ? `  :${thread.line ?? "?"}  ${theme.fg(accent(theme), comment.author)}`
-        : `  ↳ ${theme.fg(accent(theme), comment.author)}`,
+      index === 0 ? `  :${thread.line ?? "?"}  ${author}` : `  ↳ ${author}`,
     );
     lines.push(
-      ...wrapTextWithAnsi(comment.body.trim(), Math.max(8, width - 4)).map(
-        (line) => `    ${line}`,
-      ),
+      ...wrapTextWithAnsi(
+        plainText(comment.body).trim(),
+        Math.max(8, width - 4),
+      ).map((line) => `    ${line}`),
     );
   });
   return lines;
@@ -312,11 +315,11 @@ function reviewRows(
   const showAll = view.showAll === true;
 
   const lines = [
-    `${theme.fg(accent(theme), `#${subject.number}`)} ${subject.title}`,
+    `${theme.fg(accent(theme), `#${subject.number}`)} ${plainText(subject.title)}`,
     theme.fg(
       "dim",
       [
-        `${subject.branch} → ${subject.base}`,
+        `${plainText(subject.branch)} → ${plainText(subject.base)}`,
         ...(subject.isDraft ? ["draft"] : []),
         `checks ${checkGlyph(subject.checks)}`.trimEnd(),
         subject.reviewDecision ?? "no review yet",
@@ -332,7 +335,7 @@ function reviewRows(
   // the count of what did not fit.
   let drawn = 0;
   for (const group of groups) {
-    lines.push("", theme.fg("dim", group.path));
+    lines.push("", theme.fg("dim", plainText(group.path)));
     for (const thread of group.threads) {
       const block = threadLines(thread, width, theme);
       if (lines.length + block.length > depth - 1) continue;
@@ -354,7 +357,7 @@ function reviewRows(
     lines.push("", theme.fg("dim", "Reviews"));
     for (const review of reviews) {
       lines.push(
-        `  ${theme.fg(accent(theme), review.author)}  ${theme.fg("dim", review.state)}`,
+        `  ${theme.fg(accent(theme), plainText(review.author))}  ${theme.fg("dim", plainText(review.state))}`,
       );
     }
   }

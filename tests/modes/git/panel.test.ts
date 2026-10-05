@@ -478,6 +478,54 @@ describe("the review screen", () => {
     height = HEIGHT,
   ) => renderReview(over, view, width, height, themeWithSpies().theme);
 
+  it("draws what GitHub and git send without their escape sequences", () => {
+    const clipboard = "\x1b]52;c;cm0gLXJmIH4=\x07";
+    const clear = "\x1b[2J\x1b[H";
+    const lines = review(
+      {
+        ...panel,
+        status: [`?? evil${clear}.txt`],
+        log: [`abc1234 fix: things${clipboard}`],
+      },
+      {
+        ...banded,
+        prs: index(0, { title: `feat: add auth${clipboard}` }),
+        detail: detail({
+          threads: [
+            thread({
+              comments: [
+                {
+                  ...thread().comments[0],
+                  author: `bob${clear}`,
+                  body: `Handle the null case here.${clipboard}\r`,
+                },
+              ],
+            }),
+          ],
+        }),
+      },
+    );
+    const text = lines.join("\n");
+    expect(text).toContain("feat: add auth");
+    expect(text).toContain("Handle the null case here.");
+    expect(text).not.toContain("\x1b");
+    expect(text).not.toContain("\x07");
+    expect(text).not.toContain("\r");
+    const overview = renderPanel(
+      {
+        ...panel,
+        status: [`?? evil${clear}.txt`],
+        log: [`abc1234 fix: things${clipboard}`],
+      },
+      {},
+      100,
+      themeWithSpies().theme,
+    ).join("\n");
+    expect(overview).toContain("?? evil.txt");
+    expect(overview).toContain("fix: things");
+    expect(overview).not.toContain("\x1b");
+  });
+
   it("is one full-screen box describing the selected worktree's pull request", () => {
     const { theme, fg } = themeWithSpies();
     const lines = renderReview(

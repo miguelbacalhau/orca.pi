@@ -1,8 +1,27 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  stripTerminalSequences,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 
 /** The space between two columns of a grid. */
 export const COLUMN_GAP = "  ";
+
+/** Every control character but newline and tab, C1 included. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point.
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+
+/**
+ * Text from outside — a commit subject, a review body, an agent's stderr —
+ * made safe to draw: every terminal sequence and stray control character
+ * goes, so nothing in it can move the cursor, retitle the window, or reach
+ * the clipboard. Newlines and tabs stay. Strip before styling: styling
+ * adds sequences of its own.
+ */
+export function plainText(text: string): string {
+  return stripTerminalSequences(text).replace(CONTROL, "");
+}
 
 /**
  * Keep ANSI sequences and graphemes intact, and pad by terminal columns,

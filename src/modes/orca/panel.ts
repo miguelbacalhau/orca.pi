@@ -1,7 +1,14 @@
 import * as path from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
+import {
+  fill,
+  grid,
+  plainText,
+  section,
+  shape,
+  windowed,
+} from "../../core/layout/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import {
   type AgentMetadata,
@@ -396,6 +403,7 @@ function transcriptRows(
     return [theme.fg("dim", "(empty)")];
   }
   return view.transcript.lines
+    .map(plainText)
     .flatMap((line) =>
       line === "" ? [""] : wrapTextWithAnsi(line, Math.max(8, width)),
     )

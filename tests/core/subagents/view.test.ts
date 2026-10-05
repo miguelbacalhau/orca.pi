@@ -300,6 +300,22 @@ describe("transcript view presentation", () => {
     );
   });
 
+  it("draws a child's stderr without its escape sequences", () => {
+    const reducer = createTranscript({ id: "agent-1" });
+    reducer.notice("stderr", ["warning\x1b]52;c;aGk=\x07: slow\x1b[2J disk"]);
+    const view = createTranscriptView(liveAgent(reducer), {
+      requestRender: () => {},
+    });
+    const plainTheme = {
+      fg: (_color: string, text: string) => text,
+      bg: (_color: string, text: string) => text,
+    } as unknown as Theme;
+    const text = view.render(40, 5, plainTheme).join("\n");
+    expect(text).toContain("warning: slow disk");
+    expect(text).not.toContain("\x1b");
+    expect(text).not.toContain("\x07");
+  });
+
   it("draws nothing once disposed", () => {
     const reducer = createTranscript({ id: "agent-1" });
     replies(reducer, ["hello"]);

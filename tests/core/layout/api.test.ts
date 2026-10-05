@@ -12,6 +12,7 @@ import {
   grid,
   padCell,
   padTo,
+  plainText,
   section,
   shape,
   windowed,
@@ -169,5 +170,20 @@ describe("fill and shape", () => {
 
   it("floors and clamps a screen's shape", () => {
     expect(shape(10.7, -2)).toEqual([10, 0]);
+  });
+});
+
+describe("plainText", () => {
+  it("drops terminal sequences and control characters, keeping newlines and tabs", () => {
+    expect(
+      plainText(
+        "a\x1b[31mred\x1b[0m\x1b]52;c;aGk=\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\",
+      ),
+    ).toBe("aredlink");
+    expect(plainText("bell\x07 back\b cr\r\nnext\tcol")).toBe(
+      "bell back cr\nnext\tcol",
+    );
+    expect(plainText("lone\x1b esc \x9b[2J c1")).toBe("lone esc [2J c1");
+    expect(plainText("plain")).toBe("plain");
   });
 });
