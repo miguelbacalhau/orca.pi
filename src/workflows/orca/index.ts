@@ -13,6 +13,7 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
+import { setStatusColor } from "../../core/footer/api.ts";
 import { registerSlashAlias } from "../../core/modal/api.ts";
 import {
   ChipLines,
@@ -64,6 +65,7 @@ import {
   selectRun,
 } from "./selection.ts";
 import { readTools, stageRunner } from "./stage-runner.ts";
+import { indicatorColor } from "./status.ts";
 import {
   atomicText,
   briefDigest,
@@ -364,6 +366,8 @@ export default function orcaExtension(
   );
   registerNotices(pi, ORCA_NOTICE, ORCA);
   registerDocuments(pi);
+  // The footer indicator wears its status table row's color.
+  setStatusColor("orca", indicatorColor);
   const orca = createOrcaCommand({
     pi,
     controller,

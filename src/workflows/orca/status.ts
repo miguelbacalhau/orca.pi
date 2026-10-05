@@ -101,6 +101,18 @@ export function statusText(
   return `${symbol} ${word}`;
 }
 
+/**
+ * The color the footer draws Orca's indicator in, read off its leading
+ * symbol: the footer strips a status's own escapes, so the indicator gets
+ * its row's color back through this.
+ */
+export function indicatorColor(text: string): ThemeColor | undefined {
+  const symbol = [...text.trimStart()][0];
+  if (symbol === undefined) return undefined;
+  if (SPINNER.includes(symbol)) return statusRow("running").color;
+  return Object.values(TABLE).find((row) => row.symbol === symbol)?.color;
+}
+
 /** The notice level a line announcing `status` takes: its glyph follows the color. */
 export function noticeLevel(status: RunStatus): NoticeLevel {
   switch (status.color) {

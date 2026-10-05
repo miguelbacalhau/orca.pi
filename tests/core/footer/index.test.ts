@@ -1,4 +1,5 @@
 import type {
+  ContextUsage,
   ExtensionAPI,
   ExtensionContext,
   ReadonlyFooterDataProvider,
@@ -7,18 +8,31 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { setStatusColor } from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
 import wireFooter from "../../../src/core/footer/index.ts";
 
 function fixture() {
-  const usage = { input: 100, output: 20, cacheRead: 50, cacheWrite: 10 };
+  const usage = {
+    input: 100,
+    output: 20,
+    cacheRead: 50,
+    cacheWrite: 10,
+    cost: { total: 0.02 },
+  };
   const entries = [
     { type: "message", message: { role: "assistant", usage } },
     { type: "message", message: { role: "toolResult", usage } },
     { type: "compaction", usage },
     { type: "branch_summary", usage },
+    { type: "usage", usage },
     { type: "message", message: { role: "user", content: "hello" } },
   ] as unknown as SessionEntry[];
+  const context = {
+    usage: { tokens: 84_000, contextWindow: 200_000, percent: 42 } as
+      | ContextUsage
+      | undefined,
+  };
   const ctx = {
     model: { id: "test-model", reasoning: true },
     sessionManager: {
@@ -26,9 +40,11 @@ function fixture() {
       getSessionName: () => "Session\nname",
       getEntries: () => entries,
     },
+    getContextUsage: () => context.usage,
   } as unknown as ExtensionContext;
   const theme = {
     fg: vi.fn((_color: string, value: string) => `\x1b[32m${value}\x1b[39m`),
+    getFgAnsi: () => "",
   } as unknown as Theme;
   const unsubscribe = vi.fn();
   const data = {
@@ -38,11 +54,11 @@ function fixture() {
   } as unknown as ReadonlyFooterDataProvider;
   const tui = { requestRender: vi.fn() };
   const thinking = vi.fn(() => "high");
-  return { ctx, entries, theme, data, unsubscribe, tui, thinking };
+  return { ctx, entries, context, theme, data, unsubscribe, tui, thinking };
 }
 
 describe("single-line footer", () => {
-  it("keeps session details and all usage sources, without cost or context", () => {
+  it("keeps session details, every usage source, the cost, and the context share", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     const rows = footer.render(180);
@@ -51,13 +67,52 @@ describe("single-line footer", () => {
     expect(text).toContain(
       "/projects/海/orca · main · Session name · Running job",
     );
-    expect(text).toContain("↑400 ↓80 R200 W40 · test-model · high");
-    expect(text).not.toMatch(/[\r\n$%]|\(auto\)|\(sub\)/);
-    expect(f.theme.fg).toHaveBeenCalledWith("success", "main");
+    expect(text).toContain(
+      "↑500 ↓100 R250 W50 $0.10 · 42.0% · test-model · high",
+    );
+    expect(text).not.toMatch(/[\r\n]|\(auto\)|\(sub\)/);
+    expect(f.theme.fg).toHaveBeenCalledWith("modeGit", "main");
+    expect(f.theme.fg).toHaveBeenCalledWith("muted", "42.0%");
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });
 
-  it("fits every terminal width with a one-column gutter, dropping details before the model", () => {
+  it("colors the context share as Pi does, and says when it is unknown", () => {
+    const f = fixture();
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const share = (percent: number | null) => {
+      f.context.usage = { tokens: null, contextWindow: 200_000, percent };
+      vi.mocked(f.theme.fg).mockClear();
+      footer.render(180);
+      return vi
+        .mocked(f.theme.fg)
+        .mock.calls.find(([, text]) => text.endsWith("%"));
+    };
+    expect(share(70)).toEqual(["muted", "70.0%"]);
+    expect(share(70.5)).toEqual(["warning", "70.5%"]);
+    expect(share(90)).toEqual(["warning", "90.0%"]);
+    expect(share(91)).toEqual(["error", "91.0%"]);
+    expect(share(null)).toEqual(["muted", "?%"]);
+    f.context.usage = undefined;
+    expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toContain(
+      "$0.10 · test-model · high",
+    );
+  });
+
+  it("shows no cost while nothing has cost anything", () => {
+    const f = fixture();
+    for (const entry of f.entries)
+      for (const usage of [
+        (entry as { usage?: { cost: object } }).usage,
+        (entry as { message?: { usage?: { cost: object } } }).message?.usage,
+      ])
+        if (usage) usage.cost = { total: 0 };
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const text = stripTerminalSequences(footer.render(180)[0] ?? "");
+    expect(text).toContain("W50 · 42.0%");
+    expect(text).not.toContain("$");
+  });
+
+  it("fits every terminal width with a one-column gutter, dropping the cost, then tokens, before the model", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     for (let width = 0; width <= 180; width++) {
@@ -65,25 +120,45 @@ describe("single-line footer", () => {
       expect(rows).toHaveLength(1);
       expect(visibleWidth(rows[0] ?? "")).toBeLessThanOrEqual(width);
     }
-    for (const width of [180, 52, 40]) {
+    for (const width of [180, 78, 44]) {
       const text = stripTerminalSequences(footer.render(width)[0] ?? "");
       expect(visibleWidth(text)).toBe(width);
       expect(text).toMatch(/^ \S.*\S $/u);
     }
-    const narrow = stripTerminalSequences(footer.render(40)[0] ?? "");
+    // The cost goes first: the tokens are still there without it.
+    const costless = stripTerminalSequences(footer.render(78)[0] ?? "");
+    expect(costless).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model");
+    expect(costless).not.toContain("$");
+    const narrow = stripTerminalSequences(footer.render(44)[0] ?? "");
     expect(narrow).toContain("orca · main");
-    expect(narrow).toContain("test-model · high");
+    expect(narrow).toContain("42.0% · test-model · high");
     expect(narrow).not.toContain("↑");
 
     // Extension statuses outlast the session name and usage.
     f.data.getExtensionStatuses = () =>
       new Map([["orca", "⠋ orca implement 1/2"]]);
-    const text = stripTerminalSequences(footer.render(56)[0] ?? "");
+    const text = stripTerminalSequences(footer.render(63)[0] ?? "");
     expect(text).toContain("orca · main · ⠋ orca implement 1/2");
     expect(text).not.toContain("Session name");
     expect(text).not.toContain("↑");
-    expect(text).toContain("test-model · high");
+    expect(text).toContain("42.0% · test-model · high");
     footer.dispose();
+  });
+
+  it("draws a status in the color its extension registered, else muted", () => {
+    const f = fixture();
+    f.data.getExtensionStatuses = () =>
+      new Map([
+        ["worker", "\x1b[31mRunning\x1b[39m"],
+        ["orca-test", "! needs input"],
+      ]);
+    setStatusColor("orca-test", (text) =>
+      text.startsWith("!") ? "warning" : undefined,
+    );
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    footer.render(180);
+    expect(f.theme.fg).toHaveBeenCalledWith("muted", "Running");
+    expect(f.theme.fg).toHaveBeenCalledWith("warning", "! needs input");
   });
 
   it("reads live session data and releases the branch subscription", () => {
@@ -94,9 +169,9 @@ describe("single-line footer", () => {
     expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toMatch(
       /test-model · low/,
     );
-    expect(stripTerminalSequences(footer.render(180)[0] ?? "")).not.toContain(
-      "↑",
-    );
+    const empty = stripTerminalSequences(footer.render(180)[0] ?? "");
+    expect(empty).not.toContain("↑");
+    expect(empty).not.toContain("$");
     const callback = vi.mocked(f.data.onBranchChange).mock.calls[0]?.[0];
     callback?.();
     expect(f.tui.requestRender).toHaveBeenCalledOnce();

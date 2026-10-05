@@ -4,6 +4,7 @@ import {
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
+import { GIT_COLOR } from "../../core/theme/api.ts";
 import type { WorktreeEntry } from "../../core/worktree/api.ts";
 
 /**
@@ -14,7 +15,7 @@ import type { WorktreeEntry } from "../../core/worktree/api.ts";
  */
 export const GIT: NoticeSource = {
   name: "git",
-  color: { key: "modeGit", fallback: "syntaxString" },
+  color: GIT_COLOR,
 };
 
 /** The entry type of `/worktree` and `/commit` outcomes in the transcript. */

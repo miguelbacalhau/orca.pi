@@ -22,6 +22,15 @@ export interface CustomModeColor {
 export type ModeColor = ThemeColor | CustomModeColor;
 
 /**
+ * Git's color: the git mode's box and chip, and every branch name wherever
+ * it is drawn — the footer, the git view, Orca's runs and items.
+ */
+export const GIT_COLOR: CustomModeColor = {
+  key: "modeGit",
+  fallback: "syntaxString",
+};
+
+/**
  * The theme key `color` draws with under `theme`: a pi key as is, a mode's
  * own key when the theme defines it, and its fallback otherwise — `theme.fg`
  * throws on a key the theme lacks.

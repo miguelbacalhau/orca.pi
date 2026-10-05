@@ -11,6 +11,8 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatCount } from "../subagents/api.ts";
+import { GIT_COLOR, themeColor } from "../theme/api.ts";
+import { statusColor } from "./status.ts";
 
 /** Columns kept clear at either end of the row. */
 const PADDING_X = 1;
@@ -48,21 +50,26 @@ export function createFooter(
       const location = (short: boolean) =>
         join([
           theme.fg("accent", singleLine(short ? basename(cwd) || cwd : path)),
-          branch ? theme.fg("success", singleLine(branch)) : "",
+          branch
+            ? theme.fg(themeColor(theme, GIT_COLOR), singleLine(branch))
+            : "",
         ]);
       const session = ctx.sessionManager.getSessionName();
       const statuses = join(
-        Array.from(data.getExtensionStatuses().values(), (status) =>
-          theme.fg("muted", singleLine(status)),
-        ),
+        Array.from(data.getExtensionStatuses(), ([key, status]) => {
+          const text = singleLine(status);
+          return theme.fg(statusColor(key, text), text);
+        }),
       );
       const extras = join([
         session ? theme.fg("muted", singleLine(session)) : "",
         statuses,
       ]);
 
-      // Match Pi's session totals, including nested tools and compaction calls.
+      // Match Pi's session totals, including nested tools, compaction
+      // calls, and usage recorded on its own; the cost sums the same ones.
       const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      let cost = 0;
       for (const entry of ctx.sessionManager.getEntries()) {
         const usage =
           entry.type === "message"
@@ -70,13 +77,16 @@ export function createFooter(
               entry.message.role === "toolResult"
               ? entry.message.usage
               : undefined
-            : entry.type === "compaction" || entry.type === "branch_summary"
+            : entry.type === "compaction" ||
+                entry.type === "branch_summary" ||
+                entry.type === "usage"
               ? entry.usage
               : undefined;
         if (!usage) continue;
         for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
           totals[key] += usage[key];
         }
+        cost += usage.cost?.total ?? 0;
       }
       const tokens = [
         totals.input ? `↑${formatCount(totals.input)}` : "",
@@ -86,17 +96,41 @@ export function createFooter(
       ]
         .filter(Boolean)
         .join(" ");
+      const spent = cost > 0 ? `$${cost.toFixed(2)}` : "";
+      // Pi's own thresholds: yellow above 70%, red above 90%.
+      const context = ctx.getContextUsage();
+      const percent = context?.percent;
+      const window =
+        context === undefined
+          ? ""
+          : theme.fg(
+              percent == null
+                ? "muted"
+                : percent > 90
+                  ? "error"
+                  : percent > 70
+                    ? "warning"
+                    : "muted",
+              percent == null ? "?%" : `${percent.toFixed(1)}%`,
+            );
       const model = join([
+        window,
         theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
         ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
       ]);
+      const usage = (withCost: boolean) => {
+        const text = [tokens, withCost ? spent : ""].filter(Boolean).join(" ");
+        return text ? theme.fg("muted", text) : "";
+      };
       let left = join([location(false), extras]);
-      let right = join([tokens ? theme.fg("muted", tokens) : "", model]);
+      let right = join([usage(true), model]);
       const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
-      // Extension statuses outlast the session name and token totals: they
-      // are the only live signal of background work.
+      // Extension statuses outlast the session name, the cost, and the token
+      // totals: they are the only live signal of background work. The
+      // context window's share stays with the model.
       if (!fits()) left = join([location(true), extras]);
       if (!fits()) left = join([location(true), statuses]);
+      if (!fits()) right = join([usage(false), model]);
       if (!fits()) right = model;
       if (!fits()) {
         const available = width - visibleWidth(right) - 2;

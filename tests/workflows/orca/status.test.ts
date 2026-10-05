@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  indicatorColor,
   noticeLevel,
   phaseName,
   runStatus,
@@ -79,6 +80,18 @@ describe("run status table", () => {
     expect(noticeLevel(statusRow("interrupted"))).toBe("warning");
     expect(noticeLevel(statusRow("blocked"))).toBe("error");
     expect(noticeLevel(statusRow("running"))).toBe("info");
+  });
+});
+
+describe("indicator color", () => {
+  it("reads the footer indicator's color off its leading symbol", () => {
+    expect(indicatorColor("⠙ orca spec")).toBe("accent");
+    expect(indicatorColor("! orca needs input")).toBe("warning");
+    expect(indicatorColor("■ orca cancelling")).toBe("warning");
+    expect(indicatorColor("✓ done")).toBe("success");
+    expect(indicatorColor("✕ failed")).toBe("error");
+    expect(indicatorColor("orca")).toBeUndefined();
+    expect(indicatorColor("")).toBeUndefined();
   });
 });
 

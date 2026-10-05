@@ -1,0 +1,22 @@
+import type { ThemeColor } from "@earendil-works/pi-coding-agent";
+
+/** What color an extension status's text draws in, or undefined for the default. */
+export type StatusColor = (text: string) => ThemeColor | undefined;
+
+const colors = new Map<string, StatusColor>();
+
+/**
+ * Colors the footer status under `key`. The footer strips every status's own
+ * escapes, so an extension that wants its status in color says which here;
+ * the footer asks `color` with the status's plain text on each render. The
+ * registry lives as long as this module instance, so a wiring function calls
+ * this again on every re-import.
+ */
+export function setStatusColor(key: string, color: StatusColor): void {
+  colors.set(key, color);
+}
+
+/** The color `text`, the status under `key`, draws in. */
+export function statusColor(key: string, text: string): ThemeColor {
+  return colors.get(key)?.(text) ?? "muted";
+}
