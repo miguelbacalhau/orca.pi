@@ -188,6 +188,31 @@ describe("addWorktree", () => {
   });
 });
 
+describe("isDirty, removeWorktree, and deleteBranch", () => {
+  it("creates a branch from `from`, sees it dirty, keeps a dirty checkout unless forced, and refuses an unmerged branch", async () => {
+    const added = await addWorktree(exec, repo, "topic/one", "main");
+    expect(added.path).toBe(path.join(repo.root, "topic-one"));
+    expect(added.branch).toBe("topic/one");
+
+    expect(await isDirty(exec, added.path)).toBe(false);
+    fs.writeFileSync(path.join(added.path, "scratch.txt"), "x\n");
+    expect(await isDirty(exec, added.path)).toBe(true);
+
+    await expect(
+      removeWorktree(exec, repo.commonDir, added.path),
+    ).rejects.toThrow(/git worktree remove/);
+    expect(fs.existsSync(added.path)).toBe(true);
+    await removeWorktree(exec, repo.commonDir, added.path, { force: true });
+    expect(fs.existsSync(added.path)).toBe(false);
+
+    await deleteBranch(exec, repo.commonDir, "topic/one");
+    expect(git(repo.commonDir, "branch", "--list", "topic/one")).toBe("");
+    await expect(
+      deleteBranch(exec, repo.commonDir, "topic/one"),
+    ).rejects.toThrow(/git branch -d/);
+  });
+});
+
 describe("merge", () => {
   it("merges with a merge commit, reports up-to-date, surfaces conflicts, and throws git's message for an unknown branch", async () => {
     const merged = await merge(exec, repo.main, "feature/x");

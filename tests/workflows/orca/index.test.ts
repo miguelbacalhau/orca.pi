@@ -1582,9 +1582,9 @@ describe("Orca commands and conversation tools", () => {
       ])
         expect(fs.existsSync(lock)).toBe(false);
       archiveRun(h.manifest);
-      await refreshWorktrees(h.pi, h.bare.main);
       const added = await addWorktree(
         h.pi,
+        h.bare,
         `feature/${h.manifest.options.slug}`,
       );
       expect(added.branch).toBe(`feature/${h.manifest.options.slug}`);

@@ -1,17 +1,7 @@
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
 import { defineStore } from "../state/api.ts";
-import {
-  addWorktree as gitAddWorktree,
-  commit as gitCommit,
-  deleteBranch as gitDeleteBranch,
-  isDirty as gitIsDirty,
-  removeWorktree as gitRemoveWorktree,
-  locateRepo,
-  merge,
-  readSnapshot,
-} from "./git.ts";
-import { removeSessionDir } from "./session.ts";
+import { commit as gitCommit, locateRepo, merge, readSnapshot } from "./git.ts";
 import type {
   CommitOptions,
   CommitResult,
@@ -112,75 +102,6 @@ function refreshCwd(snapshot: WorktreeSnapshot): string {
 }
 
 /**
- * Adds a checkout for `branch` under the layout's root, named after the
- * branch with `/` replaced by `-`, and returns its entry. An existing branch
- * is checked out as is (so `from` is rejected for it); a new one is created
- * from `from` when given and from the bare repo's HEAD otherwise. Refreshes
- * the store afterwards, so the new checkout is resolvable by name at once.
- */
-export async function addWorktree(
-  exec: Exec,
-  branch: string,
-  from?: string,
-): Promise<WorktreeEntry> {
-  const snapshot = currentSnapshot();
-  try {
-    return await gitAddWorktree(exec, snapshot, branch, from);
-  } finally {
-    await refreshWorktrees(exec, refreshCwd(snapshot));
-  }
-}
-
-/**
- * Removes the checkout `ref` names with `git worktree remove` and deletes
- * the sessions pi stored for it. A dirty checkout is refused unless
- * `opts.force`, as git does. The active worktree and the default worktree
- * are refused outright: the session runs in the first and falls back to the
- * second. Refreshes the store afterwards.
- */
-export async function removeWorktree(
-  exec: Exec,
-  ref: string,
-  opts: { force?: boolean } = {},
-): Promise<void> {
-  const snapshot = currentSnapshot();
-  const entry = requireWorktree(snapshot, ref);
-  if (entry.path === snapshot.active) {
-    throw new Error(`cannot remove "${entry.name}": it is the active worktree`);
-  }
-  if (entry.path === snapshot.default) {
-    throw new Error(
-      `cannot remove "${entry.name}": it is the default worktree; set another default first`,
-    );
-  }
-  try {
-    await gitRemoveWorktree(exec, snapshot.commonDir, entry.path, opts);
-    removeSessionDir(entry.path);
-  } finally {
-    await refreshWorktrees(exec, refreshCwd(snapshot));
-  }
-}
-
-/**
- * `git branch -d <branch>` in the repository: refuses an unmerged branch,
- * as git does. Refreshes the store afterwards.
- */
-export async function deleteBranch(exec: Exec, branch: string): Promise<void> {
-  const snapshot = currentSnapshot();
-  try {
-    await gitDeleteBranch(exec, snapshot.commonDir, branch);
-  } finally {
-    await refreshWorktrees(exec, refreshCwd(snapshot));
-  }
-}
-
-/** Whether the checkout `ref` names has uncommitted or untracked changes. */
-export async function isDirty(exec: Exec, ref: string): Promise<boolean> {
-  const entry = requireWorktree(currentSnapshot(), ref);
-  return gitIsDirty(exec, entry.path);
-}
-
-/**
  * Merges the branch checked out in worktree `source` into worktree `into`
  * (the default worktree when omitted) with `git merge --no-ff`, run inside
  * the target checkout. On conflict the merge stays in progress there so the
@@ -234,24 +155,9 @@ export async function commit(
 
 export { reserveUnoccupiedTarget, targetReserved } from "./access.ts";
 export {
+  addWorktree,
   clearDefaultWorktree,
   locateRepo,
   setDefaultWorktree,
 } from "./git.ts";
-export type {
-  CheckoutInspection,
-  CheckoutReport,
-  CloneResult,
-  ConversionResult,
-  Leftovers,
-} from "./init.ts";
-export {
-  cleanupConversion,
-  cloneBare,
-  cloneTarget,
-  convertToBare,
-  inspectCheckout,
-  leftovers,
-  repositoryNameFromUrl,
-} from "./init.ts";
 export { integrationGit } from "./integration-git.ts";
