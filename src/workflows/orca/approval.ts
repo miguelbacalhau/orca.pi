@@ -7,10 +7,9 @@ import {
   type Component,
   Markdown,
   type MarkdownTheme,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { pick, pickAvailable } from "../../core/modal/api.ts";
-import { ChipLines, chip } from "../../core/notice/api.ts";
+import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
 import { ORCA, orcaNotice } from "./notice.ts";
 
 /** The entry type of a document Orca asks the user to decide on. */
@@ -76,14 +75,16 @@ export function renderDocument(
     0,
     markdownTheme(theme),
   );
-  const hang = " ".repeat(pad + visibleWidth(lead));
   return {
     render(width) {
-      const room = Math.max(1, width - 2 * pad - visibleWidth(lead));
+      const { hang, room } = chipFit(lead, pad, width);
       return [
         ...head.render(width),
         "",
-        ...body.render(room).map((line) => hang + line),
+        ...clipRows(
+          body.render(room).map((line) => hang + line),
+          width,
+        ),
       ];
     },
     invalidate() {

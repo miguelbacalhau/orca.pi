@@ -61,6 +61,23 @@ describe("document entry", () => {
     expect(rows.every((row) => visibleWidth(row) <= 40)).toBe(true);
   });
 
+  it("fits every row to widths below the chip's own", () => {
+    for (const expanded of [false, true])
+      for (let width = 0; width < 16; width++) {
+        const rows = renderDocument(
+          theme,
+          {
+            title: "Approve and run Orca",
+            summary: "## Title\n\nSome **bold** text",
+            details,
+          },
+          expanded,
+        ).render(width);
+        for (const row of rows)
+          expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+      }
+  });
+
   it("shows the summary collapsed and the full document expanded", () => {
     const data = { title: "Spec", summary: "Short summary", details };
     const collapsed = renderDocument(theme, data, false).render(80).join("\n");

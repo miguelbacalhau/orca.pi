@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   type Component,
+  truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
@@ -62,6 +63,39 @@ export function chip(theme: Theme, source: NoticeSource): string {
 }
 
 /**
+ * Where a chip-led block's text goes at `width`: the margin and lead before
+ * its first row, the indent of every other row, and the columns left for
+ * text. The pad goes when it leaves no column, and the lead when it would
+ * leave the text fewer columns than it takes itself, so a narrow block is
+ * its text alone.
+ */
+export function chipFit(
+  lead: string,
+  pad: number,
+  width: number,
+): { lead: string; margin: string; hang: string; room: number } {
+  const padding = width - 2 * pad >= 1 ? pad : 0;
+  const inner = Math.max(1, width - 2 * padding);
+  const indent = visibleWidth(lead);
+  const shown = inner - indent >= indent ? lead : "";
+  const margin = " ".repeat(padding);
+  return {
+    lead: shown,
+    margin,
+    hang: margin + " ".repeat(visibleWidth(shown)),
+    room: inner - visibleWidth(shown),
+  };
+}
+
+/** `rows` cut to `width` columns, for the odd row wrapping cannot fit. */
+export function clipRows(rows: string[], width: number): string[] {
+  const limit = Math.max(0, width);
+  return rows.map((row) =>
+    visibleWidth(row) > limit ? truncateToWidth(row, limit, "") : row,
+  );
+}
+
+/**
  * A chip-led block: `lead` before the headline's first row, and every other
  * row — the headline's wraps and each detail line — hung under the
  * headline's first column, so the chip stands alone in its column.
@@ -77,16 +111,13 @@ export class ChipLines implements Component {
   invalidate(): void {}
 
   render(width: number): string[] {
-    const indent = visibleWidth(this.lead);
-    const room = Math.max(1, width - 2 * this.pad - indent);
-    const margin = " ".repeat(this.pad);
-    const hang = margin + " ".repeat(indent);
+    const { lead, margin, hang, room } = chipFit(this.lead, this.pad, width);
     const rows = wrapTextWithAnsi(this.headline, room).map(
-      (row, index) => (index === 0 ? margin + this.lead : hang) + row,
+      (row, index) => (index === 0 ? margin + lead : hang) + row,
     );
     for (const line of this.detail)
       for (const row of wrapTextWithAnsi(line, room)) rows.push(hang + row);
-    return rows;
+    return clipRows(rows, width);
   }
 }
 

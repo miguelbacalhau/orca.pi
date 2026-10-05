@@ -3,7 +3,7 @@ import type {
   ExtensionAPI,
   Theme,
 } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
+import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
   announce,
@@ -66,6 +66,26 @@ describe("ChipLines", () => {
       "        detail",
     ]);
   });
+
+  it("drops the pad, then the lead, rather than draw past a narrow width", () => {
+    const lines = new ChipLines("[ORCA] ", "one two three", ["detail"], 1);
+    expect(lines.render(12)).toEqual([" one two", " three", " detail"]);
+    expect(lines.render(2)).toEqual([
+      "on",
+      "e",
+      "tw",
+      "o",
+      "th",
+      "re",
+      "e",
+      "de",
+      "ta",
+      "il",
+    ]);
+    for (let width = 0; width < 16; width++)
+      for (const row of lines.render(width))
+        expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+  });
 });
 
 describe("renderNotice", () => {
@@ -93,6 +113,16 @@ describe("renderNotice", () => {
         text: "Run complete",
       }).render(200),
     ).toEqual([" *[<modeOrca> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+  });
+
+  it("fits every row to widths below the chip's own", () => {
+    for (const level of ["info", "success", "warning", "error"] as const)
+      for (let width = 0; width < 16; width++)
+        for (const row of renderNotice(plain, ORCA, {
+          level,
+          text: "Recovery required\nlock held by pid 42",
+        }).render(width))
+          expect(visibleWidth(row)).toBeLessThanOrEqual(width);
   });
 
   it("aligns the detail under the headline past the glyph", () => {
