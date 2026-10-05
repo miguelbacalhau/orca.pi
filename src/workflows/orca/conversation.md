@@ -30,7 +30,9 @@ Default to `prefer-smaller-scope` and `straight-through`; offer `review-once` fo
 spec checkpoint. Neither doubt rule permits silently dropping requirements.
 Spec review findings get one automatic, final revision and plan conflicts one automatic
 replan; the run pauses for human resolution, even in straight-through, only when a final
-spec revision is invalid or planning fails or reports blockers twice.
+spec revision is invalid or planning fails or reports blockers twice. Items are planned in
+readiness waves as their dependencies are delivered, so a planning blocker can arrive after
+other items are built; independent work finishes before the run pauses.
 Save meaningful rounds with `orca_save_preparation`, providing its ID and previous
 revision. Summarize the final brief in a few lines (title, outcome, requirement
 IDs) rather than restating it; the launch dialog offers the full brief. Incorporate

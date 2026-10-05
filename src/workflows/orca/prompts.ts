@@ -100,24 +100,36 @@ export function bindingSections(spec: Spec): string[] {
     `Doubt rule (binding): ${doubtRule(spec.doubtRule)}`,
   ];
 }
+/**
+ * Said once wherever an agent receives the contract, so an agent that finds
+ * Orca's own contract code in the repository does not take the view's gaps
+ * for a defect.
+ */
+export const contractViewNote =
+  "This is the agent view of the contract: controller-only fields (check gates, timeouts, launch options and the like) are left out on purpose; the controller enforces them and they are not your concern. Orca contract code in the repository describes the controller's schema, not this view.";
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The agent view of a JSON stage context: its `spec` and `item` without the
- * controller's gates, and launch `options` reduced to the project checks a
- * spec names in each item's integrationChecks.
+ * controller's gates, saying so, and launch `options` reduced to the project
+ * checks a spec names in each item's integrationChecks.
  */
 export function agentContext(context: unknown): unknown {
   if (!isRecord(context)) return context;
   const { options, ...view } = context;
-  if (isRecord(view.spec) && Array.isArray(view.spec.items))
+  let contract = false;
+  if (isRecord(view.spec) && Array.isArray(view.spec.items)) {
     view.spec = agentSpec(view.spec as Spec);
-  if (isRecord(view.item) && Array.isArray(view.item.acceptance))
+    contract = true;
+  }
+  if (isRecord(view.item) && Array.isArray(view.item.acceptance)) {
     view.item = agentItem(view.item as Item);
+    contract = true;
+  }
   if (isRecord(options) && Array.isArray(options.checks))
     view.projectChecks = (options.checks as Command[]).map(agentCheck);
-  return view;
+  return contract ? { contractView: contractViewNote, ...view } : view;
 }
 
 /** The context an item review is composed from; it is journaled as the step input. */
@@ -190,6 +202,7 @@ function yardstick(spec: Spec, item: Item, plan: unknown): string {
     .map((other) => `${other.id} (${other.title}): ${other.files.join(", ")}`);
   return [
     "## Yardstick",
+    contractViewNote,
     `Requirements this item implements:\n${list(requirements)}`,
     `Acceptance checks:\n${list(item.acceptance.map((c) => `${c.id}: \`${agentCheck(c).run}\``))}`,
     ...bindingSections(spec),

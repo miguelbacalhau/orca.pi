@@ -140,7 +140,9 @@ with `/worktree` and `/pr`.
 line in the chat say a run's state the same way: `⠋ running` in the accent color; `! needs
 input`, `? unobserved`, `■ interrupted`, and `■ cancelling` in yellow; `✓ done` in green, the
 only state that is green; `✕ blocked` and `✕ failed` in red. Phases read `preflight`, `spec`,
-`plan`, `implement`, and `verify` everywhere; the run's records keep their own names.
+`implement`, and `verify` everywhere; the run's records keep their own names. Items are planned
+during `implement`, each as it becomes ready, and a work item waiting for its turn reads
+`pending`. Runs from earlier builds also show a `plan` phase.
 
 The `o` view is a screen in place of the chat showing the selected run live: header, work
 items, and the agents taking the rest. `j`/`k` move the agent cursor and `enter` opens that agent's
@@ -161,12 +163,19 @@ direction uncited goes back to the spec stage. An independent review checks the 
 brief; blocking findings get one automatic revision, which is final. From then on the spec is the
 only authority: planners, implementers, reviewers and repairs read the spec, never the brief,
 and resolve ambiguity with its doubt rule. Only the spec stage, its review, final verification
-and a blocker's investigation read the brief. Plans are reconciled only for conflicts between them: a
-conflict gets one automatic replan, and one that survives travels with the item into its
-implementation and review instead of stopping the run. The run pauses for you only when a
-final spec revision is invalid or a planner fails or reports a blocker twice. Every item is
-planned before any is built. A
-completion-driven scheduler then runs each item on its own branch and worktree: implement, run
+and a blocker's investigation read the brief. Items are planned in readiness waves: a wave is the
+items that depend on exactly the same items, and it is planned once all of those are delivered
+into `feature/<slug>`, starting with the items that depend on nothing. Each item of a wave gets
+its own branch and worktree off that integrated tip, and its planner plans there, against code
+that already holds everything it depends on; code another item owns is never by itself a
+blocker. A wave's plans run in parallel and, when there are two or more, are reconciled only for
+conflicts between them: a conflict gets one automatic replan of the wave, and one that survives
+travels with the item into its implementation and review instead of stopping the run. The run
+pauses for you only when a final spec revision is invalid or a wave's planner fails or reports a
+blocker twice; work that does not depend on that wave finishes first, and the wave and its
+dependents go on after your correction. A
+completion-driven scheduler runs each planned item in the worktree it was planned in, at most the
+launch's concurrency at once (planners included): implement, run
 the item's acceptance checks and the project checks its integration names on the staged tree,
 get an independent review, at most two repair rounds, and commit the exact reviewed tree. The
 controller owns those gates: the reviewer judges the diff against the item's requirements, the
@@ -234,7 +243,10 @@ switching worktree or session, forking, `/new`, and `/resume` are refused with a
 the run; wait for it or stop it with `/orca cancel`. Reloading or quitting cannot be refused and
 still cancels and drains owned work, and a drained interruption resumes from
 its checkpoints through the conversation. Blockers on the spec or planning leave the run
-awaiting resolution for `/orca retry`. If Pi dies abruptly, every process the run started
+awaiting resolution for `/orca retry`; a planning blocker's investigation reads the tip its wave
+was planned against. A run that reached planning under an earlier build, which planned every
+item up front, cannot be resumed: it reports itself blocked, keeping its records, branch and
+worktrees, and `/orca new` starts it over. If Pi dies abruptly, every process the run started
 stops within 5 seconds: each runs behind a gate that watches Pi's pipe. About 15 seconds after
 Pi's last sign of life, the run shows `interrupted` in `/orca list`, and asking to continue
 takes over its locks and resumes from its checkpoints. A journal line the crash cut short is

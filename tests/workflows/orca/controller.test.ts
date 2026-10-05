@@ -13,7 +13,9 @@ import {
   reportSchema,
   runIndicator,
 } from "../../../src/workflows/orca/controller.ts";
+import { contractViewNote } from "../../../src/workflows/orca/prompts.ts";
 import { Runtime, worktreeName } from "../../../src/workflows/orca/runtime.ts";
+import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   digest,
   event,
@@ -29,9 +31,11 @@ import {
 import { git } from "../../core/worktree/fixture.ts";
 import {
   answer,
+  breakdown,
   command,
   content,
   contextOf,
+  deliveries,
   fakeAgent,
   fixture,
   options,
@@ -265,9 +269,14 @@ describe("feature controller with real Git and deterministic stage agents", () =
       expect(r.prompt).not.toContain(content.constraints[0]);
       if (r.prompt.startsWith("{")) expect(json(r)).not.toHaveProperty("brief");
     }
+    // Every stage that receives the contract hears once that its view
+    // leaves the controller's fields out on purpose.
+    for (const r of rest.filter((r) => r.stage !== "research"))
+      expect(r.prompt).toContain(contractViewNote);
     for (const r of rest.filter(
       (r) => r.stage === "plan" || r.stage === "implement",
     )) {
+      expect(json(r).context.contractView).toBe(contractViewNote);
       const { binding } = json(r).context.spec;
       expect(binding.rule).toContain("Binding on every stage");
       expect(binding.outcome).toBe(content.outcome);
@@ -1125,6 +1134,252 @@ describe("feature review and recovery boundaries", () => {
         ],
       },
     });
+    // A blocked item is never planned: its wave waits on a delivery that never came.
+    const history = events(f.manifest.directory);
+    expect(
+      history.filter(
+        (e) =>
+          (e.type === "stage" || e.type === "retained-worktree") &&
+          (e.data as { key: string }).key.startsWith("W3"),
+      ),
+    ).toEqual([]);
+  }, 30000);
+});
+
+describe("readiness waves", () => {
+  /** What a planner saw: its item, checkout, tip, and what was delivered. */
+  interface Planned {
+    id: string;
+    cwd: string;
+    tip: string;
+    files: string[];
+    delivered: string[];
+  }
+  function recordPlans(
+    f: Awaited<ReturnType<typeof fixture>>,
+    planned: Planned[],
+  ) {
+    return (request: Parameters<StageRunner>[0]) => {
+      const context = contextOf(request);
+      const cwd = request.options.cwd as string;
+      planned.push({
+        id: context.item.id,
+        cwd,
+        tip: context.tip,
+        files: ["a.txt", "b.txt", "c.txt", "d.txt"].filter((file) =>
+          fs.existsSync(path.join(cwd, file)),
+        ),
+        delivered: [...deliveries(f.manifest.directory).keys()],
+      });
+    };
+  }
+  it("plans a dependency chain one wave at a time, each in a checkout holding what it depends on", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const planned: Planned[] = [];
+    const record = recordPlans(f, planned);
+    const reconciled: unknown[] = [];
+    const { result } = await complete(
+      f,
+      fakeAgent(breakdown([[], ["W1"], ["W2"]]), async (request) => {
+        const context = contextOf(request);
+        if (request.stage === "plan") record(request);
+        if (request.stage === "reconcile" && context.plans)
+          reconciled.push(context.plans);
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    const delivered = deliveries(f.manifest.directory);
+    const worktree = (id: string) =>
+      path.join(f.bare.root, worktreeName(f.manifest, id));
+    expect(planned).toEqual([
+      {
+        id: "W1",
+        cwd: worktree("W1"),
+        tip: f.manifest.baseCommit,
+        files: [],
+        delivered: [],
+      },
+      {
+        id: "W2",
+        cwd: worktree("W2"),
+        tip: delivered.get("W1"),
+        files: ["a.txt"],
+        delivered: ["W1"],
+      },
+      {
+        id: "W3",
+        cwd: worktree("W3"),
+        tip: delivered.get("W2"),
+        files: ["a.txt", "b.txt"],
+        delivered: ["W1", "W2"],
+      },
+    ]);
+    // One-item waves take no reconciliation, and no plan is looked at twice.
+    expect(reconciled).toEqual([]);
+    const keys = events(f.manifest.directory)
+      .filter((e) => e.type === "stage")
+      .map((e) => (e.data as { key: string }).key);
+    expect(keys.filter((key) => key.includes("plan"))).toEqual([
+      "W1/plan-0",
+      "W2/plan-0",
+      "W3/plan-0",
+    ]);
+    // Planning is part of implementation now.
+    expect(
+      events(f.manifest.directory)
+        .filter((e) => e.type === "phase")
+        .map((e) => (e.data as { phase: string }).phase),
+    ).toEqual(["Preflight", "Specification", "Implementation", "Verification"]);
+  }, 45000);
+  it("plans the items of one wave side by side and reconciles them together", async () => {
+    const f = await fixture(undefined, { ...options(), concurrency: 4 });
+    cleanups.push(f.bare.cleanup);
+    const planned: Planned[] = [];
+    const record = recordPlans(f, planned);
+    const reconciled: string[][] = [];
+    let inFlight = 0;
+    const overlap = new Map<string, number>();
+    const { result } = await complete(
+      f,
+      fakeAgent(breakdown([[], [], ["W1"], ["W1"]]), async (request) => {
+        const context = contextOf(request);
+        if (request.stage === "plan") {
+          record(request);
+          inFlight++;
+          overlap.set(
+            context.item.id,
+            Math.max(overlap.get(context.item.id) ?? 0, inFlight),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          overlap.set(
+            context.item.id,
+            Math.max(overlap.get(context.item.id) ?? 0, inFlight),
+          );
+          inFlight--;
+        }
+        if (request.stage === "reconcile" && context.plans)
+          reconciled.push(context.plans.map((p: { id: string }) => p.id));
+      }),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(Object.fromEntries(overlap)).toEqual({
+      W1: 2,
+      W2: 2,
+      W3: 2,
+      W4: 2,
+    });
+    expect(reconciled).toEqual([
+      ["W1", "W2"],
+      ["W3", "W4"],
+    ]);
+    const tip = deliveries(f.manifest.directory).get("W1");
+    for (const id of ["W3", "W4"])
+      expect(planned.find((p) => p.id === id)).toMatchObject({
+        files: expect.arrayContaining(["a.txt"]),
+        delivered: expect.arrayContaining(["W1"]),
+      });
+    // Both are planned against the one tip their wave captured.
+    expect(
+      new Set(planned.filter((p) => p.id >= "W3").map((p) => p.tip)).size,
+    ).toBe(1);
+    expect(tip).toBeDefined();
+    expect(
+      events(f.manifest.directory)
+        .filter((e) => e.type === "stage")
+        .map((e) => (e.data as { key: string }).key)
+        .filter((key) => key.startsWith("plans/")),
+    ).toEqual(["plans/W1+W2/reconcile-0", "plans/W3+W4/reconcile-0"]);
+  }, 45000);
+  it("replays delivered waves on resume and plans only the wave it was interrupted in again", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let entered: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const calls: string[] = [];
+    let interrupted = false;
+    const agent = fakeAgent(
+      breakdown([[], ["W1"], ["W2"]]),
+      async (request) => {
+        const context = contextOf(request);
+        if (request.stage === "plan" || request.stage === "implement")
+          calls.push(`${request.stage} ${context.item.id}`);
+        if (
+          request.stage === "plan" &&
+          context.item.id === "W3" &&
+          !interrupted
+        ) {
+          interrupted = true;
+          entered();
+          await new Promise<void>((_resolve, reject) =>
+            currentExecutionScope()?.signal.addEventListener(
+              "abort",
+              () => reject(new Error("cancelled")),
+              { once: true },
+            ),
+          );
+        }
+      },
+    );
+    const controller = new OrcaController(f.pi, {
+      agent,
+      preflight: async () => {},
+    });
+    const run = controller.start(f.ctx, f.repo, f.manifest);
+    await started;
+    requestCancellation(f.manifest);
+    await run.done;
+    expect(view(f.manifest).status).toBe("interrupted");
+    const resumed = controller.start(f.ctx, f.repo, f.manifest);
+    const result = await resumed.handle.wait();
+    await resumed.done;
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    expect(calls).toEqual([
+      "plan W1",
+      "implement W1",
+      "plan W2",
+      "implement W2",
+      "plan W3",
+      "plan W3",
+      "implement W3",
+    ]);
+  }, 45000);
+  it("refuses to resume a run that planned every item up front", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    // What an older build journaled between specification and implementation.
+    event(f.manifest.directory, "phase", { phase: "Planning" });
+    let calls = 0;
+    const { result } = await complete(
+      f,
+      fakeAgent(spec(), async () => {
+        calls++;
+        return undefined;
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "completed",
+      value: {
+        status: "blocked",
+        blockers: [
+          expect.stringContaining(
+            "before Orca planned items in readiness waves",
+          ),
+        ],
+      },
+    });
+    expect(calls).toBe(0);
   }, 30000);
 });
 

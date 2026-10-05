@@ -449,7 +449,7 @@ describe("cheap reads", () => {
     const item = {
       id: "W1",
       title: "t",
-      stage: "planned",
+      stage: "pending",
       dependencies: [],
       findings: 0,
       blocker: "",

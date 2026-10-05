@@ -32,7 +32,22 @@ import {
   view,
 } from "./store.ts";
 
-/** Investigation uses the run's pinned models and an isolated, read-only base snapshot. */
+/**
+ * The commit a blocker was found at: a planning wave's integrated tip, where
+ * the items it depends on are already delivered. Absent for a specification
+ * blocker, or a planning one from before readiness waves, which were found
+ * at the run's base.
+ */
+function checkout(context: unknown): string | undefined {
+  const tip = (context as { tip?: unknown } | null)?.tip;
+  return typeof tip === "string" && /^[0-9a-f]{40,64}$/.test(tip)
+    ? tip
+    : undefined;
+}
+/**
+ * Investigation uses the run's pinned models and an isolated, read-only
+ * snapshot of the commit the blocker was found at.
+ */
 export async function investigateResolution(
   ctx: ExtensionContext,
   repo: Repository,
@@ -93,7 +108,7 @@ export async function investigateResolution(
     const identity = {
       ...params,
       runId: manifest.id,
-      commit: manifest.baseCommit,
+      commit: checkout(request.context) ?? manifest.baseCommit,
       cwd,
       model: manifest.options.models[stage],
     };
@@ -105,7 +120,7 @@ export async function investigateResolution(
       await git.createWorktree({
         path: cwd,
         detach: true,
-        commit: manifest.baseCommit,
+        commit: identity.commit,
       });
       // A read-only agent gets the dependencies but, least privilege, no secrets.
       const provisioning = provisionWarning(

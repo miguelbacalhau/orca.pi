@@ -19,7 +19,6 @@ import {
   type Finding,
   fixLocation,
   type Item,
-  planSchema,
   type Review,
   recordedReviewSchema,
   repairSchema,
@@ -32,6 +31,7 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
+import type { PlannedItem } from "./planning.ts";
 import {
   agentCheck,
   type RepairContext,
@@ -761,11 +761,17 @@ export async function publish(
   throw new Error(`Publication attempt limit exhausted: ${key}`);
 }
 
+/**
+ * Builds `item` from the plan its readiness wave made, in the worktree that
+ * wave planned it in: implement, review and commit, then publish. The wave
+ * planned it against the integrated tip it builds on, after its
+ * dependencies were delivered, so the plan needs no second look here.
+ */
 export async function executeItem(
   runtime: Runtime,
   item: Item,
   spec: Spec,
-  plans: unknown,
+  planned: PlannedItem,
   queue: PublicationQueue,
 ): Promise<Delivery> {
   const recorded = events(runtime.manifest.directory).findLast(
@@ -775,26 +781,7 @@ export async function executeItem(
     await verifyReceipt(runtime, recorded);
     return recorded;
   }
-  for (const dependency of item.dependencies) {
-    const evidence = events(runtime.manifest.directory).findLast(
-      (e) => e.type === "delivered" && (e.data as Delivery).item === dependency,
-    )?.data as Delivery | undefined;
-    if (!evidence)
-      throw new Error(`Missing prerequisite integration receipt ${dependency}`);
-    await verifyReceipt(runtime, evidence);
-  }
-  const tip = await runtime.captureTip(`${item.id}/tip`);
-  const cwd = await runtime.snapshot(item.id, tip, runtime.branch(item.id));
-  const plan = await runtime.stage(
-    "plan",
-    `${item.id}/revalidate`,
-    cwd,
-    { spec, item, plans, integratedTip: tip },
-    planSchema,
-    { brief: false },
-  );
-  if (plan.blockers.length)
-    throw new Error(`Plan no longer valid: ${plan.blockers.join("; ")}`);
+  const { tip, cwd } = planned;
   const accepted = events(runtime.manifest.directory).some(
     (e) =>
       e.type === "review-accepted" &&
@@ -804,9 +791,7 @@ export async function executeItem(
     await runtime.setup(cwd, item.id);
   // Reconciliation objections that survived the replan ride on the plan into
   // implement and review, whose bounded fix loop decides against real code.
-  const objections = (plans as { id: string; objections?: string[] }[]).find(
-    (p) => p.id === item.id,
-  )?.objections;
+  const { plan, objections } = planned.plan;
   const carried = objections?.length ? { ...plan, objections } : plan;
   const change = await runtime.stage(
     "implement",
@@ -826,8 +811,10 @@ export async function executeItem(
     carried,
     change,
   );
+  // A conflict repair reads the plans of the item's wave: the items planned
+  // and built alongside it.
   const delivery = await queue.run(() =>
-    publish(runtime, item.id, commit, spec, plans),
+    publish(runtime, item.id, commit, spec, planned.wave),
   );
   // Publication evidence is durable before cleanup, and cleanup never revokes success.
   try {

@@ -101,7 +101,7 @@ describe("orca sections", () => {
     expect(text).toContain(
       "W1  implement  Write the first file         feature/two-files-W1",
     );
-    expect(text).toContain("W2  planned    Write the second file  ← W1");
+    expect(text).toContain("W2  pending    Write the second file  ← W1");
     expect(text).toContain(
       "implement  running    3m12s  fake/coder  implement",
     );

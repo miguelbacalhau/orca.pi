@@ -5,6 +5,7 @@ import {
   agentCheck,
   agentContext,
   agentSpec,
+  contractViewNote,
   type ReviewContext,
   repairPrompt,
   reviewPrompt,
@@ -111,6 +112,9 @@ describe("agent view of the contract", () => {
       { id: "project", run: "git diff --check" },
     ]);
     expect(view.feedback).toBe("");
+    // Said once, beside the contract it describes.
+    expect(view.contractView).toBe(contractViewNote);
+    expect(text.split(contractViewNote)).toHaveLength(2);
     expect(agentContext({ instruction: "probe" })).toEqual({
       instruction: "probe",
     });
@@ -139,6 +143,8 @@ describe("review prompt", () => {
       "Direction (binding):\n- D1: Each file holds its own name",
     );
     expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
+    // The view's gaps are deliberate, and it says so once.
+    expect(prompt.split(contractViewNote)).toHaveLength(2);
     // The brief, the controller's gates and the plan's validation stay out.
     expect(prompt).not.toContain(content.title);
     expect(prompt).not.toContain(content.constraints[0]);
@@ -195,6 +201,7 @@ describe("repair prompt", () => {
     expect(prompt).not.toContain("### A1");
     expect(prompt).toContain("Constraints (binding):\n- C1:");
     expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
+    expect(prompt.split(contractViewNote)).toHaveLength(2);
     expect(prompt).not.toContain(content.title);
     expect(prompt).not.toContain(content.constraints[0]);
   });

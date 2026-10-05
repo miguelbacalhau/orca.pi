@@ -7,6 +7,7 @@ import {
   OrcaController,
   type Report,
 } from "../../../src/workflows/orca/controller.ts";
+import { investigateResolution } from "../../../src/workflows/orca/investigation.ts";
 import {
   pendingResolutions,
   ResolutionPending,
@@ -22,7 +23,16 @@ import {
   view,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
-import { content, contextOf, fakeAgent, fixture, spec } from "./fixture.ts";
+import { git } from "../../core/worktree/fixture.ts";
+import {
+  breakdown,
+  content,
+  contextOf,
+  deliveries,
+  fakeAgent,
+  fixture,
+  spec,
+} from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -478,8 +488,8 @@ describe("human resolution of feature contract blockers", () => {
   it("replans once on plan conflicts, then builds carrying the objections instead of pausing", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
+    // Two independent items are one readiness wave, reconciled together.
     const contract = spec();
-    contract.items[1].dependencies = ["W1"];
     const issue = "W2 assumes a different shape for the shared record";
     let reconciled = 0;
     const objections: Record<string, unknown> = {};
@@ -565,6 +575,101 @@ describe("human resolution of feature contract blockers", () => {
     expect(
       events(f.manifest.directory).find((e) => e.type === "resolution-required")
         ?.data,
-    ).toMatchObject({ phase: "Planning", id: "plans-1" });
+    ).toMatchObject({ phase: "Planning", id: "plans-W1-1" });
   }, 30000);
+
+  it("pauses for a later wave's planning blocker once independent work is delivered, and investigates at that wave's tip", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const blocker = "W1's public metadata is absent from the working tree";
+    const planned: string[] = [];
+    const implemented: string[] = [];
+    const controller = new OrcaController(f.pi, {
+      preflight: async () => {},
+      agent: fakeAgent(breakdown([[], ["W1"]]), async (request) => {
+        const context = contextOf(request);
+        if (request.stage === "plan") {
+          planned.push(context.item.id);
+          if (context.item.id === "W2" && !context.feedback?.resolution)
+            return {
+              steps: ["Write b.txt"],
+              interfaces: [],
+              checks: ["test -f b.txt"],
+              blockers: [blocker],
+            };
+        }
+        if (request.stage === "implement") implemented.push(context.item.id);
+      }),
+    });
+    const paused = controller.start(f.ctx, f.repo, f.manifest);
+    expect(await paused.handle.wait()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("Waiting for your resolution"),
+    });
+    await paused.done;
+    const tip = deliveries(f.manifest.directory).get("W1");
+    expect(tip).toBeDefined();
+    const [request] = pendingResolutions(f.manifest);
+    expect(request).toMatchObject({
+      id: "plans-W2-1",
+      phase: "Planning",
+      reason: `W2: ${blocker}`,
+      context: { wave: ["W2"], tip },
+    });
+    const state = view(f.manifest);
+    expect(state.status).toBe("awaiting-resolution");
+    expect(state.items.map(({ id, stage }) => ({ id, stage }))).toEqual([
+      { id: "W1", stage: "succeeded" },
+      { id: "W2", stage: "needs input" },
+    ]);
+    expect(planned).toEqual(["W1", "W2", "W2"]);
+    expect(implemented).toEqual(["W1"]);
+
+    // The investigation reads the code the blocker was found in.
+    const findings = {
+      explanation: "W1 is delivered",
+      evidence: ["a.txt"],
+      solutions: [{ correction: "Plan on a.txt", tradeoffs: "None" }],
+      recommendation: "Plan on a.txt",
+      unknowns: [],
+    };
+    let checkout: { head: string; files: string[] } | undefined;
+    const record = await investigateResolution(
+      f.ctx,
+      f.repo,
+      f.manifest,
+      {
+        requestId: request.id,
+        requestDigest: request.requestDigest,
+        kind: "research",
+        question: "Is W1 delivered where W2 is planned?",
+      },
+      async (agentRequest) => {
+        const cwd = agentRequest.options.cwd as string;
+        checkout = {
+          head: git(cwd, "rev-parse", "HEAD"),
+          files: ["a.txt", "b.txt"].filter((file) =>
+            fs.existsSync(path.join(cwd, file)),
+          ),
+        };
+        return findings as never;
+      },
+      new Set(),
+    );
+    expect(record).toMatchObject({ status: "completed", commit: tip });
+    expect(checkout).toEqual({ head: tip, files: ["a.txt"] });
+
+    const resumed = controller.start(f.ctx, f.repo, f.manifest, {
+      resolution: correction(f, "W1 is delivered; plan W2 on top of it."),
+    });
+    const result = await resumed.handle.wait();
+    await resumed.done;
+    expect(result, JSON.stringify(result)).toMatchObject({
+      status: "completed",
+      value: { status: "complete" },
+    });
+    // W1's plan and build replay; only W2's authorized revision is new.
+    expect(planned).toEqual(["W1", "W2", "W2", "W2"]);
+    expect(implemented).toEqual(["W1", "W2"]);
+  }, 45000);
 });

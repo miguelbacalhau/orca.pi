@@ -94,7 +94,9 @@ function stageColor(stage: string, theme: Theme): ThemeColor {
     case "blocked":
     case "aborted":
       return "error";
-    case "planned":
+    case "needs input":
+      return "warning";
+    case "pending":
       return "dim";
     default:
       return accent(theme);

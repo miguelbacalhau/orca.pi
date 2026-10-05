@@ -31,13 +31,10 @@ import { approveDocument } from "./approval.ts";
 import {
   assertAssessment,
   assessmentSchema,
-  attributeObjections,
   bindSpec,
   fixLocation,
   type Item,
-  planSchema,
   type Review,
-  reconciliationSchema,
   recordedReviewSchema,
   recordedSpecSchema,
   repairSchema,
@@ -56,6 +53,7 @@ import {
   reviewAndCommit,
   verifyReceipt,
 } from "./pipeline.ts";
+import { Slots, WavePlanner } from "./planning.ts";
 import {
   agentCheck,
   agentSpec,
@@ -260,27 +258,19 @@ function assessmentReason(assessment: Static<typeof assessmentSchema>): string {
   ].join("\n\n");
 }
 
+/**
+ * The phases a run goes through. Runs from before readiness waves also
+ * journaled a `Planning` phase between specification and implementation.
+ */
 const phaseNames = [
   "Preflight",
   "Specification",
-  "Planning",
   "Implementation",
   "Verification",
 ];
 const phases = phaseNames.map((name) =>
   declarePhase(name, Type.Null(), Type.Unknown()),
 );
-const plansSchema = Type.Array(
-  Type.Union([
-    Type.Object({
-      id: Type.String(),
-      plan: planSchema,
-      objections: Type.Optional(Type.Array(Type.String())),
-    }),
-    Type.Object({ id: Type.String(), failure: Type.String() }),
-  ]),
-);
-
 export interface ControllerDeps {
   agent?: StageRunner;
   preflight?: (ctx: ExtensionContext, manifest: Manifest) => Promise<void>;
@@ -385,6 +375,19 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         return (await wf.phase(implementPhase(phases[index], body), null)) as T;
       };
       try {
+        // Before readiness waves every item was planned up front in a
+        // Planning phase, and each build revalidated its plan; those
+        // journaled steps cannot replay into waves.
+        if (
+          historyAtStart.some(
+            (e) =>
+              e.type === "phase" &&
+              (e.data as { phase: string }).phase === "Planning",
+          )
+        )
+          throw new Error(
+            "This run planned every item up front, before Orca planned items in readiness waves, so it cannot be resumed; start the feature again with /orca new",
+          );
         const snapshot = await runPhase(0, async () => {
           await (deps.preflight ?? validateModels)(wf.host.ctx, manifest);
           const cwd = await runtime.snapshot("base", manifest.baseCommit);
@@ -646,144 +649,24 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             dependencies,
           })),
         });
-        const plans = await runPhase(2, async () => {
-          let feedback: unknown = null;
-          for (let revision = 0; ; revision++) {
-            const plans = await wf.step(
-              {
-                id: `plans/barrier-${revision}`,
-                version: VERSION,
-                input: Type.Unknown(),
-                output: plansSchema,
-                maxAttempts: Number.MAX_SAFE_INTEGER,
-                recovery: {
-                  kind: "reconcile",
-                  reconcile: async (_p, _input, previous) =>
-                    previous.status === "completed"
-                      ? {
-                          action: "completed",
-                          value: previous.output as Static<typeof plansSchema>,
-                        }
-                      : { action: "restart" },
-                },
-              },
-              { spec, feedback },
-              async () => {
-                const outcomes = await runGraph({
-                  // Plans run in parallel, but each planner sees its item's
-                  // real dependencies: a stripped copy reads as a graph defect.
-                  nodes: spec.items.map((item) => ({
-                    id: item.id,
-                    dependencies: [],
-                    item,
-                  })),
-                  concurrency: manifest.options.concurrency,
-                  signal: wf.signal,
-                  run: ({ item }) =>
-                    runtime.stage(
-                      "plan",
-                      `${item.id}/plan-${revision}`,
-                      snapshot,
-                      { spec, item, feedback },
-                      planSchema,
-                      { brief: false },
-                    ),
-                });
-                return [...outcomes].map(([id, outcome]) => ({
-                  id,
-                  ...(outcome.status === "succeeded"
-                    ? { plan: outcome.value }
-                    : {
-                        failure: String(
-                          outcome.status === "failed"
-                            ? outcome.error
-                            : outcome.status,
-                        ),
-                      }),
-                }));
-              },
-            );
-            const troubles = plans.flatMap((p) =>
-              "failure" in p
-                ? [`${p.id}: ${p.failure}`]
-                : p.plan.blockers.map((blocker) => `${p.id}: ${blocker}`),
-            );
-            // Reconciliation's subject is what no single planner could see:
-            // one plan has nothing to reconcile against, and a round that is
-            // replanning anyway reconciles its replacements instead.
-            const reconciliation =
-              troubles.length || plans.length < 2
-                ? { clean: true, issues: [] }
-                : await runtime.stage(
-                    "reconcile",
-                    `plans/reconcile-${revision}`,
-                    snapshot,
-                    {
-                      spec,
-                      plans,
-                      prior: feedback,
-                      instructions:
-                        "Plan reconciliation: report only conflicts between these plans or with a contract the spec defines.",
-                    },
-                    reconciliationSchema,
-                    { brief: false },
-                  );
-            if (!troubles.length && reconciliation.clean) return plans;
-            const reason =
-              [...reconciliation.issues, ...troubles].join("\n\n") ||
-              "Plan reconciliation reported unclean without issues";
-            if (!troubles.length && revision > 0) {
-              // A second dirty pass no longer blocks: each item builds carrying
-              // the objection, and its bounded review → fix loop — gated on
-              // critical/high — decides against real code.
-              const objections = attributeObjections(
-                reconciliation.issues,
-                spec.items.map((i) => i.id),
-              );
-              event(manifest.directory, "plan-objections", { objections });
-              return plans.map((p) =>
-                objections[p.id]?.length
-                  ? { ...p, objections: objections[p.id] }
-                  : p,
-              );
-            }
-            feedback = { assessment: reconciliation, plans, reason };
-            event(manifest.directory, "plan-amendment", feedback);
-            // Planner failures and declared blockers get one automatic replan,
-            // then the human: they need scope, graph or ownership changes.
-            if (revision > 0) {
-              const resolution = await resolveBlocker(runtime, {
-                id: `plans-${revision}`,
-                phase: "Planning",
-                reason,
-                context: { spec, reconciliation, plans },
-              });
-              feedback = {
-                assessment: reconciliation,
-                plans,
-                reason,
-                resolution,
-              };
-            }
-          }
-        });
+        // Each item is planned when its readiness wave is: once everything
+        // it depends on is delivered, against that integrated tip. Planning
+        // is part of implementation, not a phase before it.
         const queue = new PublicationQueue();
-        await runPhase(3, async () => {
+        const slots = new Slots(manifest.options.concurrency);
+        const waves = new WavePlanner(runtime, spec, slots);
+        await runPhase(2, async () => {
           const outcomes = await runGraph({
             nodes: spec.items,
-            concurrency: manifest.options.concurrency,
+            // Every ready item enters at once, so a wave never waits for a
+            // slot behind its own siblings; the slots bound the work instead.
+            concurrency: Math.max(1, spec.items.length),
             signal: wf.signal,
-            run: (item) => {
-              const planned = plans.find((p) => p.id === item.id);
-              if (
-                !planned ||
-                "failure" in planned ||
-                planned.plan.blockers.length
-              )
-                throw new Error(
-                  `Planning blocked ${item.id}: ${JSON.stringify(planned)}`,
-                );
-              return executeItem(runtime, item, spec, plans, queue);
+            run: async (item) => {
+              const planned = await waves.plan(item);
+              return slots.run(() =>
+                executeItem(runtime, item, spec, planned, queue),
+              );
             },
             onEvent: (update) =>
               event(
@@ -794,7 +677,11 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                   : {
                       type: update.type,
                       id: update.id,
-                      status: update.outcome.status,
+                      status:
+                        update.outcome.status === "failed" &&
+                        update.outcome.error instanceof ResolutionPending
+                          ? "needs input"
+                          : update.outcome.status,
                       detail:
                         update.outcome.status === "failed"
                           ? String(update.outcome.error)
@@ -805,12 +692,15 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
               ),
           });
           wf.signal.throwIfAborted();
-          for (const outcome of outcomes.values())
-            if (
-              outcome.status === "failed" &&
-              outcome.error instanceof ManualRecovery
-            )
-              throw outcome.error;
+          const failures = [...outcomes.values()].flatMap((outcome) =>
+            outcome.status === "failed" ? [outcome.error] : [],
+          );
+          // Independent work has finished; a wave whose planning needs the
+          // human pauses the run now, and its dependents run after the
+          // correction.
+          for (const kind of [ManualRecovery, ResolutionPending])
+            for (const error of failures)
+              if (error instanceof kind) throw error;
           report.items = [...outcomes].map(([id, outcome]) => ({
             id,
             status: outcome.status,
@@ -822,7 +712,8 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                   : "",
           }));
         });
-        await runPhase(4, async () => {
+        const plans = waves.plans();
+        await runPhase(3, async () => {
           for (let round = 0; round <= manifest.options.repairRounds; round++) {
             const tip = await runtime.captureTip(`verification/tip-${round}`);
             const cwd = await runtime.snapshot(`verification-${round}`, tip);

@@ -339,10 +339,13 @@ const payloadSchemas: Record<string, TSchema> = {
     commit: string,
   }),
   "spec-revise": Type.Object({ revision: Type.Integer(), reason: string }),
+  // `wave` names the readiness wave; absent from runs that planned up front.
   "plan-objections": Type.Object({
+    wave: Type.Optional(Type.Array(identifier)),
     objections: Type.Record(Type.String(), Type.Array(Type.String())),
   }),
   "plan-amendment": Type.Object({
+    wave: Type.Optional(Type.Array(identifier)),
     assessment: Type.Unknown(),
     plans: Type.Array(Type.Unknown()),
     reason: string,
@@ -1197,7 +1200,8 @@ export function view(manifest: Manifest) {
           items.set(item.id, {
             ...item,
             title: item.title ?? "",
-            stage: "planned",
+            // Not started: each item is planned when it becomes ready.
+            stage: "pending",
             findings: 0,
             blocker: "",
             worktree: "",

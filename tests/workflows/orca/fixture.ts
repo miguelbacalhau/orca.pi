@@ -26,6 +26,7 @@ import type {
 import {
   briefDigest,
   event,
+  events,
   launchPreparation,
   type Repository,
   repository,
@@ -169,6 +170,48 @@ export function spec(): SpecDraft {
       { id: "final", command: "test", args: ["-f", "b.txt"], timeout: 10000 },
     ],
   };
+}
+/**
+ * `spec()` with one item per entry of `dependencies`: W1 owns a.txt, W2
+ * b.txt, W3 c.txt and so on, each depending on the IDs its entry lists and
+ * implementing S1 or S2 in turn.
+ */
+export function breakdown(dependencies: string[][]): SpecDraft {
+  const draft = spec();
+  draft.items = dependencies.map((ids, index) => {
+    const name = String.fromCharCode(97 + index);
+    return {
+      id: `W${index + 1}`,
+      title: `Create ${name}`,
+      dependencies: ids,
+      files: [`${name}.txt`],
+      requirements: [`S${(index % 2) + 1}`],
+      acceptance: [
+        {
+          id: `A${index + 1}`,
+          command: "test",
+          args: ["-f", `${name}.txt`],
+          timeout: 10000,
+        },
+      ],
+      integrationChecks: ["project"],
+    };
+  });
+  return draft;
+}
+/** The items delivered so far, in delivery order, each with its accepted commit. */
+export function deliveries(directory: string): Map<string, string> {
+  return new Map(
+    events(directory)
+      .filter((e) => e.type === "delivered")
+      .map((e) => {
+        const delivery = e.data as {
+          item: string;
+          receipt: { acceptedCommit: string };
+        };
+        return [delivery.item, delivery.receipt.acceptedCommit];
+      }),
+  );
 }
 /** The contract the controller binds from `spec()` and the fixture brief. */
 export function contract(): Spec {
