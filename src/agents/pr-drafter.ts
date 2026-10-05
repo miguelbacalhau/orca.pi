@@ -1,5 +1,5 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions } from "./instructions.ts";
+import { autonomousInstructions, inspectionTools } from "./instructions.ts";
 
 /**
  * Drafts a pull request's title and body from its commits. The caller runs it
@@ -19,4 +19,6 @@ Never modify files and never run git commands that change state.
 
 ${autonomousInstructions}
 `.trim(),
+  tools: inspectionTools,
+  noExtensions: true,
 };

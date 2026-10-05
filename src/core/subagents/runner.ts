@@ -184,6 +184,8 @@ export function runSubagent(
   const model = opts.model ?? definition.model ?? config.parentModel;
   const thinking =
     opts.thinking ?? definition.thinking ?? config.parentThinking;
+  const tools = opts.tools ?? definition.tools;
+  const noExtensions = opts.noExtensions || definition.noExtensions === true;
   const childCwd = opts.cwd ?? parentCwd;
   // Read once, synchronously: the scopes are whatever async context the
   // caller spawned from, and they must not drift while the handle is built.
@@ -262,17 +264,15 @@ export function runSubagent(
     promptFile: promptFile?.file,
   });
   const flags: string[] = [];
-  if (opts.noExtensions) {
+  if (noExtensions) {
     flags.push("--no-extensions");
     const builtin = builtinProviders[model?.split("/")[0] ?? ""];
     if (builtin !== undefined) flags.push("-e", builtin);
   }
   if (opts.approve) flags.push("--approve");
-  if (opts.tools !== undefined)
+  if (tools !== undefined)
     flags.push(
-      ...(opts.tools.length
-        ? ["--tools", opts.tools.join(",")]
-        : ["--no-tools"]),
+      ...(tools.length ? ["--tools", tools.join(",")] : ["--no-tools"]),
     );
   args.splice(args.length - 1, 0, ...flags);
 

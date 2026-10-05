@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import type { AgentDefinition } from "../core/subagents/api.ts";
+import { inspectionTools } from "./instructions.ts";
 
 /** What `/commit` asks the drafting subagent for. */
 export const commitMessageSchema = Type.Object({
@@ -22,6 +23,8 @@ export const commitDrafter: AgentDefinition = {
     "under 72 characters, followed when useful by a blank line and a short " +
     "body explaining why. Match the style of `git log --oneline -20`. " +
     "Never modify files or run git commands that change state.",
+  tools: inspectionTools,
+  noExtensions: true,
 };
 
 /** The prompt for one drafting run; `staged` selects which diff to describe. */

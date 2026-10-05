@@ -14,6 +14,10 @@ export interface AgentDefinition {
   systemPrompt: string;
   model?: string;
   thinking?: ThinkingLevel;
+  /** The agent's own tool allowlist, used when a spawn names none. */
+  tools?: readonly string[];
+  /** Whether the agent always runs without extensions, whatever a spawn asks. */
+  noExtensions?: boolean;
 }
 
 /** Per-spawn parameters; `cwd` defaults to the spawning session's `ctx.cwd`. */

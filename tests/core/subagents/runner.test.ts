@@ -859,6 +859,30 @@ describe("explicit stage storage and child capabilities", () => {
     await f.handle.wait();
   });
 
+  it("restricts a child to its definition's tools, and never lets a spawn re-enable extensions", async () => {
+    const f = run({
+      definition: {
+        ...definition(),
+        tools: ["read", "bash"],
+        noExtensions: true,
+      },
+      opts: { noExtensions: false },
+    });
+    expect(argAfter(f.call.args, "--tools")).toBe("read,bash");
+    expect(f.call.args).toContain("--no-extensions");
+    f.child.emitClose(0);
+    await f.handle.wait();
+
+    const narrowed = run({
+      definition: { ...definition(), tools: ["read", "bash"] },
+      opts: { tools: ["read"] },
+    });
+    expect(argAfter(narrowed.call.args, "--tools")).toBe("read");
+    expect(narrowed.call.args).not.toContain("--no-extensions");
+    narrowed.child.emitClose(0);
+    await narrowed.handle.wait();
+  });
+
   it("loads back the built-in extension that supplies an isolated child's model", async () => {
     const f = run({
       opts: { noExtensions: true, model: "llama.cpp/qwen3-8b" },
