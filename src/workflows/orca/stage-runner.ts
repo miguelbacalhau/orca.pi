@@ -15,7 +15,7 @@ import {
   spawnAgent,
 } from "../../core/subagents/api.ts";
 import { spawnOptions } from "../../session/agents/api.ts";
-import type { Stage } from "./contracts.ts";
+import { canonicalModel, type Stage } from "./contracts.ts";
 
 /** A run stage, or an agent outside the run contract that the stage runner also spawns. */
 export type AgentKind = Stage | "doctor";
@@ -43,8 +43,10 @@ export type StageRunner = <T extends TSchema>(
 ) => Promise<Static<T>>;
 export function stageRunner(ctx: ExtensionContext): StageRunner {
   return async (request) => {
+    const { model } = request.options;
     const handle = spawnAgent(spawnOptions(ctx), agents[request.stage], {
       ...request.options,
+      ...(model === undefined ? {} : { model: canonicalModel(model) }),
       prompt: request.prompt,
       outputSchema: request.schema,
     });

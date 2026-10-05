@@ -25,7 +25,7 @@ import {
   thinkingLevels,
   toolRows,
 } from "./config.ts";
-import { stages } from "./contracts.ts";
+import { canonicalModel, stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
 import { orcaNotice } from "./notice.ts";
 import { pendingResolutions } from "./resolution.ts";
@@ -518,7 +518,9 @@ export function createOrcaCommand(
               ),
             );
           } else {
-            const [target, model, thinking, ...extra] = rest;
+            const [target, typed, thinking, ...extra] = rest;
+            const model =
+              typed === undefined ? undefined : canonicalModel(typed);
             if (!isConfigTarget(target))
               throw new UsageError(
                 `unknown stage "${target}"; expected one of ${configTargets.join(", ")}`,

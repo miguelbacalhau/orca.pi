@@ -8,7 +8,7 @@ import {
   storedSetting,
 } from "../../core/menu/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
-import { type Stage, stages } from "./contracts.ts";
+import { canonicalModel, type Stage, stages } from "./contracts.ts";
 import type { Repository } from "./store.ts";
 
 /** The thinking levels a run contract accepts: `modelSchema.thinking`'s literals. */
@@ -254,7 +254,17 @@ export function resolveModels(
   const read = (key: string): string => {
     const stored = storedSetting(ctx.cwd, def, key);
     const effective = getSetting(ctx.cwd, def, key);
-    if (stored !== undefined && stored !== effective) fallbacks.push(key);
+    if (stored === undefined || stored === effective) return effective;
+    // A model saved under a provider's old name is still that model.
+    const renamed = canonicalModel(stored);
+    if (
+      renamed !== stored &&
+      def.properties
+        .find((property) => property.key === key)
+        ?.options.some((option) => option.value === renamed)
+    )
+      return renamed;
+    fallbacks.push(key);
     return effective;
   };
   const sessionThinking = ctx.thinkingLevel;

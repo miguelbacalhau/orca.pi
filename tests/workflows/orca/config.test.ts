@@ -207,6 +207,30 @@ describe("resolveModels", () => {
     expect(stored(r)["implement.model"]).toBe("gone/model");
   });
 
+  it("reads a model pinned under a renamed provider as the same model, without a fallback", () => {
+    const r = repo();
+    fs.mkdirSync(configDirectory(r), { recursive: true });
+    fs.writeFileSync(
+      path.join(configDirectory(r), "orca.json"),
+      JSON.stringify({ "implement.model": "azure-openai-responses/gpt-5" }),
+    );
+
+    const resolved = resolveModels(
+      ctx(r.worktree, {
+        available: [
+          { provider: "fake", id: "model" },
+          { provider: "azure", id: "gpt-5" },
+        ],
+      }),
+      r,
+    );
+
+    expect(resolved.models.implement.model).toBe("azure/gpt-5");
+    expect(resolved.fallbacks).toEqual([]);
+    // The file keeps what was written.
+    expect(stored(r)["implement.model"]).toBe("azure-openai-responses/gpt-5");
+  });
+
   it("falls back to the session for a stale default row, and a stage inheriting it follows", () => {
     const r = repo();
     const wide = ctx(r.worktree, {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertAssessment,
   attributeObjections,
+  canonicalModel,
   reviewBlocks,
   reviewOpen,
   validateSpec,
@@ -117,5 +118,16 @@ describe("feature execution contracts", () => {
       W2: ["W1 and W2 overlap", "Undeclared dependency"],
       W10: ["W10 drifts", "Undeclared dependency"],
     });
+  });
+});
+
+describe("canonicalModel", () => {
+  it("renames the provider Pi renamed and leaves every other pin alone", () => {
+    expect(canonicalModel("azure-openai-responses/gpt-5")).toBe("azure/gpt-5");
+    expect(canonicalModel("azure/gpt-5")).toBe("azure/gpt-5");
+    expect(canonicalModel("openai/gpt-5")).toBe("openai/gpt-5");
+    expect(canonicalModel("azure-openai-responses")).toBe(
+      "azure-openai-responses",
+    );
   });
 });

@@ -32,6 +32,23 @@ export const modelSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+
+/** Providers Pi renamed, old name to new: a pin saved before the rename still names the old one. */
+const renamedProviders: Readonly<Record<string, string>> = {
+  "azure-openai-responses": "azure",
+};
+
+/**
+ * A pinned `provider/id` under the provider's current name. Pins stay as
+ * written in configs and manifests; every reader resolves them through this.
+ */
+export function canonicalModel(model: string): string {
+  const slash = model.indexOf("/");
+  const renamed = renamedProviders[model.slice(0, slash)];
+  return slash > 0 && renamed !== undefined
+    ? `${renamed}${model.slice(slash)}`
+    : model;
+}
 export const investigationSchema = Type.Object({
   explanation: Type.String(),
   evidence: Type.Array(Type.String()),

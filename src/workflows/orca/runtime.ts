@@ -22,7 +22,13 @@ import {
   announceWorktreeAdded,
   refreshWorktrees,
 } from "../../session/worktrees/api.ts";
-import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
+import {
+  type Command,
+  canonicalModel,
+  type Stage,
+  VERSION,
+  validate,
+} from "./contracts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
 
@@ -38,9 +44,8 @@ export async function validateModels(
 ): Promise<void> {
   const available = ctx.modelRegistry.getAvailable();
   for (const [stage, choice] of Object.entries(manifest.options.models)) {
-    const model = available.find(
-      (m) => `${m.provider}/${m.id}` === choice.model,
-    );
+    const pinned = canonicalModel(choice.model);
+    const model = available.find((m) => `${m.provider}/${m.id}` === pinned);
     if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
       throw new Error(
         `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
