@@ -19,13 +19,14 @@ modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the
 extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
 lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
 `g` opens the git view and `o` the Orca run view. When a command asks for a decision, the input
-switches to pick mode (labelled PICK): the input holds the question and the choices, Enter picks and Esc cancels, and the mode you were in comes back afterwards. Orca shows the
-document it asks about (a launch brief, a breakdown, the doctor's report) in the chat first, and
-records what you decided there too.
+switches to pick mode (labelled PICK): the input holds the question and the choices, `enter` picks and `esc` cancels, and the mode you were in comes back afterwards. A plain question
+is Yes/No. Orca shows the document it asks about (a launch brief, a breakdown, the doctor's
+report) in the chat first and asks Approve/Decline; what came of it is the one line that
+follows, or, for a decline that changes nothing, one dim `Declined: <title>` line.
 
 **Worktrees as a first-class citizen.** The extension expects a bare-repo layout: `.bare/` holds
-the repository and every checkout is a worktree beside it. `/worktree init` gives a conventional
-checkout that layout in place (it moves `.git` to `.bare`, checks the branch out as a sibling
+the repository and every worktree sits beside it. `/worktree init` gives a conventional
+repository that layout in place (it moves `.git` to `.bare`, checks the branch out as a sibling
 worktree, and offers to delete the old files), or clones a URL into it with
 `/worktree init <url> [<path>]`. Every mutating step confirms first. Then `/worktree` picks a
 worktree to switch to; `switch`, `default`, `add`, `remove`, and `merge` do what they say;
@@ -39,12 +40,12 @@ one, drafting its title and body with a subagent. Everything degrades to silence
 auth, or a GitHub `origin` is missing.
 
 **A git view on `g`.** A screen in place of the chat: worktrees on the left, the active
-checkout's status and as much of its log as fits on the right, with the mode box and the input
-staying at the bottom. `w` focuses the worktree list; `j`/`k` move; Enter switches; `d` sets
-default, `x` removes, `m` merges the selection into the active checkout; `a` adds, `c` commits,
+worktree's status and as much of its log as fits on the right, with the mode box and the input
+staying at the bottom. `w` focuses the worktree list; `j`/`k` move; `enter` switches; `d` sets
+default, `x` removes, `m` merges the selection into the active worktree; `a` adds, `c` commits,
 `r` refreshes. With GitHub reachable a Pull requests box under the worktrees lists every open
 pull request: its number, check verdict, review decision, and branch. The number is a link, so
-clicking it opens the pull request; `tab` moves between the two lists, and Enter on a pull
+clicking it opens the pull request; `tab` moves between the two lists, and `enter` on a pull
 request — or `o` anywhere — opens it in the browser. `v` opens the selected pull request's
 review, its unresolved threads filling the screen (`A` includes resolved and bot threads, `p`
 refetches). `esc` pops the review, clears focus, then leaves.
@@ -56,18 +57,25 @@ them; `j`/`k` move its cursor, `space` hides or shows an agent, and `tab` cycles
 `enter` zooms a pane, `ctrl-u`/`ctrl-d` scroll it and `G` follows again, `ctrl-o` expands tool
 output and prompts, `t` shows thinking, `r` toggles the roster, and `x` dismisses a finished
 agent. A finished agent leaves the screen unless it has focus; a failed one stays, marked `✕`,
-until dismissed. Each spawn also leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
+until dismissed. A pane's title ends with the agent's spend, `↑12.3k ↓4.5k $0.12`: fresh input
+(cache reads and writes left out), output, and the cost once it is known. Each spawn also leaves `<id>.txt` and `<id>.json` under `.pi/subagents/`.
 
-**A status footer.** Directory, branch, session name, extension statuses, token totals, and
-model and thinking level. On a narrow terminal the session name and token totals give way
-first. While this session executes an Orca run, it shows a short indicator: `⠋ orca spec`,
-`⠋ orca build 3/7`, `! orca needs you`, or `✕ orca cancelling`. Once a run pauses for you,
-`! orca needs you` stays until it no longer waits or another run starts.
+**A status footer.** Directory, branch (in git's color), session name, extension statuses, the
+session's token totals as Pi shows them (`↑` input, `↓` output, `R`/`W` cache reads and writes,
+`950`, `38.2k`, `1.2M`) and its cost, then the context window's share in use, model, and thinking
+level. The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a narrow
+terminal the session name gives way first, then the cost, then the token totals; the share
+stays with the model. While this session executes an Orca run, it shows a short indicator in
+its status color: `⠋ orca spec`, `⠋ orca implement 3/7`, `! orca needs input`, or
+`■ orca cancelling`. Once a run pauses for you, `! orca needs input` stays until it no longer
+waits or another run starts.
 
 **Chat lines that say who spoke.** What a mode leaves in the chat leads with a solid chip in that
 mode's color: `ORCA` on Orca's context lines, its tool calls, and a run's outcome; `GIT` on a
 worktree added, removed, or merged, a commit, and a pull request opened or marked ready; `AGENTS`
-when a subagent of this session that no workflow owns fails. A `✓`, `!`, or `✕` after the chip
+when a subagent of this session that no workflow owns fails, unless its spawner reports the
+failure itself: `/commit` and `/pr create` say a failed drafter once, in their own error, with
+where its transcript is. A `✓`, `!`, or `✕` after the chip
 gives the outcome. These lines are session entries, so they come back on `/resume` and never
 reach the model; progress and replies to a query stay Pi's own transient lines.
 
@@ -76,7 +84,9 @@ reach the model; progress and replies to a query stay Pi's own transient lines.
 ## Orca
 
 `/orca` runs a feature from a one-line idea to a reviewed, integrated branch, with every child
-agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the verbs.
+agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the verbs. A
+mistyped verb gets a one-line list of the verbs, and wrong arguments only that verb's usage, as
+with `/worktree` and `/pr`.
 
 - `/orca new <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation: outcome, requirements, non-goals, direction, constraints, and how much
@@ -102,16 +112,16 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   `/worktree switch orca-<slug>`. Earlier versions forked the conversation into the base
   worktree's session directory; `/worktree remove orca-<slug>` deletes those conversations with
   it.
-- `/orca status` prints the active run's phase, status, and pending blockers without a model
+- `/orca status` prints the selected run's status, phase, and pending blockers without a model
   turn.
 - `/orca retry` opens a chat discussion of a specification or planning blocker. The assistant
   explains the problem, proposes corrections, and runs research or an audit when needed. An
   explicit instruction such as "use the recommended fix and retry" authorizes one revision.
   Implementation, integration, and verification failures are terminal.
-- `/orca cancel` asks, after a confirmation, the run this session is executing (or, with none,
-  the selected run) to stop at its next checkpoint; it can be continued later.
-- `/orca archive` hides a drained run and clears selection, keeping its reports, journals, and
-  worktrees. Completion never archives automatically.
+- `/orca cancel` asks, after a Yes/No question, the run this session is executing (or, with
+  none, the selected run) to stop at its next checkpoint; it can be continued later.
+- `/orca archive` hides the selected drained run, after a Yes/No question, and clears
+  selection, keeping its reports, journals, and worktrees. Completion never archives automatically.
 - `/orca init` sets a repository up for Orca: it checks the layout (pointing at
   `/worktree init` outside it), shows the worktree provisioning state, and offers the doctor's
   deep pass. `/orca doctor` does the same diagnosis at any later time. See
@@ -120,19 +130,26 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
   same setting as `/worktree default`; new runs branch from its branch unless the interview
   is told otherwise. Models is a grid of model and thinking level per stage (`←→` pick the
   column, `space` cycles), also settable as
-  `/orca config <stage>|doctor|all|default <provider/id> [<thinking>]`. The doctor row is not
+  `/orca config <stage>|doctor|all|default <provider/id> [<thinking>]`, which prints the
+  resulting table. The doctor row is not
   a run stage: it picks the model `/orca doctor` runs on. The table lives in
   `<root>/.orca/configs/orca.json`, shared by every worktree, and is only the interview's
   proposal: a run pins the models its launch dialog approved.
 
+**Run states.** The footer, the `o` view, `/orca list`, `/orca status`, and a run's closing
+line in the chat say a run's state the same way: `⠋ running` in the accent color; `! needs
+input`, `? unobserved`, `■ interrupted`, and `■ cancelling` in yellow; `✓ done` in green, the
+only state that is green; `✕ blocked` and `✕ failed` in red. Phases read `preflight`, `spec`,
+`plan`, `implement`, and `verify` everywhere; the run's records keep their own names.
+
 The `o` view is a screen in place of the chat showing the selected run live: header, work
-items, and the agents taking the rest. `j`/`k` move the agent cursor and Enter opens that agent's
+items, and the agents taking the rest. `j`/`k` move the agent cursor and `enter` opens that agent's
 transcript, which follows the cursor: a running agent streams live, drawn like the chat, and
 one that has finished shows the tail of its `.txt`. `e` opens the run's recent events; `esc`
-pops back, then leaves. `i` focuses work items and Enter switches to an item's worktree, which is
+pops back, then leaves. `i` focuses work items and `enter` switches to an item's worktree, which is
 refused while the run executes in this session; `l`, `a`, and `c` send
-`/orca list`, `archive`, and `config`. The header carries the run's token and cost total and
-each agent row its own. Without a selected run it lists the runs instead, `✕` rows included,
+`/orca list`, `archive`, and `config`. The header carries the run's spend and each agent row its own, in the agents
+pane's `↑in ↓out $cost` form. Without a selected run it lists the runs instead, `✕` rows included,
 and it drops back to that list when the selected run is gone or turns unreadable.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
@@ -221,16 +238,30 @@ default, so Pi follows whatever palette the terminal is using. Select it with `/
 background" shade, so message and tool boxes are not tinted; user messages are cyan instead,
 and a tool failure rendered by the generic result renderer is distinguished only by its text.
 
-`themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it. Unlike
-`terminal`, it tints message and tool boxes. Select it with `"theme": "onedark"`.
+`themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it, and says
+it is a dark theme. Unlike `terminal`, it tints message and tool boxes, and it draws tool output
+in a lighter gray than comments (`#9da5b4`) so the output stays readable on its box. Select it
+with `"theme": "onedark"`.
 
-Both themes also define `modeInsert`, `modeGit`, `modeOrca`, `modeAgents`, and `modePick`, keys
-beyond pi's own that give each of this package's modes its own color: blue, orange, purple,
-yellow, and yellow. No ANSI slot is orange, so `terminal`'s `modeGit` is the fixed 256-color
-index 208, its only color that does not follow the terminal's palette. The same keys color each
-mode's chip in the chat. Under a theme without these keys, each mode falls back to a pi key
-picked for its hue in pi's built-in themes: insert to `mdLink`, git to `syntaxString`, orca to
-`customMessageLabel`, and agents and pick to `warning`.
+Both themes also define `modeInsert`, `modeCmd`, `modeGit`, `modeOrca`, `modeAgents`, and
+`modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
+cyan, orange, purple, pink, and yellow; normal mode is green and shell mode takes pi's own
+`bashMode`. None of them borrows the accent, success, or error color, so a mode never reads as
+a status. No ANSI slot is orange or pink, so `terminal`'s `modeGit` and `modeAgents` are the
+fixed 256-color indices 208 and 211 (`onedark` uses the same pink, `#ff87af`), its only colors
+that do not follow the terminal's palette. The same keys color each mode's chip in the chat,
+and `modeGit` colors every branch name, in the footer, the git view, and the `o` view.
+
+Under a theme without these keys, each mode falls back to the first of a short list of pi keys,
+picked for its hue in pi's built-in themes, that differs from that theme's accent, success, and
+error colors, or to the last when none does: insert to `mdLink` or `syntaxKeyword`; cmd to
+`mdCode`, `syntaxVariable`, or `syntaxOperator`; git to `syntaxString` or `warning`; orca to
+`customMessageLabel`, `thinkingXhigh`, or `thinkingHigh`; agents to `thinkingMedium` or
+`syntaxVariable`; and pick to `warning` or `mdHeading`.
+
+Within a mode, `muted` is for secondary text and metadata (times, counts, models,
+descriptions) and `dim` for decoration only (separators, borders, placeholders, and empty
+states, which read like `(no agents yet)`). Box titles are bold plain text.
 
 ## How it is built
 
@@ -250,7 +281,7 @@ mirroring the source tree.
 ```
 bun install
 bun run ci        # typecheck + lint + test
-bun run demo:full # launch Pi with this checkout loaded as a package
+bun run demo:full # launch Pi with this clone loaded as a package
 ```
 
 `.pi/extensions` is a committed symlink to the repository root, so running `pi` here loads the
