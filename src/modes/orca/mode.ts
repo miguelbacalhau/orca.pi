@@ -27,7 +27,7 @@ import {
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
 import { locateRepo } from "../../core/worktree/api.ts";
-import { worktrees } from "../../session/worktrees/api.ts";
+import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import {
   activeRun,
   type Manifest,
@@ -179,12 +179,15 @@ export function orcaModeHost(): OrcaModeHost {
 
 /**
  * Reads the selected run through the workflow's api: the manifest this
- * session selected, its projection, its base worktree resolved against
- * the `worktrees` store, and its agent sidecars. Without a selected run it
+ * session selected, its projection, its base worktree resolved against a
+ * freshly refreshed `worktrees` snapshot (a run, possibly another
+ * process's, may have created it since anything last looked), and its
+ * agent sidecars. Without a selected run it
  * reads the same attention-first list the picker offers. A conventional
  * checkout reads as convertible instead of failing, so the mode can offer
  * the conversion; anywhere else outside the layout throws the reason.
- * Everything here already exists on disk or in a store; nothing is written.
+ * Everything here already exists on disk; nothing is written but the
+ * session's worktree read model.
  */
 export async function readPanel(
   pi: ExtensionAPI,
@@ -203,7 +206,7 @@ export async function readPanel(
     state,
     agents: cachedAgents(state.agents),
   };
-  const snapshot = worktrees.get();
+  const snapshot = await refreshWorktrees(pi, ctx.cwd, location);
   if (snapshot !== undefined) {
     try {
       run.worktree = runWorktree(manifest, snapshot)?.path;

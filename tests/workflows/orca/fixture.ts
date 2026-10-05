@@ -15,12 +15,14 @@ import {
   type Spec,
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
+import { worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import type {
   AgentRequest,
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   briefDigest,
+  event,
   launchPreparation,
   type Repository,
   repository,
@@ -315,4 +317,29 @@ export function fakeAgent(
     else throw new Error(`Unexpected stage ${request.stage}`);
     return value as Static<T>;
   };
+}
+
+/**
+ * Creates the run's base worktree and records it as retained, the way a run
+ * does, without telling any session: what another process's run looks like.
+ */
+export function retainBaseWorktree(
+  f: Awaited<ReturnType<typeof fixture>>,
+): string {
+  const cwd = path.join(f.bare.root, worktreeName(f.manifest, "base"));
+  git(
+    f.bare.commonDir,
+    "worktree",
+    "add",
+    "--detach",
+    cwd,
+    f.manifest.baseCommit,
+  );
+  event(f.manifest.directory, "retained-worktree", {
+    key: "base",
+    cwd,
+    commit: f.manifest.baseCommit,
+    branch: null,
+  });
+  return cwd;
 }

@@ -30,7 +30,10 @@ import {
   readPanel,
   readTail,
 } from "../../../src/modes/orca/mode.ts";
+import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
+import type { Manifest } from "../../../src/workflows/orca/api.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
+import { fixture, retainBaseWorktree } from "../../workflows/orca/fixture.ts";
 import {
   agent,
   agents,
@@ -40,6 +43,21 @@ import {
   runList,
   state,
 } from "./fixture.ts";
+
+/** The run this session has selected, when a test picks one. */
+const selected = vi.hoisted(() => ({
+  manifest: undefined as Manifest | undefined,
+}));
+
+vi.mock("../../../src/workflows/orca/api.ts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../../src/workflows/orca/api.ts")>();
+  return {
+    ...original,
+    activeRun: (repo: Parameters<typeof original.activeRun>[0]) =>
+      selected.manifest ?? original.activeRun(repo),
+  };
+});
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -829,6 +847,24 @@ describe("readTail", () => {
     expect(tail.length).toBeLessThan(5000);
     expect(tail[0]).toMatch(/^line \d+$/);
   });
+});
+
+describe("readPanel with a selected run", () => {
+  it("resolves a run worktree created since the session last read the layout", async () => {
+    const f = await fixture();
+    try {
+      // The session filled its read model before the run created anything.
+      await refreshWorktrees(f.pi, f.bare.main);
+      const cwd = retainBaseWorktree(f);
+      selected.manifest = f.manifest;
+      const panel = await readPanel(f.pi, f.ctx);
+      expect(panel.run?.worktreeProblem).toBeUndefined();
+      expect(panel.run?.worktree).toBe(cwd);
+    } finally {
+      selected.manifest = undefined;
+      f.bare.cleanup();
+    }
+  }, 30000);
 });
 
 describe("readPanel outside the layout", () => {
