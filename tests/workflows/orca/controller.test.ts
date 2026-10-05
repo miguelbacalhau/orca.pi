@@ -61,6 +61,7 @@ describe("run worktree naming", () => {
     // executor's arrival logic is exercised directly.
     const wf = {
       exec: f.pi,
+      host: { pi: f.pi, ctx: f.ctx },
       signal: new AbortController().signal,
       step: async (
         _definition: unknown,
@@ -105,6 +106,51 @@ describe("run worktree naming", () => {
       f.manifest.baseCommit,
       tip,
     ]);
+  }, 30000);
+
+  it("refreshes the layout for every new run worktree, announces only the base one, and never on resume", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    // Steps whose output is already recorded return it without running,
+    // as a resumed workflow's do.
+    const recorded = new Map<string, unknown>();
+    const wf = {
+      exec: f.pi,
+      host: { pi: f.pi, ctx: f.ctx },
+      signal: new AbortController().signal,
+      step: async (
+        definition: { id: string },
+        _input: unknown,
+        run: (handle: { intent(value: unknown): void }) => Promise<unknown>,
+      ) => {
+        if (!recorded.has(definition.id))
+          recorded.set(definition.id, await run({ intent() {} }));
+        return recorded.get(definition.id);
+      },
+    } as unknown as ConstructorParameters<typeof Runtime>[0];
+    const runtime = new Runtime(wf, f.manifest, fakeAgent());
+    const refreshes = vi.spyOn(runtime, "refreshLayout");
+    const worktreeNotices = () =>
+      f.pi.appendEntry.mock.calls.filter(
+        ([type]) => type === "worktree:notice",
+      );
+
+    const base = await runtime.snapshot("base", f.manifest.baseCommit);
+    expect(worktreeNotices()).toEqual([
+      [
+        "worktree:notice",
+        { level: "success", text: "Added orca-two-files on detached HEAD" },
+      ],
+    ]);
+    await runtime.snapshot("W1", f.manifest.baseCommit, runtime.branch("W1"));
+    expect(refreshes).toHaveBeenCalledTimes(2);
+    expect(worktreeNotices()).toHaveLength(1);
+
+    // Resumed: the checkout step answers from its record, so nothing was
+    // created and nothing is said or refreshed.
+    expect(await runtime.snapshot("base", f.manifest.baseCommit)).toBe(base);
+    expect(refreshes).toHaveBeenCalledTimes(2);
+    expect(worktreeNotices()).toHaveLength(1);
   }, 30000);
 });
 describe("feature controller with real Git and deterministic stage agents", () => {
@@ -873,6 +919,7 @@ describe("worktree provisioning", () => {
     provisioned(f, "echo out > leftover.txt");
     const wf = {
       exec: f.pi,
+      host: { pi: f.pi, ctx: f.ctx },
       signal: new AbortController().signal,
       step: async (
         _definition: unknown,

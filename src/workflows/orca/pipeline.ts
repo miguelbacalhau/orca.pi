@@ -737,6 +737,7 @@ export async function executeItem(
   // Publication evidence is durable before cleanup, and cleanup never revokes success.
   try {
     await runtime.git.removeWorktree(cwd);
+    await runtime.refreshLayout();
   } catch (error) {
     event(runtime.manifest.directory, "cleanup-error", {
       cwd,

@@ -32,7 +32,7 @@ export function worktreeNotice(
 /** Records that `entry` was added, in the one wording every caller shares. */
 export function announceWorktreeAdded(
   pi: ExtensionAPI,
-  entry: WorktreeEntry,
+  entry: Pick<WorktreeEntry, "name" | "branch">,
 ): void {
   worktreeNotice(
     pi,

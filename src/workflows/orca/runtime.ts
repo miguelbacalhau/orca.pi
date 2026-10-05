@@ -14,7 +14,14 @@ import {
   removeSecrets,
 } from "../../core/provision/api.ts";
 import type { WorkflowContext } from "../../core/workflow/api.ts";
-import { integrationGit } from "../../core/worktree/api.ts";
+import {
+  integrationGit,
+  type WorktreeSnapshot,
+} from "../../core/worktree/api.ts";
+import {
+  announceWorktreeAdded,
+  refreshWorktrees,
+} from "../../session/worktrees/api.ts";
 import { type Command, type Stage, VERSION, validate } from "./contracts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
@@ -193,8 +200,36 @@ export class Runtime {
     const cwd = await this.checkout(key, commit, branch, () => {
       created = true;
     });
+    if (created) await this.worktreeAdded(key, cwd);
     await this.provision(key, cwd, created ? "created" : "reused");
     return cwd;
+  }
+  /**
+   * Rebuilds the session's worktree read model after the run changed the
+   * layout, so the git and orca panels see it without another command
+   * running first. A failure is the panels' to catch up on at their next
+   * read; it never fails the run.
+   */
+  async refreshLayout(): Promise<WorktreeSnapshot | undefined> {
+    const { pi, ctx } = this.wf.host;
+    return refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+  }
+  /**
+   * A checkout this call created, never a resumed one: the layout is
+   * refreshed, and the run's base worktree — the one a user switches into —
+   * is announced in git's voice, as `/worktree add` would. Item and
+   * verification worktrees stay quiet; the report lists the retained ones.
+   */
+  private async worktreeAdded(key: string, cwd: string): Promise<void> {
+    const snapshot = await this.refreshLayout();
+    if (key !== "base") return;
+    const entry = snapshot?.entries.find(
+      (candidate) => path.resolve(candidate.path) === path.resolve(cwd),
+    );
+    announceWorktreeAdded(
+      this.wf.host.pi,
+      entry ?? { name: path.basename(cwd), branch: undefined },
+    );
   }
   /**
    * Places `.orca/secrets/` and runs `.orca/setup` in `cwd`. Advisory: the
