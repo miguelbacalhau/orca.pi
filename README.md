@@ -1,8 +1,8 @@
 # orca.pi
 
 A [Pi Coding Agent](https://github.com/earendil-works/pi-coding-agent) package: one extension,
-entered through `src/index.ts`, plus `terminal` and `onedark` themes. There is no build step;
-Pi loads the TypeScript directly.
+entered through `src/index.ts`, plus the `onedark` theme. There is no build step; Pi loads the
+TypeScript directly.
 
 ## Install
 
@@ -232,23 +232,16 @@ cannot reconcile, start a new run rather than editing the frozen inputs.
 
 ## Themes
 
-`themes/terminal.json` is a pass-through theme: every color is an ANSI slot or the terminal's
-default, so Pi follows whatever palette the terminal is using. Select it with `/settings` or
-`"theme": "terminal"` in `settings.json`. The tradeoff is that ANSI has no "slightly off the
-background" shade, so message and tool boxes are not tinted; user messages are cyan instead,
-and a tool failure rendered by the generic result renderer is distinguished only by its text.
-
 `themes/onedark.json` is Atom's One Dark in truecolor, for terminals that support it, and says
-it is a dark theme. Unlike `terminal`, it tints message and tool boxes, and it draws tool output
-in a lighter gray than comments (`#9da5b4`) so the output stays readable on its box. Select it
-with `"theme": "onedark"`.
+it is a dark theme. It tints message and tool boxes and draws tool output in a lighter gray
+than comments (`#9da5b4`) so the output stays readable on its box. Select it with `/settings`
+or `"theme": "onedark"` in `settings.json`.
 
-Both themes also define `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`,
-`modeAgents`, and `modePick`, keys beyond pi's own that give each of this package's modes its
-own color: blue, red, yellow, orange, purple, pink, and yellow; normal mode is green. No ANSI slot is orange or pink, so `terminal`'s `modeGit` and `modeAgents` are the
-fixed 256-color indices 208 and 211 (`onedark` uses the same pink, `#ff87af`), its only colors
-that do not follow the terminal's palette. The same keys color each mode's chip in the chat,
-and `modeGit` colors every branch name, in the footer, the git view, and the `o` view.
+It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`, `modeAgents`, and
+`modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
+red, yellow, orange, purple, pink, and yellow; normal mode is green. The same keys color each
+mode's chip in the chat, and `modeGit` colors every branch name, in the footer, the git view,
+and the `o` view.
 
 Under a theme without these keys, each mode falls back to a pi key picked for its hue in pi's
 built-in themes: insert to `mdLink`, cmd to `error`, shell to `warning`, git to `syntaxString`,
