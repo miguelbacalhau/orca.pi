@@ -1,6 +1,13 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   AssistantMessageComponent,
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
   getMarkdownTheme,
   type Theme,
   ToolExecutionComponent,
@@ -46,6 +53,25 @@ export interface TranscriptViewOptions {
   toolsExpanded?: boolean;
   /** Collapsed by default: panes are narrow. */
   hideThinking?: boolean;
+}
+
+type ToolDefinition = ConstructorParameters<typeof ToolExecutionComponent>[4];
+
+/**
+ * Pi's built-in tools, whose renderers a tool component no longer looks up
+ * itself; any other tool draws with the generic renderer. No `powershell`:
+ * stage agents are never allowed it.
+ */
+function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
+  return {
+    read: createReadToolDefinition(cwd),
+    bash: createBashToolDefinition(cwd),
+    edit: createEditToolDefinition(cwd),
+    write: createWriteToolDefinition(cwd),
+    grep: createGrepToolDefinition(cwd),
+    find: createFindToolDefinition(cwd),
+    ls: createLsToolDefinition(cwd),
+  };
 }
 
 /** The least text a streaming reply is drawn from, however small the pane. */
@@ -163,6 +189,7 @@ export function createTranscriptView(
   options: TranscriptViewOptions,
 ): TranscriptView {
   const slots = new Map<number, Slot>();
+  const definitions = builtinDefinitions(agent.cwd);
   let toolsExpanded = options.toolsExpanded ?? false;
   let hideThinking = options.hideThinking ?? true;
   let anchor: Anchor | undefined;
@@ -253,7 +280,7 @@ export function createTranscriptView(
             entry.callId,
             entry.args,
             { showImages: false },
-            undefined,
+            definitions[entry.name],
             uiFor(() => slot),
             agent.cwd,
           );
