@@ -16,6 +16,7 @@ import {
 import { Runtime, worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import {
   digest,
+  event,
   events,
   requestCancellation,
   view,
@@ -189,6 +190,29 @@ describe("feature controller with real Git and deterministic stage agents", () =
           (e.data as { stage: string }).stage === "implement",
       ),
     ).toBe(false);
+  }, 30000);
+  it("keeps saying the run needs the user after it drains, until it no longer does", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const setStatus = vi.fn();
+    f.ctx.ui.setStatus = setStatus;
+    const contract = spec();
+    contract.items.pop();
+    contract.requirements.pop();
+    const { controller } = await complete(f, fakeAgent(contract));
+    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs you");
+
+    controller.settleIndicator();
+    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs you");
+
+    for (const request of view(f.manifest).resolutions)
+      event(f.manifest.directory, "resolution-provided", {
+        id: request.id,
+        response: request.file,
+        digest: "answered",
+      });
+    controller.settleIndicator();
+    expect(setStatus).toHaveBeenLastCalledWith("orca", undefined);
   }, 30000);
   it("acknowledges cross-session cancellation during a long stage, drains, and resumes pinned work", async () => {
     const f = await fixture();

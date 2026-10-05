@@ -61,7 +61,8 @@ until dismissed. Each spawn also leaves `<id>.txt` and `<id>.json` under `.pi/su
 **A status footer.** Directory, branch, session name, extension statuses, token totals, and
 model and thinking level. On a narrow terminal the session name and token totals give way
 first. While this session executes an Orca run, it shows a short indicator: `⠋ orca spec`,
-`⠋ orca build 3/7`, `! orca needs you`, or `✕ orca cancelling`.
+`⠋ orca build 3/7`, `! orca needs you`, or `✕ orca cancelling`. Once a run pauses for you,
+`! orca needs you` stays until it no longer waits or another run starts.
 
 **Chat lines that say who spoke.** What a mode leaves in the chat leads with a solid chip in that
 mode's color: `ORCA` on Orca's context lines, its tool calls, and a run's outcome; `GIT` on a

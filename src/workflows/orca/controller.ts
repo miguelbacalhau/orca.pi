@@ -959,10 +959,36 @@ export interface ActiveRun {
 }
 export class OrcaController {
   readonly active = new Map<string, ActiveRun>();
+  /**
+   * The run this session last executed, while it drained waiting for the
+   * user: the footer keeps saying so until a run starts again or the
+   * request is gone.
+   */
+  private awaiting: { ctx: ExtensionContext; manifest: Manifest } | undefined;
   constructor(
     readonly pi: ExtensionAPI,
     readonly deps: ControllerDeps = {},
   ) {}
+  /**
+   * Clears the footer's `! orca needs you` once its run no longer waits on
+   * the user, however that came about; a session's refresh calls it.
+   */
+  settleIndicator(): void {
+    const awaiting = this.awaiting;
+    if (awaiting === undefined || this.active.size > 0) return;
+    try {
+      if (view(awaiting.manifest).resolutions.length) return;
+    } catch {
+      /* unreadable records do not need the user any less */
+      return;
+    }
+    this.awaiting = undefined;
+    try {
+      awaiting.ctx.ui.setStatus("orca", undefined);
+    } catch {
+      /* observer only */
+    }
+  }
   start(
     ctx: ExtensionContext,
     repo: Repository,
@@ -1260,19 +1286,24 @@ export class OrcaController {
       } finally {
         clearInterval(poll);
         this.active.delete(manifest.id);
-        if (
+        const awaiting =
           !cancelling &&
           !fs.existsSync(path.join(manifest.directory, "owner")) &&
-          view(manifest).resolutions.length
-        ) {
+          view(manifest).resolutions.length > 0;
+        if (awaiting) {
           try {
             this.deps.onResolution?.(ctx, repo, manifest);
           } catch {
             /* observer only */
           }
         }
+        // A run that waits for the user keeps saying so after it drains.
+        if (awaiting) this.awaiting = { ctx, manifest };
         try {
-          ctx.ui.setStatus("orca", undefined);
+          ctx.ui.setStatus(
+            "orca",
+            awaiting ? runIndicator(view(manifest), 0) : undefined,
+          );
         } catch {
           /* observer only */
         }
@@ -1291,6 +1322,8 @@ export class OrcaController {
     });
     const active = { manifest, handle, done, cancel };
     this.active.set(manifest.id, active);
+    // Its own indicator takes the footer from here.
+    this.awaiting = undefined;
     return active;
   }
   async stopAll(): Promise<void> {

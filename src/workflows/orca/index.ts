@@ -808,6 +808,7 @@ export default function orcaExtension(
       const tick = () => {
         try {
           refresh(repo);
+          controller.settleIndicator();
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;
         } catch {
