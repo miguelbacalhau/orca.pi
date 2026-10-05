@@ -11,6 +11,7 @@ import {
 } from "../../core/command/api.ts";
 import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
+import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import { refreshWorktrees, setDefault } from "../../session/worktrees/api.ts";
@@ -124,6 +125,7 @@ async function takeOverLegacyLocks(
       "",
       "Taking a lock over moves it aside to `<lock>.legacy-<time>.lock`, where it is kept as evidence, and frees what it guarded.",
     ].join("\n"),
+    { recordDecline: true },
   );
   if (!approved) return;
   const moved: string[] = [];
@@ -309,6 +311,7 @@ export function createOrcaCommand(
                 ctx,
                 "Dismiss broken Orca run",
                 `${notice}\n\nDismiss it? Nothing is deleted: its records move under \`.orca/pi/broken/${entry.key}/\`:\n\n${entry.paths.map((entry) => `- ${entry}`).join("\n")}`,
+                { recordDecline: true },
               ))
             )
               return;
@@ -436,11 +439,10 @@ export function createOrcaCommand(
           }
           requireUI(ctx);
           if (
-            !(await approveDocument(
-              pi,
+            !(await confirm(
               ctx,
-              "Cancel Orca run",
-              `Cancel Orca run ${run.brief.content.title}? It stops at its next checkpoint and can be continued later.`,
+              `Cancel Orca run ${run.brief.content.title}?`,
+              "It stops at its next checkpoint and can be continued later.",
             ))
           )
             return;
@@ -459,11 +461,10 @@ export function createOrcaCommand(
           }
           requireUI(ctx);
           if (
-            !(await approveDocument(
-              pi,
+            !(await confirm(
               ctx,
-              "Archive Orca run",
-              `Archive ${run.brief.content.title}? Reports, journals, briefs, and worktrees are retained. The run must have drained and have no unresolved owner.`,
+              `Archive Orca run ${run.brief.content.title}?`,
+              "Reports, journals, briefs, and worktrees are retained. The run must have drained and have no unresolved owner.",
             ))
           )
             return;
@@ -500,7 +501,8 @@ export function createOrcaCommand(
           const def = configDefinition(ctx, repo);
           if (rest.length === 0) {
             const snapshot = await refreshWorktrees(pi, ctx.cwd);
-            // TUI only: openMenu rejects elsewhere, naming the mode.
+            // TUI only: openMenu rejects elsewhere, naming the mode. The
+            // menu shows the table itself, so nothing is printed after it.
             await openMenu(
               ctx,
               configDefinition(
@@ -545,8 +547,8 @@ export function createOrcaCommand(
               if (thinking !== undefined)
                 setSetting(ctx.cwd, def, row.thinking, thinking);
             }
+            ctx.ui.notify(renderModels(resolveModels(ctx, repo)), "info");
           }
-          ctx.ui.notify(renderModels(resolveModels(ctx, repo)), "info");
         },
         complete: (done, word) => {
           const target = done[0];

@@ -30,7 +30,8 @@ export interface NoticeSource {
   color: ModeColor;
 }
 
-export type NoticeLevel = "info" | "success" | "warning" | "error";
+/** `quiet` is a decision that changed nothing: no glyph, drawn dim. */
+export type NoticeLevel = "info" | "success" | "warning" | "error" | "quiet";
 
 /** What a notice entry persists: its owner's renderer supplies the source. */
 export interface NoticeData {
@@ -45,6 +46,7 @@ const LEVELS: Record<
   { glyph?: { text: string; color: ThemeColor }; headline: ThemeColor }
 > = {
   info: { headline: "text" },
+  quiet: { headline: "dim" },
   success: { glyph: { text: "✓", color: "success" }, headline: "text" },
   warning: { glyph: { text: "!", color: "warning" }, headline: "warning" },
   error: { glyph: { text: "✕", color: "error" }, headline: "error" },

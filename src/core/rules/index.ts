@@ -137,12 +137,6 @@ export default function rulesExtension(pi: ExtensionAPI): void {
     always = rules.filter((rule) => !rule.globs);
     scoped = rules.filter((rule) => rule.globs);
     rebuild(ctx);
-    if (rules.length > 0) {
-      ctx.ui.notify(
-        `rules: ${always.length} always, ${scoped.length} path-scoped`,
-        "info",
-      );
-    }
   });
 
   pi.on("before_agent_start", (event) => {

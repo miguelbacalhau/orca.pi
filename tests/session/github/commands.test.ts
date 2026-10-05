@@ -239,7 +239,7 @@ describe("runPrCommand", () => {
     );
     expect(notify.mock.calls.at(-1)?.[1]).toBe("error");
     expect(String(notify.mock.calls.at(-1)?.[0])).toMatch(
-      /^unknown verb "merge"\n/,
+      /^Unknown verb "merge"\. Verbs: show, /,
     );
   });
 
@@ -256,9 +256,13 @@ describe("runPrCommand", () => {
     ];
     for (const [line, error] of lines) {
       await runPrCommand(exec, ctx, line);
-      expect(notify.mock.calls.at(-1)?.[0], line).toMatch(
-        new RegExp(`^${error.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n`),
+      const [first, row, ...more] = String(notify.mock.calls.at(-1)?.[0]).split(
+        "\n",
       );
+      expect(first, line).toBe(error);
+      // Only the failing verb's own usage row follows.
+      expect(row, line).toMatch(new RegExp(`^/pr ${error.split(":")[0]}\\b`));
+      expect(more, line).toEqual([]);
       expect(notify.mock.calls.at(-1)?.[1], line).toBe("error");
     }
     expect(exec.calls).toEqual([]);

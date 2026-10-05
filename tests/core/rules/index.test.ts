@@ -138,13 +138,11 @@ function compaction(
 }
 
 describe("rules wiring", () => {
-  it("counts the rules at session start", async () => {
-    const { start, notify } = wired();
+  it("loads the rules at session start without a notice", async () => {
+    const { start, notify, prompt } = wired();
     await start();
-    expect(notify).toHaveBeenCalledWith(
-      "rules: 1 always, 2 path-scoped",
-      "info",
-    );
+    expect(notify).not.toHaveBeenCalled();
+    expect(prompt("base")?.systemPrompt).not.toBe("base");
   });
 
   it("appends only the unconditional rules to the system prompt, if any", async () => {
@@ -315,9 +313,11 @@ describe("rules wiring", () => {
         sessionManager: { buildContextEntries: () => [] },
       },
     );
-    expect(notify).toHaveBeenCalledWith(
-      "rules: 1 always, 2 path-scoped",
-      "info",
-    );
+    expect(notify).not.toHaveBeenCalled();
+    const started = handlers.get("before_agent_start")?.(
+      { type: "before_agent_start", prompt: "", systemPrompt: "base" },
+      {},
+    ) as BeforeAgentStartEventResult | undefined;
+    expect(started?.systemPrompt).not.toBe("base");
   });
 });

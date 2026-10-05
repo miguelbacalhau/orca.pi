@@ -236,14 +236,21 @@ describe("runWorktreeCommand", () => {
       ["merge", "merge: needs a source worktree"],
       ["merge a onto b", "merge: usage: merge <name> [into <name>]"],
       ["init a b c", "init: usage: init [<url> [<path>]]"],
-      ["bogus", 'unknown verb "bogus"'],
     ]) {
       await runWorktreeCommand(pi, ctx, line);
+      const row = WORKTREE_USAGE.split("\n").find((usage) =>
+        usage.startsWith(`/worktree ${error.split(":")[0]} `),
+      );
       expect(notify, line).toHaveBeenLastCalledWith(
-        `${error}\n${WORKTREE_USAGE}`,
+        `${error}\n${row?.replace(/ {2,}/, "  ")}`,
         "error",
       );
     }
+    await runWorktreeCommand(pi, ctx, "bogus");
+    expect(notify).toHaveBeenLastCalledWith(
+      'Unknown verb "bogus". Verbs: switch, default, add, remove, merge, init, help',
+      "error",
+    );
     expect(worktrees.get()).toBeUndefined();
   });
 

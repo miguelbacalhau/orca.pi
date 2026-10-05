@@ -48,8 +48,9 @@ export interface CommandSpec<Ctx> {
   /** The verbs, in the order the usage lists them. `help` is reserved. */
   verbs: Record<string, Verb<Ctx>>;
   /**
-   * Prints help. `text` is the usage, with `error` on a line above it when
-   * the invocation was wrong: an unknown verb, or a `UsageError` a verb threw.
+   * Prints help. `text` is the usage, or, when the invocation was wrong,
+   * `error` with only what it needs: the failing verb's usage row under a
+   * `UsageError` that verb threw, the verb list beside an unknown verb.
    */
   help(text: string, ctx: Ctx, error?: string): void;
   /**
@@ -79,8 +80,8 @@ export interface DefinedCommand<Ctx> {
 
 /**
  * Thrown by a verb's `run` to reject its arguments: the library prints the
- * message, prefixed with the verb's name, above the usage, through the
- * spec's `help`. Anything else a verb throws is not a usage problem and is
+ * message, prefixed with the verb's name, above that verb's usage row,
+ * through the spec's `help`. Anything else a verb throws is not a usage problem and is
  * left to the caller.
  */
 export class UsageError extends Error {
@@ -97,7 +98,7 @@ export function words(args: string): string[] {
 
 /**
  * The verb, with `run` refusing any argument: `/name verb extra` prints
- * `verb: takes no arguments` above the usage instead of running.
+ * `verb: takes no arguments` above the verb's usage instead of running.
  */
 export function noArgs<Ctx>(verb: Verb<Ctx>): Verb<Ctx> {
   return {
@@ -128,8 +129,9 @@ function table(rows: Array<[syntax: string, description: string]>): string {
  * Dispatch: the first word is the verb, the rest go to that verb's `run`.
  * `help` is built in and prints the usage; a spec that declares a `help` verb
  * of its own is a programming error and throws here. An unknown verb prints
- * `unknown verb "x"` above the usage. Bare invocation runs `bare` when the
- * spec has one and prints the usage otherwise.
+ * one line, `Unknown verb "x". Verbs: a, b, help`; a `UsageError` prints its
+ * message above the failing verb's usage row alone. Bare invocation runs
+ * `bare` when the spec has one and prints the usage otherwise.
  *
  * Completion follows pi's replacement contract. Pi hands
  * `getArgumentCompletions` everything after the command name and, when a
@@ -153,11 +155,10 @@ export function defineCommand<Ctx>(
   const verb = (word: string): Verb<Ctx> | undefined =>
     Object.hasOwn(verbs, word) ? verbs[word] : undefined;
 
+  const syntax = (key: string, def: Verb<Ctx>) =>
+    `/${name} ${key}${def.usage === "" ? "" : ` ${def.usage}`}`;
   const rows: Array<[string, string]> = Object.entries(verbs).map(
-    ([key, def]) => [
-      `/${name} ${key}${def.usage === "" ? "" : ` ${def.usage}`}`,
-      def.description,
-    ],
+    ([key, def]) => [syntax(key, def), def.description],
   );
   for (const [syntax, description] of notes) {
     rows.push([`/${name} ${syntax}`, description]);
@@ -172,9 +173,7 @@ export function defineCommand<Ctx>(
   }
   const usage = table(rows);
 
-  const showHelp = (ctx: Ctx, error?: string): void => {
-    spec.help(error === undefined ? usage : `${error}\n${usage}`, ctx, error);
-  };
+  const showHelp = (ctx: Ctx): void => spec.help(usage, ctx);
 
   const handler = async (args: string, ctx: Ctx): Promise<void> => {
     const [first, ...rest] = words(args);
@@ -189,14 +188,20 @@ export function defineCommand<Ctx>(
     }
     const def = verb(first);
     if (def === undefined) {
-      showHelp(ctx, `unknown verb "${first}"`);
+      const error = `Unknown verb "${first}". Verbs: ${[...Object.keys(verbs), HELP].join(", ")}`;
+      spec.help(error, ctx, error);
       return;
     }
     try {
       await def.run(rest, ctx);
     } catch (error) {
       if (!(error instanceof UsageError)) throw error;
-      showHelp(ctx, `${first}: ${error.message}`);
+      const message = `${first}: ${error.message}`;
+      spec.help(
+        `${message}\n${table([[syntax(first, def), def.description]])}`,
+        ctx,
+        message,
+      );
     }
   };
 

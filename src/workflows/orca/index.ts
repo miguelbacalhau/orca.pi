@@ -684,7 +684,7 @@ export default function orcaExtension(
   });
   pi.registerTool({
     name: "orca_launch",
-    label: "Approve and launch Orca run",
+    label: "Launch Orca run",
     ...toolPresentation("Launch Orca run"),
     description:
       "Present one human approval binding the saved preparation revision and complete execution settings, then create and activate one run and start execution. Declining leaves preparation unfinished. Repeated delivery reconciles the same launch without restarting it.",
@@ -745,11 +745,12 @@ export default function orcaExtension(
       const approved = await approveDocument(
         pi,
         ctx,
-        "Approve and run Orca",
+        "Launch Orca run",
         launch.summary,
         {
           details: launch.details,
           signal,
+          question: "Launch this Orca run?",
           labels: {
             accept: "Approve",
             decline: "Decline",

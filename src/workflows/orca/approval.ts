@@ -107,11 +107,15 @@ export function registerDocuments(pi: ExtensionAPI): void {
 
 /**
  * Decide on a Markdown document. In the TUI the document lands in the chat
- * as a lasting entry, and the decision is a pick in the input: accept, the
- * full document when there is one — it expands the entry in place and asks
- * again — or decline, which is selected first. The decision is recorded in
- * the chat too, unless the pick was aborted or the session ended under it.
- * Elsewhere pi's confirm dialog asks, with the full document as its message.
+ * as a lasting entry, the durable record of what was asked, and the decision
+ * is a pick in the input: accept, the full document when there is one — it
+ * expands the entry in place and asks again — or decline, which is selected
+ * first. The pick asks `question`, else the title. What came of the decision
+ * is the caller's to say, once; a caller with nothing to say after a decline
+ * passes `recordDecline`, which leaves one quiet `Declined: <title>` line,
+ * unless the pick was aborted or the session ended under it. Elsewhere pi's
+ * confirm dialog asks, with the full document as its message. A one-sentence
+ * question needs no document: ask it with `core/modal`'s `confirm` instead.
  */
 export async function approveDocument(
   pi: ExtensionAPI,
@@ -121,14 +125,17 @@ export async function approveDocument(
   options: {
     details?: string;
     signal?: AbortSignal;
+    question?: string;
+    recordDecline?: boolean;
     labels?: { accept: string; decline: string; details?: string };
   } = {},
 ): Promise<boolean> {
   const { signal, details } = options;
+  const question = options.question ?? title;
   if (signal?.aborted) return false;
   if (ctx.mode !== "tui")
     return ctx.ui.confirm(
-      title,
+      question,
       details ?? document,
       signal ? { signal } : undefined,
     );
@@ -158,7 +165,7 @@ export async function approveDocument(
       { label: decline },
     ];
     const choice = await pick(ctx, {
-      title,
+      title: question,
       choices,
       initial: choices.length - 1,
       signal,
@@ -168,12 +175,13 @@ export async function approveDocument(
       continue;
     }
     const approved = choice === accept;
-    if (!signal?.aborted && !(modal && !pickAvailable()))
-      orcaNotice(
-        pi,
-        `${approved ? "Approved" : "Declined"}: ${title}`,
-        approved ? "success" : "info",
-      );
+    if (
+      !approved &&
+      options.recordDecline &&
+      !signal?.aborted &&
+      !(modal && !pickAvailable())
+    )
+      orcaNotice(pi, `Declined: ${title}`, "quiet");
     return approved;
   }
 }

@@ -115,8 +115,25 @@ describe("renderNotice", () => {
     ).toEqual([" *[<modeOrca> ORCA </>]* <success>✓</> <text>Run complete</>"]);
   });
 
+  it("draws a quiet notice dim and without a glyph", () => {
+    expect(
+      renderNotice(tagged, ORCA, {
+        level: "quiet",
+        text: "Declined: Install worktree provisioning",
+      }).render(200),
+    ).toEqual([
+      " *[<modeOrca> ORCA </>]* <dim>Declined: Install worktree provisioning</>",
+    ]);
+  });
+
   it("fits every row to widths below the chip's own", () => {
-    for (const level of ["info", "success", "warning", "error"] as const)
+    for (const level of [
+      "info",
+      "success",
+      "warning",
+      "error",
+      "quiet",
+    ] as const)
       for (let width = 0; width < 16; width++)
         for (const row of renderNotice(plain, ORCA, {
           level,

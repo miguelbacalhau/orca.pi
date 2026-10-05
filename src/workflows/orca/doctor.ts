@@ -425,7 +425,7 @@ export async function runDoctor(
   if (!go) return;
   let answer: string | undefined;
   for (;;) {
-    orcaNotice(deps.pi, "Doctor deriving worktree provisioning…");
+    ctx.ui.notify("Doctor deriving worktree provisioning…", "info");
     const diagnosis = await deriveSetup(ctx, repo, {
       agent: deps.agent,
       exec: deps.pi,
@@ -470,6 +470,7 @@ export async function runDoctor(
       rendered.summary,
       {
         details: rendered.details,
+        recordDecline: true,
         labels: {
           accept: "Install",
           decline: "Decline",
@@ -477,10 +478,7 @@ export async function runDoctor(
         },
       },
     );
-    if (!approved) {
-      orcaNotice(deps.pi, `Nothing installed. Report: ${reportFile}`);
-      return;
-    }
+    if (!approved) return;
     const fingerprint = await installSetup(
       deps.pi,
       repo.root,

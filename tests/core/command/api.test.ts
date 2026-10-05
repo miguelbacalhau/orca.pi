@@ -194,21 +194,19 @@ describe("defineCommand", () => {
       expect(c.said).toEqual([]);
     });
 
-    it("names an unknown verb above the usage", async () => {
+    it("names an unknown verb and the verbs on one line", async () => {
       const command = defineCommand(worktreeLike());
       const c = ctx();
       await command.handler("bogus now", c);
-      expect(printed(c)).toEqual([
-        `unknown verb "bogus"\n${command.usage}`,
-        'unknown verb "bogus"',
-      ]);
+      const line = 'Unknown verb "bogus". Verbs: switch, merge, plain, help';
+      expect(printed(c)).toEqual([line, line]);
     });
 
     it("does not treat prototype names as verbs", async () => {
       const command = defineCommand(worktreeLike());
       const c = ctx();
       await command.handler("constructor", c);
-      expect(printed(c)?.[1]).toBe('unknown verb "constructor"');
+      expect(printed(c)?.[1]).toMatch(/^Unknown verb "constructor"\./);
     });
 
     it("prints a verb's usage error under its name", async () => {
@@ -219,7 +217,7 @@ describe("defineCommand", () => {
       await command.handler("create --amend", c);
       expect(runs).toEqual(["create --ready"]);
       expect(printed(c)).toEqual([
-        `create: unknown option "--amend"\n${command.usage}`,
+        'create: unknown option "--amend"\n/p create [--ready]  open one',
         'create: unknown option "--amend"',
       ]);
     });
@@ -232,7 +230,7 @@ describe("defineCommand", () => {
       await command.handler("show now", c);
       expect(runs).toEqual(["show"]);
       expect(printed(c)).toEqual([
-        `show: takes no arguments\n${command.usage}`,
+        "show: takes no arguments\n/p show  the pull request",
         "show: takes no arguments",
       ]);
     });

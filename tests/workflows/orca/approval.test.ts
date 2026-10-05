@@ -126,10 +126,24 @@ describe("approveDocument", () => {
       ["Install", "Report", "Decline"],
       undefined,
     );
-    expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
-      level: "success",
-      text: "Approved: Spec",
+    // The caller says what came of it; the document is the only record.
+    expect(h.appendEntry).toHaveBeenCalledOnce();
+  });
+
+  it("asks its question in place of the title, which the document keeps", async () => {
+    const h = harness();
+    await approveDocument(h.pi, h.ctx, "Launch Orca run", "Summary", {
+      question: "Launch this Orca run?",
     });
+    expect(h.appendEntry).toHaveBeenCalledWith(ORCA_DOCUMENT, {
+      title: "Launch Orca run",
+      summary: "Summary",
+    });
+    expect(h.ui.select).toHaveBeenCalledWith(
+      "Launch this Orca run?",
+      ["Approve", "Decline"],
+      undefined,
+    );
   });
 
   it("expands the entry for the full document and asks again", async () => {
@@ -140,17 +154,37 @@ describe("approveDocument", () => {
     ).resolves.toBe(false);
     expect(h.ui.select).toHaveBeenCalledTimes(3);
     expect(h.ui.setToolsExpanded.mock.calls).toEqual([[true], [false]]);
+    expect(h.appendEntry.mock.calls.map(([type]) => type)).toEqual([
+      ORCA_DOCUMENT,
+    ]);
+  });
+
+  it("leaves one quiet line for a decline only when asked to", async () => {
+    const h = harness(decline);
+    await approveDocument(h.pi, h.ctx, "Spec", "Summary", {
+      recordDecline: true,
+    });
     expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
-      level: "info",
+      level: "quiet",
       text: "Declined: Spec",
     });
+    const approving = harness();
+    await approveDocument(approving.pi, approving.ctx, "Spec", "Summary", {
+      recordDecline: true,
+    });
+    expect(approving.appendEntry).toHaveBeenCalledOnce();
   });
 
   it("offers no full document without details", async () => {
     const h = harness(decline);
-    await approveDocument(h.pi, h.ctx, "Cancel Orca run", "Cancel it?");
+    await approveDocument(
+      h.pi,
+      h.ctx,
+      "Dismiss broken Orca run",
+      "Dismiss it?",
+    );
     expect(h.ui.select).toHaveBeenCalledWith(
-      "Cancel Orca run",
+      "Dismiss broken Orca run",
       ["Approve", "Decline"],
       undefined,
     );
@@ -161,6 +195,7 @@ describe("approveDocument", () => {
     const abort = new AbortController();
     const pending = approveDocument(h.pi, h.ctx, "Spec", "Summary", {
       signal: abort.signal,
+      recordDecline: true,
     });
     abort.abort();
     await expect(pending).resolves.toBe(false);

@@ -204,13 +204,10 @@ describe("/orca doctor", { timeout: 20000 }, () => {
         details: expect.stringContaining("### Verification output"),
       }),
     );
-    expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
-      level: "info",
-      text: "Declined: Install worktree provisioning",
-    });
+    // One quiet line says what became of it, and nothing after it.
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
-      level: "info",
-      text: expect.stringMatching(/^Nothing installed\. Report: /),
+      level: "quiet",
+      text: "Declined: Install worktree provisioning",
     });
   });
 

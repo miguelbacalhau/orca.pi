@@ -303,12 +303,12 @@ describe("Orca commands and conversation tools", () => {
       );
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringMatching(/^unknown verb "bogus"\n/),
+        expect.stringMatching(/^Unknown verb "bogus"\. Verbs: new, list, /),
         "error",
       );
       await h.orca("list", "one two");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringMatching(/^list: takes at most a run id\n/),
+        "list: takes at most a run id\n/orca list [id]  pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
         "error",
       );
       // None of these reach the repository or the conversation.
@@ -479,7 +479,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("opens the config menu for a bare /orca config and prints the table on close", async () => {
+  it("opens the config menu for a bare /orca config and prints nothing after it", async () => {
     const h = await harness();
     try {
       h.ctx.ui.custom = approvalUI((component) => {
@@ -498,7 +498,8 @@ describe("Orca commands and conversation tools", () => {
           ),
         ),
       ).toEqual({ "default.model": "fake/model" });
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+      // The menu showed the table; nothing reprints it.
+      expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(
         expect.stringContaining("verify     fake/model · off"),
         "info",
       );
@@ -1248,10 +1249,17 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     try {
       selectRun(h.repo, h.manifest.id);
-      h.ctx.ui.select = decline;
+      // A plain question: no document, and a decline leaves nothing behind.
+      const confirm = vi.fn(async () => false);
+      h.ctx.ui.confirm = confirm;
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(false);
-      h.ctx.ui.select = answer();
+      expect(confirm).toHaveBeenCalledWith(
+        `Archive Orca run ${content.title}?`,
+        expect.stringContaining("retained"),
+      );
+      expect(h.appendEntry).not.toHaveBeenCalled();
+      h.ctx.ui.confirm = async () => true;
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
@@ -1772,14 +1780,16 @@ describe("Orca commands and conversation tools", () => {
         "info",
       );
       selectRun(h.repo, h.manifest.id);
-      // Declined: nothing is written.
-      h.ctx.ui.select = decline;
+      // Declined: nothing is written, and nothing is said.
+      h.ctx.ui.confirm = async () => false;
       await h.orca("cancel");
       expect(requests(h.manifest.directory)).toEqual([]);
-      h.ctx.ui.select = answer();
+      expect(h.appendEntry).not.toHaveBeenCalled();
+      h.ctx.ui.confirm = async () => true;
       await h.orca("cancel");
       expect(requests(h.manifest.directory)).toHaveLength(1);
-      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      // The outcome is the one line an approval leaves.
+      expect(h.appendEntry).toHaveBeenCalledExactlyOnceWith("orca:notice", {
         level: "info",
         text: expect.stringContaining("Cancellation requested"),
       });
