@@ -1,4 +1,6 @@
 /** Orca records and controller are consumed through this boundary only. */
+import { readonly } from "../../core/state/api.ts";
+import { progress as runProgress } from "./controller.ts";
 
 export type {
   Brief,
@@ -12,10 +14,12 @@ export type { Report } from "./controller.ts";
 export {
   formatUsage,
   OrcaController,
-  progress,
   renderReport,
   renderRunReport,
 } from "./controller.ts";
+
+/** Every run's projection as the workflow last published it; only the workflow writes it. */
+export const progress = readonly(runProgress);
 export { ORCA } from "./notice.ts";
 export { activeRun, runChoices } from "./selection.ts";
 export type {
