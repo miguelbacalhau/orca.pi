@@ -133,11 +133,16 @@ function readOwner(
 }
 
 function exists(entry: string): boolean {
+  return identity(entry) !== undefined;
+}
+
+/** Which directory entry `entry` is, its device and inode; undefined when absent. */
+function identity(entry: string): string | undefined {
   try {
-    fs.lstatSync(entry);
-    return true;
+    const { dev, ino } = fs.lstatSync(entry);
+    return `${dev}:${ino}`;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
 }
@@ -158,26 +163,46 @@ function gone(owner: {
 /** A dead owner never comes back, so its token's verdict is kept for good. */
 const staleTokens = new Map<string, string>();
 
+/** How many times a probe reads a lock that changes hands under it. */
+const PROBE_READS = 5;
+
 /**
  * What holds `directory`, read without spawning in a running session: an
  * `lstat`, a small read and a `stat`. Only a lock whose beat is old reads
  * its owner's process, and only a live pid's start can take a spawn.
  */
 export function probeOwnership(directory: string): Probe {
-  if (!exists(directory))
-    return { verdict: "free", reason: "no lock", beating: false };
-  const read = readOwner(directory);
-  if (!read) {
-    // Released or reclaimed between the lstat and the read.
-    if (!exists(directory))
+  for (let attempt = 0; attempt < PROBE_READS; attempt++) {
+    const before = identity(directory);
+    if (before === undefined)
       return { verdict: "free", reason: "no lock", beating: false };
-    return {
-      verdict: "legacy",
-      reason: "left by an older Orca build",
-      beating: false,
-    };
+    const read = readOwner(directory);
+    if (read) return ownedProbe(read.owner, read.mtimeMs);
+    // Released, reclaimed, or replaced by a new lock between the lstat and
+    // the read. A lock has its record from the moment it is in place until
+    // it leaves, so a directory without one that was in place, the same
+    // one, both before and after that was looked for is one an older build
+    // left. Anything else changed hands under the probe: look again.
+    const recordless = !exists(path.join(directory, "owner.json"));
+    const after = identity(directory);
+    if (after === undefined)
+      return { verdict: "free", reason: "no lock", beating: false };
+    if (after === before && recordless)
+      return {
+        verdict: "legacy",
+        reason: "left by an older Orca build",
+        beating: false,
+      };
   }
-  const { owner, mtimeMs } = read;
+  return {
+    verdict: "held",
+    reason: "its owner record cannot be read",
+    beating: false,
+  };
+}
+
+/** The verdict on a lock whose owner record was read. */
+function ownedProbe(owner: OwnerRecord, mtimeMs: number): Probe {
   const age = Date.now() - mtimeMs;
   if (age < STALE_MS)
     return {

@@ -93,6 +93,17 @@ describe("probeOwnership", () => {
     expect(() => acquireOwnership(dir)).toThrow("older Orca build");
   });
 
+  it("never reads a lock with an owner record it cannot parse as legacy", () => {
+    const dir = path.join(temp(), "lock");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "owner.json"), "{not json");
+    expect(probeOwnership(dir)).toMatchObject({
+      verdict: "held",
+      reason: "its owner record cannot be read",
+    });
+    expect(() => acquireOwnership(dir)).toThrow("is held");
+  });
+
   it("holds a fresh beat, whoever the owner was", async () => {
     const dir = path.join(temp(), "lock");
     plantLock(dir, { pid: await deadPid() }, 1000);
