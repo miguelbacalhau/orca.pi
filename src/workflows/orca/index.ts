@@ -571,7 +571,7 @@ export default function orcaExtension(
           ctx.cwd,
         ).resolve(branch);
         event(directory, "research-intent", { cwd, branch, commit });
-        await git.run(["worktree", "add", "--detach", cwd, commit]);
+        await git.createWorktree({ path: cwd, detach: true, commit });
         // A read-only agent gets the dependencies but, least privilege, no secrets.
         const provisioning = provisionWarning(
           await provisionWorktree(
@@ -619,7 +619,7 @@ export default function orcaExtension(
         );
         status = "completed";
         detail = JSON.stringify(output);
-        await git.run(["worktree", "remove", cwd]);
+        await git.removeWorktree(cwd);
       } catch (error) {
         detail = `Research unavailable: ${String(error)}. Continue from intent; inspect retained snapshot ${cwd}.`;
       } finally {

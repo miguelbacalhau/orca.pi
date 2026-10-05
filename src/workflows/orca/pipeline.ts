@@ -622,19 +622,8 @@ export async function publish(
       { cwd, current, target },
       async (p) => {
         p.intent({ cwd, current, target });
-        const merged = await runtime.wf.exec.exec(
-          "git",
-          ["merge", "--no-commit", "--no-ff", current],
-          { cwd },
-        );
-        if (
-          merged.code !== 0 &&
-          !(await runtime.git.run(
-            ["diff", "--name-only", "--diff-filter=U"],
-            cwd,
-          ))
-        )
-          throw new Error(merged.stderr);
+        // Conflicts are what this step prepares; any other failure throws.
+        await runtime.git.startMerge(cwd, current);
         return true;
       },
     );
@@ -747,7 +736,7 @@ export async function executeItem(
   );
   // Publication evidence is durable before cleanup, and cleanup never revokes success.
   try {
-    await runtime.git.run(["worktree", "remove", cwd]);
+    await runtime.git.removeWorktree(cwd);
   } catch (error) {
     event(runtime.manifest.directory, "cleanup-error", {
       cwd,

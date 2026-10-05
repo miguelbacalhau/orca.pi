@@ -2,52 +2,66 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
+import {
+  conflictedPaths,
+  createWorktree,
+  DURABLE_ARGS,
+  durableGit,
+  GitError,
+  listWorktrees,
+  pruneWorktrees,
+  removeWorktree,
+  type WorktreeCheckout,
+} from "./git.ts";
 
-// Git can enumerate another worktree before its commondir file is initialized.
-// Serialize registry reads/mutations from integration clients in this process.
-const worktreeOperations = new Map<string, Promise<string>>();
-
-/** Low-level Git operations for verified integration, independent of the session store. */
+/**
+ * Low-level Git operations for verified integration, independent of any
+ * session. Every command is durable (`DURABLE_ARGS`). `run` refuses `git
+ * worktree`: checkouts are created, removed, and pruned through the typed
+ * operations, which serialize registry changes per repository.
+ */
 export function integrationGit(exec: Exec, cwd: string) {
-  // Retained commits and refs must survive a successful durability boundary.
-  const durableArgs = ["-c", "core.fsync=all", "-c", "core.fsyncMethod=fsync"];
-  const execute = async (
-    args: string[],
-    directory: string,
-  ): Promise<string> => {
-    const result = await exec.exec("git", [...durableArgs, ...args], {
-      cwd: directory,
-    });
-    if (result.code !== 0)
-      throw new Error(`git ${args.join(" ")}: ${result.stderr.trim()}`);
-    return result.stdout.trim();
-  };
   const run = async (args: string[], directory = cwd): Promise<string> => {
-    if (args[0] !== "worktree") return execute(args, directory);
-    const repository = fs.realpathSync(
-      path.resolve(
-        directory,
-        await execute(["rev-parse", "--git-common-dir"], directory),
-      ),
+    if (args[0] === "worktree")
+      throw new Error(
+        "git worktree goes through createWorktree, removeWorktree, or pruneWorktrees",
+      );
+    return durableGit(exec, directory, args);
+  };
+  let commonDir: Promise<string> | undefined;
+  /** The realpath'd common dir: where registry changes run, and what serializes them. */
+  const repository = (): Promise<string> => {
+    commonDir ??= run(["rev-parse", "--git-common-dir"]).then((dir) =>
+      fs.realpathSync(path.resolve(cwd, dir)),
     );
-    const previous = worktreeOperations.get(repository) ?? Promise.resolve("");
-    const operation = previous
-      .catch(() => "")
-      .then(() => execute(args, directory));
-    worktreeOperations.set(repository, operation);
-    try {
-      return await operation;
-    } finally {
-      if (worktreeOperations.get(repository) === operation)
-        worktreeOperations.delete(repository);
-    }
+    return commonDir;
   };
   return {
     run,
-    async repository() {
-      return fs.realpathSync(
-        path.resolve(cwd, await run(["rev-parse", "--git-common-dir"])),
-      );
+    repository,
+    async createWorktree(checkout: WorktreeCheckout) {
+      await createWorktree(exec, await repository(), checkout);
+    },
+    async removeWorktree(directory: string, opts: { force?: boolean } = {}) {
+      await removeWorktree(exec, await repository(), directory, opts);
+    },
+    async pruneWorktrees() {
+      await pruneWorktrees(exec, await repository());
+    },
+    /**
+     * `git merge --no-commit --no-ff <source>` in `directory`, leaving the
+     * merge in progress for whoever resolves it; the conflicted paths, none
+     * when it merged cleanly. Any other failure throws.
+     */
+    async startMerge(directory: string, source: string): Promise<string[]> {
+      const args = ["merge", "--no-commit", "--no-ff", source];
+      const result = await exec.exec("git", [...DURABLE_ARGS, ...args], {
+        cwd: directory,
+      });
+      if (result.code === 0) return [];
+      const conflicts = await conflictedPaths(exec, directory);
+      if (conflicts.length > 0) return conflicts;
+      throw new GitError(args, result);
     },
     resolve(ref: string) {
       return run([
@@ -61,8 +75,11 @@ export function integrationGit(exec: Exec, cwd: string) {
       return run(["rev-parse", "--verify", `${commit}^{tree}`]);
     },
     async occupied(ref: string) {
-      const output = await run(["worktree", "list", "--porcelain"]);
-      return output.split("\n").includes(`branch ${ref}`);
+      const entries = await listWorktrees(exec, await repository());
+      return entries.some(
+        (entry) =>
+          entry.branch !== undefined && `refs/heads/${entry.branch}` === ref,
+      );
     },
     async clean(directory: string) {
       return (
@@ -124,11 +141,15 @@ export function integrationGit(exec: Exec, cwd: string) {
       return true;
     },
     async prepare(directory: string, expected: string, source: string) {
-      await run(["worktree", "add", "--detach", directory, expected]);
+      await createWorktree(exec, await repository(), {
+        path: directory,
+        detach: true,
+        commit: expected,
+      });
       const result = await exec.exec(
         "git",
         [
-          ...durableArgs,
+          ...DURABLE_ARGS,
           "-c",
           "user.name=Orca integration",
           "-c",
@@ -143,15 +164,9 @@ export function integrationGit(exec: Exec, cwd: string) {
         { cwd: directory },
       );
       if (result.code !== 0) {
-        const conflicts = await run(
-          ["diff", "--name-only", "--diff-filter=U"],
-          directory,
-        );
-        if (conflicts)
-          return {
-            status: "conflict" as const,
-            conflicts: conflicts.split("\n"),
-          };
+        const conflicts = await conflictedPaths(exec, directory);
+        if (conflicts.length > 0)
+          return { status: "conflict" as const, conflicts };
         throw new Error(`candidate merge failed: ${result.stderr}`);
       }
       return {
@@ -170,7 +185,7 @@ export function integrationGit(exec: Exec, cwd: string) {
     ): Promise<boolean> {
       const result = await exec.exec(
         "git",
-        [...durableArgs, "update-ref", "--no-deref", ref, commit, expected],
+        [...DURABLE_ARGS, "update-ref", "--no-deref", ref, commit, expected],
         { cwd },
       );
       if (result.code === 0) return true;
@@ -185,11 +200,11 @@ export function integrationGit(exec: Exec, cwd: string) {
      */
     async discardCandidate(directory: string, ref: string) {
       if (fs.existsSync(directory)) {
-        await run(["worktree", "remove", "--force", directory]).catch(() => "");
+        await this.removeWorktree(directory, { force: true }).catch(() => {});
         // A crash inside `worktree add` can leave a directory git never registered.
         fs.rmSync(directory, { recursive: true, force: true });
       }
-      await run(["worktree", "prune"]);
+      await this.pruneWorktrees();
       if (
         (await run(["rev-parse", "--verify", "--quiet", ref]).catch(
           () => "",
@@ -199,7 +214,7 @@ export function integrationGit(exec: Exec, cwd: string) {
     },
     async removeCandidate(directory: string, ref: string, commit: string) {
       // Never force-remove a checkout that a check or a person modified.
-      await run(["worktree", "remove", directory]);
+      await this.removeWorktree(directory);
       await run(["update-ref", "-d", ref, commit]);
     },
   };

@@ -335,16 +335,14 @@ export class Runtime {
             () => false,
           ));
         if (survived) {
-          await this.git.run(["worktree", "prune"]);
-          await this.git.run(["worktree", "add", directory, branch]);
+          await this.git.pruneWorktrees();
+          await this.git.createWorktree({ path: directory, branch });
         } else
-          await this.git.run([
-            "worktree",
-            "add",
-            ...(branch ? ["-b", branch] : ["--detach"]),
-            directory,
-            commit,
-          ]);
+          await this.git.createWorktree(
+            branch
+              ? { path: directory, newBranch: branch, commit }
+              : { path: directory, detach: true, commit },
+          );
         const head = survived
           ? await this.git.run(["rev-parse", "HEAD"], directory)
           : commit;

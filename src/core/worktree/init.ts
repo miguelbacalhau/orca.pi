@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
 import {
+  createWorktree,
   DEFAULT_WORKTREE_KEY,
   git,
   listWorktrees,
@@ -289,7 +290,7 @@ export async function convertToBare(
   reversal.unshift("rm .git");
 
   await run(`git worktree add ${slug} ${branch}`, () =>
-    git(exec, commonDir, ["worktree", "add", worktree, branch]),
+    createWorktree(exec, commonDir, { path: worktree, branch }),
   );
   reversal.unshift(`rm -rf ${slug}`, "git worktree prune");
 
@@ -439,7 +440,7 @@ export async function cloneBare(
   const slug = slugForBranch(branch);
   const worktree = path.join(root, slug);
   await run(`git worktree add ${slug} ${branch}`, () =>
-    git(exec, commonDir, ["worktree", "add", worktree, branch]),
+    createWorktree(exec, commonDir, { path: worktree, branch }),
   );
   await run(`git config ${DEFAULT_WORKTREE_KEY} ${slug}`, () =>
     setSharedConfig(exec, commonDir, DEFAULT_WORKTREE_KEY, slug),

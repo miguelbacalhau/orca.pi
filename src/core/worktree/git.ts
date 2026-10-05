@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
 import { reserveUnoccupiedTarget } from "./access.ts";
@@ -40,6 +41,120 @@ export async function git(
     throw new GitError(args, result);
   }
   return result.stdout.trim();
+}
+
+/**
+ * Makes git fsync everything it writes before it exits. Every worktree
+ * registration change carries it, because a run's retained checkouts and
+ * refs must survive the durability boundary its journal records.
+ */
+export const DURABLE_ARGS = [
+  "-c",
+  "core.fsync=all",
+  "-c",
+  "core.fsyncMethod=fsync",
+];
+
+/** `git` with `DURABLE_ARGS`; a failure names `args` without them. */
+export async function durableGit(
+  exec: Exec,
+  cwd: string,
+  args: string[],
+): Promise<string> {
+  const result = await exec.exec("git", [...DURABLE_ARGS, ...args], { cwd });
+  if (result.code !== 0) {
+    throw new GitError(args, result);
+  }
+  return result.stdout.trim();
+}
+
+// Git can enumerate another worktree before its commondir file is
+// initialized, so registry reads and changes are serialized per repository
+// within this process.
+const worktreeOperations = new Map<string, Promise<unknown>>();
+
+/** One `git worktree` subcommand run in `commonDir`, after every earlier one on that repository. */
+async function worktreeCommand(
+  exec: Exec,
+  commonDir: string,
+  args: string[],
+  durable: boolean,
+): Promise<string> {
+  let repository = path.resolve(commonDir);
+  try {
+    repository = fs.realpathSync(repository);
+  } catch {
+    // Not on disk (a stubbed exec in tests): the resolved path keys it.
+  }
+  const previous = worktreeOperations.get(repository) ?? Promise.resolve();
+  const operation = previous
+    .catch(() => undefined)
+    .then(() =>
+      durable
+        ? durableGit(exec, commonDir, ["worktree", ...args])
+        : git(exec, commonDir, ["worktree", ...args]),
+    );
+  worktreeOperations.set(repository, operation);
+  try {
+    return await operation;
+  } finally {
+    if (worktreeOperations.get(repository) === operation)
+      worktreeOperations.delete(repository);
+  }
+}
+
+/** What a new checkout holds: a detached commit, a new branch, or an existing branch. */
+export type WorktreeCheckout =
+  | { path: string; detach: true; commit: string }
+  | { path: string; newBranch: string; commit?: string }
+  | { path: string; branch: string };
+
+/**
+ * Registers a checkout at `checkout.path`: detached at a commit, on a new
+ * branch created from `commit` (the repository's HEAD when omitted), or on
+ * an existing branch. Durable and serialized with every other registry
+ * change on the repository. Takes no reservation: `addWorktree` is the
+ * interactive path that does.
+ */
+export async function createWorktree(
+  exec: Exec,
+  commonDir: string,
+  checkout: WorktreeCheckout,
+): Promise<void> {
+  const args =
+    "detach" in checkout
+      ? ["add", "--detach", checkout.path, checkout.commit]
+      : "newBranch" in checkout
+        ? [
+            "add",
+            "-b",
+            checkout.newBranch,
+            checkout.path,
+            ...(checkout.commit === undefined ? [] : [checkout.commit]),
+          ]
+        : ["add", checkout.path, checkout.branch];
+  await worktreeCommand(exec, commonDir, args, true);
+}
+
+/** Drops registrations whose directories are gone. */
+export async function pruneWorktrees(
+  exec: Exec,
+  commonDir: string,
+): Promise<void> {
+  await worktreeCommand(exec, commonDir, ["prune"], true);
+}
+
+/** The paths with unresolved conflicts in the checkout at `cwd`. */
+export async function conflictedPaths(
+  exec: Exec,
+  cwd: string,
+): Promise<string[]> {
+  const output = await git(exec, cwd, [
+    "diff",
+    "--name-only",
+    "--diff-filter=U",
+  ]);
+  return output === "" ? [] : output.split("\n");
 }
 
 /** The shared config file every worktree of a bare repo reads. */
@@ -155,11 +270,12 @@ export async function listWorktrees(
   exec: Exec,
   commonDir: string,
 ): Promise<WorktreeEntry[]> {
-  const output = await git(exec, commonDir, [
-    "worktree",
-    "list",
-    "--porcelain",
-  ]);
+  const output = await worktreeCommand(
+    exec,
+    commonDir,
+    ["list", "--porcelain"],
+    false,
+  );
   return parseWorktreeList(output);
 }
 
@@ -278,17 +394,13 @@ async function addWorktreeWithAccess(
       `branch "${branch}" already exists; drop "from ${from}" to check it out`,
     );
   }
-  const args = exists
-    ? ["worktree", "add", target, branch]
-    : [
-        "worktree",
-        "add",
-        target,
-        "-b",
-        branch,
-        ...(from === undefined ? [] : [from]),
-      ];
-  await git(exec, snapshot.commonDir, args);
+  await createWorktree(
+    exec,
+    snapshot.commonDir,
+    exists
+      ? { path: target, branch }
+      : { path: target, newBranch: branch, commit: from },
+  );
   const entries = await listWorktrees(exec, snapshot.commonDir);
   const added = entries.find((entry) => entry.name === path.basename(target));
   if (added === undefined) {
@@ -306,19 +418,22 @@ export async function isDirty(
   return status !== "";
 }
 
-/** `git worktree remove`; `force` discards a dirty tree. */
+/**
+ * `git worktree remove`; `force` discards a dirty tree. Durable and
+ * serialized like `createWorktree`.
+ */
 export async function removeWorktree(
   exec: Exec,
   commonDir: string,
   worktreePath: string,
   opts: { force?: boolean } = {},
 ): Promise<void> {
-  await git(exec, commonDir, [
-    "worktree",
-    "remove",
-    ...(opts.force ? ["--force"] : []),
-    worktreePath,
-  ]);
+  await worktreeCommand(
+    exec,
+    commonDir,
+    ["remove", ...(opts.force ? ["--force"] : []), worktreePath],
+    true,
+  );
 }
 
 /** `git branch -d`: refuses an unmerged branch, as git does. */
@@ -351,13 +466,9 @@ export async function merge(
     const sha = await git(exec, targetPath, ["rev-parse", "HEAD"]);
     return { status: "merged", sha };
   }
-  const conflicts = await git(exec, targetPath, [
-    "diff",
-    "--name-only",
-    "--diff-filter=U",
-  ]);
-  if (conflicts !== "") {
-    return { status: "conflict", conflicts: conflicts.split("\n") };
+  const conflicts = await conflictedPaths(exec, targetPath);
+  if (conflicts.length > 0) {
+    return { status: "conflict", conflicts };
   }
   throw new GitError(args, result);
 }

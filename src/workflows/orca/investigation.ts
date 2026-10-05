@@ -101,7 +101,11 @@ export async function investigateResolution(
     let record: InvestigationRecord;
     try {
       await validateModels(ctx, manifest);
-      await git.run(["worktree", "add", "--detach", cwd, manifest.baseCommit]);
+      await git.createWorktree({
+        path: cwd,
+        detach: true,
+        commit: manifest.baseCommit,
+      });
       // A read-only agent gets the dependencies but, least privilege, no secrets.
       const provisioning = provisionWarning(
         await provisionWorktree(
@@ -151,7 +155,7 @@ export async function investigateResolution(
         "resolution investigation",
       );
       scope.signal.throwIfAborted();
-      await git.run(["worktree", "remove", cwd]);
+      await git.removeWorktree(cwd);
       record = { ...identity, status: "completed" as const, findings };
     } catch (error) {
       record = { ...identity, status: "failed" as const, error: String(error) };

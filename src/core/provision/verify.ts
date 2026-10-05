@@ -80,7 +80,7 @@ export async function verifySetup(
     ORCA_ARRIVAL: "created",
   };
   try {
-    await git.run(["worktree", "add", "--detach", worktree, rev]);
+    await git.createWorktree({ path: worktree, detach: true, commit: rev });
     let result: Omit<Verification, "removed">;
     try {
       const secrets = await placeSecrets(exec, root, worktree);
@@ -124,7 +124,7 @@ export async function verifySetup(
         trunk: rev,
       };
     } finally {
-      await removeThrowaway(exec, root, worktree);
+      await removeThrowaway(git, worktree);
     }
     return { ...result, removed: !fs.existsSync(worktree) };
   } finally {
@@ -134,15 +134,12 @@ export async function verifySetup(
 
 /** `git worktree remove --force`, then by hand and a prune when that did not converge. */
 async function removeThrowaway(
-  exec: Exec,
-  root: string,
+  git: ReturnType<typeof integrationGit>,
   worktree: string,
 ): Promise<void> {
-  await exec.exec("git", ["worktree", "remove", "--force", worktree], {
-    cwd: root,
-  });
+  await git.removeWorktree(worktree, { force: true }).catch(() => {});
   if (fs.existsSync(worktree)) {
     fs.rmSync(worktree, { recursive: true, force: true });
-    await exec.exec("git", ["worktree", "prune"], { cwd: root });
+    await git.pruneWorktrees().catch(() => {});
   }
 }
