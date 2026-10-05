@@ -210,10 +210,7 @@ async function provision(
 /** Points at the Orca entry point that sets provisioning up; core cannot call a workflow. */
 function provisioningHint(inv: WorktreeInvocation, root: string): void {
   if (!fs.existsSync(setupFile(root)))
-    inv.ctx.ui.notify(
-      "Run /orca init to set up worktree provisioning.",
-      "info",
-    );
+    inv.ctx.ui.notify("Run /orca init to set up worktree provisioning", "info");
 }
 
 /** Refreshes the store from the layout at `root` and offers the switch into `worktree`. */
@@ -248,12 +245,12 @@ async function convertCheckout(
     ctx,
     "Convert to bare layout",
     [
-      `${root} is a conventional checkout on ${branch} with ${files}.`,
+      `${root} is a conventional repository on ${branch} with ${files}.`,
       "After conversion:",
       `  ${root}/.bare   the repository (today's .git)`,
       `  ${root}/.git    pointer file to .bare`,
       `  ${root}/${slug}${" ".repeat(Math.max(1, 7 - slug.length))}worktree of ${branch}, the default, with the ${files} moved in`,
-      "The old checkout's files stay at the root until the cleanup step. Convert?",
+      "The old files stay at the root until the cleanup step. Convert?",
     ].join("\n"),
   );
   if (!go) {
@@ -268,7 +265,7 @@ async function convertCheckout(
   worktreeNotice(
     pi,
     problems.length === 0
-      ? `Converted: ${slug} is a clean checkout of ${branch} with ${result.moved} untracked ${result.moved === 1 ? "file" : "files"} moved in`
+      ? `Converted: ${slug} is a clean worktree of ${branch} with ${result.moved} untracked ${result.moved === 1 ? "file" : "files"} moved in`
       : `Converted with problems:\n${problems.join("\n")}`,
     problems.length === 0 ? "success" : "warning",
   );
@@ -277,20 +274,20 @@ async function convertCheckout(
   const rest = leftovers(report);
   if (rest.refused.length > 0) {
     ctx.ui.notify(
-      `Cleanup skipped: ${rest.refused.join(", ")} at ${root} ${rest.refused.length === 1 ? "is" : "are"} neither tracked content nor a moved entry; delete the old checkout by hand`,
+      `Cleanup skipped: ${rest.refused.join(", ")} at ${root} ${rest.refused.length === 1 ? "is" : "are"} neither tracked content nor a moved entry; delete the old files by hand`,
       "warning",
     );
   } else if (rest.deletable.length > 0) {
     const clean = await confirm(
       ctx,
-      "Delete the old checkout",
+      "Delete the old files",
       `Delete from ${root}:\n${rest.deletable.map((name) => `  ${name}`).join("\n")}\nEverything is in ${slug} already.`,
     );
     if (clean) {
       const deleted = cleanupConversion(report);
       worktreeNotice(pi, `Deleted ${deleted.join(", ")}`);
     } else {
-      ctx.ui.notify("Old checkout kept at the root", "info");
+      ctx.ui.notify("Old files kept at the root", "info");
     }
   }
   provisioningHint(inv, root);
@@ -565,7 +562,7 @@ const command = defineCommand<WorktreeInvocation>({
     },
     init: {
       usage: "[<url> [<path>]]",
-      description: "convert this checkout, or clone a url, into the layout",
+      description: "convert this repository, or clone a url, into the layout",
       complete: () => [],
       run: async (rest, inv) => {
         if (rest.length > 2) {

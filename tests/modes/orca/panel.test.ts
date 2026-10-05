@@ -361,7 +361,7 @@ describe("orca sections", () => {
     ).toBeDefined();
     for (const line of lines) expect(visibleWidth(line)).toBe(60);
     // Without a selected agent the screen says so; without a run it loads.
-    expect(drawTranscript({})).toContain("No agent selected");
+    expect(drawTranscript({})).toContain("(no agent selected)");
     expect(drawTranscript({}, { runs: [] }).trimEnd()).toBe("loading…");
   });
 
@@ -395,7 +395,7 @@ describe("orca sections", () => {
     );
     expect(text).toContain("  Other run  complete · Verification");
     expect(draw({}, { runs: [] })).toContain(
-      "No runs. /orca new <description> starts one.",
+      "(no runs · /orca new <description> starts one)",
     );
     // Unfocused and empty, the lone list still draws its border purple.
     const { theme, fg } = themeWithSpies();

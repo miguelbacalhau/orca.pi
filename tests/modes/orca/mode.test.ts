@@ -534,7 +534,7 @@ describe("actions", () => {
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     const empty = setup({ runs: [] });
     await empty.enter();
-    expect(empty.render()).toContain("No runs.");
+    expect(empty.render()).toContain("(no runs · ");
     empty.send("j");
     empty.send("\r");
     expect(empty.render()).not.toContain("›");

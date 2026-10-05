@@ -61,7 +61,7 @@ describe("createPickerComponent", () => {
     expect(picker.render(80).join("\n")).not.toContain("Option A");
     picker.handleInput?.(`${ESC}[120u`);
     expect(picker.render(80).join("\n")).toContain("filter: gx");
-    expect(picker.render(80).join("\n")).toContain("no matching items");
+    expect(picker.render(80).join("\n")).toContain("(no matching items)");
     picker.handleInput?.(BACKSPACE);
     expect(picker.render(80).join("\n")).toContain("filter: g");
     picker.handleInput?.(`${ESC}[27;1;97~`);
@@ -135,7 +135,7 @@ describe("createPickerComponent", () => {
     await tick();
     picker.handleInput?.(TAB);
     picker.handleInput?.("z");
-    expect(picker.render(80).join("\n")).toContain("no matching items");
+    expect(picker.render(80).join("\n")).toContain("(no matching items)");
     picker.handleInput?.(CR);
     expect(outcomes).toEqual([{ kind: "picked", items: [items[0]] }]);
     picker.dispose?.();

@@ -375,7 +375,7 @@ function transcriptRows(
   theme: Theme,
 ): string[] {
   if (agent === undefined) {
-    return [theme.fg("dim", "No agent selected")];
+    return [theme.fg("dim", "(no agent selected)")];
   }
   if (view.transcript === undefined || view.transcript.agent !== agent.id) {
     return [theme.fg("dim", "loading…")];
@@ -394,7 +394,7 @@ function transcriptRows(
 /** The empty state: the runs the picker would offer, with a cursor. */
 function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
   if (runs.length === 0) {
-    return [theme.fg("dim", "No runs. /orca new <description> starts one.")];
+    return [theme.fg("dim", "(no runs · /orca new <description> starts one)")];
   }
   const focused = view.focus === "runs";
   return runs.map((run) => {

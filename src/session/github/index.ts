@@ -27,7 +27,8 @@ export default function githubExtension(pi: ExtensionAPI): void {
   });
   registerSlashAlias(pi, {
     name: "pr",
-    description: "Pull requests: :pr [show|comments|checks|web|create|ready] …",
+    description:
+      "Pull requests: :pr [show|comments|checks|web|refresh|create|ready] …",
   });
   registerNotices(pi, GITHUB_NOTICE, GIT);
 }

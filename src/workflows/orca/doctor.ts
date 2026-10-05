@@ -401,7 +401,7 @@ export async function runDoctor(
   const location = await locateRepo(deps.pi, ctx.cwd);
   if (location.kind === "none") {
     ctx.ui.notify(
-      `/orca ${mode}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a checkout or clones a url"}`,
+      `/orca ${mode}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}`,
       "warning",
     );
     return;
@@ -440,7 +440,7 @@ export async function runDoctor(
     if (diagnosis.answer.outcome === "undetermined") {
       orcaNotice(
         deps.pi,
-        `The doctor could not derive a script it would stand behind.\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\nReport: ${reportFile}`,
+        `The doctor could not derive a script it would stand behind\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\nReport: ${reportFile}`,
         "warning",
       );
       const reply = await ctx.ui.input(
@@ -472,7 +472,7 @@ export async function runDoctor(
         details: rendered.details,
         recordDecline: true,
         labels: {
-          accept: "Install",
+          accept: "Approve",
           decline: "Decline",
           details: "Full report",
         },

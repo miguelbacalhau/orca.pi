@@ -422,7 +422,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
       lock: { verdict: "stale" },
     });
     expect(requestCancellation(f.manifest)).toBe(
-      "The run is interrupted; nothing is running.",
+      "The run is interrupted; nothing is running",
     );
     expect(fs.existsSync(path.join(f.manifest.directory, "control"))).toBe(
       false,

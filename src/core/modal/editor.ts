@@ -514,7 +514,7 @@ class ModalEditor extends CustomEditor {
     if (isCommandLine(text)) {
       this.setText(text);
       this.ctx.ui.notify(
-        `"/" commands run from cmd mode and "!" from shell mode: press Esc, then ${cmdHint(text)}`,
+        `"/" commands run from cmd mode and "!" from shell mode: press esc, then ${cmdHint(text)}`,
         "warning",
       );
       return;

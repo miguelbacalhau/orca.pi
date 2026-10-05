@@ -328,7 +328,7 @@ export async function integrate(
       return {
         status: "unsupported-target",
         reason:
-          "target is checked out; exclusive checkout publication is not supported",
+          "target is checked out in a worktree; publishing into an occupied worktree is not supported",
       };
     if (record?.phase === "preparing") {
       // Found under the operation lock, a preparation always stopped: a

@@ -442,8 +442,6 @@ const command = defineCommand<PrInvocation>({
   },
 });
 
-export const PR_USAGE = command.usage;
-
 /** What pi's command list says about `/pr`. */
 export const PR_DESCRIPTION = command.description;
 

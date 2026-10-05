@@ -532,7 +532,7 @@ describe("runWorktreeCommand", () => {
       expect(confirm).toHaveBeenCalledExactlyOnceWith(
         "Convert to bare layout",
         expect.stringContaining(
-          `${plainRepo.root} is a conventional checkout on main with 3 untracked files.`,
+          `${plainRepo.root} is a conventional repository on main with 3 untracked files.`,
         ),
       );
       expect(confirm.mock.calls[0]?.[1]).toContain(`${plainRepo.root}/main`);
@@ -555,19 +555,19 @@ describe("runWorktreeCommand", () => {
       await runWorktreeCommand(pi, ctx, "init");
       expect(confirm.mock.calls.map((call) => call[0])).toEqual([
         "Convert to bare layout",
-        "Delete the old checkout",
+        "Delete the old files",
         "Switch worktree",
       ]);
       expect(confirm.mock.calls[1]?.[1]).toContain("  README.md");
       expect(appendEntry.mock.calls).toEqual([
         notice(
-          "Converted: main is a clean checkout of main with 3 untracked files moved in",
+          "Converted: main is a clean worktree of main with 3 untracked files moved in",
           "success",
         ),
       ]);
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Old checkout kept at the root",
-        "Run /orca init to set up worktree provisioning.",
+        "Old files kept at the root",
+        "Run /orca init to set up worktree provisioning",
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",
@@ -592,13 +592,13 @@ describe("runWorktreeCommand", () => {
       await runWorktreeCommand(pi, ctx, "init");
       expect(appendEntry.mock.calls).toEqual([
         notice(
-          "Converted: main is a clean checkout of main with 3 untracked files moved in",
+          "Converted: main is a clean worktree of main with 3 untracked files moved in",
           "success",
         ),
         notice("Deleted .gitignore, README.md, scratch, src"),
       ]);
       expect(notify.mock.calls.map((call) => call[0])).toEqual([
-        "Run /orca init to set up worktree provisioning.",
+        "Run /orca init to set up worktree provisioning",
       ]);
       expect(fs.readdirSync(plainRepo.root).sort()).toEqual([
         ".bare",

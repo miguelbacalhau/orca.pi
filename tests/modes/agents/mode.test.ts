@@ -157,7 +157,7 @@ describe("agents mode entry and empty states", () => {
     const view = mount(new FakeSource());
     view.send("a");
     expect(view.active()).toBe("agents");
-    expect(view.text()).toContain("no subagents in this session");
+    expect(view.text()).toContain("(no subagents in this session)");
     view.send(ESC);
     expect(view.active()).toBe("other");
   });
@@ -185,7 +185,7 @@ describe("agents mode entry and empty states", () => {
     const view = mount(source, 80, 30);
     view.send("a", "j", " ");
     const text = view.text();
-    expect(text).toContain("all agents hidden — space to show");
+    expect(text).toContain("(all agents hidden · space to show)");
     expect(text).toMatch(/○ plan/);
     expect(source.leased()).toEqual([]);
     view.send(" ");
@@ -213,7 +213,7 @@ describe("agents mode entry and empty states", () => {
     view.send("j", "x");
     expect(source.dismissed).toEqual(["repair"]);
     expect(view.text()).toContain(
-      "no subagents running — enter on one to open it",
+      "(no subagents running · enter on one to open it)",
     );
   });
 

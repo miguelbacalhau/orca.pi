@@ -1091,7 +1091,7 @@ export function requestCancellation(manifest: Manifest): string {
   if (lock.verdict === "legacy")
     return new OwnershipUnavailable(directory, lock).message;
   if (lock.verdict !== "held" || !lock.owner)
-    return "The run is interrupted; nothing is running.";
+    return "The run is interrupted; nothing is running";
   const request = {
     id: id("cancel"),
     runId: manifest.id,

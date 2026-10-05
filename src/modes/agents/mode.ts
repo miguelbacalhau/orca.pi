@@ -298,7 +298,7 @@ export function createAgentsMode(
     if (agents.length === 0) {
       tiling = undefined;
       closePanes();
-      return centred(["no subagents in this session"], width, height, theme);
+      return centred(["(no subagents in this session)"], width, height, theme);
     }
 
     const shown = shownOf(agents);
@@ -337,8 +337,8 @@ export function createAgentsMode(
       body = centred(
         [
           anyHidden
-            ? "all agents hidden — space to show"
-            : "no subagents running — enter on one to open it",
+            ? "(all agents hidden · space to show)"
+            : "(no subagents running · enter on one to open it)",
         ],
         area,
         height,

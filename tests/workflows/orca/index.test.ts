@@ -514,7 +514,7 @@ describe("Orca commands and conversation tools", () => {
     try {
       await h.orca("status");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "No active run. Select one with /orca list.",
+        "No run selected. Select one with /orca list.",
         "info",
       );
       selectRun(h.repo, h.manifest.id);
@@ -805,9 +805,9 @@ describe("Orca commands and conversation tools", () => {
         | undefined;
       const rows = (expanded: boolean) =>
         render?.(message, { expanded, outputPad: 1 }, theme)?.render(200);
-      expect(rows(false)).toEqual([" [ ORCA ] Orca interview started"]);
+      expect(rows(false)).toEqual([" [ ORCA ] Interview started"]);
       expect(rows(true)).toEqual([
-        " [ ORCA ] Orca interview started",
+        " [ ORCA ] Interview started",
         "          New preparation: research this idea, then interview in this conversation.",
       ]);
       expect(
@@ -1678,7 +1678,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("list");
       expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
         level: "success",
-        text: "Took over 2 locks left by an older Orca build.",
+        text: "Took over 2 locks left by an older Orca build",
       });
       expect(fs.existsSync(owner)).toBe(false);
       expect(fs.existsSync(reservation)).toBe(false);

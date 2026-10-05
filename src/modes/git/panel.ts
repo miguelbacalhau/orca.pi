@@ -401,7 +401,7 @@ export function renderOverview(
   const halfMax = Math.max(3, Math.floor((height - 1) / 2));
   let status: string[];
   if (snapshot.active === undefined) {
-    status = [theme.fg("dim", "(no active checkout)")];
+    status = [theme.fg("dim", "(no active worktree)")];
   } else if (panel.status.length === 0) {
     status = [theme.fg("dim", "clean")];
   } else if (panel.status.length <= halfMax - 2) {
@@ -417,7 +417,7 @@ export function renderOverview(
   const logHeight = height - 1 - statusHeight;
   const log =
     snapshot.active === undefined
-      ? [theme.fg("dim", "(no active checkout)")]
+      ? [theme.fg("dim", "(no active worktree)")]
       : panel.log.length === 0
         ? [theme.fg("dim", "(no commits)")]
         : panel.log.map((line) => logLine(line, theme));

@@ -113,7 +113,7 @@ describe("pick mode", () => {
     const frame = h.editor.render(80).join("\n");
     expect(frame).toContain("PICK");
     expect(frame).toContain("Install provisioning?");
-    expect(frame).toContain("Esc cancel");
+    expect(frame).toContain("enter pick · esc cancel");
     expect(h.menu()).toContain("→ Install");
     expect(h.menu()).toContain("write .orca/setup");
     // Typing reaches neither the draft nor the choice.

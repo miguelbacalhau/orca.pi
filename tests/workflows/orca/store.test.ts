@@ -198,7 +198,7 @@ describe("per-run isolation", () => {
     // The torn tail was never acknowledged: the run reads without it.
     expect(view(torn).phase).toBe("Specification");
     expect(requestCancellation(torn)).toBe(
-      "The run is interrupted; nothing is running.",
+      "The run is interrupted; nothing is running",
     );
     const broken = Object.fromEntries(
       entries.flatMap((e) => (e.kind === "broken" ? [[e.key, e]] : [])),

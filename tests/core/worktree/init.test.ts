@@ -91,7 +91,7 @@ describe("inspectCheckout", () => {
   it("refuses a subdirectory of the checkout", async () => {
     const repo = plain();
     expect(await refusal(path.join(repo.root, "src"))).toContain(
-      "not the checkout's top level",
+      "not the worktree's top level",
     );
   });
 

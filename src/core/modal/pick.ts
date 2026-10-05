@@ -217,7 +217,7 @@ export function createPickMode(): ModeDefinition {
       const waiting = state().queue.length - 1;
       const hint = theme.fg(
         "dim",
-        `  ↑↓ choose · Enter pick · Esc cancel${waiting > 0 ? ` · ${waiting} more waiting` : ""}`,
+        `  ↑↓ choose · enter pick · esc cancel${waiting > 0 ? ` · ${waiting} more waiting` : ""}`,
       );
       const message = pending.request.message?.replace(/\n+$/, "");
       const { choices } = pending.request;

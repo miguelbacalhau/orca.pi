@@ -157,7 +157,7 @@ export async function inspectCheckout(
   if (fs.realpathSync(cwd) !== root) {
     return {
       kind: "refused",
-      reason: `${cwd} is not the checkout's top level; run it from ${root}`,
+      reason: `${cwd} is not the worktree's top level; run it from ${root}`,
     };
   }
   const expectedGitDir = path.join(root, ".git");
@@ -190,7 +190,7 @@ export async function inspectCheckout(
     return {
       kind: "refused",
       reason:
-        "the checkout has staged or unstaged changes; commit or stash them",
+        "the worktree has staged or unstaged changes; commit or stash them",
     };
   }
 
@@ -208,7 +208,7 @@ export async function inspectCheckout(
     return {
       kind: "refused",
       reason:
-        "the checkout has submodules (.gitmodules), which the conversion does not carry",
+        "the repository has submodules (.gitmodules), which the conversion does not carry",
     };
   }
 

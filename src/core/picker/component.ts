@@ -25,8 +25,8 @@ const MARK_ON = "[x]";
 const MARK_OFF = "[ ]";
 const FILTER_PLACEHOLDER = "type to filter";
 const LOADING_HELP = "esc cancel";
-const SINGLE_HELP = "↑↓ navigate • enter select • esc cancel";
-const MULTI_HELP = "↑↓ navigate • tab toggle • enter confirm • esc cancel";
+const SINGLE_HELP = "↑↓ navigate · enter select · esc cancel";
+const MULTI_HELP = "↑↓ navigate · tab toggle · enter confirm · esc cancel";
 
 /**
  * Builds the picker component handed to `ctx.ui.custom()`.
@@ -74,7 +74,7 @@ export function createPickerComponent(params: {
     scrollInfo: dim,
     // SelectList's own empty-state string says "No matching commands", which
     // is wrong for a generic picker, so the text is supplied here instead.
-    noMatch: () => theme.fg("warning", "  no matching items"),
+    noMatch: () => theme.fg("dim", "  (no matching items)"),
   };
 
   const finish = (outcome: PickerOutcome): void => {

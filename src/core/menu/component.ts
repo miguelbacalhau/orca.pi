@@ -20,10 +20,10 @@ export type MenuOutcome =
 const MAX_VISIBLE = 10;
 const MARK_ON = "[x]";
 const MARK_OFF = "[ ]";
-const TAB_HELP = "tab switch • ";
-const LIST_HELP = "↑↓ navigate • ←→/space cycle • enter edit • esc close";
-const GRID_HELP = "↑↓←→ navigate • space cycle • enter edit • esc close";
-const DRILL_HELP = "↑↓ navigate • enter choose • esc back";
+const TAB_HELP = "tab switch · ";
+const LIST_HELP = "↑↓ navigate · ←→/space cycle · enter edit · esc close";
+const GRID_HELP = "↑↓←→ navigate · space cycle · enter edit · esc close";
+const DRILL_HELP = "↑↓ navigate · enter choose · esc back";
 
 /**
  * Builds the settings menu component handed to `ctx.ui.custom()`.
@@ -79,7 +79,7 @@ export function createMenuComponent(params: {
     selectedText: accent,
     description: muted,
     scrollInfo: dim,
-    noMatch: () => theme.fg("warning", "  no options"),
+    noMatch: () => theme.fg("dim", "  (no options)"),
   };
 
   const finish = (outcome: MenuOutcome): void => {
@@ -219,7 +219,7 @@ export function createMenuComponent(params: {
     const current = pages[page];
     const cursor = cursors[page];
     if (!current || !cursor || current.rows.length === 0) {
-      return [theme.fg("warning", "  no properties")];
+      return [theme.fg("dim", "  (no properties)")];
     }
     const labelWidth = Math.max(
       ...current.rows.map((row) => visibleWidth(row.label)),

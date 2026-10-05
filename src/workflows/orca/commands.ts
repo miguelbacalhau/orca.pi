@@ -82,7 +82,7 @@ export interface OrcaCommandDeps {
   availableModels(): string[];
 }
 
-export const NO_ACTIVE_RUN = "No active run. Select one with /orca list.";
+export const NO_ACTIVE_RUN = "No run selected. Select one with /orca list.";
 
 /** What the takeover dialog says about one legacy lock's recorded owner. */
 function legacyLine(lock: LegacyLock): string {
@@ -110,7 +110,7 @@ async function takeOverLegacyLocks(
 ): Promise<void> {
   const locks = legacyLocks(repo);
   if (locks.length === 0) {
-    ctx.ui.notify("No locks left by an older Orca build remain.", "info");
+    ctx.ui.notify("No locks left by an older Orca build remain", "info");
     return;
   }
   requireUI(ctx);
@@ -140,7 +140,7 @@ async function takeOverLegacyLocks(
   orcaNotice(
     pi,
     [
-      `Took over ${moved.length} lock${moved.length === 1 ? "" : "s"} left by an older Orca build.`,
+      `Took over ${moved.length} lock${moved.length === 1 ? "" : "s"} left by an older Orca build`,
       ...failed,
     ].join("\n"),
     failed.length ? "warning" : "success",
@@ -246,7 +246,7 @@ export function createOrcaCommand(
             repo,
             "New preparation: research this idea, then interview in this conversation.",
             true,
-            "Orca interview started",
+            "Interview started",
           );
         },
       },
@@ -349,13 +349,13 @@ export function createOrcaCommand(
             repo,
             "Orca run selected. Context only; selection does not authorize execution or continuation.",
             false,
-            `Orca run selected · ${manifest.brief.content.title}`,
+            `Run selected · ${manifest.brief.content.title}`,
           );
         },
       },
       status: noArgs({
         usage: "",
-        description: "report the active run's status",
+        description: "report the selected run's status",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const run = activeRun(repo);
@@ -451,7 +451,7 @@ export function createOrcaCommand(
       }),
       archive: noArgs({
         usage: "",
-        description: "archive the active drained run, keeping its evidence",
+        description: "archive the selected drained run, keeping its evidence",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const run = activeRun(repo);
@@ -474,9 +474,9 @@ export function createOrcaCommand(
           loadContext(
             ctx,
             repo,
-            "Orca run archived. There is no active run.",
+            "Run archived. No run is selected.",
             false,
-            "Orca run archived",
+            "Run archived",
           );
         },
       }),

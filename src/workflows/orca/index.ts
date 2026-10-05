@@ -317,7 +317,7 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    summary = "Orca context loaded",
+    summary = "Context loaded",
   ) => {
     const instructions = fs.readFileSync(
       new URL("./conversation.md", import.meta.url),
@@ -347,7 +347,7 @@ export default function orcaExtension(
       repo,
       "Discuss the active run's pending blocker in normal chat. Explain the problem and affected requirements, investigate with orca_investigate when evidence is insufficient, and propose concrete solutions with tradeoffs and a recommendation. Keep execution paused until the user explicitly chooses a correction and asks to retry. Use orca_resolve for that exact request; do not open a correction dialog.",
       true,
-      "Orca blocker · discussing solutions",
+      "Blocker · discussing solutions",
     );
   // Padded as pi pads its own messages; expanded, it says what was asked.
   pi.registerMessageRenderer<{ summary: string; request?: string }>(
@@ -355,7 +355,7 @@ export default function orcaExtension(
     (message, options, theme) =>
       new ChipLines(
         `${chip(theme, ORCA)} `,
-        theme.fg("text", message.details?.summary ?? "Orca context loaded"),
+        theme.fg("text", message.details?.summary ?? "Context loaded"),
         options.expanded && message.details?.request
           ? [theme.fg("muted", message.details.request)]
           : [],
