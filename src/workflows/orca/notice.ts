@@ -6,16 +6,13 @@ import {
 } from "../../core/notice/api.ts";
 
 /**
- * Orca's voice: the `modeOrca` key its themes define, else pi's purple, or
- * its magenta where the purple is the accent, so the mode box and every
- * Orca line in the chat read as one.
+ * Orca's voice: the `modeOrca` key its themes define, else pi's custom
+ * message purple, so the mode box and every Orca line in the chat read as
+ * one.
  */
 export const ORCA: NoticeSource = {
   name: "orca",
-  color: {
-    key: "modeOrca",
-    fallback: ["customMessageLabel", "thinkingXhigh", "thinkingHigh"],
-  },
+  color: { key: "modeOrca", fallback: "customMessageLabel" },
 };
 
 /** The entry type of Orca's lasting outcomes in the transcript. */

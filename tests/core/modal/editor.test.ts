@@ -122,14 +122,16 @@ function createEditor(
   const requestRender = vi.fn();
   const fg = vi.fn((_color: string, text: string) => text);
   const inverse = vi.fn((text: string) => text);
-  // The theme defines every key but `modeAbsent`, the one a test names to
-  // reach a mode color's fallback.
-  const getFgAnsi = (color: string) => {
-    if (color === "modeAbsent")
-      throw new Error(`Unknown theme color: ${color}`);
-    return "";
+  // The theme defines the substrate's mode keys and a test's `modeOwn`, but
+  // not `modeAbsent`, the one a test names to reach a mode color's fallback.
+  const colors = {
+    modeInsert: "",
+    modeCmd: "",
+    modeShell: "",
+    modePick: "",
+    modeOwn: "",
   };
-  const appTheme = { fg, inverse, getFgAnsi } as unknown as Theme;
+  const appTheme = { fg, inverse, colors } as unknown as Theme;
   // Every handle also reports to the shared `overlay`, so a test showing one
   // overlay can assert on it directly; `handles` tells several apart.
   const overlay = { hide: vi.fn(), setHidden: vi.fn() };
@@ -949,7 +951,7 @@ describe("the mode box's colors", () => {
   it("renders insert tinted its own color, border and label", () => {
     expect(createInsertMode().color).toEqual({
       key: "modeInsert",
-      fallback: ["mdLink", "syntaxKeyword"],
+      fallback: "mdLink",
     });
 
     const { editor, fg, inverse } = insertingEditor();
@@ -1019,13 +1021,13 @@ describe("fixed box geometry", () => {
     registerMode({
       name: "own",
       entryKey: "o",
-      color: { key: "modeOwn", fallback: ["accent"] },
+      color: { key: "modeOwn", fallback: "accent" },
       handleInput: () => {},
     });
     registerMode({
       name: "absent",
       entryKey: "a",
-      color: { key: "modeAbsent", fallback: ["error"] },
+      color: { key: "modeAbsent", fallback: "error" },
       handleInput: () => {},
     });
     const { editor, fg } = createEditor();

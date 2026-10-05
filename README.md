@@ -250,12 +250,9 @@ fixed 256-color indices 208 and 211 (`onedark` uses the same pink, `#ff87af`), i
 that do not follow the terminal's palette. The same keys color each mode's chip in the chat,
 and `modeGit` colors every branch name, in the footer, the git view, and the `o` view.
 
-Under a theme without these keys, each mode falls back to the first of a short list of pi keys,
-picked for its hue in pi's built-in themes, that differs from that theme's accent, success, and
-error colors, or to the last when none does: insert to `mdLink` or `syntaxKeyword`; cmd to
-`error`; shell to `warning`; git to `syntaxString` or `warning`; orca to
-`customMessageLabel`, `thinkingXhigh`, or `thinkingHigh`; agents to `thinkingMedium` or
-`syntaxVariable`; and pick to `warning` or `mdHeading`.
+Under a theme without these keys, each mode falls back to a pi key picked for its hue in pi's
+built-in themes: insert to `mdLink`, cmd to `error`, shell to `warning`, git to `syntaxString`,
+orca to `customMessageLabel`, agents to `thinkingMedium`, and pick to `warning`.
 
 Within a mode, `muted` is for secondary text and metadata (times, counts, models,
 descriptions) and `dim` for decoration only (separators, borders, placeholders, and empty

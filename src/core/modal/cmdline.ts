@@ -240,7 +240,7 @@ export function createCmdMode(): ModeDefinition {
     name: "cmd",
     entryKey: ":",
     // The `modeCmd` key its themes define, red, else pi's error red.
-    color: { key: "modeCmd", fallback: ["error"] },
+    color: { key: "modeCmd", fallback: "error" },
     prefix: "",
   });
 }
@@ -256,7 +256,7 @@ export function createShellMode(): ModeDefinition {
     entryKey: "!",
     // The `modeShell` key its themes define, yellow, else pi's warning
     // yellow: pi's `bashMode` is green, normal mode's color.
-    color: { key: "modeShell", fallback: ["warning"] },
+    color: { key: "modeShell", fallback: "warning" },
     prefix: "!",
   });
 }

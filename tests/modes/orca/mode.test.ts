@@ -64,6 +64,7 @@ const theme = {
   bg: (_role: string, text: string) => text,
   bold: (text: string) => text,
   inverse: (text: string) => text,
+  colors: {},
 } as unknown as Theme;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 

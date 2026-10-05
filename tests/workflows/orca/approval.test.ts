@@ -21,7 +21,7 @@ const theme = {
   underline: plain,
   strikethrough: plain,
   inverse: plain,
-  getFgAnsi: () => "",
+  colors: { modeOrca: "" },
 } as unknown as Theme;
 const details = Array.from(
   { length: 50 },

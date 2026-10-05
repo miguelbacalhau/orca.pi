@@ -16,13 +16,13 @@ function themeWithSpies(ansi = false) {
   const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  // Every key resolves, `modeGit` included, as under this package's themes.
-  const getFgAnsi = () => "";
+  // `modeGit` resolves, as under this package's themes.
+  const colors = { modeGit: "" };
   return {
     theme: {
       fg,
       bg,
-      getFgAnsi,
+      colors,
       bold: (text: string) => text,
     } as unknown as Theme,
     fg,

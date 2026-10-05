@@ -9,7 +9,7 @@ import { type AgentsSource, liveSource } from "./source.ts";
  */
 export const AGENTS: NoticeSource = {
   name: "agents",
-  color: { key: "modeAgents", fallback: ["thinkingMedium", "syntaxVariable"] },
+  color: { key: "modeAgents", fallback: "thinkingMedium" },
 };
 
 /** The entry type of a failed subagent's line in the transcript. */

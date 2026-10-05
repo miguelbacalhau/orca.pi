@@ -27,15 +27,11 @@ function themeWithSpies(ansi = false) {
   const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  // Pi's keys, each its own escape; this package's own keys are absent, as
-  // under a theme other than its own.
-  const getFgAnsi = (key: string) => {
-    if (key.startsWith("mode")) throw new Error(`Unknown theme color: ${key}`);
-    return key;
-  };
+  // This package's own keys are absent, as under a theme other than its own.
+  const colors = {};
   const bold = (text: string) => text;
   return {
-    theme: { fg, bg, bold, getFgAnsi } as unknown as Theme,
+    theme: { fg, bg, bold, colors } as unknown as Theme,
     fg,
     bg,
   };

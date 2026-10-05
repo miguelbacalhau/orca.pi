@@ -176,7 +176,7 @@ export async function confirm(
 export function createPickMode(): ModeDefinition {
   return {
     name: PICK,
-    color: { key: "modePick", fallback: ["warning", "mdHeading"] },
+    color: { key: "modePick", fallback: "warning" },
     onEscape() {
       current()?.settle(undefined);
       return true;

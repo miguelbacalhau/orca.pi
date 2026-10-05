@@ -17,22 +17,19 @@ import {
 
 const ORCA: NoticeSource = {
   name: "orca",
-  color: { key: "modeOrca", fallback: ["customMessageLabel"] },
+  color: { key: "modeOrca", fallback: "customMessageLabel" },
 };
 
 /**
- * A theme that defines every key but `modeAbsent` and draws each style as a
- * visible tag, so a test reads which color and style reached which text.
+ * A theme that defines `modeOrca`, not `modeAbsent`, and draws each style as
+ * a visible tag, so a test reads which color and style reached which text.
  * Tags are plain characters: layout tests use `plain` instead.
  */
 const tagged = {
   fg: (color: string, text: string) => `<${color}>${text}</>`,
   bold: (text: string) => `*${text}*`,
   inverse: (text: string) => `[${text}]`,
-  getFgAnsi: (color: string) => {
-    if (color === "modeAbsent") throw new Error(`Unknown color: ${color}`);
-    return "";
-  },
+  colors: { modeOrca: "" },
 } as unknown as Theme;
 
 /** A theme that styles nothing, so widths are the text's own. */
@@ -40,7 +37,7 @@ const plain = {
   fg: (_color: string, text: string) => text,
   bold: (text: string) => text,
   inverse: (text: string) => text,
-  getFgAnsi: () => "",
+  colors: {},
 } as unknown as Theme;
 
 describe("chip", () => {
@@ -51,7 +48,7 @@ describe("chip", () => {
   it("falls back when the theme lacks the source's key", () => {
     const absent = {
       name: "git",
-      color: { key: "modeAbsent", fallback: ["accent"] },
+      color: { key: "modeAbsent", fallback: "accent" },
     } as const;
     expect(chip(tagged, absent)).toBe("*[<accent> GIT </>]*");
   });

@@ -793,7 +793,7 @@ describe("Orca commands and conversation tools", () => {
       fg: (_color: string, text: string) => text,
       bold: (text: string) => text,
       inverse: (text: string) => `[${text}]`,
-      getFgAnsi: () => "",
+      colors: { modeOrca: "" },
     } as unknown as Theme;
     try {
       await h.orca("new", "Add retry backoff");

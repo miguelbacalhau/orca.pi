@@ -44,7 +44,7 @@ function fixture() {
   } as unknown as ExtensionContext;
   const theme = {
     fg: vi.fn((_color: string, value: string) => `\x1b[32m${value}\x1b[39m`),
-    getFgAnsi: () => "",
+    colors: { modeGit: "" },
   } as unknown as Theme;
   const unsubscribe = vi.fn();
   const data = {
