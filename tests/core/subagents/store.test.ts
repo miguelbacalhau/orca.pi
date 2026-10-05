@@ -196,4 +196,23 @@ describe("listAgents", () => {
     expect(listAgents(dir)).toEqual([valid]);
     expect(listAgents(path.join(dir, "never-created"))).toEqual([]);
   });
+
+  it("skips each object that is not a sidecar's shape, keeping the rest", () => {
+    const dir = makeTempDir();
+    const valid = metadata({ id: "valid" });
+    writeMetadata(path.join(dir, "valid.json"), valid);
+    const { status: _status, ...statusless } = metadata({ id: "statusless" });
+    const { cwd: _cwd, ...cwdless } = metadata({ id: "cwdless" });
+    for (const [file, value] of Object.entries({
+      "empty.json": {},
+      "statusless.json": statusless,
+      "cwdless.json": cwdless,
+      "status.json": { ...metadata({ id: "status" }), status: "exploded" },
+      "pid.json": { ...metadata({ id: "pid" }), pid: "42" },
+      "workflow.json": { ...metadata({ id: "workflow" }), workflow: "run" },
+    }))
+      writeSidecar(dir, file, JSON.stringify(value));
+
+    expect(listAgents(dir)).toEqual([valid]);
+  });
 });

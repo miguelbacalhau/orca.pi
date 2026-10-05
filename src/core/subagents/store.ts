@@ -90,7 +90,52 @@ export function writeMetadata(file: string, meta: AgentMetadata): void {
   }
 }
 
-/** All readable sidecars in `dir`, newest first; unparseable ones are skipped. */
+const statuses: readonly unknown[] = [
+  "running",
+  "completed",
+  "failed",
+  "aborted",
+] satisfies AgentMetadata["status"][];
+
+/**
+ * Whether a parsed sidecar has every field a reader relies on, each of its
+ * type: a sidecar is a file anyone can edit, and one bad file must not take
+ * down whatever lists the agents.
+ */
+function isAgentMetadata(value: unknown): value is AgentMetadata {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const meta = value as Record<string, unknown>;
+  const string = (key: string) => typeof meta[key] === "string";
+  const optional = (key: string, check: (field: unknown) => boolean) =>
+    meta[key] === undefined || check(meta[key]);
+  const workflow = meta.workflow as Record<string, unknown> | null | undefined;
+  return (
+    string("id") &&
+    string("name") &&
+    string("description") &&
+    string("cwd") &&
+    string("startedAt") &&
+    statuses.includes(meta.status) &&
+    (meta.pid === null || typeof meta.pid === "number") &&
+    (meta.model === null || typeof meta.model === "string") &&
+    optional("endedAt", (field) => typeof field === "string") &&
+    optional("outputFile", (field) => typeof field === "string") &&
+    optional(
+      "workflow",
+      () =>
+        typeof workflow === "object" &&
+        workflow !== null &&
+        typeof workflow.runId === "string" &&
+        typeof workflow.phase === "string",
+    )
+  );
+}
+
+/**
+ * All readable sidecars in `dir`, newest first; one that does not parse, or
+ * is not a sidecar's shape, is skipped on its own.
+ */
 export function listAgents(dir: string): AgentMetadata[] {
   let entries: string[];
   try {
@@ -106,22 +151,13 @@ export function listAgents(dir: string): AgentMetadata[] {
       const parsed: unknown = JSON.parse(
         fs.readFileSync(path.join(dir, entry), "utf8"),
       );
-      if (
-        typeof parsed !== "object" ||
-        parsed === null ||
-        Array.isArray(parsed)
-      ) {
-        continue;
-      }
-      agents.push(parsed as AgentMetadata);
+      if (isAgentMetadata(parsed)) agents.push(parsed);
     } catch {
       // unreadable or malformed sidecar: skip it, never throw
     }
   }
 
-  // ISO-8601 timestamps sort lexicographically; a missing one sorts last.
-  agents.sort((a, b) =>
-    String(b.startedAt ?? "").localeCompare(String(a.startedAt ?? "")),
-  );
+  // ISO-8601 timestamps sort lexicographically.
+  agents.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   return agents;
 }
