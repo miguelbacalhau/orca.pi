@@ -6,18 +6,6 @@
  */
 import type { ExecResult } from "@earendil-works/pi-coding-agent";
 import type { Exec } from "../../../src/core/execution/api.ts";
-import { github } from "../../../src/core/github/api.ts";
-
-/** The `github` store as a fresh session has it. */
-export function resetGithubStore(): void {
-  github.set({
-    capability: undefined,
-    index: undefined,
-    detail: new Map(),
-    pending: new Set(),
-    lastFailure: undefined,
-  });
-}
 
 export interface ExecCall {
   command: string;

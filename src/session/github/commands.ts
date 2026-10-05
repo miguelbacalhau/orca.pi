@@ -5,36 +5,38 @@ import type {
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { prDrafterAgent } from "../../agents/pr-drafter.ts";
-import { refreshWorktrees } from "../../session/worktrees/api.ts";
-import { defineCommand, noArgs, UsageError, words } from "../command/api.ts";
-import { confirm } from "../modal/api.ts";
-import { spawnAgent } from "../subagents/api.ts";
 import {
-  checkGlyph,
-  ensureDetail,
-  github,
-  hiddenThreadCount,
-  type PullRequestContext,
-  pullRequestContext,
-  refreshIndex,
-  resolvePullRequest,
-  unresolvedThreads,
-} from "./api.ts";
+  defineCommand,
+  noArgs,
+  UsageError,
+  words,
+} from "../../core/command/api.ts";
 import {
   countAhead,
   createPullRequest,
   defaultBranch,
   markReady,
   openInBrowser,
+  type PrResolution,
+  type PullRequest,
+  type PullRequestDetail,
   pushBranch,
-} from "./gh.ts";
+  type RepoRef,
+  unresolvedThreads,
+} from "../../core/github/api.ts";
+import { confirm } from "../../core/modal/api.ts";
+import { spawnAgent } from "../../core/subagents/api.ts";
+import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
+import { refreshWorktrees } from "../worktrees/api.ts";
+import { type PullRequestContext, pullRequestContext } from "./context.ts";
+import { checkGlyph, hiddenThreadCount } from "./display.ts";
 import { githubNotice } from "./notice.ts";
-import type {
-  PrResolution,
-  PullRequest,
-  PullRequestDetail,
-  RepoRef,
-} from "./types.ts";
+import {
+  currentPullRequest,
+  ensureDetail,
+  github,
+  refreshIndex,
+} from "./store.ts";
 
 /** How many lines of one comment body the notification shows. */
 const BODY_LINES = 8;
@@ -263,33 +265,38 @@ function flags(options: string[], word: string): AutocompleteItem[] {
 
 /**
  * The worktree snapshot and the pull request this invocation resolves to,
- * or undefined after saying why nothing could be resolved. The `worktrees`
- * store is what resolution reads, and `/pr` may be the first thing a
- * session runs after a checkout changed underneath it, so the snapshot is
- * refreshed from git first.
+ * or undefined after saying why nothing could be resolved. `/pr` may be the
+ * first thing a session runs after a checkout changed underneath it, so the
+ * snapshot resolution reads is refreshed from git first.
  */
 async function locate(inv: PrInvocation): Promise<
   | {
-      commonDir: string | undefined;
+      snapshot: WorktreeSnapshot;
       resolution: Exclude<PrResolution, { kind: "unknown" }>;
     }
   | undefined
 > {
-  const layout = await refreshWorktrees(inv.pi, inv.ctx.cwd);
-  const resolution = await resolvePullRequest(inv.pi, { number: inv.number });
-  if (resolution.kind === "unknown") {
-    inv.ctx.ui.notify(`/pr: ${resolution.reason}`, "warning");
+  const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+  const resolution = await currentPullRequest(inv.pi, snapshot, {
+    number: inv.number,
+  });
+  if (resolution.kind === "unknown" || snapshot === undefined) {
+    inv.ctx.ui.notify(
+      `/pr: ${resolution.kind === "unknown" ? resolution.reason : "no snapshot"}`,
+      "warning",
+    );
     return undefined;
   }
-  return { commonDir: layout?.commonDir, resolution };
+  return { snapshot, resolution };
 }
 
 /** The pull request's detail, or undefined after saying the repository is unreachable. */
 async function detailOf(
   inv: PrInvocation,
+  snapshot: WorktreeSnapshot,
   pr: PullRequest,
 ): Promise<PullRequestDetail | undefined> {
-  const detail = await ensureDetail(inv.pi, pr.number);
+  const detail = await ensureDetail(inv.pi, snapshot.commonDir, pr.number);
   if (detail === undefined) {
     inv.ctx.ui.notify(`/pr: ${requireRepo().slug} is unreachable`, "warning");
   }
@@ -347,7 +354,7 @@ const command = defineCommand<PrInvocation>({
         const at = await locate(inv);
         if (at === undefined) return;
         const { pr } = requirePr(at.resolution);
-        const detail = await detailOf(inv, pr);
+        const detail = await detailOf(inv, at.snapshot, pr);
         if (detail === undefined) return;
         inv.ctx.ui.notify(
           `${headline(pr)}\n${describeComments(detail, all)}`,
@@ -362,7 +369,7 @@ const command = defineCommand<PrInvocation>({
         const at = await locate(inv);
         if (at === undefined) return;
         const { pr } = requirePr(at.resolution);
-        const detail = await detailOf(inv, pr);
+        const detail = await detailOf(inv, at.snapshot, pr);
         if (detail === undefined) return;
         inv.ctx.ui.notify(`${headline(pr)}\n${describeChecks(detail)}`, "info");
       },
@@ -384,10 +391,10 @@ const command = defineCommand<PrInvocation>({
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
-        if (at.commonDir !== undefined) {
-          await refreshIndex(inv.pi, at.commonDir, { force: true });
-        }
-        const fresh = await resolvePullRequest(inv.pi, { number: inv.number });
+        await refreshIndex(inv.pi, at.snapshot.commonDir, { force: true });
+        const fresh = await currentPullRequest(inv.pi, at.snapshot, {
+          number: inv.number,
+        });
         if (fresh.kind !== "pr") {
           inv.ctx.ui.notify(
             fresh.kind === "none"
@@ -417,8 +424,8 @@ const command = defineCommand<PrInvocation>({
           );
         }
         const { ready, base } = createOptions(rest);
-        const layout = await refreshWorktrees(inv.pi, inv.ctx.cwd);
-        await runCreate(inv.pi, inv.ctx, layout?.commonDir, base, ready);
+        const snapshot = await refreshWorktrees(inv.pi, inv.ctx.cwd);
+        await runCreate(inv.pi, inv.ctx, snapshot, base, ready);
       },
     },
     ready: noArgs({
@@ -427,7 +434,7 @@ const command = defineCommand<PrInvocation>({
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
-        await runReady(inv.pi, inv.ctx, at.commonDir, inv.number);
+        await runReady(inv.pi, inv.ctx, at.snapshot, inv.number);
       },
     }),
   },
@@ -484,13 +491,13 @@ export async function prArgumentCompletions(
 async function runReady(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
-  commonDir: string | undefined,
+  snapshot: WorktreeSnapshot,
   number: number | undefined,
 ): Promise<void> {
-  if (commonDir !== undefined) {
-    await refreshIndex(pi, commonDir, { force: true });
-  }
-  const resolution = requirePr(await resolvePullRequest(pi, { number }));
+  await refreshIndex(pi, snapshot.commonDir, { force: true });
+  const resolution = requirePr(
+    await currentPullRequest(pi, snapshot, { number }),
+  );
   const note = aheadNote(resolution);
   if (note !== "") {
     throw new Error(`/pr ready refused: ${note}`);
@@ -510,9 +517,7 @@ async function runReady(
     return;
   }
   await markReady(pi, requireRepo(), pr.number);
-  if (commonDir !== undefined) {
-    await refreshIndex(pi, commonDir, { force: true });
-  }
+  await refreshIndex(pi, snapshot.commonDir, { force: true });
   githubNotice(pi, `#${pr.number} is ready for review`, "success");
 }
 
@@ -533,14 +538,15 @@ async function runReady(
 async function runCreate(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
-  commonDir: string | undefined,
+  snapshot: WorktreeSnapshot | undefined,
   requestedBase: string | undefined,
   ready: boolean,
 ): Promise<void> {
+  const commonDir = snapshot?.commonDir;
   if (commonDir !== undefined) {
     await refreshIndex(pi, commonDir, { force: true });
   }
-  const resolution = await resolvePullRequest(pi);
+  const resolution = await currentPullRequest(pi, snapshot);
   if (resolution.kind === "unknown") {
     ctx.ui.notify(`/pr create: ${resolution.reason}`, "warning");
     return;

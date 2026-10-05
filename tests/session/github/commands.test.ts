@@ -3,25 +3,22 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  refreshIndex,
-  registerPullRequestContext,
-} from "../../../src/core/github/api.ts";
+import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
   createOptions,
   leadingNumber,
   prArgumentCompletions,
   runPrCommand,
-} from "../../../src/core/github/commands.ts";
-import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
-import { store as worktrees } from "../../../src/session/worktrees/store.ts";
+} from "../../../src/session/github/commands.ts";
+import { registerPullRequestContext } from "../../../src/session/github/context.ts";
+import { refreshIndex } from "../../../src/session/github/store.ts";
 import {
   detailPayload,
   prRow,
   readyRepo,
-  resetGithubStore,
   stubExec,
-} from "./fixture.ts";
+} from "../../core/github/fixture.ts";
+import { resetGithubStore } from "./fixture.ts";
 
 /**
  * `/pr create` drafts through `core/subagents`, which spawns a real child
@@ -136,6 +133,9 @@ const snapshot: WorktreeSnapshot = {
   entries: [entry("/r/main", "main"), entry("/r/feature-x", "feature/x")],
 };
 
+/** The layout the stubbed `git worktree list` reports; tests replace it. */
+let layout: WorktreeSnapshot = snapshot;
+
 /**
  * `runPrCommand` refreshes the worktree snapshot from git first, so the stub
  * answers the handful of plumbing calls `core/worktree` makes as well.
@@ -153,12 +153,12 @@ function worktreeCalls(command: string, args: string[]) {
     return args.includes("core.bare") ? { stdout: "true" } : { code: 1 };
   }
   if (args[0] === "worktree") {
-    return { stdout: porcelain(worktrees.get()?.entries ?? []) };
+    return { stdout: porcelain(layout.entries) };
   }
   return undefined;
 }
 
-/** `git worktree list --porcelain` for the entries the store currently holds. */
+/** `git worktree list --porcelain` for `entries`. */
 function porcelain(
   entries: readonly {
     path: string;
@@ -197,12 +197,11 @@ const unregisters: Array<() => void> = [];
 
 beforeEach(() => {
   resetGithubStore();
-  worktrees.set(snapshot);
+  layout = snapshot;
   drafts.prompts.length = 0;
 });
 
 afterEach(() => {
-  worktrees.set(undefined);
   for (const unregister of unregisters.splice(0)) unregister();
 });
 
@@ -371,10 +370,10 @@ describe("runPrCommand", () => {
   });
 
   it("refuses to publish a draft with commits GitHub has not seen", async () => {
-    worktrees.set({
+    layout = {
       ...snapshot,
       entries: [entry("/r/feature-x", "feature/x", "bbb222")],
-    });
+    };
     const exec = pi((command, args) => {
       if (command === "gh" && args[1] === "list") {
         return { stdout: JSON.stringify([prRow({ isDraft: true })]) };
@@ -390,7 +389,7 @@ describe("runPrCommand", () => {
   });
 
   it("refuses to publish from a detached worktree, without asking", async () => {
-    worktrees.set({ ...snapshot, entries: [entry("/r/feature-x", undefined)] });
+    layout = { ...snapshot, entries: [entry("/r/feature-x", undefined)] };
     const exec = pi(() => undefined);
     const { ctx, notify, confirm } = fakeCtx();
     await runPrCommand(exec, ctx, "ready");

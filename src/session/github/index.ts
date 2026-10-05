@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { GIT } from "../../session/worktrees/api.ts";
-import { registerSlashAlias } from "../modal/api.ts";
-import { registerNotices } from "../notice/api.ts";
+import { registerSlashAlias } from "../../core/modal/api.ts";
+import { registerNotices } from "../../core/notice/api.ts";
+import { GIT } from "../worktrees/api.ts";
 import {
   PR_DESCRIPTION,
   prArgumentCompletions,
@@ -10,7 +10,7 @@ import {
 import { GITHUB_NOTICE } from "./notice.ts";
 
 /**
- * Core module of the orca.pi extension: the active worktree's pull request,
+ * Session module of the orca.pi extension: the active worktree's pull request,
  * through `gh`. Registers `/pr`, the modal `:pr` alias, and the git-voiced
  * notices `/pr` leaves in the transcript, and deliberately
  * registers no `session_start` handler — every session replacement, a

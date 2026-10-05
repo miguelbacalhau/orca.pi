@@ -13,7 +13,6 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
-import { registerPullRequestContext } from "../../core/github/api.ts";
 import { registerSlashAlias } from "../../core/modal/api.ts";
 import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
 import {
@@ -21,6 +20,7 @@ import {
   provisionWorktree,
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
+import { registerPullRequestContext } from "../../session/github/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { approveDocument, registerDocuments } from "./approval.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";

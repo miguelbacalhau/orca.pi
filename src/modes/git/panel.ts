@@ -5,8 +5,6 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import {
-  checkGlyph,
-  hiddenThreadCount,
   type PullRequest,
   type PullRequestDetail,
   pullRequestFor,
@@ -29,6 +27,7 @@ import type {
   WorktreeEntry,
   WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
+import { checkGlyph, hiddenThreadCount } from "../../session/github/api.ts";
 import { GIT } from "../../session/worktrees/api.ts";
 import type { GitPanel } from "./mode.ts";
 

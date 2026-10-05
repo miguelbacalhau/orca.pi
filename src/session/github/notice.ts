@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { announce, type NoticeLevel } from "../notice/api.ts";
+import { announce, type NoticeLevel } from "../../core/notice/api.ts";
 
 /** The entry type of `/pr` outcomes in the transcript, voiced as git. */
 export const GITHUB_NOTICE = "github:notice";

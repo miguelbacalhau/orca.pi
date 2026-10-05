@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import wireFooter from "./core/footer/index.ts";
-import wireGithub from "./core/github/index.ts";
 import wireHeader from "./core/header/index.ts";
 import wireMentions from "./core/mentions/index.ts";
 import wireModal from "./core/modal/index.ts";
@@ -8,6 +7,7 @@ import wireRules from "./core/rules/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireGit from "./modes/git/index.ts";
 import wireOrcaMode from "./modes/orca/index.ts";
+import wireGithub from "./session/github/index.ts";
 import wireWorktrees from "./session/worktrees/index.ts";
 import wireOrca from "./workflows/orca/index.ts";
 
@@ -31,12 +31,12 @@ import wireOrca from "./workflows/orca/index.ts";
  * whenever a wiring line is added here.
  */
 export default function orcaExtension(pi: ExtensionAPI): void {
-  wireGithub(pi);
   wireFooter(pi);
   wireHeader(pi);
   wireMentions(pi);
   wireRules(pi);
   wireWorktrees(pi);
+  wireGithub(pi);
   wireOrca(pi);
   wireGit(pi);
   wireOrcaMode(pi);

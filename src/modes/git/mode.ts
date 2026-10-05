@@ -2,11 +2,8 @@ import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 import {
-  countAhead,
-  ensureDetail,
+  aheadOfPullRequests,
   type PullRequestDetail,
-  pullRequestFor,
-  refreshIndex,
 } from "../../core/github/api.ts";
 import {
   createScreenMode,
@@ -16,6 +13,7 @@ import {
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
+import { ensureDetail, refreshIndex } from "../../session/github/api.ts";
 import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
 import {
   ACCENT,
@@ -85,9 +83,13 @@ export function installGitModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, GitModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (cwd) => readPanel(pi, cwd),
-    readPullRequests: (opts) => readPullRequests(pi, opts),
-    readDetail: (number, signal, opts) =>
-      ensureDetail(pi, number, { ...opts, signal }),
+    readPullRequests: (opts) => readPullRequests(pi, worktrees.get(), opts),
+    readDetail: async (number, signal, opts) => {
+      const snapshot = worktrees.get();
+      return snapshot === undefined
+        ? undefined
+        : ensureDetail(pi, snapshot.commonDir, number, { ...opts, signal });
+    },
     dispatch: (line) => {
       pi.sendUserMessage(line, { expandPromptTemplates: true });
     },
@@ -164,38 +166,21 @@ export async function readPanel(
 }
 
 /**
- * The pull-request index, joined to the checkouts by branch name. This is
- * the only place that join happens: `core/worktree` never learns what a
- * pull request is, and `core/github` resolves from the active worktree
- * rather than from this panel's cursor. Undefined when GitHub is
- * unavailable, which every caller treats as "draw the panel without it".
+ * The pull-request index, joined to the checkouts by branch name
+ * (`aheadOfPullRequests`). `core/worktree` never learns what a pull request
+ * is, and `/pr` resolves from the active worktree rather than from this
+ * panel's cursor. Undefined when GitHub is unavailable, which every caller
+ * treats as "draw the panel without it".
  */
 export async function readPullRequests(
   pi: ExtensionAPI,
+  snapshot: WorktreeSnapshot | undefined,
   opts: { force?: boolean } = {},
 ): Promise<PullRequestIndex | undefined> {
-  const snapshot = worktrees.get();
   if (snapshot === undefined) return undefined;
   const prs = await refreshIndex(pi, snapshot.commonDir, opts);
   if (prs === undefined) return undefined;
-
-  const ahead = new Map<number, number>();
-  await Promise.all(
-    snapshot.entries.map(async (entry) => {
-      if (entry.branch === undefined) return;
-      const pr = pullRequestFor(prs, entry.branch);
-      if (pr === undefined) return;
-      // The common case needs no process at all: the checkout is on the very
-      // commit the pull request points at.
-      ahead.set(
-        pr.number,
-        entry.head === pr.headOid
-          ? 0
-          : await countAhead(pi, entry.path, pr.headOid),
-      );
-    }),
-  );
-  return { prs, ahead };
+  return { prs, ahead: await aheadOfPullRequests(pi, snapshot, prs) };
 }
 
 /**

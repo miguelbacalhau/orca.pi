@@ -4,7 +4,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { PullRequestContextProvider } from "../../core/github/api.ts";
+import type { PullRequestContextProvider } from "../../session/github/api.ts";
 import { type Report, renderRunReport, reportSchema } from "./controller.ts";
 import { readJson, repository, runEntries } from "./store.ts";
 
