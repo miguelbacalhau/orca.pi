@@ -28,7 +28,7 @@ import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
-import { spawnOptions } from "../agents/api.ts";
+import { spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
 import { type PullRequestContext, pullRequestContext } from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
@@ -586,12 +586,13 @@ async function runCreate(
   );
   const handle = spawnAgent(spawnOptions(ctx), prDrafterAgent, {
     prompt: prDraftPrompt(base, branch, context),
+    reportsFailure: true,
     outputSchema: pullRequestDraftSchema,
   });
   const result = await handle.wait();
   if (result.status !== "completed") {
     throw new Error(
-      `pr-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}`,
+      `pr-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}\n${TRANSCRIPT_HINT}`,
     );
   }
   const title = result.value.title.trim();

@@ -249,6 +249,7 @@ export function runSubagent(
     model: meta.model,
     cwd: childCwd,
     ...(meta.workflow === undefined ? {} : { workflow: meta.workflow }),
+    ...(opts.reportsFailure ? { reportsFailure: true } : {}),
     status: "running",
     startedAt: Date.now(),
     transcript: live.transcript,

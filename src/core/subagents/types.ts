@@ -37,6 +37,11 @@ export interface SpawnOptions {
   approve?: boolean;
   model?: string;
   thinking?: ThinkingLevel;
+  /**
+   * The spawner tells the user itself when the child fails, so a session's
+   * failure watch leaves this one to it.
+   */
+  reportsFailure?: boolean;
 }
 
 /** Outcome of a spawn, as resolved by `SubagentHandle.wait()`. */

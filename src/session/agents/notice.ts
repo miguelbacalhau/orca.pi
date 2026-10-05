@@ -25,12 +25,17 @@ export function elapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+/** Where a failed agent's transcript is, as every failure report says it. */
+export const TRANSCRIPT_HINT =
+  "Its transcript is in the agents mode: press a in normal mode";
+
 /**
  * Says in the chat when one of `sessionId`'s subagents fails, pointing at
  * the agents mode, where its transcript is. A workflow's agents are left to
- * the workflow, which reports its run's outcome itself and may retry them;
- * failures already settled when the watch starts were an earlier instance's
- * to report. Returns the unsubscribe.
+ * the workflow, which reports its run's outcome itself and may retry them,
+ * and an agent spawned with `reportsFailure` to its spawner; failures
+ * already settled when the watch starts were an earlier instance's to
+ * report. Returns the unsubscribe.
  */
 export function watchFailures(
   pi: ExtensionAPI,
@@ -45,13 +50,18 @@ export function watchFailures(
   );
   return source.subscribe(sessionId, () => {
     for (const agent of source.liveAgents(sessionId)) {
-      if (agent.status !== "failed" || agent.workflow || told.has(agent.id))
+      if (
+        agent.status !== "failed" ||
+        agent.workflow ||
+        agent.reportsFailure ||
+        told.has(agent.id)
+      )
         continue;
       told.add(agent.id);
       announce(
         pi,
         AGENTS_NOTICE,
-        `${agent.name} failed after ${elapsed((agent.endedAt ?? agent.startedAt) - agent.startedAt)}\nIts transcript is in the agents mode: press a in normal mode`,
+        `${agent.name} failed after ${elapsed((agent.endedAt ?? agent.startedAt) - agent.startedAt)}\n${TRANSCRIPT_HINT}`,
         "error",
       );
     }

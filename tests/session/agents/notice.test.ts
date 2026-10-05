@@ -28,13 +28,14 @@ describe("watchFailures", () => {
     });
   });
 
-  it("leaves a workflow's agents, other outcomes, and other sessions alone", () => {
+  it("leaves a workflow's agents, self-reporting spawns, other outcomes, and other sessions alone", () => {
     const { source, appendEntry } = watched();
     source.agents.push(
       liveAgent("stage", {
         status: "failed",
         workflow: { runId: "r1", phase: "implement" },
       }),
+      liveAgent("drafter", { status: "failed", reportsFailure: true }),
       liveAgent("done", { status: "completed" }),
       liveAgent("stopped", { status: "aborted" }),
       liveAgent("elsewhere", { status: "failed", sessionId: "s2" }),

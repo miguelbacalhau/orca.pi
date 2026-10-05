@@ -975,6 +975,12 @@ describe("runSubagent live transcript", () => {
       model: "p/m",
       status: "running",
     });
+    expect(live(handle.id).reportsFailure).toBeUndefined();
+  });
+
+  it("marks an agent whose spawner reports its failure itself", () => {
+    const { handle } = run({ opts: { reportsFailure: true } });
+    expect(live(handle.id).reportsFailure).toBe(true);
   });
 
   it("writes the same .txt trace as the transcriber alone, and keeps the live one", async () => {

@@ -47,7 +47,7 @@ import {
   type WorktreeEntry,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
-import { spawnOptions } from "../agents/api.ts";
+import { spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
 import { announceWorktreeAdded, worktreeNotice } from "./notice.ts";
 import { removeSessionDir } from "./session.ts";
 import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
@@ -642,12 +642,13 @@ export async function runCommitCommand(
     ctx.ui.notify("Drafting a commit message…", "info");
     const handle = spawnAgent(spawnOptions(ctx), commitDrafter, {
       prompt: commitDraftPrompt(staged),
+      reportsFailure: true,
       outputSchema: commitMessageSchema,
     });
     const result = await handle.wait();
     if (result.status !== "completed") {
       throw new Error(
-        `commit-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}`,
+        `commit-drafter ${result.status}${result.errorMessage === undefined ? "" : `: ${result.errorMessage}`}\n${TRANSCRIPT_HINT}`,
       );
     }
     message = result.value.message.trim();

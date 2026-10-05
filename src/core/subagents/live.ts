@@ -22,6 +22,8 @@ export interface LiveAgent {
   readonly model: string | null;
   readonly cwd: string;
   readonly workflow?: SpawnAttribution;
+  /** Its spawner reports a failure itself (`SpawnOptions.reportsFailure`). */
+  readonly reportsFailure?: boolean;
   status: "running" | "completed" | "failed" | "aborted";
   abortReason?: "owner";
   readonly startedAt: number;
