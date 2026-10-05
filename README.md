@@ -245,8 +245,8 @@ with `"theme": "onedark"`.
 
 Both themes also define `modeInsert`, `modeCmd`, `modeGit`, `modeOrca`, `modeAgents`, and
 `modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
-cyan, orange, purple, pink, and yellow; normal mode is green and shell mode takes pi's own
-`bashMode`. None of them borrows the accent, success, or error color, so a mode never reads as
+cyan, orange, purple, pink, and yellow; normal mode is green and shell mode is yellow, pi's
+`warning`. None of them borrows the accent, success, or error color, so a mode never reads as
 a status. No ANSI slot is orange or pink, so `terminal`'s `modeGit` and `modeAgents` are the
 fixed 256-color indices 208 and 211 (`onedark` uses the same pink, `#ff87af`), its only colors
 that do not follow the terminal's palette. The same keys color each mode's chip in the chat,

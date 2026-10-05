@@ -258,8 +258,9 @@ export function createShellMode(): ModeDefinition {
   return createLineMode({
     name: "sh",
     entryKey: "!",
-    // Pi's own color for its bash line, which this mode runs.
-    color: "bashMode",
+    // Yellow: pi's `bashMode` is green in this package's themes, the color
+    // of normal mode and of a finished run.
+    color: "warning",
     prefix: "!",
   });
 }
