@@ -260,10 +260,10 @@ describe("provisioningLine", () => {
       }),
     ).toBe("Provisioning: current (verified 2026-09-24)");
     expect(provisioningLine({ state: "absent" })).toMatch(
-      /^⚠ Provisioning: absent — worktrees get tracked files only\. Run \/orca doctor\.$/,
+      /^! Provisioning: absent — worktrees get tracked files only\. Run \/orca doctor\.$/,
     );
     expect(provisioningLine({ state: "unstamped", lines: 2 })).toMatch(
-      /^⚠ Provisioning: unstamped/,
+      /^! Provisioning: unstamped/,
     );
     expect(
       provisioningLine({

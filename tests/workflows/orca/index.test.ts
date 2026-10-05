@@ -519,7 +519,7 @@ describe("Orca commands and conversation tools", () => {
       selectRun(h.repo, h.manifest.id);
       await h.orca("status");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("Orca interrupted · Setup"),
+        expect.stringContaining("■ interrupted · setup"),
         "info",
       );
       pending(h);
@@ -528,9 +528,9 @@ describe("Orca commands and conversation tools", () => {
         (h.ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0],
       );
       expect(said).toContain(content.title);
-      expect(said).toContain("Orca needs your input · Setup");
+      expect(said).toContain("! needs input · setup");
       expect(said).toContain("R1: Missing coverage");
-      expect(said).toContain("spec-0 · Specification · 0 investigations saved");
+      expect(said).toContain("spec-0 · spec · 0 investigations saved");
       expect(fs.existsSync(path.join(h.manifest.directory, "report.md"))).toBe(
         false,
       );
@@ -703,7 +703,7 @@ describe("Orca commands and conversation tools", () => {
         expect(launched.status).toBe(success ? "started" : "created");
         // A missing .orca/setup warns in the summary but does not block.
         expect(shown).toContain(
-          "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
+          "! Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
         );
         const active = activeRun(h.repo);
         expect(active?.id).toBe(launched.runId);

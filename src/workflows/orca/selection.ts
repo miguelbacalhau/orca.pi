@@ -1,6 +1,7 @@
 import type { PickItem } from "../../core/picker/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import type { Brief } from "./contracts.ts";
+import { phaseName, statusText } from "./status.ts";
 import {
   type BrokenRecord,
   legacyLocks,
@@ -145,7 +146,7 @@ export function runChoices(
     ...runs.map(({ manifest, state }) => ({
       value: manifest.id,
       label: `${manifest.id === activeId ? "● " : ""}${manifest.brief.content.title}${runs.filter((run) => run.manifest.brief.content.title === manifest.brief.content.title).length > 1 ? ` [${manifest.id.slice(-8)}]` : ""}`,
-      description: `${(state.outcome as { status?: string } | undefined)?.status ?? state.status} · ${state.phase}`,
+      description: `${statusText(state)} · ${phaseName(state.phase)}`,
     })),
     ...broken.map((entry) => ({
       value: `${BROKEN}${entry.key}`,

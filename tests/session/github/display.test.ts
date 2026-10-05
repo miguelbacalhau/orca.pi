@@ -44,6 +44,6 @@ describe("checkGlyph", () => {
       ["passing", "failing", "pending", "none"].map((c) =>
         checkGlyph(c as never),
       ),
-    ).toEqual(["✓", "✗", "●", " "]);
+    ).toEqual(["✓", "✕", "●", " "]);
   });
 });

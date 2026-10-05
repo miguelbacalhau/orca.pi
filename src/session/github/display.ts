@@ -24,7 +24,7 @@ export function checkGlyph(checks: CheckRollup): string {
     case "passing":
       return "✓";
     case "failing":
-      return "✗";
+      return "✕";
     case "pending":
       return "●";
     case "none":

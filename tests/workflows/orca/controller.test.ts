@@ -200,10 +200,10 @@ describe("feature controller with real Git and deterministic stage agents", () =
     contract.items.pop();
     contract.requirements.pop();
     const { controller } = await complete(f, fakeAgent(contract));
-    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs you");
+    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs input");
 
     controller.settleIndicator();
-    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs you");
+    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs input");
 
     for (const request of view(f.manifest).resolutions)
       event(f.manifest.directory, "resolution-provided", {
@@ -1084,7 +1084,7 @@ describe("footer indicator", () => {
         }),
         0,
       ),
-    ).toBe("⠋ orca build 1/2");
+    ).toBe("⠋ orca implement 1/2");
     expect(
       runIndicator(
         state({
@@ -1094,9 +1094,9 @@ describe("footer indicator", () => {
         }),
         0,
       ),
-    ).toBe("! orca needs you");
+    ).toBe("! orca needs input");
     expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
-      "✕ orca cancelling",
+      "■ orca cancelling",
     );
   });
 });

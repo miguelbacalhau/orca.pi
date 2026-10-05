@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   eventDetail,
   type PanelView,
+  panelStatus,
   renderEvents,
   renderOverview,
   renderTranscript,
-  statusWord,
 } from "../../../src/modes/orca/panel.ts";
 import {
   agent,
@@ -74,8 +74,12 @@ describe("orca sections", () => {
     // The agents box takes every row that is left.
     expect(lines.at(-1)).toMatch(/^└─+┘$/);
     const text = lines.join("\n");
-    expect(text).toContain(
-      "Two files  ·  456789ab  ·  running  ·  Implementation",
+    expect(text).toMatch(
+      /Two files {2}· {2}456789ab {2}· {2}. running {2}· {2}implement/,
+    );
+    expect(fg).toHaveBeenCalledWith(
+      "accent",
+      expect.stringMatching(/^. running$/),
     );
     expect(text).toContain("target feature/two-files  ·  base 0b1a40e");
     expect(text).toContain("worktree /r/orca-two-files");
@@ -92,14 +96,14 @@ describe("orca sections", () => {
     );
     expect(text).toContain("W2  planned    Write the second file  ← W1");
     expect(text).toContain(
-      "implement  running    3m12s  fake/coder  Implementation",
+      "implement  running    3m12s  fake/coder  implement",
     );
-    expect(text).toContain("plan       completed  45s    fake/model  Planning");
+    expect(text).toContain("plan       completed  45s    fake/model  plan");
     for (const title of ["Run", "Work items", "Agents"]) {
       expect(fg).toHaveBeenCalledWith("mdHeading", ` ${title} `);
     }
-    expect(fg).toHaveBeenCalledWith("success", "running");
-    expect(fg).toHaveBeenCalledWith("success", "3m12s");
+    expect(fg).toHaveBeenCalledWith("accent", "running");
+    expect(fg).toHaveBeenCalledWith("accent", "3m12s");
     expect(fg).toHaveBeenCalledWith("dim", "completed");
     expect(text).not.toContain("›");
     expect(inverse).not.toHaveBeenCalled();
@@ -198,7 +202,7 @@ describe("orca sections", () => {
     ).join("\n");
     expect(text).toContain("implement  stale      3m12s");
     expect(fg).toHaveBeenCalledWith("warning", "stale");
-    expect(fg).toHaveBeenCalledWith("error", "interrupted");
+    expect(fg).toHaveBeenCalledWith("warning", "■ interrupted");
   });
 
   it("puts running agents first and windows the list around the cursor", () => {
@@ -513,15 +517,16 @@ describe("orca sections", () => {
   });
 });
 
-describe("status words", () => {
-  it("names a finished run by its outcome", () => {
-    expect(
-      statusWord(
-        state({ status: "finished", outcome: { status: "complete" } }),
-      ),
-    ).toEqual(["complete", "success"]);
-    expect(
-      statusWord(state({ status: "finished", outcome: { status: "blocked" } })),
-    ).toEqual(["blocked", "error"]);
+describe("run status", () => {
+  it("draws the status table's symbol and word, the spinner turning with the clock", () => {
+    const done = state({ status: "finished", outcome: { status: "complete" } });
+    expect(panelStatus(done, overview)).toMatchObject({
+      symbol: "✓",
+      word: "done",
+      color: "success",
+    });
+    const running = state({ status: "running-recently-observed" });
+    expect(panelStatus(running, { ...overview, now: 0 }).symbol).toBe("⠋");
+    expect(panelStatus(running, { ...overview, now: 250 }).symbol).toBe("⠙");
   });
 });

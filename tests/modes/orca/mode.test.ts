@@ -625,7 +625,7 @@ describe("live updates", () => {
     await t.enter();
     t.listAgents.mockClear();
     t.publish([state({ phase: "Verification" })]);
-    expect(t.render()).toContain("Verification");
+    expect(t.render()).toContain("running  ·  verify");
     expect(t.listAgents).toHaveBeenCalledExactlyOnceWith(
       `/r/.orca/pi/runs/${RUN_ID}/agents`,
     );
@@ -634,8 +634,8 @@ describe("live updates", () => {
     t.publish([]);
     expect(t.readPanel).toHaveBeenCalledTimes(2);
     await flush();
-    expect(t.render()).toContain("Implementation");
-    expect(t.render()).not.toContain("Setup");
+    expect(t.render()).toContain("running  ·  implement");
+    expect(t.render()).not.toContain("·  setup");
     t.publish([state({ status: "owned-or-uncertain" })]);
     expect(t.render()).toContain("stale      3m12s");
     expect(t.render()).toContain("unobserved");
@@ -818,7 +818,7 @@ describe("empty state and lifecycle", () => {
     t.replaceHost();
     t.publish([state({ phase: "Verification" })]);
     expect(t.render()).toBe("loading…");
-    expect(before).toContain("Implementation");
+    expect(before).toContain("running  ·  implement");
   });
 });
 

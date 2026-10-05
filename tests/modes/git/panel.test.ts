@@ -330,9 +330,9 @@ describe("the Pull requests box", () => {
     };
     const seven = row({ ...overview, prs }, "#7");
     const other = row({ ...overview, prs }, "#128");
-    expect(seven).toContain("#7    ✗  approved  fix/y");
+    expect(seven).toContain("#7    ✕  approved  fix/y");
     expect(other).toContain("#128  ✓  approved  feature/x");
-    expect(seven.indexOf("✗")).toBe(other.indexOf("✓"));
+    expect(seven.indexOf("✕")).toBe(other.indexOf("✓"));
     // Narrower, only the branch is clipped.
     expect(row({ ...overview, prs: index() }, "#128", 70)).toContain(
       "#128  ✓  approved  feature",

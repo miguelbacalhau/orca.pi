@@ -76,9 +76,10 @@ describe("single-line footer", () => {
     expect(narrow).not.toContain("↑");
 
     // Extension statuses outlast the session name and usage.
-    f.data.getExtensionStatuses = () => new Map([["orca", "⠋ orca build 1/2"]]);
-    const text = stripTerminalSequences(footer.render(52)[0] ?? "");
-    expect(text).toContain("orca · main · ⠋ orca build 1/2");
+    f.data.getExtensionStatuses = () =>
+      new Map([["orca", "⠋ orca implement 1/2"]]);
+    const text = stripTerminalSequences(footer.render(56)[0] ?? "");
+    expect(text).toContain("orca · main · ⠋ orca implement 1/2");
     expect(text).not.toContain("Session name");
     expect(text).not.toContain("↑");
     expect(text).toContain("test-model · high");

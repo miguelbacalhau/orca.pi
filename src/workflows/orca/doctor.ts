@@ -252,11 +252,11 @@ export function provisioningLine(status: SetupStatus): string {
     case "current":
       return `Provisioning: current (verified ${status.header.verified?.split(" ")[0] ?? "-"})`;
     case "absent":
-      return "⚠ Provisioning: absent — worktrees get tracked files only. Run /orca doctor.";
+      return "! Provisioning: absent — worktrees get tracked files only. Run /orca doctor.";
     case "unstamped":
-      return "⚠ Provisioning: unstamped — .orca/setup runs, but nothing checks it against the repository. Run /orca doctor.";
+      return "! Provisioning: unstamped — .orca/setup runs, but nothing checks it against the repository. Run /orca doctor.";
     case "drifted":
-      return `⚠ Provisioning: drifted — changed since .orca/setup was derived: ${status.changed.join(", ") || "its sources"}. Run /orca doctor.`;
+      return `! Provisioning: drifted — changed since .orca/setup was derived: ${status.changed.join(", ") || "its sources"}. Run /orca doctor.`;
   }
 }
 
@@ -269,7 +269,7 @@ export async function provisioningSummary(
   try {
     return provisioningLine(await setupStatus(exec, root, trunk));
   } catch (error) {
-    return `⚠ Provisioning: unknown — ${errorMessage(error)}`;
+    return `! Provisioning: unknown — ${errorMessage(error)}`;
   }
 }
 

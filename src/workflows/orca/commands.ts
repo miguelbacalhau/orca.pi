@@ -39,6 +39,7 @@ import {
   selectPreparation,
   selectRun,
 } from "./selection.ts";
+import { phaseName, statusText } from "./status.ts";
 import {
   archived,
   archiveRun,
@@ -146,21 +147,16 @@ async function takeOverLegacyLocks(
 
 /** One line per fact the `orca_run` tool's `status` action summarizes. */
 export function runSummary(run: ReturnType<typeof view>): string {
-  const outcome = run.outcome as { status?: string } | undefined;
-  const statuses: Record<string, string> = {
-    finished: `Orca ${outcome?.status ?? "finished"}`,
-    "awaiting-resolution": "Orca needs your input",
-    "running-recently-observed": "Orca running",
-    "owned-or-uncertain": `Orca owner unobserved: ${run.lock.reason}${run.lock.verdict === "legacy" ? "; take it over from /orca list" : ""}`,
-    interrupted: "Orca interrupted",
-  };
   const cancellation: Record<string, string> = {
     requested: "Cancellation requested; awaiting acknowledgment and drain",
     cancelling: "Cancelling; waiting for work to drain",
     drained: "Work drained",
   };
   return [
-    `${statuses[run.status]} · ${run.phase}`,
+    `${statusText(run)} · ${phaseName(run.phase)}`,
+    run.status === "owned-or-uncertain"
+      ? `Owner unobserved: ${run.lock.reason}${run.lock.verdict === "legacy" ? "; take it over from /orca list" : ""}`
+      : "",
     cancellation[run.cancellation],
     ...run.resolutions.map((resolution) => resolution.reason),
   ]
@@ -374,7 +370,7 @@ export function createOrcaCommand(
               runSummary(state),
               ...pending.map(
                 (resolution) =>
-                  `${resolution.id} · ${resolution.phase} · ${resolution.investigations.length} investigation${resolution.investigations.length === 1 ? "" : "s"} saved`,
+                  `${resolution.id} · ${phaseName(resolution.phase)} · ${resolution.investigations.length} investigation${resolution.investigations.length === 1 ? "" : "s"} saved`,
               ),
             ].join("\n"),
             "info",
@@ -402,7 +398,7 @@ export function createOrcaCommand(
             !olderSpecBlock
           ) {
             ctx.ui.notify(
-              `Orca ${state.status} · ${state.phase}. No eligible escalation. ${state.status === "finished" ? "Retry of terminal implementation, integration, or verification outcomes is unsupported; inspect the report." : "Ask for status, cancellation, or continuation of a drained interruption in this conversation."}`,
+              `${statusText(state)} · ${phaseName(state.phase)}. No eligible escalation. ${state.status === "finished" ? "Retry of terminal implementation, integration, or verification outcomes is unsupported; inspect the report." : "Ask for status, cancellation, or continuation of a drained interruption in this conversation."}`,
               "info",
             );
             return;

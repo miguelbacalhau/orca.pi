@@ -56,11 +56,11 @@ export {
   liveness,
   orderedAgents,
   type PanelView,
+  panelStatus,
   renderEvents,
   renderOverview,
   renderTranscript,
   runTotal,
-  statusWord,
 } from "./panel.ts";
 
 /** One run's projection, as `view()` builds it and the `progress` store carries it. */

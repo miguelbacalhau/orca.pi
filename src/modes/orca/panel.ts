@@ -20,7 +20,12 @@ import {
 } from "../../core/subagents/api.ts";
 import { type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
-import { ORCA } from "../../workflows/orca/api.ts";
+import {
+  ORCA,
+  phaseName,
+  type RunStatus,
+  runStatus,
+} from "../../workflows/orca/api.ts";
 import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
 /**
@@ -76,23 +81,9 @@ export function orderedAgents(
   ];
 }
 
-/** The status word and its color: what the footer says, in one word. */
-export function statusWord(state: RunState): [string, ThemeColor] {
-  const outcome = (state.outcome as { status?: string } | undefined)?.status;
-  switch (state.status) {
-    case "finished":
-      return outcome === "blocked"
-        ? ["blocked", "error"]
-        : [outcome ?? "finished", "success"];
-    case "awaiting-resolution":
-      return ["needs input", "warning"];
-    case "running-recently-observed":
-      return ["running", "success"];
-    case "owned-or-uncertain":
-      return ["unobserved", "warning"];
-    default:
-      return ["interrupted", "error"];
-  }
+/** `state`'s row of Orca's status table, its spinner turning with the clock. */
+export function panelStatus(state: RunState, view: PanelView): RunStatus {
+  return runStatus(state, Math.floor(view.now / 250));
 }
 
 function stageColor(stage: string, theme: Theme): ThemeColor {
@@ -162,14 +153,14 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
 /** Identity, status, target, worktree, spend, and the launch options. */
 function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   const { manifest, state } = run;
-  const [word, color] = statusWord(state);
+  const status = panelStatus(state, view);
   const dot = theme.fg("dim", "  ·  ");
   const rows = [
     [
       theme.fg("text", manifest.brief.content.title),
       theme.fg("dim", manifest.id.slice(-8)),
-      theme.fg(color, word),
-      theme.fg(accent(theme), state.phase),
+      theme.fg(status.color, `${status.symbol} ${status.word}`),
+      theme.fg(accent(theme), phaseName(state.phase)),
     ].join(dot),
   ];
   const cancellation: Record<string, string> = {
@@ -177,7 +168,8 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
     cancelling: "cancelling",
     drained: "drained",
   };
-  if (state.cancellation in cancellation) {
+  // The status already says a cancellation the run is still draining.
+  if (status.kind !== "cancelling" && state.cancellation in cancellation) {
     rows.push(theme.fg("warning", cancellation[state.cancellation]));
   }
   for (const resolution of state.resolutions) {
@@ -268,7 +260,7 @@ function agentRows(
   }
   const focused = view.focus === "agents";
   const colors: Record<Liveness, ThemeColor> = {
-    running: "success",
+    running: "accent",
     stale: "warning",
     completed: "dim",
     failed: "error",
@@ -291,7 +283,10 @@ function agentRows(
           ? ""
           : theme.fg(colors[live], elapsed(ended - started)),
         theme.fg("dim", agent.model ?? ""),
-        theme.fg("dim", agent.workflow?.phase ?? ""),
+        theme.fg(
+          "dim",
+          agent.workflow === undefined ? "" : phaseName(agent.workflow.phase),
+        ),
         theme.fg("dim", usageCell(agentUsage(agent, view))),
       ];
     }),

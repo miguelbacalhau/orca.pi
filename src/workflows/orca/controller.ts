@@ -59,6 +59,7 @@ import {
 } from "./resolution.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
+import { noticeLevel, phaseName, runStatus, statusRow } from "./status.ts";
 import {
   acquireRunOwner,
   archived,
@@ -166,28 +167,22 @@ export function runUsage(manifest: Manifest): UsageSummary {
 export function renderRunReport(manifest: Manifest, report: Report): string {
   return renderReport(report, runUsage(manifest));
 }
-const phaseLabels: Record<string, string> = {
-  Preflight: "preflight",
-  Specification: "spec",
-  Planning: "plan",
-  Implementation: "build",
-  Verification: "verify",
-};
-const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 /** The footer's short indicator for the run this session is executing. */
 export function runIndicator(
   state: ReturnType<typeof view>,
   frame: number,
 ): string {
-  if (state.resolutions.length) return "! orca needs you";
-  if (state.cancellation === "cancelling" || state.cancellation === "requested")
-    return "✕ orca cancelling";
-  const label = phaseLabels[state.phase] ?? state.phase.toLowerCase();
+  const row = state.resolutions.length
+    ? statusRow("needs-input")
+    : state.cancellation === "cancelling" || state.cancellation === "requested"
+      ? statusRow("cancelling")
+      : undefined;
+  if (row !== undefined) return `${row.symbol} orca ${row.word}`;
   const progress =
     state.phase === "Implementation" && state.items.length
       ? ` ${state.items.filter((item) => item.stage === "succeeded").length}/${state.items.length}`
       : "";
-  return `${spinner[frame % spinner.length]} orca ${label}${progress}`;
+  return `${statusRow("running", frame).symbol} orca ${phaseName(state.phase)}${progress}`;
 }
 function saveReport(manifest: Manifest, report: Report): void {
   writeJson(path.join(manifest.directory, "report.json"), report);
@@ -970,7 +965,7 @@ export class OrcaController {
     readonly deps: ControllerDeps = {},
   ) {}
   /**
-   * Clears the footer's `! orca needs you` once its run no longer waits on
+   * Clears the footer's `! orca needs input` once its run no longer waits on
    * the user, however that came about; a session's refresh calls it.
    */
   settleIndicator(): void {
@@ -1247,39 +1242,43 @@ export class OrcaController {
           const branch = manifest.targetRef.replace(/^refs\/heads\//, "");
           const report = `${manifest.directory}/report.md`;
           const resume = `Select ${manifest.id} with /orca list and ask to continue`;
-          if (result.status === "completed")
+          if (result.status === "completed") {
+            const status = runStatus(view(manifest));
             orcaNotice(
               this.pi,
               [
-                `Run ${result.value.status} · ${branch}`,
+                `Run ${status.word} · ${branch}`,
                 report,
-                result.value.status === "complete"
+                status.kind === "done"
                   ? `Check it out with /worktree add ${branch}`
                   : (result.value.blockers[0]?.split("\n")[0].slice(0, 240) ??
                     "Inspect the report for unmet requirements"),
               ].join("\n"),
-              result.value.status === "complete" ? "success" : "warning",
+              noticeLevel(status),
             );
-          else if (pending.length)
+          } else if (pending.length) {
+            const status = statusRow("needs-input");
             orcaNotice(
               this.pi,
               [
-                `Run needs your resolution · ${branch}`,
+                `Run ${status.word} · ${branch}`,
                 ...pending.map(
-                  (request) => `${request.phase}: ${request.reason}`,
+                  (request) => `${phaseName(request.phase)}: ${request.reason}`,
                 ),
                 `Select ${manifest.id} with /orca list, then use /orca retry`,
               ].join("\n"),
-              "warning",
+              noticeLevel(status),
             );
-          else
+          } else {
+            const status = statusRow("interrupted");
             orcaNotice(
               this.pi,
               recovery
-                ? `Run interrupted · ${branch}\n${recovery}\n${resume}`
-                : `Run interrupted · ${branch}\n${resume}`,
-              recovery ? "warning" : "info",
+                ? `Run ${status.word} · ${branch}\n${recovery}\n${resume}`
+                : `Run ${status.word} · ${branch}\n${resume}`,
+              noticeLevel(status),
             );
+          }
         } catch {
           /* observer only */
         }

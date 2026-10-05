@@ -22,6 +22,14 @@ export {
 export const progress = readonly(runProgress);
 export { ORCA } from "./notice.ts";
 export { activeRun, runChoices } from "./selection.ts";
+export {
+  phaseName,
+  type RunStatus,
+  type RunStatusKind,
+  runStatus,
+  statusRow,
+  statusText,
+} from "./status.ts";
 export type {
   BrokenRecord,
   Manifest,

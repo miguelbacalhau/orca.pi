@@ -135,8 +135,8 @@ describe("session selection and archive", () => {
     ]);
     expect(choices[0]?.label).toContain(other.id.slice(-8));
     expect(choices[1]?.label).toContain("● ");
-    expect(choices[1]?.description).toContain("complete");
-    expect(choices[0]?.description).toContain("awaiting-resolution");
+    expect(choices[1]?.description).toBe("✓ done · setup");
+    expect(choices[0]?.description).toBe("! needs input · setup");
     archiveRun(other);
     expect(runChoices(f.repo).map((item) => item.value)).toEqual([
       f.manifest.id,
