@@ -128,7 +128,13 @@ async function gitLog(pi: ExtensionAPI, cwd: string): Promise<string[]> {
     { cwd },
   );
   if (head.code === 0) {
-    return gitLines(pi, cwd, ["log", "--oneline", `-${LOG_DEPTH}`]);
+    // A user's `color.ui=always` would otherwise color the subjects.
+    return gitLines(pi, cwd, [
+      "log",
+      "--oneline",
+      "--no-color",
+      `-${LOG_DEPTH}`,
+    ]);
   }
   if (head.code === 1) {
     const branch = await pi.exec("git", ["symbolic-ref", "--quiet", "HEAD"], {

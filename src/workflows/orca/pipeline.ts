@@ -353,7 +353,7 @@ export async function reviewAndCommit(
     const checks = snapshot.checks;
     const diff = recorded
       ? ""
-      : await runtime.git.run(["diff", "--cached", parent], cwd);
+      : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review = recorded

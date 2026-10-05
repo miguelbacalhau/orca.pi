@@ -43,6 +43,18 @@ describe("git panel reader", () => {
     expect(feature.log[0]).toContain("feat: add feature file");
   });
 
+  it("reads the log without colors, whatever the user's color.ui says", async () => {
+    git(repo.commonDir, "config", "color.ui", "always");
+    try {
+      const panel = await readPanel(pi, repo.main);
+      expect(panel.log.length).toBeGreaterThan(0);
+      for (const line of [...panel.log, ...panel.status])
+        expect(line).not.toContain("\x1b");
+    } finally {
+      git(repo.commonDir, "config", "--unset", "color.ui");
+    }
+  });
+
   it("preserves status on an unborn branch and returns an empty log", async () => {
     const unborn = path.join(repo.root, "unborn");
     git(
