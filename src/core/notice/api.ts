@@ -11,6 +11,15 @@ import {
 import { type ModeColor, themeColor } from "../theme/api.ts";
 
 /**
+ * What a caught `error` says, for a line the user reads: an `Error`'s
+ * message without the `Error: ` its string form leads with, which pi's own
+ * error display already adds.
+ */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
  * Who speaks in the transcript: the name the chip shows uppercased, in the
  * color of the mode that owns it, so a line in the chat reads as the same
  * voice as the mode box in the editor.

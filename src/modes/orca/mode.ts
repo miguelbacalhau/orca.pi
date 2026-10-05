@@ -12,6 +12,7 @@ import {
   type Screen,
   type ScreenStack,
 } from "../../core/modal/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import {
   type AgentMetadata,
@@ -211,8 +212,7 @@ export async function readPanel(
     try {
       run.worktree = runWorktree(manifest, snapshot)?.path;
     } catch (error) {
-      run.worktreeProblem =
-        error instanceof Error ? error.message : String(error);
+      run.worktreeProblem = errorMessage(error);
     }
   }
   return { run, runs: [] };
@@ -543,7 +543,7 @@ export function createOrcaMode(
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
-        mode.ctx.ui.notify(String(error), "error");
+        mode.ctx.ui.notify(errorMessage(error), "error");
         mode.switchTo("normal");
       });
   };

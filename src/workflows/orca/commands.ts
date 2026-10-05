@@ -11,6 +11,7 @@ import {
 } from "../../core/command/api.ts";
 import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import { refreshWorktrees, setDefault } from "../../session/worktrees/api.ts";
 import { approveDocument } from "./approval.ts";
@@ -130,7 +131,7 @@ async function takeOverLegacyLocks(
     try {
       if (takeOverLegacy(lock.directory)) moved.push(lock.directory);
     } catch (error) {
-      failed.push(`${lock.directory}: ${String(error)}`);
+      failed.push(`${lock.directory}: ${errorMessage(error)}`);
     }
   }
   orcaNotice(
@@ -418,7 +419,7 @@ export function createOrcaCommand(
             } else discussResolution(ctx, repo);
           } catch (error) {
             ctx.ui.notify(
-              `Orca retry could not start: ${String(error)}`,
+              `Orca retry could not start: ${errorMessage(error)}`,
               "error",
             );
           }

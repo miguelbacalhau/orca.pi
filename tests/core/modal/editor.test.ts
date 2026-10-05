@@ -1481,10 +1481,8 @@ describe("submit on the mode context", () => {
     send(editor, "f");
 
     expect(() => context().submit("/reload")).not.toThrow();
-    expect(notify).toHaveBeenCalledWith(
-      expect.stringContaining("boom"),
-      "error",
-    );
+    // Bare: pi's error display adds the `Error: ` itself.
+    expect(notify).toHaveBeenCalledWith("boom", "error");
   });
 
   it("reports when pi has installed no handler", () => {

@@ -13,6 +13,7 @@ import {
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import { confirm } from "../../core/modal/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import {
   countSecrets,
   installSetup,
@@ -268,7 +269,7 @@ export async function provisioningSummary(
   try {
     return provisioningLine(await setupStatus(exec, root, trunk));
   } catch (error) {
-    return `⚠ Provisioning: unknown — ${String(error)}`;
+    return `⚠ Provisioning: unknown — ${errorMessage(error)}`;
   }
 }
 

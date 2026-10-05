@@ -7,6 +7,7 @@ import type {
 import { type Static, Type } from "typebox";
 import { ManualRecovery, readDurableLines } from "../../core/execution/api.ts";
 import { fileIntegrationStore } from "../../core/integration/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { runGraph } from "../../core/scheduler/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import {
@@ -922,7 +923,7 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
           error instanceof ResolutionPending
         )
           throw error;
-        report.blockers.push(String(error));
+        report.blockers.push(errorMessage(error));
         report.commit = await runtime.git
           .resolve(manifest.targetRef)
           .catch(() => manifest.baseCommit);
@@ -1279,7 +1280,11 @@ export class OrcaController {
     })();
     void done.catch((error) => {
       try {
-        orcaNotice(this.pi, `Recovery required\n${String(error)}`, "error");
+        orcaNotice(
+          this.pi,
+          `Recovery required\n${errorMessage(error)}`,
+          "error",
+        );
       } catch {
         /* observer only */
       }

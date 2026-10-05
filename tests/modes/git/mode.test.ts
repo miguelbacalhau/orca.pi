@@ -324,7 +324,7 @@ describe("refresh and lifecycle", () => {
     const t = setup();
     t.readPanel.mockRejectedValue(new Error("boom"));
     await t.enter();
-    expect(t.notify).toHaveBeenCalledWith("Error: boom", "error");
+    expect(t.notify).toHaveBeenCalledWith("boom", "error");
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
   });
 });

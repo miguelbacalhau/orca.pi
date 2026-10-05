@@ -25,6 +25,7 @@ import {
   unresolvedThreads,
 } from "../../core/github/api.ts";
 import { confirm } from "../../core/modal/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import { spawnOptions } from "../agents/api.ts";
@@ -573,7 +574,7 @@ async function runCreate(
 
   const context = await pullRequestContext(ctx, branch, (error) => {
     ctx.ui.notify(
-      `Drafting without context: ${error instanceof Error ? error.message : String(error)}`,
+      `Drafting without context: ${errorMessage(error)}`,
       "warning",
     );
   });

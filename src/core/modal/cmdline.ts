@@ -6,6 +6,7 @@ import {
   matchesKey,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { errorMessage } from "../notice/api.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
 import type {
   CommandDefinition,
@@ -23,7 +24,7 @@ function isPrintable(data: string): boolean {
 
 /** Report either failure path of a fire-and-forget dispatch as a notification. */
 function reportFailure(mode: ModeContext, error: unknown): void {
-  mode.ctx.ui.notify(String(error), "error");
+  mode.ctx.ui.notify(errorMessage(error), "error");
 }
 
 /** Whether `typed` is pi's bash line rather than a command line. */

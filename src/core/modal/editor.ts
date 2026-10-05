@@ -18,6 +18,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { errorMessage } from "../notice/api.ts";
 import { themeColor } from "../theme/api.ts";
 import { attachPickHost, detachPickHost, PICK, type PickHost } from "./pick.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
@@ -547,7 +548,7 @@ class ModalEditor extends CustomEditor {
       }
     };
     const report = (error: unknown) => {
-      this.ctx.ui.notify(String(error), "error");
+      this.ctx.ui.notify(errorMessage(error), "error");
     };
     let outcome: unknown;
     try {

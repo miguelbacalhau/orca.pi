@@ -16,6 +16,7 @@ import {
   type Verb,
 } from "../../core/command/api.ts";
 import { confirm } from "../../core/modal/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { pick } from "../../core/picker/api.ts";
 import {
   provisionWarning,
@@ -501,7 +502,7 @@ const command = defineCommand<WorktreeInvocation>({
               await deleteBranch(pi, snapshot.commonDir, entry.branch);
               branchNote = ` and branch ${entry.branch}`;
             } catch (error) {
-              branchNote = `; branch ${entry.branch} kept (${String(error)})`;
+              branchNote = `; branch ${entry.branch} kept (${errorMessage(error)})`;
             }
           }
         }

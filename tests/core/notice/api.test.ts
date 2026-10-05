@@ -9,6 +9,7 @@ import {
   announce,
   ChipLines,
   chip,
+  errorMessage,
   type NoticeSource,
   registerNotices,
   renderNotice,
@@ -161,5 +162,14 @@ describe("registerNotices and announce", () => {
       expect(
         render?.(entry(data), { expanded: false }, tagged),
       ).toBeUndefined();
+  });
+});
+
+describe("errorMessage", () => {
+  it("is an Error's bare message and anything else's string form", () => {
+    expect(errorMessage(new Error("boom"))).toBe("boom");
+    expect(errorMessage(new TypeError("bad type"))).toBe("bad type");
+    expect(errorMessage("plain")).toBe("plain");
+    expect(errorMessage(42)).toBe("42");
   });
 });

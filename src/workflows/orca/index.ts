@@ -14,7 +14,12 @@ import {
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import { registerSlashAlias } from "../../core/modal/api.ts";
-import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
+import {
+  ChipLines,
+  chip,
+  errorMessage,
+  registerNotices,
+} from "../../core/notice/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
@@ -281,7 +286,7 @@ export default function orcaExtension(
     } catch (error) {
       return {
         activeRun: null,
-        problem: error instanceof Error ? error.message : String(error),
+        problem: errorMessage(error),
       };
     }
   };
@@ -621,7 +626,7 @@ export default function orcaExtension(
         detail = JSON.stringify(output);
         await git.removeWorktree(cwd);
       } catch (error) {
-        detail = `Research unavailable: ${String(error)}. Continue from intent; inspect retained snapshot ${cwd}.`;
+        detail = `Research unavailable: ${errorMessage(error)}. Continue from intent; inspect retained snapshot ${cwd}.`;
       } finally {
         scope.close();
         await scope.drain();
@@ -815,7 +820,7 @@ export default function orcaExtension(
       refreshTimer.unref();
       tick();
     } catch (error) {
-      ctx.ui.notify(`Orca context unavailable: ${String(error)}`, "info");
+      ctx.ui.notify(`Orca context unavailable: ${errorMessage(error)}`, "info");
     }
   });
   const stop = async () => {

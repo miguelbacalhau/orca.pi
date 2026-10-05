@@ -12,6 +12,7 @@ import {
   type Screen,
   type ScreenStack,
 } from "../../core/modal/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import { ensureDetail, refreshIndex } from "../../session/github/api.ts";
 import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
@@ -368,7 +369,7 @@ export function createGitMode(
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
-        mode.ctx.ui.notify(String(error), "error");
+        mode.ctx.ui.notify(errorMessage(error), "error");
         mode.switchTo("normal");
       });
   };
