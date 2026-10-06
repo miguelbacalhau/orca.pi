@@ -269,7 +269,8 @@ It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`, `mo
 `modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
 red, yellow, orange, purple, pink, and yellow; normal mode is green. The same keys color each
 mode's chip in the chat, and `modeGit` colors every branch name, in the footer, the git view,
-and the `o` view.
+and the `o` view. It also defines `cmdlineCommand`, blue, the color the `:` line draws a
+recognized command name in; under a theme without it the line falls back to pi's `accent`.
 
 Under a theme without these keys, each mode falls back to a pi key picked for its hue in pi's
 built-in themes: insert to `mdLink`, cmd to `error`, shell to `warning`, git to `syntaxString`,

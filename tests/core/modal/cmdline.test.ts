@@ -29,9 +29,39 @@ const SHIFT_TAB = "\x1b[Z";
 /** Lets every pending microtask and timer-less continuation run. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const theme = {
-  inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
-} as unknown as Theme;
+/**
+ * SGR codes per role. Each wraps text in `ESC[<n>m … ESC[39m`, which
+ * pi-tui's `visibleWidth` counts as zero columns, so width assertions hold
+ * and every assertion can name the role it expects.
+ */
+const SGR: Record<string, string> = {
+  cmdlineCommand: "34",
+  accent: "36",
+  text: "37",
+};
+
+const fg = vi.fn((color: string, text: string): string => {
+  const code = SGR[color];
+  // The real theme throws on a key it lacks; so does the stub.
+  if (code === undefined) throw new Error(`unknown theme key: ${color}`);
+  return `\x1b[${code}m${text}\x1b[39m`;
+});
+
+function stubTheme(colors: Record<string, string>): Theme {
+  return {
+    fg,
+    inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
+    colors,
+  } as unknown as Theme;
+}
+
+/** The theme the mode's own key resolves under. */
+const theme = stubTheme({ cmdlineCommand: "" });
+
+/** `text` as the stub draws a recognized command (the `cmdlineCommand` role). */
+const command = (text: string) => `\x1b[34m${text}\x1b[39m`;
+/** `text` as the stub draws everything else (the `text` role). */
+const plain = (text: string) => `\x1b[37m${text}\x1b[39m`;
 
 /** Cursor position plus the fallback cell used when the editor is unfocused. */
 const CURSOR = `${CURSOR_MARKER}\x1b[7m \x1b[27m`;
@@ -161,6 +191,7 @@ function type(
 // The registry outlives module reloads, so commands registered by one test leak
 // into the next unless the globalThis anchor itself is cleared.
 beforeEach(() => {
+  fg.mockClear();
   delete (globalThis as Record<symbol, unknown>)[
     Symbol.for("orca.pi/modal-registry")
   ];
@@ -173,15 +204,16 @@ describe("createCmdMode", () => {
 
     mode.onEnter?.(mc);
     expect(mode.render?.(80, theme)).toEqual([CURSOR]);
+    expect(fg).not.toHaveBeenCalled();
 
     type(mode, "abc", mc);
     // No `:` prefix: the text alone, then the cursor.
-    expect(mode.render?.(80, theme)).toEqual([`abc${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`${plain("abc")}${CURSOR}`]);
     // visibleWidth("abc") + 1 is exactly enough for text plus cursor.
-    expect(mode.render?.(4, theme)).toEqual([`abc${CURSOR}`]);
+    expect(mode.render?.(4, theme)).toEqual([`${plain("abc")}${CURSOR}`]);
     // One column narrower, the reserved cursor column forces head-clipping
     // even though "abc" alone would fit: the most recent input stays.
-    expect(mode.render?.(3, theme)).toEqual([`bc${CURSOR}`]);
+    expect(mode.render?.(3, theme)).toEqual([`${plain("bc")}${CURSOR}`]);
   });
 
   it.each([
@@ -208,7 +240,7 @@ describe("createCmdMode", () => {
     type(mode, typed, mc);
 
     const lines = mode.render?.(width, theme) ?? [];
-    expect(lines).toEqual([`${shown}${CURSOR}`]);
+    expect(lines).toEqual([shown === "" ? CURSOR : `${plain(shown)}${CURSOR}`]);
     expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(width);
   });
 
@@ -219,7 +251,7 @@ describe("createCmdMode", () => {
     mode.onEnter?.(mc);
     type(mode, "ab", mc);
     mode.handleInput(BACKSPACE, mc);
-    expect(mode.render?.(80, theme)).toEqual([`a${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`${plain("a")}${CURSOR}`]);
 
     mode.handleInput(BACKSPACE, mc);
     const before = mc.renders;
@@ -229,6 +261,143 @@ describe("createCmdMode", () => {
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
     expect(mc.forwarded).toEqual([]);
+  });
+});
+
+describe("cmd mode highlighting", () => {
+  /** Seed the registry with `abort` and `quit`, as the substrate does. */
+  const registerBuiltins = () => {
+    for (const builtin of builtinCommands()) registerCommand(builtin);
+  };
+
+  /** A cmd mode entered with `text` typed into it. */
+  function typedMode(text: string, provider?: AutocompleteProvider) {
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+    mode.onEnter?.(mc);
+    type(mode, text, mc);
+    return { mode, mc };
+  }
+
+  it("draws a registry command name in the command color and the rest in text", () => {
+    registerBuiltins();
+    const { mode } = typedMode("abort x");
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("abort")}${plain(" x")}${CURSOR}`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "abort");
+  });
+
+  it("draws a partial or unregistered name wholly in text", () => {
+    const partial = typedMode("abor");
+    expect(partial.mode.render?.(80, theme)).toEqual([
+      `${plain("abor")}${CURSOR}`,
+    ]);
+
+    const unregistered = typedMode("abort");
+    expect(unregistered.mode.render?.(80, theme)).toEqual([
+      `${plain("abort")}${CURSOR}`,
+    ]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
+  });
+
+  it("draws a partial registry name wholly in text", () => {
+    registerBuiltins();
+    const { mode } = typedMode("abor");
+
+    expect(mode.render?.(80, theme)).toEqual([`${plain("abor")}${CURSOR}`]);
+  });
+
+  it("styles whitespace as text, one call per maximal run", () => {
+    registerBuiltins();
+    // Dispatch trims the same line, so the highlight agrees with what Enter
+    // runs.
+    const { mode } = typedMode(" abort  x");
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${plain(" ")}${command("abort")}${plain("  x")}${CURSOR}`,
+    ]);
+  });
+
+  it("highlights the previewed name a Tab selects", async () => {
+    registerBuiltins();
+    const { mode, mc } = typedMode("", piProvider());
+    await flush();
+
+    mode.handleInput(TAB, mc);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("abort")}${plain(" ")}${CURSOR}`,
+    ]);
+  });
+
+  it("clips the plain line first, then highlights what survives", () => {
+    registerBuiltins();
+    const { mode } = typedMode("abort x");
+
+    // Budget 4 columns: the tail is `rt x`, the surviving part of `abort`.
+    const narrow = mode.render?.(5, theme) ?? [];
+    expect(narrow).toEqual([`${command("rt")}${plain(" x")}${CURSOR}`]);
+    expect(visibleWidth(narrow[0] ?? "")).toBeLessThanOrEqual(5);
+
+    // Budget 1 column: the name is clipped away entirely, so nothing is
+    // drawn in the command color.
+    fg.mockClear();
+    const narrowest = mode.render?.(2, theme) ?? [];
+    expect(narrowest).toEqual([`${plain("x")}${CURSOR}`]);
+    expect(visibleWidth(narrowest[0] ?? "")).toBeLessThanOrEqual(2);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
+  });
+
+  it("falls back to pi's accent under a theme without the key", () => {
+    registerBuiltins();
+    const { mode } = typedMode("abort x");
+
+    expect(mode.render?.(80, stubTheme({}))).toEqual([
+      `\x1b[36mabort\x1b[39m${plain(" x")}${CURSOR}`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("accent", "abort");
+    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+  });
+
+  it("never styles a `!` line in cmd mode", () => {
+    for (const line of ["!ls", "!!ls"]) {
+      const { mode } = typedMode(line, piProvider());
+      fg.mockClear();
+
+      expect(mode.render?.(80, theme)).toEqual([`${line}${CURSOR}`]);
+      expect(mode.render?.(3, theme)).toEqual([`ls${CURSOR}`]);
+      expect(fg).not.toHaveBeenCalled();
+    }
+  });
+
+  it("never styles the shell line, even for a registry name", () => {
+    registerBuiltins();
+    const mode = createShellMode();
+    const mc = modeContext();
+    mode.onEnter?.(mc);
+    type(mode, "abort x", mc);
+    fg.mockClear();
+
+    expect(mode.render?.(80, theme)).toEqual([`abort x${CURSOR}`]);
+    // Budget 3 columns: clipped exactly as before, still unstyled.
+    expect(mode.render?.(4, theme)).toEqual([`t x${CURSOR}`]);
+    expect(fg).not.toHaveBeenCalled();
+  });
+
+  it("keeps clipping wide characters by column with styling applied", () => {
+    registerCommand({ name: "日本", execute: vi.fn() });
+    const { mode } = typedMode("日本 x");
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("日本")}${plain(" x")}${CURSOR}`,
+    ]);
+    // Budget 4 columns: the straddling 日 is dropped whole, and what is
+    // left of the name keeps its color.
+    const lines = mode.render?.(5, theme) ?? [];
+    expect(lines).toEqual([`${command("本")}${plain(" x")}${CURSOR}`]);
+    expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(5);
   });
 });
 
@@ -355,7 +524,7 @@ describe("cmd mode swallowing", () => {
       mode.handleInput(data, mc);
     }
 
-    expect(mode.render?.(80, theme)).toEqual([`ab${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`${plain("ab")}${CURSOR}`]);
     expect(mc.renders).toBe(before);
     expect(mc.switched).toEqual([]);
     expect(mc.forwarded).toEqual([]);
@@ -634,7 +803,9 @@ describe("cmd mode keys", () => {
 
     mode.handleInput(TAB, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`abort ${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("abort")}${plain(" ")}${CURSOR}`,
+    ]);
   });
 
   it("applies an argument completion through pi's own applyCompletion", async () => {
@@ -644,7 +815,9 @@ describe("cmd mode keys", () => {
     await flush();
     mode.handleInput(TAB, mc);
 
-    expect(mode.render?.(80, theme)).toEqual([`model anthropic/opus${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([
+      `${plain("model anthropic/opus")}${CURSOR}`,
+    ]);
   });
 
   it("applies a core/command verb completion to the : line", async () => {
@@ -675,7 +848,7 @@ describe("cmd mode keys", () => {
     mode.handleInput(TAB, mc);
 
     expect(mode.render?.(80, theme)).toEqual([
-      `x merge feature into main${CURSOR}`,
+      `${plain("x merge feature into main")}${CURSOR}`,
     ]);
     mode.handleInput(ENTER, mc);
     await flush();
@@ -691,7 +864,7 @@ describe("cmd mode keys", () => {
     type(mode, "x", mc);
     await flush();
 
-    expect(mode.render?.(80, theme)).toEqual([`reload x${CURSOR}`]);
+    expect(mode.render?.(80, theme)).toEqual([`${plain("reload x")}${CURSOR}`]);
     expect(mode.menu?.()?.selected).toBe(-1);
 
     delete (globalThis as Record<symbol, unknown>)[
@@ -703,7 +876,9 @@ describe("cmd mode keys", () => {
     second.mode.handleInput(BACKSPACE, second.mc);
     await flush();
 
-    expect(second.mode.render?.(80, theme)).toEqual([`quit${CURSOR}`]);
+    expect(second.mode.render?.(80, theme)).toEqual([
+      `${command("quit")}${CURSOR}`,
+    ]);
     expect(labels(second.mode)).toEqual(["quit"]);
   });
 
@@ -786,7 +961,7 @@ describe("cmd mode @ files", () => {
 
     expect(labels(mode)).toEqual([]);
     expect(mode.menu?.()?.selected).toBe(-1);
-    expect(line()).toBe("@src");
+    expect(line()).toBe(plain("@src"));
   });
 
   it("preselects the first file of a command argument, and Tab accepts it", async () => {
@@ -794,13 +969,13 @@ describe("cmd mode @ files", () => {
 
     expect(labels(mode)).toEqual(["index.ts"]);
     expect(mode.menu?.()?.selected).toBe(0);
-    expect(line()).toBe("model @src/index.ts ");
+    expect(line()).toBe(plain("model @src/index.ts "));
 
     mode.handleInput(TAB, mc);
     await flush();
 
     // Folded into the line, `@` kept as pi's own editor would have sent it.
-    expect(line()).toBe("model @src/index.ts ");
+    expect(line()).toBe(plain("model @src/index.ts "));
     expect(mode.menu?.()?.selected).toBe(-1);
     mode.handleInput(ENTER, mc);
     await flush();
@@ -827,22 +1002,22 @@ describe("cmd mode @ files", () => {
     expect(labels(mode)).toEqual(["src/", "index.ts", "other.ts"]);
     expect(mode.menu?.()?.selected).toBe(0);
     mode.handleInput(DOWN, mc);
-    expect(line()).toBe("model @src/index.ts ");
+    expect(line()).toBe(plain("model @src/index.ts "));
   });
 
   it("drops a preselection on an edit instead of folding it in", async () => {
     const { mode, mc, line } = await typing("model @sr");
 
     type(mode, "c", mc);
-    expect(line()).toBe("model @src");
+    expect(line()).toBe(plain("model @src"));
     mode.handleInput(BACKSPACE, mc);
-    expect(line()).toBe("model @sr");
+    expect(line()).toBe(plain("model @sr"));
     await flush();
 
     // A selection the user moved to is folded, as any other is.
     mode.handleInput(DOWN, mc);
     type(mode, "x", mc);
-    expect(line()).toBe("model @src/index.ts x");
+    expect(line()).toBe(plain("model @src/index.ts x"));
   });
 
   it("completes a bash line's file to a bare path, quoted where needed", async () => {
@@ -902,6 +1077,7 @@ describe("createShellMode", () => {
     type(mode, "ls -la", mc);
 
     expect(mode.render?.(80, theme)).toEqual([`ls -la${CURSOR}`]);
+    expect(fg).not.toHaveBeenCalled();
   });
 
   it("submits the line to pi as a bash line, then pops to normal", () => {

@@ -94,7 +94,8 @@
     "modeGit": "orange",
     "modeOrca": "magenta",
     "modeAgents": "pink",
-    "modePick": "yellow"
+    "modePick": "yellow",
+    "cmdlineCommand": "blue"
   },
   "export": {
     "pageBg": "bgDark",

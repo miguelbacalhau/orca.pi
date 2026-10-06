@@ -1,3 +1,4 @@
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
@@ -7,6 +8,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
+import { type CustomModeColor, themeColor } from "../theme/api.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
 import type {
   CommandDefinition,
@@ -31,6 +33,16 @@ function reportFailure(mode: ModeContext, error: unknown): void {
 function isBashLine(typed: string): boolean {
   return typed.startsWith("!");
 }
+
+/**
+ * The color of a recognized command or verb token on the `:` line: the
+ * `cmdlineCommand` key its themes define, blue, else pi's accent. Private to
+ * this module, which is the only place that draws it.
+ */
+const COMMAND_COLOR: CustomModeColor = {
+  key: "cmdlineCommand",
+  fallback: "accent",
+};
 
 /**
  * The line the provider is shown for `typed`. A command line goes as `/` +
@@ -171,6 +183,59 @@ function clipToTail(text: string, width: number): string {
   return tail.join("");
 }
 
+/** A `[start, end)` range of character offsets in the displayed line. */
+interface Span {
+  start: number;
+  end: number;
+}
+
+/** A maximal run of non-whitespace in the displayed line, with its span. */
+interface Token extends Span {
+  word: string;
+}
+
+/** Every token of `line`, left to right. */
+function tokensOf(line: string): Token[] {
+  const out: Token[] = [];
+  for (const match of line.matchAll(/\S+/g)) {
+    const start = match.index;
+    out.push({ word: match[0], start, end: start + match[0].length });
+  }
+  return out;
+}
+
+/**
+ * Draw `tail`, the clipped suffix of a displayed line that starts `offset`
+ * characters into it: each recognized span, intersected with the tail, in
+ * `command`; every maximal run of the rest — whitespace included — in `text`.
+ * Nothing is emitted for an empty run, so an empty tail draws nothing.
+ * `spans` are ascending and non-overlapping.
+ */
+function styleTail(
+  tail: string,
+  spans: readonly Span[],
+  offset: number,
+  theme: Theme,
+  command: ThemeColor,
+): string {
+  let out = "";
+  let from = 0;
+  const plain = (to: number) => {
+    if (to > from) out += theme.fg("text", tail.slice(from, to));
+    from = to;
+  };
+  for (const span of spans) {
+    const start = Math.max(0, span.start - offset);
+    const end = Math.min(tail.length, span.end - offset);
+    if (end <= start) continue;
+    plain(start);
+    out += theme.fg(command, tail.slice(start, end));
+    from = end;
+  }
+  plain(tail.length);
+  return out;
+}
+
 /** The `:` registry as completion items, in registration order. */
 function registryItems(): AutocompleteItem[] {
   return [...modalRegistry().commands.values()].map((command) => ({
@@ -233,7 +298,9 @@ interface LineModeSpec {
  * cell — drawn inside the editor's own chrome, an input-box look-alike. The
  * real editor buffer is never touched: nothing here reads or writes the
  * editor's text, so a draft survives the whole cmd round-trip and simply
- * reappears when the surface stops being drawn.
+ * reappears when the surface stops being drawn. On the `:` line a first
+ * token naming a registry command is drawn in `COMMAND_COLOR` and the rest in
+ * `text`; the shell line and a `!` line are drawn unstyled.
  */
 export function createCmdMode(): ModeDefinition {
   return createLineMode({
@@ -377,6 +444,22 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   };
 
   /**
+   * The spans of `line` — the displayed line — drawn in the command color.
+   * The first token is recognized when, in this order: (R1) it names a `:`
+   * registry command. R2 and R3 (a pi name the provider confirmed, a selected
+   * name row) and R4 (a verb) follow in later items. Only exact, whole tokens
+   * are ever recognized; nothing else is.
+   */
+  const recognize = (line: string): Span[] => {
+    const [first] = tokensOf(line);
+    if (first === undefined) return [];
+    if (commandByName(first.word) !== undefined) {
+      return [{ start: first.start, end: first.end }];
+    }
+    return [];
+  };
+
+  /**
    * Fold the selection into `typed` ahead of an edit. A preselected file the
    * user never moved to is dropped instead: folding it would put a path in
    * front of every keystroke of the query.
@@ -464,10 +547,22 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       // line is clipped so the most recent input stays visible. The modal
       // editor replaces the fallback cell with the focused hardware cursor.
       const line = displayedLine().slice(prefix.length);
+      const tail = clipToTail(line, Math.max(0, width - 1));
+      const cursor = CURSOR_MARKER + theme.inverse(" ");
+      // Only the `:` line is styled; the shell line and pi's `!` bash line
+      // are drawn raw, so neither ever goes through `theme.fg`.
+      if (prefix !== "" || isBashLine(line)) return [tail + cursor];
+      // Clipping happened on plain text, so the tail is a suffix of `line`
+      // and the spans shift by what was cut off its head.
+      const offset = line.length - tail.length;
       return [
-        clipToTail(line, Math.max(0, width - 1)) +
-          CURSOR_MARKER +
-          theme.inverse(" "),
+        styleTail(
+          tail,
+          recognize(line),
+          offset,
+          theme,
+          themeColor(theme, COMMAND_COLOR),
+        ) + cursor,
       ];
     },
     menu(): ModeMenu {
