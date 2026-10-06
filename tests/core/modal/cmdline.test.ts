@@ -17,7 +17,7 @@ import {
   createShellMode,
 } from "../../../src/core/modal/cmdline.ts";
 import { registerCommand } from "../../../src/core/modal/registry.ts";
-import type { ModeContext } from "../../../src/core/modal/types.ts";
+import type { ModeContext, VerbTable } from "../../../src/core/modal/types.ts";
 
 const ENTER = "\r";
 const BACKSPACE = "\x7f";
@@ -566,6 +566,197 @@ describe("cmd mode pi-name highlighting", () => {
     expect(render(mode)).toEqual([
       `${command("quit")}${plain(" now")}${CURSOR}`,
     ]);
+  });
+});
+
+describe("cmd mode verb highlighting", () => {
+  /** A cmd mode entered with `text` typed into it. */
+  function typedMode(text: string, provider?: AutocompleteProvider) {
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+    mode.onEnter?.(mc);
+    type(mode, text, mc);
+    return { mode, mc };
+  }
+
+  const render = (mode: ReturnType<typeof createCmdMode>) =>
+    mode.render?.(80, theme);
+
+  /** A registry command whose definition exposes `table` through `verbs()`. */
+  const registerVerbed = (name: string, table: () => VerbTable) => {
+    registerCommand({ name, execute: vi.fn(), verbs: table });
+  };
+
+  const SWITCH: VerbTable = { names: ["switch", "help"] };
+
+  it("draws the name and the first verb in the command color, the rest in text", () => {
+    registerVerbed("x", () => SWITCH);
+    const { mode } = typedMode("x switch main");
+
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("switch")}${plain(" main")}${CURSOR}`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "switch");
+  });
+
+  it("draws a partial or unknown verb in text", () => {
+    registerVerbed("x", () => SWITCH);
+    const { mode } = typedMode("x swi");
+
+    expect(render(mode)).toEqual([`${command("x")}${plain(" swi")}${CURSOR}`]);
+  });
+
+  it("recognizes the built-in help verb", () => {
+    registerVerbed("x", () => SWITCH);
+    const { mode } = typedMode("x help");
+
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("help")}${CURSOR}`,
+    ]);
+  });
+
+  it("recognizes one verb level only", () => {
+    registerVerbed("x", () => SWITCH);
+    const { mode } = typedMode("x switch switch");
+
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("switch")}${plain(" switch")}${CURSOR}`,
+    ]);
+  });
+
+  it("reads the live table on every frame", () => {
+    let table: VerbTable = SWITCH;
+    registerVerbed("x", () => table);
+    const { mode } = typedMode("x switch");
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("switch")}${CURSOR}`,
+    ]);
+
+    table = { names: ["help"] };
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" switch")}${CURSOR}`,
+    ]);
+  });
+
+  describe("with a leading argument", () => {
+    const leadingArgument = vi.fn((word: string) => /^#?\d+$/.test(word));
+    const PR: VerbTable = { names: ["show", "help"], leadingArgument };
+
+    beforeEach(() => {
+      leadingArgument.mockClear();
+      registerVerbed("p", () => PR);
+    });
+
+    it("highlights only the name when there is no argument, never asking the predicate", () => {
+      const bare = typedMode("p");
+      expect(render(bare.mode)).toEqual([`${command("p")}${CURSOR}`]);
+
+      const spaced = typedMode("p ");
+      expect(render(spaced.mode)).toEqual([
+        `${command("p")}${plain(" ")}${CURSOR}`,
+      ]);
+
+      // The Tab preview `p ` is the same line, built from the registry row.
+      const { mode, mc } = typedMode("");
+      expect(labels(mode)).toEqual(["p"]);
+      mode.handleInput(TAB, mc);
+      expect(render(mode)).toEqual([`${command("p")}${plain(" ")}${CURSOR}`]);
+
+      expect(leadingArgument).not.toHaveBeenCalled();
+    });
+
+    it.each(["#123", "123"])(
+      "skips the leading number %s and recognizes the verb after it",
+      (number) => {
+        const { mode } = typedMode(`p ${number} show`);
+
+        expect(render(mode)).toEqual([
+          `${command("p")}${plain(` ${number} `)}${command("show")}${CURSOR}`,
+        ]);
+        expect(leadingArgument).toHaveBeenCalledWith(number);
+      },
+    );
+
+    it("highlights only the name when the number has no verb after it", () => {
+      const { mode } = typedMode("p 123");
+
+      expect(render(mode)).toEqual([
+        `${command("p")}${plain(" 123")}${CURSOR}`,
+      ]);
+    });
+
+    it("recognizes a verb in first position when the predicate declines it", () => {
+      const { mode } = typedMode("p show 123");
+
+      expect(render(mode)).toEqual([
+        `${command("p")}${plain(" ")}${command("show")}${plain(" 123")}${CURSOR}`,
+      ]);
+      expect(leadingArgument).toHaveBeenCalledWith("show");
+    });
+  });
+
+  it("highlights only the name of a registry command without a verb table", () => {
+    for (const builtin of builtinCommands()) registerCommand(builtin);
+    const { mode } = typedMode("abort switch");
+
+    expect(render(mode)).toEqual([
+      `${command("abort")}${plain(" switch")}${CURSOR}`,
+    ]);
+  });
+
+  it("highlights only the name of a pi command", async () => {
+    // The confirmation lands in a microtask; typing on before it would
+    // cancel the request that carries it.
+    const { mode, mc } = typedMode("model", piProvider());
+    await flush();
+    type(mode, " sonnet", mc);
+    await flush();
+
+    expect(render(mode)).toEqual([
+      `${command("model")}${plain(" sonnet")}${CURSOR}`,
+    ]);
+  });
+
+  it("highlights a Tab-previewed verb", async () => {
+    const defined = defineCommand<unknown>({
+      name: "x",
+      description: "verbs",
+      verbs: {
+        switch: { usage: "<name>", description: "switch", run: () => {} },
+      },
+      help: () => {},
+    });
+    registerVerbed("x", () => ({ names: defined.verbs }));
+    const provider = piProvider([
+      { name: "x", getArgumentCompletions: defined.getArgumentCompletions },
+    ]);
+    const { mode, mc } = typedMode("x sw", provider);
+    await flush();
+    expect(labels(mode)).toEqual(["switch"]);
+    expect(render(mode)).toEqual([`${command("x")}${plain(" sw")}${CURSOR}`]);
+
+    mode.handleInput(TAB, mc);
+
+    // Pi's applyCompletion replaces the argument prefix with no trailing space.
+    expect(render(mode)).toEqual([
+      `${command("x")}${plain(" ")}${command("switch")}${CURSOR}`,
+    ]);
+  });
+
+  it("highlights only the surviving part of a verb clipped at the left edge", () => {
+    registerVerbed("x", () => SWITCH);
+    const { mode } = typedMode("x switch main");
+
+    // Budget 8 columns: the tail is `tch main`; `x ` and `swi` are gone.
+    const lines = mode.render?.(9, theme) ?? [];
+    expect(lines).toEqual([`${command("tch")}${plain(" main")}${CURSOR}`]);
+    expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(9);
+
+    // Budget 4 columns: the verb is clipped away entirely.
+    fg.mockClear();
+    const narrower = mode.render?.(5, theme) ?? [];
+    expect(narrower).toEqual([`${plain("main")}${CURSOR}`]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
   });
 });
 

@@ -16,6 +16,7 @@ import type {
   ModeContext,
   ModeDefinition,
   ModeMenu,
+  VerbTable,
 } from "./types.ts";
 
 /** True for a single in-band printable char (space through ~, plus non-ASCII). */
@@ -206,6 +207,27 @@ function tokensOf(line: string): Token[] {
 }
 
 /**
+ * The span of the one verb token `table` recognizes among `args`, the tokens
+ * after the command name (R4): the first of them, or the second when the
+ * table says the first is a leading argument (`/pr`'s `#123`). Nothing when
+ * there is no argument — the predicate is never asked about no word — or
+ * when the candidate is not one of the table's names. One level only.
+ */
+function verbSpan(
+  table: VerbTable | undefined,
+  args: readonly Token[],
+): Span | undefined {
+  const [lead] = args;
+  if (table === undefined || lead === undefined) return undefined;
+  const i = table.leadingArgument?.(lead.word) === true ? 1 : 0;
+  const candidate = args[i];
+  if (candidate === undefined || !table.names.includes(candidate.word)) {
+    return undefined;
+  }
+  return { start: candidate.start, end: candidate.end };
+}
+
+/**
  * Draw `tail`, the clipped suffix of a displayed line that starts `offset`
  * characters into it: each recognized span, intersected with the tail, in
  * `command`; every maximal run of the rest — whitespace included — in `text`.
@@ -309,8 +331,9 @@ interface LineModeSpec {
  * reappears when the surface stops being drawn. On the `:` line a first
  * token naming a registry command, or a pi command the provider has confirmed
  * for it (and keeps while that token stands), or a name row previewed by the
- * selection, is drawn in `COMMAND_COLOR` and the rest in `text`; the shell
- * line and a `!` line are drawn unstyled.
+ * selection, is drawn in `COMMAND_COLOR`, as is the one verb token a
+ * registry command's verb table recognizes after it; the rest in `text`; the
+ * shell line and a `!` line are drawn unstyled.
  */
 export function createCmdMode(): ModeDefinition {
   return createLineMode({
@@ -479,14 +502,20 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
    * The first token is recognized when, in this order: (R1) it names a `:`
    * registry command; (R2) it is the pi name the provider confirmed for it;
    * (R3) it is the selected row of a naming answer, previewed in the line.
-   * R4 (a verb) follows in a later item. Only exact, whole tokens are ever
-   * recognized; nothing else is.
+   * (R4) Under R1 alone, a registry command whose definition exposes a verb
+   * table also has its one verb token recognized — the table is read on
+   * every frame, so an alias sees its live table. Only exact, whole tokens
+   * are ever recognized; nothing else is.
    */
   const recognize = (line: string): Span[] => {
-    const [first] = tokensOf(line);
+    const [first, ...args] = tokensOf(line);
     if (first === undefined) return [];
     const name: Span = { start: first.start, end: first.end };
-    if (commandByName(first.word) !== undefined) return [name];
+    const registered = commandByName(first.word);
+    if (registered !== undefined) {
+      const verb = verbSpan(registered.verbs?.(), args);
+      return verb === undefined ? [name] : [name, verb];
+    }
     if (first.word === confirmedName) return [name];
     const row = suggestions.items[selected];
     if (selected >= 0 && suggestions.naming && first.word === row?.value) {
