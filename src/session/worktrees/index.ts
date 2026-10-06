@@ -1,12 +1,13 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerSlashAlias } from "../../core/modal/api.ts";
+import { registerSlashAlias, type VerbTable } from "../../core/modal/api.ts";
 import { registerNotices } from "../../core/notice/api.ts";
 import { autoSwitchEnabled, locateRepo } from "../../core/worktree/api.ts";
 import {
   runCommitCommand,
   runWorktreeCommand,
   WORKTREE_DESCRIPTION,
+  WORKTREE_VERBS,
   worktreeArgumentCompletions,
 } from "./commands.ts";
 import { GIT, WORKTREE_NOTICE } from "./notice.ts";
@@ -23,7 +24,9 @@ import { refreshWorktrees } from "./store.ts";
  *
  * `:worktree` gets argument completion for free, because pi's provider looks
  * the `/` command up by the name typed on the `:` line; `:wt` is there for
- * typing speed and completes nothing after its name.
+ * typing speed and completes nothing after its name, though it carries the
+ * same verb table, so the cmd line highlights `:wt switch` like
+ * `:worktree switch`.
  */
 export default function worktreeExtension(pi: ExtensionAPI): void {
   pi.registerCommand("worktree", {
@@ -42,8 +45,14 @@ export default function worktreeExtension(pi: ExtensionAPI): void {
   });
   const description =
     "Worktrees: :worktree [switch|default|add|remove|merge|init] …";
-  registerSlashAlias(pi, { name: "worktree", description });
-  registerSlashAlias(pi, { name: "wt", target: "worktree", description });
+  const verbs: VerbTable = { names: WORKTREE_VERBS };
+  registerSlashAlias(pi, { name: "worktree", description, verbs });
+  registerSlashAlias(pi, {
+    name: "wt",
+    target: "worktree",
+    description,
+    verbs,
+  });
   registerNotices(pi, WORKTREE_NOTICE, GIT);
 
   pi.on("session_start", async (event, ctx) => {

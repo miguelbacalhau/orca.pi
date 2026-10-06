@@ -445,6 +445,9 @@ const command = defineCommand<PrInvocation>({
 /** What pi's command list says about `/pr`. */
 export const PR_DESCRIPTION = command.description;
 
+/** The words `/pr` dispatches as verbs, `help` included; what `:pr` hands the cmd-line highlighter. */
+export const PR_VERBS = command.verbs;
+
 /**
  * Runs `/pr <args>`. The leading number comes before the verb, where the
  * verb table would take it for an unknown verb, so it is peeled off here

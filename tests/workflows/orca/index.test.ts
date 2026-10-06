@@ -17,6 +17,7 @@ import {
   currentExecutionScope,
   STALE_MS,
 } from "../../../src/core/execution/api.ts";
+import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { addWorktree } from "../../../src/core/worktree/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
@@ -273,6 +274,21 @@ function pending(h: Awaited<ReturnType<typeof harness>>) {
 const data = (output: Awaited<ReturnType<ToolDefinition["execute"]>>) =>
   JSON.parse((output.content[0] as { text: string }).text);
 
+const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
+
+/** The `:name` command as the modal registry holds it. */
+function modalCommand(name: string): CommandDefinition {
+  const registry = (
+    globalThis as Record<
+      symbol,
+      { commands: Map<string, CommandDefinition> } | undefined
+    >
+  )[REGISTRY_KEY];
+  const command = registry?.commands.get(name);
+  if (command === undefined) throw new Error(`:${name} is not registered`);
+  return command;
+}
+
 describe("Orca commands and conversation tools", () => {
   it("prints the usage for a bare /orca, help, an unknown verb, and stray arguments, and rejects a missing description", async () => {
     const h = await harness();
@@ -360,6 +376,32 @@ describe("Orca commands and conversation tools", () => {
         (await complete("config all fake/model hi"))?.map((item) => item.value),
       ).toEqual(["config all fake/model high"]);
       expect(await complete("config all fake/model high x")).toEqual([]);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("hands :orca the /orca verb table, help included, and dispatches through the session", async () => {
+    const h = await harness();
+    try {
+      const table = modalCommand("orca").verbs?.();
+      expect(table?.names).toEqual([
+        "new",
+        "list",
+        "status",
+        "retry",
+        "cancel",
+        "archive",
+        "init",
+        "doctor",
+        "config",
+        "help",
+      ]);
+      expect(table?.leadingArgument).toBeUndefined();
+      modalCommand("orca").execute("status", h.ctx);
+      expect(h.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        "/orca status",
+        { expandPromptTemplates: true },
+      );
     } finally {
       await h.stop();
     }

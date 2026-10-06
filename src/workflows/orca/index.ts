@@ -396,6 +396,7 @@ export default function orcaExtension(
     name: "orca",
     description:
       "Orca: :orca [new|list|status|retry|cancel|archive|init|doctor|config] …",
+    verbs: { names: orca.verbs },
   });
   pi.registerTool({
     name: "orca_run",

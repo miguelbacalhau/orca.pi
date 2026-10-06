@@ -4,6 +4,7 @@ import { registerNotices } from "../../core/notice/api.ts";
 import { GIT } from "../worktrees/api.ts";
 import {
   PR_DESCRIPTION,
+  PR_VERBS,
   prArgumentCompletions,
   runPrCommand,
 } from "./commands.ts";
@@ -29,6 +30,12 @@ export default function githubExtension(pi: ExtensionAPI): void {
     name: "pr",
     description:
       "Pull requests: :pr [show|comments|checks|web|refresh|create|ready] …",
+    verbs: {
+      names: PR_VERBS,
+      // `:pr #123 show`: the number is an argument the verb follows — the
+      // same test `leadingNumber` applies in commands.ts, without its shift.
+      leadingArgument: (word) => /^#?\d+$/.test(word),
+    },
   });
   registerNotices(pi, GITHUB_NOTICE, GIT);
 }

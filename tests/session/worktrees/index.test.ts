@@ -115,6 +115,27 @@ describe("worktree wiring", () => {
       { expandPromptTemplates: true },
     );
   });
+  it("hands :worktree and :wt the /worktree verb table, help included, with no leading argument", () => {
+    const { sendUserMessage } = fakePi();
+    for (const name of ["worktree", "wt"]) {
+      const table = modalCommand(name).verbs?.();
+      expect(table?.names).toEqual([
+        "switch",
+        "default",
+        "add",
+        "remove",
+        "merge",
+        "init",
+        "help",
+      ]);
+      expect(table?.leadingArgument).toBeUndefined();
+    }
+    modalCommand("wt").execute("switch main", ctxAt("/x"));
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      "/worktree switch main",
+      { expandPromptTemplates: true },
+    );
+  });
 });
 
 describe("session_start", () => {

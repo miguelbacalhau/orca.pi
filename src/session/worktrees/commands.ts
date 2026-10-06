@@ -606,6 +606,9 @@ const command = defineCommand<WorktreeInvocation>({
 
 export const WORKTREE_USAGE = command.usage;
 
+/** The words `/worktree` dispatches as verbs, `help` included; what `:worktree` and `:wt` hand the cmd-line highlighter. */
+export const WORKTREE_VERBS = command.verbs;
+
 /** What pi's command list says about `/worktree`. */
 export const WORKTREE_DESCRIPTION = command.description;
 
