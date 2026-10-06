@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import type { VerbTable } from "../../../src/core/modal/api.ts";
 import {
   commandByName,
   registerCommand,
@@ -23,6 +24,9 @@ function fakePi() {
 
 const ctx = {} as ExtensionContext;
 
+const holder = globalThis as Record<symbol, unknown>;
+const WT_VERBS: VerbTable = { names: ["switch", "merge", "plain", "help"] };
+
 /** The `:name` command as the registry holds it, or a throw. */
 function alias(name: string) {
   const command = commandByName(name);
@@ -31,7 +35,6 @@ function alias(name: string) {
 }
 
 beforeEach(() => {
-  const holder = globalThis as Record<symbol, unknown>;
   delete holder[REGISTRY_KEY];
   delete holder[anchor("pr")];
   delete holder[anchor("wt")];
@@ -92,10 +95,94 @@ describe("registerSlashAlias", () => {
 
   it("fails loudly when the alias runs with no dispatcher installed", () => {
     const { pi } = fakePi();
-    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
-    delete (globalThis as Record<symbol, unknown>)[anchor("pr")];
+    registerSlashAlias(pi, {
+      name: "pr",
+      description: "Pull requests",
+      verbs: WT_VERBS,
+    });
+    delete holder[anchor("pr")];
     expect(() => alias("pr").execute("", ctx)).toThrow(
       'alias ":pr" has no dispatcher',
     );
+    expect(alias("pr").verbs?.()).toBeUndefined();
+  });
+
+  it("reports no dispatcher and no verbs for a targeted alias whose anchor is gone", () => {
+    registerSlashAlias(fakePi().pi, {
+      name: "wt",
+      target: "worktree",
+      description: "Worktrees",
+      verbs: WT_VERBS,
+    });
+    delete holder[anchor("wt")];
+    expect(() => alias("wt").execute("switch main", ctx)).toThrow(
+      'alias ":wt" has no dispatcher',
+    );
+    expect(alias("wt").verbs?.()).toBeUndefined();
+  });
+
+  it("exposes the verb table through verbs() and reads the newest registration's table", () => {
+    registerSlashAlias(fakePi().pi, {
+      name: "wt",
+      target: "worktree",
+      description: "Worktrees",
+      verbs: WT_VERBS,
+    });
+    const def = alias("wt");
+    expect(def.verbs?.()).toBe(WT_VERBS);
+    const other: VerbTable = {
+      names: ["switch", "help"],
+      leadingArgument: (word) => /^#?\d+$/.test(word),
+    };
+    registerSlashAlias(fakePi().pi, {
+      name: "wt",
+      target: "worktree",
+      description: "Worktrees",
+      verbs: other,
+    });
+    expect(commandByName("wt")).toBe(def);
+    expect(def.verbs?.()).toBe(other);
+    expect(def.verbs?.()?.leadingArgument?.("#123")).toBe(true);
+  });
+
+  it("returns no verb table for an alias registered without one", () => {
+    const { pi } = fakePi();
+    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
+    expect(alias("pr").verbs?.()).toBeUndefined();
+  });
+
+  it("keeps the anchor callable, sending through the newest pi", () => {
+    const first = fakePi();
+    const second = fakePi();
+    for (const { pi } of [first, second]) {
+      registerSlashAlias(pi, {
+        name: "wt",
+        target: "worktree",
+        description: "Worktrees",
+        verbs: WT_VERBS,
+      });
+    }
+    expect(typeof holder[anchor("wt")]).toBe("function");
+    const send = holder[anchor("wt")] as (line: string) => void;
+    send("/worktree web");
+    expect(second.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      "/worktree web",
+      { expandPromptTemplates: true },
+    );
+    expect(first.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("dispatches through a bare-function anchor from an earlier build and reports no verbs", () => {
+    registerSlashAlias(fakePi().pi, {
+      name: "wt",
+      target: "worktree",
+      description: "Worktrees",
+      verbs: WT_VERBS,
+    });
+    const bare = vi.fn();
+    holder[anchor("wt")] = bare;
+    alias("wt").execute("switch main", ctx);
+    expect(bare).toHaveBeenCalledExactlyOnceWith("/worktree switch main");
+    expect(alias("wt").verbs?.()).toBeUndefined();
   });
 });

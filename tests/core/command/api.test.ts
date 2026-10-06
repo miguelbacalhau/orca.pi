@@ -143,6 +143,23 @@ describe("defineCommand", () => {
     });
   });
 
+  describe("verbs", () => {
+    it("lists the spec's verbs in declaration order, then help", () => {
+      expect(defineCommand(worktreeLike()).verbs).toEqual([
+        "switch",
+        "merge",
+        "plain",
+        "help",
+      ]);
+      expect(defineCommand(prLike()).verbs).toEqual([
+        "show",
+        "create",
+        "slow",
+        "help",
+      ]);
+    });
+  });
+
   describe("dispatch", () => {
     it("prints the usage on bare invocation without a bare handler", async () => {
       const command = defineCommand(prLike());

@@ -82,11 +82,25 @@ export interface ModeDefinition {
   menu?(): ModeMenu | undefined;
 }
 
+/** The verbs a `:` command recognizes after its name, for the cmd-line renderer. */
+export interface VerbTable {
+  /** Every word the command dispatches as a verb, exact: its own verbs in declaration order, then `help`. */
+  readonly names: readonly string[];
+  /** Whether `word`, first after the name, is an argument the verb follows rather than the verb itself (`/pr`'s `#123`). Absent: the verb is always the first word. Never called with no word. */
+  leadingArgument?(word: string): boolean;
+}
+
 /** A `:`-prefixed command line entry, dispatched by name from cmd mode. */
 export interface CommandDefinition {
   /** Command name without the ":" prefix. */
   name: string;
   description?: string;
+  /**
+   * The verb table the renderer highlights against, read synchronously on
+   * every frame. A method rather than a field so an alias can read the live
+   * table from its anchor. Commands without verbs omit it.
+   */
+  verbs?(): VerbTable | undefined;
   execute(args: string, ctx: ExtensionContext): void | Promise<void>;
 }
 

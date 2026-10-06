@@ -123,8 +123,9 @@ stub; extend it whenever a wiring line is added.
   started it, so the closure it calls is always live.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
-  modal alias dispatchers (one per alias), the editor factory the substrate found in the slot,
-  the git and orca mode hosts, and `core/subagents`'s live agents. None of them holds a fact:
+  modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
+  editor factory the substrate found in the slot, the git and orca mode hosts, and
+  `core/subagents`'s live agents. None of them holds a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays the `.txt`/`.json` pair; the pick queue holds only questions still waiting for an answer,
   and a session that ends declines them; a mode host holds the current instance's `pi`, which

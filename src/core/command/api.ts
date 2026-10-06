@@ -74,6 +74,11 @@ export interface DefinedCommand<Ctx> {
   description: string;
   /** The generated usage: one row per verb, then the bare and help rows. */
   usage: string;
+  /**
+   * The words `handler` dispatches as a verb, exact: the spec's verbs in
+   * declaration order, then `help`. What a `:` alias hands the renderer.
+   */
+  verbs: readonly string[];
   handler(args: string, ctx: Ctx): Promise<void>;
   getArgumentCompletions(prefix: string): Promise<AutocompleteItem[]>;
 }
@@ -154,6 +159,7 @@ export function defineCommand<Ctx>(
   }
   const verb = (word: string): Verb<Ctx> | undefined =>
     Object.hasOwn(verbs, word) ? verbs[word] : undefined;
+  const verbNames: readonly string[] = [...Object.keys(verbs), HELP];
 
   const syntax = (key: string, def: Verb<Ctx>) =>
     `/${name} ${key}${def.usage === "" ? "" : ` ${def.usage}`}`;
@@ -188,7 +194,7 @@ export function defineCommand<Ctx>(
     }
     const def = verb(first);
     if (def === undefined) {
-      const error = `Unknown verb "${first}". Verbs: ${[...Object.keys(verbs), HELP].join(", ")}`;
+      const error = `Unknown verb "${first}". Verbs: ${verbNames.join(", ")}`;
       spec.help(error, ctx, error);
       return;
     }
@@ -237,6 +243,7 @@ export function defineCommand<Ctx>(
     name,
     description: spec.description,
     usage,
+    verbs: verbNames,
     handler,
     getArgumentCompletions,
   };

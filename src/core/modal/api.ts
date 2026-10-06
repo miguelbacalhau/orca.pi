@@ -12,10 +12,11 @@
  *
  * `registerSlashAlias` is the one helper built on top of the registry: it
  * registers a `:` command that dispatches to a `/` command of pi's, surviving
- * the extension re-import a worktree switch causes. `createScreenMode` builds
- * a mode whose full-height view is a stack of screens: a root plus the
- * details pushed from it, popped one at a time by Escape. A mode's color is
- * a `core/theme` `ModeColor`.
+ * the extension re-import a worktree switch causes. An alias may carry a
+ * `VerbTable`, the verbs the cmd line highlights after its name.
+ * `createScreenMode` builds a mode whose full-height view is a stack of
+ * screens: a root plus the details pushed from it, popped one at a time by
+ * Escape. A mode's color is a `core/theme` `ModeColor`.
  * `pick` asks the user to choose in the input itself, in the built-in pick
  * mode; `confirm` is its yes-or-no form.
  */
@@ -38,4 +39,5 @@ export type {
   ModeMenuItem,
   Screen,
   ScreenStack,
+  VerbTable,
 } from "./types.ts";
