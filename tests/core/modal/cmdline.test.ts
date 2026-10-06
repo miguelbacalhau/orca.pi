@@ -401,6 +401,174 @@ describe("cmd mode highlighting", () => {
   });
 });
 
+describe("cmd mode pi-name highlighting", () => {
+  /** A cmd mode entered with `text` typed into it. */
+  function typedMode(text: string, provider?: AutocompleteProvider) {
+    const mode = createCmdMode();
+    const mc = modeContext(provider);
+    mode.onEnter?.(mc);
+    type(mode, text, mc);
+    return { mode, mc };
+  }
+
+  const render = (mode: ReturnType<typeof createCmdMode>) =>
+    mode.render?.(80, theme);
+
+  it("draws a pi name in text until the provider confirms it, then in the command color", async () => {
+    const { mode } = typedMode("reload", piProvider());
+
+    expect(render(mode)).toEqual([`${plain("reload")}${CURSOR}`]);
+    await flush();
+    expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
+    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "reload");
+  });
+
+  it("keeps a confirmed name highlighted after a space and through its arguments", async () => {
+    const { mode, mc } = typedMode("reload", piProvider());
+    await flush();
+
+    type(mode, " ", mc);
+    await flush();
+    // `/reload ` has no argument completions: the answer is null and the
+    // request was not a naming one, yet the first token still stands.
+    expect(render(mode)).toEqual([
+      `${command("reload")}${plain(" ")}${CURSOR}`,
+    ]);
+
+    type(mode, "x", mc);
+    await flush();
+    expect(render(mode)).toEqual([
+      `${command("reload")}${plain(" x")}${CURSOR}`,
+    ]);
+  });
+
+  it("drops the confirmation as soon as the first token changes", async () => {
+    const { mode, mc } = typedMode("reload", piProvider());
+    await flush();
+
+    mode.handleInput(BACKSPACE, mc);
+    await flush();
+    // `/reloa` lists `reload` as a fuzzy match, which is not a confirmation.
+    expect(render(mode)).toEqual([`${plain("reloa")}${CURSOR}`]);
+
+    type(mode, "d", mc);
+    await flush();
+    expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
+
+    type(mode, "x", mc);
+    await flush();
+    expect(render(mode)).toEqual([`${plain("reloadx")}${CURSOR}`]);
+  });
+
+  it("needs a fresh confirmation once the first token has changed, or the line is re-entered", async () => {
+    const { provider, pending } = deferredProvider();
+    const { mode, mc } = typedMode("reload", provider);
+    pending.at(-1)?.resolve({ items: [item("reload")], prefix: "/reload" });
+    await flush();
+    expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
+
+    // The token changes and comes back before any answer lands: the old
+    // confirmation is gone, so nothing lights until the provider says so.
+    type(mode, "x", mc);
+    mode.handleInput(BACKSPACE, mc);
+    expect(render(mode)).toEqual([`${plain("reload")}${CURSOR}`]);
+    pending.at(-1)?.resolve({ items: [item("reload")], prefix: "/reload" });
+    await flush();
+    expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
+
+    // Re-entering starts from nothing, even for the same name.
+    mode.onEnter?.(mc);
+    type(mode, "reload", mc);
+    expect(render(mode)).toEqual([`${plain("reload")}${CURSOR}`]);
+  });
+
+  it("never highlights a fuzzy match", async () => {
+    const { mode } = typedMode("rel", piProvider());
+    await flush();
+
+    expect(labels(mode)).toEqual(["reload"]);
+    expect(render(mode)).toEqual([`${plain("rel")}${CURSOR}`]);
+    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+  });
+
+  it("ignores an answer for an earlier token that lands after a newer request", async () => {
+    const { provider, pending } = deferredProvider();
+    const { mode, mc } = typedMode("reload", provider);
+    // The `/reload` request; typing the space makes it stale.
+    const stale = pending.at(-1);
+
+    type(mode, " ", mc);
+    stale?.resolve({ items: [item("reload")], prefix: "/reload" });
+    await flush();
+    expect(render(mode)).toEqual([`${plain("reload ")}${CURSOR}`]);
+
+    pending.at(-1)?.resolve(null);
+    await flush();
+    expect(render(mode)).toEqual([`${plain("reload ")}${CURSOR}`]);
+    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+  });
+
+  it("highlights the previewed pi name a Tab selects", async () => {
+    for (const builtin of builtinCommands()) registerCommand(builtin);
+    const { mode, mc } = typedMode("", piProvider());
+    await flush();
+
+    // Rows: abort, quit, reload, model — the third is pi's `reload`.
+    expect(labels(mode)).toEqual(["abort", "quit", "reload", "model"]);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+    mode.handleInput(TAB, mc);
+
+    expect(render(mode)).toEqual([
+      `${command("reload")}${plain(" ")}${CURSOR}`,
+    ]);
+  });
+
+  it("never highlights a retained argument row previewed in the name position", async () => {
+    const { provider, pending } = deferredProvider();
+    const { mode, mc } = typedMode("model", provider);
+    pending.at(-1)?.resolve({ items: [item("model")], prefix: "/model" });
+    await flush();
+    expect(render(mode)).toEqual([`${command("model")}${CURSOR}`]);
+
+    type(mode, " ", mc);
+    pending.at(-1)?.resolve({
+      items: [item("anthropic/sonnet"), item("anthropic/opus")],
+      prefix: "",
+    });
+    await flush();
+    expect(labels(mode)).toEqual(["anthropic/sonnet", "anthropic/opus"]);
+
+    mode.handleInput(BACKSPACE, mc);
+    // The rows from the argument request stay up until the new answer lands;
+    // Down previews the first of them where a name goes.
+    mode.handleInput(DOWN, mc);
+    fg.mockClear();
+    expect(render(mode)).toEqual([`${plain("anthropic/sonnet ")}${CURSOR}`]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
+
+    // Committing that preview by typing confirms nothing either.
+    type(mode, "x", mc);
+    expect(render(mode)).toEqual([`${plain("anthropic/sonnet x")}${CURSOR}`]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
+  });
+
+  it("keeps a registry name highlighted whatever the provider says", async () => {
+    for (const builtin of builtinCommands()) registerCommand(builtin);
+    const { mode, mc } = typedMode("quit", piProvider());
+
+    expect(render(mode)).toEqual([`${command("quit")}${CURSOR}`]);
+    await flush();
+    expect(render(mode)).toEqual([`${command("quit")}${CURSOR}`]);
+
+    type(mode, " now", mc);
+    await flush();
+    expect(render(mode)).toEqual([
+      `${command("quit")}${plain(" now")}${CURSOR}`,
+    ]);
+  });
+});
+
 describe("cmd mode execution", () => {
   it("parses name and trimmed args on enter, then pops to normal", () => {
     const execute = vi.fn();
@@ -864,7 +1032,11 @@ describe("cmd mode keys", () => {
     type(mode, "x", mc);
     await flush();
 
-    expect(mode.render?.(80, theme)).toEqual([`${plain("reload x")}${CURSOR}`]);
+    // The preview `reload ` was committed by typing `x`: a name row folded
+    // into the line confirms it.
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("reload")}${plain(" x")}${CURSOR}`,
+    ]);
     expect(mode.menu?.()?.selected).toBe(-1);
 
     delete (globalThis as Record<symbol, unknown>)[

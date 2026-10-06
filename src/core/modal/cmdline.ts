@@ -2,6 +2,7 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
+  type AutocompleteSuggestions,
   CURSOR_MARKER,
   fuzzyFilter,
   matchesKey,
@@ -76,7 +77,7 @@ function askProvider(
   provider: AutocompleteProvider,
   query: string,
   signal: AbortSignal,
-): Promise<{ items: AutocompleteItem[]; prefix: string } | null> {
+): Promise<AutocompleteSuggestions | null> {
   const line = providerLine(query);
   return provider.getSuggestions([line], 0, line.length, { signal });
 }
@@ -252,9 +253,16 @@ interface Suggestions {
   items: AutocompleteItem[];
   /** The provider's prefix, which `applyCompletion` needs for an argument. */
   prefix: string;
+  /**
+   * Whether the rows answer a naming request — a non-bash line without a
+   * space, whose every row is a command name — rather than an argument or
+   * `@` file request. Rows outlive the request that produced them, so what
+   * it asked for is recorded here, not inferred from the current `typed`.
+   */
+  naming: boolean;
 }
 
-const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "" };
+const NO_SUGGESTIONS: Suggestions = { items: [], prefix: "", naming: false };
 
 /** Whether the suggestions are the provider's `@` file matches. */
 function areFiles(suggestions: Suggestions): boolean {
@@ -299,8 +307,10 @@ interface LineModeSpec {
  * real editor buffer is never touched: nothing here reads or writes the
  * editor's text, so a draft survives the whole cmd round-trip and simply
  * reappears when the surface stops being drawn. On the `:` line a first
- * token naming a registry command is drawn in `COMMAND_COLOR` and the rest in
- * `text`; the shell line and a `!` line are drawn unstyled.
+ * token naming a registry command, or a pi command the provider has confirmed
+ * for it (and keeps while that token stands), or a name row previewed by the
+ * selection, is drawn in `COMMAND_COLOR` and the rest in `text`; the shell
+ * line and a `!` line are drawn unstyled.
  */
 export function createCmdMode(): ModeDefinition {
   return createLineMode({
@@ -344,6 +354,13 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   let pending: AbortController | undefined;
   /** Bumped per request; a response carrying an older id is dropped. */
   let requestId = 0;
+  /**
+   * The pi command name confirmed for the current first token (R2): set when a
+   * naming request's answer lists `typed` exactly, or when a previewed name
+   * row is committed into `typed`; cleared when the first token changes. A
+   * registry name never needs it — R1 reads the registry directly.
+   */
+  let confirmedName: string | undefined;
 
   const cancelRequest = () => {
     requestId++;
@@ -368,6 +385,11 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
    */
   const request = (mode: ModeContext) => {
     cancelRequest();
+    // A confirmation is for one first token; it survives a request whose
+    // first token is still that name, whatever the provider answers for
+    // the arguments, and goes when the token changes.
+    const [head] = tokensOf(typed);
+    if (head?.word !== confirmedName) confirmedName = undefined;
     const id = requestId;
     const query = typed;
     const bash = isBashLine(query);
@@ -381,16 +403,24 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       : [];
     const provider = mode.autocomplete;
     if (provider === undefined) {
-      publish({ items: registry, prefix: `/${query}` });
+      publish({ items: registry, prefix: `/${query}`, naming });
       return;
     }
     selected = -1;
     moved = false;
     const controller = new AbortController();
     pending = controller;
-    const settle = (answer: Suggestions | null) => {
+    const settle = (answer: AutocompleteSuggestions | null) => {
       if (id !== requestId) return;
       pending = undefined;
+      // The same exact-value test `executeLine` validates a pi name with:
+      // the provider listed `typed` itself, not a fuzzy match for it.
+      if (
+        naming &&
+        answer?.items.some((item) => item.value === query) === true
+      ) {
+        confirmedName = query;
+      }
       // The provider answers an `@` token before anything else. Where a
       // command name is being typed a file would be applied as the name, and
       // a bash line takes nothing but files.
@@ -403,6 +433,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       publish({
         items: [...registry, ...theirs],
         prefix: result?.prefix ?? `/${query}`,
+        naming,
       });
       mode.requestRender();
     };
@@ -446,15 +477,20 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   /**
    * The spans of `line` — the displayed line — drawn in the command color.
    * The first token is recognized when, in this order: (R1) it names a `:`
-   * registry command. R2 and R3 (a pi name the provider confirmed, a selected
-   * name row) and R4 (a verb) follow in later items. Only exact, whole tokens
-   * are ever recognized; nothing else is.
+   * registry command; (R2) it is the pi name the provider confirmed for it;
+   * (R3) it is the selected row of a naming answer, previewed in the line.
+   * R4 (a verb) follows in a later item. Only exact, whole tokens are ever
+   * recognized; nothing else is.
    */
   const recognize = (line: string): Span[] => {
     const [first] = tokensOf(line);
     if (first === undefined) return [];
-    if (commandByName(first.word) !== undefined) {
-      return [{ start: first.start, end: first.end }];
+    const name: Span = { start: first.start, end: first.end };
+    if (commandByName(first.word) !== undefined) return [name];
+    if (first.word === confirmedName) return [name];
+    const row = suggestions.items[selected];
+    if (selected >= 0 && suggestions.naming && first.word === row?.value) {
+      return [name];
     }
     return [];
   };
@@ -462,10 +498,13 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   /**
    * Fold the selection into `typed` ahead of an edit. A preselected file the
    * user never moved to is dropped instead: folding it would put a path in
-   * front of every keystroke of the query.
+   * front of every keystroke of the query. A folded name row is a name the
+   * registry or provider listed for this line, so it counts as confirmed.
    */
   const commit = () => {
     if (selected >= 0 && moved) {
+      const row = suggestions.items[selected];
+      if (suggestions.naming && row !== undefined) confirmedName = row.value;
       typed = displayedLine();
     }
     selected = -1;
@@ -502,6 +541,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
       suggestions = NO_SUGGESTIONS;
       selected = -1;
       moved = false;
+      confirmedName = undefined;
       request(mode);
       mode.requestRender();
     },
