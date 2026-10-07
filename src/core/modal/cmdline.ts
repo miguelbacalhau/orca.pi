@@ -548,13 +548,21 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   /**
    * Fold the selection into `typed` ahead of an edit. A preselected file the
    * user never moved to is dropped instead: folding it would put a path in
-   * front of every keystroke of the query. A folded name row is a name the
-   * registry or provider listed for this line, so it counts as confirmed.
+   * front of every keystroke of the query. A folded name row counts as
+   * confirmed only when it was applied where a name goes — `typed` has no
+   * ASCII space yet, the same test `displayedLine` uses to preview a row as
+   * `${name} ` rather than send it through `applyCompletion` as an argument.
+   * Both gates are needed: `suggestions.naming` rejects an argument row
+   * previewed in the name position, and the name-position test rejects a
+   * naming row folded in after a space, which neither confirms nor clears
+   * anything — the first token's own confirmation stands.
    */
   const commit = () => {
     if (selected >= 0 && moved) {
       const row = suggestions.items[selected];
-      if (suggestions.naming && row !== undefined) confirmedName = row.value;
+      if (suggestions.naming && !typed.includes(" ") && row !== undefined) {
+        confirmedName = row.value;
+      }
       typed = displayedLine();
     }
     selected = -1;

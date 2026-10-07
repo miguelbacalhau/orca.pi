@@ -601,6 +601,44 @@ describe("cmd mode pi-name highlighting", () => {
     expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
   });
 
+  it("keeps a confirmed name when a naming row is folded in as an argument", async () => {
+    // `model-fast` is listed next to `model`, so the naming rows for
+    // `/model` survive into the argument position until an answer lands.
+    const provider = piProvider([
+      ...piCommands(),
+      { name: "model-fast", description: "Switch to the fast model" },
+    ]);
+    const { mode, mc } = typedMode("model", provider);
+    await flush();
+    expect(render(mode)).toEqual([`${command("model")}${CURSOR}`]);
+    // Pi sorts by score; the exact name comes first.
+    expect(labels(mode)).toEqual(["model", "model-fast"]);
+
+    // No flush: the `/model abcdef` request is pending, and the naming
+    // rows stay up. Down twice lands on the retained `model-fast` row,
+    // which pi's `applyCompletion` folds in as an argument.
+    type(mode, " abcdef", mc);
+    mode.handleInput(DOWN, mc);
+    mode.handleInput(DOWN, mc);
+    expect(render(mode)).toEqual([
+      `${command("model")}${plain(" model-fast")}${CURSOR}`,
+    ]);
+
+    // Folding the row by typing confirms nothing and clears nothing: the
+    // first token is still `model`, which Enter would run.
+    type(mode, "x", mc);
+    fg.mockClear();
+    expect(render(mode)).toEqual([
+      `${command("model")}${plain(" model-fastx")}${CURSOR}`,
+    ]);
+    await flush();
+    expect(render(mode)).toEqual([
+      `${command("model")}${plain(" model-fastx")}${CURSOR}`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "model");
+    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", "model-fast");
+  });
+
   it("keeps a registry name highlighted whatever the provider says", async () => {
     for (const builtin of builtinCommands()) registerCommand(builtin);
     const { mode, mc } = typedMode("quit", piProvider());
