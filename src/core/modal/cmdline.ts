@@ -191,17 +191,38 @@ interface Span {
   end: number;
 }
 
-/** A maximal run of non-whitespace in the displayed line, with its span. */
+/**
+ * A token of the displayed line, with its span, cut by the dispatcher's
+ * rules so a highlight never disagrees with Enter: the line's leading and
+ * trailing Unicode whitespace is ignored (`executeLine` trims), the name
+ * token ends at the first ASCII space (`executeLine` and pi's provider
+ * split there), and the words after it are maximal runs of non-whitespace
+ * (`defineCommand`'s `words()` splits them on `/\s+/`).
+ */
 interface Token extends Span {
   word: string;
 }
 
-/** Every token of `line`, left to right. */
+/**
+ * Every token of `line`, left to right: the name first, then the words
+ * after it; none for a blank line. Offsets are into `line` itself,
+ * untrimmed, so a highlight lands where the character was typed.
+ */
 function tokensOf(line: string): Token[] {
-  const out: Token[] = [];
-  for (const match of line.matchAll(/\S+/g)) {
-    const start = match.index;
-    out.push({ word: match[0], start, end: start + match[0].length });
+  // What `String.prototype.trim` strips: `\s` is the same character set.
+  const start = /^\s*/.exec(line)?.[0].length ?? 0;
+  const stop = line.length - (/\s*$/.exec(line)?.[0].length ?? 0);
+  if (start >= stop) return [];
+  // The name ends at the first ASCII space of the trimmed line; any other
+  // whitespace inside it is part of the name, as `executeLine` sees it.
+  const space = line.indexOf(" ", start);
+  const nameEnd = space === -1 || space >= stop ? stop : space;
+  const out: Token[] = [
+    { word: line.slice(start, nameEnd), start, end: nameEnd },
+  ];
+  for (const match of line.slice(nameEnd, stop).matchAll(/\S+/g)) {
+    const from = nameEnd + match.index;
+    out.push({ word: match[0], start: from, end: from + match[0].length });
   }
   return out;
 }

@@ -399,6 +399,54 @@ describe("cmd mode highlighting", () => {
     expect(lines).toEqual([`${command("本")}${plain(" x")}${CURSOR}`]);
     expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(5);
   });
+
+  /**
+   * U+00A0, a Unicode space `isPrintable` admits and `\s` matches. Built from
+   * its code point because the formatter unescapes an escape sequence for it
+   * into an invisible character.
+   */
+  const NBSP = String.fromCodePoint(0xa0);
+
+  it("never recognizes a name a Unicode space glues to its argument", () => {
+    registerBuiltins();
+    // Enter cuts the name at the first ASCII space only, so `abort<NBSP>x`
+    // is one name, which `executeLine` reports as unknown.
+    const { mode } = typedMode(`abort${NBSP}x`);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${plain(`abort${NBSP}x`)}${CURSOR}`,
+    ]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
+  });
+
+  it("ignores Unicode whitespace at either end, as Enter's trim does", () => {
+    registerBuiltins();
+    const leading = typedMode(`${NBSP}abort`);
+    expect(leading.mode.render?.(80, theme)).toEqual([
+      `${plain(NBSP)}${command("abort")}${CURSOR}`,
+    ]);
+
+    const trailing = typedMode(`abort${NBSP}`);
+    expect(trailing.mode.render?.(80, theme)).toEqual([
+      `${command("abort")}${plain(NBSP)}${CURSOR}`,
+    ]);
+  });
+
+  it("splits the words after the name on any whitespace, as a verb table's dispatcher does", () => {
+    // `defineCommand`'s `words()` splits arguments on `/\s+/`, so
+    // `switch<NBSP>main` dispatches the verb `switch`.
+    registerCommand({
+      name: "x",
+      execute: vi.fn(),
+      verbs: () => ({ names: ["switch", "help"] }),
+    });
+    const { mode } = typedMode(`x switch${NBSP}main`);
+
+    expect(mode.render?.(80, theme)).toEqual([
+      `${command("x")}${plain(" ")}${command("switch")}${plain(`${NBSP}main`)}${CURSOR}`,
+    ]);
+    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "switch");
+  });
 });
 
 describe("cmd mode pi-name highlighting", () => {
@@ -566,6 +614,35 @@ describe("cmd mode pi-name highlighting", () => {
     expect(render(mode)).toEqual([
       `${command("quit")}${plain(" now")}${CURSOR}`,
     ]);
+  });
+
+  it("keeps a confirmation through trailing Unicode whitespace and drops it once that whitespace joins the name", async () => {
+    // U+00A0, built from its code point: the formatter would unescape an
+    // escape sequence for it into an invisible character.
+    const NBSP = String.fromCodePoint(0xa0);
+    const { mode, mc } = typedMode("reload", piProvider());
+    await flush();
+    expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
+
+    // Enter trims `reload<NBSP>` and runs `reload`: the first token stands,
+    // before and after the provider answers for the new line.
+    type(mode, NBSP, mc);
+    expect(render(mode)).toEqual([
+      `${command("reload")}${plain(NBSP)}${CURSOR}`,
+    ]);
+    await flush();
+    expect(render(mode)).toEqual([
+      `${command("reload")}${plain(NBSP)}${CURSOR}`,
+    ]);
+
+    // Enter would run `reload<NBSP>x`, an unknown name: the confirmation
+    // goes as soon as the token changes, before any answer lands.
+    type(mode, "x", mc);
+    fg.mockClear();
+    expect(render(mode)).toEqual([`${plain(`reload${NBSP}x`)}${CURSOR}`]);
+    await flush();
+    expect(render(mode)).toEqual([`${plain(`reload${NBSP}x`)}${CURSOR}`]);
+    expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
   });
 });
 
