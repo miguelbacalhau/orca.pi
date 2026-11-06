@@ -106,6 +106,34 @@ wiring order, so a session module's `session_start` has filled its read model be
 or mode reads it. `tests/index.test.ts` pins the exact call sequence through a recording `pi`
 stub; extend it whenever a wiring line is added.
 
+## Orca workflow
+
+`src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
+is the objective (`/orca new`, `open`, `plan`, `loop`, `run`, `stop`, `status`, `archive`, plus
+`init`, `doctor`, `config`). Where things live:
+
+- Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
+  gate's rules, pure), `documents.ts` (the Markdown, pure), `objective-store.ts` (the only
+  writer of `.orca/pi/objectives/<key>/`: every write validates, journals, and re-renders the
+  documents). Derived state is computed, never stored.
+- Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
+  `conversation.md`, the instructions every context message carries; it names only tools that
+  `index.ts` registers.
+- Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
+- Executors: `loop.ts` (in the objective worktree) and `objective-run.ts` (the run controller,
+  `controller.ts`, over a frozen `run-snapshot.ts`), both through `pipeline.ts` with the spec
+  `objective-spec.ts` builds. One executor at a time per objective, under its executor lock.
+- Delivery and surfaces: `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
+  `status.ts`, `notice.ts`; the `o` view is `src/modes/orca/`.
+- Repository setup: `doctor.ts` and `checks.ts` own `.orca/setup` and `.orca/checks.json`.
+
+Runs from before objectives (no `objective` in their manifest) are read-only: listed, opened,
+archived, never started or resumed. Recorded schemas keep the fields only they wrote (a brief's
+`doubtRule` and `checkpoint`, the options' `setup` and `cleanup`, the `resolution-*` events) as
+optional or readable, and nothing writes them. Ambiguity resolves to the smaller scope
+(`smallerScope` in `agents/instructions.ts`); there is no setting for it. Tests build legacy
+runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orca/fixture.ts`).
+
 ## Rules
 
 - Adding a core module, session module, workflow, or mode must require zero edits to
@@ -117,10 +145,10 @@ stub; extend it whenever a wiring line is added.
   `/resume`, `/fork`, a worktree switch — re-imports the extension and recreates every store at
   its initial value, which is why its owner fills it from git, a file, or pi's session (layer
   rule 5), never only at import scope. A store may instead hold a deliberately non-durable
-  pointer to durable facts, which its owner resets in `session_start`; Orca's run and
-  preparation selection is the example. Whoever changes what a read model mirrors calls its
-  owner's refresh afterwards, in-process: an Orca run never outlives the session instance that
-  started it, so the closure it calls is always live.
+  pointer to durable facts, which its owner resets in `session_start`; Orca's loaded objective
+  is the example. Whoever changes what a read model mirrors calls its owner's refresh
+  afterwards, in-process: an Orca loop or run never outlives the session instance that started
+  it, so the closure it calls is always live.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
