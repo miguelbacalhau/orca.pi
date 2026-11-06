@@ -107,7 +107,7 @@ import {
 /** The loop's executor record on a phase. */
 export const LOOP: Executor = { kind: "loop" };
 /**
- * The limits the loop starts each phase with. The run's launch defaults:
+ * The limits the loop starts each phase with, and the run each item:
  * `/orca config` has no rows for them. Rulings may go past `repairRounds`.
  */
 export const LOOP_LIMITS = { repairRounds: 2, agentAttempts: 2 } as const;

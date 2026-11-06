@@ -23,14 +23,11 @@ import {
 import { orcaPullRequestContext } from "../../../src/workflows/orca/pull-request.ts";
 import {
   archiveRun,
-  briefDigest,
   event,
-  launchPreparation,
-  savePreparation,
   writeJson,
 } from "../../../src/workflows/orca/store.ts";
 import { commitFile, exec } from "../../core/worktree/fixture.ts";
-import { content, fixture, options } from "./fixture.ts";
+import { content, fixture, legacyRun, options } from "./fixture.ts";
 import { draft, phase } from "./objective-fixture.ts";
 
 const cleanups: Array<() => void> = [];
@@ -92,11 +89,9 @@ describe("orcaPullRequestContext", () => {
     expect(await provider(ctx, "feature/other")).toBeUndefined();
 
     // The newest reported run for the branch wins; an archived one is ignored.
-    const prep = savePreparation(f.repo, { ...content, title: "Second" });
-    const second = launchPreparation(
+    const second = legacyRun(
       f.repo,
-      prep.id,
-      briefDigest(prep),
+      { ...content, title: "Second" },
       options(),
       f.manifest.baseCommit,
     );
@@ -126,11 +121,9 @@ describe("orcaPullRequestContext", () => {
       path.join(f.manifest.directory, "report.json"),
       report(f.manifest.id, f.manifest.baseCommit),
     );
-    const prep = savePreparation(f.repo, { ...content, title: "Second" });
-    const second = launchPreparation(
+    const second = legacyRun(
       f.repo,
-      prep.id,
-      briefDigest(prep),
+      { ...content, title: "Second" },
       options(),
       f.manifest.baseCommit,
     );

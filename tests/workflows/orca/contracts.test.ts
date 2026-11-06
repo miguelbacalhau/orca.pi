@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  assertAssessment,
   attributeObjections,
   briefCitations,
   canonicalModel,
+  contentSchema,
   type Finding,
+  optionsSchema,
   recordedReviewSchema,
-  recordedSpecSchema,
   repairSchema,
   repeatedFindings,
   reviewBlocks,
@@ -14,62 +14,10 @@ import {
   reviewOpen,
   reviewSchema,
   validate,
-  validateSpec,
 } from "../../../src/workflows/orca/contracts.ts";
-import { content, contract, coveredIds, options, spec } from "./fixture.ts";
+import { command, content, options } from "./fixture.ts";
 
 describe("feature execution contracts", () => {
-  it("accepts mapped disjoint work and rejects missing scope, cycles and overlap", () => {
-    expect(validateSpec(spec(), content, options()).items).toHaveLength(2);
-    const omitted = spec();
-    omitted.requirements.pop();
-    omitted.items.pop();
-    expect(() => validateSpec(omitted, content, options())).toThrow(
-      "Omitted approved requirement",
-    );
-    const cycle = spec();
-    cycle.items[0].dependencies = ["W2"];
-    cycle.items[1].dependencies = ["W1"];
-    expect(() => validateSpec(cycle, content, options())).toThrow("cycle");
-    const overlap = spec();
-    overlap.items[1].files = ["a.txt"];
-    expect(() => validateSpec(overlap, content, options())).toThrow(
-      "Overlapping ownership",
-    );
-  });
-  it("binds the brief's outcome, inputs, outputs and doubt rule verbatim", () => {
-    const brief = {
-      ...content,
-      outcome: "Exactly this outcome",
-      inputs: ["An input"],
-      doubtRule: "prefer-complete" as const,
-    };
-    const bound = validateSpec(spec(), brief, options());
-    expect(bound).toMatchObject({
-      outcome: "Exactly this outcome",
-      inputs: ["An input"],
-      outputs: content.outputs,
-      doubtRule: "prefer-complete",
-      constraints: spec().constraints,
-      direction: spec().direction,
-    });
-    expect(bound).toEqual({ ...contract(), ...bound });
-    // The spec stage cannot author them: its draft has no place for them.
-    expect(() =>
-      validateSpec(
-        { ...spec(), outcome: "Something else" },
-        content,
-        options(),
-      ),
-    ).toThrow("Invalid spec");
-    expect(() =>
-      validateSpec(
-        { ...spec(), doubtRule: "prefer-complete" },
-        content,
-        options(),
-      ),
-    ).toThrow("Invalid spec");
-  });
   it("numbers the brief's constraints and direction in brief order", () => {
     expect(
       briefCitations({ ...content, constraints: ["a", "b"], direction: ["c"] }),
@@ -81,110 +29,15 @@ describe("feature execution contracts", () => {
       direction: [{ id: "D1", text: "c" }],
     });
   });
-  it("requires every brief constraint and direction to be cited, and only known ones", () => {
-    const brief = { ...content, constraints: ["First", "Second"] };
-    expect(() => validateSpec(spec(), brief, options())).toThrow(
-      "Omitted approved constraint C2: Second",
-    );
-    const merged = spec();
-    merged.constraints = [{ briefIds: ["C1", "C2"], text: "Both, refined" }];
-    expect(validateSpec(merged, brief, options()).constraints).toEqual(
-      merged.constraints,
-    );
-    const undirected = spec();
-    undirected.direction = [];
-    expect(() => validateSpec(undirected, content, options())).toThrow(
-      "Omitted approved direction D1",
-    );
-    const unknown = spec();
-    unknown.constraints.push({ briefIds: ["C9"], text: "Invented" });
-    expect(() => validateSpec(unknown, content, options())).toThrow(
-      "Unknown constraint citation C9",
-    );
-    const crossed = spec();
-    crossed.direction = [{ briefIds: ["C1"], text: "Wrong kind" }];
-    expect(() => validateSpec(crossed, content, options())).toThrow(
-      "Unknown direction citation C1",
-    );
-    // A brief without any needs empty lists, and the draft must say so.
-    const bare = { ...content, constraints: [], direction: [] };
-    expect(
-      validateSpec(
-        { ...spec(), constraints: [], direction: [] },
-        bare,
-        options(),
-      ),
-    ).toMatchObject({ constraints: [], direction: [] });
-    const { constraints: _omitted, ...silent } = spec();
-    expect(() => validateSpec(silent, bare, options())).toThrow("Invalid spec");
-  });
-  it("still reads specs saved before they carried the brief's binding fields", () => {
-    const { constraints: _constraints, direction: _direction, ...old } = spec();
-    expect(validate(recordedSpecSchema, old, "saved spec")).toEqual(old);
-    expect(validate(recordedSpecSchema, contract(), "saved spec")).toEqual(
-      contract(),
-    );
-    expect(validate(recordedSpecSchema, spec(), "saved spec")).toEqual(spec());
-  });
-  it.each([
-    "../outside",
-    "/absolute",
-    "a/../../b",
-    ".pi/data",
-    ".git/config",
-    "*.ts",
-    "a\\b",
-  ])("rejects unsafe file %s", (file) => {
-    const input = spec();
-    input.items[0].files = [file];
-    expect(() => validateSpec(input, content, options())).toThrow(
-      "Unsafe ownership",
-    );
-  });
-  it("rejects weak semantic coverage even with all requirement IDs", () => {
-    expect(() =>
-      assertAssessment(
-        {
-          coverage: [
-            { briefId: "R1", preserved: true, evidence: "yes" },
-            { briefId: "R2", preserved: false, evidence: "weakened" },
-          ],
-          blockers: [],
-        },
-        content,
-      ),
-    ).toThrow("not preserved");
-    expect(() =>
-      assertAssessment(
-        {
-          coverage: coveredIds().map((id) => ({
-            briefId: id,
-            preserved: true,
-            evidence: "yes",
-          })),
-          blockers: ["API prerequisite needs its dependent to pass"],
-        },
-        content,
-      ),
-    ).toThrow("intermediate");
-    const covered = (ids: string[], weakened?: string) => ({
-      coverage: ids.map((id) => ({
-        briefId: id,
-        preserved: id !== weakened,
-        evidence: "checked",
-      })),
-      blockers: [],
-    });
-    expect(() =>
-      assertAssessment(covered(coveredIds()), content),
-    ).not.toThrow();
-    // Constraints and direction are reviewed like requirements.
-    expect(() =>
-      assertAssessment(covered(["R1", "R2", "D1"]), content),
-    ).toThrow("not preserved");
-    expect(() =>
-      assertAssessment(covered(coveredIds(), "C1"), content),
-    ).toThrow("not preserved");
+  it("still reads a legacy run's doubt rule, checkpoint, setup and cleanup, and needs none of them", () => {
+    // What a build before objectives recorded.
+    expect(validate(contentSchema, content, "brief")).toEqual(content);
+    const legacy = { ...options(), setup: [command], cleanup: [] };
+    expect(validate(optionsSchema, legacy, "options")).toEqual(legacy);
+    // What an objective's run records.
+    const { doubtRule: _rule, checkpoint: _checkpoint, ...current } = content;
+    expect(validate(contentSchema, current, "brief")).toEqual(current);
+    expect(validate(optionsSchema, options(), "options")).toEqual(options());
   });
   it("derives blocking reviews and rejects accepted-away high severity", () => {
     const finding = {

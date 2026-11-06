@@ -80,7 +80,6 @@ export const investigationRecordSchema = Type.Union([
     error: Type.String(),
   }),
 ]);
-export type InvestigationRecord = Static<typeof investigationRecordSchema>;
 
 export const stages = [
   "research",
@@ -108,10 +107,15 @@ export const optionsSchema = Type.Object(
     repairRounds: Type.Integer({ minimum: 0, maximum: 2 }),
     agentAttempts: Type.Integer({ minimum: 1, maximum: 2 }),
     publicationAttempts: Type.Integer({ minimum: 1, maximum: 3 }),
+    // The repository's checks as `.orca/checks.json` read when the run or
+    // loop attempt started: phase checks gate every item, final checks
+    // run in final acceptance.
     checks: Type.Array(commandSchema, { minItems: 1 }),
     finalChecks: Type.Array(commandSchema),
-    setup: Type.Array(commandSchema),
-    cleanup: Type.Array(commandSchema),
+    // Per-run check setup and cleanup commands, recorded only by runs from
+    // before `.orca/checks.json`: a check now leaves the tree clean itself.
+    setup: Type.Optional(Type.Array(commandSchema)),
+    cleanup: Type.Optional(Type.Array(commandSchema)),
     environmentPolicy: text,
   },
   { additionalProperties: false },
@@ -119,11 +123,19 @@ export const optionsSchema = Type.Object(
 export type RunOptions = Static<typeof optionsSchema>;
 export type Command = Static<typeof commandSchema>;
 
+/**
+ * The doubt rule runs recorded before ambiguity always resolved to the
+ * smaller scope: read, never written.
+ */
 const doubtRuleSchema = Type.Union([
   Type.Literal("prefer-smaller-scope"),
   Type.Literal("prefer-complete"),
 ]);
-export type DoubtRule = Static<typeof doubtRuleSchema>;
+/**
+ * What a run's manifest records as its brief: the objective it builds
+ * (`objectiveBrief`), or for a run from before objectives, the brief its
+ * interview approved, whose doubt rule and checkpoint still read.
+ */
 export const contentSchema = Type.Object(
   {
     title: text,
@@ -137,11 +149,13 @@ export const contentSchema = Type.Object(
     inputs: strings,
     outputs: strings,
     constraints: strings,
-    doubtRule: doubtRuleSchema,
-    checkpoint: Type.Union([
-      Type.Literal("straight-through"),
-      Type.Literal("review-once"),
-    ]),
+    doubtRule: Type.Optional(doubtRuleSchema),
+    checkpoint: Type.Optional(
+      Type.Union([
+        Type.Literal("straight-through"),
+        Type.Literal("review-once"),
+      ]),
+    ),
   },
   { additionalProperties: false },
 );
@@ -173,9 +187,10 @@ export const briefSchema = Type.Object(
 export type Brief = Static<typeof briefSchema>;
 export type BriefContent = Static<typeof contentSchema>;
 
+/** A work item: a phase, as the per-item pipeline builds it. */
 export const itemSchema = Type.Object(
   {
-    id: Type.String({ pattern: "^W[1-9][0-9]{0,8}$" }),
+    id: identifier,
     title: text,
     dependencies: Type.Array(identifier),
     files: nonempty,
@@ -186,9 +201,9 @@ export const itemSchema = Type.Object(
   { additionalProperties: false },
 );
 /**
- * The approved brief's constraints and direction under the IDs spec entries
- * cite: C1, C2, … and D1, D2, … in brief order. The brief is immutable once
- * approved, so the IDs are stable for the run's lifetime.
+ * The run brief's constraints and direction under positional IDs: C1, C2,
+ * … and D1, D2, … in brief order. The brief is frozen in the manifest, so
+ * the IDs are stable for the run's lifetime.
  */
 export function briefCitations(brief: BriefContent): {
   constraints: Array<{ id: string; text: string }>;
@@ -227,47 +242,12 @@ const draftProperties = {
   finalAcceptance: Type.Array(commandSchema, { minItems: 1 }),
 };
 /**
- * What the spec stage authors. The brief fields that bind every stage as
- * written are not in it: the controller copies them in (`bindSpec`).
- */
-export const specDraftSchema = Type.Object(draftProperties, {
-  additionalProperties: false,
-});
-export type SpecDraft = Static<typeof specDraftSchema>;
-/** Brief fields the controller copies into the spec verbatim. */
-const boundProperties = {
-  outcome: text,
-  inputs: strings,
-  outputs: strings,
-  doubtRule: doubtRuleSchema,
-};
-/**
- * The run's execution contract: the spec stage's draft with the brief's
- * outcome, inputs, outputs and doubt rule bound to it. After spec review it
- * is the only authority; no stage downstream of it reads the brief.
+ * The run's execution contract, built from an objective and its plan
+ * (`objectiveSpec`): the objective's outcome bound to the plan's shared
+ * entries and the phases as items.
  */
 export const specSchema = Type.Object(
-  { ...boundProperties, ...draftProperties },
-  { additionalProperties: false },
-);
-/**
- * A spec, or a spec stage's draft, as runs saved it. Those saved before the
- * spec carried the brief's binding fields have none of them and still read,
- * for their digests. Such a run cannot go on: its journaled spec step names
- * the old output schema, so a resume refuses it with a checkpoint
- * input/version mismatch and reports the run blocked, keeping its records,
- * branch and worktrees.
- */
-export const recordedSpecSchema = Type.Object(
-  {
-    ...draftProperties,
-    outcome: Type.Optional(boundProperties.outcome),
-    inputs: Type.Optional(strings),
-    outputs: Type.Optional(strings),
-    doubtRule: Type.Optional(doubtRuleSchema),
-    constraints: Type.Optional(draftProperties.constraints),
-    direction: Type.Optional(draftProperties.direction),
-  },
+  { outcome: text, inputs: strings, outputs: strings, ...draftProperties },
   { additionalProperties: false },
 );
 export type Spec = Static<typeof specSchema>;
@@ -277,19 +257,6 @@ export const planSchema = Type.Object(
     steps: nonempty,
     interfaces: strings,
     checks: nonempty,
-    blockers: strings,
-  },
-  { additionalProperties: false },
-);
-export const assessmentSchema = Type.Object(
-  {
-    coverage: Type.Array(
-      Type.Object({
-        briefId: identifier,
-        preserved: Type.Boolean(),
-        evidence: text,
-      }),
-    ),
     blockers: strings,
   },
   { additionalProperties: false },
@@ -418,163 +385,6 @@ export function safeFile(file: string): boolean {
       ) &&
     !/[?*[\]]/.test(file)
   );
-}
-/** `draft` with the brief's outcome, inputs, outputs and doubt rule, copied verbatim. */
-export function bindSpec(draft: SpecDraft, brief: BriefContent): Spec {
-  return {
-    outcome: brief.outcome,
-    inputs: [...brief.inputs],
-    outputs: [...brief.outputs],
-    doubtRule: brief.doubtRule,
-    ...draft,
-  };
-}
-/**
- * Every entry cites known brief IDs of its kind, and every brief entry of
- * that kind is cited by at least one spec entry.
- */
-function assertCited(
-  entries: SpecDraft["constraints"],
-  cited: ReadonlyArray<{ id: string; text: string }>,
-  kind: string,
-): void {
-  const known = new Set(cited.map((c) => c.id));
-  for (const entry of entries) {
-    unique(entry.briefIds, `${kind} citations`);
-    if (entry.briefIds.some((id) => !known.has(id)))
-      throw new Error(
-        `Unknown ${kind} citation ${entry.briefIds.join(", ")}: ${entry.text}`,
-      );
-  }
-  for (const source of cited)
-    if (!entries.some((e) => e.briefIds.includes(source.id)))
-      throw new Error(`Omitted approved ${kind} ${source.id}: ${source.text}`);
-}
-/**
- * Validates the spec stage's draft against the approved brief and the run's
- * options, and returns the contract with the brief's verbatim fields bound.
- */
-export function validateSpec(
-  value: unknown,
-  brief: BriefContent,
-  options: RunOptions,
-): Spec {
-  const spec = validate(specDraftSchema, value, "spec");
-  unique(
-    brief.requirements.map((r) => r.id),
-    "brief requirements",
-  );
-  unique(
-    spec.requirements.map((r) => r.id),
-    "spec requirements",
-  );
-  unique(
-    spec.items.map((i) => i.id),
-    "items",
-  );
-  const checks = [
-    ...spec.finalAcceptance,
-    ...spec.items.flatMap((i) => i.acceptance),
-  ];
-  unique(
-    checks.map((c) => c.id),
-    "acceptance checks",
-  );
-  const briefIds = new Set(brief.requirements.map((r) => r.id));
-  const requirements = new Set(spec.requirements.map((r) => r.id));
-  const allChecks = new Set(checks.map((c) => c.id));
-  for (const requirement of spec.requirements) {
-    if (
-      requirement.briefIds.some((id) => !briefIds.has(id)) ||
-      requirement.acceptanceIds.some((id) => !allChecks.has(id))
-    )
-      throw new Error(
-        `Unknown requirement/acceptance mapping: ${requirement.id}`,
-      );
-    if (!spec.items.some((item) => item.requirements.includes(requirement.id)))
-      throw new Error(`Unimplemented requirement ${requirement.id}`);
-    const evidence = new Set([
-      ...spec.finalAcceptance.map((c) => c.id),
-      ...spec.items
-        .filter((item) => item.requirements.includes(requirement.id))
-        .flatMap((item) => item.acceptance.map((c) => c.id)),
-    ]);
-    if (requirement.acceptanceIds.some((id) => !evidence.has(id)))
-      throw new Error(
-        `Acceptance mapping belongs to another requirement: ${requirement.id}`,
-      );
-  }
-  for (const requirement of brief.requirements)
-    if (!spec.requirements.some((r) => r.briefIds.includes(requirement.id)))
-      throw new Error(`Omitted approved requirement ${requirement.id}`);
-  const citations = briefCitations(brief);
-  assertCited(spec.constraints, citations.constraints, "constraint");
-  assertCited(spec.direction, citations.direction, "direction");
-  const owners: Array<{ file: string; id: string }> = [];
-  const nodes = new Map(spec.items.map((item) => [item.id, item]));
-  const visited = new Set<string>();
-  function visit(id: string, visiting = new Set<string>()) {
-    if (visiting.has(id)) throw new Error(`Dependency cycle: ${id}`);
-    if (visited.has(id)) return;
-    const item = nodes.get(id);
-    if (!item) throw new Error(`Unknown dependency ${id}`);
-    for (const dependency of item.dependencies)
-      visit(dependency, new Set([...visiting, id]));
-    visited.add(id);
-  }
-  for (const item of spec.items) {
-    visit(item.id);
-    unique(item.files, "item files");
-    unique(item.dependencies, "dependencies");
-    if (item.requirements.some((id) => !requirements.has(id)))
-      throw new Error(`Unknown requirement in ${item.id}`);
-    if (
-      item.integrationChecks.some(
-        (id) => !options.checks.some((c) => c.id === id),
-      )
-    )
-      throw new Error(`Unknown integration check in ${item.id}`);
-    for (const file of item.files) {
-      if (!safeFile(file)) throw new Error(`Unsafe ownership path ${file}`);
-      // Exact file ownership only. Shared files must be consolidated before freezing the graph.
-      const overlap = owners.find(
-        (owner) =>
-          owner.file === file ||
-          owner.file.startsWith(`${file}/`) ||
-          file.startsWith(`${owner.file}/`),
-      );
-      if (overlap)
-        throw new Error(
-          `Overlapping ownership: ${file} (${overlap.id}, ${item.id})`,
-        );
-      owners.push({ file, id: item.id });
-    }
-  }
-  return bindSpec(spec, brief);
-}
-export function assertAssessment(
-  value: Static<typeof assessmentSchema>,
-  brief: BriefContent,
-): void {
-  unique(
-    value.coverage.map((c) => c.briefId),
-    "coverage",
-  );
-  const citations = briefCitations(brief);
-  const ids = [
-    ...brief.requirements.map((r) => r.id),
-    ...citations.constraints.map((c) => c.id),
-    ...citations.direction.map((d) => d.id),
-  ];
-  if (
-    value.blockers.length ||
-    ids.some(
-      (id) => !value.coverage.some((c) => c.briefId === id && c.preserved),
-    )
-  )
-    throw new Error(
-      `Approved scope or intermediate integration contract not preserved: ${JSON.stringify(value)}`,
-    );
 }
 /** Issues naming items go to those items; an issue naming none goes to all. */
 export function attributeObjections(

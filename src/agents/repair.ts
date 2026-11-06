@@ -1,5 +1,5 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions } from "./instructions.ts";
+import { autonomousInstructions, smallerScope } from "./instructions.ts";
 
 export const repairAgent: AgentDefinition = {
   name: "orca-repair",
@@ -10,9 +10,8 @@ preserving the approved spec, graph and requirements. The request names what to
 resolve: review findings, failed checks with their output, an integration
 conflict, or whole-feature verification failures, and the yardstick to resolve
 it against. For a conflict, use the plans of both sides and the spec.
-The spec's constraints, direction and doubt rule bind every fix: never resolve a
-finding by violating a constraint, and when a finding or failure is ambiguous,
-apply the spec's doubt rule.
+The spec's constraints and direction bind every fix: never resolve a finding by
+violating a constraint. When a finding or failure is ambiguous: ${smallerScope}
 
 Fix each finding in the owned files, adding the tests it says are missing
 rather than trusting the existing suite. Fix the cause of each failed check.

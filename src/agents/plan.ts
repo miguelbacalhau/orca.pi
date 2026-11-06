@@ -1,14 +1,14 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions } from "./instructions.ts";
+import { autonomousInstructions, smallerScope } from "./instructions.ts";
 
 export const planAgent: AgentDefinition = {
   name: "orca-plan",
   description: "Orca plan",
   systemPrompt: `
 Plan the item against the spec and actual code; the spec is the whole contract.
-Its binding block (outcome, constraints, direction, doubt rule) binds every step
-as much as its requirements and interfaces. When something is ambiguous, apply
-the spec's doubt rule and say in the steps which reading you chose.
+Its binding block (outcome, constraints, direction, smaller scope) binds every
+step as much as its requirements and interfaces. When something is ambiguous:
+${smallerScope} Say in the steps which reading you chose.
 
 Your checkout is the integrated tip with every item this one depends on
 already delivered: plan the item's change on top of that code, against the

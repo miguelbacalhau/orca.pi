@@ -84,7 +84,7 @@ const TAIL_BYTES = 32 * 1024;
 /** Lines read for a transcript tail before the first frame has said how tall it is. */
 const DEFAULT_TAIL_LINES = 40;
 
-/** The selected run: its frozen manifest, its live projection, and its agents. */
+/** The open legacy run: its frozen manifest, its projection, and its agents. */
 export interface RunPanel {
   manifest: Manifest;
   state: RunState;
@@ -109,7 +109,7 @@ export interface ObjectivePanel {
 export interface OrcaPanel {
   /** The objective loaded in this session; it takes the screen when there is one. */
   objective?: ObjectivePanel;
-  /** The run selected through the run flow, while no objective is loaded. */
+  /** The legacy run `/orca open <id>` opened, read-only, while no objective is loaded. */
   run?: RunPanel;
   /** The objectives, drawn while neither an objective nor a run is up. */
   objectives?: ObjectiveListing;
@@ -209,7 +209,7 @@ export function orcaModeHost(): OrcaModeHost {
 /**
  * Reads what the mode shows through the workflow's api: the loaded
  * objective's view, its executor's agents and every agent its spend counts;
- * else the run this session selected, its projection, its base worktree
+ * else the legacy run this session opened, its projection, its base worktree
  * resolved against a freshly refreshed `worktrees` snapshot (a run, possibly
  * another process's, may have created it since anything last looked), and
  * its agent sidecars; else the objectives grouped by state and the legacy
@@ -308,12 +308,13 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 /**
  * The `orca` mode: entered with `o` from normal mode, it fills the screen
  * with the loaded objective (header, phases, open decisions, and its
- * executor's agents), else the run the run flow selected (identity and
- * worktree, one row per work item, the agents), else the list of
- * objectives and legacy runs. Enter on an agent pushes its transcript tail;
- * `e` pushes a run's recent events; Escape pops back, and from the root
- * leaves. Enter on a phase or item switches to its worktree; on a listed
- * objective it sends `/orca open <key>`, on a listed run `/orca list <id>`.
+ * executor's agents), else the legacy run `/orca open` opened, read-only
+ * (identity and worktree, one row per work item, the agents), else the
+ * list of objectives and legacy runs. Enter on an agent pushes its
+ * transcript tail; `e` pushes a legacy run's recent events; Escape pops
+ * back, and from the root leaves. Enter on a phase or item switches to its
+ * worktree; on a listed objective or legacy run it sends `/orca open <key>`
+ * or `/orca open <id>`.
  * The panel is read when the mode opens and on `r`; between reads it
  * follows the run states the workflow publishes and the objectives signal
  * the session's tick publishes when what an objective surface reads
@@ -789,7 +790,7 @@ export function createOrcaMode(
         return;
       }
       if (data === "a") {
-        // The loaded objective, else the selected run: what /orca archive takes.
+        // The loaded objective, else the open legacy run: what /orca archive takes.
         if (panel !== undefined && !listing()) act("/orca archive");
         return;
       }
@@ -799,13 +800,11 @@ export function createOrcaMode(
       }
       if (!matchesKey(data, "enter") || panel === undefined) return;
       if (listing()) {
-        // Loading an objective is `/orca open`'s, and selecting a run
-        // `/orca list`'s, the key or id given.
+        // Loading an objective, or opening a legacy run read-only, is
+        // `/orca open`'s, the key or id given.
         if (focus === "runs" && selectedRun !== undefined) {
           act(
-            selectedRun.startsWith(OBJECTIVE_ROW)
-              ? `/orca open ${selectedRun.slice(OBJECTIVE_ROW.length)}`
-              : `/orca list ${selectedRun}`,
+            `/orca open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
           );
         }
         return;

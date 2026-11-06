@@ -10,14 +10,25 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import { afterAll, vi } from "vitest";
 import {
+  type RepoCheck,
+  toCommand,
+} from "../../../src/workflows/orca/checks.ts";
+import {
+  type Brief,
   type BriefContent,
-  bindSpec,
-  briefCitations,
   type RunOptions,
   type Spec,
-  type SpecDraft,
   stages,
+  VERSION,
+  validate,
 } from "../../../src/workflows/orca/contracts.ts";
+import {
+  emptyReport,
+  type Objective,
+  type Phase,
+} from "../../../src/workflows/orca/objective.ts";
+import { runManifest } from "../../../src/workflows/orca/objective-run.ts";
+import { snapshotSpec } from "../../../src/workflows/orca/run-snapshot.ts";
 import { worktreeName } from "../../../src/workflows/orca/runtime.ts";
 import type {
   AgentRequest,
@@ -25,13 +36,16 @@ import type {
 } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   briefDigest,
+  digest,
   event,
   events,
-  launchPreparation,
+  type Manifest,
+  manifestSchema,
   type Repository,
   repository,
+  runDir,
   runEntries,
-  savePreparation,
+  writeJson,
 } from "../../../src/workflows/orca/store.ts";
 import {
   type BareRepo,
@@ -39,7 +53,9 @@ import {
   exec,
   git,
 } from "../../core/worktree/fixture.ts";
+import { decision, installed, objective } from "./objective-fixture.ts";
 
+/** A legacy run's brief, as the interview of a build before objectives approved it. */
 export const content: BriefContent = {
   title: "Two files",
   outcome: "Deliver two independent files",
@@ -128,12 +144,12 @@ export function options(): RunOptions {
     publicationAttempts: 2,
     checks: [command],
     finalChecks: [],
-    setup: [],
-    cleanup: [],
     environmentPolicy: "No setup outputs or credentials",
   };
 }
-/** What the spec stage returns: the draft, citing the brief's C1 and D1. */
+/** A contract's authored part: everything but its outcome, inputs and outputs. */
+export type SpecDraft = Omit<Spec, "outcome" | "inputs" | "outputs">;
+/** A contract's body, citing the brief's C1 and D1, with items W1 and W2. */
 export function spec(): SpecDraft {
   return {
     requirements: ["1", "2"].map((n) => ({
@@ -213,18 +229,14 @@ export function deliveries(directory: string): Map<string, string> {
       }),
   );
 }
-/** The contract the controller binds from `spec()` and the fixture brief. */
+/** `spec()` with the fixture brief's outcome, inputs and outputs: a whole contract. */
 export function contract(): Spec {
-  return bindSpec(spec(), content);
-}
-/** Every brief ID spec review covers: requirements, constraints, direction. */
-export function coveredIds(brief: BriefContent = content): string[] {
-  const citations = briefCitations(brief);
-  return [
-    ...brief.requirements.map((r) => r.id),
-    ...citations.constraints.map((c) => c.id),
-    ...citations.direction.map((d) => d.id),
-  ];
+  return {
+    outcome: content.outcome,
+    inputs: [...content.inputs],
+    outputs: [...content.outputs],
+    ...spec(),
+  };
 }
 /**
  * One bare repository per test file, built on first use and copied for each
@@ -279,10 +291,8 @@ export function healthyRuns(repo: Repository) {
     entry.kind === "run" ? [entry.manifest] : [],
   );
 }
-export async function fixture(
-  briefContent = structuredClone(content),
-  runOptions = options(),
-) {
+/** A bare repository copy, a session context and a recording `pi`. */
+async function base() {
   const bare = copyRepo();
   const repo = await repository(exec, bare.main);
   const ctx = {
@@ -315,16 +325,186 @@ export async function fixture(
   const pi = { ...exec, appendEntry } as unknown as ExtensionAPI & {
     appendEntry: typeof appendEntry;
   };
-  const preparation = savePreparation(repo, briefContent);
-  const manifest = launchPreparation(
-    repo,
-    preparation.id,
-    briefDigest(preparation),
+  return { bare, repo, pi, ctx };
+}
+let legacyRuns = 0;
+/**
+ * Writes a legacy run's manifest the way a build before objectives
+ * launched one: its approved brief, its options with setup and cleanup,
+ * and its launch digest, under `runs/<id>/`. Nothing of it ever runs again.
+ */
+export function legacyRun(
+  repo: Repository,
+  briefContent: BriefContent,
+  runOptions: RunOptions,
+  baseCommit: string,
+): Manifest {
+  const n = ++legacyRuns;
+  // Strictly later than the run before, so the newest is never a tie.
+  const now = new Date(Date.now() + n).toISOString();
+  const unapproved: Brief = {
+    version: VERSION,
+    id: `brief-${n}`,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    content: briefContent,
+  };
+  const brief: Brief = {
+    ...unapproved,
+    approval: { digest: briefDigest(unapproved), at: now },
+  };
+  const id = `${runOptions.slug}-${String(n).padStart(4, "0")}`;
+  const options = { setup: [], cleanup: [], ...runOptions };
+  const manifest: Manifest = validate(
+    manifestSchema,
+    {
+      version: VERSION,
+      promptVersion: VERSION,
+      id,
+      repository: repo.commonDir,
+      root: repo.root,
+      directory: runDir(repo, id),
+      createdAt: now,
+      brief,
+      briefDigest: briefDigest(brief),
+      options,
+      baseCommit,
+      targetRef: `refs/heads/feature/${runOptions.slug}`,
+      launchDigest: digest({
+        brief: briefDigest(brief),
+        options,
+        baseCommit,
+      }),
+    },
+    "legacy manifest",
+  );
+  writeJson(path.join(manifest.directory, "manifest.json"), manifest);
+  return manifest;
+}
+/**
+ * A repository with one legacy run, launched before objectives: listed,
+ * readable and archivable, never resumed.
+ */
+export async function fixture(
+  briefContent = structuredClone(content),
+  runOptions = options(),
+) {
+  const f = await base();
+  const manifest = legacyRun(
+    f.repo,
+    briefContent,
     runOptions,
-    git(bare.main, "rev-parse", "HEAD"),
+    git(f.bare.main, "rev-parse", "HEAD"),
   );
   const brief = manifest.brief;
-  return { bare, repo, pi, ctx, brief, manifest };
+  return { ...f, brief, manifest };
+}
+/** `command` as the repository's one phase check in `.orca/checks.json`. */
+const CHECK: RepoCheck = {
+  id: command.id,
+  run: [command.command, ...command.args].join(" "),
+  timeout: command.timeout / 1000,
+  gate: "phase",
+};
+/**
+ * Pending planned phases, one per entry of `dependencies`: P1 owns a.txt,
+ * P2 b.txt, P3 c.txt and so on, each depending on the ids its entry lists
+ * and realizing R1 or R2 in turn, with acceptance A<n>.
+ */
+export function phases(dependencies: string[][] = [[], []]): Phase[] {
+  return dependencies.map((ids, index) => {
+    const name = String.fromCharCode(97 + index);
+    return {
+      id: `P${index + 1}`,
+      title: `Create ${name}`,
+      goal: `${name}.txt exists`,
+      dependencies: ids,
+      files: [`${name}.txt`],
+      requirements: [`R${(index % 2) + 1}`],
+      decisions: [],
+      acceptance: [
+        {
+          id: `A${index + 1}`,
+          command: "test",
+          args: ["-f", `${name}.txt`],
+          timeout: 10000,
+        },
+      ],
+      state: "pending",
+      source: "plan",
+    };
+  });
+}
+/**
+ * A repository with an objective's run R1 over `phases` (every one of them,
+ * so it completes the plan), its manifest written as `/orca run` writes it:
+ * the objective as its brief, `runOptions` and the frozen snapshot. The
+ * fixture's `project` check is the phase gate, and `checks` more of
+ * `.orca/checks.json`'s, frozen into the options the way a run freezes
+ * them (`bash -c <run>`). The objective's worktree is the repository's
+ * `main` checkout; nothing else of the objective exists.
+ */
+export async function runFixture(
+  setup: {
+    phases?: Phase[];
+    runOptions?: RunOptions;
+    objective?: Partial<Objective>;
+    checks?: RepoCheck[];
+  } = {},
+) {
+  const f = await base();
+  const extra = setup.checks ?? [];
+  const given = setup.runOptions ?? options();
+  const runOptions: RunOptions = {
+    ...given,
+    checks: [
+      ...given.checks,
+      ...extra.filter((c) => c.gate === "phase").map(toCommand),
+    ],
+    finalChecks: [
+      ...given.finalChecks,
+      ...extra.filter((c) => c.gate === "final").map(toCommand),
+    ],
+  };
+  const chosen = setup.phases ?? phases();
+  const baseCommit = git(f.bare.main, "rev-parse", "HEAD");
+  const records = {
+    objective: objective({
+      base: { ref: "main", commit: baseCommit },
+      worktree: f.bare.main,
+      ...setup.objective,
+    }),
+    decisions: [decision()],
+    plan: installed(chosen, {
+      finalAcceptance: [
+        { id: "final", command: "test", args: ["-f", "b.txt"], timeout: 10000 },
+      ],
+    }),
+    report: emptyReport(),
+  };
+  const checks = {
+    provenance: { derivedAt: new Date().toISOString(), sources: {} },
+    checks: [CHECK, ...extra],
+  };
+  const manifest = runManifest(
+    f.repo,
+    records,
+    chosen.map((p) => p.id),
+    checks,
+    runOptions,
+    baseCommit,
+    1,
+  );
+  writeJson(path.join(manifest.directory, "manifest.json"), manifest);
+  const brief = manifest.brief;
+  return { ...f, brief, manifest };
+}
+/** The contract an objective run's manifest builds from its frozen snapshot. */
+export function runContract(manifest: Manifest): Spec {
+  return snapshotSpec(
+    manifest.objective?.snapshot as Parameters<typeof snapshotSpec>[0],
+  );
 }
 /**
  * The structured context a stage request was composed from, as its journal
@@ -333,8 +513,12 @@ export async function fixture(
 export function contextOf(request: AgentRequest) {
   return JSON.parse(JSON.stringify(request.context ?? null));
 }
+/**
+ * Answers every stage an objective run's controller spawns: probes, plans,
+ * wave reconciliation, implementation and repair (writing the item's files),
+ * review and verification. A defined `hook` result answers first.
+ */
 export function fakeAgent(
-  contract = spec(),
   hook?: (request: AgentRequest) => Promise<unknown | undefined>,
 ): StageRunner {
   return async <T extends TSchema>(
@@ -345,7 +529,6 @@ export function fakeAgent(
     if (override !== undefined) return override as Static<T>;
     let value: unknown;
     if (context.instruction?.startsWith("Startup probe")) value = { ok: true };
-    else if (request.stage === "spec") value = contract;
     else if (request.stage === "plan")
       value = {
         steps: ["Write the owned file"],
@@ -353,17 +536,7 @@ export function fakeAgent(
         checks: ["test -f"],
         blockers: [],
       };
-    else if (request.stage === "reconcile" && context.plans)
-      value = { clean: true, issues: [] };
-    else if (request.stage === "reconcile")
-      value = {
-        coverage: coveredIds().map((id) => ({
-          briefId: id,
-          preserved: true,
-          evidence: `${id} preserved`,
-        })),
-        blockers: [],
-      };
+    else if (request.stage === "reconcile") value = { clean: true, issues: [] };
     else if (request.stage === "implement" || request.stage === "repair") {
       for (const file of context.item.files)
         fs.writeFileSync(

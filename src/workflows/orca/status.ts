@@ -1,5 +1,4 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import type { NoticeLevel } from "../../core/notice/api.ts";
 import type { RunView } from "./store.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
@@ -111,20 +110,6 @@ export function indicatorColor(text: string): ThemeColor | undefined {
   if (symbol === undefined) return undefined;
   if (SPINNER.includes(symbol)) return statusRow("running").color;
   return Object.values(TABLE).find((row) => row.symbol === symbol)?.color;
-}
-
-/** The notice level a line announcing `status` takes: its glyph follows the color. */
-export function noticeLevel(status: RunStatus): NoticeLevel {
-  switch (status.color) {
-    case "success":
-      return "success";
-    case "warning":
-      return "warning";
-    case "error":
-      return "error";
-    default:
-      return "info";
-  }
 }
 
 const PHASES: Record<string, string> = {

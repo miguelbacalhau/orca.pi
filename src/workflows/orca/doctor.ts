@@ -377,7 +377,7 @@ function provisioningReadiness(status: SetupStatus): string {
 }
 
 /**
- * The readiness line a launch summary and the research context carry,
+ * The readiness line the research result carries,
  * naming both `.orca/setup` and `.orca/checks.json`. Either one missing,
  * unstamped, invalid, or drifted warns and points at `/orca doctor`; it
  * never blocks.

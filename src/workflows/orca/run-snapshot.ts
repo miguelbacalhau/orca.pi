@@ -87,7 +87,7 @@ export function freezeSnapshot(
   };
 }
 
-/** The validated snapshot of an objective's run; undefined for the run flow's. */
+/** The validated snapshot of an objective's run; undefined for a legacy run's. */
 export function runSnapshot(
   manifest: Pick<Manifest, "objective">,
 ): RunSnapshot | undefined {

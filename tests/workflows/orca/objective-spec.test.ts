@@ -35,10 +35,11 @@ describe("objective spec", () => {
     );
     expect(spec).toMatchObject({
       outcome: "Deliver two independent files",
-      doubtRule: "prefer-smaller-scope",
       interfaces: ["Each file holds one line"],
       nonGoals: ["No UI"],
     });
+    // Ambiguity always resolves to the smaller scope: no rule to choose.
+    expect(spec).not.toHaveProperty("doubtRule");
     expect(spec.items.map((i) => i.id)).toEqual(["P2"]);
     expect(spec.requirements).toEqual([
       {
@@ -74,9 +75,9 @@ describe("objective spec", () => {
       title: "Two files",
       requirements: objective().requirements,
       constraints: ["Write nothing outside a.txt and b.txt"],
-      doubtRule: "prefer-smaller-scope",
-      checkpoint: "straight-through",
     });
+    expect(brief.content).not.toHaveProperty("doubtRule");
+    expect(brief.content).not.toHaveProperty("checkpoint");
     expect(objectiveBrief(objective({ outcome: "" })).content.outcome).toBe(
       "Two files",
     );

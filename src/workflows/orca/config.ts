@@ -30,7 +30,7 @@ export const SESSION = "session";
 /**
  * Agents outside the run contract that still take a configured model: a
  * row each in `/orca config`, after the stages. Never part of `stages`,
- * which is the run contract itself (launch validation, model probes, the
+ * which is the run contract itself (the frozen options, model probes, the
  * stage-agent map).
  */
 export const toolRows = ["doctor"] as const;
@@ -238,7 +238,7 @@ export interface ResolvedModels {
 }
 
 /**
- * The per-stage defaults the interview and pre-launch research start from,
+ * The per-stage defaults research, planning and the executors start from,
  * read fresh from the settings file. A stage row set to `inherit`, unset,
  * or holding a value that is no longer an option takes the default row; a
  * default row set to `session`, unset, or stale takes the parent session's

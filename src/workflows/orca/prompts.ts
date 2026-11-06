@@ -1,9 +1,9 @@
+import { smallerScope } from "../../agents/instructions.ts";
 import {
   type BriefContent,
   briefCitations,
   type Command,
   type Decline,
-  type DoubtRule,
   type Finding,
   fixLocation,
   type Item,
@@ -34,40 +34,23 @@ export function agentItem(item: Item) {
   const { integrationChecks: _gates, acceptance, ...rest } = item;
   return { ...rest, acceptance: acceptance.map(agentCheck) };
 }
-/** What each doubt rule asks of an agent facing an ambiguity. */
-export const doubtRules: Record<DoubtRule, string> = {
-  "prefer-smaller-scope":
-    "when something is ambiguous, take the narrower reading that still meets every requirement",
-  "prefer-complete":
-    "when something is ambiguous, take the reading that delivers the requirements most completely",
-};
-export function doubtRule(rule: DoubtRule): string {
-  return `${rule}: ${doubtRules[rule]}. Neither rule permits dropping a requirement.`;
-}
 const bindingRule =
-  "Binding on every stage, as much as the requirements and interfaces: work toward the outcome, never violate a constraint, follow the direction, and resolve ambiguity with the doubt rule. They carry the approved brief, which no stage after spec review reads.";
+  "Binding on every stage, as much as the requirements and interfaces: work toward the outcome, never violate a constraint, follow the direction, and resolve ambiguity to the smaller scope. They carry the objective and its decisions, which no stage reads otherwise.";
 /**
- * The agent view of the spec: the brief's outcome, constraints, direction
- * and doubt rule grouped and labeled as binding, and the items without the
- * controller's gates.
+ * The agent view of the spec: its outcome, constraints, direction and the
+ * smaller-scope rule grouped and labeled as binding, and the items without
+ * the controller's gates.
  */
 export function agentSpec(spec: Spec) {
-  const {
-    outcome,
-    constraints,
-    direction,
-    doubtRule: rule,
-    items,
-    finalAcceptance,
-    ...rest
-  } = spec;
+  const { outcome, constraints, direction, items, finalAcceptance, ...rest } =
+    spec;
   return {
     binding: {
       rule: bindingRule,
       outcome,
       constraints,
       direction,
-      doubtRule: doubtRule(rule),
+      smallerScope,
     },
     ...rest,
     items: items.map(agentItem),
@@ -75,14 +58,14 @@ export function agentSpec(spec: Spec) {
   };
 }
 /**
- * The agent view of the approved brief, for the stages that translate or
- * judge against it (spec, spec review, verification, investigation): its
- * constraints and direction under the IDs spec entries cite, and without
- * the controller's checkpoint.
+ * The agent view of the run's brief, for verification, which judges the
+ * delivery against it: its constraints and direction under the IDs spec
+ * entries cite, and without what only runs from before objectives recorded.
  */
 export function agentBrief(brief: BriefContent) {
   const {
     checkpoint: _checkpoint,
+    doubtRule: _doubtRule,
     constraints: _constraints,
     direction: _direction,
     ...rest
@@ -97,7 +80,7 @@ export function bindingSections(spec: Spec): string[] {
     `Outcome: ${spec.outcome}`,
     `Constraints (binding):\n${list(cited(spec.constraints))}`,
     `Direction (binding):\n${list(cited(spec.direction))}`,
-    `Doubt rule (binding): ${doubtRule(spec.doubtRule)}`,
+    `Smaller scope (binding): ${smallerScope}`,
   ];
 }
 /**
@@ -193,8 +176,8 @@ function goal(item: Item): string[] {
 }
 /**
  * The item's requirements and acceptance, the spec's binding outcome,
- * constraints, direction and doubt rule, its interfaces and non-goals, and
- * the plan's intent.
+ * constraints, direction and the smaller-scope rule, its interfaces and
+ * non-goals, and the plan's intent.
  */
 function yardstick(spec: Spec, item: Item, plan: unknown): string {
   const requirements = item.requirements.map((id) => {
@@ -285,9 +268,9 @@ function findingLine(f: Finding): string {
 /**
  * The review request: the subject, the yardstick, the controller's check
  * results as evidence, the previous findings, and the repair's declines.
- * The brief is not in it: the spec already translated it, outcome,
- * constraints, direction and doubt rule included, and the item is judged
- * against its own share of that translation.
+ * The brief is not in it: the spec already carries the objective, outcome,
+ * constraints, direction and the smaller-scope rule included, and the item
+ * is judged against its own share of it.
  */
 export function reviewPrompt(context: ReviewContext): string {
   const { item } = context;

@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  checkDefaults,
   checksFile,
   checksStatus,
   installChecks,
@@ -101,36 +100,13 @@ describe(".orca/checks.json", () => {
   });
 });
 
-describe("checkDefaults", () => {
-  it("maps phase checks to checks and final checks to finalChecks", () => {
-    const bare = layout();
-    expect(checkDefaults(bare.root)).toBeUndefined();
-    write(bare.root, { provenance: { derivedAt: "x", sources: {} }, checks });
-    expect(checkDefaults(bare.root)).toEqual({
-      checks: [
-        {
-          id: "typecheck",
-          command: "bash",
-          args: ["-c", "bun run typecheck"],
-          timeout: 300000,
-        },
-        {
-          id: "test",
-          command: "bash",
-          args: ["-c", "bun run test"],
-          timeout: 600000,
-        },
-      ],
-      finalChecks: [toCommand(checks[2])],
+describe("toCommand", () => {
+  it("runs a check through bash with its timeout in milliseconds", () => {
+    expect(toCommand(checks[0])).toEqual({
+      id: "typecheck",
+      command: "bash",
+      args: ["-c", "bun run typecheck"],
+      timeout: 300000,
     });
-  });
-
-  it("offers nothing without a phase check, since a run needs one", () => {
-    const bare = layout();
-    write(bare.root, {
-      provenance: { derivedAt: "x", sources: {} },
-      checks: [checks[2]],
-    });
-    expect(checkDefaults(bare.root)).toBeUndefined();
   });
 });

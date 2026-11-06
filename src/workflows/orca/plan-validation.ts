@@ -13,7 +13,7 @@ import {
 } from "./objective.ts";
 
 /**
- * The planning gate's validation: today's `validateSpec` rules restated for
+ * The planning gate's validation: the run spec's old validation rules restated for
  * phases, plus the replanning rules. Every failure is a typed refusal the
  * planner gets back; all of them are collected, not just the first.
  */

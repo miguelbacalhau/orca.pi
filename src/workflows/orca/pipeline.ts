@@ -103,38 +103,22 @@ export function integrationChecks(runtime: Runtime): IntegrationCheck[] {
     version: VERSION,
     input: {
       command,
-      setup: runtime.manifest.options.setup,
-      cleanup: runtime.manifest.options.cleanup,
       environment: runtime.manifest.options.environmentPolicy,
     },
     async run(ctx) {
-      // Setup outputs must be removed by the explicit cleanup policy. integrate()
-      // additionally verifies HEAD, index, tracked bytes and untracked files.
-      try {
-        await runtime.checks(
-          { exec: ctx.exec },
-          ctx.cwd,
-          runtime.manifest.options.setup,
-          `integration-${command.id}-setup`,
-        );
-        const evidence = await runtime.commands(
-          { exec: ctx.exec },
-          ctx.cwd,
-          [command],
-          `integration-${path.basename(ctx.cwd)}-${command.id}`,
-        );
-        return {
-          ok: evidence.every((e) => e.ok),
-          detail: JSON.stringify(evidence),
-        };
-      } finally {
-        await runtime.checks(
-          { exec: ctx.exec },
-          ctx.cwd,
-          runtime.manifest.options.cleanup,
-          `integration-${command.id}-cleanup`,
-        );
-      }
+      // A check leaves the tree clean itself (`.orca/checks.json` proves it
+      // so); integrate() additionally verifies HEAD, index, tracked bytes
+      // and untracked files.
+      const evidence = await runtime.commands(
+        { exec: ctx.exec },
+        ctx.cwd,
+        [command],
+        `integration-${path.basename(ctx.cwd)}-${command.id}`,
+      );
+      return {
+        ok: evidence.every((e) => e.ok),
+        detail: JSON.stringify(evidence),
+      };
     },
   }));
 }
@@ -545,7 +529,6 @@ export async function reviewAndCommit(
             commands,
             `${key}-checks-${round}`,
           );
-          await runtime.cleanup(cwd, `${key}-${round}`);
           return { ...(await stageOwned(runtime, cwd, owned)), checks };
         },
       ));
@@ -714,8 +697,6 @@ export async function reviewAndCommit(
       declines = mergeDeclines(declines, userDeclines);
       continue;
     }
-    if (!runtime.stageFinished(`${key}/repair/round-${round + 1}`))
-      await runtime.setup(cwd, `${key}-repair-${round}`);
     const repair = (await runtime.stage(
       "repair",
       `${key}/repair/round-${round + 1}`,
@@ -948,8 +929,6 @@ export async function publish(
         return true;
       },
     );
-    if (!runtime.stageFinished(`${repairKey}/repair`))
-      await runtime.setup(cwd, repairKey);
     const repairItem: Item = {
       id: repairKey,
       title: "Resolve integration conflict",
@@ -1007,13 +986,6 @@ export async function executeItem(
     return recorded;
   }
   const { tip, cwd } = planned;
-  const accepted = events(runtime.manifest.directory).some(
-    (e) =>
-      e.type === "review-accepted" &&
-      (e.data as { key?: string }).key === item.id,
-  );
-  if (!accepted && !runtime.stageFinished(`${item.id}/implement`))
-    await runtime.setup(cwd, item.id);
   // Reconciliation objections that survived the replan ride on the plan into
   // implement and review, whose bounded fix loop decides against real code.
   const { plan, objections } = planned.plan;

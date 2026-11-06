@@ -75,7 +75,7 @@ import {
  * throughout, the one the loop takes, so the two exclude each other.
  */
 
-/** How many phases a run builds at once: the run flow's launch default; `/orca config` has no row for it. */
+/** How many phases a run builds at once; `/orca config` has no row for it. */
 export const RUN_CONCURRENCY = 2;
 
 /** `/orca run [P<n>…]`'s words: phase ids, each once. */

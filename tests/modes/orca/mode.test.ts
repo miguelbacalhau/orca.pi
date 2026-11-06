@@ -542,13 +542,13 @@ describe("actions", () => {
     expect(t.mode.switchTo).toHaveBeenCalledTimes(1);
   });
 
-  it("selects the highlighted run on Enter in the empty state", async () => {
+  it("opens the highlighted legacy run on Enter in the empty state", async () => {
     const t = setup(runList());
     await t.enter();
     t.send("j");
     t.send("\r");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
-      "/orca list other-run-0000000000ab",
+      "/orca open other-run-0000000000ab",
     );
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     const empty = setup({ runs: [] });
@@ -745,7 +745,7 @@ describe("empty state and lifecycle", () => {
     await t.enter();
     t.send("j");
     const broken = {
-      value: "broken:bad-run-0000000000ab",
+      value: "bad-run-0000000000ab",
       label: "✕ Bad run",
       description: "Corrupt or unreadable artifact · owned; not dismissable",
     };
@@ -758,9 +758,7 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("› Other run");
     t.send("j");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledWith(
-      "/orca list broken:bad-run-0000000000ab",
-    );
+    expect(t.dispatch).toHaveBeenCalledWith("/orca open bad-run-0000000000ab");
   });
 
   it("drops back to the list when the selected run leaves a publish", async () => {
@@ -875,7 +873,7 @@ describe("objectives", () => {
     );
     expect(t.render()).toContain("Transcript · implement");
     t.def.onEscape?.(t.mode);
-    // The events belong to a run of the run flow only.
+    // The events belong to a legacy run only.
     t.send("e");
     expect(t.def.screens.depth).toBe(1);
     t.send("a");
@@ -900,7 +898,7 @@ describe("objectives", () => {
     expect(t.objectiveListeners.size).toBe(0);
   });
 
-  it("lists the objectives and legacy runs: Enter opens an objective or selects a run", async () => {
+  it("lists the objectives and legacy runs: Enter opens an objective or a legacy run", async () => {
     const t = setup(objectiveList());
     await t.enter();
     expect(t.render()).toContain("› Two files  feature/two-files");
@@ -911,7 +909,7 @@ describe("objectives", () => {
     t.send("j");
     expect(t.render()).toContain("› Two files run");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca list ${RUN_ID}`);
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca open ${RUN_ID}`);
     await t.enter();
     // Nothing to archive from the list.
     t.send("a");

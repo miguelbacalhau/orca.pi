@@ -179,22 +179,6 @@ export function toCommand(check: RepoCheck): Command {
   };
 }
 
-/**
- * The launch options' checks from the installed file: `phase` checks as
- * `checks`, `final` checks as `finalChecks`. Undefined when the file is
- * absent, invalid, or has no phase check (a run needs at least one).
- */
-export function checkDefaults(
-  root: string,
-): { checks: Command[]; finalChecks: Command[] } | undefined {
-  const read = readChecks(root);
-  if (read.state !== "valid") return undefined;
-  const of = (gate: RepoCheck["gate"]) =>
-    read.file.checks.filter((c) => c.gate === gate).map(toCommand);
-  const checks = of("phase");
-  return checks.length ? { checks, finalChecks: of("final") } : undefined;
-}
-
 /** One line per check, as the approval lists and diffs them. */
 export function checkLine(check: RepoCheck): string {
   return `${check.id} (${check.gate}, ${check.timeout}s): ${check.run}`;

@@ -1,24 +1,8 @@
-/** Orca records and controller are consumed through this boundary only. */
+/** Orca records and executors are consumed through this boundary only. */
 import { readonly } from "../../core/state/api.ts";
 import { progress as runProgress } from "./controller.ts";
 
-export type {
-  Brief,
-  BriefContent,
-  Item,
-  RunOptions,
-  Spec,
-} from "./contracts.ts";
-export { validateSpec } from "./contracts.ts";
-export type { Report } from "./controller.ts";
-export {
-  formatUsage,
-  OrcaController,
-  renderReport,
-  renderRunReport,
-} from "./controller.ts";
-
-/** Every run's projection as the workflow last published it; only the workflow writes it. */
+/** Every legacy run's projection as the workflow last published it; only the workflow writes it. */
 export const progress = readonly(runProgress);
 export { ORCA } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
@@ -49,15 +33,5 @@ export type {
   RunRecord,
   RunView,
 } from "./store.ts";
-export {
-  archived,
-  archiveRun,
-  briefs,
-  dismissBroken,
-  loadManifest,
-  repository,
-  requestCancellation,
-  runEntries,
-  view,
-} from "./store.ts";
+export { repository, view } from "./store.ts";
 export { runWorktree } from "./worktree.ts";

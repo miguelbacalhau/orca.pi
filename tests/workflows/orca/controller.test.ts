@@ -1,10 +1,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { smallerScope } from "../../../src/agents/instructions.ts";
 import {
   currentExecutionScope,
   ManualRecovery,
 } from "../../../src/core/execution/api.ts";
+import type { RepoCheck } from "../../../src/workflows/orca/checks.ts";
 import { VERSION, validate } from "../../../src/workflows/orca/contracts.ts";
 import {
   OrcaController,
@@ -20,7 +22,6 @@ import {
   digest,
   event,
   events,
-  requestCancellation,
   view,
 } from "../../../src/workflows/orca/store.ts";
 import {
@@ -30,26 +31,23 @@ import {
 } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
-  answer,
-  breakdown,
-  command,
   content,
   contextOf,
   deliveries,
   fakeAgent,
   fixture,
   options,
-  spec,
+  phases,
+  runContract,
+  runFixture,
 } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
-async function complete(
-  f: Awaited<ReturnType<typeof fixture>>,
-  agent = fakeAgent(),
-) {
+type RunFixture = Awaited<ReturnType<typeof runFixture>>;
+async function complete(f: RunFixture, agent = fakeAgent()) {
   const controller = new OrcaController(f.pi, {
     agent,
     preflight: async () => {},
@@ -59,10 +57,38 @@ async function complete(
   await run.done;
   return { controller, result };
 }
+/**
+ * Adds phase checks to the run's frozen `.orca/checks.json` (gating every
+ * phase) and their commands to its options, rewriting the manifest.
+ */
+/** Fails while a.txt says "broken"; passes where there is no a.txt. */
+const marked: RepoCheck = {
+  id: "marked",
+  run: "! grep -q broken a.txt 2>/dev/null",
+  timeout: 10,
+  gate: "phase",
+};
+/** A hook that holds the first `stage` request until its scope aborts. */
+function holdFirst(stage: string, entered: () => void = () => {}) {
+  let held = false;
+  return async (request: Parameters<StageRunner>[0]) => {
+    if (request.stage !== stage || held) return undefined;
+    held = true;
+    entered();
+    await new Promise<void>((_resolve, reject) =>
+      currentExecutionScope()?.signal.addEventListener(
+        "abort",
+        () => reject(new Error("cancelled")),
+        { once: true },
+      ),
+    );
+    return undefined;
+  };
+}
 
 describe("run worktree naming", () => {
   it("names worktrees after the slug and re-adds a deleted item worktree on its surviving branch", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     // A workflow context that runs every step once, without a journal, so the
     // executor's arrival logic is exercised directly.
@@ -78,19 +104,19 @@ describe("run worktree naming", () => {
     } as unknown as ConstructorParameters<typeof Runtime>[0];
     const runtime = new Runtime(wf, f.manifest, fakeAgent());
     expect(worktreeName(f.manifest, "base")).toBe("orca-two-files");
-    expect(worktreeName(f.manifest, "W1")).toBe("orca-two-files-W1");
-    expect(runtime.branch("W1")).toBe("feature/two-files-W1");
+    expect(worktreeName(f.manifest, "P1")).toBe("orca-two-files-P1");
+    expect(runtime.branch("P1")).toBe("feature/two-files-P1");
 
     const base = await runtime.snapshot("base", f.manifest.baseCommit);
     expect(base).toBe(path.join(f.bare.root, "orca-two-files"));
     expect(git(base, "rev-parse", "HEAD")).toBe(f.manifest.baseCommit);
 
     const item = await runtime.snapshot(
-      "W1",
+      "P1",
       f.manifest.baseCommit,
-      runtime.branch("W1"),
+      runtime.branch("P1"),
     );
-    expect(item).toBe(path.join(f.bare.root, "orca-two-files-W1"));
+    expect(item).toBe(path.join(f.bare.root, "orca-two-files-P1"));
     fs.writeFileSync(path.join(item, "wip.txt"), "kept\n");
     git(item, "add", "wip.txt");
     git(item, "commit", "-m", "wip");
@@ -98,16 +124,16 @@ describe("run worktree naming", () => {
     // Deleted by hand: the branch and a stale registration survive.
     fs.rmSync(item, { recursive: true, force: true });
     expect(
-      await runtime.snapshot("W1", f.manifest.baseCommit, runtime.branch("W1")),
+      await runtime.snapshot("P1", f.manifest.baseCommit, runtime.branch("P1")),
     ).toBe(item);
     expect(git(item, "rev-parse", "HEAD")).toBe(tip);
     expect(git(item, "symbolic-ref", "HEAD")).toBe(
-      "refs/heads/feature/two-files-W1",
+      "refs/heads/feature/two-files-P1",
     );
     const retained = events(f.manifest.directory).filter(
       (e) =>
         e.type === "retained-worktree" &&
-        (e.data as { key: string }).key === "W1",
+        (e.data as { key: string }).key === "P1",
     );
     expect(retained.map((e) => (e.data as { commit: string }).commit)).toEqual([
       f.manifest.baseCommit,
@@ -116,7 +142,7 @@ describe("run worktree naming", () => {
   }, 30000);
 
   it("refreshes the layout for every new run worktree, announces only the base one, and never on resume", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     // Steps whose output is already recorded return it without running,
     // as a resumed workflow's do.
@@ -149,7 +175,7 @@ describe("run worktree naming", () => {
         { level: "success", text: "Added orca-two-files on detached HEAD" },
       ],
     ]);
-    await runtime.snapshot("W1", f.manifest.baseCommit, runtime.branch("W1"));
+    await runtime.snapshot("P1", f.manifest.baseCommit, runtime.branch("P1"));
     expect(refreshes).toHaveBeenCalledTimes(2);
     expect(worktreeNotices()).toHaveLength(1);
 
@@ -161,44 +187,22 @@ describe("run worktree naming", () => {
   }, 30000);
 });
 describe("feature controller with real Git and deterministic stage agents", () => {
-  it("pauses omitted and weakened requirements for resolution before implementation", async () => {
+  it("never starts a legacy run, launched before objectives", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const contract = spec();
-    contract.items.pop();
-    contract.requirements.pop();
-    const { result } = await complete(f, fakeAgent(contract));
-    expect(result).toMatchObject({
-      status: "failed",
-      error: expect.stringContaining("Waiting for your resolution"),
+    const controller = new OrcaController(f.pi, {
+      agent: fakeAgent(),
+      preflight: async () => {},
     });
-    expect(view(f.manifest).status).toBe("awaiting-resolution");
-    // The notice names the run as /orca list takes it: by id.
-    const notice = f.pi.appendEntry.mock.calls.find(
-      ([type]) => type === "orca:notice",
-    )?.[1] as { text: string } | undefined;
-    expect(notice?.text).toContain(
-      `Select ${f.manifest.id} with /orca list, then use /orca retry`,
+    expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
+      "from before objectives",
     );
-    expect(fs.existsSync(path.join(f.manifest.directory, "report.json"))).toBe(
-      false,
-    );
-    expect(
-      fs.readFileSync(path.join(f.manifest.directory, "spec.md"), "utf8"),
-    ).toContain("Draft — pending validation and review");
-    expect(fs.existsSync(path.join(f.manifest.directory, "spec.json"))).toBe(
-      false,
-    );
-    expect(
-      events(f.manifest.directory).some(
-        (e) =>
-          e.type === "stage" &&
-          (e.data as { stage: string }).stage === "implement",
-      ),
-    ).toBe(false);
-  }, 30000);
-  it("binds the brief's verbatim fields into the spec and sends the brief only to spec, spec review and verification", async () => {
-    const f = await fixture();
+    expect(controller.active.size).toBe(0);
+    expect(events(f.manifest.directory)).toEqual([]);
+    expect(fs.existsSync(path.join(f.manifest.directory, "owner"))).toBe(false);
+  });
+  it("builds against the frozen contract, with its binding block and the smaller-scope rule, and sends the brief only to verification", async () => {
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     const requests: Array<{
       stage: string;
@@ -207,7 +211,7 @@ describe("feature controller with real Git and deterministic stage agents", () =
     }> = [];
     const { result } = await complete(
       f,
-      fakeAgent(spec(), async (request) => {
+      fakeAgent(async (request) => {
         requests.push({
           stage: request.stage,
           context: contextOf(request),
@@ -220,55 +224,37 @@ describe("feature controller with real Git and deterministic stage agents", () =
       status: "completed",
       value: { status: "complete" },
     });
-    const saved = JSON.parse(
-      fs.readFileSync(path.join(f.manifest.directory, "spec.json"), "utf8"),
+    const contract = runContract(f.manifest);
+    // The planning gate wrote the contract: no spec stage, no spec.json.
+    expect(requests.some((r) => r.stage === "spec")).toBe(false);
+    expect(fs.existsSync(path.join(f.manifest.directory, "spec.json"))).toBe(
+      false,
     );
-    expect(saved).toMatchObject({
-      outcome: content.outcome,
-      inputs: content.inputs,
-      outputs: content.outputs,
-      doubtRule: content.doubtRule,
-      constraints: spec().constraints,
-      direction: spec().direction,
-    });
     const markdown = fs.readFileSync(
       path.join(f.manifest.directory, "spec.md"),
       "utf8",
     );
     expect(markdown).toContain(`## Binding\n\nOutcome: ${content.outcome}`);
-    expect(markdown).toContain(
-      "Constraints (binding):\n- C1: W1 writes only a.txt and W2 only b.txt",
-    );
+    expect(markdown).toContain(`Smaller scope (binding): ${smallerScope}`);
+    expect(markdown).not.toMatch(/doubt rule/i);
     const json = (r: (typeof requests)[number]) => JSON.parse(r.prompt);
-    const reading = requests.filter(
-      (r) =>
-        r.stage === "spec" ||
-        r.stage === "verify" ||
-        (r.stage === "reconcile" && !r.context.plans),
-    );
-    expect(new Set(reading.map((r) => r.stage))).toEqual(
-      new Set(["spec", "reconcile", "verify"]),
-    );
+    const reading = requests.filter((r) => r.stage === "verify");
+    expect(reading).toHaveLength(1);
     for (const r of reading) {
       const { brief } = json(r);
       expect(brief.constraints).toEqual([
         { id: "C1", text: content.constraints[0] },
       ]);
-      expect(brief.direction).toEqual([
-        { id: "D1", text: content.direction[0] },
-      ]);
       expect(brief).not.toHaveProperty("checkpoint");
+      expect(brief).not.toHaveProperty("doubtRule");
     }
     const rest = requests.filter((r) => !reading.includes(r));
     // One startup probe per distinct model, here the first stage's.
     expect(new Set(rest.map((r) => r.stage))).toEqual(
       new Set(["research", "plan", "reconcile", "implement", "review"]),
     );
-    for (const r of rest) {
-      expect(r.prompt).not.toContain(content.title);
-      expect(r.prompt).not.toContain(content.constraints[0]);
+    for (const r of rest)
       if (r.prompt.startsWith("{")) expect(json(r)).not.toHaveProperty("brief");
-    }
     // Every stage that receives the contract hears once that its view
     // leaves the controller's fields out on purpose.
     for (const r of rest.filter((r) => r.stage !== "research"))
@@ -280,83 +266,22 @@ describe("feature controller with real Git and deterministic stage agents", () =
       const { binding } = json(r).context.spec;
       expect(binding.rule).toContain("Binding on every stage");
       expect(binding.outcome).toBe(content.outcome);
-      expect(binding.constraints).toEqual(spec().constraints);
-      expect(binding.direction).toEqual(spec().direction);
-      expect(binding.doubtRule).toMatch(/^prefer-smaller-scope: when/);
+      expect(binding.constraints).toEqual(contract.constraints);
+      expect(binding.direction).toEqual(contract.direction);
+      expect(binding.smallerScope).toBe(smallerScope);
+      expect(binding).not.toHaveProperty("doubtRule");
     }
+    for (const r of rest.filter((r) => r.stage === "review"))
+      expect(r.prompt).toContain(`Smaller scope (binding): ${smallerScope}`);
   }, 30000);
-  it("sends a brief direction the spec does not cite back to the spec stage", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const feedback: string[] = [];
-    const { result } = await complete(
-      f,
-      fakeAgent(spec(), async (request) => {
-        if (request.stage !== "spec") return undefined;
-        feedback.push(contextOf(request).feedback);
-        return feedback.length === 1 ? { ...spec(), direction: [] } : spec();
-      }),
-    );
-    expect(result, JSON.stringify(result)).toMatchObject({
-      status: "completed",
-      value: { status: "complete" },
-    });
-    expect(feedback).toHaveLength(2);
-    expect(JSON.parse(feedback[1]).review).toContain(
-      `Omitted approved direction D1: ${content.direction[0]}`,
-    );
-    expect(
-      events(f.manifest.directory).find((e) => e.type === "spec-revise")?.data,
-    ).toMatchObject({
-      revision: 0,
-      reason: expect.stringContaining("Omitted approved direction D1"),
-    });
-  }, 30000);
-  it("keeps saying the run needs the user after it drains, until it no longer does", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const setStatus = vi.fn();
-    f.ctx.ui.setStatus = setStatus;
-    const contract = spec();
-    contract.items.pop();
-    contract.requirements.pop();
-    const { controller } = await complete(f, fakeAgent(contract));
-    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs input");
-
-    controller.settleIndicator();
-    expect(setStatus).toHaveBeenLastCalledWith("orca", "! orca needs input");
-
-    for (const request of view(f.manifest).resolutions)
-      event(f.manifest.directory, "resolution-provided", {
-        id: request.id,
-        response: request.file,
-        digest: "answered",
-      });
-    controller.settleIndicator();
-    expect(setStatus).toHaveBeenLastCalledWith("orca", undefined);
-  }, 30000);
-  it("acknowledges cross-session cancellation during a long stage, drains, and resumes pinned work", async () => {
-    const f = await fixture();
+  it("cancels during a long stage, drains, and resumes pinned work", async () => {
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let enter: () => void = () => {};
     const entered = new Promise<void>((resolve) => {
       enter = resolve;
     });
-    let first = true;
-    const agent = fakeAgent(spec(), async (request) => {
-      if (request.stage === "spec" && first) {
-        first = false;
-        enter();
-        const scope = currentExecutionScope();
-        await new Promise<void>((_resolve, reject) =>
-          scope?.signal.addEventListener(
-            "abort",
-            () => reject(new Error("cancelled")),
-            { once: true },
-          ),
-        );
-      }
-    });
+    const agent = fakeAgent(holdFirst("plan", () => enter()));
     const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
@@ -366,10 +291,10 @@ describe("feature controller with real Git and deterministic stage agents", () =
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
       "already owned",
     );
-    expect(requestCancellation(f.manifest)).toContain("awaiting owner");
+    run.cancel();
     await run.done;
     const history = events(f.manifest.directory);
-    expect(history.some((e) => e.type === "cancel-acknowledged")).toBe(true);
+    expect(history.some((e) => e.type === "cancelling")).toBe(true);
     expect(history.some((e) => e.type === "drained")).toBe(true);
     expect(view(f.manifest).status).toBe("interrupted");
     const resumed = controller.start(f.ctx, f.repo, f.manifest);
@@ -379,30 +304,18 @@ describe("feature controller with real Git and deterministic stage agents", () =
       value: { status: "complete" },
     });
     await resumed.done;
-    expect(requestCancellation(f.manifest)).toBe("Run already finished");
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
-      "Only specification-blocked",
+      "Run already finished",
     );
   }, 30000);
   it("beats the run's owner lock rather than writing a heartbeat", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let enter: () => void = () => {};
     const entered = new Promise<void>((resolve) => {
       enter = resolve;
     });
-    const agent = fakeAgent(spec(), async (request) => {
-      if (request.stage !== "spec") return undefined;
-      enter();
-      const scope = currentExecutionScope();
-      await new Promise<void>((_resolve, reject) =>
-        scope?.signal.addEventListener(
-          "abort",
-          () => reject(new Error("cancelled")),
-          { once: true },
-        ),
-      );
-    });
+    const agent = fakeAgent(holdFirst("plan", () => enter()));
     const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
@@ -432,21 +345,14 @@ describe("feature controller with real Git and deterministic stage agents", () =
     expect(view(f.manifest).status).toBe("interrupted");
   }, 30000);
   it("continues after a torn previous workflow journal", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let blocked = true;
-    const agent = fakeAgent(spec(), async (request) => {
-      if (request.stage !== "spec" || !blocked) return undefined;
-      blocked = false;
-      const scope = currentExecutionScope();
-      await new Promise<void>((_resolve, reject) =>
-        scope?.signal.addEventListener(
-          "abort",
-          () => reject(new Error("cancelled")),
-          { once: true },
-        ),
-      );
-    });
+    const agent = fakeAgent(
+      holdFirst("plan", () => {
+        blocked = false;
+      }),
+    );
     const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
@@ -466,56 +372,8 @@ describe("feature controller with real Git and deterministic stage agents", () =
       value: { status: "complete" },
     });
   }, 30000);
-  it("cancels an optional checkpoint and requires approval again on resume", async () => {
-    const f = await fixture({ ...content, checkpoint: "review-once" });
-    cleanups.push(f.bare.cleanup);
-    let enter: () => void = () => {};
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve;
-    });
-    f.ctx.ui.select = answer(() => {
-      enter();
-      return new Promise(() => {});
-    });
-    const controller = new OrcaController(f.pi, {
-      agent: fakeAgent(),
-      preflight: async () => {},
-    });
-    const run = controller.start(f.ctx, f.repo, f.manifest);
-    await entered;
-    requestCancellation(f.manifest);
-    await run.done;
-    expect(
-      events(f.manifest.directory).some(
-        (e) =>
-          e.type === "stage" &&
-          (e.data as { stage: string }).stage === "implement",
-      ),
-    ).toBe(false);
-    // Resuming asks again; cancelling at that second checkpoint is enough,
-    // since running on to completion repeats the cross-session resume test.
-    let reopened: () => void = () => {};
-    const asked = new Promise<void>((resolve) => {
-      reopened = resolve;
-    });
-    f.ctx.ui.select = answer(() => {
-      reopened();
-      return new Promise(() => {});
-    });
-    const resumed = controller.start(f.ctx, f.repo, f.manifest);
-    await asked;
-    requestCancellation(f.manifest);
-    await resumed.done;
-    expect(
-      events(f.manifest.directory).some(
-        (e) =>
-          e.type === "stage" &&
-          (e.data as { stage: string }).stage === "implement",
-      ),
-    ).toBe(false);
-  }, 30000);
   it("leaves a live owner's lock alone, whatever its beat says", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     // This process is alive: an old beat does not make its lock stale.
     const token = plantLock(path.join(f.manifest.directory, "owner"));
@@ -525,15 +383,14 @@ describe("feature controller with real Git and deterministic stage agents", () =
       owner: { token },
       lock: { verdict: "held" },
     });
-    expect(requestCancellation(f.manifest)).toContain("awaiting");
     const controller = new OrcaController(f.pi);
     expect(() => controller.start(f.ctx, f.repo, f.manifest)).toThrow(
       "is held",
     );
     expect(events(f.manifest.directory)).toHaveLength(0);
   });
-  it("sends no cancellation to a crashed owner, and refuses a legacy lock", async () => {
-    const f = await fixture();
+  it("reads a crashed owner's lock as stale, and refuses a legacy lock", async () => {
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     const owner = path.join(f.manifest.directory, "owner");
     plantLock(owner, { pid: await deadPid() });
@@ -542,16 +399,9 @@ describe("feature controller with real Git and deterministic stage agents", () =
       owned: false,
       lock: { verdict: "stale" },
     });
-    expect(requestCancellation(f.manifest)).toBe(
-      "The run is interrupted; nothing is running",
-    );
-    expect(fs.existsSync(path.join(f.manifest.directory, "control"))).toBe(
-      false,
-    );
     fs.rmSync(owner, { recursive: true });
     plantLegacyLock(owner);
     expect(view(f.manifest).status).toBe("owned-or-uncertain");
-    expect(requestCancellation(f.manifest)).toContain("older Orca build");
     expect(() =>
       new OrcaController(f.pi).start(f.ctx, f.repo, f.manifest),
     ).toThrow("older Orca build");
@@ -561,18 +411,18 @@ describe("feature controller with real Git and deterministic stage agents", () =
 
 describe("feature review and recovery boundaries", () => {
   it("resumes an interrupted repair without reusing the old review for changed contents", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let entered: () => void = () => {};
     const started = new Promise<void>((resolve) => {
       entered = resolve;
     });
     let repairCalls = 0;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
       if (
         request.stage === "review" &&
-        input.item?.id === "W1" &&
+        input.item?.id === "P1" &&
         !input.previous.findings.length
       )
         return {
@@ -590,21 +440,21 @@ describe("feature review and recovery boundaries", () => {
         };
       if (
         request.stage === "repair" &&
-        input.item?.id === "W1" &&
+        input.item?.id === "P1" &&
         ++repairCalls === 1
       ) {
         fs.writeFileSync(
           path.join(request.options.cwd as string, "a.txt"),
           "partial repair\n",
         );
-        // Isolate W1's repair interruption from W2's Git publication.
+        // Isolate P1's repair interruption from P2's Git publication.
         await vi.waitFor(
           () => {
             expect(
               events(f.manifest.directory).some(
                 (entry) =>
                   entry.type === "delivered" &&
-                  (entry.data as { item: string }).item === "W2",
+                  (entry.data as { item: string }).item === "P2",
               ),
             ).toBe(true);
           },
@@ -626,7 +476,7 @@ describe("feature review and recovery boundaries", () => {
     });
     const run = controller.start(f.ctx, f.repo, f.manifest);
     await started;
-    requestCancellation(f.manifest);
+    run.cancel();
     await run.done;
     const resumed = controller.start(f.ctx, f.repo, f.manifest);
     const resumedResult = await resumed.handle.wait();
@@ -638,19 +488,19 @@ describe("feature review and recovery boundaries", () => {
     expect(repairCalls).toBe(2);
     expect(
       events(f.manifest.directory).filter(
-        (e) => e.type === "review" && (e.data as { key: string }).key === "W1",
+        (e) => e.type === "review" && (e.data as { key: string }).key === "P1",
       ),
     ).toHaveLength(2);
   }, 30000);
   it("gives open medium/low findings one repair round, then reports them without blocking", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let repairs = 0;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "repair" && input.item?.id === "W1") repairs++;
+      if (request.stage === "repair" && input.item?.id === "P1") repairs++;
       // A reviewer that finds a fresh nit every round never converges.
-      if (request.stage === "review" && input.item?.id === "W1")
+      if (request.stage === "review" && input.item?.id === "P1")
         return {
           findings: [
             {
@@ -676,30 +526,18 @@ describe("feature review and recovery boundaries", () => {
       "utf8",
     );
     expect(markdown).toContain(
-      "## Unresolved findings\n\n- W1 F2 (medium, open) a.txt:1 — Could be tidier",
+      "## Unresolved findings\n\n- P1 F2 (medium, open) a.txt:1 — Could be tidier",
     );
-    expect(markdown).not.toContain("W1 F0");
+    expect(markdown).not.toContain("P1 F0");
   }, 30000);
   it("runs the project checks before each review and hands their failures to repair", async () => {
-    // Fails while W1's file says "broken"; passes where there is no a.txt.
-    const marked = {
-      id: "marked",
-      command: "sh",
-      args: ["-c", "! grep -q broken a.txt 2>/dev/null"],
-      timeout: 10000,
-    };
-    const f = await fixture(undefined, {
-      ...options(),
-      checks: [command, marked],
-    });
+    const f = await runFixture({ checks: [marked] });
     cleanups.push(f.bare.cleanup);
-    const contract = spec();
-    contract.items[0].integrationChecks = ["project", "marked"];
     const reviews: Array<{ id: string; checks: unknown; prompt: string }> = [];
     const repairs: string[] = [];
-    const agent = fakeAgent(contract, async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "implement" && input.item.id === "W1") {
+      if (request.stage === "implement" && input.item.id === "P1") {
         fs.writeFileSync(
           path.join(request.options.cwd as string, "a.txt"),
           "broken\n",
@@ -719,7 +557,7 @@ describe("feature review and recovery boundaries", () => {
       status: "completed",
       value: { status: "complete" },
     });
-    const w1 = reviews.filter((r) => r.id === "W1");
+    const w1 = reviews.filter((r) => r.id === "P1");
     expect(w1[0].checks).toMatchObject([
       { id: "A1", ok: true },
       { id: "project", ok: true },
@@ -731,24 +569,24 @@ describe("feature review and recovery boundaries", () => {
       { id: "marked", ok: true },
     ]);
     expect(
-      reviews.find((r) => r.id === "W2")?.checks as Array<{ id: string }>,
-    ).toMatchObject([{ id: "A2" }, { id: "project" }]);
+      reviews.find((r) => r.id === "P2")?.checks as Array<{ id: string }>,
+    ).toMatchObject([{ id: "A2" }, { id: "project" }, { id: "marked" }]);
     expect(w1[0].prompt).toContain("evidence, not requests");
     expect(w1[0].prompt).not.toContain("integrationChecks");
     expect(w1[0].prompt).not.toContain(content.title);
     expect(repairs).toHaveLength(1);
     expect(repairs[0]).toContain(
-      "### marked (`sh -c ! grep -q broken a.txt 2>/dev/null`): FAILED",
+      "### marked (`bash -c ! grep -q broken a.txt 2>/dev/null`): FAILED",
     );
   }, 30000);
   it("escalates a blocking finding whose fix belongs outside the item without a repair round", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let repairs = 0;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
       if (request.stage === "repair") repairs++;
-      if (request.stage === "review" && input.item.id === "W1")
+      if (request.stage === "review" && input.item.id === "P1")
         return {
           findings: [
             {
@@ -770,27 +608,27 @@ describe("feature review and recovery boundaries", () => {
         status: "blocked",
         items: [
           {
-            id: "W1",
+            id: "P1",
             status: "failed",
             detail: expect.stringContaining(
-              "Contract amendment required: review of W1 found what its own files cannot fix: F1 (high, spec-interfaces)",
+              "Contract amendment required: review of P1 found what its own files cannot fix: F1 (high, spec-interfaces)",
             ),
           },
-          { id: "W2", status: "succeeded" },
+          { id: "P2", status: "succeeded" },
         ],
       },
     });
     expect(repairs).toBe(0);
   }, 30000);
   it("stops on a blocking finding repeated over a repair that changed nothing", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let repairs = 0;
     // The deadlock the runs hit: a finding no code change answers, and a
     // repair that reruns CI and changes nothing.
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "repair" && input.item.id === "W1") {
+      if (request.stage === "repair" && input.item.id === "P1") {
         repairs++;
         return {
           message: "feat: a",
@@ -799,13 +637,13 @@ describe("feature review and recovery boundaries", () => {
           declines: [],
         };
       }
-      if (request.stage === "review" && input.item.id === "W1")
+      if (request.stage === "review" && input.item.id === "P1")
         return {
           findings: [
             {
               id: "F1",
               severity: "high",
-              location: "W1 validation",
+              location: "P1 validation",
               rationale: "No integration-ci evidence",
               disposition: "open",
               evidence: "none supplied",
@@ -821,13 +659,13 @@ describe("feature review and recovery boundaries", () => {
         status: "blocked",
         items: [
           {
-            id: "W1",
+            id: "P1",
             status: "failed",
             detail: expect.stringContaining(
-              "Unresolvable finding on W1: the repair left the reviewed tree unchanged and the review repeated F1 (high, local-code)",
+              "Unresolvable finding on P1: the repair left the reviewed tree unchanged and the review repeated F1 (high, local-code)",
             ),
           },
-          { id: "W2", status: "succeeded" },
+          { id: "P2", status: "succeeded" },
         ],
       },
     });
@@ -837,17 +675,17 @@ describe("feature review and recovery boundaries", () => {
       "utf8",
     );
     expect(markdown).toContain(
-      "- W1: failed Error: Unresolvable finding on W1",
+      "- P1: failed Error: Unresolvable finding on P1",
     );
   }, 30000);
   it("hands a repair's declines to the next review, which may drop the finding", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     const reason = "S1 asks for exactly this text";
     const seen: Array<{ declines: unknown; prompt: string }> = [];
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "repair" && input.item.id === "W1")
+      if (request.stage === "repair" && input.item.id === "P1")
         return {
           message: "feat: a",
           summary: "Declined F1",
@@ -857,7 +695,7 @@ describe("feature review and recovery boundaries", () => {
             { finding: "F9", reason: "No such finding" },
           ],
         };
-      if (request.stage === "review" && input.item.id === "W1") {
+      if (request.stage === "review" && input.item.id === "P1") {
         seen.push({ declines: input.declines, prompt: request.prompt });
         if (!input.previous.findings.length)
           return {
@@ -888,19 +726,19 @@ describe("feature review and recovery boundaries", () => {
     const saved = events(f.manifest.directory).filter(
       (e) =>
         e.type === "review" &&
-        (e.data as { key: string; round: number }).key === "W1",
+        (e.data as { key: string; round: number }).key === "P1",
     );
     expect(
       saved.map((e) => (e.data as { declines: unknown }).declines),
     ).toEqual([[], [{ finding: "F1", reason }]]);
   }, 30000);
   it("repairs again when the review rebuts a decline", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let repairs = 0;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "repair" && input.item.id === "W1") {
+      if (request.stage === "repair" && input.item.id === "P1") {
         // The first repair declines and changes nothing; the second fixes.
         if (++repairs === 1)
           return {
@@ -920,7 +758,7 @@ describe("feature review and recovery boundaries", () => {
           declines: [],
         };
       }
-      if (request.stage === "review" && input.item.id === "W1" && repairs < 2)
+      if (request.stage === "review" && input.item.id === "P1" && repairs < 2)
         return {
           findings: [
             {
@@ -946,25 +784,14 @@ describe("feature review and recovery boundaries", () => {
     expect(repairs).toBe(2);
   }, 30000);
   it("stops when a check fails again over a repair that changed nothing", async () => {
-    const marked = {
-      id: "marked",
-      command: "sh",
-      args: ["-c", "! grep -q broken a.txt 2>/dev/null"],
-      timeout: 10000,
-    };
-    const f = await fixture(undefined, {
-      ...options(),
-      checks: [command, marked],
-    });
+    const f = await runFixture({ checks: [marked] });
     cleanups.push(f.bare.cleanup);
-    const contract = spec();
-    contract.items[0].integrationChecks = ["project", "marked"];
     let repairs = 0;
-    const agent = fakeAgent(contract, async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
       if (
         (request.stage === "implement" || request.stage === "repair") &&
-        input.item.id === "W1"
+        input.item.id === "P1"
       ) {
         if (request.stage === "repair") repairs++;
         fs.writeFileSync(
@@ -986,13 +813,13 @@ describe("feature review and recovery boundaries", () => {
         status: "blocked",
         items: [
           {
-            id: "W1",
+            id: "P1",
             status: "failed",
             detail: expect.stringContaining(
-              "Unresolvable finding on W1: the repair left the reviewed tree unchanged and check marked failed again",
+              "Unresolvable finding on P1: the repair left the reviewed tree unchanged and check marked failed again",
             ),
           },
-          { id: "W2", status: "succeeded" },
+          { id: "P2", status: "succeeded" },
         ],
       },
     });
@@ -1013,7 +840,7 @@ describe("feature review and recovery boundaries", () => {
       evidence: "dir",
       findings: [
         {
-          item: "W1",
+          item: "P1",
           round: 0,
           findings: [
             {
@@ -1041,18 +868,20 @@ describe("feature review and recovery boundaries", () => {
     };
     const markdown = renderReport(validate(reportSchema, report, "report"));
     expect(markdown).toContain(
-      "- W1 F1 (medium, open) a.txt:1 — Saved before fix locations",
+      "- P1 F1 (medium, open) a.txt:1 — Saved before fix locations",
     );
     expect(markdown).toContain(
-      "- W1 F2 (low, open, fix in spec-interfaces) spec — Interface name drifts",
+      "- P1 F2 (low, open, fix in spec-interfaces) spec — Interface name drifts",
     );
   });
   it("repairs whole-feature verification and verifies the new immutable tip again", async () => {
     // One repair round is all this needs; each extra round is a full verification.
-    const f = await fixture(undefined, { ...options(), repairRounds: 1 });
+    const f = await runFixture({
+      runOptions: { ...options(), repairRounds: 1 },
+    });
     cleanups.push(f.bare.cleanup);
     let verifications = 0;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       if (request.stage === "verify" && ++verifications === 1)
         return {
           coverage: content.requirements.map((r) => ({
@@ -1075,9 +904,11 @@ describe("feature review and recovery boundaries", () => {
   }, 30000);
   it("keeps passing branch checks separate from unmet coverage", async () => {
     // Coverage never becomes met, so any repair round only repeats verification.
-    const f = await fixture(undefined, { ...options(), repairRounds: 0 });
+    const f = await runFixture({
+      runOptions: { ...options(), repairRounds: 0 },
+    });
     cleanups.push(f.bare.cleanup);
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       if (request.stage === "verify")
         return {
           coverage: [{ briefId: "R1", met: true, evidence: "a.txt exists" }],
@@ -1098,21 +929,11 @@ describe("feature review and recovery boundaries", () => {
     });
   }, 30000);
   it("rejects a reviewer that mutates reviewed content, preserving independent progress and blocking descendants", async () => {
-    const f = await fixture();
+    const f = await runFixture({ phases: phases([[], [], ["P1"]]) });
     cleanups.push(f.bare.cleanup);
-    const contract = spec();
-    contract.items.push({
-      ...contract.items[0],
-      id: "W3",
-      files: ["c.txt"],
-      dependencies: ["W1"],
-      acceptance: [
-        { ...contract.items[0].acceptance[0], id: "A3", args: ["-f", "c.txt"] },
-      ],
-    });
-    const agent = fakeAgent(contract, async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "review" && input.item?.id === "W1")
+      if (request.stage === "review" && input.item?.id === "P1")
         fs.writeFileSync(
           path.join(request.options.cwd as string, "a.txt"),
           "changed during review\n",
@@ -1125,12 +946,12 @@ describe("feature review and recovery boundaries", () => {
         status: "blocked",
         items: [
           {
-            id: "W1",
+            id: "P1",
             status: "failed",
             detail: "Error: Reviewed content changed during review",
           },
-          { id: "W2", status: "succeeded" },
-          { id: "W3", status: "blocked" },
+          { id: "P2", status: "succeeded" },
+          { id: "P3", status: "blocked" },
         ],
       },
     });
@@ -1140,7 +961,7 @@ describe("feature review and recovery boundaries", () => {
       history.filter(
         (e) =>
           (e.type === "stage" || e.type === "retained-worktree") &&
-          (e.data as { key: string }).key.startsWith("W3"),
+          (e.data as { key: string }).key.startsWith("P3"),
       ),
     ).toEqual([]);
   }, 30000);
@@ -1155,10 +976,7 @@ describe("readiness waves", () => {
     files: string[];
     delivered: string[];
   }
-  function recordPlans(
-    f: Awaited<ReturnType<typeof fixture>>,
-    planned: Planned[],
-  ) {
+  function recordPlans(f: RunFixture, planned: Planned[]) {
     return (request: Parameters<StageRunner>[0]) => {
       const context = contextOf(request);
       const cwd = request.options.cwd as string;
@@ -1174,14 +992,14 @@ describe("readiness waves", () => {
     };
   }
   it("plans a dependency chain one wave at a time, each in a checkout holding what it depends on", async () => {
-    const f = await fixture();
+    const f = await runFixture({ phases: phases([[], ["P1"], ["P2"]]) });
     cleanups.push(f.bare.cleanup);
     const planned: Planned[] = [];
     const record = recordPlans(f, planned);
     const reconciled: unknown[] = [];
     const { result } = await complete(
       f,
-      fakeAgent(breakdown([[], ["W1"], ["W2"]]), async (request) => {
+      fakeAgent(async (request) => {
         const context = contextOf(request);
         if (request.stage === "plan") record(request);
         if (request.stage === "reconcile" && context.plans)
@@ -1197,25 +1015,25 @@ describe("readiness waves", () => {
       path.join(f.bare.root, worktreeName(f.manifest, id));
     expect(planned).toEqual([
       {
-        id: "W1",
-        cwd: worktree("W1"),
+        id: "P1",
+        cwd: worktree("P1"),
         tip: f.manifest.baseCommit,
         files: [],
         delivered: [],
       },
       {
-        id: "W2",
-        cwd: worktree("W2"),
-        tip: delivered.get("W1"),
+        id: "P2",
+        cwd: worktree("P2"),
+        tip: delivered.get("P1"),
         files: ["a.txt"],
-        delivered: ["W1"],
+        delivered: ["P1"],
       },
       {
-        id: "W3",
-        cwd: worktree("W3"),
-        tip: delivered.get("W2"),
+        id: "P3",
+        cwd: worktree("P3"),
+        tip: delivered.get("P2"),
         files: ["a.txt", "b.txt"],
-        delivered: ["W1", "W2"],
+        delivered: ["P1", "P2"],
       },
     ]);
     // One-item waves take no reconciliation, and no plan is looked at twice.
@@ -1224,9 +1042,9 @@ describe("readiness waves", () => {
       .filter((e) => e.type === "stage")
       .map((e) => (e.data as { key: string }).key);
     expect(keys.filter((key) => key.includes("plan"))).toEqual([
-      "W1/plan-0",
-      "W2/plan-0",
-      "W3/plan-0",
+      "P1/plan-0",
+      "P2/plan-0",
+      "P3/plan-0",
     ]);
     // Planning is part of implementation now.
     expect(
@@ -1236,7 +1054,10 @@ describe("readiness waves", () => {
     ).toEqual(["Preflight", "Specification", "Implementation", "Verification"]);
   }, 45000);
   it("plans the items of one wave side by side and reconciles them together", async () => {
-    const f = await fixture(undefined, { ...options(), concurrency: 4 });
+    const f = await runFixture({
+      phases: phases([[], [], ["P1"], ["P1"]]),
+      runOptions: { ...options(), concurrency: 4 },
+    });
     cleanups.push(f.bare.cleanup);
     const planned: Planned[] = [];
     const record = recordPlans(f, planned);
@@ -1245,7 +1066,7 @@ describe("readiness waves", () => {
     const overlap = new Map<string, number>();
     const { result } = await complete(
       f,
-      fakeAgent(breakdown([[], [], ["W1"], ["W1"]]), async (request) => {
+      fakeAgent(async (request) => {
         const context = contextOf(request);
         if (request.stage === "plan") {
           record(request);
@@ -1270,24 +1091,24 @@ describe("readiness waves", () => {
       value: { status: "complete" },
     });
     expect(Object.fromEntries(overlap)).toEqual({
-      W1: 2,
-      W2: 2,
-      W3: 2,
-      W4: 2,
+      P1: 2,
+      P2: 2,
+      P3: 2,
+      P4: 2,
     });
     expect(reconciled).toEqual([
-      ["W1", "W2"],
-      ["W3", "W4"],
+      ["P1", "P2"],
+      ["P3", "P4"],
     ]);
-    const tip = deliveries(f.manifest.directory).get("W1");
-    for (const id of ["W3", "W4"])
+    const tip = deliveries(f.manifest.directory).get("P1");
+    for (const id of ["P3", "P4"])
       expect(planned.find((p) => p.id === id)).toMatchObject({
         files: expect.arrayContaining(["a.txt"]),
-        delivered: expect.arrayContaining(["W1"]),
+        delivered: expect.arrayContaining(["P1"]),
       });
     // Both are planned against the one tip their wave captured.
     expect(
-      new Set(planned.filter((p) => p.id >= "W3").map((p) => p.tip)).size,
+      new Set(planned.filter((p) => p.id >= "P3").map((p) => p.tip)).size,
     ).toBe(1);
     expect(tip).toBeDefined();
     expect(
@@ -1295,10 +1116,10 @@ describe("readiness waves", () => {
         .filter((e) => e.type === "stage")
         .map((e) => (e.data as { key: string }).key)
         .filter((key) => key.startsWith("plans/")),
-    ).toEqual(["plans/W1+W2/reconcile-0", "plans/W3+W4/reconcile-0"]);
+    ).toEqual(["plans/P1+P2/reconcile-0", "plans/P3+P4/reconcile-0"]);
   }, 45000);
   it("replays delivered waves on resume and plans only the wave it was interrupted in again", async () => {
-    const f = await fixture();
+    const f = await runFixture({ phases: phases([[], ["P1"], ["P2"]]) });
     cleanups.push(f.bare.cleanup);
     let entered: () => void = () => {};
     const started = new Promise<void>((resolve) => {
@@ -1306,36 +1127,33 @@ describe("readiness waves", () => {
     });
     const calls: string[] = [];
     let interrupted = false;
-    const agent = fakeAgent(
-      breakdown([[], ["W1"], ["W2"]]),
-      async (request) => {
-        const context = contextOf(request);
-        if (request.stage === "plan" || request.stage === "implement")
-          calls.push(`${request.stage} ${context.item.id}`);
-        if (
-          request.stage === "plan" &&
-          context.item.id === "W3" &&
-          !interrupted
-        ) {
-          interrupted = true;
-          entered();
-          await new Promise<void>((_resolve, reject) =>
-            currentExecutionScope()?.signal.addEventListener(
-              "abort",
-              () => reject(new Error("cancelled")),
-              { once: true },
-            ),
-          );
-        }
-      },
-    );
+    const agent = fakeAgent(async (request) => {
+      const context = contextOf(request);
+      if (request.stage === "plan" || request.stage === "implement")
+        calls.push(`${request.stage} ${context.item.id}`);
+      if (
+        request.stage === "plan" &&
+        context.item.id === "P3" &&
+        !interrupted
+      ) {
+        interrupted = true;
+        entered();
+        await new Promise<void>((_resolve, reject) =>
+          currentExecutionScope()?.signal.addEventListener(
+            "abort",
+            () => reject(new Error("cancelled")),
+            { once: true },
+          ),
+        );
+      }
+    });
     const controller = new OrcaController(f.pi, {
       agent,
       preflight: async () => {},
     });
     const run = controller.start(f.ctx, f.repo, f.manifest);
     await started;
-    requestCancellation(f.manifest);
+    run.cancel();
     await run.done;
     expect(view(f.manifest).status).toBe("interrupted");
     const resumed = controller.start(f.ctx, f.repo, f.manifest);
@@ -1346,24 +1164,24 @@ describe("readiness waves", () => {
       value: { status: "complete" },
     });
     expect(calls).toEqual([
-      "plan W1",
-      "implement W1",
-      "plan W2",
-      "implement W2",
-      "plan W3",
-      "plan W3",
-      "implement W3",
+      "plan P1",
+      "implement P1",
+      "plan P2",
+      "implement P2",
+      "plan P3",
+      "plan P3",
+      "implement P3",
     ]);
   }, 45000);
   it("refuses to resume a run that planned every item up front", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     // What an older build journaled between specification and implementation.
     event(f.manifest.directory, "phase", { phase: "Planning" });
     let calls = 0;
     const { result } = await complete(
       f,
-      fakeAgent(spec(), async () => {
+      fakeAgent(async () => {
         calls++;
         return undefined;
       }),
@@ -1383,12 +1201,12 @@ describe("readiness waves", () => {
   }, 30000);
 });
 
-/** An agent that moves the deliverable under W1's first review, so W1's publication conflicts. */
-function competingWriter(f: Awaited<ReturnType<typeof fixture>>) {
+/** An agent that moves the deliverable under P1's first review, so P1's publication conflicts. */
+function competingWriter(f: RunFixture) {
   let moved = false;
-  return fakeAgent(spec(), async (request) => {
+  return fakeAgent(async (request) => {
     const input = contextOf(request);
-    if (request.stage === "review" && input.item?.id === "W1" && !moved) {
+    if (request.stage === "review" && input.item?.id === "P1" && !moved) {
       moved = true;
       const external = path.join(f.bare.root, "external-writer");
       git(
@@ -1414,7 +1232,7 @@ function competingWriter(f: Awaited<ReturnType<typeof fixture>>) {
 }
 describe("feature publication evidence", () => {
   it("repairs conflicts in a separate worktree while retaining the failed candidate", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     const { result } = await complete(f, competingWriter(f));
     expect(result, JSON.stringify(result)).toMatchObject({
@@ -1431,20 +1249,24 @@ describe("feature publication evidence", () => {
     expect(
       fs
         .readdirSync(f.bare.root)
-        .some((name) => name.startsWith("candidate-two-files-W1-")),
+        .some((name) => name.startsWith("candidate-two-files-R1-P1-")),
     ).toBe(true);
   }, 30000);
   it("reports only the worktrees and candidates its own records name", async () => {
-    const f = await fixture(structuredClone(content), {
-      ...options(),
-      slug: "auth",
+    const f = await runFixture({
+      runOptions: { ...options(), slug: "auth" },
+      objective: {
+        key: "20261106-120000-auth",
+        slug: "auth",
+        branch: "feature/auth",
+      },
     });
     cleanups.push(f.bare.cleanup);
-    // Another run slugged `auth-v2` shares every name prefix this run uses.
+    // Another objective slugged `auth-v2` shares every name prefix this run uses.
     const foreign = [
       "orca-auth-v2",
-      "orca-auth-v2-W1",
-      "candidate-auth-v2-W1-0",
+      "orca-auth-v2-P1",
+      "candidate-auth-v2-R1-P1-0",
     ];
     for (const name of foreign) fs.mkdirSync(path.join(f.bare.root, name));
     const { result } = await complete(f, competingWriter(f));
@@ -1466,10 +1288,7 @@ describe("feature publication evidence", () => {
         ),
       );
     expect(result.value.retained).toContain(
-      path.join(f.bare.root, "orca-auth"),
-    );
-    expect(result.value.retained).toContain(
-      path.join(f.bare.root, "candidate-auth-W1-0"),
+      path.join(f.bare.root, "candidate-auth-R1-P1-0"),
     );
     for (const cwd of result.value.retained) {
       expect([...recorded, ...candidates]).toContain(cwd);
@@ -1479,11 +1298,11 @@ describe("feature publication evidence", () => {
       expect(result.value.retained).not.toContain(path.join(f.bare.root, name));
   }, 30000);
   it("does not revoke successful delivery when worktree cleanup fails", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
-      if (request.stage === "review" && input.item?.id === "W1")
+      if (request.stage === "review" && input.item?.id === "P1")
         git(
           f.bare.commonDir,
           "worktree",
@@ -1498,16 +1317,16 @@ describe("feature publication evidence", () => {
     });
     if (result.status === "completed") {
       expect(result.value.cleanupErrors).toHaveLength(1);
-      expect(result.value.retained.some((cwd) => cwd.endsWith("-W1"))).toBe(
+      expect(result.value.retained.some((cwd) => cwd.endsWith("-P1"))).toBe(
         true,
       );
     }
   }, 30000);
   it("blocks publication when an external client occupies the deliverable", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let occupied = false;
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const input = contextOf(request);
       if (request.stage === "review" && input.item?.id && !occupied) {
         occupied = true;
@@ -1533,7 +1352,7 @@ describe("feature publication evidence", () => {
 
 describe("nested ownership recovery", () => {
   it("releases ownership after a recovery failure that drained cleanly", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     const controller = new OrcaController(f.pi, {
       agent: fakeAgent(),
@@ -1553,10 +1372,12 @@ describe("nested ownership recovery", () => {
     expect(view(f.manifest).status).toBe("interrupted");
   });
   it("retains feature ownership and target exclusion when a nested operation cannot establish drain", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
-    const agent = fakeAgent(spec(), async (request) => {
-      if (request.stage !== "spec") return undefined;
+    let registered = false;
+    const agent = fakeAgent(async (request) => {
+      if (request.stage !== "plan" || registered) return undefined;
+      registered = true;
       currentExecutionScope()?.registerChild({
         kill() {},
         drain: async () => {
@@ -1583,10 +1404,7 @@ describe("nested ownership recovery", () => {
 
 describe("worktree provisioning", () => {
   /** A secret every run worktree may receive (ignored through the shared exclude) and a setup script. */
-  function provisioned(
-    f: Awaited<ReturnType<typeof fixture>>,
-    setup: string,
-  ): void {
+  function provisioned(f: RunFixture, setup: string): void {
     fs.appendFileSync(path.join(f.bare.commonDir, "info", "exclude"), ".env\n");
     const orca = path.join(f.bare.root, ".orca");
     fs.mkdirSync(path.join(orca, "secrets"), { recursive: true });
@@ -1602,7 +1420,7 @@ describe("worktree provisioning", () => {
   };
 
   it("delivers parallel work in provisioned worktrees, strips secrets for review, and leaves user files unchanged", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     fs.writeFileSync(
       path.join(f.bare.main, "user.txt"),
@@ -1622,8 +1440,11 @@ describe("worktree provisioning", () => {
     }> = [];
     const { result } = await complete(
       f,
-      fakeAgent(spec(), async (request) => {
+      fakeAgent(async (request) => {
         const cwd = request.options.cwd as string;
+        // Startup probes run in the idle objective worktree, the user's.
+        if (contextOf(request).instruction?.startsWith("Startup probe"))
+          return undefined;
         seen.push({
           stage: request.stage,
           secret: hasSecret(cwd),
@@ -1642,7 +1463,10 @@ describe("worktree provisioning", () => {
     for (const s of seen)
       expect(s.secret, JSON.stringify(s)).toBe(s.stage !== "review");
     expect(
-      fs.readFileSync(marker(path.join(f.bare.root, "orca-two-files")), "utf8"),
+      fs.readFileSync(
+        marker(path.join(f.bare.root, "orca-two-files-P1")),
+        "utf8",
+      ),
     ).toBe("created\n");
     const candidates = fs
       .readdirSync(f.bare.root)
@@ -1656,7 +1480,7 @@ describe("worktree provisioning", () => {
       .filter((e) => e.type === "provision")
       .map((e) => (e.data as { key: string }).key);
     expect(keys).toEqual(
-      expect.arrayContaining(["base", "W1", "W2", "verification-0"]),
+      expect.arrayContaining(["P1", "P2", "verification-0"]),
     );
     expect(keys.some((key) => key.startsWith("integration/"))).toBe(true);
     expect(
@@ -1681,7 +1505,7 @@ describe("worktree provisioning", () => {
   }, 60000);
 
   it("warns when provisioning leaves a fresh worktree dirty", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     provisioned(f, "echo out > leftover.txt");
     const wf = {
@@ -1707,13 +1531,13 @@ describe("worktree provisioning", () => {
   });
 
   it("journals a failed provision and tells the next stage in that worktree", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     provisioned(f, "echo 'npm ERR! missing token' >&2; exit 3");
     const prompts = new Map<string, string[]>();
     const { result } = await complete(
       f,
-      fakeAgent(spec(), async (request) => {
+      fakeAgent(async (request) => {
         const cwd = request.options.cwd as string;
         // Review and repair prompts are composed text; the rest are JSON.
         const line = request.prompt.startsWith("{")
@@ -1728,8 +1552,7 @@ describe("worktree provisioning", () => {
       value: { status: "complete" },
     });
     const failed = events(f.manifest.directory).find(
-      (e) =>
-        e.type === "provision" && (e.data as { key: string }).key === "base",
+      (e) => e.type === "provision" && (e.data as { key: string }).key === "P1",
     );
     expect(failed?.data).toMatchObject({
       arrival: "created",
@@ -1737,20 +1560,21 @@ describe("worktree provisioning", () => {
       rc: 3,
       warning: "Provisioning: FAILED (rc 3) — npm ERR! missing token",
     });
-    const base = prompts.get(path.join(f.bare.root, "orca-two-files")) ?? [];
-    expect(base[0]).toBe(
+    const item = prompts.get(path.join(f.bare.root, "orca-two-files-P1")) ?? [];
+    expect(item.length).toBeGreaterThan(1);
+    expect(item[0]).toBe(
       "Provisioning: FAILED (rc 3) — npm ERR! missing token",
     );
-    expect(base.slice(1).every((line) => line === "")).toBe(true);
+    expect(item.slice(1).every((line) => line === "")).toBe(true);
   }, 60000);
 });
 describe("footer indicator", () => {
   it("renders per-stage usage from the sidecars without storing it in report.json", async () => {
-    const f = await fixture();
+    const f = await runFixture();
     cleanups.push(f.bare.cleanup);
     let n = 0;
     // Each stage leaves the sidecar a real spawn would, with its spend.
-    const agent = fakeAgent(spec(), async (request) => {
+    const agent = fakeAgent(async (request) => {
       const dir = request.options.storageRoot as string;
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
@@ -1801,7 +1625,7 @@ describe("footer indicator", () => {
     ).not.toThrow();
     expect(renderReport(saved)).toContain("Token usage: unavailable");
   }, 30000);
-  it("condenses the executing run into a short footer indicator", () => {
+  it("condenses the executing objective run into a short footer indicator", () => {
     const state = (patch: object) =>
       ({
         phase: "Setup",
@@ -1810,33 +1634,6 @@ describe("footer indicator", () => {
         cancellation: "none",
         ...patch,
       }) as unknown as Parameters<typeof runIndicator>[0];
-    expect(runIndicator(state({ phase: "Specification" }), 0)).toBe(
-      "⠋ orca spec",
-    );
-    expect(runIndicator(state({ phase: "Planning" }), 1)).toBe("⠙ orca plan");
-    expect(runIndicator(state({ phase: "Setup" }), 10)).toBe("⠋ orca setup");
-    expect(
-      runIndicator(
-        state({
-          phase: "Implementation",
-          items: [{ stage: "succeeded" }, { stage: "implement" }],
-        }),
-        0,
-      ),
-    ).toBe("⠋ orca implement 1/2");
-    expect(
-      runIndicator(
-        state({
-          phase: "Planning",
-          resolutions: [{}],
-          cancellation: "cancelling",
-        }),
-        0,
-      ),
-    ).toBe("! orca needs input");
-    expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
-      "■ orca cancelling",
-    );
     // An objective's run counts its delivered phases, and says stopping.
     const building = state({
       phase: "Implementation",
@@ -1847,16 +1644,13 @@ describe("footer indicator", () => {
         { stage: "pending" },
       ],
     });
-    expect(runIndicator(building, 1, { stopping: false })).toBe(
-      "⠙ orca run 2/4",
-    );
-    expect(runIndicator(building, 0, { stopping: true })).toBe(
+    expect(runIndicator(building, 1)).toBe("⠙ orca run 2/4");
+    expect(runIndicator(building, 0, true)).toBe("■ orca stopping");
+    expect(
+      runIndicator(state({ ...building, cancellation: "cancelling" }), 0),
+    ).toBe("■ orca stopping");
+    expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
       "■ orca stopping",
     );
-    expect(
-      runIndicator(state({ ...building, cancellation: "cancelling" }), 0, {
-        stopping: false,
-      }),
-    ).toBe("■ orca stopping");
   });
 });

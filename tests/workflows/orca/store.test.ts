@@ -2,23 +2,16 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  briefDigest,
-  briefDir,
-  briefs,
   entriesSignature,
   event,
   events,
   journalLinesParsed,
-  launchPreparation,
   legacyLocks,
   loadManifest,
   type Manifest,
-  preparationDir,
   type Repository,
   type RunEntry,
-  requestCancellation,
   runEntries,
-  savePreparation,
   view,
 } from "../../../src/workflows/orca/store.ts";
 import {
@@ -26,26 +19,11 @@ import {
   plantLegacyLock,
   plantLock,
 } from "../../core/execution/fixture.ts";
-import { content, fixture, options } from "./fixture.ts";
+import { content, fixture, legacyRun, options, runFixture } from "./fixture.ts";
 
-/** Another launched run; without its preparation unless `keep`, as a legacy run has none. */
-function launch(
-  repo: Repository,
-  base: string,
-  title: string,
-  keep = false,
-): Manifest & { preparation: string } {
-  const prep = savePreparation(repo, { ...content, title });
-  const manifest = launchPreparation(
-    repo,
-    prep.id,
-    briefDigest(prep),
-    options(),
-    base,
-  );
-  const preparation = preparationDir(repo, prep.id);
-  if (!keep) fs.rmSync(preparation, { recursive: true });
-  return { ...manifest, preparation };
+/** Another legacy run, titled `title`. */
+function launch(repo: Repository, base: string, title: string): Manifest {
+  return legacyRun(repo, { ...content, title }, options(), base);
 }
 
 const cleanups: Array<() => void> = [];
@@ -61,11 +39,6 @@ describe("shared feature storage", () => {
       'not json\n{"partial":',
     );
     expect(() => events(f.manifest.directory)).toThrow("corrupt journal");
-    fs.writeFileSync(
-      path.join(briefDir(f.repo, f.brief.id), "brief.json"),
-      "{}",
-    );
-    expect(() => briefs(f.repo)).toThrow("Corrupt");
   });
 });
 
@@ -161,22 +134,22 @@ describe("feature progress projection", () => {
 });
 
 describe("per-run isolation", () => {
-  it("lists healthy runs, a torn one among them, beside every kind of broken one, each with its own paths", async () => {
+  it("lists healthy legacy runs, a torn one among them, beside every kind of broken one, and no objective's", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const base = f.manifest.baseCommit;
     const journal = (m: Manifest) => path.join(m.directory, "events.jsonl");
 
-    // A preparation whose launch never got past launch.json, which is corrupt.
-    const unlaunched = launch(f.repo, base, "Corrupt launch", true);
-    fs.rmSync(briefDir(f.repo, unlaunched.brief.id), { recursive: true });
-    fs.rmSync(unlaunched.directory, { recursive: true });
-    fs.writeFileSync(path.join(unlaunched.preparation, "launch.json"), "{");
-
-    const reservation = launch(f.repo, base, "Corrupt reservation");
+    const manifest = launch(f.repo, base, "Corrupt manifest");
+    fs.writeFileSync(path.join(manifest.directory, "manifest.json"), "{");
+    const edited = launch(f.repo, base, "Edited options");
+    const file = path.join(edited.directory, "manifest.json");
     fs.writeFileSync(
-      path.join(briefDir(f.repo, reservation.brief.id), "reservation.json"),
-      "{",
+      file,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(file, "utf8")),
+        options: { ...options(), concurrency: 1 },
+      }),
     );
     const metadata = launch(f.repo, base, "Corrupt metadata");
     fs.writeFileSync(path.join(metadata.directory, "metadata.json"), "{");
@@ -190,6 +163,16 @@ describe("per-run isolation", () => {
     const control = launch(f.repo, base, "Corrupt control");
     fs.mkdirSync(path.join(control.directory, "control"));
     fs.writeFileSync(path.join(control.directory, "control", "c.json"), "{");
+    // An objective's run is no legacy run, and a directory without a
+    // manifest is nothing.
+    const objective = await runFixture();
+    cleanups.push(objective.bare.cleanup);
+    fs.cpSync(
+      objective.manifest.directory,
+      path.join(f.repo.storage, "runs", objective.manifest.id),
+      { recursive: true },
+    );
+    fs.mkdirSync(path.join(f.repo.storage, "runs", "empty"));
 
     const entries = runEntries(f.repo);
     expect(
@@ -197,44 +180,25 @@ describe("per-run isolation", () => {
     ).toEqual([f.manifest.id, torn.id].sort());
     // The torn tail was never acknowledged: the run reads without it.
     expect(view(torn).phase).toBe("Specification");
-    expect(requestCancellation(torn)).toBe(
-      "The run is interrupted; nothing is running",
-    );
     const broken = Object.fromEntries(
       entries.flatMap((e) => (e.kind === "broken" ? [[e.key, e]] : [])),
     );
-    const prepKey = `preparation:${path.basename(unlaunched.preparation)}`;
-    const run = (m: Manifest) => [briefDir(f.repo, m.brief.id), m.directory];
     expect(Object.keys(broken).sort()).toEqual(
-      [
-        prepKey,
-        `brief:${reservation.brief.id}`,
-        metadata.id,
-        middle.id,
-        control.id,
-      ].sort(),
+      [manifest.id, edited.id, metadata.id, middle.id, control.id].sort(),
     );
-    expect(broken[prepKey]).toMatchObject({
-      title: "Corrupt launch",
-      owned: false,
-      paths: [unlaunched.preparation],
-    });
-    expect(broken[`brief:${reservation.brief.id}`]).toMatchObject({
-      title: "Corrupt reservation",
-      paths: run(reservation),
-    });
-    for (const m of [metadata, middle, control])
-      expect(broken[m.id]).toMatchObject({
-        title: m.brief.content.title,
-        owned: false,
-        paths: run(m),
-      });
+    expect(broken[manifest.id]).toMatchObject({ title: manifest.id });
+    expect(broken[edited.id]?.reason).toContain("Corrupt launch identity");
+    for (const m of [edited, metadata, middle, control])
+      expect(broken[m.id]).toMatchObject({ title: m.brief.content.title });
     expect(broken[middle.id]?.reason).toContain("corrupt journal");
 
     expect(loadManifest(f.repo, f.manifest.id).id).toBe(f.manifest.id);
     expect(loadManifest(f.repo, torn.id).id).toBe(torn.id);
-    for (const m of [unlaunched, reservation, metadata, middle, control])
+    for (const m of [manifest, edited, metadata, middle, control])
       expect(() => loadManifest(f.repo, m.id)).toThrow();
+    expect(() => loadManifest(f.repo, objective.manifest.id)).toThrow(
+      "Unknown legacy run",
+    );
     // The next append keeps the tail aside and continues the journal.
     event(torn.directory, "phase", { phase: "Planning" });
     expect(view(torn).phase).toBe("Planning");
@@ -245,45 +209,13 @@ describe("per-run isolation", () => {
     ).toBe(true);
   });
 
-  it("marks a broken entry owned while any of its locks exists", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    fs.writeFileSync(path.join(f.manifest.directory, "metadata.json"), "{");
-    const owned = () =>
-      runEntries(f.repo).find((e) => e.kind === "broken")?.owned;
-    expect(owned()).toBe(false);
-    // An older build's lock, a bare directory, counts.
-    const lock = path.join(f.manifest.directory, "owner");
-    fs.mkdirSync(lock);
-    expect(owned()).toBe(true);
-    fs.rmdirSync(lock);
-    const lineage = path.join(
-      f.manifest.directory,
-      "workflow",
-      "lineages",
-      "l1",
-      "owner",
-    );
-    fs.mkdirSync(lineage, { recursive: true });
-    expect(owned()).toBe(true);
-    // A crashed owner's lock does not count: the next acquirer takes it over.
-    fs.rmSync(lineage, { recursive: true });
-    plantLock(lock, { pid: await deadPid() });
-    expect(owned()).toBe(false);
-    plantLock(lineage, { pid: await deadPid() });
-    expect(owned()).toBe(false);
-  });
-
   it("lists the locks older builds left at every lock location, and nothing else", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const run = f.manifest.directory;
-    const preparations = path.join(f.repo.storage, "preparations");
     const legacy = [
       path.join(run, "owner"),
       path.join(run, "workflow", "lineages", "l1", "owner"),
-      path.join(preparations, "preparation-a.lock"),
-      path.join(preparations, "preparation-b", "research-owner"),
       path.join(f.repo.storage, "doctor", "owner"),
       path.join(f.repo.commonDir, "orca-checkouts", "abc"),
       path.join(f.repo.commonDir, "orca-integration", "operation-op1.lock"),
@@ -313,18 +245,6 @@ describe("per-run isolation", () => {
     expect(
       legacyLocks(f.repo).find((lock) => lock.directory === legacy[0]),
     ).toMatchObject({ pid: 999_999 });
-  });
-
-  it("finds a launch that crashed before its run directory existed", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const crashed = launch(f.repo, f.manifest.baseCommit, "Crashed");
-    fs.rmSync(crashed.directory, { recursive: true });
-    const { preparation: _, ...manifest } = crashed;
-    expect(loadManifest(f.repo, crashed.id)).toEqual(manifest);
-    expect(fs.existsSync(path.join(crashed.directory, "manifest.json"))).toBe(
-      true,
-    );
   });
 });
 
@@ -408,36 +328,6 @@ describe("cheap reads", () => {
     expect(state()).toMatchObject({ status: "interrupted", owned: false });
   });
 
-  it("reconciles a preparation once it gains a launch.json", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    const prep = savePreparation(f.repo, { ...content, title: "Later" });
-    const directory = preparationDir(f.repo, prep.id);
-    expect(runEntries(f.repo)).toHaveLength(1);
-    // Launch, then undo everything but the commit record.
-    const manifest = launchPreparation(
-      f.repo,
-      prep.id,
-      briefDigest(prep),
-      options(),
-      f.manifest.baseCommit,
-    );
-    fs.rmSync(briefDir(f.repo, manifest.brief.id), { recursive: true });
-    fs.rmSync(manifest.directory, { recursive: true });
-    expect(fs.existsSync(path.join(directory, "launch.json"))).toBe(true);
-    expect(
-      runEntries(f.repo).flatMap((e) =>
-        e.kind === "run" ? [e.manifest.id] : [],
-      ),
-    ).toContain(manifest.id);
-    // A memoized reconciliation notices its outputs vanishing.
-    fs.rmSync(manifest.directory, { recursive: true });
-    runEntries(f.repo);
-    expect(fs.existsSync(path.join(manifest.directory, "manifest.json"))).toBe(
-      true,
-    );
-  });
-
   it("changes its signature with every field the panel renders", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
@@ -495,11 +385,9 @@ describe("cheap reads", () => {
       key: "k",
       title: "t",
       reason: "r",
-      owned: false,
-      paths: [],
     };
     expect(entriesSignature([broken])).not.toBe(
-      entriesSignature([{ ...broken, owned: true }]),
+      entriesSignature([{ ...broken, title: "u" }]),
     );
     expect(entriesSignature([broken])).not.toBe(
       entriesSignature([{ ...broken, reason: "other" }]),

@@ -9,7 +9,6 @@ import {
   VERSION,
 } from "./contracts.ts";
 import { type Delivery, verifyReceipt } from "./pipeline.ts";
-import { resolveBlocker } from "./resolution.ts";
 import type { Runtime } from "./runtime.ts";
 import { event, events } from "./store.ts";
 
@@ -120,16 +119,10 @@ export class WavePlanner {
   private readonly waveOf = new Map<string, Wave>();
   private readonly planned = new Map<string, Promise<PlannedItem[]>>();
   private readonly settled = new Map<string, PlanEntry>();
-  /**
-   * `blockers`: what a wave whose planners still fail after the replan
-   * does: ask the human (`resolve`, a run's) or fail its items (`fail`, an
-   * objective's run, whose blocked phases become open decisions).
-   */
   constructor(
     private readonly runtime: Runtime,
     private readonly spec: Spec,
     private readonly slots: Slots,
-    private readonly blockers: "resolve" | "fail" = "resolve",
   ) {
     for (const wave of readinessWaves(spec.items))
       for (const item of wave.items) this.waveOf.set(item.id, wave);
@@ -313,9 +306,10 @@ export class WavePlanner {
         plans,
         reason,
       });
-      // Planner failures and declared blockers get one automatic replan,
-      // then the human: they need scope, graph or ownership changes.
-      if (revision > 0 && this.blockers === "fail")
+      // Planner failures and declared blockers get one automatic replan;
+      // a wave still failing blocks its items, each phase on an open
+      // decision of its objective.
+      if (revision > 0)
         throw new WaveBlocked(
           wave.label,
           new Map(
@@ -328,20 +322,6 @@ export class WavePlanner {
             ),
           ),
         );
-      if (revision > 0) {
-        const resolution = await resolveBlocker(runtime, {
-          id: `plans-${ids[0]}-${revision}`,
-          phase: "Planning",
-          reason,
-          context: { spec, wave: ids, tip, reconciliation, plans },
-        });
-        feedback = {
-          assessment: reconciliation,
-          plans,
-          reason,
-          resolution,
-        };
-      }
     }
   }
 }

@@ -63,9 +63,9 @@ export function worktreeName(
 }
 /**
  * How a stage's prompt is made, stated at every call. A JSON prompt is the
- * agent view of the context, with the approved brief only when `brief` says
- * so: the spec stage, spec review and verification translate or judge
- * against the brief, and every stage after spec review reads the spec
+ * agent view of the context, with the run's brief (the objective, as
+ * `objectiveBrief` frozen it) only when `brief` says so: verification
+ * judges the delivery against it, and every other stage reads the spec
  * alone. A composed prompt is what `compose` writes from the context, and
  * never carries the brief. `mutating` grants the write tools.
  */
@@ -95,11 +95,11 @@ export class Runtime {
   /**
    * Runs a stage agent as a journaled step whose input is `context`, with
    * the prompt `prompt` describes. Only the context is journaled, so a
-   * composed prompt must be a pure function of it, and the approved brief is
-   * the manifest's, which never changes.
+   * composed prompt must be a pure function of it, and the brief is the
+   * manifest's, which never changes.
    */
   async stage<T extends TSchema, C = unknown>(
-    stage: Stage,
+    stage: Exclude<Stage, "spec">,
     key: string,
     cwd: string,
     context: C,
@@ -525,64 +525,11 @@ export class Runtime {
       async () => {
         await assertSnapshot();
         const bytes = await this.git.trackedDigest(cwd);
-        await this.setup(cwd, key);
-        let evidence: Static<typeof schema>;
-        try {
-          evidence = await this.commands(this.wf.exec, cwd, commands, key);
-        } finally {
-          await this.cleanup(cwd, key);
-        }
+        const evidence = await this.commands(this.wf.exec, cwd, commands, key);
         await assertSnapshot();
         if ((await this.git.trackedDigest(cwd)) !== bytes)
           throw new ManualRecovery("Verification changed tracked contents");
         return evidence;
-      },
-    );
-  }
-  async checks(
-    exec: Exec,
-    cwd: string,
-    commands: readonly Command[],
-    key: string,
-  ) {
-    const evidence = await this.commands(exec, cwd, commands, key);
-    if (evidence.some((c) => !c.ok))
-      throw new Error(`Checks failed: ${key}; ${JSON.stringify(evidence)}`);
-    return evidence;
-  }
-  async setup(cwd: string, key: string): Promise<void> {
-    await this.environment(cwd, key, "setup");
-  }
-  async cleanup(cwd: string, key: string): Promise<void> {
-    await this.environment(cwd, key, "cleanup");
-  }
-  private async environment(
-    cwd: string,
-    key: string,
-    kind: "setup" | "cleanup",
-  ): Promise<void> {
-    const commands = this.manifest.options[kind];
-    if (!commands.length) return;
-    // Launch explicitly requires repeatable setup/cleanup in owned worktrees.
-    // Repeating an interrupted verification consumes another persisted attempt.
-    await this.wf.step(
-      {
-        id: `${key}/${kind}`,
-        version: VERSION,
-        input: Type.Unknown(),
-        output: Type.Null(),
-        metadata: Type.Unknown(),
-        maxAttempts: this.manifest.options.agentAttempts,
-        recovery: {
-          kind: "reconcile",
-          reconcile: async () => ({ action: "restart" }),
-        },
-      },
-      { manifest: this.identity, cwd, commands },
-      async (p) => {
-        p.intent({ cwd, commands });
-        await this.checks({ exec: p.exec }, cwd, commands, `${key}-${kind}`);
-        return null;
       },
     );
   }

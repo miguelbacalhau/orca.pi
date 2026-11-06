@@ -30,8 +30,7 @@ export function phaseItem(
 
 /**
  * The objective as the run's brief: what verification judges the delivery
- * against, with the requirement ids the objective gave. Ambiguity always
- * resolves to the smaller scope, and nothing waits on a checkpoint.
+ * against, with the requirement ids the objective gave.
  */
 export function objectiveBrief(objective: Objective): Brief {
   return {
@@ -49,8 +48,6 @@ export function objectiveBrief(objective: Objective): Brief {
       inputs: [],
       outputs: [],
       constraints: objective.constraints.map((c) => c.text),
-      doubtRule: "prefer-smaller-scope",
-      checkpoint: "straight-through",
     },
   };
 }
@@ -76,7 +73,6 @@ export function objectiveSpec(
     outcome: objective.outcome || objective.title,
     inputs: [],
     outputs: [],
-    doubtRule: "prefer-smaller-scope",
     requirements: objective.requirements.map((requirement) => {
       const evidence = plan.phases
         .filter((phase) => phase.requirements.includes(requirement.id))

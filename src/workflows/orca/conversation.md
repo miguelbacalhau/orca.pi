@@ -106,9 +106,9 @@ does those. Summarize what you wrote in a line or two rather than restating it; 
 user reads it all with `/orca status` or in `objective.md` and `decisions.md`.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets
-every requirement; never drop a requirement. Do not ask the user to pick a doubt rule
-or a checkpoint: there are none. When the narrower reading changes behavior the user
-might care about, record it as a decided decision so it can be overturned.
+every requirement; never drop a requirement. Never ask the user how to settle
+ambiguity. When the narrower reading changes behavior the user might care about,
+record it as a decided decision so it can be overturned.
 
 ## Routing by state
 
@@ -188,6 +188,6 @@ a model turn. Starting Pi or switching into an objective's worktree
 disk. Loading never moves the session: the objective's worktree is reached only by
 explicit navigation. Do not load objectives conversationally; point to `/orca open`.
 
-Runs of the older flow (`/orca prepare`, `/orca list`, `/orca retry`, `orca_run`
-with a `runId`, `orca_launch`, `orca_resolve`) are kept for now. They do not read or
-write objectives; never mix their ids with an objective's.
+Runs launched before objectives (legacy runs) are read-only: the `o` view lists them
+and `/orca open <run id>` shows one; nothing resumes them, and no tool reads or
+writes them. Never mix their ids with an objective's.

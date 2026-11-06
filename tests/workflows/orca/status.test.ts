@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   executorIndicator,
   indicatorColor,
-  noticeLevel,
   phaseName,
   runStatus,
   statusRow,
@@ -74,13 +73,6 @@ describe("run status table", () => {
     expect(statusRow("running", 11).symbol).toBe("⠙");
     expect(statusText(state({}), 2)).toBe("⠹ running");
     expect(statusText(finished("complete"), 2)).toBe("✓ done");
-  });
-
-  it("maps a status's color to the notice level of its line", () => {
-    expect(noticeLevel(statusRow("done"))).toBe("success");
-    expect(noticeLevel(statusRow("interrupted"))).toBe("warning");
-    expect(noticeLevel(statusRow("blocked"))).toBe("error");
-    expect(noticeLevel(statusRow("running"))).toBe("info");
   });
 });
 

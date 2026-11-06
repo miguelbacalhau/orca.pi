@@ -12,13 +12,8 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  acquireOwnership,
-  currentExecutionScope,
-  STALE_MS,
-} from "../../../src/core/execution/api.ts";
+import { acquireOwnership, STALE_MS } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
-import { addWorktree } from "../../../src/core/worktree/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import {
@@ -27,12 +22,10 @@ import {
 } from "../../../src/workflows/orca/controller.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import { loadPlan } from "../../../src/workflows/orca/objective-store.ts";
-import { pendingResolutions } from "../../../src/workflows/orca/resolution.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   activeRun,
   clearSelection,
-  currentPreparation,
   loadedObjective,
   runChoices,
   selectRun,
@@ -41,25 +34,9 @@ import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import {
   archived,
   archiveRun,
-  briefDigest,
-  briefDir,
-  briefs,
-  dismissBroken,
   event,
-  events,
-  launchPreparation,
-  loadPreparation,
-  preparationDir,
-  requestCancellation,
-  runEntries,
-  savePreparation,
-  writeJson,
 } from "../../../src/workflows/orca/store.ts";
-import {
-  deadPid,
-  plantLegacyLock,
-  plantLock,
-} from "../../core/execution/fixture.ts";
+import { plantLegacyLock, plantLock } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import {
   answer,
@@ -67,11 +44,9 @@ import {
   content,
   contextOf,
   decline,
-  fakeAgent,
   fixture,
-  healthyRuns,
+  legacyRun,
   options,
-  spec,
 } from "./fixture.ts";
 import { draft } from "./objective-fixture.ts";
 
@@ -179,101 +154,6 @@ async function harness(agent: StageRunner = research) {
     stop,
   };
 }
-function stubStart() {
-  return vi
-    .spyOn(OrcaController.prototype, "start")
-    .mockImplementation(
-      (_ctx, _repo, manifest) =>
-        ({ manifest }) as ReturnType<OrcaController["start"]>,
-    );
-}
-/** A start that registers a stand-in run as executing until `finish` is called. */
-function stubExecuting() {
-  let controller: OrcaController | undefined;
-  const start = vi
-    .spyOn(OrcaController.prototype, "start")
-    .mockImplementation(function (this: OrcaController, _ctx, _repo, manifest) {
-      controller = this;
-      const run = {
-        manifest,
-        done: Promise.resolve(),
-        cancel: () => this.active.delete(manifest.id),
-      } as unknown as ReturnType<OrcaController["start"]>;
-      this.active.set(manifest.id, run);
-      return run;
-    });
-  return {
-    start,
-    finish: (id: string) => controller?.active.delete(id),
-  };
-}
-function secondRun(h: Awaited<ReturnType<typeof harness>>) {
-  const prep = savePreparation(h.repo, { ...content, title: "Second" });
-  return launchPreparation(
-    h.repo,
-    prep.id,
-    briefDigest(prep),
-    { ...options(), slug: "second" },
-    h.manifest.baseCommit,
-  );
-}
-/** The preparation whose launch created run `id`. */
-function launchedFrom(h: Awaited<ReturnType<typeof harness>>, id: string) {
-  const root = path.join(h.repo.storage, "preparations");
-  const found = fs
-    .readdirSync(root)
-    .find(
-      (name) =>
-        !name.endsWith(".lock") &&
-        fs.existsSync(path.join(root, name, "launch.json")) &&
-        JSON.parse(
-          fs.readFileSync(path.join(root, name, "launch.json"), "utf8"),
-        ).manifest.id === id,
-    );
-  if (!found) throw new Error(`No preparation launched ${id}`);
-  return found;
-}
-function retainBase(h: Awaited<ReturnType<typeof harness>>) {
-  const cwd = path.join(h.repo.root, `orca-${h.manifest.options.slug}`);
-  git(
-    h.repo.commonDir,
-    "worktree",
-    "add",
-    "--detach",
-    cwd,
-    h.manifest.baseCommit,
-  );
-  event(h.manifest.directory, "retained-worktree", {
-    key: "base",
-    cwd,
-    commit: h.manifest.baseCommit,
-    branch: null,
-  });
-  h.ctx.ui.custom = approvalUI((component) =>
-    setImmediate(() => component.handleInput?.("\r")),
-  );
-  return cwd;
-}
-async function prepare(h: Awaited<ReturnType<typeof harness>>) {
-  await h.orca("prepare", "A new idea");
-  const prep = currentPreparation(h.repo);
-  if (!prep) throw new Error("No preparation");
-  await h.call("orca_research", { preparationId: prep.id, baseRef: "main" });
-  return loadPreparation(h.repo, prep.id);
-}
-function pending(h: Awaited<ReturnType<typeof harness>>) {
-  const request = {
-    version: 1,
-    id: "spec-0",
-    phase: "Specification",
-    reason: "R1: Missing coverage",
-    context: { spec: spec() },
-  };
-  const file = path.join(h.manifest.directory, "resolutions/spec-0.json");
-  writeJson(file, request);
-  event(h.manifest.directory, "resolution-required", { ...request, file });
-  return pendingResolutions(h.manifest)[0];
-}
 const data = (output: Awaited<ReturnType<ToolDefinition["execute"]>>) =>
   JSON.parse((output.content[0] as { text: string }).text);
 
@@ -293,18 +173,9 @@ function modalCommand(name: string): CommandDefinition {
 }
 
 describe("Orca commands and conversation tools", () => {
-  it("prints the usage for a bare /orca, help, an unknown verb, and stray arguments, and rejects a missing description", async () => {
+  it("prints the usage for a bare /orca, help, an unknown verb, and stray arguments, and rejects a missing idea", async () => {
     const h = await harness();
-    const preparations = path.join(h.repo.storage, "preparations");
-    const before = fs.readdirSync(preparations);
     try {
-      await h.orca("prepare", "  \n ");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("prepare: needs a description"),
-        "error",
-      );
-      expect(fs.readdirSync(preparations)).toEqual(before);
-      expect(currentPreparation(h.repo)).toBeUndefined();
       await h.orca("new", "  \n ");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("new: needs an idea"),
@@ -334,15 +205,25 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
-          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, run, stop, status, archive, init, doctor, config, prepare, list, retry, cancel, help/,
+          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, run, stop, status, archive, init, doctor, config, help/,
         ),
         "error",
       );
-      await h.orca("list", "one two");
+      await h.orca("open", "one two");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "list: takes at most a run id\n/orca list [id]  legacy run flow: pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
+        expect.stringMatching(
+          /^open: takes at most a slug\n\/orca open \[slug\]/,
+        ),
         "error",
       );
+      // The legacy run verbs are gone.
+      for (const verb of ["prepare", "list", "retry", "cancel"]) {
+        await h.orca(verb);
+        expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+          expect.stringMatching(new RegExp(`^Unknown verb "${verb}"`)),
+          "error",
+        );
+      }
       // None of these reach the repository or the conversation.
       expect(h.exec).not.toHaveBeenCalled();
       expect(h.sendMessage).not.toHaveBeenCalled();
@@ -367,10 +248,6 @@ describe("Orca commands and conversation tools", () => {
         "init",
         "doctor",
         "config",
-        "prepare",
-        "list",
-        "retry",
-        "cancel",
         "help",
       ]);
       expect((await complete("st"))?.map((item) => item.value)).toEqual([
@@ -421,10 +298,6 @@ describe("Orca commands and conversation tools", () => {
         "init",
         "doctor",
         "config",
-        "prepare",
-        "list",
-        "retry",
-        "cancel",
         "help",
       ]);
       expect(table?.leadingArgument).toBeUndefined();
@@ -504,9 +377,9 @@ describe("Orca commands and conversation tools", () => {
       });
       expect(context.defaults.modelFallbacks).toEqual([]);
       expect(context.model).toBe("fake/model");
-      const prep = await prepare(h);
-      expect(prep.research?.status).toBe("completed");
-      expect(prep.research?.detail).toContain("Design choice");
+      await h.orca("new", "--base main Add retry backoff");
+      const key = loadedObjective(h.repo);
+      await h.call("orca_research", { objective: key });
       expect(agent).toHaveBeenCalledOnce();
       expect(agent.mock.calls[0][0].options).toMatchObject({
         model: "fake/model",
@@ -516,13 +389,15 @@ describe("Orca commands and conversation tools", () => {
       expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
         '"modelFallbacks": []',
       );
-      // With nothing configured and no session model, research inherits:
-      // the spawn names no model or thinking at all.
+      // With nothing configured and no session model, investigation
+      // inherits: the spawn names no model or thinking at all.
       fs.rmSync(path.join(h.repo.root, ".orca", "configs", "orca.json"));
       Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
-      await h.orca("prepare", "Another idea");
-      const next = currentPreparation(h.repo);
-      await h.call("orca_research", { preparationId: next?.id });
+      await h.call("orca_investigate", {
+        objective: key,
+        kind: "research",
+        question: "Where?",
+      });
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
     } finally {
@@ -540,11 +415,12 @@ describe("Orca commands and conversation tools", () => {
       expect(data(await h.call("orca_context", {})).defaults.baseRef).toBe(
         "feature/x",
       );
-      await h.orca("prepare", "A new idea");
-      const prep = currentPreparation(h.repo);
-      if (!prep) throw new Error("No preparation");
-      await h.call("orca_research", { preparationId: prep.id });
-      expect(loadPreparation(h.repo, prep.id).research?.commit).toBe(
+      await h.orca("new", "A new idea");
+      const key = loadedObjective(h.repo);
+      const researched = data(
+        await h.call("orca_research", { objective: key }),
+      );
+      expect(researched.research.commit).toBe(
         git(h.bare.feature, "rev-parse", "HEAD"),
       );
     } finally {
@@ -583,344 +459,6 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("reports the active run's status without writing anything", async () => {
-    const h = await harness();
-    try {
-      await h.orca("status");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "No objective loaded. Load one with /orca open, or start one with /orca new <idea>.",
-        "info",
-      );
-      selectRun(h.repo, h.manifest.id);
-      await h.orca("status");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("■ interrupted · setup"),
-        "info",
-      );
-      pending(h);
-      await h.orca("status");
-      const said = String(
-        (h.ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0],
-      );
-      expect(said).toContain(content.title);
-      expect(said).toContain("! needs input · setup");
-      expect(said).toContain("R1: Missing coverage");
-      expect(said).toContain("spec-0 · spec · 0 investigations saved");
-      expect(fs.existsSync(path.join(h.manifest.directory, "report.md"))).toBe(
-        false,
-      );
-      expect(h.sendMessage).not.toHaveBeenCalled();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("starts independent preparations while preserving the active run and hiding legacy briefs", async () => {
-    const h = await harness();
-    const start = stubStart();
-    try {
-      selectRun(h.repo, h.manifest.id);
-      await h.orca("prepare", " same idea ");
-      const first = currentPreparation(h.repo);
-      await h.orca("prepare", "same idea");
-      const second = currentPreparation(h.repo);
-      expect(first?.id).not.toBe(second?.id);
-      expect(second?.content.title).toBe("same idea");
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(healthyRuns(h.repo)).toHaveLength(1);
-      expect(briefs(h.repo)).toHaveLength(1);
-      expect(start).not.toHaveBeenCalled();
-      const context = h.sendMessage.mock.calls.at(-1);
-      expect(context?.[0].content).toContain(second?.id);
-      expect(context?.[1]).toEqual({
-        triggerTurn: true,
-        deliverAs: "followUp",
-      });
-      expect(data(await h.call("orca_context", {}))).not.toHaveProperty(
-        "briefs",
-      );
-      await expect(
-        h.call("orca_save_preparation", {
-          preparationId: first?.id,
-          revision: 1,
-          content,
-        }),
-      ).rejects.toThrow("not selected in this session");
-    } finally {
-      await h.stop();
-    }
-  });
-  // Success is covered wherever a test prepares; failure must still persist.
-  it("records failed isolated research and returns it again without rerunning", async () => {
-    const agent = vi.fn<StageRunner>(async (request) => {
-      expect(request.options.tools).toEqual(["read", "grep", "find", "ls"]);
-      expect(request.options.noExtensions).toBe(true);
-      expect(request.options.cwd).not.toContain("/main");
-      throw new Error("Unavailable research");
-    });
-    const h = await harness(agent as StageRunner);
-    try {
-      const prep = await prepare(h);
-      expect(prep.research?.status).toBe("failed");
-      expect(prep.research?.commit).toMatch(/^[a-f0-9]{40}$/);
-      expect(prep.research?.detail).toContain("Research unavailable");
-      expect(prep.approval).toBeUndefined();
-      expect(briefs(h.repo)).toHaveLength(1);
-      expect(healthyRuns(h.repo)).toHaveLength(1);
-      const again = data(
-        await h.call("orca_research", { preparationId: prep.id }),
-      );
-      expect(again.research).toBe(prep.research?.detail);
-      expect(agent).toHaveBeenCalledOnce();
-      expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("declines launch without publishing a brief or run", async () => {
-    const h = await harness();
-    const start = stubStart();
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      const prep = await prepare(h);
-      h.ctx.ui.select = decline;
-      const output = await h.call("orca_launch", {
-        preparationId: prep.id,
-        revision: prep.revision,
-        options: options(),
-      });
-      expect(data(output).status).toBe("preparation");
-      expect(briefs(h.repo)).toHaveLength(1);
-      expect(healthyRuns(h.repo)).toHaveLength(1);
-      expect(currentPreparation(h.repo)?.id).toBe(prep.id);
-      expect(start).not.toHaveBeenCalled();
-      expect(
-        fs.existsSync(
-          path.join(preparationDir(h.repo, prep.id), "launch.json"),
-        ),
-      ).toBe(false);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("prefills the launch's checks from .orca/checks.json and says so in the dialog", async () => {
-    const h = await harness();
-    const start = stubStart();
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      expect(data(await h.call("orca_context", {})).defaults).toMatchObject({
-        checks: null,
-        finalChecks: null,
-      });
-      fs.mkdirSync(path.join(h.repo.root, ".orca"), { recursive: true });
-      fs.writeFileSync(
-        path.join(h.repo.root, ".orca", "checks.json"),
-        JSON.stringify({
-          provenance: { derivedAt: "2026-11-06T00:00:00.000Z", sources: {} },
-          checks: [
-            { id: "diff", run: "git diff --check", timeout: 10, gate: "phase" },
-            { id: "status", run: "git status", timeout: 20, gate: "final" },
-          ],
-        }),
-      );
-      const defaults = data(await h.call("orca_context", {})).defaults;
-      expect(defaults.checks).toEqual([
-        {
-          id: "diff",
-          command: "bash",
-          args: ["-c", "git diff --check"],
-          timeout: 10000,
-        },
-      ]);
-      expect(defaults.finalChecks).toEqual([
-        {
-          id: "status",
-          command: "bash",
-          args: ["-c", "git status"],
-          timeout: 20000,
-        },
-      ]);
-      const prep = await prepare(h);
-      h.ctx.ui.select = decline;
-      await h.call("orca_launch", {
-        preparationId: prep.id,
-        revision: prep.revision,
-        options: {
-          ...options(),
-          checks: defaults.checks,
-          finalChecks: defaults.finalChecks,
-        },
-      });
-      const shown = h.appendEntry.mock.calls
-        .filter(([type]) => type === "orca:document")
-        .map(([, data]) => (data as { summary: string }).summary)
-        .join("\n");
-      expect(shown).toContain(
-        "**Checks:** 1 check, 1 final check (from .orca/checks.json)",
-      );
-      expect(shown).toContain("Checks: current (2 checks (1 final))");
-      expect(start).not.toHaveBeenCalled();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("refuses a slug whose base worktree is still on disk before asking for approval", async () => {
-    const h = await harness();
-    const start = stubStart();
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      const prep = await prepare(h);
-      const confirm = vi.spyOn(h.ctx.ui, "select");
-      const leftover = path.join(h.repo.root, `orca-${options().slug}`);
-      fs.mkdirSync(leftover);
-      await expect(
-        h.call("orca_launch", {
-          preparationId: prep.id,
-          revision: prep.revision,
-          options: options(),
-        }),
-      ).rejects.toThrow("Leftover worktree from a previous run");
-      expect(confirm).not.toHaveBeenCalled();
-      expect(start).not.toHaveBeenCalled();
-      expect(healthyRuns(h.repo)).toHaveLength(1);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("rejects an approval whose preparation changed while its dialog was open", async () => {
-    const h = await harness();
-    const start = stubStart();
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      const prep = await prepare(h);
-      h.ctx.ui.select = answer((_title, labels) => {
-        savePreparation(h.repo, { ...content, title: "Changed" }, prep);
-        return labels[0];
-      });
-      await expect(
-        h.call("orca_launch", {
-          preparationId: prep.id,
-          revision: prep.revision,
-          options: options(),
-        }),
-      ).rejects.toThrow("revision changed");
-      expect(start).not.toHaveBeenCalled();
-      expect(healthyRuns(h.repo)).toHaveLength(1);
-    } finally {
-      await h.stop();
-    }
-  });
-  it.each([true, false])(
-    "creates and activates exactly one run, startup succeeds=%s",
-    async (success) => {
-      const h = await harness();
-      const start = stubStart();
-      if (!success)
-        start.mockImplementation(() => {
-          throw new Error("Startup failure");
-        });
-      vi.spyOn(runtime, "validateModels").mockResolvedValue();
-      try {
-        const prep = await prepare(h);
-        let shown = "";
-        h.ctx.ui.select = answer((_title, labels) => {
-          shown = h.appendEntry.mock.calls
-            .filter(([type]) => type === "orca:document")
-            .map(([, data]) => (data as { summary: string }).summary)
-            .join("\n");
-          return labels[0];
-        });
-        const confirm = vi.spyOn(h.ctx.ui, "select");
-        const params = {
-          preparationId: prep.id,
-          revision: prep.revision,
-          options: options(),
-        };
-        const launched = data(await h.call("orca_launch", params));
-        expect(launched.status).toBe(success ? "started" : "created");
-        // A missing .orca/setup or .orca/checks.json warns in the summary but does not block.
-        expect(shown).toContain(
-          "! Provisioning: absent — worktrees get tracked files only · Checks: absent — no .orca/checks.json to gate on. Run /orca doctor.",
-        );
-        const active = activeRun(h.repo);
-        expect(active?.id).toBe(launched.runId);
-        expect(active?.id).not.toBe(prep.id);
-        expect(active?.brief.id).not.toBe(prep.id);
-        expect(active?.brief.approval).toBeDefined();
-        expect(healthyRuns(h.repo)).toHaveLength(2);
-        expect(briefs(h.repo)).toHaveLength(2);
-        expect(currentPreparation(h.repo)).toBeUndefined();
-        expect(data(await h.call("orca_launch", params)).runId).toBe(
-          launched.runId,
-        );
-        expect(start).toHaveBeenCalledOnce();
-        expect(confirm).toHaveBeenCalledOnce();
-        await expect(
-          h.call("orca_launch", {
-            ...params,
-            options: { ...params.options, concurrency: 1 },
-          }),
-        ).rejects.toThrow("approval changed");
-      } finally {
-        await h.stop();
-      }
-    },
-  );
-  it("launch starts the approved run in place", async () => {
-    let reached: () => void = () => {};
-    const childWork = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    const agent = vi.fn<StageRunner>(async (request) => {
-      if (request.options.storageRoot?.includes("/preparations/"))
-        return research(request) as never;
-      // The first child stage is the evidence; the rest of the run is not.
-      reached();
-      return new Promise<never>((_resolve, reject) =>
-        currentExecutionScope()?.signal.addEventListener(
-          "abort",
-          () => reject(new Error("cancelled")),
-          { once: true },
-        ),
-      );
-    });
-    const h = await harness(agent as StageRunner);
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    const starts = vi.spyOn(OrcaController.prototype, "start");
-    const switchSession = vi.fn();
-    Object.assign(h.ctx, { switchSession });
-    const cwd = h.ctx.cwd;
-    try {
-      const prep = await prepare(h);
-      const launched = data(
-        await h.call("orca_launch", {
-          preparationId: prep.id,
-          revision: prep.revision,
-          options: options(),
-        }),
-      );
-      expect(launched.status).toBe("started");
-      await childWork;
-      expect(switchSession).not.toHaveBeenCalled();
-      expect(h.sendUserMessage).not.toHaveBeenCalled();
-      expect(starts).toHaveBeenCalledOnce();
-      expect(starts.mock.calls[0]).toHaveLength(3);
-      expect(h.ctx.cwd).toBe(cwd);
-      expect(activeRun(h.repo)?.id).toBe(launched.runId);
-      expect(currentPreparation(h.repo)).toBeUndefined();
-      const running = starts.mock.results[0]?.value as ReturnType<
-        OrcaController["start"]
-      >;
-      requestCancellation(running.manifest);
-      await running.done;
-      expect(
-        events(running.manifest.directory).filter(
-          (e) => e.type === "retained-worktree",
-        ),
-      ).toHaveLength(1);
-    } finally {
-      await h.stop();
-    }
-  }, 30000);
   it("speaks as Orca in the chat: a chip on its context lines and tool titles", async () => {
     const h = await harness();
     // Only the chip is drawn visibly, so the rows read as plain text.
@@ -931,7 +469,7 @@ describe("Orca commands and conversation tools", () => {
       colors: { modeOrca: "" },
     } as unknown as Theme;
     try {
-      await h.orca("prepare", "Add retry backoff");
+      await h.orca("new", "--base main Add retry backoff");
       const message = h.sendMessage.mock.calls.at(-1)?.[0];
       const render = vi
         .mocked(h.pi.registerMessageRenderer)
@@ -940,67 +478,19 @@ describe("Orca commands and conversation tools", () => {
         | undefined;
       const rows = (expanded: boolean) =>
         render?.(message, { expanded, outputPad: 1 }, theme)?.render(200);
-      expect(rows(false)).toEqual([" [ ORCA ] Interview started"]);
+      expect(rows(false)).toEqual([
+        " [ ORCA ] Objective created · feature/add-retry-backoff",
+      ]);
       expect(rows(true)).toEqual([
-        " [ ORCA ] Interview started",
-        "          New preparation: research this idea, then interview in this conversation.",
+        " [ ORCA ] Objective created · feature/add-retry-backoff",
+        "          New objective: call orca_research with its key, then discuss it in this conversation.",
       ]);
       expect(
         h.tools
-          .get("orca_launch")
+          .get("orca_plan")
           ?.renderCall?.({} as never, theme, {} as never)
           .render(80),
-      ).toEqual(["[ ORCA ] Launch Orca run"]);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("selects by picker or by id without starting, and Escape or a stale id preserves context", async () => {
-    const h = await harness();
-    const start = stubStart();
-    const selected = () => {
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        content.outcome,
-      );
-      expect(h.sendMessage.mock.calls.at(-1)?.[1].triggerTurn).toBe(false);
-      expect(start).not.toHaveBeenCalled();
-    };
-    try {
-      h.ctx.ui.custom = approvalUI((component) =>
-        component.handleInput?.("\x1b"),
-      );
-      await h.orca("list");
-      expect(activeRun(h.repo)).toBeUndefined();
-      expect(h.sendMessage).not.toHaveBeenCalled();
-      h.ctx.ui.custom = approvalUI((component) =>
-        setImmediate(() => component.handleInput?.("\r")),
-      );
-      await h.orca("list");
-      selected();
-      // By id, the picker never opens.
-      selectRun(h.repo, null);
-      const picker = vi.fn();
-      h.ctx.ui.custom = picker as unknown as ExtensionContext["ui"]["custom"];
-      await h.orca("list", h.manifest.id);
-      selected();
-      const sent = h.sendMessage.mock.calls.length;
-      await h.orca("list", "run-nope");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("no longer available"),
-        "info",
-      );
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage).toHaveBeenCalledTimes(sent);
-      selectRun(h.repo, null);
-      archiveRun(h.manifest);
-      await h.orca("list", h.manifest.id);
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("no longer available"),
-        "info",
-      );
-      expect(activeRun(h.repo)).toBeUndefined();
-      expect(picker).not.toHaveBeenCalled();
+      ).toEqual(["[ ORCA ] Plan Orca objective"]);
     } finally {
       await h.stop();
     }
@@ -1011,12 +501,12 @@ describe("Orca commands and conversation tools", () => {
       const h = await harness();
       try {
         selectRun(h.repo, h.manifest.id);
-        await h.orca("prepare", "An idea");
-        expect(currentPreparation(h.repo)).toBeDefined();
+        await h.orca("new", "--base main An idea");
+        expect(loadedObjective(h.repo)).toBeDefined();
         h.sendMessage.mockClear();
         await h.start(reason);
         expect(activeRun(h.repo)).toBeUndefined();
-        expect(currentPreparation(h.repo)).toBeUndefined();
+        expect(loadedObjective(h.repo)).toBeUndefined();
         expect(h.sendMessage).not.toHaveBeenCalled();
       } finally {
         await h.stop();
@@ -1048,55 +538,39 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("keeps the footer, /orca list and orca_context working beside a broken run", async () => {
+  it("keeps the footer, /orca open and orca_context working beside a broken legacy run", async () => {
     const h = await harness();
-    const start = stubStart();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      const second = secondRun(h);
+      const second = legacyRun(
+        h.repo,
+        { ...content, title: "Second" },
+        { ...options(), slug: "second" },
+        h.manifest.baseCommit,
+      );
       await h.start();
-      selectRun(h.repo, second.id);
       fs.writeFileSync(path.join(second.directory, "metadata.json"), "{");
       vi.advanceTimersByTime(3000);
       expect(h.ctx.ui.setStatus).not.toHaveBeenCalledWith(
         "orca",
         "! orca state unavailable",
       );
-      // The selected run is broken: no active run, and the snapshot says why.
-      const context = data(await h.call("orca_context", {}));
-      expect(context.activeRun).toBeNull();
-      expect(context.problem).toContain("metadata.json");
-      // Picking its row offers dismissal instead of selecting it; decline.
-      const picker = approvalUI((component) =>
-        setImmediate(() => {
-          component.handleInput?.("j");
-          component.handleInput?.("\r");
-        }),
-      );
-      const select = vi.fn(decline);
-      h.ctx.ui.custom = picker;
-      h.ctx.ui.select = select;
-      await h.orca("list");
-      expect(select).toHaveBeenCalledOnce();
-      expect(fs.existsSync(second.directory)).toBe(true);
-      expect(activeRun(h.repo)).toBeUndefined();
-      // A held lock makes the same row only explain itself.
-      plantLock(path.join(second.directory, "owner"), {}, 0);
-      await h.orca("list", `broken:${second.id}`);
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("metadata.json"),
-        "warning",
-      );
-      await h.orca("list", second.id);
+      expect(data(await h.call("orca_context", {})).objective).toBeNull();
+      // Opening the broken run only explains itself.
+      await h.orca("open", second.id);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining("Second cannot be read"),
         "warning",
       );
       expect(activeRun(h.repo)).toBeUndefined();
-      // The healthy run is still selectable.
-      await h.orca("list", h.manifest.id);
+      // The healthy run opens read-only.
+      await h.orca("open", h.manifest.id);
       expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(start).not.toHaveBeenCalled();
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("read-only, never resumed"),
+        "info",
+      );
+      expect(h.sendMessage).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
       await h.stop();
@@ -1137,640 +611,57 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("keeps Usage in report.md through orca_run status and carries it in orca_context", async () => {
+  it("opens a legacy run read-only, archives it only after confirmation, and never resumes it", async () => {
     const h = await harness();
+    const start = vi.spyOn(OrcaController.prototype, "start");
     try {
-      const agents = path.join(h.manifest.directory, "agents");
-      fs.mkdirSync(agents, { recursive: true });
-      fs.writeFileSync(
-        path.join(agents, "a.json"),
-        JSON.stringify({
-          id: "a",
-          name: "orca-verify",
-          description: "",
-          pid: null,
-          model: null,
-          cwd: "/",
-          status: "failed",
-          startedAt: "2026-09-29T00:00:00.000Z",
-          usage: {
-            input: 5,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            cost: 0.5,
-          },
-        }),
-      );
-      writeJson(path.join(h.manifest.directory, "report.json"), {
-        version: 1,
-        runId: h.manifest.id,
-        status: "blocked",
-        commit: h.manifest.baseCommit,
-        branch: h.manifest.targetRef,
-        branchVerified: false,
-        coverage: [],
-        items: [],
-        blockers: [],
-        retained: [],
-        evidence: h.manifest.directory,
-        findings: [],
-        deviations: [],
-        cleanupErrors: [],
-        usage: "unavailable",
-      });
-      selectRun(h.repo, h.manifest.id);
-      await h.call("orca_run", { runId: h.manifest.id, action: "status" });
-      const markdown = fs.readFileSync(
-        path.join(h.manifest.directory, "report.md"),
-        "utf8",
-      );
-      expect(markdown).toContain("## Usage");
-      expect(markdown).toContain("| verify | 0 in");
-      expect(markdown).toContain("$0.5000 | 1 |");
-      const context = data(await h.call("orca_context", {}));
-      expect(context.activeRun.usage.total.cost).toBe(0.5);
-      expect(context.activeRun.usage.byAgent["orca-verify"].attempts).toBe(1);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("dismisses a broken run's preparation, brief and run only after confirmation, and refuses an owned one", async () => {
-    const h = await harness();
-    try {
-      const second = secondRun(h);
-      const preparation = path.join(
-        h.repo.storage,
-        "preparations",
-        launchedFrom(h, second.id),
-      );
-      fs.writeFileSync(path.join(second.directory, "metadata.json"), "{");
-      const lock = path.join(second.directory, "owner");
-      fs.mkdirSync(lock);
-      await h.orca("list", `broken:${second.id}`);
+      await h.orca("archive");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("A lock exists for it"),
-        "warning",
-      );
-      expect(() => dismissBroken(h.repo, second.id)).toThrow("owned");
-      fs.rmdirSync(lock);
-      // Declining moves nothing.
-      h.ctx.ui.select = decline;
-      await h.orca("list", `broken:${second.id}`);
-      expect(fs.existsSync(second.directory)).toBe(true);
-      h.ctx.ui.select = answer();
-      await h.orca("list", `broken:${second.id}`);
-      const target = path.join(h.repo.storage, "broken", second.id);
-      for (const moved of [
-        preparation,
-        briefDir(h.repo, second.brief.id),
-        second.directory,
-      ]) {
-        expect(fs.existsSync(moved)).toBe(false);
-        expect(fs.existsSync(path.join(target, path.basename(moved)))).toBe(
-          true,
-        );
-      }
-      expect(fs.existsSync(path.join(target, second.id, "owner"))).toBe(false);
-      expect(fs.existsSync(`${preparation}.lock`)).toBe(false);
-      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
-      expect(healthyRuns(h.repo).map((m) => m.id)).toEqual([h.manifest.id]);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("dismisses only the preparation of a corrupt launch whose run is healthy", async () => {
-    const h = await harness();
-    try {
-      const second = secondRun(h);
-      const preparation = path.join(
-        h.repo.storage,
-        "preparations",
-        launchedFrom(h, second.id),
-      );
-      const launch = path.join(preparation, "launch.json");
-      fs.writeFileSync(
-        launch,
-        JSON.stringify({
-          ...JSON.parse(fs.readFileSync(launch, "utf8")),
-          preparationDigest: "changed",
-        }),
-      );
-      const broken = runEntries(h.repo).find((e) => e.kind === "broken");
-      expect(broken).toMatchObject({
-        key: `preparation:${path.basename(preparation)}`,
-        paths: [preparation],
-      });
-      dismissBroken(h.repo, `preparation:${path.basename(preparation)}`);
-      expect(fs.existsSync(preparation)).toBe(false);
-      expect(
-        healthyRuns(h.repo)
-          .map((m) => m.id)
-          .sort(),
-      ).toEqual([h.manifest.id, second.id].sort());
-      expect(runEntries(h.repo).every((e) => e.kind === "run")).toBe(true);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("hides an interrupted dismissal and completes it when dismissed again", async () => {
-    const h = await harness();
-    try {
-      const second = secondRun(h);
-      fs.appendFileSync(path.join(second.directory, "events.jsonl"), "{\n");
-      const broken = runEntries(h.repo).find((e) => e.kind === "broken");
-      if (broken?.kind !== "broken") throw new Error("not broken");
-      expect(broken.paths).toHaveLength(3);
-      // A crash after the intent and the first move.
-      const target = path.join(h.repo.storage, "broken", second.id);
-      writeJson(path.join(target, "dismissal.json"), {
-        key: second.id,
-        paths: broken.paths,
-        at: new Date().toISOString(),
-      });
-      const first = broken.paths[0] as string;
-      fs.renameSync(first, path.join(target, path.basename(first)));
-      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
-      dismissBroken(h.repo, second.id);
-      for (const moved of broken.paths) {
-        expect(fs.existsSync(moved)).toBe(false);
-        expect(fs.existsSync(path.join(target, path.basename(moved)))).toBe(
-          true,
-        );
-      }
-      expect(runEntries(h.repo).map((entry) => entry.kind)).toEqual(["run"]);
-    } finally {
-      await h.stop();
-    }
-  });
-  it("/orca list selects in place from any worktree, including one whose base worktree is missing", async () => {
-    const h = await harness();
-    const start = stubStart();
-    const base = retainBase(h);
-    const switchSession = vi.fn();
-    Object.assign(h.ctx, { switchSession });
-    try {
-      for (const cwd of [h.bare.main, h.bare.feature, base]) {
-        Object.assign(h.ctx, { cwd });
-        selectRun(h.repo, null);
-        await h.orca("list", h.manifest.id);
-        expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      }
-      git(h.repo.commonDir, "worktree", "remove", base);
-      Object.assign(h.ctx, { cwd: h.bare.main });
-      selectRun(h.repo, null);
-      await h.orca("list", h.manifest.id);
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage).toHaveBeenCalledTimes(4);
-      expect(h.sendMessage.mock.calls.at(-1)?.[0].content).toContain(
-        content.outcome,
-      );
-      expect(switchSession).not.toHaveBeenCalled();
-      expect(start).not.toHaveBeenCalled();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("/orca list waits for idle before selecting", async () => {
-    const h = await harness();
-    let idle: () => void = () => {};
-    const waited = new Promise<void>((resolve) => {
-      idle = resolve;
-    });
-    let waiting = false;
-    Object.assign(h.ctx, {
-      waitForIdle: vi.fn(async () => {
-        waiting = true;
-        await waited;
-      }),
-    });
-    try {
-      const listed = h.orca("list", h.manifest.id);
-      await vi.waitFor(() => expect(waiting).toBe(true));
-      expect(activeRun(h.repo)).toBeUndefined();
-      expect(h.sendMessage).not.toHaveBeenCalled();
-      idle();
-      await listed;
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      expect(h.sendMessage).toHaveBeenCalledOnce();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("rechecks archival while the picker is open and explains an empty list", async () => {
-    const h = await harness();
-    try {
-      h.ctx.ui.custom = approvalUI((component) => {
-        archiveRun(h.manifest);
-        setImmediate(() => component.handleInput?.("\r"));
-      });
-      await h.orca("list");
-      expect(activeRun(h.repo)).toBeUndefined();
-      expect(h.sendMessage).not.toHaveBeenCalled();
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("no longer available"),
+        "No objective loaded and no legacy run open. Load an objective with /orca open.",
         "info",
       );
-      await h.orca("list");
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("/orca prepare <description>"),
+      await h.orca("open", h.manifest.id);
+      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
+      // Opening a legacy run unloads nothing it should not: no objective.
+      expect(loadedObjective(h.repo)).toBeUndefined();
+      // The status verb speaks only of objectives.
+      await h.orca("status");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "No objective loaded. Load one with /orca open, or start one with /orca new <idea>.",
         "info",
       );
-    } finally {
-      await h.stop();
-    }
-  });
-  it("archives only after confirmation and clears the selection", async () => {
-    const h = await harness();
-    try {
-      selectRun(h.repo, h.manifest.id);
       // A plain question: no document, and a decline leaves nothing behind.
       const confirm = vi.fn(async () => false);
       h.ctx.ui.confirm = confirm;
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(false);
       expect(confirm).toHaveBeenCalledWith(
-        `Archive Orca run ${content.title}?`,
+        `Archive legacy Orca run ${content.title}?`,
         expect.stringContaining("retained"),
       );
-      expect(h.appendEntry).not.toHaveBeenCalled();
       h.ctx.ui.confirm = async () => true;
       await h.orca("archive");
       expect(archived(h.manifest)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
+      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+        level: "info",
+        text: `Archived legacy run ${content.title}`,
+      });
       expect(
         fs.existsSync(path.join(h.manifest.directory, "manifest.json")),
       ).toBe(true);
+      await h.orca("open", h.manifest.id);
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        `Legacy run ${h.manifest.id} is archived.`,
+        "info",
+      );
+      expect(start).not.toHaveBeenCalled();
     } finally {
       await h.stop();
     }
   });
-  it("retries only the selected escalation with unchanged settings and rejects unsupported outcomes", async () => {
+  it("offers the locks older builds left in /orca doctor, and takes them over on approval", async () => {
     const h = await harness();
-    const start = stubStart();
-    try {
-      await h.orca("retry");
-      expect(start).not.toHaveBeenCalled();
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("/orca list"),
-        "info",
-      );
-      selectRun(h.repo, h.manifest.id);
-      await h.orca("retry");
-      expect(start).not.toHaveBeenCalled();
-      pending(h);
-      await h.orca("retry");
-      expect(start).not.toHaveBeenCalled();
-      expect(h.sendMessage).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining("propose concrete solutions"),
-        }),
-        { triggerTurn: true, deliverAs: "followUp" },
-      );
-      expect(
-        data(await h.call("orca_context", {})).activeRun.resolutions[0],
-      ).toMatchObject({ id: "spec-0", context: { spec: spec() } });
-      start.mockClear();
-      event(h.manifest.directory, "phase", { phase: "Verification" });
-      event(h.manifest.directory, "terminal", {
-        status: "blocked",
-        commit: h.manifest.baseCommit,
-        report: "report.md",
-      });
-      await h.orca("retry");
-      expect(start).not.toHaveBeenCalled();
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("unsupported"),
-        "info",
-      );
-    } finally {
-      await h.stop();
-    }
-  });
-  it.each(["research", "audit"] as const)(
-    "runs %s for the exact blocker and restores findings without authorizing retry",
-    async (kind) => {
-      const findings = {
-        explanation: "Discovery is incomplete",
-        evidence: ["R1"],
-        solutions: [
-          { correction: "Persist roots", tradeoffs: "More durable state" },
-        ],
-        recommendation: "Persist roots",
-        unknowns: [],
-      };
-      const agent = vi.fn<StageRunner>(async () => findings as never);
-      const h = await harness(agent as StageRunner);
-      vi.spyOn(runtime, "validateModels").mockResolvedValue();
-      const start = stubStart();
-      try {
-        selectRun(h.repo, h.manifest.id);
-        const request = pending(h);
-        const params = {
-          runId: h.manifest.id,
-          requestId: request.id,
-          requestDigest: request.requestDigest,
-          kind,
-          question: "How can we preserve R1?",
-        };
-        await expect(
-          h.call("orca_investigate", { ...params, runId: "other" }),
-        ).rejects.toThrow("not active");
-        await expect(
-          h.call("orca_investigate", { ...params, requestDigest: "stale" }),
-        ).rejects.toThrow("stale");
-        expect(agent).not.toHaveBeenCalled();
-        const output = data(await h.call("orca_investigate", params));
-        expect(output).toMatchObject({
-          status: "completed",
-          findings,
-          commit: h.manifest.baseCommit,
-        });
-        expect(agent).toHaveBeenCalledOnce();
-        expect(agent.mock.calls[0][0]).toMatchObject({
-          stage: kind === "audit" ? "reconcile" : "research",
-          options: {
-            ...h.manifest.options.models[
-              kind === "audit" ? "reconcile" : "research"
-            ],
-            tools: ["read", "grep", "find", "ls"],
-            noExtensions: true,
-          },
-        });
-        expect(fs.existsSync(output.cwd)).toBe(false);
-        expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
-          false,
-        );
-        expect(
-          fs.existsSync(
-            path.join(h.manifest.directory, "resolutions/spec-0.response.json"),
-          ),
-        ).toBe(false);
-        // Findings are durable; only the selection needs redoing.
-        await h.start();
-        await h.orca("list", h.manifest.id);
-        expect(
-          data(await h.call("orca_context", {})).activeRun.resolutions[0]
-            .investigations,
-        ).toEqual([output]);
-        expect(start).not.toHaveBeenCalled();
-      } finally {
-        await h.stop();
-      }
-    },
-  );
-
-  it("records investigation failures and leaves the blocker pending", async () => {
-    const h = await harness(async () => {
-      throw new Error("Research unavailable");
-    });
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    try {
-      selectRun(h.repo, h.manifest.id);
-      const request = pending(h);
-      const output = data(
-        await h.call("orca_investigate", {
-          runId: h.manifest.id,
-          requestId: request.id,
-          requestDigest: request.requestDigest,
-          kind: "research",
-          question: "Inspect R1",
-        }),
-      );
-      expect(output).toMatchObject({
-        status: "failed",
-        error: expect.stringContaining("Research unavailable"),
-      });
-      expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
-        false,
-      );
-      expect(pendingResolutions(h.manifest)[0].investigations).toEqual([
-        output,
-      ]);
-    } finally {
-      await h.stop();
-    }
-  });
-
-  it.each(["cancel", "shutdown"] as const)(
-    "drains investigation on %s without answering the blocker",
-    async (action) => {
-      let entered = false;
-      const h = await harness(async () => {
-        const scope = currentExecutionScope();
-        if (!scope) throw new Error("Missing execution scope");
-        entered = true;
-        return new Promise((_resolve, reject) =>
-          scope.signal.addEventListener(
-            "abort",
-            () => reject(new Error("Investigation cancelled")),
-            { once: true },
-          ),
-        );
-      });
-      vi.spyOn(runtime, "validateModels").mockResolvedValue();
-      try {
-        selectRun(h.repo, h.manifest.id);
-        const request = pending(h);
-        const investigation = h.call("orca_investigate", {
-          runId: h.manifest.id,
-          requestId: request.id,
-          requestDigest: request.requestDigest,
-          kind: "audit",
-          question: "Inspect R1",
-        });
-        const aborted = expect(investigation).rejects.toThrow("aborted");
-        await vi.waitFor(() => expect(entered).toBe(true), { timeout: 5000 });
-        await expect(
-          h.call("orca_resolve", {
-            runId: h.manifest.id,
-            requestId: request.id,
-            requestDigest: request.requestDigest,
-            resolution: "Persist roots",
-          }),
-        ).rejects.toThrow("is held");
-        if (action === "shutdown") await h.stop();
-        else
-          await h.call("orca_run", { runId: h.manifest.id, action: "cancel" });
-        await aborted;
-        expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
-          false,
-        );
-        expect(
-          fs.existsSync(
-            path.join(h.manifest.directory, "resolutions/spec-0.response.json"),
-          ),
-        ).toBe(false);
-        expect(pendingResolutions(h.manifest)[0].investigations).toMatchObject([
-          { status: "failed", error: expect.stringContaining("cancelled") },
-        ]);
-        expect(
-          data(
-            await h.call("orca_run", {
-              runId: h.manifest.id,
-              action: "status",
-            }),
-          ).run.cancellation,
-        ).toBe("drained");
-      } finally {
-        await h.stop();
-      }
-    },
-    10000,
-  );
-
-  it("opens new blockers in chat after drain and resumes through the conversational resolution tool", async () => {
-    let generated = 0;
-    let reviewed = 0;
-    const h = await harness(
-      fakeAgent(spec(), async (request) => {
-        const context = contextOf(request);
-        // Review rejects, and the automatic revision drops a requirement:
-        // only that invalid final revision reaches the human.
-        if (request.stage === "spec" && ++generated === 2) {
-          const invalid = spec();
-          invalid.items.pop();
-          invalid.requirements.pop();
-          return invalid;
-        }
-        if (request.stage === "reconcile" && !context.plans && ++reviewed === 1)
-          return { coverage: [], blockers: ["Clarify durable discovery"] };
-      }),
-    );
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    const starts = vi.spyOn(OrcaController.prototype, "start");
-    h.ctx.ui.input = vi.fn();
-    h.ctx.ui.custom = vi.fn();
-    h.ctx.ui.select = vi.fn();
-    try {
-      selectRun(h.repo, h.manifest.id);
-      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
-      await starts.mock.results[0].value.done;
-      expect(generated).toBe(2);
-      expect(h.sendMessage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining("Omitted approved requirement"),
-        }),
-        { triggerTurn: true, deliverAs: "followUp" },
-      );
-      expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
-        false,
-      );
-      const request = pendingResolutions(h.manifest)[0];
-      const params = {
-        runId: h.manifest.id,
-        requestId: request.id,
-        requestDigest: request.requestDigest,
-        resolution: "Record all storage roots durably",
-      };
-      await expect(
-        h.call("orca_resolve", { ...params, requestDigest: "stale" }),
-      ).rejects.toThrow("stale");
-      expect(generated).toBe(2);
-      expect(fs.existsSync(path.join(h.manifest.directory, "owner"))).toBe(
-        false,
-      );
-      await h.call("orca_resolve", params);
-      const resumed = starts.mock.results.at(-1)?.value;
-      await resumed.done;
-      expect(await resumed.handle.wait()).toMatchObject({
-        status: "completed",
-        value: { status: "complete" },
-      });
-      expect(generated).toBe(3);
-      expect(reviewed).toBe(2);
-      await expect(h.call("orca_resolve", params)).rejects.toThrow(
-        "No eligible",
-      );
-      expect(h.ctx.ui.custom).not.toHaveBeenCalled();
-      expect(h.ctx.ui.select).not.toHaveBeenCalled();
-      expect(h.ctx.ui.input).not.toHaveBeenCalled();
-    } finally {
-      await h.stop();
-    }
-  }, 30000);
-
-  it("continues a crashed run by taking over its owner, reservation and lineage", async () => {
-    let blocked = true;
-    const h = await harness(
-      fakeAgent(spec(), async (request) => {
-        if (request.stage !== "spec" || !blocked) return undefined;
-        blocked = false;
-        const scope = currentExecutionScope();
-        return new Promise((_resolve, reject) =>
-          scope?.signal.addEventListener(
-            "abort",
-            () => reject(new Error("cancelled")),
-            { once: true },
-          ),
-        );
-      }),
-    );
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    const starts = vi.spyOn(OrcaController.prototype, "start");
-    try {
-      selectRun(h.repo, h.manifest.id);
-      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
-      await vi.waitFor(() => expect(blocked).toBe(false));
-      const first = starts.mock.results[0].value;
-      first.cancel();
-      await first.done;
-      // The crash: every lock the run held stays behind, its owner gone.
-      const lineage = events(h.manifest.directory).findLast(
-        (e) => e.type === "workflow-lineage",
-      )?.data as { directory: string };
-      const pid = await deadPid();
-      event(h.manifest.directory, "owner", { token: "crashed" });
-      plantLock(path.join(h.manifest.directory, "owner"), {
-        pid,
-        token: "crashed",
-      });
-      plantLock(path.join(lineage.directory, "owner"), { pid });
-      const reservation = path.join(
-        h.repo.commonDir,
-        "orca-checkouts",
-        createHash("sha256").update(h.manifest.targetRef).digest("hex"),
-      );
-      plantLock(reservation, { pid });
-      clearSelection();
-      expect(
-        runChoices(h.repo).find((choice) => choice.value === h.manifest.id)
-          ?.description,
-      ).toContain("interrupted");
-      await h.orca("list", h.manifest.id);
-      expect(activeRun(h.repo)?.id).toBe(h.manifest.id);
-      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
-      const resumed = starts.mock.results.at(-1)?.value;
-      await resumed.done;
-      expect(await resumed.handle.wait()).toMatchObject({
-        status: "completed",
-        value: { status: "complete" },
-      });
-      expect(
-        events(h.manifest.directory).find((e) => e.type === "reclaimed")?.data,
-      ).toMatchObject({ previous: { token: "crashed", pid } });
-      for (const lock of [
-        path.join(h.manifest.directory, "owner"),
-        path.join(lineage.directory, "owner"),
-        reservation,
-      ])
-        expect(fs.existsSync(lock)).toBe(false);
-      archiveRun(h.manifest);
-      const added = await addWorktree(
-        h.pi,
-        h.bare,
-        `feature/${h.manifest.options.slug}`,
-      );
-      expect(added.branch).toBe(`feature/${h.manifest.options.slug}`);
-    } finally {
-      await h.stop();
-    }
-  }, 60000);
-
-  it("offers the locks older builds left as one /orca list row, and takes them over on approval", async () => {
-    const h = await harness(fakeAgent());
-    vi.spyOn(runtime, "validateModels").mockResolvedValue();
-    const starts = vi.spyOn(OrcaController.prototype, "start");
     const owner = path.join(h.manifest.directory, "owner");
     const reservation = path.join(
       h.repo.commonDir,
@@ -1779,39 +670,25 @@ describe("Orca commands and conversation tools", () => {
     );
     plantLegacyLock(owner);
     fs.mkdirSync(reservation, { recursive: true });
-    // The picker filters on typed text, so the arrow key moves to the row.
-    const pickLegacy = approvalUI((component) =>
-      setImmediate(() => {
-        component.handleInput?.("\x1b[B");
-        component.handleInput?.("\r");
-      }),
-    );
-    const dialogs = (approval: ExtensionContext["ui"]["select"]) => {
-      h.ctx.ui.custom = pickLegacy;
-      h.ctx.ui.select = approval;
-    };
+    // The doctor's own pass, after the takeover, is not under test here:
+    // this harness's agent answers it with research, which it refuses.
+    const doctor = () =>
+      expect(h.orca("doctor")).rejects.toThrow("Invalid doctor answer");
     try {
       // The mode's periodic list never scans for them.
       expect(runChoices(h.repo).map((choice) => choice.value)).toEqual([
         h.manifest.id,
       ]);
-      expect(runChoices(h.repo, undefined, { legacy: true }).at(-1)).toEqual({
-        value: "legacy-locks",
-        label: "✕ 2 locks left by an older Orca build",
-        description: "review and take them over",
-      });
-      selectRun(h.repo, h.manifest.id);
-      await expect(
-        h.call("orca_run", { runId: h.manifest.id, action: "continue" }),
-      ).rejects.toThrow("older Orca build");
+      // An older build's owner lock still blocks archiving the run.
+      expect(() => archiveRun(h.manifest)).toThrow("older Orca build");
       // Declined: everything stays where it is.
-      dialogs(decline);
-      await h.orca("list");
+      h.ctx.ui.select = decline;
+      await doctor();
       expect(fs.existsSync(path.join(owner, "owner.jsonl"))).toBe(true);
       expect(fs.existsSync(reservation)).toBe(true);
-      dialogs(answer());
-      await h.orca("list");
-      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      h.ctx.ui.select = answer();
+      await doctor();
+      expect(h.appendEntry).toHaveBeenCalledWith("orca:notice", {
         level: "success",
         text: "Took over 2 locks left by an older Orca build",
       });
@@ -1822,122 +699,9 @@ describe("Orca commands and conversation tools", () => {
           .readdirSync(h.manifest.directory)
           .filter((name) => name.startsWith("owner.legacy-")),
       ).toHaveLength(1);
-      expect(
-        runChoices(h.repo, undefined, { legacy: true }).map(
-          (choice) => choice.value,
-        ),
-      ).toEqual([h.manifest.id]);
-      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
-      const resumed = starts.mock.results.at(-1)?.value;
-      await resumed.done;
-      expect(await resumed.handle.wait()).toMatchObject({
-        status: "completed",
-        value: { status: "complete" },
-      });
+      archiveRun(h.manifest);
+      expect(archived(h.manifest)).toBe(true);
     } finally {
-      await h.stop();
-    }
-  }, 60000);
-
-  it("preserves ownership, cancellation and explicit continuation actions", async () => {
-    const h = await harness();
-    const owner = acquireOwnership(path.join(h.manifest.directory, "owner"));
-    try {
-      selectRun(h.repo, h.manifest.id);
-      pending(h);
-      await h.orca("retry");
-      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-        expect.stringContaining("ownership exists"),
-        "error",
-      );
-      await expect(
-        h.call("orca_run", { runId: h.manifest.id, action: "continue" }),
-      ).rejects.toThrow("is held");
-      expect(
-        data(
-          await h.call("orca_run", { runId: h.manifest.id, action: "status" }),
-        ).run.owned,
-      ).toBe(true);
-      expect(
-        data(
-          await h.call("orca_run", { runId: h.manifest.id, action: "cancel" }),
-        ).message,
-      ).toContain("Cancellation requested");
-      expect(fs.existsSync(owner.directory)).toBe(true);
-    } finally {
-      owner.release();
-      await h.stop();
-    }
-  });
-  it("refuses switching, forking, /new and /resume only while a run executes here", async () => {
-    const h = await harness();
-    const executing = stubExecuting();
-    const guard = (name: string) =>
-      h.hooks.get(name)?.({} as never, h.ctx) as unknown;
-    try {
-      // Awaiting resolution is not executing.
-      selectRun(h.repo, h.manifest.id);
-      pending(h);
-      expect(guard("session_before_switch")).toBeUndefined();
-      expect(guard("session_before_fork")).toBeUndefined();
-      expect(h.ctx.ui.notify).not.toHaveBeenCalled();
-      await h.call("orca_run", { runId: h.manifest.id, action: "continue" });
-      expect(executing.start).toHaveBeenCalledOnce();
-      for (const name of ["session_before_switch", "session_before_fork"]) {
-        expect(guard(name)).toEqual({ cancel: true });
-        expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Orca run ${content.title} is executing here. Wait for it, or stop it with /orca cancel.`,
-          "warning",
-        );
-      }
-      executing.finish(h.manifest.id);
-      expect(guard("session_before_switch")).toBeUndefined();
-      expect(guard("session_before_fork")).toBeUndefined();
-    } finally {
-      await h.stop();
-    }
-  });
-  it("/orca cancel confirms, then cancels the executing run, or else the selected one", async () => {
-    const h = await harness();
-    const executing = stubExecuting();
-    const second = secondRun(h);
-    const owners = [h.manifest, second].map((run) =>
-      acquireOwnership(path.join(run.directory, "owner")),
-    );
-    const requests = (dir: string) =>
-      fs.existsSync(path.join(dir, "control"))
-        ? fs.readdirSync(path.join(dir, "control"))
-        : [];
-    try {
-      await h.orca("cancel");
-      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "No run to cancel",
-        "info",
-      );
-      selectRun(h.repo, h.manifest.id);
-      // Declined: nothing is written, and nothing is said.
-      h.ctx.ui.confirm = async () => false;
-      await h.orca("cancel");
-      expect(requests(h.manifest.directory)).toEqual([]);
-      expect(h.appendEntry).not.toHaveBeenCalled();
-      h.ctx.ui.confirm = async () => true;
-      await h.orca("cancel");
-      expect(requests(h.manifest.directory)).toHaveLength(1);
-      // The outcome is the one line an approval leaves.
-      expect(h.appendEntry).toHaveBeenCalledExactlyOnceWith("orca:notice", {
-        level: "info",
-        text: expect.stringContaining("Cancellation requested"),
-      });
-      // The run executing here wins over the selection.
-      selectRun(h.repo, second.id);
-      await h.call("orca_run", { runId: second.id, action: "continue" });
-      expect(executing.start).toHaveBeenCalledOnce();
-      selectRun(h.repo, h.manifest.id);
-      await h.orca("cancel");
-      expect(requests(second.directory)).toHaveLength(1);
-      expect(requests(h.manifest.directory)).toHaveLength(1);
-    } finally {
-      for (const owner of owners) owner.release();
       await h.stop();
     }
   });
@@ -2014,11 +778,8 @@ describe("Orca objectives", () => {
       expect(
         data(await h.call("orca_research", { objective: key })).restored,
       ).toBe(true);
-      await expect(
-        h.call("orca_research", { objective: key, baseRef: "main" }),
-      ).rejects.toThrow("pass only `objective`");
       await expect(h.call("orca_research", {})).rejects.toThrow(
-        "Name the loaded objective",
+        "is not the one loaded",
       );
 
       const written = data(
@@ -2065,14 +826,6 @@ describe("Orca objectives", () => {
         status: "completed",
         findings,
       });
-      await expect(
-        h.call("orca_investigate", {
-          objective: key,
-          runId: h.manifest.id,
-          kind: "research",
-          question: "Both?",
-        }),
-      ).rejects.toThrow("not both");
 
       await h.orca("status");
       const status = String(
@@ -2453,9 +1206,6 @@ describe("Orca objectives", () => {
         "Orca could not start the run: No phase P9 in the plan",
         "error",
       );
-      await expect(
-        h.call("orca_run", { action: "status", objective: key, runId: "x" }),
-      ).rejects.toThrow("exactly one of objective and runId");
       expect(
         data(await h.call("orca_run", { objective: key, action: "status" })),
       ).toMatchObject({ run: null });

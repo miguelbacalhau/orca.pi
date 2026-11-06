@@ -10,31 +10,30 @@ import {
 import {
   activeRun,
   clearSelection,
-  currentPreparation,
   loadedObjective,
   requireObjective,
   runChoices,
-  selectedRunProblem,
   selection,
   selectObjective,
-  selectPreparation,
   selectRun,
 } from "../../../src/workflows/orca/selection.ts";
 import {
   archived,
   archiveRun,
-  briefDigest,
-  briefDir,
-  briefs,
   event,
   events,
-  launchPreparation,
   repository,
-  savePreparation,
 } from "../../../src/workflows/orca/store.ts";
 import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { exec } from "../../core/worktree/fixture.ts";
-import { content, fixture, healthyRuns, options } from "./fixture.ts";
+import {
+  content,
+  fixture,
+  healthyRuns,
+  legacyRun,
+  options,
+  runFixture,
+} from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -84,15 +83,12 @@ describe("session selection and archive", () => {
       f.manifest.id,
     );
     expect(activeRun(other.repo)).toBeUndefined();
-    const prep = savePreparation(other.repo, content);
-    selectPreparation(other.repo, prep.id);
-    expect(currentPreparation(other.repo)?.id).toBe(prep.id);
+    selectRun(other.repo, other.manifest.id);
+    expect(activeRun(other.repo)?.id).toBe(other.manifest.id);
     // One session, one repository: selecting in another replaces the target.
-    expect(activeRun(other.repo)).toBeUndefined();
     expect(activeRun(f.repo)).toBeUndefined();
-    expect(currentPreparation(f.repo)).toBeUndefined();
     clearSelection();
-    expect(currentPreparation(other.repo)).toBeUndefined();
+    expect(activeRun(other.repo)).toBeUndefined();
   });
   it("resolves a missing or archived selected run to nothing and shows a corrupt one as a broken row", async () => {
     const f = await fixture();
@@ -103,7 +99,6 @@ describe("session selection and archive", () => {
       repository: f.repo.commonDir,
       objective: null,
       run: "run-missing",
-      preparation: null,
     });
     expect(activeRun(f.repo)).toBeUndefined();
     selectRun(f.repo, f.manifest.id);
@@ -114,13 +109,10 @@ describe("session selection and archive", () => {
     const g = await fixture();
     cleanups.push(g.bare.cleanup);
     selectRun(g.repo, g.manifest.id);
-    const reservation = path.join(
-      briefDir(g.repo, g.manifest.brief.id),
-      "reservation.json",
-    );
-    const saved = JSON.parse(fs.readFileSync(reservation, "utf8"));
+    const file = path.join(g.manifest.directory, "manifest.json");
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     fs.writeFileSync(
-      reservation,
+      file,
       JSON.stringify({
         ...saved,
         options: { ...saved.options, concurrency: 1 },
@@ -128,35 +120,29 @@ describe("session selection and archive", () => {
     );
     // The pointer stays, but a broken run is not active: it is a `✕` row.
     expect(activeRun(g.repo)).toBeUndefined();
-    expect(selectedRunProblem(g.repo)).toContain("Corrupt launch identity");
     expect(() => selectRun(g.repo, g.manifest.id)).toThrow("unreadable");
     const rows = runChoices(g.repo);
-    expect(rows.map((row) => row.value)).toContain(`broken:${g.manifest.id}`);
-    expect(rows.find((row) => row.value === `broken:${g.manifest.id}`)).toEqual(
-      {
-        value: `broken:${g.manifest.id}`,
-        label: "✕ Two files",
-        description: expect.stringContaining("Corrupt launch identity"),
-      },
+    expect(rows.find((row) => row.value === g.manifest.id)).toEqual({
+      value: g.manifest.id,
+      label: "✕ Two files",
+      description: expect.stringContaining("Corrupt launch identity"),
+    });
+    expect(rows.at(-1)?.description).toContain(
+      `remove .orca/pi/runs/${g.manifest.id} to drop it`,
     );
-    // The preparation's reconciliation fails on the same edit, separately.
-    expect(
-      rows.find((row) => row.value.startsWith("broken:preparation:"))
-        ?.description,
-    ).toContain("launch artifact changed");
   });
-  it("lists all outcomes, favors attention, disambiguates titles, and excludes preparations and briefs", async () => {
+  it("lists only legacy runs, never an objective's", async () => {
+    const f = await runFixture();
+    cleanups.push(f.bare.cleanup);
+    expect(runChoices(f.repo)).toEqual([]);
+    expect(() => selectRun(f.repo, f.manifest.id)).toThrow(
+      `Unknown legacy run ${f.manifest.id}`,
+    );
+  });
+  it("lists all outcomes, favors attention and disambiguates titles", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
-    const prep = savePreparation(f.repo, content);
-    const other = launchPreparation(
-      f.repo,
-      prep.id,
-      briefDigest(prep),
-      options(),
-      f.manifest.baseCommit,
-    );
-    savePreparation(f.repo, { ...content, title: "Unfinished" });
+    const other = legacyRun(f.repo, content, options(), f.manifest.baseCommit);
     event(f.manifest.directory, "terminal", {
       status: "complete",
       commit: f.manifest.baseCommit,
@@ -181,11 +167,10 @@ describe("session selection and archive", () => {
     expect(runChoices(f.repo).map((item) => item.value)).toEqual([
       f.manifest.id,
     ]);
-    expect(briefs(f.repo)).toHaveLength(2);
     expect(archived(f.manifest)).toBe(false);
     expect(healthyRuns(f.repo)).toHaveLength(2);
   });
-  it("refuses a held owner, takes over a crashed one, and prevents archived execution", async () => {
+  it("refuses a held owner, takes over a crashed one, and never executes a legacy run", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
     const lock = path.join(f.manifest.directory, "owner");
@@ -201,7 +186,7 @@ describe("session selection and archive", () => {
     ).toMatchObject({ previous: { token }, pid: process.pid });
     expect(() =>
       new OrcaController(f.pi).start(f.ctx, f.repo, f.manifest),
-    ).toThrow("archived");
+    ).toThrow("from before objectives");
     expect(
       fs.existsSync(path.join(f.manifest.directory, "manifest.json")),
     ).toBe(true);

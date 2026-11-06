@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { smallerScope } from "../../../src/agents/instructions.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
   agentBrief,
@@ -61,7 +62,7 @@ describe("agent view of the contract", () => {
       { id: "final", run: "test -f b.txt" },
     ]);
   });
-  it("groups the brief's outcome, constraints, direction and doubt rule as binding", () => {
+  it("groups the outcome, constraints, direction and the smaller-scope rule as binding", () => {
     const view = agentSpec(contract());
     expect(view.binding).toEqual({
       rule: expect.stringContaining("Binding on every stage"),
@@ -70,9 +71,7 @@ describe("agent view of the contract", () => {
         { briefIds: ["C1"], text: "W1 writes only a.txt and W2 only b.txt" },
       ],
       direction: [{ briefIds: ["D1"], text: "Each file holds its own name" }],
-      doubtRule: expect.stringContaining(
-        "prefer-smaller-scope: when something is ambiguous, take the narrower reading",
-      ),
+      smallerScope: smallerScope,
     });
     expect(view.inputs).toEqual([]);
     expect(view.outputs).toEqual(content.outputs);
@@ -91,8 +90,8 @@ describe("agent view of the contract", () => {
     ]);
     expect(view.direction).toEqual([{ id: "D1", text: "Only" }]);
     expect(view.requirements).toEqual(content.requirements);
-    expect(view.doubtRule).toBe(content.doubtRule);
-    // Whether to ask the human at the spec is the controller's.
+    // What only a legacy run's brief recorded never reaches an agent.
+    expect(view).not.toHaveProperty("doubtRule");
     expect(view).not.toHaveProperty("checkpoint");
   });
   it("reduces JSON stage contexts to what agents need", () => {
@@ -142,7 +141,7 @@ describe("review prompt", () => {
     expect(prompt).toContain(
       "Direction (binding):\n- D1: Each file holds its own name",
     );
-    expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
+    expect(prompt).toContain(`Smaller scope (binding): ${smallerScope}`);
     // The view's gaps are deliberate, and it says so once.
     expect(prompt.split(contractViewNote)).toHaveLength(2);
     // The brief, the controller's gates and the plan's validation stay out.
@@ -200,7 +199,7 @@ describe("repair prompt", () => {
     expect(prompt).toContain("a.txt:1: trailing whitespace");
     expect(prompt).not.toContain("### A1");
     expect(prompt).toContain("Constraints (binding):\n- C1:");
-    expect(prompt).toContain("Doubt rule (binding): prefer-smaller-scope");
+    expect(prompt).toContain(`Smaller scope (binding): ${smallerScope}`);
     expect(prompt.split(contractViewNote)).toHaveLength(2);
     expect(prompt).not.toContain(content.title);
     expect(prompt).not.toContain(content.constraints[0]);

@@ -448,9 +448,10 @@ interface ListingRow {
 }
 
 /**
- * The listing shown while no objective is loaded and no run selected:
+ * The listing shown while no objective is loaded and no legacy run open:
  * objectives under their state's heading, the archived ones counted, then
- * the legacy runs the run flow left, each a row the cursor can select.
+ * the legacy runs launched before objectives, each a row the cursor can
+ * select.
  */
 function listingRows(
   panel: OrcaPanel,

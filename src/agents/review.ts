@@ -1,5 +1,5 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions } from "./instructions.ts";
+import { autonomousInstructions, smallerScope } from "./instructions.ts";
 
 export const reviewAgent: AgentDefinition = {
   name: "orca-review",
@@ -12,11 +12,11 @@ obviously fine. Do not modify files.
 
 The request gives the subject (the item's staged diff), the yardstick (the
 item's requirements and acceptance, the spec's binding outcome, constraints,
-direction and doubt rule, its interfaces and non-goals, the plan's intent), the
-check results the controller recorded, the previous findings, and the findings
-the repair stage declined. Judge the actual diff and its tests against that
-yardstick, reading surrounding code as you need. A reading of an ambiguity that
-the spec's doubt rule allows is not a defect.
+direction and smaller-scope rule, its interfaces and non-goals, the plan's
+intent), the check results the controller recorded, the previous findings, and
+the findings the repair stage declined. Judge the actual diff and its tests
+against that yardstick, reading surrounding code as you need. The narrower
+reading of an ambiguity is not a defect: ${smallerScope}
 
 Hunt for: bugs, broken edge cases, unmet or weakened requirements, violations
 of the spec's interfaces, constraints or direction, regressions in surrounding
