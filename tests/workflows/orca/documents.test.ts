@@ -80,6 +80,14 @@ describe("objective documents", () => {
         phase(1, { state: "active", executor: { kind: "run", run: "r-1" } }),
       ),
     ).toBe("● active · run r-1");
+    expect(
+      phaseMark(
+        phase(1, {
+          state: "active",
+          executor: { kind: "run", run: "20261106-120000-two-files-R3" },
+        }),
+      ),
+    ).toBe("● active · run R3");
     expect(phaseMark(phase(1))).toBe("◌ pending");
     expect(phaseMark(phase(1, { state: "blocked", blockedOn: "D7" }))).toBe(
       "✕ blocked on D7",
@@ -178,7 +186,7 @@ describe("objective documents", () => {
     expect(markdown).toContain(
       "Deliverable `feature/two-files`: unverified — P1 (bbbbbbb) committed anyway",
     );
-    expect(markdown).toContain("### P1 (loop) bbbbbbb");
+    expect(markdown).toContain("### P1 Create a (loop) bbbbbbb");
     expect(markdown).toContain("Checks: typecheck ✓, test ✕");
     expect(markdown).toContain("- F-1: Out of scope");
     expect(markdown).toContain(

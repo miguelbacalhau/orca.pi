@@ -21,6 +21,7 @@ import {
   assertObjective,
   type Decision,
   decisionsSchema,
+  degrade,
   emptyReport,
   type InstalledPlan,
   idNumber,
@@ -47,6 +48,7 @@ import {
   planReviewSchema,
   proposalSchema,
   type Research,
+  refreshFollowUps,
   researchSchema,
   transitionPhase,
   validateJournalEvent,
@@ -571,12 +573,33 @@ export function addAdHocPhase(
   renderDocuments(repo, key);
   return phase;
 }
+/**
+ * Writes `report.json`. The deliverable only goes down: once unverified, a
+ * report saved as verified keeps the first unverification. The follow-ups
+ * are recomputed from the phase lines (`refreshFollowUps`), so every writer
+ * gets the same numbering.
+ */
 export function saveReport(
   repo: Repository,
   key: string,
   report: ObjectiveReport,
 ): ObjectiveReport {
-  const record = validate(objectiveReportSchema, report, "report");
+  const current = loadReport(repo, key);
+  const record = validate(
+    objectiveReportSchema,
+    refreshFollowUps(
+      {
+        ...report,
+        deliverable: degrade(current.deliverable, report.deliverable),
+        followUps: current.followUps,
+        ...(current.followUpSequence !== undefined
+          ? { followUpSequence: current.followUpSequence }
+          : {}),
+      },
+      loadDecisions(repo, key),
+    ),
+    "report",
+  );
   writeJson(file(repo, key, "report.json"), record);
   journal(repo, key, "report", {});
   renderDocuments(repo, key);

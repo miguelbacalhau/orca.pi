@@ -319,6 +319,15 @@ export const deliverableSchema = Type.Union([
 ]);
 export type Deliverable = Static<typeof deliverableSchema>;
 /**
+ * A follow-up `F<n>`: a finding a phase left for later. `source` names the
+ * phase and the finding (`P3 finding F-2`) and is what keeps its id stable.
+ */
+export const followUpSchema = Type.Object(
+  { id: followUpId, text, source: text },
+  { additionalProperties: false },
+);
+export type FollowUp = Static<typeof followUpSchema>;
+/**
  * `report.json`. What is blocked is not stored: `report.md` reads it off the
  * plan's blocked phases, so the two never disagree.
  */
@@ -327,12 +336,12 @@ export const objectiveReportSchema = Type.Object(
     version: Type.Literal(VERSION),
     deliverable: deliverableSchema,
     phases: Type.Array(reportPhaseSchema),
-    followUps: Type.Array(
-      Type.Object(
-        { id: followUpId, text, source: text },
-        { additionalProperties: false },
-      ),
-    ),
+    followUps: Type.Array(followUpSchema),
+    /**
+     * The highest follow-up number ever given, so a follow-up that went
+     * away never lends its id to another. Absent in older records.
+     */
+    followUpSequence: Type.Optional(count),
   },
   { additionalProperties: false },
 );
@@ -351,6 +360,89 @@ export function degrade(
   next: Deliverable,
 ): Deliverable {
   return deliverable.state === "unverified" ? deliverable : next;
+}
+/**
+ * The follow-ups a phase line leaves: findings still open that never block
+ * (medium and low), and those whose fix belongs outside the phase (the plan,
+ * the interfaces, another phase), whatever their severity. A finding the
+ * reviewer accepted is settled, not a follow-up.
+ */
+export function followUpCandidates(
+  entry: ReportPhase,
+): Array<Omit<FollowUp, "id">> {
+  return entry.unresolved
+    .filter(
+      (f) =>
+        f.disposition === "open" &&
+        (f.severity === "medium" ||
+          f.severity === "low" ||
+          (f.fixLocation ?? "local-code") !== "local-code"),
+    )
+    .map((f) => {
+      const elsewhere = f.fixLocation ?? "local-code";
+      return {
+        text: `${f.severity} · ${f.location} — ${f.rationale}${elsewhere === "local-code" ? "" : ` (out of scope: ${elsewhere})`}`,
+        source: `${entry.id} finding ${f.id}`,
+      };
+    });
+}
+/**
+ * The decisions that take follow-ups: an open or decided decision whose
+ * question, decision, reason or source names `F<n>`. A deferred one leaves
+ * it on the list. Follow-up id → the first decision citing it.
+ */
+export function takenFollowUps(
+  followUps: readonly FollowUp[],
+  decisions: readonly Decision[],
+): Map<string, string> {
+  const taken = new Map<string, string>();
+  for (const followUp of followUps) {
+    const cites = new RegExp(`(^|[^A-Za-z0-9_-])${followUp.id}(?![0-9])`);
+    const by = decisions.find(
+      (d) =>
+        d.state !== "deferred" &&
+        [d.question, d.decision ?? "", d.why ?? "", d.source].some((field) =>
+          cites.test(field),
+        ),
+    );
+    if (by) taken.set(followUp.id, by.id);
+  }
+  return taken;
+}
+/**
+ * The report's follow-ups recomputed from its phase lines: one per
+ * candidate, keeping the id it already had (by `source`), new ones past
+ * every id ever given. A follow-up whose finding went away (its phase was
+ * built again) goes, unless a decision took it.
+ */
+export function refreshFollowUps(
+  report: ObjectiveReport,
+  decisions: readonly Decision[],
+): ObjectiveReport {
+  const given = Math.max(
+    report.followUpSequence ?? 0,
+    0,
+    ...report.followUps.map((f) => idNumber(f.id)),
+  );
+  const taken = takenFollowUps(report.followUps, decisions);
+  const bySource = new Map(report.followUps.map((f) => [f.source, f]));
+  let sequence = given;
+  const next: FollowUp[] = [];
+  const seen = new Set<string>();
+  for (const candidate of report.phases.flatMap(followUpCandidates)) {
+    if (seen.has(candidate.source)) continue;
+    seen.add(candidate.source);
+    const prior = bySource.get(candidate.source);
+    next.push({ ...candidate, id: prior?.id ?? `F${++sequence}` });
+  }
+  for (const prior of report.followUps)
+    if (!seen.has(prior.source) && taken.has(prior.id)) next.push(prior);
+  next.sort((a, b) => idNumber(a.id) - idNumber(b.id));
+  return {
+    ...report,
+    followUps: next,
+    ...(sequence > 0 ? { followUpSequence: sequence } : {}),
+  };
 }
 /** `report` with `entry` replacing that phase's line, or appended. */
 export function recordPhase(

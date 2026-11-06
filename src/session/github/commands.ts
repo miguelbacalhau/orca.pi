@@ -30,7 +30,11 @@ import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
 import { spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
-import { type PullRequestContext, pullRequestContext } from "./context.ts";
+import {
+  isRefusal,
+  type PullRequestContext,
+  pullRequestContext,
+} from "./context.ts";
 import { checkGlyph, hiddenThreadCount } from "./display.ts";
 import { githubNotice } from "./notice.ts";
 import {
@@ -529,7 +533,8 @@ async function runReady(
  * branch, commit count, and title — saying that confirming will push — and
  * only then pushes and opens the pull request. It opens a draft unless
  * `--ready`, which is the safer default for a pull request nobody has read
- * yet.
+ * yet. A context provider that refuses the branch (a workflow whose work on
+ * it is unfinished) stops it before the drafter runs.
  *
  * The order matters more than it looks. Pushing first would mean that
  * declining the confirm still published the branch, which is not what
@@ -573,12 +578,23 @@ async function runCreate(
   let commits = await countAhead(pi, ctx.cwd, `origin/${base}`);
   if (commits < 0) commits = await countAhead(pi, ctx.cwd, base);
 
-  const context = await pullRequestContext(ctx, branch, (error) => {
+  const answers = await pullRequestContext(ctx, branch, (error) => {
     ctx.ui.notify(
       `Drafting without context: ${errorMessage(error)}`,
       "warning",
     );
   });
+  const refusals = answers.filter(isRefusal);
+  if (refusals.length > 0) {
+    ctx.ui.notify(
+      `/pr create refused: ${refusals.map((r) => r.refusal).join("; ")}`,
+      "warning",
+    );
+    return;
+  }
+  const context = answers.filter(
+    (answer): answer is PullRequestContext => !isRefusal(answer),
+  );
   ctx.ui.notify(
     context.length === 0
       ? "Drafting the pull request…"

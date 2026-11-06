@@ -12,8 +12,23 @@ export interface PullRequestContext {
 }
 
 /**
+ * A provider's veto: the branch is not ready to publish, and `refusal` says
+ * why in one line. `/pr create` stops before drafting anything.
+ */
+export interface PullRequestRefusal {
+  refusal: string;
+}
+export type PullRequestAnswer = PullRequestContext | PullRequestRefusal;
+export function isRefusal(
+  answer: PullRequestAnswer,
+): answer is PullRequestRefusal {
+  return "refusal" in answer;
+}
+
+/**
  * Answers `/pr create` with context for the branch about to be published,
- * or `undefined` when the provider has nothing for it. It is called with
+ * a refusal when the workflow that owns the branch says it is not ready, or
+ * `undefined` when the provider has nothing for it. It is called with
  * the command's context, whose session history is where a workflow keeps
  * its selection, so a provider can find what the session currently points
  * at without this module knowing what that is.
@@ -21,7 +36,7 @@ export interface PullRequestContext {
 export type PullRequestContextProvider = (
   ctx: ExtensionContext,
   branch: string,
-) => Promise<PullRequestContext | undefined>;
+) => Promise<PullRequestAnswer | undefined>;
 
 const providers = new Set<PullRequestContextProvider>();
 
@@ -44,8 +59,8 @@ export function registerPullRequestContext(
 }
 
 /**
- * Every provider's answer for `branch`, in registration order, skipping
- * the ones with nothing to say. A provider that throws is reported through
+ * Every provider's answer for `branch` (context or refusal), in
+ * registration order, skipping the ones with nothing to say. A provider that throws is reported through
  * `onError` and skipped too: context is an aid to the draft, and a broken
  * source of it must not stop a pull request from opening.
  */
@@ -53,8 +68,8 @@ export async function pullRequestContext(
   ctx: ExtensionContext,
   branch: string,
   onError: (error: unknown) => void = () => {},
-): Promise<PullRequestContext[]> {
-  const found: PullRequestContext[] = [];
+): Promise<PullRequestAnswer[]> {
+  const found: PullRequestAnswer[] = [];
   for (const provider of providers) {
     try {
       const context = await provider(ctx, branch);

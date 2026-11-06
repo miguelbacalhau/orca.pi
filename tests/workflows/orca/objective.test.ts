@@ -6,6 +6,7 @@ import {
   assertInstalledPlan,
   degrade,
   emptyReport,
+  followUpCandidates,
   idNumber,
   nextId,
   nextPhaseId,
@@ -14,7 +15,9 @@ import {
   phaseStateProblems,
   type ReportPhase,
   recordPhase,
+  refreshFollowUps,
   type StateFacts,
+  takenFollowUps,
   transitionPhase,
   validateJournalEvent,
 } from "../../../src/workflows/orca/objective.ts";
@@ -233,6 +236,79 @@ describe("report", () => {
     const twice = recordPhase(once, { ...line, rounds: 2 });
     expect(twice.phases).toEqual([{ ...line, rounds: 2 }]);
     expect(recordPhase(twice, { ...line, id: "P2" }).phases).toHaveLength(2);
+  });
+});
+
+describe("follow-ups", () => {
+  const followUps = [
+    { id: "F1", text: "one", source: "P1 finding a" },
+    { id: "F2", text: "two", source: "P1 finding b" },
+    { id: "F10", text: "ten", source: "P2 finding c" },
+  ];
+  it("are taken by an open or decided decision naming F<n>, not a deferred one or F1 inside F10", () => {
+    const taken = takenFollowUps(followUps, [
+      decision({ id: "D1", question: "Handle F10 now?" }),
+      decision({
+        id: "D2",
+        question: "Rename?",
+        state: "open",
+        decision: undefined,
+        why: "F2: the names drift",
+      }),
+      decision({ id: "D3", question: "F1 later?", state: "deferred" }),
+    ]);
+    expect([...taken]).toEqual([
+      ["F2", "D2"],
+      ["F10", "D1"],
+    ]);
+  });
+  it("come from open medium or low findings and findings that belong elsewhere", () => {
+    const entry: ReportPhase = {
+      id: "P4",
+      executor: { kind: "loop" },
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved: [
+        {
+          id: "x",
+          severity: "critical",
+          location: "a.ts",
+          rationale: "Broken",
+          disposition: "open",
+          evidence: "e",
+          fixLocation: "plan-approach",
+        },
+        {
+          id: "y",
+          severity: "high",
+          location: "b.ts",
+          rationale: "Wrong",
+          disposition: "open",
+          evidence: "e",
+        },
+        {
+          id: "z",
+          severity: "low",
+          location: "c.ts",
+          rationale: "Nit",
+          disposition: "open",
+          evidence: "e",
+        },
+      ],
+      checks: [],
+    };
+    expect(followUpCandidates(entry)).toEqual([
+      {
+        text: "critical · a.ts — Broken (out of scope: plan-approach)",
+        source: "P4 finding x",
+      },
+      { text: "low · c.ts — Nit", source: "P4 finding z" },
+    ]);
+    const report = refreshFollowUps({ ...emptyReport(), phases: [entry] }, []);
+    expect(report.followUps.map((f) => f.id)).toEqual(["F1", "F2"]);
+    expect(report.followUpSequence).toBe(2);
   });
 });
 

@@ -556,6 +556,25 @@ describe("runPrCommand", () => {
     expect(said(notify)).toContain("from Orca run report…");
   });
 
+  it("stops before drafting when a provider refuses the branch", async () => {
+    unregisters.push(
+      registerPullRequestContext(async () => ({
+        label: "Orca run report",
+        markdown: "# Orca complete\n",
+      })),
+      registerPullRequestContext(async () => ({
+        refusal: "P2 is pending",
+      })),
+    );
+    const { ctx, notify, confirm } = fakeCtx();
+    const exec = creatable();
+    await runPrCommand(exec, ctx, "create");
+    expect(drafts.prompts).toHaveLength(0);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(exec.calls.some((call) => call.args[0] === "push")).toBe(false);
+    expect(said(notify)).toContain("/pr create refused: P2 is pending");
+  });
+
   it("keeps drafting when a context provider fails", async () => {
     unregisters.push(
       registerPullRequestContext(async () => {

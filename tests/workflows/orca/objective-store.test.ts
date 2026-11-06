@@ -2,7 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { InstalledPlan } from "../../../src/workflows/orca/objective.ts";
+import type { Finding } from "../../../src/workflows/orca/contracts.ts";
+import type {
+  InstalledPlan,
+  ReportPhase,
+} from "../../../src/workflows/orca/objective.ts";
 import {
   addAdHocPhase,
   archiveObjective,
@@ -269,20 +273,133 @@ describe("objective storage", () => {
       data: { id: "P4", source: "loop" },
     });
   });
-  it("saves the report and renders it", () => {
+  it("saves the report and renders it, numbering follow-ups stably", () => {
     const r = discussed();
     expect(loadReport(r, KEY).deliverable).toEqual({ state: "verified" });
+    const finding = (
+      id: string,
+      severity: Finding["severity"],
+      overrides: Partial<Finding> = {},
+    ): Finding => ({
+      id,
+      severity,
+      location: `src/${id}.ts:1`,
+      rationale: `Problem ${id}`,
+      disposition: "open",
+      evidence: "seen",
+      ...overrides,
+    });
+    const line = (unresolved: Finding[]): ReportPhase => ({
+      id: "P1",
+      executor: { kind: "run", run: `${KEY}-R2` },
+      commit: SHA,
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved,
+      checks: [],
+    });
     saveReport(r, KEY, {
       ...loadReport(r, KEY),
-      followUps: [{ id: "F1", text: "Tidy names", source: "P1" }],
+      phases: [
+        line([
+          finding("a", "medium"),
+          finding("b", "high", { fixLocation: "another-item" }),
+          finding("c", "low", { disposition: "accepted" }),
+          finding("d", "high"),
+          finding("e", "low"),
+        ]),
+      ],
     });
-    expect(read(r, "report.md")).toContain("- F1: Tidy names (P1)");
+    let report = loadReport(r, KEY);
+    expect(report.followUps.map((f) => [f.id, f.source])).toEqual([
+      ["F1", "P1 finding a"],
+      ["F2", "P1 finding b"],
+      ["F3", "P1 finding e"],
+    ]);
+    expect(report.followUps[1].text).toBe(
+      "high · src/b.ts:1 — Problem b (out of scope: another-item)",
+    );
+    expect(read(r, "report.md")).toContain("### P1 (run R2) bbbbbbb");
+    expect(read(r, "report.md")).toContain(
+      "- F1: medium · src/a.ts:1 — Problem a (P1 finding a)",
+    );
+    // A decision citing F2 takes it: it leaves the list, marked taken.
+    saveDecision(r, KEY, {
+      question: "Fix F2 here?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "Yes, in a new phase",
+    });
+    // A deferred one does not.
+    saveDecision(r, KEY, {
+      question: "F3 now?",
+      state: "deferred",
+      source: "discussion",
+      options: [],
+    });
+    const markdown = read(r, "report.md");
+    expect(markdown).not.toContain("- F2: high");
+    expect(markdown).toContain(
+      "Taken by a decision:\n- F2, taken by D2: high · src/b.ts:1 — Problem b (out of scope: another-item) (P1 finding b)",
+    );
+    expect(markdown).toContain("- F3: low");
+    // The phase built again: a or e gone, a new finding f. Ids stay, never
+    // reused; the taken F2 stays although its finding went.
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      phases: [line([finding("e", "low"), finding("f", "medium")])],
+    });
+    report = loadReport(r, KEY);
+    expect(report.followUps.map((f) => [f.id, f.source])).toEqual([
+      ["F2", "P1 finding b"],
+      ["F3", "P1 finding e"],
+      ["F4", "P1 finding f"],
+    ]);
+    expect(report.followUpSequence).toBe(4);
+    saveReport(r, KEY, { ...loadReport(r, KEY), phases: [line([])] });
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      phases: [line([finding("g", "low")])],
+    });
+    expect(loadReport(r, KEY).followUps.map((f) => f.id)).toEqual(["F2", "F5"]);
     expect(() =>
       saveReport(r, KEY, {
         ...loadReport(r, KEY),
-        followUps: [{ id: "X", text: "t", source: "s" }],
+        phases: [{ ...line([]), id: "X" }],
       }),
     ).toThrow("Invalid report");
+  });
+  it("only ever lowers the deliverable", () => {
+    const r = discussed();
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      deliverable: {
+        state: "unverified",
+        phase: "P1",
+        commit: SHA,
+        why: "committed anyway",
+      },
+    });
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      deliverable: { state: "verified" },
+    });
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      deliverable: { state: "unverified", phase: "P2", why: "later" },
+    });
+    expect(loadReport(r, KEY).deliverable).toEqual({
+      state: "unverified",
+      phase: "P1",
+      commit: SHA,
+      why: "committed anyway",
+    });
+    expect(read(r, "report.md")).toContain(
+      "Deliverable `feature/two-files`: unverified — P1 (bbbbbbb) committed anyway",
+    );
   });
   it("archives and restores, journaling both", () => {
     const r = discussed();

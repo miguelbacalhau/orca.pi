@@ -5,8 +5,10 @@
  * the git mode share.
  */
 export {
+  type PullRequestAnswer,
   type PullRequestContext,
   type PullRequestContextProvider,
+  type PullRequestRefusal,
   registerPullRequestContext,
 } from "./context.ts";
 export { checkGlyph, hiddenThreadCount } from "./display.ts";

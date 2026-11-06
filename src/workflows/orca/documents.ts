@@ -1,13 +1,15 @@
 import { formatUsage } from "../../core/subagents/api.ts";
 import type { Command } from "./contracts.ts";
-import type {
-  Decision,
-  InstalledPlan,
-  Objective,
-  ObjectiveReport,
-  ObjectiveState,
-  Phase,
-  PlanDraft,
+import {
+  type Decision,
+  type Executor,
+  type InstalledPlan,
+  type Objective,
+  type ObjectiveReport,
+  type ObjectiveState,
+  type Phase,
+  type PlanDraft,
+  takenFollowUps,
 } from "./objective.ts";
 
 /**
@@ -82,13 +84,21 @@ export function renderDecisions(decisions: readonly Decision[]): string {
   ].join("\n");
 }
 
+/**
+ * Who built a phase: `loop`, or `run R<n>` (a run's id is
+ * `<objective key>-R<n>`; the key adds nothing beside its own objective).
+ */
+export function executorLabel(executor: Executor): string {
+  if (executor.kind === "loop") return "loop";
+  return `run ${/-(R[1-9][0-9]*)$/.exec(executor.run)?.[1] ?? executor.run}`;
+}
 /** A phase's row mark: `✓ done <sha>`, `● active`, `◌ pending`, `✕ blocked on D7`. */
 export function phaseMark(phase: Phase): string {
   switch (phase.state) {
     case "done":
       return `✓ done${phase.commit ? ` ${short(phase.commit)}` : ""}`;
     case "active":
-      return `● active${phase.executor?.kind === "run" ? ` · run ${phase.executor.run}` : phase.executor ? " · loop" : ""}`;
+      return `● active${phase.executor ? ` · ${executorLabel(phase.executor)}` : ""}`;
     case "blocked":
       return `✕ blocked on ${phase.blockedOn}`;
     default:
@@ -160,11 +170,10 @@ export function renderReport(
     d.state === "verified"
       ? "verified"
       : `unverified — ${d.phase}${d.commit ? ` (${short(d.commit)})` : ""} ${d.why}`;
+  const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
-    const executor =
-      p.executor.kind === "run" ? `run ${p.executor.run}` : "loop";
     return [
-      `### ${p.id} (${executor})${p.commit ? ` ${short(p.commit)}` : ""}`,
+      `### ${p.id}${title.has(p.id) ? ` ${title.get(p.id)}` : ""} (${executorLabel(p.executor)})${p.commit ? ` ${short(p.commit)}` : ""}`,
       `Decisions: ${p.decisions.join(", ") || "none"}`,
       `Review rounds: ${p.rounds} · repairs: ${p.repairs}`,
       `Checks: ${p.checks.map((c) => `${c.id} ${c.passed ? "✓" : "✕"}`).join(", ") || "none recorded"}`,
@@ -188,6 +197,13 @@ export function renderReport(
       (p) =>
         `${p.id} ${p.title}: waits on ${p.blockedOn}${question.has(p.blockedOn ?? "") ? ` (${question.get(p.blockedOn ?? "")})` : ""}`,
     );
+  const taken = takenFollowUps(report.followUps, decisions);
+  const open = report.followUps.filter((f) => !taken.has(f.id));
+  const takenLines = report.followUps
+    .filter((f) => taken.has(f.id))
+    .map(
+      (f) => `${f.id}, taken by ${taken.get(f.id)}: ${f.text} (${f.source})`,
+    );
   return [
     `# Report: ${objective.title}\n`,
     `Deliverable \`${objective.branch}\`: ${deliverable}\n`,
@@ -195,7 +211,9 @@ export function renderReport(
     section("Blocked", list(blocked)),
     section(
       "Follow-ups",
-      list(report.followUps.map((f) => `${f.id}: ${f.text} (${f.source})`)),
+      `${list(open.map((f) => `${f.id}: ${f.text} (${f.source})`))}${
+        takenLines.length ? `\n\nTaken by a decision:\n${list(takenLines)}` : ""
+      }`,
     ),
   ].join("\n");
 }
