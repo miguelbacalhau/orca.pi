@@ -213,9 +213,16 @@ export class Runtime {
   worktreePath(key: string): string {
     return path.join(this.manifest.root, worktreeName(this.manifest, key));
   }
-  /** Item branches use the neutral `feature/<slug>-<key>` namespace. */
+  /**
+   * Item branches use the neutral `feature/<slug>-<key>` namespace: beside
+   * the deliverable, or, in an objective's run, beside the objective's
+   * branch rather than its integration branch (`feature/<slug>-P3`).
+   */
   branch(key: string): string {
-    return `${this.manifest.targetRef.replace(/^refs\/heads\//, "")}-${key}`;
+    const base =
+      this.manifest.objective?.branch ??
+      this.manifest.targetRef.replace(/^refs\/heads\//, "");
+    return `${base}-${key}`;
   }
   /**
    * Creates (or, on resume, finds) the run worktree for `key` and

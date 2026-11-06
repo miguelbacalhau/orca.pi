@@ -319,6 +319,20 @@ export interface ReviewPolicy {
   /** Sees each repair's output once it is journaled (replays included). */
   repaired?(output: Static<typeof repairSchema>, round: number): void;
 }
+/**
+ * A run's item ended at a stop point no policy ruled on: a fix that belongs
+ * outside the item, a repeated finding or failing check over an unchanged
+ * tree, or spent repair rounds. An objective's run blocks the phase on it.
+ */
+export class ItemStopped extends Error {
+  constructor(
+    message: string,
+    readonly stop: StopPoint,
+  ) {
+    // Named as a plain Error: a run's report reads the same as before.
+    super(message);
+  }
+}
 const rulingEventSchema = Type.Object({
   key: Type.String(),
   stop: Type.String(),
@@ -401,7 +415,7 @@ export async function reviewAndCommit(
   let userDeclines = ruled.flatMap((r) => r.declines ?? []);
   const rule = async (stop: StopPoint & { error: string }): Promise<Ruling> => {
     const { error, ...point } = stop;
-    if (!policy) throw new Error(error);
+    if (!policy) throw new ItemStopped(error, point);
     const ruling = await policy.rule(point);
     if (!ruled.some((r) => r.stop === stop.id)) {
       const data = {
@@ -804,7 +818,12 @@ export async function publish(
     attempt < runtime.manifest.options.publicationAttempts;
     attempt++
   ) {
-    const operationId = `${runtime.manifest.options.slug}-${key}-${attempt}`;
+    // An objective's runs share its slug: the run's label keeps each
+    // run's operations, and their candidates, apart.
+    const scope = runtime.manifest.objective
+      ? `${runtime.manifest.options.slug}-${runtime.manifest.objective.run}`
+      : runtime.manifest.options.slug;
+    const operationId = `${scope}-${key}-${attempt}`;
     const store = fileIntegrationStore(
       path.join(
         runtime.manifest.directory,

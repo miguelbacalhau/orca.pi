@@ -334,7 +334,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
-          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, stop, status, prepare, list, /,
+          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, run, stop, status, prepare, list, /,
         ),
         "error",
       );
@@ -360,6 +360,7 @@ describe("Orca commands and conversation tools", () => {
         "open",
         "plan",
         "loop",
+        "run",
         "stop",
         "status",
         "prepare",
@@ -413,6 +414,7 @@ describe("Orca commands and conversation tools", () => {
         "open",
         "plan",
         "loop",
+        "run",
         "stop",
         "status",
         "prepare",
@@ -2345,6 +2347,161 @@ describe("Orca objectives", () => {
       );
       const stopped = data(await h.call("orca_stop", { objective: key }));
       expect(stopped).toMatchObject({ status: "not-running" });
+    } finally {
+      await h.stop();
+    }
+  }, 60000);
+  it("runs the loaded objective with orca_run and /orca run, and stops a run with orca_stop", async () => {
+    const building: StageRunner = async (request) => {
+      const context = contextOf(request) ?? {};
+      if (String(context.instruction ?? "").startsWith("Startup probe"))
+        return { ok: true } as never;
+      const item = context.item as
+        | { id: string; title: string; files: string[] }
+        | undefined;
+      switch (request.stage) {
+        case "planner":
+          return draft() as never;
+        case "reconcile":
+          return context.plans
+            ? ({ clean: true, issues: [] } as never)
+            : ({ findings: [] } as never);
+        case "plan":
+          return {
+            steps: ["Write it"],
+            interfaces: [],
+            checks: ["test -f"],
+            blockers: [],
+          } as never;
+        case "implement":
+        case "repair":
+          for (const file of item?.files ?? [])
+            fs.writeFileSync(
+              path.join(request.options.cwd as string, file),
+              `${item?.id}\n`,
+            );
+          return {
+            message: `feat: ${item?.title}`,
+            summary: "Wrote it",
+            blockers: [],
+            ...(request.stage === "repair" ? { declines: [] } : {}),
+          } as never;
+        case "review":
+          return { findings: [] } as never;
+        case "verify":
+          return {
+            coverage: ["R1", "R2"].map((id) => ({
+              briefId: id,
+              met: true,
+              evidence: id,
+            })),
+            blockers: [],
+          } as never;
+        default:
+          return (await discussion(request)) as never;
+      }
+    };
+    const h = await harness(building);
+    try {
+      await h.orca("run");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("No objective loaded"),
+        "info",
+      );
+      await h.orca("new", "Two files");
+      const key = loadedObjective(h.repo);
+      if (!key) throw new Error("No objective loaded");
+      await h.call("orca_objective", {
+        objective: key,
+        write: {
+          outcome: "Deliver two independent files",
+          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
+          constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
+        },
+      });
+      await h.call("orca_decide", {
+        objective: key,
+        question: "Which line ending?",
+        state: "decided",
+        decision: "LF",
+      });
+      h.ctx.ui.select = answer();
+      await h.call("orca_plan", { objective: key });
+      const checks = path.join(h.repo.root, ".orca", "checks.json");
+      fs.mkdirSync(path.dirname(checks), { recursive: true });
+      fs.writeFileSync(
+        checks,
+        JSON.stringify({
+          provenance: { derivedAt: "now", sources: {} },
+          checks: [{ id: "lint", run: "true", timeout: 60, gate: "phase" }],
+        }),
+      );
+      await h.orca("run", "P9");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Orca could not start the run: No phase P9 in the plan",
+        "error",
+      );
+      await expect(
+        h.call("orca_run", { action: "status", objective: key, runId: "x" }),
+      ).rejects.toThrow("exactly one of objective and runId");
+      expect(
+        data(await h.call("orca_run", { objective: key, action: "status" })),
+      ).toMatchObject({ run: null });
+      const phase = (id: string) =>
+        loadPlan(h.repo, key)?.phases.find((p) => p.id === id)?.state;
+      const started = data(
+        await h.call("orca_run", {
+          objective: key,
+          action: "start",
+          phases: ["P1"],
+        }),
+      );
+      expect(started).toMatchObject({
+        status: "started",
+        run: "R1",
+        phases: ["P1"],
+      });
+      await vi.waitFor(
+        () =>
+          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
+            "Run ended · 1 phase done",
+          ),
+        { timeout: 20000 },
+      );
+      expect(phase("P1")).toBe("done");
+      expect(phase("P2")).toBe("pending");
+      const [ended] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(ended.details.request).toMatch(
+        /^The run ended: R1 drained\. feature\/two-files fast-forwarded/,
+      );
+      await h.orca("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "No loop is running for this objective.",
+        "info",
+      );
+      // The next run starts, and is told to start nothing new at once.
+      await h.orca("run");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Run R2 started · P2",
+        "info",
+      );
+      await expect(
+        h.call("orca_stop", { objective: key, mode: "after", after: "P2" }),
+      ).rejects.toThrow("stops a loop");
+      expect(
+        data(await h.call("orca_stop", { objective: key, mode: "after" })),
+      ).toMatchObject({ status: "stopping", mode: "after", run: "R2" });
+      await vi.waitFor(
+        () =>
+          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toMatch(
+            /^The run ended: R2 drained/,
+          ),
+        { timeout: 20000 },
+      );
+      expect(phase("P2")).toBe("pending");
+      expect(
+        data(await h.call("orca_run", { objective: key, action: "status" })),
+      ).toMatchObject({ run: "R2", running: false, interrupted: false });
     } finally {
       await h.stop();
     }

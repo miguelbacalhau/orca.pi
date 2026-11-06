@@ -187,10 +187,41 @@ export const manifestSchema = Type.Object(
     baseCommit: Type.String({ pattern: "^[a-f0-9]{40,64}$" }),
     targetRef: Type.String(),
     launchDigest: Type.String(),
+    /**
+     * An objective's run: the objective it builds, its run number, the
+     * objective's branch and worktree, and the frozen snapshot of its
+     * inputs (`run-snapshot.ts` validates it). Absent from the run flow's.
+     */
+    objective: Type.Optional(
+      Type.Object(
+        {
+          key: Type.String({ minLength: 1 }),
+          run: Type.String({ pattern: "^R[1-9][0-9]{0,8}$" }),
+          branch: Type.String({ minLength: 1 }),
+          worktree: Type.String({ minLength: 1 }),
+          snapshot: Type.Unknown(),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
 export type Manifest = Static<typeof manifestSchema>;
+/** What a manifest's launch digest covers: an objective's run adds its snapshot. */
+export function launchDigestOf(
+  manifest: Pick<
+    Manifest,
+    "briefDigest" | "options" | "baseCommit" | "objective"
+  >,
+): string {
+  return digest({
+    brief: manifest.briefDigest,
+    options: manifest.options,
+    baseCommit: manifest.baseCommit,
+    ...(manifest.objective ? { objective: manifest.objective } : {}),
+  });
+}
 function createManifest(
   repo: Repository,
   brief: Brief,
@@ -349,6 +380,17 @@ const payloadSchemas: Record<string, TSchema> = {
     receipt: integrationReceiptSchema,
   }),
   "cleanup-error": Type.Object({ error: string }),
+  // An objective run's item that ended on a blocker: its phase blocks.
+  blocker: Type.Object({ item: identifier, reason: string }),
+  // An objective run's drain to the fast-forward began, and ended.
+  "objective-draining": Type.Object({ reason: string }),
+  "objective-drained": Type.Object({
+    from: string,
+    to: string,
+    done: Type.Array(identifier),
+    blocked: Type.Array(identifier),
+    pending: Type.Array(identifier),
+  }),
   "research-intent": Type.Object({
     cwd: string,
     branch: string,

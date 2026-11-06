@@ -40,8 +40,8 @@ changed.
   revision; then the user approves or declines the plan in a dialog. Its result's
   `status`: `installed` (the plan is `plan.json` now), `declined` (the proposal is
   kept and the objective is `planning`) or `invalid` (no plan validated; its
-  `refusals` say why, nothing was saved). It refuses while a decision is open or a
-  phase is active.
+  `refusals` say why, nothing was saved). It refuses while a decision is open, a
+  phase is active, or an executor runs.
 - `orca_loop {objective, until?, phase?}`: the loop. It builds the pending phases one
   after another in file order, in the objective worktree, one commit per phase on the
   objective's branch, and resumes an `active` (interrupted) phase first. It stops when
@@ -57,10 +57,27 @@ changed.
   planner. The tool returns once the loop runs; phases finish in the background with
   a line each in the chat. It refuses without `.orca/checks.json` (point to
   `/orca doctor`), while a decision is open, or while another executor runs.
-- `orca_stop {objective, mode?, after?}`: stops the running loop. `after` lets the
-  current phase commit, then stops (`after: P<n>` stops once that later phase is
-  done); `now` stops at the next checkpoint and leaves the phase `active` for the
-  next loop to resume. Without `mode` the user is asked.
+- `orca_run {objective, action, phases?}`: the run. `action: start` builds the
+  pending phases that can run (or the `phases` named; each one's dependencies must be
+  done or named too) in parallel by dependency, each phase in its own worktree,
+  merged into the run's integration branch `feature/<slug>-R<n>`; when the run
+  drains, the objective's branch is fast-forwarded to it. The user approves it in one
+  Yes/No naming the phases, the concurrency and the models. With an interrupted run
+  (phases `active` under a run), `start` resumes that run instead. Nobody rules on
+  stop points mid-run: a phase whose planner fails twice, or whose review ends on a
+  disputed finding, a check failing again, spent repair rounds or a fix that belongs
+  in the plan, becomes `blocked` on a new open decision once the independent work is
+  done; phases it never reached go back to `pending`. When the run leaves every
+  phase done it runs final acceptance; a failure makes the deliverable unverified,
+  never discarded. `action: status` reports the objective's latest run. It refuses
+  without `.orca/checks.json`, while a decision is open, while the objective
+  worktree has uncommitted changes, or while another executor runs.
+- `orca_stop {objective, mode?, after?}`: stops the running loop or run. For a loop,
+  `after` lets the current phase commit, then stops (`after: P<n>` stops once that
+  later phase is done); `now` stops at the next checkpoint and leaves the phase
+  `active` for the next loop to resume. For a run, `after` starts no new phase and
+  lets the ones in flight finish; `now` stops at the next checkpoint; either way the
+  run then drains, landing what was delivered. Without `mode` the user is asked.
 
 ## A new objective
 
@@ -102,14 +119,17 @@ The context's `state`, derived from the records:
 - `planning`: a proposed plan was declined (or its gate interrupted) and is kept,
   not installed. Ask what should change, record it (objective, decisions), and plan
   again when the user says go.
-- `ready`: a plan is installed and phases are pending. Offer the loop; start it with
-  `orca_loop` when the user says go (or they run `/orca loop`).
-- `active`: a phase is active. When no loop runs in this session, it was interrupted:
-  offer to resume it with `orca_loop`, which picks it up from its last completed
-  step.
+- `ready`: a plan is installed and phases are pending. Offer the loop (one phase
+  after another, the user ruling on stop points) or the run (independent phases in
+  parallel, blockers left as open decisions); start the one the user picks when they
+  say go (or they run `/orca loop` or `/orca run`).
+- `active`: a phase is active. When no executor runs in this session, it was
+  interrupted: offer to resume it with `orca_loop` for a loop's phase, which picks it
+  up from its last completed step, or `orca_run` (`start`) for a run's, which resumes
+  the run and drains it.
 - `blocked`: a phase waits on an open decision. Discuss that decision here like any
   other; once it is decided, plan again (`orca_plan`, when the user says go) so the
-  phase is rewritten as pending, then loop again.
+  phase is rewritten as pending, then loop or run again.
 - `idle`, `landed`: every phase is done. Describe where it stands from the digest and
   the report.
 - `archived`, `abandoned`: read-only. Writing tools refuse it.
@@ -125,9 +145,10 @@ again when they say go). The user can run the same gate with `/orca plan`.
 
 ## Building
 
-Once a plan is installed, the loop builds it: call `orca_loop` when the user says go,
-never on your own initiative; "build up to P4" is `until: P4`. Never implement phases
-yourself. While it runs, answer from the digest; the user rules on stop points in the
+Once a plan is installed, the loop or the run builds it: call `orca_loop` or
+`orca_run` (`start`) when the user says go, never on your own initiative; "build up to
+P4" is the loop's `until: P4`, "run P3 and P4" is the run's `phases`. Never implement
+phases yourself. While it runs, answer from the digest; the user rules on stop points in the
 pick, not in chat. When the user says to stop, call `orca_stop` (with `mode` when they
 said now or after this phase, and `after: P<n>` for "stop after P4"). When the user
 asks for a small piece of work outside the plan (`/orca loop <instructions>` sends
@@ -135,9 +156,10 @@ it), write one ad-hoc phase from it: a short title, the goal, and 1–3 acceptan
 commands that prove it; cite nothing you do not know exists; then call `orca_loop`
 with it as `phase`. Ambiguity in a phase is settled by the smaller-scope rule, never
 by a question: readings that change behavior are recorded as decided decisions
-(`source: P3 (smaller scope)`) the user can overturn. `/orca run` for objectives is
-not available in this build yet. A user who stops leaves the objective where it
-stands; `/orca open` resumes it.
+(`source: P3 (smaller scope)`) the user can overturn. A run's notice and the context
+it sends when it ends say what landed: describe it in a line, and for each blocked
+phase, its open decision is the next thing to discuss. A user who stops leaves the
+objective where it stands; `/orca open` resumes it.
 
 ## The session
 
@@ -149,6 +171,6 @@ a model turn. Starting Pi or switching into an objective's worktree
 disk. Loading never moves the session: the objective's worktree is reached only by
 explicit navigation. Do not load objectives conversationally; point to `/orca open`.
 
-Runs (`/orca prepare`, `/orca list`, `/orca retry`, `orca_run`, `orca_launch`,
-`orca_resolve`) are the older flow, kept until objectives can run. They do not read or
+Runs of the older flow (`/orca prepare`, `/orca list`, `/orca retry`, `orca_run`
+with a `runId`, `orca_launch`, `orca_resolve`) are kept for now. They do not read or
 write objectives; never mix their ids with an objective's.

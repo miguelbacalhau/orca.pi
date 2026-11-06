@@ -45,6 +45,12 @@ import { orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
+  askRunStopMode,
+  interruptedRun,
+  parseRun,
+  type RunExecutor,
+} from "./objective-run.ts";
+import {
   createObjectiveWorktree,
   findObjective,
   objectiveChoices,
@@ -114,6 +120,8 @@ export interface OrcaCommandDeps {
   ): Promise<PlanningOutcome>;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
+  /** The objective runs this session runs, by objective key. */
+  runs: Pick<RunExecutor, "start" | "active">;
   /** Open the chat discussion of the active run's pending blocker. */
   discussResolution(
     ctx: ExtensionContext,
@@ -244,8 +252,10 @@ function configKeys(target: ConfigTarget): Array<{
  * (branch, worktree, records) and starts its research and discussion,
  * `open` loads an objective, `plan` runs its planning gate up to your
  * approval, `loop` builds its pending phases in its worktree (with
- * instructions, the session first writes an ad-hoc phase), `stop` stops
- * that loop now or after its current phase, `status` reports on the loaded
+ * instructions, the session first writes an ad-hoc phase), `run` builds its
+ * pending phases in parallel and fast-forwards its branch when it drains,
+ * `stop` stops that loop or run now or after the work in flight, `status`
+ * reports on the loaded
  * objective (or else the selected run). The run flow stays beside it until
  * objectives can run in parallel: `prepare` starts a run interview, `list`
  * selects a run in place and loads its context, `retry` opens the blocker
@@ -269,6 +279,7 @@ export function createOrcaCommand(
     provision,
     plan,
     loops,
+    runs,
     doctor,
     availableModels,
   } = deps;
@@ -477,10 +488,44 @@ export function createOrcaCommand(
           }
         },
       },
+      run: {
+        usage: "[P<n>…]",
+        description:
+          "build the loaded objective's pending phases (or the named ones) in parallel, then fast-forward its branch",
+        run: async (rest, ctx) => {
+          let named: string[];
+          try {
+            named = parseRun(rest);
+          } catch (error) {
+            throw new UsageError(errorMessage(error));
+          }
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          requireUI(ctx);
+          await ctx.waitForIdle();
+          try {
+            const run = await runs.start(ctx, repo, key, { phases: named });
+            if (!run) return;
+            ctx.ui.notify(
+              `Run ${run.run} ${run.resumed ? "resumed" : "started"} · ${run.phases.join(", ") || "drain"}`,
+              "info",
+            );
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not start the run: ${errorMessage(error)}`,
+              "error",
+            );
+          }
+        },
+      },
       stop: noArgs({
         usage: "",
         description:
-          "stop the loaded objective's loop: now, or after the current phase",
+          "stop the loaded objective's loop or run: now, or after the work in flight",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -488,9 +533,30 @@ export function createOrcaCommand(
             ctx.ui.notify(NO_OBJECTIVE, "info");
             return;
           }
+          const running = runs.active.get(key);
+          if (running) {
+            requireUI(ctx);
+            const mode = await askRunStopMode(ctx);
+            if (!mode) return;
+            running.stop(mode);
+            ctx.ui.notify(
+              mode === "now"
+                ? `Run ${running.run} stopping at its next checkpoint, then draining`
+                : `Run ${running.run} starts no new phase; it drains once the ones in flight finish`,
+              "info",
+            );
+            return;
+          }
           const loop = loops.active.get(key);
           if (!loop) {
-            ctx.ui.notify(notRunning(loadPlan(repo, key)), "info");
+            const plan = loadPlan(repo, key);
+            const interrupted = interruptedRun(plan);
+            ctx.ui.notify(
+              interrupted
+                ? `No run runs in this session; ${interrupted} was interrupted and /orca run resumes it.`
+                : notRunning(plan),
+              "info",
+            );
             return;
           }
           requireUI(ctx);

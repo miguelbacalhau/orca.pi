@@ -99,14 +99,37 @@ export interface PlannedItem {
  * the human; a reconciliation conflict that survives its replan rides on the
  * plans into implementation and review instead.
  */
+/**
+ * A wave whose planners failed or reported blockers again after its
+ * automatic replan, in an objective's run: no human waits on it mid-run.
+ * `troubles` names each item that failed or declared a blocker, with why.
+ */
+export class WaveBlocked extends Error {
+  constructor(
+    readonly wave: string,
+    readonly troubles: ReadonlyMap<string, string>,
+  ) {
+    super(
+      `Planning ${wave} failed again after its replan: ${[...troubles.values()].join("; ")}`,
+    );
+    this.name = "WaveBlocked";
+  }
+}
+
 export class WavePlanner {
   private readonly waveOf = new Map<string, Wave>();
   private readonly planned = new Map<string, Promise<PlannedItem[]>>();
   private readonly settled = new Map<string, PlanEntry>();
+  /**
+   * `blockers`: what a wave whose planners still fail after the replan
+   * does: ask the human (`resolve`, a run's) or fail its items (`fail`, an
+   * objective's run, whose blocked phases become open decisions).
+   */
   constructor(
     private readonly runtime: Runtime,
     private readonly spec: Spec,
     private readonly slots: Slots,
+    private readonly blockers: "resolve" | "fail" = "resolve",
   ) {
     for (const wave of readinessWaves(spec.items))
       for (const item of wave.items) this.waveOf.set(item.id, wave);
@@ -292,6 +315,19 @@ export class WavePlanner {
       });
       // Planner failures and declared blockers get one automatic replan,
       // then the human: they need scope, graph or ownership changes.
+      if (revision > 0 && this.blockers === "fail")
+        throw new WaveBlocked(
+          wave.label,
+          new Map(
+            plans.flatMap((p) =>
+              "failure" in p
+                ? [[p.id, p.failure] as const]
+                : p.plan.blockers.length
+                  ? [[p.id, p.plan.blockers.join("; ")] as const]
+                  : [],
+            ),
+          ),
+        );
       if (revision > 0) {
         const resolution = await resolveBlocker(runtime, {
           id: `plans-${ids[0]}-${revision}`,

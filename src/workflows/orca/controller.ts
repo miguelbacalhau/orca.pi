@@ -48,12 +48,13 @@ import { orcaNotice } from "./notice.ts";
 import {
   type Delivery,
   executeItem,
+  ItemStopped,
   PublicationQueue,
   publish,
   reviewAndCommit,
   verifyReceipt,
 } from "./pipeline.ts";
-import { Slots, WavePlanner } from "./planning.ts";
+import { Slots, WaveBlocked, WavePlanner } from "./planning.ts";
 import {
   agentCheck,
   agentSpec,
@@ -67,6 +68,7 @@ import {
   resolveBlocker,
   saveResolution,
 } from "./resolution.ts";
+import { runSnapshot, snapshotSpec } from "./run-snapshot.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import { noticeLevel, phaseName, runStatus, statusRow } from "./status.ts";
@@ -283,7 +285,33 @@ export interface ControllerDeps {
 export interface StartOptions {
   resolution?: ResolutionAnswer;
 }
-export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
+/** Thrown for an item a stopping run no longer schedules. */
+export class NotScheduled extends Error {
+  constructor(id: string) {
+    super(`${id} was not started: the run stopped scheduling new work`);
+    this.name = "NotScheduled";
+  }
+}
+/**
+ * Why an objective run's item ended on a blocker it cannot settle itself,
+ * or undefined: its wave's planners failed again after the replan, or its
+ * review loop reached a stop point. Other failures leave the phase pending.
+ */
+export function blockerOf(id: string, error: unknown): string | undefined {
+  if (error instanceof WaveBlocked) return error.troubles.get(id);
+  if (error instanceof ItemStopped) return error.message;
+  return undefined;
+}
+/** The session's say over a run in flight: whether it still schedules new items. */
+export interface RunControl {
+  scheduling(): boolean;
+}
+const scheduling: RunControl = { scheduling: () => true };
+export function workflow(
+  manifest: Manifest,
+  deps: ControllerDeps = {},
+  control: RunControl = scheduling,
+) {
   return defineWorkflow({
     name: "feature-v1",
     description: "Approved feature lifecycle",
@@ -296,6 +324,8 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         manifest,
         deps.agent ?? stageRunner(wf.host.ctx),
       );
+      // An objective's run: its frozen inputs replace the spec stage.
+      const frozen = runSnapshot(manifest);
       const specFile = path.join(manifest.directory, "spec.json");
       if (fs.existsSync(specFile)) {
         const fingerprint = digest(readJson(specFile, recordedSpecSchema));
@@ -390,7 +420,11 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
           );
         const snapshot = await runPhase(0, async () => {
           await (deps.preflight ?? validateModels)(wf.host.ctx, manifest);
-          const cwd = await runtime.snapshot("base", manifest.baseCommit);
+          // An objective's run probes in the idle objective worktree: its
+          // `orca-<slug>` name is the run flow's base worktree.
+          const cwd = manifest.objective
+            ? manifest.objective.worktree
+            : await runtime.snapshot("base", manifest.baseCommit);
           const seen = new Set<string>();
           for (const [stage, model] of Object.entries(
             manifest.options.models,
@@ -477,6 +511,15 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
           return cwd;
         });
         const spec = await runPhase(1, async () => {
+          // The planning gate already did the spec stage and its review.
+          if (frozen) {
+            const contract = snapshotSpec(frozen);
+            atomicText(
+              path.join(manifest.directory, "spec.md"),
+              renderSpec(contract),
+            );
+            return contract;
+          }
           let feedback = "";
           let humanResolution: string | undefined;
           // A draft gets one independent review; blocking findings trigger
@@ -654,7 +697,16 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
         // is part of implementation, not a phase before it.
         const queue = new PublicationQueue();
         const slots = new Slots(manifest.options.concurrency);
-        const waves = new WavePlanner(runtime, spec, slots);
+        const waves = new WavePlanner(
+          runtime,
+          spec,
+          slots,
+          frozen ? "fail" : "resolve",
+        );
+        // A run told to stop after the work in flight starts nothing new.
+        const scheduled = (id: string) => {
+          if (!control.scheduling()) throw new NotScheduled(id);
+        };
         await runPhase(2, async () => {
           const outcomes = await runGraph({
             nodes: spec.items,
@@ -663,12 +715,33 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
             concurrency: Math.max(1, spec.items.length),
             signal: wf.signal,
             run: async (item) => {
+              scheduled(item.id);
               const planned = await waves.plan(item);
-              return slots.run(() =>
-                executeItem(runtime, item, spec, planned, queue),
-              );
+              return slots.run(() => {
+                scheduled(item.id);
+                return executeItem(runtime, item, spec, planned, queue);
+              });
             },
-            onEvent: (update) =>
+            onEvent: (update) => {
+              // An objective run's blocker becomes its phase's open decision.
+              const blocker =
+                frozen &&
+                update.type === "settled" &&
+                update.outcome.status === "failed"
+                  ? blockerOf(update.id, update.outcome.error)
+                  : undefined;
+              if (
+                blocker !== undefined &&
+                !events(manifest.directory).some(
+                  (e) =>
+                    e.type === "blocker" &&
+                    (e.data as { item: string }).item === update.id,
+                )
+              )
+                event(manifest.directory, "blocker", {
+                  item: update.id,
+                  reason: blocker,
+                });
               event(
                 manifest.directory,
                 "item",
@@ -689,7 +762,8 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
                             ? update.outcome.dependencies.join(", ")
                             : "",
                     },
-              ),
+              );
+            },
           });
           wf.signal.throwIfAborted();
           const failures = [...outcomes.values()].flatMap((outcome) =>
@@ -713,135 +787,162 @@ export function workflow(manifest: Manifest, deps: ControllerDeps = {}) {
           }));
         });
         const plans = waves.plans();
-        await runPhase(3, async () => {
-          for (let round = 0; round <= manifest.options.repairRounds; round++) {
-            const tip = await runtime.captureTip(`verification/tip-${round}`);
-            const cwd = await runtime.snapshot(`verification-${round}`, tip);
-            const checks = await runtime.verifySnapshot(
-              cwd,
-              tip,
-              [
-                ...manifest.options.checks,
-                ...manifest.options.finalChecks,
-                ...spec.finalAcceptance,
-              ],
-              `final-${round}`,
-            );
-            const assessment = await runtime.stage(
-              "verify",
-              `verification/assessment-${round}`,
-              cwd,
-              { spec, plans, items: report.items, checks, commit: tip },
-              verificationSchema,
-              { brief: true },
-            );
-            report.commit = tip;
-            report.branchVerified = checks.every((c) => c.ok);
-            report.coverage = manifest.brief.content.requirements.map(
-              (requirement) => {
-                const coverage = assessment.coverage.filter(
-                  (c) => c.briefId === requirement.id,
-                );
-                const requirements = spec.requirements.filter((r) =>
-                  r.briefIds.includes(requirement.id),
-                );
-                const items = spec.items.filter((i) =>
-                  i.requirements.some((id) =>
-                    requirements.some((r) => r.id === id),
-                  ),
-                );
-                const delivered =
-                  items.length > 0 &&
-                  items.every((i) =>
-                    report.items.some(
-                      (result) =>
-                        result.id === i.id && result.status === "succeeded",
+        // An objective's final acceptance judges the whole objective: only a
+        // run that leaves every phase done runs it. Any other run reports
+        // what it delivered, unjudged.
+        if (
+          frozen &&
+          (!frozen.completes ||
+            report.items.some((i) => i.status !== "succeeded"))
+        ) {
+          report.commit = await runtime.git.resolve(manifest.targetRef);
+          report.status = report.items.every((i) => i.status === "succeeded")
+            ? "complete"
+            : "blocked";
+          report.coverage = report.coverage.map((c) => ({
+            ...c,
+            evidence:
+              "Final acceptance not run: phases of the objective remain",
+          }));
+          report.blockers = report.items
+            .filter((i) => i.status !== "succeeded")
+            .map((i) => `${i.id}: ${i.detail}`);
+        } else
+          await runPhase(3, async () => {
+            for (
+              let round = 0;
+              round <= manifest.options.repairRounds;
+              round++
+            ) {
+              const tip = await runtime.captureTip(`verification/tip-${round}`);
+              const cwd = await runtime.snapshot(`verification-${round}`, tip);
+              const checks = await runtime.verifySnapshot(
+                cwd,
+                tip,
+                [
+                  ...manifest.options.checks,
+                  ...manifest.options.finalChecks,
+                  ...spec.finalAcceptance,
+                ],
+                `final-${round}`,
+              );
+              const assessment = await runtime.stage(
+                "verify",
+                `verification/assessment-${round}`,
+                cwd,
+                { spec, plans, items: report.items, checks, commit: tip },
+                verificationSchema,
+                { brief: true },
+              );
+              report.commit = tip;
+              report.branchVerified = checks.every((c) => c.ok);
+              report.coverage = manifest.brief.content.requirements.map(
+                (requirement) => {
+                  const coverage = assessment.coverage.filter(
+                    (c) => c.briefId === requirement.id,
+                  );
+                  const requirements = spec.requirements.filter((r) =>
+                    r.briefIds.includes(requirement.id),
+                  );
+                  const items = spec.items.filter((i) =>
+                    i.requirements.some((id) =>
+                      requirements.some((r) => r.id === id),
                     ),
                   );
-                return {
-                  briefId: requirement.id,
-                  met:
-                    coverage.length === 1 &&
-                    coverage[0].met &&
-                    delivered &&
-                    report.branchVerified,
-                  evidence:
-                    coverage.length === 1
-                      ? `${coverage[0].evidence}${delivered ? "" : "; required items lack integration evidence"}`
-                      : "Missing or duplicate requirement assessment",
-                };
-              },
-            );
-            report.blockers = [
-              ...assessment.blockers,
-              ...report.items
-                .filter((i) => i.status !== "succeeded")
-                .map((i) => `${i.id}: ${i.detail}`),
-            ];
-            if (
-              report.branchVerified &&
-              report.coverage.every((c) => c.met) &&
-              !report.blockers.length
-            ) {
-              report.status = "complete";
-              break;
-            }
-            if (
-              round === manifest.options.repairRounds ||
-              report.items.some((i) => i.status !== "succeeded")
-            )
-              break;
-            const key = `final-repair-${round}`;
-            const repairCwd = await runtime.snapshot(
-              key,
-              tip,
-              runtime.branch(key),
-            );
-            if (!runtime.stageFinished(`${key}/repair`))
-              await runtime.setup(repairCwd, key);
-            const item: Item = {
-              id: key,
-              title: "Repair whole-feature verification",
-              dependencies: [],
-              files: spec.items.flatMap((i) => i.files),
-              requirements: spec.requirements.map((r) => r.id),
-              acceptance: [
-                ...manifest.options.checks,
-                ...manifest.options.finalChecks,
-                ...spec.finalAcceptance,
-              ],
-              integrationChecks: manifest.options.checks.map((c) => c.id),
-            };
-            const change = await runtime.stage(
-              "repair",
-              `${key}/repair`,
-              repairCwd,
-              {
+                  const delivered =
+                    items.length > 0 &&
+                    items.every((i) =>
+                      report.items.some(
+                        (result) =>
+                          result.id === i.id && result.status === "succeeded",
+                      ),
+                    );
+                  return {
+                    briefId: requirement.id,
+                    met:
+                      coverage.length === 1 &&
+                      coverage[0].met &&
+                      delivered &&
+                      report.branchVerified,
+                    evidence:
+                      coverage.length === 1
+                        ? `${coverage[0].evidence}${delivered ? "" : "; required items lack integration evidence"}`
+                        : "Missing or duplicate requirement assessment",
+                  };
+                },
+              );
+              report.blockers = [
+                ...assessment.blockers,
+                ...report.items
+                  .filter((i) => i.status !== "succeeded")
+                  .map((i) => `${i.id}: ${i.detail}`),
+              ];
+              if (
+                report.branchVerified &&
+                report.coverage.every((c) => c.met) &&
+                !report.blockers.length
+              ) {
+                report.status = "complete";
+                break;
+              }
+              if (
+                round === manifest.options.repairRounds ||
+                report.items.some((i) => i.status !== "succeeded")
+              )
+                break;
+              const key = `final-repair-${round}`;
+              const repairCwd = await runtime.snapshot(
+                key,
+                tip,
+                runtime.branch(key),
+              );
+              if (!runtime.stageFinished(`${key}/repair`))
+                await runtime.setup(repairCwd, key);
+              const item: Item = {
+                id: key,
+                title: "Repair whole-feature verification",
+                dependencies: [],
+                files: spec.items.flatMap((i) => i.files),
+                requirements: spec.requirements.map((r) => r.id),
+                acceptance: [
+                  ...manifest.options.checks,
+                  ...manifest.options.finalChecks,
+                  ...spec.finalAcceptance,
+                ],
+                integrationChecks: manifest.options.checks.map((c) => c.id),
+              };
+              const change = await runtime.stage(
+                "repair",
+                `${key}/repair`,
+                repairCwd,
+                {
+                  spec,
+                  item,
+                  plan: plans,
+                  commands: item.acceptance.map(agentCheck),
+                  checks,
+                  verification: { assessment },
+                } satisfies RepairContext,
+                repairSchema,
+                { compose: repairPrompt, mutating: true },
+              );
+              const commit = await reviewAndCommit(
+                runtime,
+                key,
+                repairCwd,
+                tip,
                 spec,
                 item,
-                plan: plans,
-                commands: item.acceptance.map(agentCheck),
-                checks,
-                verification: { assessment },
-              } satisfies RepairContext,
-              repairSchema,
-              { compose: repairPrompt, mutating: true },
-            );
-            const commit = await reviewAndCommit(
-              runtime,
-              key,
-              repairCwd,
-              tip,
-              spec,
-              item,
-              plans,
-              change,
-            );
-            await queue.run(() => publish(runtime, key, commit, spec, plans));
-          }
-          if ((await runtime.git.resolve(manifest.targetRef)) !== report.commit)
-            throw new ManualRecovery("Orca tip changed after verification");
-        });
+                plans,
+                change,
+              );
+              await queue.run(() => publish(runtime, key, commit, spec, plans));
+            }
+            if (
+              (await runtime.git.resolve(manifest.targetRef)) !== report.commit
+            )
+              throw new ManualRecovery("Orca tip changed after verification");
+          });
       } catch (error) {
         if (
           wf.signal.aborted ||
@@ -881,7 +982,12 @@ export interface ActiveRun {
   manifest: Manifest;
   handle: WorkflowHandle<Report>;
   done: Promise<void>;
+  /** Stops at the next checkpoint. */
   cancel(): void;
+  /** Starts no new item; the ones in flight finish. */
+  stopScheduling(): void;
+  /** Whether `stopScheduling` was called. */
+  schedulingStopped(): boolean;
 }
 export class OrcaController {
   readonly active = new Map<string, ActiveRun>();
@@ -934,6 +1040,7 @@ export class OrcaController {
       throw error;
     }
     let handle: WorkflowHandle<Report>;
+    let schedulingStopped = false;
     try {
       const history = events(manifest.directory);
       const terminal = terminalEvent(history);
@@ -1086,7 +1193,9 @@ export class OrcaController {
       event(manifest.directory, "owner", { token: owner.token });
       handle = runWorkflow(
         { cwd: ctx.cwd, host: { pi: this.pi, ctx } },
-        workflow(manifest, this.deps),
+        workflow(manifest, this.deps, {
+          scheduling: () => !schedulingStopped,
+        }),
         null,
         {
           cwd: manifest.repository,
@@ -1175,51 +1284,55 @@ export class OrcaController {
         else event(manifest.directory, "interrupted", result);
         access.release();
         owner.release();
-        try {
-          const pending = view(manifest).resolutions;
-          const branch = manifest.targetRef.replace(/^refs\/heads\//, "");
-          const report = `${manifest.directory}/report.md`;
-          const resume = `Select ${manifest.id} with /orca list and ask to continue`;
-          if (result.status === "completed") {
-            const status = runStatus(view(manifest));
-            orcaNotice(
-              this.pi,
-              [
-                `Run ${status.word} · ${branch}`,
-                report,
-                status.kind === "done"
-                  ? `Check it out with /worktree add ${branch}`
-                  : (result.value.blockers[0]?.split("\n")[0].slice(0, 240) ??
-                    "Inspect the report for unmet requirements"),
-              ].join("\n"),
-              noticeLevel(status),
-            );
-          } else if (pending.length) {
-            const status = statusRow("needs-input");
-            orcaNotice(
-              this.pi,
-              [
-                `Run ${status.word} · ${branch}`,
-                ...pending.map(
-                  (request) => `${phaseName(request.phase)}: ${request.reason}`,
-                ),
-                `Select ${manifest.id} with /orca list, then use /orca retry`,
-              ].join("\n"),
-              noticeLevel(status),
-            );
-          } else {
-            const status = statusRow("interrupted");
-            orcaNotice(
-              this.pi,
-              recovery
-                ? `Run ${status.word} · ${branch}\n${recovery}\n${resume}`
-                : `Run ${status.word} · ${branch}\n${resume}`,
-              noticeLevel(status),
-            );
+        // An objective's run is told about by the objective's executor,
+        // after its drain to the fast-forward.
+        if (!manifest.objective)
+          try {
+            const pending = view(manifest).resolutions;
+            const branch = manifest.targetRef.replace(/^refs\/heads\//, "");
+            const report = `${manifest.directory}/report.md`;
+            const resume = `Select ${manifest.id} with /orca list and ask to continue`;
+            if (result.status === "completed") {
+              const status = runStatus(view(manifest));
+              orcaNotice(
+                this.pi,
+                [
+                  `Run ${status.word} · ${branch}`,
+                  report,
+                  status.kind === "done"
+                    ? `Check it out with /worktree add ${branch}`
+                    : (result.value.blockers[0]?.split("\n")[0].slice(0, 240) ??
+                      "Inspect the report for unmet requirements"),
+                ].join("\n"),
+                noticeLevel(status),
+              );
+            } else if (pending.length) {
+              const status = statusRow("needs-input");
+              orcaNotice(
+                this.pi,
+                [
+                  `Run ${status.word} · ${branch}`,
+                  ...pending.map(
+                    (request) =>
+                      `${phaseName(request.phase)}: ${request.reason}`,
+                  ),
+                  `Select ${manifest.id} with /orca list, then use /orca retry`,
+                ].join("\n"),
+                noticeLevel(status),
+              );
+            } else {
+              const status = statusRow("interrupted");
+              orcaNotice(
+                this.pi,
+                recovery
+                  ? `Run ${status.word} · ${branch}\n${recovery}\n${resume}`
+                  : `Run ${status.word} · ${branch}\n${resume}`,
+                noticeLevel(status),
+              );
+            }
+          } catch {
+            /* observer only */
           }
-        } catch {
-          /* observer only */
-        }
       } finally {
         clearInterval(poll);
         this.active.delete(manifest.id);
@@ -1257,7 +1370,16 @@ export class OrcaController {
         /* observer only */
       }
     });
-    const active = { manifest, handle, done, cancel };
+    const active: ActiveRun = {
+      manifest,
+      handle,
+      done,
+      cancel,
+      stopScheduling: () => {
+        schedulingStopped = true;
+      },
+      schedulingStopped: () => schedulingStopped,
+    };
     this.active.set(manifest.id, active);
     // Its own indicator takes the footer from here.
     this.awaiting = undefined;

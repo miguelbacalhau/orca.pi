@@ -13,7 +13,11 @@ import {
 } from "../../core/execution/api.ts";
 import { type PickChoice, pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
-import { listAgents, sumUsage } from "../../core/subagents/api.ts";
+import {
+  type AgentMetadata,
+  listAgents,
+  sumUsage,
+} from "../../core/subagents/api.ts";
 import {
   defineWorkflow,
   readJournal,
@@ -56,6 +60,7 @@ import {
 import { objectiveBrief, objectiveSpec, phaseItem } from "./objective-spec.ts";
 import {
   addAdHocPhase,
+  executorLock,
   journal,
   journalEvents,
   loadDecisions,
@@ -466,10 +471,8 @@ export function recordReadings(
 export function loopDir(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "loop");
 }
-/** The lock one executor (loop or run) holds over an objective. */
-export function executorLock(repo: Repository, key: string): string {
-  return path.join(objectiveDir(repo, key), "executor");
-}
+export { executorLock };
+
 function attemptsOf(repo: Repository, key: string, phase: string): number[] {
   const directory = path.join(loopDir(repo, key), phase);
   if (!fs.existsSync(directory)) return [];
@@ -923,12 +926,16 @@ function finalWorkflow(
  * The report line of `phase` after an attempt: rounds, repairs, declines
  * (the repair's and the user's), the last review's unresolved findings and
  * checks, the decisions it realizes and those its rulings and readings
- * recorded, and the attempt's usage.
+ * recorded, and the attempt's usage. A run's journal holds every phase's
+ * events, keyed by phase id: it passes its executor and which of its
+ * agents worked on the phase.
  */
 export function phaseReport(
   phase: Phase,
   decisions: readonly Decision[],
   directory: string,
+  executor: Executor = LOOP,
+  agents: (agent: AgentMetadata) => boolean = () => true,
 ): ReportPhase {
   const history = events(directory);
   const reviews = history
@@ -956,10 +963,12 @@ export function phaseReport(
   const own = decisions
     .filter((d) => d.source.startsWith(prefix))
     .map((d) => d.id);
-  const usage = sumUsage(listAgents(path.join(directory, "agents"))).total;
+  const usage = sumUsage(
+    listAgents(path.join(directory, "agents")).filter(agents),
+  ).total;
   return {
     id: phase.id,
-    executor: LOOP,
+    executor,
     ...(phase.commit ? { commit: phase.commit } : {}),
     decisions: [...new Set([...phase.decisions, ...own])],
     rounds: reviews.length,

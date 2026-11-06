@@ -109,7 +109,7 @@ with `/worktree` and `/pr`.
   high findings get one revision, which is final. You then approve the rendered plan, with the
   review's findings, in a dialog: approving installs it as `plan.json` (`phases.md`); declining
   keeps the proposal and the objective lists as `planning` until you plan again. It refuses
-  while a decision is open or a phase is active.
+  while a decision is open, a phase is active, or an executor (loop or run) holds the objective.
 - `/orca loop [--until P<n>] [<instructions>]` (or saying go on a planned objective) builds the
   pending phases one after another in file order, inside the objective worktree, one commit per
   phase on `feature/<slug>`: the item planner, the implementer, the phase's acceptance plus
@@ -126,8 +126,27 @@ with `/worktree` and `/pr`.
   interrupted implementation left. With instructions, the conversation first writes one ad-hoc
   phase (title, goal, 1–3 acceptance commands), validated against the plan, and runs it first
   without the planner.
+- `/orca run [P<n>…]` builds the loaded objective's pending phases that can run (or the named
+  ones, whose dependencies must be done or named too) in parallel by dependency, after one
+  Yes/No naming the phases, the concurrency and the models of `/orca config`. It freezes its
+  inputs when it starts (the objective, the decisions the phases cite, the plan's interfaces and
+  final acceptance, the phases, and `.orca/checks.json` with its digest), cuts the integration
+  branch `feature/<slug>-R<n>` from `feature/<slug>`, and builds each phase in its own worktree
+  `orca-<slug>-P<n>` on `feature/<slug>-P<n>`, in readiness waves: a wave is planned once its
+  dependencies are in the integration branch, and reconciled when it holds two or more phases.
+  The objective worktree stays idle and must be clean when the run starts. A phase whose
+  planner fails again after its replan, or whose review ends where the loop would ask you,
+  becomes `blocked` on a new open decision once independent work is done. When the run drains,
+  `feature/<slug>` is fast-forwarded from inside the objective worktree and provisioned again;
+  delivered phases are `done` with their merge commit, the rest `pending` again; when the run
+  leaves every phase done, final acceptance runs first on the integration tip, and a failure
+  makes the deliverable unverified without discarding it. Its worktrees and branches are then
+  removed. The run holds the same executor lock as the loop, so the two exclude each other; a
+  run interrupted with the session stays `active`, and the next `/orca run` resumes it.
 - `/orca stop` asks whether to stop the loop now (at its next checkpoint; the phase stays
-  active and the next `/orca loop` resumes it) or after the current phase commits.
+  active and the next `/orca loop` resumes it) or after the current phase commits; for a run,
+  now (at its next checkpoint) or after the phases in flight, and either way the run then
+  drains, landing what was delivered.
 - `/orca prepare <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation for a run: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base
