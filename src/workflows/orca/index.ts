@@ -60,6 +60,7 @@ import { investigateResolution } from "./investigation.ts";
 import { ORCA, ORCA_NOTICE } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import { objectiveKeySchema } from "./objective.ts";
+import { planningSummary, planObjective } from "./objective-planning.ts";
 import {
   investigateObjective,
   researchObjective,
@@ -475,6 +476,25 @@ export default function orcaExtension(
     scopes: researchScopes,
     signal,
   });
+  /** The planning gate for objective `key`, approved in this session's UI. */
+  const plan = (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    signal?: AbortSignal,
+  ) =>
+    planObjective(
+      {
+        ...snapshotAgent(ctx, repo, signal),
+        approve: (title, document) =>
+          approveDocument(pi, ctx, title, document, {
+            signal,
+            question: "Install this plan?",
+            labels: { accept: "Approve", decline: "Decline" },
+          }),
+      },
+      key,
+    );
   const discussResolution = (ctx: ExtensionContext, repo: Repository) =>
     loadContext(
       ctx,
@@ -508,6 +528,7 @@ export default function orcaExtension(
     loadContext,
     discussResolution,
     provision,
+    plan: (ctx, repo, key) => plan(ctx, repo, key),
     doctor: (ctx, mode) =>
       runDoctor(
         ctx,
@@ -528,7 +549,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "orca",
     description:
-      "Orca: :orca [new|open|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
+      "Orca: :orca [new|open|plan|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
     verbs: { names: orca.verbs },
   });
   pi.registerTool({
@@ -1047,6 +1068,34 @@ export default function orcaExtension(
       return result(
         { objective: key, decision },
         `${decision.id} ${decision.state} · ${decision.question}`,
+      );
+    },
+  });
+  pi.registerTool({
+    name: "orca_plan",
+    label: "Plan Orca objective",
+    ...toolPresentation("Plan Orca objective"),
+    description:
+      "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open. Pass `objective`, the loaded objective's key.",
+    parameters: Type.Object(
+      { objective: objectiveKeySchema },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      requireUI(ctx);
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const key = requireObjective(repo, params.objective);
+      const outcome = await plan(ctx, repo, key, signal);
+      const { state, digest } = await objectiveDigest(pi, repo, key);
+      // The digest lists the installed phases; the plan itself stays on disk.
+      const { plan: _installed, ...told } =
+        outcome.status === "invalid"
+          ? { ...outcome, plan: undefined }
+          : outcome;
+      return result(
+        { objective: key, ...told, state, digest },
+        planningSummary(outcome).split("\n")[0],
       );
     },
   });

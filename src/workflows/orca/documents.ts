@@ -235,7 +235,9 @@ export function renderDigest(
       : "Phases: no plan installed",
     ...phases.map((p) => `  ${p.id} ${p.title} · ${phaseMark(p)}`),
     ...(proposal !== undefined
-      ? [`Proposed plan ${proposal} awaits approval`]
+      ? [
+          `Proposed plan ${proposal} not approved (declined or interrupted); /orca plan plans again`,
+        ]
       : []),
   ].join("\n");
 }

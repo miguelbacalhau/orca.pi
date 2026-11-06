@@ -33,6 +33,15 @@ changed.
   don't repeat one without a new question.
 - `orca_context`: refreshes the loaded objective (digest, state, records, research)
   and the configured models.
+- `orca_plan {objective}`: the planning gate. The planner writes the phases (with
+  dependencies, files, the requirements and decisions each realizes, and acceptance
+  commands) in a read-only snapshot of the objective branch; validation refusals go
+  back to it once; the plan review's critical or high findings get one final
+  revision; then the user approves or declines the plan in a dialog. Its result's
+  `status`: `installed` (the plan is `plan.json` now), `declined` (the proposal is
+  kept and the objective is `planning`) or `invalid` (no plan validated; its
+  `refusals` say why, nothing was saved). It refuses while a decision is open or a
+  phase is active.
 
 ## A new objective
 
@@ -71,18 +80,25 @@ The context's `state`, derived from the records:
 
 - `discussing`: a decision is open, or there is no plan yet. Continue the discussion;
   work toward no open decision.
-- `planning`: a proposed plan awaits approval.
+- `planning`: a proposed plan was declined (or its gate interrupted) and is kept,
+  not installed. Ask what should change, record it (objective, decisions), and plan
+  again when the user says go.
 - `ready`, `blocked`, `active`, `idle`, `landed`: a plan is installed. Describe where
   it stands from the digest; a `blocked` phase waits on an open decision, which is
   discussed here like any other.
 - `archived`, `abandoned`: read-only. Writing tools refuse it.
 
-When the user says go and no decision is open, the discussion is done: say so, and
-that planning (phases with dependencies and acceptance, then review and your
-approval) comes next. Planning, `/orca loop` and `/orca run` for objectives are not
-available in this build yet; do not offer to plan or build in the conversation, and
-do not implement the objective yourself. A user who stops leaves the objective
-`discussing`; `/orca open` resumes it.
+When the user says go and no decision is open, the discussion is done: call
+`orca_plan`. Never call it on your own initiative, while a decision is open, or
+to replan an installed plan the user has not asked to change. Approval happens only
+in the gate's dialog: nothing said in chat approves a plan, and you never write
+phases, interfaces or file ownership yourself. After the gate, say in a line or two
+what came of it: the phases installed, what a decline leaves to discuss, or what
+blocked validation (then fix the objective or decisions with the user and plan
+again when they say go). The user can run the same gate with `/orca plan`.
+`/orca loop` and `/orca run` for objectives are not available in this build yet; do
+not offer to build, and do not implement the objective yourself. A user who stops
+leaves the objective `discussing` (or `planning`); `/orca open` resumes it.
 
 ## The session
 

@@ -93,11 +93,22 @@ with `/worktree` and `/pr`.
   background, and its records under `<root>/.orca/pi/objectives/<key>/`. It researches the idea
   in an isolated snapshot of the base and discusses it in the main conversation, writing the
   outcome, requirements, non-goals, constraints, direction and one decision per question as it
-  goes. Planning and building objectives come in later releases; until then runs keep their
-  own entry point below.
+  goes. When you say go and no decision is open, it plans (below). Building objectives comes in
+  a later release; until then runs keep their own entry point below.
 - `/orca open [<slug>]` loads an objective into this session (a picker without a slug) and
   prints its digest. Starting Pi, or switching, into `orca-<slug>` loads it by itself. `/orca
   status` prints the loaded objective's state, phases and open decisions without a model turn.
+- `/orca plan` (or saying go in the discussion) runs the loaded objective's planning gate. The
+  planner (the `spec` row of `/orca config`) explores a read-only snapshot of the objective
+  branch and writes the whole plan: phases sized as one reviewable commit each, independent
+  where possible, with dependencies, files, the requirements and decisions each realizes and
+  acceptance commands, plus interfaces, constraints and direction with citations, and final
+  acceptance. A plan that fails validation goes back to the planner once. The plan review (the
+  `reconcile` row) checks it against the objective, its decisions and the code; critical or
+  high findings get one revision, which is final. You then approve the rendered plan, with the
+  review's findings, in a dialog: approving installs it as `plan.json` (`phases.md`); declining
+  keeps the proposal and the objective lists as `planning` until you plan again. It refuses
+  while a decision is open or a phase is active.
 - `/orca prepare <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation for a run: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base

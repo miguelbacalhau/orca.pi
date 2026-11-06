@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type TSchema, Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import {
   acquireOwnership,
   type Exec,
@@ -14,7 +14,7 @@ import {
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { resolveModels } from "./config.ts";
-import { investigationSchema, validate } from "./contracts.ts";
+import { investigationSchema, type Stage, validate } from "./contracts.ts";
 import type { ObjectiveInvestigation, Research } from "./objective.ts";
 import {
   loadDecisions,
@@ -55,25 +55,38 @@ export interface SnapshotAgent {
   signal?: AbortSignal;
 }
 
+/** A detached read-only checkout of one commit, and the agents run in it. */
+export interface Snapshot {
+  cwd: string;
+  /** The snapshot's provisioning warning; undefined when it provisioned cleanly. */
+  provisioning: string | undefined;
+  /** Runs `kind`'s agent here, read-only, on `row`'s model from `/orca config`. */
+  ask<T extends TSchema>(
+    kind: AgentKind,
+    row: Stage,
+    prompt: string,
+    schema: T,
+  ): Promise<Static<T>>;
+}
+
 /**
- * Runs `stage`'s agent in a fresh detached worktree at `commit` and removes
- * the worktree when the agent answered; a failed one is kept for
- * inspection, and its error names it.
+ * Runs `body` against a fresh detached worktree at `commit`, provisioned
+ * without secrets, and removes the worktree once `body` returned. When
+ * `body` throws, the worktree is kept for inspection and the error names it.
  */
-async function inSnapshot<T extends TSchema>(
+export async function withSnapshot<R>(
   run: SnapshotAgent,
   key: string,
   commit: string,
-  stage: AgentKind & ("research" | "reconcile"),
-  schema: T,
-  prompt: (provisioning: string | undefined) => string,
-) {
+  name: string,
+  body: (snapshot: Snapshot) => Promise<R>,
+): Promise<R> {
   const { ctx, repo, agent, scopes, signal } = run;
   const scope = new ExecutionScope(signal);
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
-  const cwd = path.join(repo.root, `orca-${stage}-${id("snapshot")}`);
-  const model = resolveModels(ctx, repo).models[stage];
+  const cwd = path.join(repo.root, `orca-${name}-${id("snapshot")}`);
+  const models = resolveModels(ctx, repo).models;
   try {
     await git.createWorktree({ path: cwd, detach: true, commit });
     const provisioning = provisionWarning(
@@ -93,16 +106,20 @@ async function inSnapshot<T extends TSchema>(
         },
       ),
     );
-    const text = prompt(provisioning);
-    let output: unknown;
-    try {
-      output = await withExecutionScope(scope, () =>
+    const ask = <T extends TSchema>(
+      kind: AgentKind,
+      row: Stage,
+      prompt: string,
+      schema: T,
+    ): Promise<Static<T>> => {
+      const model = models[row];
+      return withExecutionScope(scope, () =>
         agent({
-          stage,
+          stage: kind,
           schema,
-          prompt: text,
+          prompt,
           options: {
-            prompt: text,
+            prompt,
             cwd,
             storageRoot: path.join(objectiveDir(repo, key), "agents"),
             ...(model.model === null ? {} : { model: model.model }),
@@ -113,6 +130,10 @@ async function inSnapshot<T extends TSchema>(
           },
         }),
       );
+    };
+    let output: R;
+    try {
+      output = await body({ cwd, provisioning, ask });
     } catch (error) {
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; the snapshot is kept at ${cwd}`,
@@ -126,6 +147,20 @@ async function inSnapshot<T extends TSchema>(
     await scope.drain();
     scopes.delete(scope);
   }
+}
+
+/** One `stage` agent in a snapshot at `commit`, on its own row's model. */
+function inSnapshot<T extends TSchema>(
+  run: SnapshotAgent,
+  key: string,
+  commit: string,
+  stage: "research" | "reconcile",
+  schema: T,
+  prompt: (provisioning: string | undefined) => string,
+) {
+  return withSnapshot(run, key, commit, stage, (snapshot) =>
+    snapshot.ask(stage, stage, prompt(snapshot.provisioning), schema),
+  );
 }
 
 /**

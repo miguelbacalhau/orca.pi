@@ -1,0 +1,385 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { type Static, Type } from "typebox";
+import {
+  acquireOwnership,
+  type Exec,
+  OwnershipUnavailable,
+} from "../../core/execution/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
+import { type Finding, identifier } from "./contracts.ts";
+import { renderPhases } from "./documents.ts";
+import {
+  type InstalledPlan,
+  nextPhaseId,
+  type Objective,
+  type Proposal,
+  planDraftSchema,
+} from "./objective.ts";
+import {
+  type Snapshot,
+  type SnapshotAgent,
+  withSnapshot,
+} from "./objective-research.ts";
+import {
+  installPlan,
+  loadProposal,
+  loadRecords,
+  type ObjectiveRecords,
+  objectiveDir,
+  saveProposal,
+  saveReview,
+} from "./objective-store.ts";
+import {
+  attempted,
+  describeRefusals,
+  type PlanContext,
+  type PlanRefusal,
+  validatePlan,
+} from "./plan-validation.ts";
+import type { Repository } from "./store.ts";
+
+/**
+ * The planning gate: the run's spec stage and spec review moved up to the
+ * objective and made repeatable. The planner (the `spec` row) writes the
+ * whole next plan in a read-only snapshot of the objective branch's HEAD;
+ * `validatePlan` refusals go back to it once; the plan review (the
+ * `reconcile` row) reads the saved proposal, and critical or high findings
+ * get exactly one revision, final and validated like the first; then the
+ * user approves it, which installs it as `plan.json`, or declines, which
+ * keeps the proposal and leaves the objective `planning`. Never automatic.
+ */
+
+const text = Type.String({ minLength: 1 });
+/** What the plan reviewer returns: findings with a severity, every one open. */
+export const planFindingsSchema = Type.Object(
+  {
+    findings: Type.Array(
+      Type.Object(
+        {
+          id: identifier,
+          severity: Type.Union([
+            Type.Literal("critical"),
+            Type.Literal("high"),
+            Type.Literal("medium"),
+            Type.Literal("low"),
+          ]),
+          location: text,
+          rationale: text,
+          evidence: text,
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+/** Critical and high findings get the one revision; medium and low are reported. */
+export const blocking = (finding: Pick<Finding, "severity">): boolean =>
+  finding.severity === "critical" || finding.severity === "high";
+
+/**
+ * Why the gate cannot start for these records, or undefined when it can:
+ * an archived objective, an active phase (an executor runs it, or it was
+ * interrupted: one executor at a time), an open decision other than one a
+ * blocked phase waits on (that phase stays blocked through replanning), or
+ * no requirements yet.
+ */
+export function planningRefusal(
+  records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
+): string | undefined {
+  const { objective, decisions, plan } = records;
+  if (objective.archive) return `Objective ${objective.title} is archived`;
+  const active = (plan?.phases ?? []).filter((p) => p.state === "active");
+  if (active.length)
+    return `${active.map((p) => p.id).join(", ")} ${active.length === 1 ? "is" : "are"} active: an executor is running ${active.length === 1 ? "it" : "them"}, or was interrupted. Plan again once it has stopped.`;
+  const held = new Set(
+    (plan?.phases ?? []).flatMap((p) =>
+      p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
+    ),
+  );
+  const open = decisions.filter((d) => d.state === "open" && !held.has(d.id));
+  if (open.length)
+    return `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before planning`;
+  if (!objective.requirements.length)
+    return "The objective has no requirements yet: write them before planning";
+  return undefined;
+}
+
+/**
+ * The attempted, unfinished phases whose work may remain in a worktree,
+ * for `validatePlan`'s `residue`: a loop's phase while the objective
+ * worktree is dirty, a run's phase while its `orca-<slug>-P<n>` worktree
+ * exists. A worktree whose status cannot be read counts as dirty.
+ */
+export async function planResidue(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+  plan: InstalledPlan | undefined,
+): Promise<Set<string>> {
+  const residue = new Set<string>();
+  let dirty: boolean | undefined;
+  for (const phase of plan?.phases ?? []) {
+    if (phase.state === "done" || !attempted(phase)) continue;
+    if (phase.executor?.kind === "run") {
+      if (
+        fs.existsSync(
+          path.join(repo.root, `orca-${objective.slug}-${phase.id}`),
+        )
+      )
+        residue.add(phase.id);
+      continue;
+    }
+    dirty ??= await worktreeDirty(exec, objective.worktree);
+    if (dirty) residue.add(phase.id);
+  }
+  return residue;
+}
+async function worktreeDirty(exec: Exec, worktree: string): Promise<boolean> {
+  if (!fs.existsSync(worktree)) return false;
+  try {
+    const result = await exec.exec("git", ["status", "--porcelain"], {
+      cwd: worktree,
+    });
+    return result.code !== 0 || result.stdout.trim() !== "";
+  } catch {
+    return true;
+  }
+}
+
+export interface PlanningGate extends SnapshotAgent {
+  /** Puts the proposal to the user; true installs it. */
+  approve(title: string, document: string): Promise<boolean>;
+}
+type Findings = Static<typeof planFindingsSchema>["findings"];
+/** How the review's critical/high findings were answered. */
+export type Revision =
+  | { status: "none" }
+  /** Revised into the proposal shown; final, not reviewed again. */
+  | { status: "revised"; from: number }
+  /** The revision failed validation twice: the reviewed proposal is shown. */
+  | { status: "refused"; refusals: PlanRefusal[] };
+export type PlanningOutcome =
+  | {
+      status: "installed" | "declined";
+      proposal: number;
+      findings: Finding[];
+      revision: Revision;
+      plan?: InstalledPlan;
+    }
+  /** No plan validated after one round of refusals; nothing was saved. */
+  | { status: "invalid"; refusals: PlanRefusal[] };
+
+const PLAN =
+  "Write the whole next plan for this objective as the requested JSON, following your instructions. `installed` is the plan installed now (null for the first plan); `nextPhase` is the id the first new phase takes.";
+const DECLINED =
+  "`declined` is the last proposal, which the user declined; what they want changed is in the objective and decisions as they stand now. Reuse what still holds.";
+const REFUSED =
+  "Validation refused `previousPlan` for the reasons in `refusals`. Fix every one and write the whole plan again. This is the last attempt.";
+const REVISE =
+  "The plan review found critical or high problems in `previousPlan`. Address or rebut each finding (a rebuttal is a risks entry naming the finding and why it stands); weigh the medium and low ones. Write the whole plan again. This revision is final: it is not reviewed again.";
+const REVIEW =
+  "Plan review: review `proposal.plan` against the objective, its decided decisions and the code in this checkout, as your instructions describe. `installed` is the plan installed now, if any: done and active phases are carried from it unchanged. Report findings; none when the plan holds.";
+
+/** Plans, validates, reviews, revises once, and puts the result to the user. */
+export async function planObjective(
+  gate: PlanningGate,
+  key: string,
+): Promise<PlanningOutcome> {
+  gate.signal?.throwIfAborted();
+  const { exec, repo } = gate;
+  const ready = () => {
+    const records = loadRecords(repo, key);
+    const refusal = planningRefusal(records);
+    if (refusal) throw new Error(refusal);
+    return records;
+  };
+  ready();
+  let owner: ReturnType<typeof acquireOwnership>;
+  try {
+    owner = acquireOwnership(
+      path.join(objectiveDir(repo, key), "planning-owner"),
+    );
+  } catch (error) {
+    if (error instanceof OwnershipUnavailable)
+      throw new Error("A planning pass for this objective is already running");
+    throw error;
+  }
+  try {
+    // Read again under the lock: another pass may have installed meanwhile.
+    const records = ready();
+    const { objective, decisions, plan: previous } = records;
+    const commit = await integrationGit(exec, repo.commonDir)
+      .resolve(`refs/heads/${objective.branch}`)
+      .catch(() => {
+        throw new Error(
+          `Branch ${objective.branch} is missing: the objective's code is gone`,
+        );
+      });
+    const residue = await planResidue(exec, repo, objective, previous);
+    const context: PlanContext = { objective, decisions, previous, residue };
+    const declined =
+      records.proposal !== undefined
+        ? loadProposal(repo, key, records.proposal)
+        : undefined;
+    const drafted = await withSnapshot(gate, key, commit, "plan", (snapshot) =>
+      draftAndReview(snapshot, repo, key, context, declined),
+    );
+    if ("refusals" in drafted)
+      return { status: "invalid", refusals: drafted.refusals };
+    const { proposal, findings, revision } = drafted;
+    gate.signal?.throwIfAborted();
+    const approved = await gate.approve(
+      `Plan for ${objective.title}`,
+      approvalDocument(proposal, findings, revision),
+    );
+    gate.signal?.throwIfAborted();
+    if (!approved)
+      return {
+        status: "declined",
+        proposal: proposal.number,
+        findings,
+        revision,
+      };
+    const plan = installPlan(repo, key, proposal.number, { residue });
+    return {
+      status: "installed",
+      proposal: proposal.number,
+      findings,
+      revision,
+      plan,
+    };
+  } finally {
+    owner.release();
+  }
+}
+
+type Drafted =
+  | { proposal: Proposal; findings: Finding[]; revision: Revision }
+  | { refusals: PlanRefusal[] };
+async function draftAndReview(
+  snapshot: Snapshot,
+  repo: Repository,
+  key: string,
+  context: PlanContext,
+  declined: Proposal | undefined,
+): Promise<Drafted> {
+  const { objective, decisions, previous } = context;
+  const subject = {
+    objective: {
+      title: objective.title,
+      outcome: objective.outcome,
+      requirements: objective.requirements,
+      nonGoals: objective.nonGoals,
+      constraints: objective.constraints,
+      direction: objective.direction,
+    },
+    decisions,
+    installed: previous ?? null,
+    ...(snapshot.provisioning ? { provisioning: snapshot.provisioning } : {}),
+  };
+  const draft = (feedback: Record<string, unknown>) =>
+    snapshot.ask(
+      "planner",
+      "spec",
+      JSON.stringify({
+        ...feedback,
+        ...subject,
+        nextPhase: nextPhaseId(previous),
+        ...(declined
+          ? { declined: { number: declined.number, plan: declined.plan } }
+          : {}),
+      }),
+      planDraftSchema,
+    );
+  /** One plan, and once more with the refusals when validation refuses it. */
+  const attempt = async (feedback: Record<string, unknown>) => {
+    const first = await draft(feedback);
+    const verdict = validatePlan(first, context);
+    if (verdict.ok) return verdict;
+    return validatePlan(
+      await draft({
+        ...feedback,
+        instructions: `${REFUSED}\n\n${feedback.instructions}`,
+        refusals: describeRefusals(verdict.refusals),
+        previousPlan: first,
+      }),
+      context,
+    );
+  };
+  const instructions = declined ? `${PLAN} ${DECLINED}` : PLAN;
+  const planned = await attempt({ instructions });
+  if (!planned.ok) return { refusals: planned.refusals };
+  const reviewed = saveProposal(repo, key, planned.plan);
+  const { findings: raw } = await snapshot.ask(
+    "reconcile",
+    "reconcile",
+    JSON.stringify({
+      instructions: REVIEW,
+      ...subject,
+      proposal: { number: reviewed.number, plan: reviewed.plan },
+    }),
+    planFindingsSchema,
+  );
+  const findings = recorded(raw);
+  saveReview(repo, key, reviewed.number, findings);
+  if (!findings.some(blocking))
+    return { proposal: reviewed, findings, revision: { status: "none" } };
+  const revised = await attempt({
+    instructions: REVISE,
+    previousPlan: reviewed.plan,
+    review: findings,
+  });
+  if (!revised.ok)
+    return {
+      proposal: reviewed,
+      findings,
+      revision: { status: "refused", refusals: revised.refusals },
+    };
+  return {
+    proposal: saveProposal(repo, key, revised.plan),
+    findings,
+    revision: { status: "revised", from: reviewed.number },
+  };
+}
+function recorded(findings: Findings): Finding[] {
+  return findings.map((f) => ({ ...f, disposition: "open" as const }));
+}
+
+function findingLine(finding: Finding): string {
+  return `- ${finding.id} (${finding.severity}) ${finding.location}: ${finding.rationale}`;
+}
+/**
+ * What the approval shows: the proposal rendered as `phases.md` would
+ * render it, then the review and what became of its findings.
+ */
+export function approvalDocument(
+  proposal: Pick<Proposal, "number" | "plan">,
+  findings: readonly Finding[],
+  revision: Revision,
+): string {
+  const lines = findings.map(findingLine).join("\n");
+  const review =
+    revision.status === "revised"
+      ? `The review of proposal ${revision.from} found critical or high problems. This is its one revision, which answers them (a rebuttal is a risk entry) and is final: it was not reviewed again. The findings on proposal ${revision.from}:\n\n${lines}`
+      : revision.status === "refused"
+        ? `The review found critical or high problems, and their revision failed validation twice, so it was discarded. This is the reviewed proposal with its findings unresolved:\n\n${lines}\n\nThe revision's refusals:\n\n${describeRefusals(revision.refusals)}`
+        : findings.length
+          ? `No critical or high findings. Remaining findings:\n\n${lines}`
+          : "The review found nothing.";
+  return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}\n\n## Review\n\n${review}\n`;
+}
+
+/** The gate's outcome in one line, then any refusals. */
+export function planningSummary(outcome: PlanningOutcome): string {
+  switch (outcome.status) {
+    case "installed":
+      return `Plan ${outcome.proposal} installed · ${outcome.plan?.phases.length ?? 0} phases`;
+    case "declined":
+      return `Plan ${outcome.proposal} declined · kept as a proposal; the objective is planning`;
+    default:
+      return `No plan: validation refused it twice\n${describeRefusals(outcome.refusals)}`;
+  }
+}

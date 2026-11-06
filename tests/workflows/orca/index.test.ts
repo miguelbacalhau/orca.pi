@@ -72,6 +72,7 @@ import {
   options,
   spec,
 } from "./fixture.ts";
+import { draft } from "./objective-fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -332,7 +333,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
-          /^Unknown verb "bogus"\. Verbs: new, open, status, prepare, list, /,
+          /^Unknown verb "bogus"\. Verbs: new, open, plan, status, prepare, list, /,
         ),
         "error",
       );
@@ -356,6 +357,7 @@ describe("Orca commands and conversation tools", () => {
       expect((await complete(""))?.map((item) => item.value)).toEqual([
         "new",
         "open",
+        "plan",
         "status",
         "prepare",
         "list",
@@ -402,6 +404,7 @@ describe("Orca commands and conversation tools", () => {
       expect(table?.names).toEqual([
         "new",
         "open",
+        "plan",
         "status",
         "prepare",
         "list",
@@ -2103,6 +2106,90 @@ describe("Orca objectives", () => {
         expect.stringMatching(/^Add retry backoff · discussing\n/),
         "info",
       );
+    } finally {
+      await h.stop();
+    }
+  });
+  it("plans the loaded objective with orca_plan and /orca plan, installing only an approved plan", async () => {
+    const planning: StageRunner = async (request) =>
+      (request.stage === "planner"
+        ? draft()
+        : request.stage === "reconcile"
+          ? { findings: [] }
+          : await discussion(request)) as never;
+    const h = await harness(planning);
+    try {
+      await h.orca("plan");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("No objective loaded"),
+        "info",
+      );
+      await h.orca("new", "Two files");
+      const key = loadedObjective(h.repo);
+      if (!key) throw new Error("No objective loaded");
+      await h.call("orca_objective", {
+        objective: key,
+        write: {
+          outcome: "Deliver two independent files",
+          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
+          constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
+        },
+      });
+      await h.call("orca_decide", {
+        objective: key,
+        question: "Which line ending?",
+        state: "decided",
+        decision: "LF",
+      });
+      await h.call("orca_decide", {
+        objective: key,
+        question: "Cap the delay?",
+        state: "open",
+      });
+      await expect(h.call("orca_plan", { objective: key })).rejects.toThrow(
+        "Decision D2 is open",
+      );
+      await h.call("orca_decide", {
+        objective: key,
+        id: "D2",
+        state: "deferred",
+      });
+
+      h.ctx.ui.select = decline;
+      await h.orca("plan");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Plan 1 declined · kept as a proposal; the objective is planning",
+        "warning",
+      );
+      const [declined, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(delivery.triggerTurn).toBe(false);
+      expect(declined.details.request).toMatch(/declined the proposed plan/);
+      expect(contextJson(declined).objective).toMatchObject({
+        state: "planning",
+        proposal: 1,
+      });
+      expect(h.appendEntry).toHaveBeenCalledWith(
+        "orca:document",
+        expect.objectContaining({
+          title: "Plan for Two files",
+          summary: expect.stringMatching(/^# Proposed plan 1\n/),
+        }),
+      );
+
+      h.ctx.ui.select = answer();
+      const planned = data(await h.call("orca_plan", { objective: key }));
+      expect(planned).toMatchObject({
+        objective: key,
+        status: "installed",
+        proposal: 2,
+        revision: { status: "none" },
+        state: "ready",
+      });
+      expect(planned.plan).toBeUndefined();
+      expect(planned.digest).toContain("Phases: 0/2 done");
+      await expect(
+        h.call("orca_plan", { objective: "20261106-120000-other" }),
+      ).rejects.toThrow("not the one loaded");
     } finally {
       await h.stop();
     }

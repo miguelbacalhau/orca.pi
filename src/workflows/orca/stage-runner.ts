@@ -7,7 +7,7 @@ import { reconcileAgent } from "../../agents/reconcile.ts";
 import { repairAgent } from "../../agents/repair.ts";
 import { researchAgent } from "../../agents/research.ts";
 import { reviewAgent } from "../../agents/review.ts";
-import { specAgent } from "../../agents/spec.ts";
+import { plannerAgent, specAgent } from "../../agents/spec.ts";
 import { verifyAgent } from "../../agents/verify.ts";
 import {
   type AgentDefinition,
@@ -17,8 +17,12 @@ import {
 import { spawnOptions } from "../../session/agents/api.ts";
 import { canonicalModel, type Stage } from "./contracts.ts";
 
-/** A run stage, or an agent outside the run contract that the stage runner also spawns. */
-export type AgentKind = Stage | "doctor";
+/**
+ * A run stage, or an agent outside the run contract that the stage runner
+ * also spawns: the setup agent, and the objective planner (on the `spec`
+ * row's model).
+ */
+export type AgentKind = Stage | "doctor" | "planner";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
@@ -30,6 +34,7 @@ const agents: Record<AgentKind, AgentDefinition> = {
   repair: repairAgent,
   verify: verifyAgent,
   doctor: doctorAgent,
+  planner: plannerAgent,
 };
 
 export interface AgentRequest<T extends TSchema = TSchema> {

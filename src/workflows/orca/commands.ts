@@ -37,6 +37,7 @@ import { canonicalModel, stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
 import { orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
+import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
   createObjectiveWorktree,
   findObjective,
@@ -95,6 +96,15 @@ export interface OrcaCommandDeps {
    * can wait for it.
    */
   provision(repo: Repository, objective: Objective): void;
+  /**
+   * Run the planning gate for objective `key`: planner, validation, plan
+   * review, one revision, then the user's approval.
+   */
+  plan(
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+  ): Promise<PlanningOutcome>;
   /** Open the chat discussion of the active run's pending blocker. */
   discussResolution(
     ctx: ExtensionContext,
@@ -223,17 +233,18 @@ function configKeys(target: ConfigTarget): Array<{
 /**
  * `/orca`: the workflow's one slash command. `new` creates an objective
  * (branch, worktree, records) and starts its research and discussion,
- * `open` loads an objective, `status` reports on the loaded objective (or
- * else the selected run). The run flow stays beside it until objectives
+ * `open` loads an objective, `plan` runs its planning gate up to your
+ * approval, `status` reports on the loaded objective (or else the selected
+ * run). The run flow stays beside it until objectives
  * can run: `prepare` starts a run interview, `list` selects a run in place
  * and loads its context, `retry` opens the blocker discussion,
  * `cancel` asks the executing or selected run to stop at its next checkpoint,
  * `archive` hides a drained run, `init` and `doctor` set up and diagnose
  * worktree provisioning, and `config` chooses the per-stage model and
  * thinking defaults. Execution never starts from here: every verb
- * edits conversation targets or settings, loads context, or requests
- * cancellation, and the controller is started only through the `orca_*`
- * tools.
+ * edits conversation targets or settings, loads context, plans (installing
+ * only a plan the user approves), or requests cancellation, and the
+ * controller is started only through the `orca_*` tools.
  */
 export function createOrcaCommand(
   deps: OrcaCommandDeps,
@@ -246,6 +257,7 @@ export function createOrcaCommand(
     loadContext,
     discussResolution,
     provision,
+    plan,
     doctor,
     availableModels,
   } = deps;
@@ -253,7 +265,7 @@ export function createOrcaCommand(
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
-      "Create, open and inspect Orca objectives; start, select, retry, cancel and archive runs; configure Orca: /orca <verb>",
+      "Create, open, plan and inspect Orca objectives; start, select, retry, cancel and archive runs; configure Orca: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
@@ -361,6 +373,48 @@ export function createOrcaCommand(
           ctx.ui.notify(digest, "info");
         },
       },
+      plan: noArgs({
+        usage: "",
+        description:
+          "plan the loaded objective: phases, plan review and one revision, then your approval",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          requireUI(ctx);
+          await ctx.waitForIdle();
+          let outcome: PlanningOutcome;
+          try {
+            outcome = await plan(ctx, repo, key);
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not plan: ${errorMessage(error)}`,
+              "error",
+            );
+            return;
+          }
+          const summary = planningSummary(outcome);
+          ctx.ui.notify(
+            summary,
+            outcome.status === "installed" ? "info" : "warning",
+          );
+          await loadContext(
+            ctx,
+            repo,
+            outcome.status === "installed"
+              ? "The user ran /orca plan and approved the plan; it is installed. Summarize it in a line or two."
+              : outcome.status === "declined"
+                ? "The user ran /orca plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
+                : `The user ran /orca plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
+            false,
+            summary.split("\n")[0],
+            "objective",
+          );
+        },
+      }),
       status: noArgs({
         usage: "",
         description:
