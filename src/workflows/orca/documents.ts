@@ -5,6 +5,7 @@ import type {
   InstalledPlan,
   Objective,
   ObjectiveReport,
+  ObjectiveState,
   Phase,
   PlanDraft,
 } from "./objective.ts";
@@ -196,5 +197,45 @@ export function renderReport(
       "Follow-ups",
       list(report.followUps.map((f) => `${f.id}: ${f.text} (${f.source})`)),
     ),
+  ].join("\n");
+}
+
+export interface DigestSources {
+  objective: Objective;
+  decisions: readonly Decision[];
+  plan?: InstalledPlan;
+  /** The pending proposal's number, if any. */
+  proposal?: number;
+}
+/**
+ * The objective at a glance, as `/orca open` and `/orca status` print it and
+ * the conversation reads it: identity and state, the discussion's
+ * coverage, every phase's mark, and the open decisions.
+ */
+export function renderDigest(
+  { objective, decisions, plan, proposal }: DigestSources,
+  state: ObjectiveState,
+): string {
+  const count = (n: number, noun: string) =>
+    `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const ids = (entries: readonly { id: string }[]) =>
+    entries.length ? ` (${entries.map((e) => e.id).join(", ")})` : "";
+  const open = decisions.filter((d) => d.state === "open");
+  const phases = plan?.phases ?? [];
+  const done = phases.filter((p) => p.state === "done").length;
+  return [
+    `${objective.title} · ${state}`,
+    `${objective.branch} from ${objective.base.ref} (${short(objective.base.commit)}) · ${objective.worktree}`,
+    `Outcome: ${objective.outcome || "not written yet"}`,
+    `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.direction.length, "direction")}`,
+    `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
+    ...open.map((d) => `  ${d.id}: ${d.question}`),
+    plan
+      ? `Phases: ${done}/${phases.length} done`
+      : "Phases: no plan installed",
+    ...phases.map((p) => `  ${p.id} ${p.title} · ${phaseMark(p)}`),
+    ...(proposal !== undefined
+      ? [`Proposed plan ${proposal} awaits approval`]
+      : []),
   ].join("\n");
 }

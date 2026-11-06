@@ -3,6 +3,7 @@ import {
   commandLine,
   phaseMark,
   renderDecisions,
+  renderDigest,
   renderObjective,
   renderPhases,
   renderReport,
@@ -193,5 +194,64 @@ describe("objective documents", () => {
     expect(empty).toContain("Deliverable `feature/two-files`: verified");
     expect(empty).toContain("## Phases\n\nNone built yet.");
     expect(empty).toContain("## Blocked\n\nNone.");
+  });
+  it("renders the digest: identity and state, scope, open decisions, phase marks", () => {
+    const fresh = renderDigest(
+      {
+        objective: objective({
+          outcome: "",
+          requirements: [],
+          constraints: [],
+          nonGoals: [],
+          direction: [],
+        }),
+        decisions: [],
+      },
+      "discussing",
+    );
+    expect(fresh).toBe(
+      [
+        "Two files · discussing",
+        "feature/two-files from main (aaaaaaa) · /repo/orca-two-files",
+        "Outcome: not written yet",
+        "Scope: 0 requirements, 0 constraints, 0 non-goals, 0 directions",
+        "Decisions: 0 open, 0 decided, 0 deferred",
+        "Phases: no plan installed",
+      ].join("\n"),
+    );
+    const planned = renderDigest(
+      {
+        objective: objective(),
+        decisions: [
+          decision(),
+          decision({
+            id: "D2",
+            question: "Retry budget?",
+            state: "open",
+            decision: undefined,
+          }),
+        ],
+        plan: installed([
+          phase(1, { state: "done", commit: SHA, executor: { kind: "loop" } }),
+          phase(2, { state: "blocked", blockedOn: "D2" }),
+        ]),
+        proposal: 2,
+      },
+      "planning",
+    );
+    expect(planned).toBe(
+      [
+        "Two files · planning",
+        "feature/two-files from main (aaaaaaa) · /repo/orca-two-files",
+        "Outcome: Deliver two independent files",
+        "Scope: 2 requirements (R1, R2), 1 constraint (C1), 1 non-goal, 1 direction",
+        "Decisions: 1 open, 1 decided, 0 deferred",
+        "  D2: Retry budget?",
+        "Phases: 1/2 done",
+        "  P1 Create a · ✓ done bbbbbbb",
+        "  P2 Create b · ✕ blocked on D2",
+        "Proposed plan 2 awaits approval",
+      ].join("\n"),
+    );
   });
 });

@@ -72,6 +72,8 @@ describe("orca.pi extension root entry", () => {
       ["registerTool", "orca_research"],
       ["registerTool", "orca_save_preparation"],
       ["registerTool", "orca_launch"],
+      ["registerTool", "orca_objective"],
+      ["registerTool", "orca_decide"],
       ["on", "session_start"],
       ["on", "session_before_switch"],
       ["on", "session_before_fork"],

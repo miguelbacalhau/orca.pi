@@ -1,6 +1,9 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type { PickItem } from "../../core/picker/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import type { Brief } from "./contracts.ts";
+import { loadObjective, objectiveDir } from "./objective-store.ts";
 import { phaseName, statusText } from "./status.ts";
 import {
   type BrokenRecord,
@@ -15,18 +18,22 @@ import {
 } from "./store.ts";
 
 /**
- * Which run and which preparation this session is working on. A pointer, not
+ * Which objective, run and preparation this session is working on. A pointer, not
  * a fact: everything it points at is durable under `.orca/pi/`, and the
  * pointer itself deliberately is not. It lives exactly as long as this
  * session instance, like the runs the instance executes, so `session_start`
  * clears it and every session replacement (`/worktree switch`, `/new`,
- * `/resume`, `/fork`, `/reload`) or quitting Pi loses it. `/orca list`
- * selects a run again; an interview is redone with `/orca new`. A session
+ * `/resume`, `/fork`, `/reload`) or quitting Pi loses it. `/orca open`
+ * loads an objective again (and `session_start` loads the one whose
+ * worktree is the session's cwd), `/orca list` selects a run again, and an
+ * interview is redone with `/orca prepare`. A session
  * has one cwd and so one repository; `repository` guards against a
  * mismatch rather than keying a map.
  */
 interface Selection {
   repository: string;
+  /** The loaded objective's key. */
+  objective: string | null;
   run: string | null;
   preparation: string | null;
 }
@@ -37,7 +44,12 @@ function update(repo: Repository, patch: Partial<Selection>): void {
   const base =
     current?.repository === repo.commonDir
       ? current
-      : { repository: repo.commonDir, run: null, preparation: null };
+      : {
+          repository: repo.commonDir,
+          objective: null,
+          run: null,
+          preparation: null,
+        };
   selection.set({ ...base, ...patch });
 }
 /** Refuses an archived run and one whose records are broken. */
@@ -53,6 +65,37 @@ export function selectRun(repo: Repository, id: string | null): void {
 export function selectPreparation(repo: Repository, id: string | null): void {
   if (id) loadPreparation(repo, id);
   update(repo, { preparation: id });
+}
+/** Loads objective `key` into this session; refuses one whose records do not read. */
+export function selectObjective(repo: Repository, key: string | null): void {
+  if (key) loadObjective(repo, key);
+  update(repo, { objective: key });
+}
+/** The loaded objective's key, while its records are still on disk. */
+export function loadedObjective(repo: Repository): string | undefined {
+  const key = selected(repo)?.objective;
+  if (!key) return undefined;
+  try {
+    return fs.existsSync(path.join(objectiveDir(repo, key), "objective.json"))
+      ? key
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/**
+ * The loaded objective's key, when it is `key`: a conversation tool names
+ * the objective it means, so one loaded since never takes its writes.
+ */
+export function requireObjective(repo: Repository, key: string): string {
+  const loaded = loadedObjective(repo);
+  if (loaded !== key)
+    throw new Error(
+      loaded
+        ? `Objective ${key} is not the one loaded in this session (${loaded}); refresh with orca_context`
+        : `Objective ${key} is not loaded in this session; load it with /orca open`,
+    );
+  return loaded;
 }
 export function clearSelection(): void {
   selection.set(undefined);
@@ -95,7 +138,7 @@ export function requirePreparation(repo: Repository, id: string): Brief {
   const preparation = currentPreparation(repo);
   if (!preparation || preparation.id !== id)
     throw new Error(
-      "Preparation is not selected in this session; start again with /orca new <description>",
+      "Preparation is not selected in this session; start again with /orca prepare <description>",
     );
   return preparation;
 }

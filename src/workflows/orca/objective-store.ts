@@ -30,8 +30,10 @@ import {
   type JournalType,
   nextId,
   type Objective,
+  type ObjectiveInvestigation,
   type ObjectiveReport,
   type ObjectiveState,
+  objectiveInvestigationSchema,
   objectiveKey,
   objectiveKeySchema,
   objectiveReportSchema,
@@ -44,6 +46,8 @@ import {
   type Proposal,
   planReviewSchema,
   proposalSchema,
+  type Research,
+  researchSchema,
   transitionPhase,
   validateJournalEvent,
 } from "./objective.ts";
@@ -573,4 +577,105 @@ export function saveReport(
   journal(repo, key, "report", {});
   renderDocuments(repo, key);
   return record;
+}
+
+/** The research pass, once made: `research.json`, or undefined. */
+export function loadResearch(
+  repo: Repository,
+  key: string,
+): Research | undefined {
+  const researchFile = file(repo, key, "research.json");
+  return fs.existsSync(researchFile)
+    ? readJson(researchFile, researchSchema)
+    : undefined;
+}
+/** Records the research pass. There is one: a second is refused. */
+export function saveResearch(
+  repo: Repository,
+  key: string,
+  research: Omit<Research, "version" | "at"> & { at?: string },
+): Research {
+  if (loadResearch(repo, key))
+    throw new Error(`Objective ${key} was already researched`);
+  const record = validate(
+    researchSchema,
+    {
+      version: VERSION,
+      at: research.at ?? new Date().toISOString(),
+      status: research.status,
+      commit: research.commit,
+      detail: research.detail,
+    } satisfies Research,
+    "research",
+  );
+  writeJson(file(repo, key, "research.json"), record);
+  journal(repo, key, "researched", { status: record.status });
+  return record;
+}
+/** The discussion's investigations, oldest first. */
+export function loadInvestigations(
+  repo: Repository,
+  key: string,
+): ObjectiveInvestigation[] {
+  const directory = file(repo, key, "investigations");
+  if (!fs.existsSync(directory)) return [];
+  return fs
+    .readdirSync(directory)
+    .flatMap((name) => {
+      const match = /^([1-9][0-9]*)\.json$/.exec(name);
+      return match ? [Number(match[1])] : [];
+    })
+    .sort((a, b) => a - b)
+    .map((n) =>
+      readJson(path.join(directory, `${n}.json`), objectiveInvestigationSchema),
+    );
+}
+/** Records one investigation under the next number. */
+export function saveInvestigation(
+  repo: Repository,
+  key: string,
+  investigation: DistributiveOmit<
+    ObjectiveInvestigation,
+    "version" | "number" | "at"
+  >,
+): ObjectiveInvestigation {
+  const number =
+    Math.max(0, ...loadInvestigations(repo, key).map((i) => i.number)) + 1;
+  const record = validate(
+    objectiveInvestigationSchema,
+    {
+      version: VERSION,
+      number,
+      at: new Date().toISOString(),
+      ...investigation,
+    },
+    "investigation",
+  );
+  writeJson(
+    file(repo, key, path.join("investigations", `${number}.json`)),
+    record,
+  );
+  journal(repo, key, "investigated", {
+    number,
+    kind: record.kind,
+    status: record.status,
+  });
+  return record;
+}
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+/**
+ * How the objective worktree's provisioning ended, from the journal: its
+ * warning, null when it succeeded, undefined when it has not ended (still
+ * running, or cut off by a session that ended first).
+ */
+export function provisioningOutcome(
+  repo: Repository,
+  key: string,
+): string | null | undefined {
+  const last = journalEvents(repo, key).findLast(
+    (e) => e.type === "provisioned",
+  );
+  return last ? (last.data as { warning: string | null }).warning : undefined;
 }

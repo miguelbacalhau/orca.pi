@@ -8,20 +8,26 @@ import {
   archiveObjective,
   createObjective,
   installPlan,
+  journal,
   journalEvents,
   loadDecisions,
+  loadInvestigations,
   loadObjective,
   loadPlan,
   loadProposal,
   loadRecords,
   loadReport,
+  loadResearch,
   loadReview,
   objectiveDir,
   objectiveKeys,
   pendingProposal,
+  provisioningOutcome,
   saveDecision,
+  saveInvestigation,
   saveProposal,
   saveReport,
+  saveResearch,
   saveReview,
   stateOf,
   updateObjective,
@@ -316,5 +322,71 @@ describe("objective storage", () => {
     const r = discussed();
     saveProposal(r, KEY, draft());
     expect(loadProposal(r, KEY, 1).plan).toEqual(draft());
+  });
+});
+
+describe("research, investigations and provisioning", () => {
+  it("records one research pass and refuses a second", () => {
+    const r = discussed();
+    expect(loadResearch(r, KEY)).toBeUndefined();
+    const research = saveResearch(r, KEY, {
+      status: "completed",
+      commit: BASE,
+      detail: "{}",
+      at: "2026-11-06T12:30:00.000Z",
+    });
+    expect(research).toEqual({
+      version: 1,
+      at: "2026-11-06T12:30:00.000Z",
+      status: "completed",
+      commit: BASE,
+      detail: "{}",
+    });
+    expect(loadResearch(r, KEY)).toEqual(research);
+    expect(() =>
+      saveResearch(r, KEY, { status: "failed", commit: BASE, detail: "x" }),
+    ).toThrow("already researched");
+    expect(journalEvents(r, KEY).at(-1)).toMatchObject({
+      type: "researched",
+      data: { status: "completed" },
+    });
+  });
+  it("numbers investigations and reads them back in order", () => {
+    const r = discussed();
+    expect(loadInvestigations(r, KEY)).toEqual([]);
+    const first = saveInvestigation(r, KEY, {
+      kind: "research",
+      question: "Where?",
+      commit: BASE,
+      status: "failed",
+      error: "boom",
+    });
+    const second = saveInvestigation(r, KEY, {
+      kind: "audit",
+      question: "Covered?",
+      commit: SHA,
+      status: "completed",
+      findings: {
+        explanation: "Yes",
+        evidence: [],
+        solutions: [],
+        recommendation: "None",
+        unknowns: [],
+      },
+    });
+    expect([first.number, second.number]).toEqual([1, 2]);
+    expect(loadInvestigations(r, KEY)).toEqual([first, second]);
+    expect(journalEvents(r, KEY).at(-1)).toMatchObject({
+      type: "investigated",
+      data: { number: 2, kind: "audit", status: "completed" },
+    });
+  });
+  it("reads provisioning's last outcome from the journal", () => {
+    const r = discussed();
+    expect(provisioningOutcome(r, KEY)).toBeUndefined();
+    journal(r, KEY, "provisioned", { warning: "Provisioning: FAILED (rc 1)" });
+    expect(provisioningOutcome(r, KEY)).toBe("Provisioning: FAILED (rc 1)");
+    journal(r, KEY, "provisioned", { warning: null });
+    expect(provisioningOutcome(r, KEY)).toBeNull();
   });
 });

@@ -30,7 +30,12 @@ import { registerPullRequestContext } from "../../session/github/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { approveDocument, registerDocuments } from "./approval.ts";
 import { checkDefaults } from "./checks.ts";
-import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
+import {
+  type ContextFlow,
+  createOrcaCommand,
+  requireUI,
+  runSummary,
+} from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
   type Brief,
@@ -53,6 +58,31 @@ import {
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
 import { ORCA, ORCA_NOTICE } from "./notice.ts";
+import type { Objective } from "./objective.ts";
+import { objectiveKeySchema } from "./objective.ts";
+import {
+  investigateObjective,
+  researchObjective,
+  type SnapshotAgent,
+} from "./objective-research.ts";
+import {
+  objectiveAtPath,
+  objectiveDigest,
+  provisionObjective,
+} from "./objective-session.ts";
+import {
+  loadInvestigations,
+  loadObjective,
+  loadResearch,
+  provisioningOutcome,
+} from "./objective-store.ts";
+import {
+  decide,
+  decideParameters,
+  objectiveParameters,
+  readSection,
+  writeObjective,
+} from "./objective-tools.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
 import { validateModels, worktreeName } from "./runtime.ts";
@@ -60,8 +90,11 @@ import {
   activeRun,
   clearSelection,
   currentPreparation,
+  loadedObjective,
+  requireObjective,
   requirePreparation,
   selectedRunProblem,
+  selectObjective,
   selectPreparation,
   selectRun,
 } from "./selection.ts";
@@ -233,7 +266,8 @@ export default function orcaExtension(
   const controller = new OrcaController(pi, {
     ...deps,
     onResolution: (ctx, repo, manifest) => {
-      if (activeRun(repo)?.id === manifest.id) discussResolution(ctx, repo);
+      if (activeRun(repo)?.id === manifest.id)
+        void discussResolution(ctx, repo);
     },
   });
   const researchScopes = new Set<ExecutionScope>();
@@ -321,34 +355,126 @@ export default function orcaExtension(
       },
     };
   };
-  const contextMessage = (
+  /**
+   * The loaded objective as the conversation reads it: its digest and
+   * derived state, its records, and what research and investigations
+   * found. A loaded objective whose records fail to read is no objective,
+   * with the reason.
+   */
+  const objectiveSnapshot = async (repo: Repository) => {
+    const key = loadedObjective(repo);
+    if (!key) return { objective: null };
+    try {
+      const { records, state, digest } = await objectiveDigest(pi, repo, key);
+      return {
+        objective: {
+          key,
+          state,
+          digest,
+          ...records,
+          proposal: records.proposal ?? null,
+          research: loadResearch(repo, key) ?? null,
+          investigations: loadInvestigations(repo, key).length,
+        },
+      };
+    } catch (error) {
+      return { objective: null, problem: errorMessage(error) };
+    }
+  };
+  /** What an objective's context message carries: no run-flow targets. */
+  const objectiveContext = async (ctx: ExtensionContext, repo: Repository) => {
+    const configured = resolveModels(ctx, repo);
+    return {
+      repository: repo,
+      ...(await objectiveSnapshot(repo)),
+      model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
+      thinking: ctx.thinkingLevel,
+      defaults: {
+        // Research and investigations run on these rows.
+        models: configured.models,
+        modelFallbacks: configured.fallbacks,
+        baseRef: defaultBase(worktrees.get()),
+      },
+    };
+  };
+  const contextMessage = async (
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
     summary = "Context loaded",
+    flow: ContextFlow = "run",
   ) => {
     const instructions = fs.readFileSync(
-      new URL("./conversation.md", import.meta.url),
+      new URL(
+        flow === "objective" ? "./conversation.md" : "./conversation-runs.md",
+        import.meta.url,
+      ),
       "utf8",
     );
+    const context =
+      flow === "objective"
+        ? await objectiveContext(ctx, repo)
+        : snapshot(ctx, repo);
     return {
       customType: "orca:context",
-      content: `${instructions.trim()}\n\n## Conversation context\n\n${JSON.stringify({ request, capturedAt: new Date().toISOString(), ...snapshot(ctx, repo) }, null, 2)}`,
+      content: `${instructions.trim()}\n\n## Conversation context\n\n${JSON.stringify({ request, capturedAt: new Date().toISOString(), ...context }, null, 2)}`,
       display: true,
       details: { summary, request },
     };
   };
-  const loadContext = (
+  const loadContext = async (
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
     triggerTurn: boolean,
     summary?: string,
+    flow: ContextFlow = "run",
+    deliverAs: "followUp" | "nextTurn" = "followUp",
   ) =>
-    pi.sendMessage(contextMessage(ctx, repo, request, summary), {
+    pi.sendMessage(await contextMessage(ctx, repo, request, summary, flow), {
       triggerTurn,
-      deliverAs: "followUp",
+      deliverAs,
     });
+  /**
+   * Each new objective's provisioning, by key, while this session instance
+   * lives: research waits for it after its own pass, so both run at once.
+   * A later session reads the outcome from the objective's journal.
+   */
+  const provisioning = new Map<string, Promise<string | undefined>>();
+  const provision = (repo: Repository, objective: Objective) => {
+    const scope = new ExecutionScope();
+    researchScopes.add(scope);
+    provisioning.set(
+      objective.key,
+      provisionObjective(repo, objective, scope).finally(async () => {
+        scope.close();
+        await scope.drain();
+        researchScopes.delete(scope);
+      }),
+    );
+  };
+  /** The worktree's provisioning warning: null when it succeeded. */
+  const provisioningWarning = async (repo: Repository, key: string) => {
+    const running = provisioning.get(key);
+    const outcome = running
+      ? ((await running) ?? null)
+      : provisioningOutcome(repo, key);
+    return outcome === undefined
+      ? "Provisioning: did not report its end (interrupted, or another session's); the worktree may lack dependencies"
+      : outcome;
+  };
+  const snapshotAgent = (
+    ctx: ExtensionContext,
+    repo: Repository,
+    signal: AbortSignal | undefined,
+  ): SnapshotAgent => ({
+    exec: pi,
+    ctx,
+    repo,
+    agent: deps.agent ?? stageRunner(ctx),
+    scopes: researchScopes,
+    signal,
+  });
   const discussResolution = (ctx: ExtensionContext, repo: Repository) =>
     loadContext(
       ctx,
@@ -381,6 +507,7 @@ export default function orcaExtension(
     refresh,
     loadContext,
     discussResolution,
+    provision,
     doctor: (ctx, mode) =>
       runDoctor(
         ctx,
@@ -401,7 +528,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "orca",
     description:
-      "Orca: :orca [new|list|status|retry|cancel|archive|init|doctor|config] …",
+      "Orca: :orca [new|open|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
     verbs: { names: orca.verbs },
   });
   pi.registerTool({
@@ -470,12 +597,13 @@ export default function orcaExtension(
     label: "Investigate Orca blocker",
     ...toolPresentation("Investigate Orca blocker"),
     description:
-      "Run a research agent for codebase questions or an independent audit agent for spec/plan coverage. Use automatically when evidence is insufficient to explain a pending blocker or recommend corrections. Saves findings without resuming execution or approving a correction.",
+      "Run a read-only research agent for codebase questions or an independent audit agent, in an isolated snapshot. For the loaded objective, pass `objective` (its key): it investigates at the objective branch's tip and saves findings with the objective. For a run's pending blocker, pass runId, requestId and requestDigest instead: it saves findings with the run without resuming execution or approving a correction.",
     parameters: Type.Object(
       {
-        runId: identifier,
-        requestId: identifier,
-        requestDigest: Type.String({ minLength: 1 }),
+        objective: Type.Optional(objectiveKeySchema),
+        runId: Type.Optional(identifier),
+        requestId: Type.Optional(identifier),
+        requestDigest: Type.Optional(Type.String({ minLength: 1 })),
         kind: Type.Union([Type.Literal("research"), Type.Literal("audit")]),
         question: Type.String({ minLength: 1 }),
       },
@@ -483,21 +611,47 @@ export default function orcaExtension(
     ),
     execute: async (_id, params, signal, _update, ctx) => {
       const repo = await getRepo(ctx);
+      const { objective, runId, requestId, requestDigest, kind, question } =
+        params;
+      if (objective !== undefined) {
+        if (runId ?? requestId ?? requestDigest)
+          throw new Error(
+            "Name either the objective or a run's blocker, not both",
+          );
+        const key = requireObjective(repo, objective);
+        const investigation = await investigateObjective(
+          snapshotAgent(ctx, repo, signal),
+          key,
+          { kind, question },
+        );
+        return result(
+          investigation,
+          `Orca ${kind} ${investigation.status} · findings saved with the objective`,
+        );
+      }
+      if (
+        runId === undefined ||
+        requestId === undefined ||
+        requestDigest === undefined
+      )
+        throw new Error(
+          "Name the loaded objective, or a run's runId, requestId and requestDigest",
+        );
       const manifest = activeRun(repo);
-      if (!manifest || manifest.id !== params.runId)
+      if (!manifest || manifest.id !== runId)
         throw new Error("Run is not active. Select it with /orca list.");
       const investigation = await investigateResolution(
         ctx,
         repo,
         manifest,
-        params,
+        { requestId, requestDigest, kind, question },
         deps.agent ?? stageRunner(ctx),
         researchScopes,
         signal,
       );
       return result(
         investigation,
-        `Orca ${params.kind} ${investigation.status} · findings saved`,
+        `Orca ${kind} ${investigation.status} · findings saved`,
       );
     },
   });
@@ -543,25 +697,67 @@ export default function orcaExtension(
     label: "Refresh Orca context",
     ...toolPresentation("Orca context"),
     description:
-      "Reload the active run, current preparation, model defaults and limits. Does not discover ideas or queued briefs, select work, or start execution.",
+      "Reload the loaded objective (digest, state, records, research), the active run, current preparation, model defaults and limits. Does not load or select work, or start execution.",
     parameters: Type.Object({}),
-    execute: async (_id, _params, _signal, _update, ctx) =>
-      result(snapshot(ctx, await getRepo(ctx)), "Orca context refreshed"),
+    execute: async (_id, _params, _signal, _update, ctx) => {
+      const repo = await getRepo(ctx);
+      return result(
+        { ...snapshot(ctx, repo), ...(await objectiveSnapshot(repo)) },
+        "Orca context refreshed",
+      );
+    },
   });
   pi.registerTool({
     name: "orca_research",
-    label: "Research Orca preparation",
-    ...toolPresentation("Research Orca preparation"),
+    label: "Research Orca objective",
+    ...toolPresentation("Research Orca objective"),
     description:
-      "Research the explicitly targeted preparation in an isolated recorded repository snapshot before interviewing. Failure is disclosed and saved; no brief or run is created.",
+      "Research the loaded objective (pass `objective`, its key) in an isolated snapshot of its base commit, once, before discussing; it then reports the objective worktree's provisioning. For the run flow, pass a preparationId (and optional baseRef) instead. Failure is disclosed and saved.",
     parameters: Type.Object(
-      { preparationId: identifier, baseRef: Type.Optional(Type.String()) },
+      {
+        objective: Type.Optional(objectiveKeySchema),
+        preparationId: Type.Optional(identifier),
+        baseRef: Type.Optional(Type.String()),
+      },
       { additionalProperties: false },
     ),
     execute: async (_id, params, signal, _update, ctx) => {
       signal?.throwIfAborted();
       const repo = await getRepo(ctx);
-      let brief = requirePreparation(repo, params.preparationId);
+      if (params.objective !== undefined) {
+        if (params.preparationId !== undefined || params.baseRef !== undefined)
+          throw new Error(
+            "An objective is researched at its own base; pass only `objective`",
+          );
+        const key = requireObjective(repo, params.objective);
+        const { research, restored } = await researchObjective(
+          snapshotAgent(ctx, repo, signal),
+          key,
+        );
+        const objective = loadObjective(repo, key);
+        // Provisioning ran beside research; its outcome is mentioned once.
+        const [worktree, readiness] = await Promise.all([
+          provisioningWarning(repo, key),
+          readinessSummary(pi, repo.root, objective.base.ref),
+        ]);
+        return result(
+          {
+            objective: key,
+            research,
+            restored,
+            provisioning: { worktree, readiness },
+          },
+          research.status === "completed"
+            ? `Orca research ${restored ? "restored" : "completed"}`
+            : "Orca research unavailable · continue from the idea",
+        );
+      }
+      if (params.preparationId === undefined)
+        throw new Error(
+          "Name the loaded objective, or a preparationId for the run flow",
+        );
+      const preparationId = params.preparationId;
+      let brief = requirePreparation(repo, preparationId);
       if (preparationLaunch(repo, brief.id))
         throw new Error("Preparation already launched");
       if (brief.research)
@@ -809,6 +1005,51 @@ export default function orcaExtension(
       );
     },
   });
+  pi.registerTool({
+    name: "orca_objective",
+    label: "Orca objective",
+    ...toolPresentation("Orca objective"),
+    description:
+      "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations), and write its title, outcome, requirements, non-goals, constraints or direction as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement or constraint. Pass `objective`, the loaded objective's key.",
+    parameters: objectiveParameters,
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const key = requireObjective(repo, params.objective);
+      if (params.write) writeObjective(repo, key, params.write);
+      const section = params.read ?? "digest";
+      if (section === "digest") {
+        const { state, digest } = await objectiveDigest(pi, repo, key);
+        return result(
+          { objective: key, state, digest },
+          params.write ? "Orca objective saved" : digest.split("\n")[0],
+        );
+      }
+      return result(
+        { objective: key, [section]: readSection(repo, key, section) },
+        params.write ? "Orca objective saved" : `Orca objective · ${section}`,
+      );
+    },
+  });
+  pi.registerTool({
+    name: "orca_decide",
+    label: "Orca decision",
+    ...toolPresentation("Orca decision"),
+    description:
+      "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. Pass `objective`, the loaded objective's key.",
+    parameters: decideParameters,
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const { objective, ...input } = params;
+      const key = requireObjective(repo, objective);
+      const decision = decide(repo, key, input);
+      return result(
+        { objective: key, decision },
+        `${decision.id} ${decision.state} · ${decision.question}`,
+      );
+    },
+  });
   pi.on("session_start", async (_event, ctx) => {
     if (refreshTimer) clearInterval(refreshTimer);
     currentRepo = undefined;
@@ -837,6 +1078,21 @@ export default function orcaExtension(
       refreshTimer = setInterval(tick, 1000);
       refreshTimer.unref();
       tick();
+      // A session in an objective's worktree works on that objective: it is
+      // loaded, and its context rides along with the next message.
+      const key = objectiveAtPath(repo, ctx.cwd);
+      if (key) {
+        selectObjective(repo, key);
+        await loadContext(
+          ctx,
+          repo,
+          "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
+          false,
+          `Objective loaded · ${loadObjective(repo, key).title}`,
+          "objective",
+          "nextTurn",
+        );
+      }
     } catch (error) {
       // An ordinary checkout is simply not Orca's place; say nothing there.
       if (error instanceof NotBareLayout) return;

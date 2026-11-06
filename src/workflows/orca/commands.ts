@@ -14,10 +14,16 @@ import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick } from "../../core/picker/api.ts";
-import { refreshWorktrees, setDefault } from "../../session/worktrees/api.ts";
+import {
+  announceWorktreeAdded,
+  refreshWorktrees,
+  setDefault,
+  worktrees,
+} from "../../session/worktrees/api.ts";
 import { approveDocument } from "./approval.ts";
 import {
   configDefinition,
+  defaultBase,
   defaultKeys,
   INHERIT,
   renderModels,
@@ -30,13 +36,23 @@ import {
 import { canonicalModel, stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
 import { orcaNotice } from "./notice.ts";
+import type { Objective } from "./objective.ts";
+import {
+  createObjectiveWorktree,
+  findObjective,
+  objectiveChoices,
+  objectiveDigest,
+  parseNew,
+} from "./objective-session.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
   BROKEN,
   brokenDescription,
   LEGACY,
+  loadedObjective,
   runChoices,
+  selectObjective,
   selectPreparation,
   selectRun,
 } from "./selection.ts";
@@ -62,16 +78,28 @@ export interface OrcaCommandDeps {
   getRepo(ctx: ExtensionContext): Promise<Repository>;
   /** Republish run progress for `repo`. */
   refresh(repo: Repository): void;
-  /** Send the context message into this session, as a follow-up. */
+  /**
+   * Send the context message into this session, as a follow-up: the run
+   * flow's instructions and targets, or the loaded objective's.
+   */
   loadContext(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
     triggerTurn: boolean,
     summary?: string,
-  ): void;
+    flow?: ContextFlow,
+  ): void | Promise<void>;
+  /**
+   * Provision a new objective's worktree in the background, where research
+   * can wait for it.
+   */
+  provision(repo: Repository, objective: Objective): void;
   /** Open the chat discussion of the active run's pending blocker. */
-  discussResolution(ctx: ExtensionContext, repo: Repository): void;
+  discussResolution(
+    ctx: ExtensionContext,
+    repo: Repository,
+  ): void | Promise<void>;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
@@ -82,7 +110,12 @@ export interface OrcaCommandDeps {
   availableModels(): string[];
 }
 
+/** Which conversation instructions a context message carries. */
+export type ContextFlow = "run" | "objective";
+
 export const NO_ACTIVE_RUN = "No run selected. Select one with /orca list.";
+export const NO_OBJECTIVE =
+  "No objective loaded. Load one with /orca open, or start one with /orca new <idea>.";
 
 /** What the takeover dialog says about one legacy lock's recorded owner. */
 function legacyLine(lock: LegacyLock): string {
@@ -188,9 +221,12 @@ function configKeys(target: ConfigTarget): Array<{
 }
 
 /**
- * `/orca`: the workflow's one slash command. `new` starts research and an
- * interview, `list` selects a run in place and loads its context,
- * `status` reports on the active run, `retry` opens the blocker discussion,
+ * `/orca`: the workflow's one slash command. `new` creates an objective
+ * (branch, worktree, records) and starts its research and discussion,
+ * `open` loads an objective, `status` reports on the loaded objective (or
+ * else the selected run). The run flow stays beside it until objectives
+ * can run: `prepare` starts a run interview, `list` selects a run in place
+ * and loads its context, `retry` opens the blocker discussion,
  * `cancel` asks the executing or selected run to stop at its next checkpoint,
  * `archive` hides a drained run, `init` and `doctor` set up and diagnose
  * worktree provisioning, and `config` chooses the per-stage model and
@@ -209,6 +245,7 @@ export function createOrcaCommand(
     refresh,
     loadContext,
     discussResolution,
+    provision,
     doctor,
     availableModels,
   } = deps;
@@ -216,14 +253,153 @@ export function createOrcaCommand(
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
-      "Start, select, inspect, retry, cancel, archive, and configure Orca runs: /orca <verb>",
+      "Create, open and inspect Orca objectives; start, select, retry, cancel and archive runs; configure Orca: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
     verbs: {
       new: {
+        usage: "[--base <ref>] <idea>",
+        description:
+          "create an objective: branch feature/<slug>, worktree orca-<slug>, research and discussion",
+        run: async (rest, ctx) => {
+          let parsed: ReturnType<typeof parseNew>;
+          try {
+            parsed = parseNew(rest);
+          } catch (error) {
+            throw new UsageError(errorMessage(error));
+          }
+          if (parsed.idea === "") throw new UsageError("needs an idea");
+          const repo = await getRepo(ctx);
+          let objective: Objective;
+          try {
+            objective = await createObjectiveWorktree(pi, repo, {
+              idea: parsed.idea,
+              base: parsed.base ?? defaultBase(worktrees.get()),
+              cwd: ctx.cwd,
+            });
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not create the objective: ${errorMessage(error)}`,
+              "error",
+            );
+            return;
+          }
+          selectObjective(repo, objective.key);
+          provision(repo, objective);
+          announceWorktreeAdded(pi, {
+            name: `orca-${objective.slug}`,
+            branch: objective.branch,
+          });
+          await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+          await loadContext(
+            ctx,
+            repo,
+            "New objective: call orca_research with its key, then discuss it in this conversation.",
+            true,
+            `Objective created · ${objective.branch}`,
+            "objective",
+          );
+        },
+      },
+      open: {
+        usage: "[slug]",
+        description:
+          "pick an objective (or name its slug) and load it into this session",
+        run: async (rest, ctx) => {
+          if (rest.length > 1) throw new UsageError("takes at most a slug");
+          const repo = await getRepo(ctx);
+          let key = rest[0];
+          if (key === undefined) {
+            const choices = await objectiveChoices(
+              pi,
+              repo,
+              loadedObjective(repo),
+            );
+            if (!choices.length) {
+              ctx.ui.notify(
+                "No objectives. Use /orca new <idea> to start one.",
+                "info",
+              );
+              return;
+            }
+            const picked = await pick(ctx, {
+              title: "Orca objectives",
+              options: choices,
+            });
+            if (!picked) return;
+            key = picked.value;
+          } else {
+            const found = findObjective(repo, key);
+            if (!found) {
+              ctx.ui.notify(
+                `No objective named ${key}. Open /orca open to pick one.`,
+                "info",
+              );
+              return;
+            }
+            if (found.archive) {
+              ctx.ui.notify(
+                `Objective ${found.title} is archived (${found.archive.outcome}).`,
+                "info",
+              );
+              return;
+            }
+            key = found.key;
+          }
+          await ctx.waitForIdle();
+          selectObjective(repo, key);
+          const { records, digest } = await objectiveDigest(pi, repo, key);
+          await loadContext(
+            ctx,
+            repo,
+            "Orca objective loaded. Continue where it stands; loading does not authorize planning or execution.",
+            false,
+            `Objective loaded · ${records.objective.title}`,
+            "objective",
+          );
+          ctx.ui.notify(digest, "info");
+        },
+      },
+      status: noArgs({
+        usage: "",
+        description:
+          "report the loaded objective's state, phases and open decisions (else the selected run's status)",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (key) {
+            ctx.ui.notify(
+              (await objectiveDigest(pi, repo, key)).digest,
+              "info",
+            );
+            return;
+          }
+          const run = activeRun(repo);
+          if (!run) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          // Read-only: the `orca_run` tool's `status` also renders
+          // `report.md`; this verb writes nothing.
+          const state = view(run);
+          const pending = pendingResolutions(run);
+          ctx.ui.notify(
+            [
+              `${run.brief.content.title} · ${run.id}`,
+              runSummary(state),
+              ...pending.map(
+                (resolution) =>
+                  `${resolution.id} · ${phaseName(resolution.phase)} · ${resolution.investigations.length} investigation${resolution.investigations.length === 1 ? "" : "s"} saved`,
+              ),
+            ].join("\n"),
+            "info",
+          );
+        },
+      }),
+      prepare: {
         usage: "<description>",
-        description: "research and interview a new idea",
+        description: "research and interview a new run (the run flow)",
         run: async (rest, ctx) => {
           const description = rest.join(" ");
           if (description === "") throw new UsageError("needs a description");
@@ -241,7 +417,7 @@ export function createOrcaCommand(
             checkpoint: "straight-through",
           });
           selectPreparation(repo, preparation.id);
-          loadContext(
+          await loadContext(
             ctx,
             repo,
             "New preparation: research this idea, then interview in this conversation.",
@@ -266,7 +442,7 @@ export function createOrcaCommand(
             });
             if (!choices.length) {
               ctx.ui.notify(
-                "No runs. Use /orca new <description> to start new work.",
+                "No runs. Use /orca new <idea> to start an objective, or /orca prepare <description> for a run.",
                 "info",
               );
               return;
@@ -344,7 +520,7 @@ export function createOrcaCommand(
           // reached only by explicit navigation.
           selectRun(repo, manifest.id);
           refresh(repo);
-          loadContext(
+          await loadContext(
             ctx,
             repo,
             "Orca run selected. Context only; selection does not authorize execution or continuation.",
@@ -353,33 +529,6 @@ export function createOrcaCommand(
           );
         },
       },
-      status: noArgs({
-        usage: "",
-        description: "report the selected run's status",
-        run: async (_rest, ctx) => {
-          const repo = await getRepo(ctx);
-          const run = activeRun(repo);
-          if (!run) {
-            ctx.ui.notify(NO_ACTIVE_RUN, "info");
-            return;
-          }
-          // Read-only: the `orca_run` tool's `status` also renders
-          // `report.md`; this verb writes nothing.
-          const state = view(run);
-          const pending = pendingResolutions(run);
-          ctx.ui.notify(
-            [
-              `${run.brief.content.title} · ${run.id}`,
-              runSummary(state),
-              ...pending.map(
-                (resolution) =>
-                  `${resolution.id} · ${phaseName(resolution.phase)} · ${resolution.investigations.length} investigation${resolution.investigations.length === 1 ? "" : "s"} saved`,
-              ),
-            ].join("\n"),
-            "info",
-          );
-        },
-      }),
       retry: noArgs({
         usage: "",
         description: "discuss a specification or planning blocker in chat",
@@ -415,7 +564,7 @@ export function createOrcaCommand(
               // Replay the saved rejected candidate into a pending request,
               // without a new revision.
               await controller.start(ctx, repo, run).done;
-            } else discussResolution(ctx, repo);
+            } else await discussResolution(ctx, repo);
           } catch (error) {
             ctx.ui.notify(
               `Orca retry could not start: ${errorMessage(error)}`,
@@ -471,7 +620,7 @@ export function createOrcaCommand(
           archiveRun(loadManifest(repo, run.id));
           selectRun(repo, null);
           refresh(repo);
-          loadContext(
+          await loadContext(
             ctx,
             repo,
             "Run archived. No run is selected.",

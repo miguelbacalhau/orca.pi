@@ -88,8 +88,18 @@ agent in its own worktree. `:orca` is the modal alias; a bare `/orca` prints the
 mistyped verb gets a one-line list of the verbs, and wrong arguments only that verb's usage, as
 with `/worktree` and `/pr`.
 
-- `/orca new <description>` researches the idea in an isolated snapshot and interviews you in
-  the main conversation: outcome, requirements, non-goals, direction, constraints, and how much
+- `/orca new [--base <ref>] <idea>` creates an objective: branch `feature/<slug>` from the
+  base (the default worktree's branch unless named), worktree `orca-<slug>` provisioned in the
+  background, and its records under `<root>/.orca/pi/objectives/<key>/`. It researches the idea
+  in an isolated snapshot of the base and discusses it in the main conversation, writing the
+  outcome, requirements, non-goals, constraints, direction and one decision per question as it
+  goes. Planning and building objectives come in later releases; until then runs keep their
+  own entry point below.
+- `/orca open [<slug>]` loads an objective into this session (a picker without a slug) and
+  prints its digest. Starting Pi, or switching, into `orca-<slug>` loads it by itself. `/orca
+  status` prints the loaded objective's state, phases and open decisions without a model turn.
+- `/orca prepare <description>` researches the idea in an isolated snapshot and interviews you in
+  the main conversation for a run: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base
   ref, per-stage models, reviewer, checks, and limits. Approving creates the run and starts
   execution right where the session is; declining creates nothing.
@@ -97,7 +107,7 @@ with `/worktree` and `/pr`.
   here, without starting anything or changing worktree. Selection is not execution ownership,
   and it lasts for this Pi session only: `/new`, `/resume`, `/fork`, `/reload`, a worktree
   switch, or quitting clears it, and `/orca list` selects again. An unfinished interview does
-  not survive either; its saved revisions stay on disk and `/orca new` starts it over.
+  not survive either; its saved revisions stay on disk and `/orca prepare` starts it over.
 - A run whose records cannot be read or validated (a corrupt journal line, a torn journal
   tail, an unreadable reservation, metadata, control file, or preparation launch) is a `✕` row,
   listed last. It can never be selected, and every other run, the footer, the `o` view and
@@ -112,8 +122,8 @@ with `/worktree` and `/pr`.
   `/worktree switch orca-<slug>`. Earlier versions forked the conversation into the base
   worktree's session directory; `/worktree remove orca-<slug>` deletes those conversations with
   it.
-- `/orca status` prints the selected run's status, phase, and pending blockers without a model
-  turn.
+- `/orca status`, with no objective loaded, prints the selected run's status, phase, and
+  pending blockers without a model turn.
 - `/orca retry` opens a chat discussion of a specification or planning blocker. The assistant
   explains the problem, proposes corrections, and runs research or an audit when needed. An
   explicit instruction such as "use the recommended fix and retry" authorizes one revision.
@@ -257,7 +267,7 @@ its checkpoints through the conversation. Blockers on the spec or planning leave
 awaiting resolution for `/orca retry`; a planning blocker's investigation reads the tip its wave
 was planned against. A run that reached planning under an earlier build, which planned every
 item up front, cannot be resumed: it reports itself blocked, keeping its records, branch and
-worktrees, and `/orca new` starts it over. If Pi dies abruptly, every process the run started
+worktrees, and `/orca prepare` starts it over. If Pi dies abruptly, every process the run started
 stops within 5 seconds: each runs behind a gate that watches Pi's pipe. About 15 seconds after
 Pi's last sign of life, the run shows `interrupted` in `/orca list`, and asking to continue
 takes over its locks and resumes from its checkpoints. A journal line the crash cut short is

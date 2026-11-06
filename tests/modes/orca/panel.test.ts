@@ -402,7 +402,7 @@ describe("orca sections", () => {
     );
     expect(text).toContain("  Other run  complete · Verification");
     expect(draw({}, { runs: [] })).toContain(
-      "(no runs · /orca new <description> starts one)",
+      "(no runs · /orca prepare <description> starts one)",
     );
     // Unfocused and empty, the lone list still draws its border purple.
     const { theme, fg } = themeWithSpies();

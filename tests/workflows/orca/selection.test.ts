@@ -4,12 +4,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { OrcaController } from "../../../src/workflows/orca/controller.ts";
 import {
+  createObjective,
+  objectiveDir,
+} from "../../../src/workflows/orca/objective-store.ts";
+import {
   activeRun,
   clearSelection,
   currentPreparation,
+  loadedObjective,
+  requireObjective,
   runChoices,
   selectedRunProblem,
   selection,
+  selectObjective,
   selectPreparation,
   selectRun,
 } from "../../../src/workflows/orca/selection.ts";
@@ -35,6 +42,38 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 describe("session selection and archive", () => {
+  it("loads one objective per session beside the run, and names it to every tool", async () => {
+    const f = await fixture();
+    const other = await fixture();
+    cleanups.push(f.bare.cleanup, other.bare.cleanup);
+    const objective = createObjective(f.repo, {
+      slug: "two-files",
+      title: "Two files",
+      base: { ref: "main", commit: f.manifest.baseCommit },
+      worktree: path.join(f.repo.root, "orca-two-files"),
+    });
+    expect(loadedObjective(f.repo)).toBeUndefined();
+    expect(() => requireObjective(f.repo, objective.key)).toThrow(
+      "not loaded in this session; load it with /orca open",
+    );
+    expect(() => selectObjective(f.repo, "20261106-120000-missing")).toThrow();
+    selectRun(f.repo, f.manifest.id);
+    selectObjective(f.repo, objective.key);
+    expect(loadedObjective(f.repo)).toBe(objective.key);
+    expect(activeRun(f.repo)?.id).toBe(f.manifest.id);
+    expect(requireObjective(f.repo, objective.key)).toBe(objective.key);
+    expect(() => requireObjective(f.repo, "20261106-120000-other")).toThrow(
+      `not the one loaded in this session (${objective.key})`,
+    );
+    // Another repository's session pointer is not this one's.
+    expect(loadedObjective(other.repo)).toBeUndefined();
+    // A pointer at records since removed points at nothing.
+    fs.rmSync(objectiveDir(f.repo, objective.key), { recursive: true });
+    expect(loadedObjective(f.repo)).toBeUndefined();
+    selectObjective(f.repo, null);
+    clearSelection();
+    expect(selection.get()).toBeUndefined();
+  });
   it("a selection for another repository is not active", async () => {
     const f = await fixture();
     const other = await fixture();
@@ -62,6 +101,7 @@ describe("session selection and archive", () => {
     expect(activeRun(f.repo)?.id).toBe(f.manifest.id);
     selection.set({
       repository: f.repo.commonDir,
+      objective: null,
       run: "run-missing",
       preparation: null,
     });

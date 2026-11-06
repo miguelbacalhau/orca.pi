@@ -1,0 +1,340 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Exec, ExecutionScope } from "../../core/execution/api.ts";
+import { scopedExec } from "../../core/execution/api.ts";
+import type { PickItem } from "../../core/picker/api.ts";
+import {
+  provisionWarning,
+  provisionWorktree,
+  resolveTrunk,
+} from "../../core/provision/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
+import { renderDigest } from "./documents.ts";
+import type { Objective, ObjectiveState } from "./objective.ts";
+import {
+  createObjective,
+  journal,
+  loadObjective,
+  loadRecords,
+  type ObjectiveRecords,
+  objectiveKeys,
+  stateOf,
+} from "./objective-store.ts";
+import type { Repository } from "./store.ts";
+
+/**
+ * An objective's life in a session, outside its records: creating its
+ * branch and worktree, provisioning it, finding it by name or by cwd, and
+ * deriving its state with git's answer to "is it merged".
+ */
+
+/** Words a slug leaves out: they carry no meaning in a branch name. */
+const FILLER = new Set([
+  "a",
+  "an",
+  "and",
+  "as",
+  "at",
+  "by",
+  "for",
+  "from",
+  "in",
+  "into",
+  "of",
+  "on",
+  "or",
+  "so",
+  "that",
+  "the",
+  "to",
+  "with",
+]);
+/** The longest slug (`slugSchema` allows 40 characters). */
+const SLUG_LENGTH = 40;
+/**
+ * The slug an idea names: its first meaningful words, lowercased, ASCII
+ * letters and digits only, joined by `-`, at most five words and 40
+ * characters, cut at a word. `objective` when no word survives.
+ */
+export function slugFromIdea(idea: string): string {
+  const words = idea
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "");
+  const meaningful = words.filter((word) => !FILLER.has(word));
+  let slug = "";
+  for (const word of (meaningful.length ? meaningful : words).slice(0, 5)) {
+    const next = slug ? `${slug}-${word}` : word;
+    if (next.length > SLUG_LENGTH) break;
+    slug = next;
+  }
+  return slug || (words[0]?.slice(0, SLUG_LENGTH) ?? "") || "objective";
+}
+
+/** `/orca new [--base <ref>] <idea>`'s words, split. */
+export function parseNew(words: readonly string[]): {
+  idea: string;
+  base?: string;
+} {
+  const rest = [...words];
+  let base: string | undefined;
+  for (let at = 0; at < rest.length; ) {
+    const word = rest[at];
+    if (word === "--base" || word.startsWith("--base=")) {
+      const value =
+        word === "--base" ? rest[at + 1] : word.slice("--base=".length);
+      if (value === undefined || value === "")
+        throw new Error("--base needs a ref");
+      base = value;
+      rest.splice(at, word === "--base" ? 2 : 1);
+    } else at++;
+  }
+  return { idea: rest.join(" ").trim(), ...(base ? { base } : {}) };
+}
+
+/** Where objective `slug`'s worktree goes: `orca-<slug>` beside the others. */
+export function objectiveWorktree(repo: Repository, slug: string): string {
+  return path.join(repo.root, `orca-${slug}`);
+}
+
+export interface NewObjective {
+  idea: string;
+  /** The base the user named, else the default worktree's branch. */
+  base: string | null;
+  /** Where the session is: names the base when nothing else does. */
+  cwd: string;
+}
+/**
+ * Creates objective `idea`: branch `feature/<slug>` from the base, worktree
+ * `orca-<slug>` on it, then the records. Refuses an existing branch, a
+ * worktree directory or registration already there, and a base that names
+ * no commit. Provisioning is the caller's, after: it runs in the
+ * background while research does.
+ */
+export async function createObjectiveWorktree(
+  exec: Exec,
+  repo: Repository,
+  init: NewObjective,
+): Promise<Objective> {
+  const git = integrationGit(exec, repo.commonDir);
+  const slug = slugFromIdea(init.idea);
+  const branch = `feature/${slug}`;
+  const ref = `refs/heads/${branch}`;
+  const worktree = objectiveWorktree(repo, slug);
+  let base = init.base;
+  if (base === null) {
+    const current = await exec.exec(
+      "git",
+      ["rev-parse", "--abbrev-ref", "HEAD"],
+      { cwd: init.cwd },
+    );
+    const name = current.stdout.trim();
+    if (current.code !== 0 || name === "" || name === "HEAD")
+      throw new Error(
+        "No default worktree branch to start from; name one with --base <ref>",
+      );
+    base = name;
+  }
+  const commit = await git
+    .resolve(base)
+    .catch(() => Promise.reject(new Error(`Base ${base} names no commit`)));
+  await git.run(["check-ref-format", ref]);
+  if (await git.resolve(ref).catch(() => undefined))
+    throw new Error(
+      `Branch ${branch} already exists; describe the idea differently, or remove the branch`,
+    );
+  if (fs.existsSync(worktree))
+    throw new Error(
+      `Worktree ${path.basename(worktree)} already exists at ${worktree}`,
+    );
+  await git.createWorktree({ path: worktree, newBranch: branch, commit });
+  return createObjective(repo, {
+    slug,
+    title: init.idea,
+    base: { ref: base, commit },
+    worktree,
+  });
+}
+
+/**
+ * Provisions the objective worktree as it arrives: secrets, then
+ * `.orca/setup`. Journals the outcome, and resolves the warning (undefined
+ * when provisioning succeeded); never rejects, a cancelled scope included.
+ */
+export async function provisionObjective(
+  repo: Repository,
+  objective: Objective,
+  scope: ExecutionScope,
+): Promise<string | undefined> {
+  let warning: string | undefined;
+  try {
+    warning = provisionWarning(
+      await provisionWorktree(
+        { exec: scopedExec(scope) },
+        repo.root,
+        objective.worktree,
+        "created",
+        {
+          secrets: true,
+          signal: scope.signal,
+          onSpawn: (child) =>
+            scope.registerChild({
+              kill: child.kill,
+              drain: () => child.exited,
+            }),
+        },
+      ),
+    );
+  } catch (error) {
+    warning = `Provisioning: interrupted — ${error instanceof Error ? error.message : String(error)}`;
+  }
+  try {
+    journal(repo, objective.key, "provisioned", { warning: warning ?? null });
+  } catch {
+    // The warning still reaches the conversation through the promise.
+  }
+  return warning;
+}
+
+/** Whether `feature/<slug>` is in the trunk: the `landed` question. */
+export async function mergedIntoTrunk(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+): Promise<boolean> {
+  try {
+    const trunk = await resolveTrunk(exec, repo.root);
+    if (!trunk) return false;
+    const result = await exec.exec(
+      "git",
+      ["merge-base", "--is-ancestor", `refs/heads/${objective.branch}`, trunk],
+      { cwd: repo.root },
+    );
+    return result.code === 0;
+  } catch {
+    return false;
+  }
+}
+/**
+ * The objective's derived state. Git is asked about the merge only when it
+ * decides anything: every phase of an installed plan done.
+ */
+export async function deriveState(
+  exec: Exec,
+  repo: Repository,
+  records: ObjectiveRecords,
+): Promise<ObjectiveState> {
+  const phases = records.plan?.phases ?? [];
+  const settled =
+    !records.objective.archive &&
+    phases.length > 0 &&
+    phases.every((p) => p.state === "done");
+  return stateOf(
+    records,
+    settled && (await mergedIntoTrunk(exec, repo, records.objective)),
+  );
+}
+/** The digest of objective `key`, with its derived state. */
+export async function objectiveDigest(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+): Promise<{
+  records: ObjectiveRecords;
+  state: ObjectiveState;
+  digest: string;
+}> {
+  const records = loadRecords(repo, key);
+  const state = await deriveState(exec, repo, records);
+  return { records, state, digest: renderDigest(records, state) };
+}
+
+/** The objectives whose records read, newest first; a broken one is left out. */
+function readable(repo: Repository): Objective[] {
+  return objectiveKeys(repo)
+    .reverse()
+    .flatMap((key) => {
+      try {
+        return [loadObjective(repo, key)];
+      } catch {
+        return [];
+      }
+    });
+}
+/**
+ * The objective `ref` names: its key, or its slug (the newest one not
+ * archived, else the newest).
+ */
+export function findObjective(
+  repo: Repository,
+  ref: string,
+): Objective | undefined {
+  const objectives = readable(repo);
+  const byKey = objectives.find((o) => o.key === ref);
+  if (byKey) return byKey;
+  const bySlug = objectives.filter((o) => o.slug === ref);
+  return bySlug.find((o) => !o.archive) ?? bySlug[0];
+}
+/**
+ * The objective whose worktree holds `cwd`, if any and not archived: what
+ * `session_start` loads, so switching into `orca-<slug>` lands in it.
+ */
+export function objectiveAtPath(
+  repo: Repository,
+  cwd: string,
+): string | undefined {
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const here = real(cwd);
+  return readable(repo).find((o) => {
+    if (o.archive) return false;
+    const worktree = real(o.worktree);
+    return here === worktree || here.startsWith(`${worktree}${path.sep}`);
+  })?.key;
+}
+
+/** The order the picker groups states in: what wants attention first. */
+const STATE_ORDER: ObjectiveState[] = [
+  "active",
+  "blocked",
+  "planning",
+  "discussing",
+  "ready",
+  "idle",
+  "landed",
+];
+/**
+ * The `/orca open` picker's rows: every objective not archived, grouped by
+ * state, newest first within a state; the loaded one marked `●`.
+ */
+export async function objectiveChoices(
+  exec: Exec,
+  repo: Repository,
+  loaded?: string,
+): Promise<PickItem[]> {
+  const rows: Array<{ objective: Objective; state: ObjectiveState }> = [];
+  for (const objective of readable(repo)) {
+    if (objective.archive) continue;
+    try {
+      const records = loadRecords(repo, objective.key);
+      rows.push({ objective, state: await deriveState(exec, repo, records) });
+    } catch {
+      // Records that do not read are not offered.
+    }
+  }
+  rows.sort(
+    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state),
+  );
+  return rows.map(({ objective, state }) => ({
+    value: objective.key,
+    label: `${objective.key === loaded ? "● " : ""}${objective.title}`,
+    description: `${state} · ${objective.branch}`,
+  }));
+}

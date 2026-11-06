@@ -399,7 +399,9 @@ function transcriptRows(
 /** The empty state: the runs the picker would offer, with a cursor. */
 function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
   if (runs.length === 0) {
-    return [theme.fg("dim", "(no runs · /orca new <description> starts one)")];
+    return [
+      theme.fg("dim", "(no runs · /orca prepare <description> starts one)"),
+    ];
   }
   const focused = view.focus === "runs";
   return runs.map((run) => {

@@ -3,6 +3,7 @@ import {
   commandSchema,
   declineSchema,
   identifier,
+  investigationSchema,
   recordedReviewSchema,
   unique,
   VERSION,
@@ -214,6 +215,60 @@ export const planReviewSchema = Type.Object(
 );
 export type PlanReview = Static<typeof planReviewSchema>;
 
+/**
+ * `research.json`: the one research pass `/orca new` asks for, made in an
+ * isolated snapshot of the base commit. A failure is recorded too, so the
+ * discussion continues from the idea and never researches twice.
+ */
+export const researchSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    at: text,
+    status: Type.Union([Type.Literal("completed"), Type.Literal("failed")]),
+    commit: sha,
+    /** The research agent's answer as JSON, or why there is none. */
+    detail: text,
+  },
+  { additionalProperties: false },
+);
+export type Research = Static<typeof researchSchema>;
+const investigationKind = Type.Union([
+  Type.Literal("research"),
+  Type.Literal("audit"),
+]);
+/** `investigations/<n>.json`: one question the discussion investigated. */
+export const objectiveInvestigationSchema = Type.Union([
+  Type.Object(
+    {
+      version: Type.Literal(VERSION),
+      number: Type.Integer({ minimum: 1 }),
+      at: text,
+      kind: investigationKind,
+      question: text,
+      commit: sha,
+      status: Type.Literal("completed"),
+      findings: investigationSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      version: Type.Literal(VERSION),
+      number: Type.Integer({ minimum: 1 }),
+      at: text,
+      kind: investigationKind,
+      question: text,
+      commit: sha,
+      status: Type.Literal("failed"),
+      error: text,
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type ObjectiveInvestigation = Static<
+  typeof objectiveInvestigationSchema
+>;
+
 const count = Type.Integer({ minimum: 0 });
 export const usageSchema = Type.Object(
   {
@@ -381,6 +436,23 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   restored: Type.Object({}, { additionalProperties: false }),
+  /** The objective worktree's provisioning ended; `warning` when it failed. */
+  provisioned: Type.Object(
+    { warning: Type.Union([text, Type.Null()]) },
+    { additionalProperties: false },
+  ),
+  researched: Type.Object(
+    { status: researchSchema.properties.status },
+    { additionalProperties: false },
+  ),
+  investigated: Type.Object(
+    {
+      number: Type.Integer({ minimum: 1 }),
+      kind: investigationKind,
+      status: researchSchema.properties.status,
+    },
+    { additionalProperties: false },
+  ),
 } satisfies Record<string, TSchema>;
 export type JournalType = keyof typeof journalPayloads;
 export type JournalPayload<T extends JournalType> = Static<
