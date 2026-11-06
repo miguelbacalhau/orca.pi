@@ -82,6 +82,10 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
   file(repo, key, path.join("plan", `review-${n}.json`));
 
 /** Every objective's key, oldest first (keys start with their creation time). */
+/** The lock one executor (loop or run) holds over an objective, heartbeat included. */
+export function executorLock(repo: Repository, key: string): string {
+  return path.join(objectiveDir(repo, key), "executor");
+}
 export function objectiveKeys(repo: Repository): string[] {
   const root = objectivesRoot(repo);
   if (!fs.existsSync(root)) return [];

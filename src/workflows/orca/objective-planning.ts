@@ -22,6 +22,7 @@ import {
   withSnapshot,
 } from "./objective-research.ts";
 import {
+  executorLock,
   installPlan,
   loadProposal,
   loadRecords,
@@ -37,7 +38,7 @@ import {
   type PlanRefusal,
   validatePlan,
 } from "./plan-validation.ts";
-import type { Repository } from "./store.ts";
+import { lockPresent, type Repository } from "./store.ts";
 
 /**
  * The planning gate: the run's spec stage and spec review moved up to the
@@ -194,6 +195,12 @@ export async function planObjective(
     const records = loadRecords(repo, key);
     const refusal = planningRefusal(records);
     if (refusal) throw new Error(refusal);
+    // One executor at a time, and no planning beside it: a loop's final
+    // acceptance or a run's drain holds the lock with no phase active.
+    if (lockPresent(executorLock(repo, key)))
+      throw new Error(
+        "An executor (loop or run) is running for this objective. Plan again once it has stopped.",
+      );
     return records;
   };
   ready();

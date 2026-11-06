@@ -21,6 +21,7 @@ import {
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
+  executorLock,
   installPlan,
   loadPlan,
   loadRecords,
@@ -325,7 +326,7 @@ describe("planObjective", () => {
       "P3",
     ]);
   });
-  it("refuses an open decision, no requirements, an archive or a pass already running", async () => {
+  it("refuses an open decision, no requirements, an archive, a pass already running or a running executor", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);
     saveDecision(s.repo, s.key, {
@@ -353,6 +354,16 @@ describe("planObjective", () => {
       );
     } finally {
       owner.release();
+    }
+    // An executor holds the objective (a loop's final acceptance, a run's
+    // drain) with no phase active: planning waits for it all the same.
+    const executor = acquireOwnership(executorLock(s.repo, s.key));
+    try {
+      await expect(planObjective(s.gate, s.key)).rejects.toThrow(
+        "An executor (loop or run) is running for this objective",
+      );
+    } finally {
+      executor.release();
     }
     updateObjective(s.repo, s.key, { requirements: [] });
     await expect(planObjective(s.gate, s.key)).rejects.toThrow(
