@@ -14,6 +14,9 @@ import {
   event,
   item,
   NOW,
+  OBJECTIVE_KEY,
+  objectiveList,
+  objectivePanel,
   panel,
   RUN_ID,
   runList,
@@ -396,14 +399,17 @@ describe("orca sections", () => {
 
   it("lists the runs in the empty state, and says when there are none", () => {
     const text = draw({ focus: "runs", selectedRun: RUN_ID }, runList());
-    expect(text).toContain("Orca runs");
+    expect(text).toContain("Orca objectives");
+    expect(text).toContain("(no objectives · /orca new <idea> starts one)");
+    expect(text).toContain("Legacy runs");
     expect(text).toContain(
       "› Two files  running-recently-observed · Implementation",
     );
     expect(text).toContain("  Other run  complete · Verification");
     expect(draw({}, { runs: [] })).toContain(
-      "(no runs · /orca prepare <description> starts one)",
+      "(no objectives · /orca new <idea> starts one)",
     );
+    expect(draw({}, { runs: [] })).not.toContain("Legacy runs");
     // Unfocused and empty, the lone list still draws its border purple.
     const { theme, fg } = themeWithSpies();
     renderOverview({ runs: [] }, overview, 80, HEIGHT, theme);
@@ -443,7 +449,8 @@ describe("orca sections", () => {
     ).split("\n");
     expect(lines).toHaveLength(10);
     expect(lines.join("\n")).toContain("› Run 14");
-    expect(lines[1]).toContain("… 8 more");
+    // The empty objectives row and the Legacy runs heading come first.
+    expect(lines[1]).toContain("… 11 more");
     expect(lines.at(-1)).toMatch(/^└─+┘$/);
   });
 
@@ -490,9 +497,10 @@ describe("orca sections", () => {
             expect(visibleWidth(line)).toBe(width);
           }
         }
-        for (const line of render(runList(), overview, width, HEIGHT, theme)) {
-          expect(visibleWidth(line)).toBe(width);
-        }
+        for (const listed of [runList(), objectivePanel(), objectiveList()])
+          for (const line of render(listed, overview, width, HEIGHT, theme)) {
+            expect(visibleWidth(line)).toBe(width);
+          }
         for (const line of render(undefined, overview, width, HEIGHT, theme)) {
           expect(visibleWidth(line)).toBe(width);
         }
@@ -513,7 +521,14 @@ describe("orca sections", () => {
       }),
     });
     for (const render of renderers) {
-      for (const over of [panel(), tall, runList(), undefined]) {
+      for (const over of [
+        panel(),
+        tall,
+        runList(),
+        objectivePanel(),
+        objectiveList(),
+        undefined,
+      ]) {
         for (const view of views) {
           const lines = render(over, view, 100, height, theme);
           expect(lines).toHaveLength(height);
@@ -535,5 +550,112 @@ describe("run status", () => {
     const running = state({ status: "running-recently-observed" });
     expect(panelStatus(running, { ...overview, now: 0 }).symbol).toBe("⠋");
     expect(panelStatus(running, { ...overview, now: 250 }).symbol).toBe("⠙");
+  });
+});
+
+describe("objective screens", () => {
+  it("stacks Objective, Phases, Open decisions, and the executor's Agents", () => {
+    const text = draw({}, objectivePanel());
+    const order = [
+      "┌ Objective",
+      "Two files  ·  active",
+      "branch feature/two-files  ·  base main (aaaaaaa)",
+      "worktree /r/orca-two-files",
+      "spend ",
+      "deliverable verified",
+      "executor run R1 running",
+      "runs R1 ⠋ running",
+      "┌ Phases",
+      "┌ Open decisions",
+      "D7  Which format?",
+      "┌ Agents · run R1",
+      "implement  running  3m12s",
+    ].map((part) => text.indexOf(part));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Each phase row form, with its dependencies.
+    expect(text).toMatch(/P1 +✓ done bbbbbbb +Create a/);
+    expect(text).toMatch(
+      /P2 +● implement · review r2 · run R1 +Create b +← P1/,
+    );
+    expect(text).toMatch(/P3 +◌ pending +Create c/);
+    expect(text).toMatch(/P4 +✕ blocked on D7 +Create d/);
+    expect(text).not.toContain("›");
+  });
+
+  it("colors each phase by its state and the state by its own color", () => {
+    const { theme, fg } = themeWithSpies();
+    renderOverview(objectivePanel(), overview, 100, HEIGHT, theme);
+    expect(fg).toHaveBeenCalledWith("success", "✓ done bbbbbbb");
+    expect(fg).toHaveBeenCalledWith(
+      "customMessageLabel",
+      "● implement · review r2 · run R1",
+    );
+    expect(fg).toHaveBeenCalledWith("dim", "◌ pending");
+    expect(fg).toHaveBeenCalledWith("error", "✕ blocked on D7");
+    expect(fg).toHaveBeenCalledWith("customMessageLabel", "active");
+  });
+
+  it("draws the phase cursor, an interrupted executor, no plan, and no executor", () => {
+    expect(
+      draw({ focus: "items", selectedItem: "P2" }, objectivePanel()),
+    ).toMatch(/› P2 +● implement/);
+    const interrupted = draw(
+      {},
+      objectivePanel({
+        executor: {
+          kind: "loop",
+          label: "loop",
+          running: false,
+          agents: "/a",
+        },
+        deliverable: "unverified — P2 (bbbbbbbbbbbb) committed anyway",
+      }),
+    );
+    expect(interrupted).toContain("executor loop interrupted");
+    expect(interrupted).toContain(
+      "deliverable unverified — P2 (bbbbbbbbbbbb) committed anyway",
+    );
+    // A sidecar that says running is stale once nobody runs the executor.
+    expect(interrupted).toContain("stale");
+    const fresh = draw(
+      {},
+      objectivePanel({
+        state: "discussing",
+        planned: false,
+        phases: [],
+        open: [],
+        runs: [],
+        executor: undefined,
+      }),
+    );
+    expect(fresh).toContain("(no plan yet · /orca plan writes one)");
+    expect(fresh).not.toContain("deliverable");
+    expect(fresh).not.toContain("Open decisions");
+    expect(fresh).not.toContain("runs ");
+    expect(fresh).toContain("┌ Agents ");
+  });
+
+  it("lists the objectives under their state, counts the archived, then the legacy runs", () => {
+    const text = draw(
+      { focus: "runs", selectedRun: `objective:${OBJECTIVE_KEY}` },
+      objectiveList(),
+    );
+    const lines = text
+      .split("\n")
+      .map((line) => line.replace(/^│ ?|\s*│$/g, ""));
+    const rows = lines.slice(1, 10);
+    expect(rows).toEqual([
+      "active",
+      "› Two files  feature/two-files · 1/4 phases done",
+      "discussing",
+      "  Retry  feature/retry · no plan",
+      "2 archived · /orca archive --undo restores one",
+      "",
+      "Legacy runs",
+      "  Two files run  ✓ done · verify",
+      "",
+    ]);
+    expect(lines[0]).toContain("Orca objectives");
   });
 });

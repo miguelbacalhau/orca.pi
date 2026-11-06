@@ -310,6 +310,39 @@ const STATE_ORDER: ObjectiveState[] = [
   "idle",
   "landed",
 ];
+/** An objective not archived, with its derived state. */
+export interface ListedObjective {
+  objective: Objective;
+  state: ObjectiveState;
+  records: ObjectiveRecords;
+}
+/**
+ * Every objective not archived whose records read, with its derived state,
+ * grouped by state in the order that wants attention first, newest first
+ * within a state.
+ */
+export async function listedObjectives(
+  exec: Exec,
+  repo: Repository,
+): Promise<ListedObjective[]> {
+  const rows: ListedObjective[] = [];
+  for (const objective of readable(repo)) {
+    if (objective.archive) continue;
+    try {
+      const records = loadRecords(repo, objective.key);
+      rows.push({
+        objective,
+        records,
+        state: await deriveState(exec, repo, records),
+      });
+    } catch {
+      // Records that do not read are not offered.
+    }
+  }
+  return rows.sort(
+    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state),
+  );
+}
 /**
  * The `/orca open` picker's rows: every objective not archived, grouped by
  * state, newest first within a state; the loaded one marked `●`.
@@ -319,20 +352,7 @@ export async function objectiveChoices(
   repo: Repository,
   loaded?: string,
 ): Promise<PickItem[]> {
-  const rows: Array<{ objective: Objective; state: ObjectiveState }> = [];
-  for (const objective of readable(repo)) {
-    if (objective.archive) continue;
-    try {
-      const records = loadRecords(repo, objective.key);
-      rows.push({ objective, state: await deriveState(exec, repo, records) });
-    } catch {
-      // Records that do not read are not offered.
-    }
-  }
-  rows.sort(
-    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state),
-  );
-  return rows.map(({ objective, state }) => ({
+  return (await listedObjectives(exec, repo)).map(({ objective, state }) => ({
     value: objective.key,
     label: `${objective.key === loaded ? "● " : ""}${objective.title}`,
     description: `${state} · ${objective.branch}`,

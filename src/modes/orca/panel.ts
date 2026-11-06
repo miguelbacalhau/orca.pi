@@ -9,7 +9,6 @@ import {
   shape,
   windowed,
 } from "../../core/layout/api.ts";
-import type { PickItem } from "../../core/picker/api.ts";
 import {
   type AgentMetadata,
   addUsage,
@@ -21,12 +20,15 @@ import {
 import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
+  type ObjectiveListing,
+  type ObjectiveState,
   ORCA,
+  type PhaseRow,
   phaseName,
   type RunStatus,
   runStatus,
 } from "../../workflows/orca/api.ts";
-import type { OrcaPanel, RunPanel, RunState } from "./mode.ts";
+import type { ObjectivePanel, OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
 /**
  * Orca's own accent, shared with its chips in the chat, so the mode reads
@@ -39,8 +41,15 @@ function accent(theme: Theme): ThemeColor {
   return themeColor(theme, ACCENT);
 }
 
-/** Which list the cursor is in; `runs` exists only while no run is selected. */
+/**
+ * Which list the cursor is in: a run's work items or an objective's phases,
+ * the agents, or the list of objectives and runs shown while neither is
+ * loaded.
+ */
 export type Focus = "items" | "agents" | "runs";
+
+/** A listing row's value for an objective: its key behind this prefix. */
+export const OBJECTIVE_ROW = "objective:";
 
 /** What the mode, rather than the world, decides about the drawing. */
 export interface PanelView {
@@ -65,7 +74,10 @@ export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
  * forever when the host died. An agent is running only while the run is
  * owned and its owner lock beats; otherwise the same sidecar is stale.
  */
-export function liveness(agent: AgentMetadata, state: RunState): Liveness {
+export function liveness(
+  agent: AgentMetadata,
+  state: Pick<RunState, "status">,
+): Liveness {
   if (agent.status !== "running") return agent.status;
   return state.status === "running-recently-observed" ? "running" : "stale";
 }
@@ -73,7 +85,7 @@ export function liveness(agent: AgentMetadata, state: RunState): Liveness {
 /** Running agents first, then the rest newest first, as `listAgents` orders them. */
 export function orderedAgents(
   agents: readonly AgentMetadata[],
-  state: RunState,
+  state: Pick<RunState, "status">,
 ): AgentMetadata[] {
   return [
     ...agents.filter((agent) => liveness(agent, state) === "running"),
@@ -254,14 +266,16 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
  * either side is counted on a row of its own inside that depth.
  */
 function agentRows(
-  run: RunPanel,
+  listed: readonly AgentMetadata[],
+  state: Pick<RunState, "status">,
   view: PanelView,
   depth: number,
   theme: Theme,
+  empty = "(no agents yet)",
 ): { rows: string[]; selected: number } {
-  const agents = orderedAgents(run.agents, run.state);
+  const agents = orderedAgents(listed, state);
   if (agents.length === 0) {
-    return { rows: [theme.fg("dim", "(no agents yet)")], selected: -1 };
+    return { rows: [theme.fg("dim", empty)], selected: -1 };
   }
   const focused = view.focus === "agents";
   const colors: Record<Liveness, ThemeColor> = {
@@ -273,7 +287,7 @@ function agentRows(
   };
   const all = grid(
     agents.map((agent) => {
-      const live = liveness(agent, run.state);
+      const live = liveness(agent, state);
       const started = Date.parse(agent.startedAt);
       const ended =
         agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
@@ -396,25 +410,278 @@ function transcriptRows(
     .slice(-Math.max(0, depth));
 }
 
-/** The empty state: the runs the picker would offer, with a cursor. */
-function runRows(runs: PickItem[], view: PanelView, theme: Theme): string[] {
-  if (runs.length === 0) {
-    return [
-      theme.fg("dim", "(no runs · /orca prepare <description> starts one)"),
-    ];
+/** The color an objective's derived state is said in. */
+export function stateColor(state: ObjectiveState, theme: Theme): ThemeColor {
+  switch (state) {
+    case "active":
+      return accent(theme);
+    case "blocked":
+      return "error";
+    case "planning":
+    case "discussing":
+      return "warning";
+    case "idle":
+    case "landed":
+      return "success";
+    case "archived":
+    case "abandoned":
+      return "dim";
+    default:
+      return "text";
   }
+}
+
+/** The values the listing's cursor moves over, in order: objectives, then runs. */
+export function listValues(panel: OrcaPanel | undefined): string[] {
+  return [
+    ...(panel?.objectives?.groups ?? []).flatMap((group) =>
+      group.objectives.map((entry) => `${OBJECTIVE_ROW}${entry.key}`),
+    ),
+    ...(panel?.runs ?? []).map((run) => run.value),
+  ];
+}
+
+/** One row of a listing: what it draws, and the value a cursor on it selects. */
+interface ListingRow {
+  text: string;
+  value?: string;
+}
+
+/**
+ * The listing shown while no objective is loaded and no run selected:
+ * objectives under their state's heading, the archived ones counted, then
+ * the legacy runs the run flow left, each a row the cursor can select.
+ */
+function listingRows(
+  panel: OrcaPanel,
+  view: PanelView,
+  theme: Theme,
+): ListingRow[] {
   const focused = view.focus === "runs";
-  return runs.map((run) => {
-    const cursor =
-      focused && run.value === view.selectedRun
-        ? theme.fg(accent(theme), "›")
-        : " ";
-    const description =
-      run.description === undefined
-        ? ""
-        : `  ${theme.fg("muted", run.description)}`;
-    return `${cursor} ${theme.fg("text", run.label)}${description}`;
+  const row = (value: string, label: string, description?: string) => ({
+    value,
+    text: `${focused && value === view.selectedRun ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", label)}${description === undefined ? "" : `  ${theme.fg("muted", description)}`}`,
   });
+  const listing: ObjectiveListing = panel.objectives ?? {
+    groups: [],
+    archived: 0,
+  };
+  const rows: ListingRow[] = [];
+  for (const group of listing.groups) {
+    rows.push({ text: theme.fg(stateColor(group.state, theme), group.state) });
+    for (const entry of group.objectives)
+      rows.push(
+        row(
+          `${OBJECTIVE_ROW}${entry.key}`,
+          entry.title,
+          `${entry.branch} · ${entry.progress}`,
+        ),
+      );
+  }
+  if (listing.archived > 0)
+    rows.push({
+      text: theme.fg(
+        "dim",
+        `${listing.archived} archived · /orca archive --undo restores one`,
+      ),
+    });
+  if (rows.length === 0)
+    rows.push({
+      text: theme.fg("dim", "(no objectives · /orca new <idea> starts one)"),
+    });
+  if (panel.runs.length > 0) {
+    rows.push({ text: "" }, { text: theme.fg("muted", "Legacy runs") });
+    for (const run of panel.runs)
+      rows.push(row(run.value, run.label, run.description));
+  }
+  return rows;
+}
+
+/** The objective's identity, state, branch, spend, deliverable, executor and runs. */
+function objectiveHeader(
+  objective: ObjectivePanel,
+  view: PanelView,
+  theme: Theme,
+): string[] {
+  const shown = objective.view;
+  const dot = theme.fg("dim", "  ·  ");
+  const rows = [
+    [
+      theme.fg("text", shown.title),
+      theme.fg(stateColor(shown.state, theme), shown.state),
+    ].join(dot),
+    [
+      `${theme.fg("muted", "branch")} ${theme.fg(themeColor(theme, GIT_COLOR), shown.branch)}`,
+      `${theme.fg("muted", "base")} ${shown.base}`,
+    ].join(dot),
+    `${theme.fg("muted", "worktree")} ${shown.worktree}`,
+  ];
+  const spent = runTotal(objective.spent, view);
+  rows.push(
+    `${theme.fg("muted", "spend")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
+  );
+  if (shown.planned)
+    rows.push(
+      `${theme.fg("muted", "deliverable")} ${theme.fg(shown.deliverable === "verified" ? "success" : "warning", shown.deliverable)}`,
+    );
+  const executor = shown.executor;
+  if (executor !== undefined)
+    rows.push(
+      `${theme.fg("muted", "executor")} ${theme.fg(executor.running ? accent(theme) : "warning", `${executor.label} ${executor.running ? "running" : "interrupted"}`)}`,
+    );
+  if (shown.runs.length > 0)
+    rows.push(
+      `${theme.fg("muted", "runs")} ${shown.runs.map((run) => `${run.run} ${run.status}`).join(theme.fg("dim", " · "))}`,
+    );
+  return rows;
+}
+
+function phaseColor(row: PhaseRow, theme: Theme): ThemeColor {
+  switch (row.state) {
+    case "done":
+      return "success";
+    case "active":
+      return accent(theme);
+    case "blocked":
+      return "error";
+    default:
+      return "dim";
+  }
+}
+
+/** One row per phase: id, mark, title, dependencies. */
+function phaseRows(
+  objective: ObjectivePanel,
+  view: PanelView,
+  theme: Theme,
+): string[] {
+  const phases = objective.view.phases;
+  if (phases.length === 0)
+    return [
+      theme.fg(
+        "dim",
+        objective.view.planned
+          ? "(no phases)"
+          : "(no plan yet · /orca plan writes one)",
+      ),
+    ];
+  const focused = view.focus === "items";
+  return grid(
+    phases.map((phase) => [
+      `${focused && phase.id === view.selectedItem ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", phase.id)}`,
+      theme.fg(phaseColor(phase, theme), phase.mark),
+      theme.fg("text", phase.title),
+      phase.dependencies.length > 0
+        ? theme.fg("muted", `← ${phase.dependencies.join(",")}`)
+        : "",
+    ]),
+  );
+}
+
+/** Whether `objective`'s executor is running, in the shape agent liveness reads. */
+export function executorState(
+  objective: ObjectivePanel,
+): Pick<RunState, "status"> {
+  return {
+    status: objective.view.executor?.running
+      ? "running-recently-observed"
+      : "interrupted",
+  };
+}
+
+/**
+ * A loaded objective: its header, the phases, the open decisions when there
+ * are any, and the agents of its executor taking the rows that are left.
+ * Exactly `height` rows of `width` columns.
+ */
+function renderObjective(
+  objective: ObjectivePanel,
+  view: PanelView,
+  width: number,
+  height: number,
+  theme: Theme,
+): string[] {
+  const more = (count: number) => theme.fg("dim", `… ${count} more`);
+  const header = objectiveHeader(objective, view, theme);
+  const phases = phaseRows(objective, view, theme);
+  const decisions = objective.view.open.map(
+    (d) => `${theme.fg("warning", d.id)}  ${d.question}`,
+  );
+  // Heights are settled before anything is drawn: the agents keep one row
+  // and the phases one, then the header takes what it needs of the rest,
+  // the open decisions what they need of what is left (at most six rows),
+  // and the phases the remainder.
+  const floor = 3;
+  const phasesFloor = Math.min(phases.length + 2, floor);
+  let headerHeight = Math.min(
+    header.length + 2,
+    Math.max(0, height - phasesFloor - floor),
+  );
+  if (headerHeight < floor) headerHeight = 0;
+  let decisionsHeight =
+    decisions.length === 0
+      ? 0
+      : Math.min(
+          decisions.length + 2,
+          8,
+          Math.max(0, height - headerHeight - phasesFloor - floor),
+        );
+  if (decisionsHeight < floor) decisionsHeight = 0;
+  const phasesHeight = Math.min(
+    phases.length + 2,
+    Math.max(phasesFloor, height - headerHeight - decisionsHeight - floor),
+  );
+  const selectedPhase =
+    view.focus === "items"
+      ? objective.view.phases.findIndex((p) => p.id === view.selectedItem)
+      : -1;
+  const shownPhases = windowed(phases, selectedPhase, phasesHeight - 2, more);
+  const shownDecisions = windowed(decisions, -1, decisionsHeight - 2, more);
+  const agentsHeight = Math.max(
+    floor,
+    height - headerHeight - decisionsHeight - phasesHeight,
+  );
+  const executor = objective.view.executor;
+  const { rows, selected } = agentRows(
+    objective.agents,
+    executorState(objective),
+    view,
+    agentsHeight - 2,
+    theme,
+    executor === undefined ? "(no executor running)" : "(no agents yet)",
+  );
+  return fill(
+    [
+      ...(headerHeight === 0
+        ? []
+        : section("Objective", header, width, theme, { height: headerHeight })),
+      ...section("Phases", shownPhases.rows, width, theme, {
+        accent: accent(theme),
+        focused: view.focus === "items",
+        selected: shownPhases.selected,
+        height: phasesHeight,
+      }),
+      ...(decisionsHeight === 0
+        ? []
+        : section("Open decisions", shownDecisions.rows, width, theme, {
+            height: decisionsHeight,
+          })),
+      ...section(
+        executor === undefined ? "Agents" : `Agents · ${executor.label}`,
+        rows,
+        width,
+        theme,
+        {
+          accent: accent(theme),
+          focused: view.focus === "agents",
+          selected,
+          height: agentsHeight,
+        },
+      ),
+    ],
+    width,
+    height,
+  );
 }
 
 /**
@@ -434,14 +701,17 @@ export function renderOverview(
   [width, height] = shape(width, height);
   if (panel === undefined) return fill(["loading…"], width, height);
   const more = (count: number) => theme.fg("dim", `… ${count} more`);
+  if (panel.objective !== undefined)
+    return renderObjective(panel.objective, view, width, height, theme);
   const run = panel.run;
   if (run === undefined) {
+    const listed = listingRows(panel, view, theme);
     const selected =
       view.focus === "runs"
-        ? panel.runs.findIndex((entry) => entry.value === view.selectedRun)
+        ? listed.findIndex((row) => row.value === view.selectedRun)
         : -1;
     const shown = windowed(
-      runRows(panel.runs, view, theme),
+      listed.map((row) => row.text),
       selected,
       height - 2,
       more,
@@ -449,7 +719,7 @@ export function renderOverview(
     return fill(
       // The list is the screen's only box, so it always wears the accent;
       // focus still decides the cursor and the selected row.
-      section("Orca runs", shown.rows, width, theme, {
+      section("Orca objectives", shown.rows, width, theme, {
         accent: accent(theme),
         focused: true,
         selected: shown.selected,
@@ -482,7 +752,13 @@ export function renderOverview(
   );
   const shownItems = windowed(itemList, selectedItem, itemsHeight - 2, more);
   const agentsHeight = Math.max(floor, height - headerHeight - itemsHeight);
-  const { rows, selected } = agentRows(run, view, agentsHeight - 2, theme);
+  const { rows, selected } = agentRows(
+    run.agents,
+    run.state,
+    view,
+    agentsHeight - 2,
+    theme,
+  );
   return fill(
     [
       ...(headerHeight === 0
@@ -518,9 +794,9 @@ export function renderTranscript(
   theme: Theme,
 ): string[] {
   [width, height] = shape(width, height);
-  const run = panel?.run;
-  if (run === undefined) return fill(["loading…"], width, height);
-  const agent = run.agents.find((entry) => entry.id === view.selectedAgent);
+  const listed = panel?.objective?.agents ?? panel?.run?.agents;
+  if (listed === undefined) return fill(["loading…"], width, height);
+  const agent = listed.find((entry) => entry.id === view.selectedAgent);
   const live = agent !== undefined && view.live?.agent === agent.id;
   return fill(
     section(

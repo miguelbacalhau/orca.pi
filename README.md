@@ -18,7 +18,7 @@ Built and tested against Pi 1.0.3.
 modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the `:` commands the
 extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
 lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
-`g` opens the git view and `o` the Orca run view. When a command asks for a decision, the input
+`g` opens the git view and `o` the Orca view. When a command asks for a decision, the input
 switches to pick mode (labelled PICK): the input holds the question and the choices, `enter` picks and `esc` cancels, and the mode you were in comes back afterwards. A plain question
 is Yes/No. Orca shows the document it asks about (a launch brief, a breakdown, the doctor's
 report) in the chat first and asks Approve/Decline; what came of it is the one line that
@@ -223,15 +223,24 @@ only state that is green; `✕ blocked` and `✕ failed` in red. Phases read `pr
 during `implement`, each as it becomes ready, and a work item waiting for its turn reads
 `pending`. Runs from earlier builds also show a `plan` phase.
 
-The `o` view is a screen in place of the chat showing the selected run live: header, work
-items, and the agents taking the rest. `j`/`k` move the agent cursor and `enter` opens that agent's
-transcript, which follows the cursor: a running agent streams live, drawn like the chat, and
-one that has finished shows the tail of its `.txt`. `e` opens the run's recent events; `esc`
-pops back, then leaves. `i` focuses work items and `enter` switches to an item's worktree, which is
-refused while the run executes in this session; `l`, `a`, and `c` send
-`/orca list`, `archive`, and `config`. The header carries the run's spend and each agent row its own, in the agents
-pane's `↑in ↓out $cost` form. Without a selected run it lists the runs instead, `✕` rows included,
-and it drops back to that list when the selected run is gone or turns unreadable.
+The `o` view is a screen in place of the chat. With an objective loaded it shows it live: a
+header (title, state, branch, spend, deliverable, executor, runs), one row per phase (`✓ done
+<sha>`, `● implement · review r2 · run R1`, `◌ pending`, `✕ blocked on D7`), the open decisions,
+and the agents of the running (or interrupted) loop or run. `i` focuses the phases and `enter`
+switches to a phase's worktree: a running run phase's own `orca-<slug>-P<n>`, else the objective
+worktree. Without one it lists the objectives grouped by state, archived ones counted, then the
+legacy runs; `enter` opens an objective (`/orca open`) or selects a run (`/orca list`). A selected
+legacy run shows as before: header, work items, and the agents taking the rest. `j`/`k` move the
+agent cursor and `enter` opens that agent's transcript, which follows the cursor: a running agent
+streams live, drawn like the chat, and one that has finished shows the tail of its `.txt`. `e`
+opens a legacy run's recent events; `esc` pops back, then leaves. `l`, `a`, and `c` send `/orca
+open`, `archive`, and `config`. Spend is in the agents pane's `↑in ↓out $cost` form.
+
+The footer says what an objective's executor in this session is doing: `⠋ orca P3/6 review`
+for a loop, `⠋ orca run 2/4` for a run, `! orca needs input` while a ruling waits, `■ orca
+stopping` once asked to stop. The chat gets an `ORCA` line for each phase done or blocked, a
+run's fast-forward of the objective branch, and an installed plan; `/orca status` prints the
+digest with each phase's live row and the executor, without a model turn.
 
 **How a run executes.** The spec and its dependency-ordered work items are frozen before
 implementation. The spec carries everything in the brief that binds the work: the brief's

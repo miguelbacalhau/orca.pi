@@ -21,7 +21,18 @@ export {
 /** Every run's projection as the workflow last published it; only the workflow writes it. */
 export const progress = readonly(runProgress);
 export { ORCA } from "./notice.ts";
-export { activeRun, runChoices } from "./selection.ts";
+export type { ObjectiveState } from "./objective.ts";
+export {
+  type ExecutorView,
+  type ObjectiveListing,
+  type ObjectiveRun,
+  type ObjectiveView,
+  objectiveListing,
+  objectiveSignal,
+  objectiveView,
+  type PhaseRow,
+} from "./objective-view.ts";
+export { activeRun, loadedObjective, runChoices } from "./selection.ts";
 export {
   phaseName,
   type RunStatus,

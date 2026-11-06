@@ -1837,5 +1837,26 @@ describe("footer indicator", () => {
     expect(runIndicator(state({ cancellation: "requested" }), 0)).toBe(
       "■ orca cancelling",
     );
+    // An objective's run counts its delivered phases, and says stopping.
+    const building = state({
+      phase: "Implementation",
+      items: [
+        { stage: "succeeded" },
+        { stage: "succeeded" },
+        { stage: "review" },
+        { stage: "pending" },
+      ],
+    });
+    expect(runIndicator(building, 1, { stopping: false })).toBe(
+      "⠙ orca run 2/4",
+    );
+    expect(runIndicator(building, 0, { stopping: true })).toBe(
+      "■ orca stopping",
+    );
+    expect(
+      runIndicator(state({ ...building, cancellation: "cancelling" }), 0, {
+        stopping: false,
+      }),
+    ).toBe("■ orca stopping");
   });
 });

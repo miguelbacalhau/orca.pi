@@ -69,6 +69,7 @@ import {
   parseNew,
 } from "./objective-session.ts";
 import { loadObjective, loadPlan } from "./objective-store.ts";
+import { liveDigest } from "./objective-view.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
@@ -551,10 +552,8 @@ export function createOrcaCommand(
             return;
           }
           const summary = planningSummary(outcome);
-          ctx.ui.notify(
-            summary,
-            outcome.status === "installed" ? "info" : "warning",
-          );
+          // An installed plan has its chat line already.
+          if (outcome.status !== "installed") ctx.ui.notify(summary, "warning");
           await loadContext(
             ctx,
             repo,
@@ -711,8 +710,16 @@ export function createOrcaCommand(
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
           if (key) {
+            // What the disk cannot say: a stop asked of, or a ruling
+            // awaited by, an executor this session runs.
+            const loop = loops.active.get(key);
+            const running = runs.active.get(key);
             ctx.ui.notify(
-              (await objectiveDigest(pi, repo, key)).digest,
+              await liveDigest(pi, repo, key, {
+                stopping:
+                  (loop?.stopping() ?? running?.stopping()) !== undefined,
+                waiting: loop?.waiting() ?? false,
+              }),
               "info",
             );
             return;
@@ -737,207 +744,6 @@ export function createOrcaCommand(
             ].join("\n"),
             "info",
           );
-        },
-      }),
-      prepare: {
-        usage: "<description>",
-        description: "research and interview a new run (the run flow)",
-        run: async (rest, ctx) => {
-          const description = rest.join(" ");
-          if (description === "") throw new UsageError("needs a description");
-          const repo = await getRepo(ctx);
-          const preparation = savePreparation(repo, {
-            title: description,
-            outcome: description,
-            requirements: [{ id: "R1", text: description }],
-            nonGoals: [],
-            direction: [],
-            inputs: [],
-            outputs: [],
-            constraints: [],
-            doubtRule: "prefer-smaller-scope",
-            checkpoint: "straight-through",
-          });
-          selectPreparation(repo, preparation.id);
-          await loadContext(
-            ctx,
-            repo,
-            "New preparation: research this idea, then interview in this conversation.",
-            true,
-            "Interview started",
-          );
-        },
-      },
-      list: {
-        usage: "[id]",
-        description:
-          "pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
-        run: async (rest, ctx) => {
-          if (rest.length > 1) throw new UsageError("takes at most a run id");
-          const repo = await getRepo(ctx);
-          // An explicit id skips the picker: the orca mode's run list sends
-          // one for the row the user chose there.
-          let chosen = rest[0];
-          if (chosen === undefined) {
-            const choices = runChoices(repo, activeRun(repo)?.id, {
-              legacy: true,
-            });
-            if (!choices.length) {
-              ctx.ui.notify(
-                "No runs. Use /orca new <idea> to start an objective, or /orca prepare <description> for a run.",
-                "info",
-              );
-              return;
-            }
-            const picked = await pick(ctx, {
-              title: "Orca runs",
-              options: choices,
-            });
-            if (!picked) return;
-            chosen = picked.value;
-          }
-          if (chosen === LEGACY) {
-            await takeOverLegacyLocks(pi, ctx, repo);
-            refresh(repo);
-            return;
-          }
-          const key = chosen.startsWith(BROKEN)
-            ? chosen.slice(BROKEN.length)
-            : chosen;
-          const entry = runEntries(repo).find(
-            (candidate) =>
-              (candidate.kind === "run"
-                ? candidate.manifest.id
-                : candidate.key) === key,
-          );
-          if (entry?.kind === "broken") {
-            const notice = `Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`;
-            // Only a picked row offers dismissal; a bare id just explains.
-            if (!chosen.startsWith(BROKEN) || entry.owned) {
-              ctx.ui.notify(
-                entry.owned
-                  ? `${notice}. A lock exists for it, so it stays until its owner drains.`
-                  : notice,
-                "warning",
-              );
-              return;
-            }
-            requireUI(ctx);
-            if (
-              !(await approveDocument(
-                pi,
-                ctx,
-                "Dismiss broken Orca run",
-                `${notice}\n\nDismiss it? Nothing is deleted: its records move under \`.orca/pi/broken/${entry.key}/\`:\n\n${entry.paths.map((entry) => `- ${entry}`).join("\n")}`,
-                { recordDecline: true },
-              ))
-            )
-              return;
-            dismissBroken(repo, entry.key);
-            refresh(repo);
-            orcaNotice(
-              pi,
-              `Dismissed ${entry.title} to .orca/pi/broken/${entry.key}/`,
-            );
-            return;
-          }
-          const run = entry?.manifest;
-          if (!run || entry.archived) {
-            ctx.ui.notify(
-              "That run is no longer available. Open /orca list again.",
-              "info",
-            );
-            return;
-          }
-          await ctx.waitForIdle();
-          const manifest = loadManifest(repo, run.id);
-          if (archived(manifest)) {
-            ctx.ui.notify(
-              "That run was archived. Open /orca list again.",
-              "info",
-            );
-            return;
-          }
-          // Selection never moves the session: the run's worktrees are
-          // reached only by explicit navigation.
-          selectRun(repo, manifest.id);
-          refresh(repo);
-          await loadContext(
-            ctx,
-            repo,
-            "Orca run selected. Context only; selection does not authorize execution or continuation.",
-            false,
-            `Run selected · ${manifest.brief.content.title}`,
-          );
-        },
-      },
-      retry: noArgs({
-        usage: "",
-        description: "discuss a specification or planning blocker in chat",
-        run: async (_rest, ctx) => {
-          const repo = await getRepo(ctx);
-          const run = activeRun(repo);
-          if (!run) {
-            ctx.ui.notify(NO_ACTIVE_RUN, "info");
-            return;
-          }
-          const state = view(run);
-          const olderSpecBlock =
-            state.status === "finished" &&
-            (state.outcome as { status?: string } | undefined)?.status ===
-              "blocked" &&
-            state.phase === "Specification";
-          if (
-            (!state.resolutions.length || state.status === "finished") &&
-            !olderSpecBlock
-          ) {
-            ctx.ui.notify(
-              `${statusText(state)} · ${phaseName(state.phase)}. No eligible escalation. ${state.status === "finished" ? "Retry of terminal implementation, integration, or verification outcomes is unsupported; inspect the report." : "Ask for status, cancellation, or continuation of a drained interruption in this conversation."}`,
-              "info",
-            );
-            return;
-          }
-          try {
-            if (state.owned)
-              throw new Error(
-                "Run ownership exists; wait for it to drain before retry discussion.",
-              );
-            if (olderSpecBlock) {
-              // Replay the saved rejected candidate into a pending request,
-              // without a new revision.
-              await controller.start(ctx, repo, run).done;
-            } else await discussResolution(ctx, repo);
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca retry could not start: ${errorMessage(error)}`,
-              "error",
-            );
-          }
-        },
-      }),
-      cancel: noArgs({
-        usage: "",
-        description:
-          "cancel the run this session is executing, or else the selected run",
-        run: async (_rest, ctx) => {
-          const repo = await getRepo(ctx);
-          const executing = [...controller.active.values()];
-          const run =
-            executing.length === 1 ? executing[0].manifest : activeRun(repo);
-          if (!run) {
-            ctx.ui.notify("No run to cancel", "info");
-            return;
-          }
-          requireUI(ctx);
-          if (
-            !(await confirm(
-              ctx,
-              `Cancel Orca run ${run.brief.content.title}?`,
-              "It stops at its next checkpoint and can be continued later.",
-            ))
-          )
-            return;
-          orcaNotice(pi, requestCancellation(run));
         },
       }),
       archive: {
@@ -1085,6 +891,208 @@ export function createOrcaCommand(
             .map((candidate) => ({ value: candidate, label: candidate }));
         },
       },
+      prepare: {
+        usage: "<description>",
+        description: "legacy run flow: research and interview a new run",
+        run: async (rest, ctx) => {
+          const description = rest.join(" ");
+          if (description === "") throw new UsageError("needs a description");
+          const repo = await getRepo(ctx);
+          const preparation = savePreparation(repo, {
+            title: description,
+            outcome: description,
+            requirements: [{ id: "R1", text: description }],
+            nonGoals: [],
+            direction: [],
+            inputs: [],
+            outputs: [],
+            constraints: [],
+            doubtRule: "prefer-smaller-scope",
+            checkpoint: "straight-through",
+          });
+          selectPreparation(repo, preparation.id);
+          await loadContext(
+            ctx,
+            repo,
+            "New preparation: research this idea, then interview in this conversation.",
+            true,
+            "Interview started",
+          );
+        },
+      },
+      list: {
+        usage: "[id]",
+        description:
+          "legacy run flow: pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
+        run: async (rest, ctx) => {
+          if (rest.length > 1) throw new UsageError("takes at most a run id");
+          const repo = await getRepo(ctx);
+          // An explicit id skips the picker: the orca mode's run list sends
+          // one for the row the user chose there.
+          let chosen = rest[0];
+          if (chosen === undefined) {
+            const choices = runChoices(repo, activeRun(repo)?.id, {
+              legacy: true,
+            });
+            if (!choices.length) {
+              ctx.ui.notify(
+                "No runs. Use /orca new <idea> to start an objective, or /orca prepare <description> for a run.",
+                "info",
+              );
+              return;
+            }
+            const picked = await pick(ctx, {
+              title: "Orca runs",
+              options: choices,
+            });
+            if (!picked) return;
+            chosen = picked.value;
+          }
+          if (chosen === LEGACY) {
+            await takeOverLegacyLocks(pi, ctx, repo);
+            refresh(repo);
+            return;
+          }
+          const key = chosen.startsWith(BROKEN)
+            ? chosen.slice(BROKEN.length)
+            : chosen;
+          const entry = runEntries(repo).find(
+            (candidate) =>
+              (candidate.kind === "run"
+                ? candidate.manifest.id
+                : candidate.key) === key,
+          );
+          if (entry?.kind === "broken") {
+            const notice = `Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`;
+            // Only a picked row offers dismissal; a bare id just explains.
+            if (!chosen.startsWith(BROKEN) || entry.owned) {
+              ctx.ui.notify(
+                entry.owned
+                  ? `${notice}. A lock exists for it, so it stays until its owner drains.`
+                  : notice,
+                "warning",
+              );
+              return;
+            }
+            requireUI(ctx);
+            if (
+              !(await approveDocument(
+                pi,
+                ctx,
+                "Dismiss broken Orca run",
+                `${notice}\n\nDismiss it? Nothing is deleted: its records move under \`.orca/pi/broken/${entry.key}/\`:\n\n${entry.paths.map((entry) => `- ${entry}`).join("\n")}`,
+                { recordDecline: true },
+              ))
+            )
+              return;
+            dismissBroken(repo, entry.key);
+            refresh(repo);
+            orcaNotice(
+              pi,
+              `Dismissed ${entry.title} to .orca/pi/broken/${entry.key}/`,
+            );
+            return;
+          }
+          const run = entry?.manifest;
+          if (!run || entry.archived) {
+            ctx.ui.notify(
+              "That run is no longer available. Open /orca list again.",
+              "info",
+            );
+            return;
+          }
+          await ctx.waitForIdle();
+          const manifest = loadManifest(repo, run.id);
+          if (archived(manifest)) {
+            ctx.ui.notify(
+              "That run was archived. Open /orca list again.",
+              "info",
+            );
+            return;
+          }
+          // Selection never moves the session: the run's worktrees are
+          // reached only by explicit navigation.
+          selectRun(repo, manifest.id);
+          refresh(repo);
+          await loadContext(
+            ctx,
+            repo,
+            "Orca run selected. Context only; selection does not authorize execution or continuation.",
+            false,
+            `Run selected · ${manifest.brief.content.title}`,
+          );
+        },
+      },
+      retry: noArgs({
+        usage: "",
+        description:
+          "legacy run flow: discuss a specification or planning blocker in chat",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const run = activeRun(repo);
+          if (!run) {
+            ctx.ui.notify(NO_ACTIVE_RUN, "info");
+            return;
+          }
+          const state = view(run);
+          const olderSpecBlock =
+            state.status === "finished" &&
+            (state.outcome as { status?: string } | undefined)?.status ===
+              "blocked" &&
+            state.phase === "Specification";
+          if (
+            (!state.resolutions.length || state.status === "finished") &&
+            !olderSpecBlock
+          ) {
+            ctx.ui.notify(
+              `${statusText(state)} · ${phaseName(state.phase)}. No eligible escalation. ${state.status === "finished" ? "Retry of terminal implementation, integration, or verification outcomes is unsupported; inspect the report." : "Ask for status, cancellation, or continuation of a drained interruption in this conversation."}`,
+              "info",
+            );
+            return;
+          }
+          try {
+            if (state.owned)
+              throw new Error(
+                "Run ownership exists; wait for it to drain before retry discussion.",
+              );
+            if (olderSpecBlock) {
+              // Replay the saved rejected candidate into a pending request,
+              // without a new revision.
+              await controller.start(ctx, repo, run).done;
+            } else await discussResolution(ctx, repo);
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca retry could not start: ${errorMessage(error)}`,
+              "error",
+            );
+          }
+        },
+      }),
+      cancel: noArgs({
+        usage: "",
+        description:
+          "legacy run flow: cancel the run this session is executing, or else the selected run",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const executing = [...controller.active.values()];
+          const run =
+            executing.length === 1 ? executing[0].manifest : activeRun(repo);
+          if (!run) {
+            ctx.ui.notify("No run to cancel", "info");
+            return;
+          }
+          requireUI(ctx);
+          if (
+            !(await confirm(
+              ctx,
+              `Cancel Orca run ${run.brief.content.title}?`,
+              "It stops at its next checkpoint and can be continued later.",
+            ))
+          )
+            return;
+          orcaNotice(pi, requestCancellation(run));
+        },
+      }),
     },
   });
 }

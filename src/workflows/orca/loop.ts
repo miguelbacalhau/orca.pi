@@ -44,7 +44,7 @@ import {
   validate,
   verificationSchema,
 } from "./contracts.ts";
-import { orcaNotice } from "./notice.ts";
+import { objectiveLines, orcaNotice } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
@@ -81,7 +81,7 @@ import {
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
-import { SPINNER } from "./status.ts";
+import { executorIndicator } from "./status.ts";
 import {
   briefDigest,
   digest,
@@ -1020,6 +1020,8 @@ export interface ActiveLoop {
   /** The phase it works on now. */
   current(): string | undefined;
   stopping(): StopMode | undefined;
+  /** Whether a ruling waits on the user. */
+  waiting(): boolean;
   /** Now: stop at the next checkpoint. After: let the current phase commit. */
   stop(mode: StopMode, until?: string): void;
   done: Promise<LoopOutcome>;
@@ -1197,23 +1199,31 @@ export class LoopExecutor {
       }
     };
     const indicator = setInterval(() => {
-      if (asking) return status("! orca needs input");
-      if (stopping) return status("■ orca stopping");
       const latest = current ? latestAttempt(repo, key, current) : undefined;
-      let stage = "";
+      let stage: string | undefined;
       try {
         stage = latest
-          ? ((
+          ? (
               events(latest).findLast((e) => e.type === "stage")?.data as
                 | { stage: string }
                 | undefined
-            )?.stage ?? "")
-          : "final";
+            )?.stage
+          : undefined;
       } catch {
         /* observer only */
       }
       status(
-        `${SPINNER[frame++ % SPINNER.length]} orca ${current ?? "loop"}/${plan.phases.length}${stage ? ` ${stage}` : ""}`,
+        executorIndicator(
+          {
+            kind: "loop",
+            waiting: asking,
+            stopping: stopping !== undefined,
+            ...(current ? { phase: current } : {}),
+            total: plan.phases.length,
+            ...(stage ? { stage } : {}),
+          },
+          frame++,
+        ),
       );
     }, 250);
     indicator.unref?.();
@@ -1384,7 +1394,7 @@ export class LoopExecutor {
             level = "warning";
             orcaNotice(
               pi,
-              `${phase.id} blocked on ${value.decision} · ${phase.title}${question ? `\n${question}` : ""}`,
+              objectiveLines.phaseBlocked(phase, value.decision, question),
               "warning",
             );
             break;
@@ -1397,7 +1407,7 @@ export class LoopExecutor {
           done.push(phase.id);
           orcaNotice(
             pi,
-            `${phase.id} done · ${value.commit.slice(0, 12)} · ${phase.title}`,
+            objectiveLines.phaseDone(phase, value.commit),
             "success",
           );
           if (until === phase.id || stopping === "after") {
@@ -1440,6 +1450,7 @@ export class LoopExecutor {
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
       stopping: () => stopping,
+      waiting: () => asking,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
           until = phase;

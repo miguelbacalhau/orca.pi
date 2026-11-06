@@ -31,7 +31,13 @@ import { locateRepo } from "../../core/worktree/api.ts";
 import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import {
   activeRun,
+  loadedObjective,
   type Manifest,
+  type ObjectiveListing,
+  type ObjectiveView,
+  objectiveListing,
+  objectiveSignal,
+  objectiveView,
   progress,
   repository,
   runChoices,
@@ -40,7 +46,10 @@ import {
 } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
+  executorState,
   type Focus,
+  listValues,
+  OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
   renderEvents,
@@ -51,9 +60,12 @@ import {
 export { elapsed } from "../../session/agents/api.ts";
 export {
   eventDetail,
+  executorState,
   type Focus,
   type Liveness,
+  listValues,
   liveness,
+  OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
   panelStatus,
@@ -84,10 +96,24 @@ export interface RunPanel {
   agents: AgentMetadata[];
 }
 
+/** The loaded objective: its view, its executor's agents, and everything it spent. */
+export interface ObjectivePanel {
+  view: ObjectiveView;
+  /** The executor's agents, newest first, each naming its transcript file. */
+  agents: AgentMetadata[];
+  /** Every agent the objective ran, whichever stage or executor: its spend. */
+  spent: AgentMetadata[];
+}
+
 /** Everything the panel draws, read in one go when the mode opens or refreshes. */
 export interface OrcaPanel {
+  /** The objective loaded in this session; it takes the screen when there is one. */
+  objective?: ObjectivePanel;
+  /** The run selected through the run flow, while no objective is loaded. */
   run?: RunPanel;
-  /** The selectable runs, drawn instead of a run while none is selected. */
+  /** The objectives, drawn while neither an objective nor a run is up. */
+  objectives?: ObjectiveListing;
+  /** The selectable legacy runs, listed below the objectives. */
   runs: PickItem[];
   /**
    * The session is in a conventional checkout rather than the bare layout,
@@ -112,6 +138,8 @@ export interface OrcaModeHost {
   readTail(file: string, lines: number): Promise<string[]>;
   /** Observes the run states the workflow publishes; returns the unsubscribe. */
   subscribe(listener: (states: RunState[]) => void): () => void;
+  /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
+  subscribeObjectives(listener: () => void): () => void;
   /** The agent's live transcript, while `core/subagents` still holds it. */
   liveAgent(id: string): LiveAgent | undefined;
   /** Observes a session's live agents; returns the unsubscribe. */
@@ -157,6 +185,7 @@ export function installOrcaModeHost(pi: ExtensionAPI): void {
     listAgents: cachedAgents,
     readTail,
     subscribe: (listener) => progress.subscribe(listener),
+    subscribeObjectives: (listener) => objectiveSignal.subscribe(listener),
     liveAgent,
     subscribeLive: subscribeLiveAgents,
     retainLive: retainLiveAgent,
@@ -178,16 +207,16 @@ export function orcaModeHost(): OrcaModeHost {
 }
 
 /**
- * Reads the selected run through the workflow's api: the manifest this
- * session selected, its projection, its base worktree resolved against a
- * freshly refreshed `worktrees` snapshot (a run, possibly another
- * process's, may have created it since anything last looked), and its
- * agent sidecars. Without a selected run it
- * reads the same attention-first list the picker offers. A conventional
- * checkout reads as convertible instead of failing, so the mode can offer
- * the conversion; anywhere else outside the layout throws the reason.
- * Everything here already exists on disk; nothing is written but the
- * session's worktree read model.
+ * Reads what the mode shows through the workflow's api: the loaded
+ * objective's view, its executor's agents and every agent its spend counts;
+ * else the run this session selected, its projection, its base worktree
+ * resolved against a freshly refreshed `worktrees` snapshot (a run, possibly
+ * another process's, may have created it since anything last looked), and
+ * its agent sidecars; else the objectives grouped by state and the legacy
+ * runs the picker offers. A conventional checkout reads as convertible
+ * instead of failing, so the mode can offer the conversion; anywhere else
+ * outside the layout throws the reason. Everything here already exists on
+ * disk; nothing is written but the session's worktree read model.
  */
 export async function readPanel(
   pi: ExtensionAPI,
@@ -198,8 +227,15 @@ export async function readPanel(
     return { runs: [], convertible: true };
   }
   const repo = await repository(pi, ctx.cwd);
+  const key = loadedObjective(repo);
+  if (key !== undefined)
+    return { objective: await readObjective(pi, repo, key), runs: [] };
   const manifest = activeRun(repo);
-  if (manifest === undefined) return { runs: runChoices(repo) };
+  if (manifest === undefined)
+    return {
+      objectives: await objectiveListing(pi, repo),
+      runs: runChoices(repo),
+    };
   const state = view(manifest);
   const run: RunPanel = {
     manifest,
@@ -215,6 +251,30 @@ export async function readPanel(
     }
   }
   return { run, runs: [] };
+}
+
+/**
+ * The loaded objective's view, with its executor's agents (each naming the
+ * file its transcript is in) and every agent its spend counts.
+ */
+async function readObjective(
+  pi: ExtensionAPI,
+  repo: Awaited<ReturnType<typeof repository>>,
+  key: string,
+): Promise<ObjectivePanel> {
+  const shown = await objectiveView(pi, repo, key);
+  const dir = shown.executor?.agents;
+  return {
+    view: shown,
+    agents:
+      dir === undefined
+        ? []
+        : cachedAgents(dir).map((agent) => ({
+            ...agent,
+            outputFile: agent.outputFile ?? path.join(dir, `${agent.id}.txt`),
+          })),
+    spent: shown.spend.flatMap((spend) => cachedAgents(spend)),
+  };
 }
 
 /**
@@ -247,23 +307,27 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 
 /**
  * The `orca` mode: entered with `o` from normal mode, it fills the screen
- * with the selected run: identity and worktree, one row per work item, and
- * the agents taking the rest. Enter on an agent pushes its transcript tail
- * and `e` pushes the run's recent events; Escape pops back, and from the
- * root leaves. The panel is read when the mode opens and on `r`; between
- * reads it follows the `progress` store the workflow publishes. A publish
- * without a selected run, or one that omits it, reads the panel again: the
- * run list refreshes, and a run that is gone or broken drops back to it.
- * An agent `core/subagents` still holds live streams its transcript with
- * pi's chat components as its child writes, and falls back to the `.txt`
- * tail once it is dismissed or evicted, or for one that never was live.
- * Without a selected run it lists the runs instead; in a conventional
- * checkout it sends `/worktree init` and leaves, so the verb's confirm is
- * the offer to convert. Keys that act turn into `/orca …` and `/worktree …`
- * lines sent through the host, and the mode pops back to normal so the
- * command's own dialogs and notifications are visible. It never runs git,
- * reads a directory on a timer, or calls the controller; cancellation stays
- * with the `orca_run` tool in the conversation.
+ * with the loaded objective (header, phases, open decisions, and its
+ * executor's agents), else the run the run flow selected (identity and
+ * worktree, one row per work item, the agents), else the list of
+ * objectives and legacy runs. Enter on an agent pushes its transcript tail;
+ * `e` pushes a run's recent events; Escape pops back, and from the root
+ * leaves. Enter on a phase or item switches to its worktree; on a listed
+ * objective it sends `/orca open <key>`, on a listed run `/orca list <id>`.
+ * The panel is read when the mode opens and on `r`; between reads it
+ * follows the run states the workflow publishes and the objectives signal
+ * the session's tick publishes when what an objective surface reads
+ * changed, on which an objective or the list is read again. A publish that
+ * omits the selected run reads the panel again too: a run that is gone or
+ * broken drops back to the list. An agent `core/subagents` still holds
+ * live streams its transcript with pi's chat components as its child
+ * writes, and falls back to the `.txt` tail once it is dismissed or
+ * evicted, or for one that never was live. In a conventional checkout it
+ * sends `/worktree init` and leaves, so the verb's confirm is the offer to
+ * convert. Keys that act turn into `/orca …` and `/worktree …` lines sent
+ * through the host, and the mode pops back to normal so the command's own
+ * dialogs and notifications are visible. It never runs git, reads a
+ * directory on a timer, or calls an executor.
  */
 export function createOrcaMode(
   getHost: () => OrcaModeHost = orcaModeHost,
@@ -327,19 +391,32 @@ export function createOrcaMode(
     };
   };
 
-  const items = () => panel?.run?.state.items ?? [];
+  /** The rows Enter switches worktrees from: a run's items, an objective's phases. */
+  const items = (): { id: string; worktree: string }[] =>
+    panel?.objective?.view.phases ?? panel?.run?.state.items ?? [];
   const agents = () =>
-    panel?.run === undefined
-      ? []
-      : orderedAgents(panel.run.agents, panel.run.state);
-  const runs = () => panel?.runs ?? [];
-  const agentFile = (run: RunPanel, agent: AgentMetadata): string =>
-    agent.outputFile ?? path.join(run.state.agents, `${agent.id}.txt`);
+    panel?.objective !== undefined
+      ? orderedAgents(panel.objective.agents, executorState(panel.objective))
+      : panel?.run === undefined
+        ? []
+        : orderedAgents(panel.run.agents, panel.run.state);
+  /** The listing's selectable values, while neither an objective nor a run is up. */
+  const runs = () => listValues(panel);
+  /** Whether the screen is the listing rather than an objective or a run. */
+  const listing = () =>
+    panel !== undefined &&
+    panel.objective === undefined &&
+    panel.run === undefined;
+  const agentFile = (agent: AgentMetadata): string | undefined =>
+    agent.outputFile ??
+    (panel?.run === undefined
+      ? undefined
+      : path.join(panel.run.state.agents, `${agent.id}.txt`));
   /** The streaming usage of every running agent the registry still holds. */
   const liveUsage = (): Record<string, TokenUsage> => {
     const host = getHost();
     const usage: Record<string, TokenUsage> = {};
-    for (const agent of panel?.run?.agents ?? []) {
+    for (const agent of panel?.objective?.spent ?? panel?.run?.agents ?? []) {
       if (agent.status !== "running") continue;
       const live = host.liveAgent(agent.id);
       if (live !== undefined) usage[agent.id] = live.transcript.usage;
@@ -362,16 +439,16 @@ export function createOrcaMode(
    * and the read is issued again for the one it is on.
    */
   const loadTail = (mode: ModeContext): void => {
-    const run = panel?.run;
     const agent = agents().find((entry) => entry.id === selectedAgent);
-    if (run === undefined || agent === undefined || !tailOpen) return;
+    const file = agent === undefined ? undefined : agentFile(agent);
+    if (agent === undefined || file === undefined || !tailOpen) return;
     // A live agent's transcript streams; its tail is not read.
     if (live?.agent === agent.id) return;
     if (tailPending) return;
     const { host, isCurrent } = guard();
     tailPending = true;
     host
-      .readTail(agentFile(run, agent), tailLines)
+      .readTail(file, tailLines)
       .then((lines) => {
         if (!isCurrent()) return;
         tailPending = false;
@@ -440,7 +517,7 @@ export function createOrcaMode(
       if (focus === "agents") focus = undefined;
       if (tailOpen) definition.screens.pop(mode);
     }
-    if (!runs().some((run) => run.value === selectedRun)) {
+    if (!runs().includes(selectedRun ?? "")) {
       selectedRun = undefined;
       if (focus === "runs") focus = undefined;
     }
@@ -461,7 +538,9 @@ export function createOrcaMode(
         if (!isCurrent()) return;
         rereading = false;
         if (next.convertible) return;
-        const changed = next.run?.manifest.id !== panel?.run?.manifest.id;
+        const identity = (read: OrcaPanel | undefined) =>
+          read?.objective?.view.key ?? read?.run?.manifest.id;
+        const changed = identity(next) !== identity(panel);
         panel = next;
         if (changed) {
           definition.screens.reset(mode);
@@ -471,8 +550,8 @@ export function createOrcaMode(
           transcript = undefined;
         }
         settle(mode);
-        if (next.run === undefined) {
-          if (selectedRun === undefined) selectedRun = next.runs[0]?.value;
+        if (listing()) {
+          if (selectedRun === undefined) selectedRun = runs()[0];
           focus = selectedRun === undefined ? undefined : "runs";
         } else syncTranscript(mode);
         mode.requestRender();
@@ -483,11 +562,20 @@ export function createOrcaMode(
       });
   };
 
-  /** Follows the workflow's publishes, for this visit. */
+  /**
+   * Follows the workflow's publishes, for this visit: a run's states, and
+   * the signal that what an objective surface reads changed, on which the
+   * listing and an objective are read again.
+   */
   const observe = (mode: ModeContext): void => {
     unsubscribe?.();
     const { host, isCurrent } = guard();
-    unsubscribe = host.subscribe((states) => {
+    const objectives = host.subscribeObjectives(() => {
+      if (!isCurrent() || panel === undefined || panel.run !== undefined)
+        return;
+      reread(mode);
+    });
+    const runs = host.subscribe((states) => {
       if (!isCurrent() || panel === undefined) return;
       const run = panel.run;
       const next =
@@ -506,6 +594,10 @@ export function createOrcaMode(
       syncTranscript(mode);
       mode.requestRender();
     });
+    unsubscribe = () => {
+      objectives();
+      runs();
+    };
   };
 
   /** Reads everything; the store takes over once the panel is up. */
@@ -532,9 +624,9 @@ export function createOrcaMode(
         }
         panel = next;
         settle(mode);
-        if (next.run === undefined) {
-          // The run list is all there is: the cursor starts on its first row.
-          if (selectedRun === undefined) selectedRun = next.runs[0]?.value;
+        if (listing()) {
+          // The list is all there is: the cursor starts on its first row.
+          if (selectedRun === undefined) selectedRun = runs()[0];
           focus = selectedRun === undefined ? undefined : "runs";
         } else loadTail(mode);
         observe(mode);
@@ -583,12 +675,8 @@ export function createOrcaMode(
    */
   const move = (delta: 1 | -1, mode: ModeContext): void => {
     if (panel === undefined) return;
-    if (panel.run === undefined) {
-      const next = step(
-        runs().map((run) => run.value),
-        selectedRun,
-        delta,
-      );
+    if (listing()) {
+      const next = step(runs(), selectedRun, delta);
       if (next === undefined) return;
       focus = "runs";
       selectedRun = next;
@@ -697,11 +785,12 @@ export function createOrcaMode(
         mode.switchTo("normal");
       };
       if (data === "l") {
-        act("/orca list");
+        act("/orca open");
         return;
       }
       if (data === "a") {
-        if (panel?.run !== undefined) act("/orca archive");
+        // The loaded objective, else the selected run: what /orca archive takes.
+        if (panel !== undefined && !listing()) act("/orca archive");
         return;
       }
       if (data === "c") {
@@ -709,10 +798,15 @@ export function createOrcaMode(
         return;
       }
       if (!matchesKey(data, "enter") || panel === undefined) return;
-      if (panel.run === undefined) {
-        // Selecting a run is the same selection `/orca list` makes, id given.
+      if (listing()) {
+        // Loading an objective is `/orca open`'s, and selecting a run
+        // `/orca list`'s, the key or id given.
         if (focus === "runs" && selectedRun !== undefined) {
-          act(`/orca list ${selectedRun}`);
+          act(
+            selectedRun.startsWith(OBJECTIVE_ROW)
+              ? `/orca open ${selectedRun.slice(OBJECTIVE_ROW.length)}`
+              : `/orca list ${selectedRun}`,
+          );
         }
         return;
       }

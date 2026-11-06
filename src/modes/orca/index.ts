@@ -15,7 +15,7 @@ import { createOrcaMode, installOrcaModeHost } from "./mode.ts";
 const ORCA_MODE: unique symbol = Symbol.for("orca.pi/orca-mode");
 type OrcaMode = ModeDefinition & { reset?(): void; [ORCA_MODE]?: true };
 
-/** Registers the Orca run view before the modal substrate installs its editor. */
+/** Registers the Orca view before the modal substrate installs its editor. */
 export default function orcaModeExtension(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     // Found by its marker, not its name: a session that switches to a

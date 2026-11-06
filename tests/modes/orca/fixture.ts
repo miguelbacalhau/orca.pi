@@ -9,7 +9,10 @@ import type {
   RunPanel,
   RunState,
 } from "../../../src/modes/orca/mode.ts";
-import type { Manifest } from "../../../src/workflows/orca/api.ts";
+import type {
+  Manifest,
+  ObjectiveView,
+} from "../../../src/workflows/orca/api.ts";
 
 export const RUN_ID = "two-files-0123456789ab";
 const AGENTS_DIR = `/r/.orca/pi/runs/${RUN_ID}/agents`;
@@ -182,5 +185,121 @@ export const runList = (): OrcaPanel => ({
       label: "Other run",
       description: "complete · Verification",
     },
+  ],
+});
+
+export const OBJECTIVE_KEY = "20261106-120000-two-files";
+const OBJECTIVE_AGENTS = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents`;
+
+/** One phase in each row form: done, active (loop), pending, blocked. */
+export const objectiveView = (
+  over: Partial<ObjectiveView> = {},
+): ObjectiveView => ({
+  key: OBJECTIVE_KEY,
+  slug: "two-files",
+  title: "Two files",
+  state: "active",
+  branch: "feature/two-files",
+  base: "main (aaaaaaa)",
+  worktree: "/r/orca-two-files",
+  deliverable: "verified",
+  planned: true,
+  phases: [
+    {
+      id: "P1",
+      title: "Create a",
+      state: "done",
+      dependencies: [],
+      mark: "✓ done bbbbbbb",
+      worktree: "/r/orca-two-files",
+    },
+    {
+      id: "P2",
+      title: "Create b",
+      state: "active",
+      dependencies: ["P1"],
+      mark: "● implement · review r2 · run R1",
+      worktree: "/r/orca-two-files-P2",
+    },
+    {
+      id: "P3",
+      title: "Create c",
+      state: "pending",
+      dependencies: [],
+      mark: "◌ pending",
+      worktree: "/r/orca-two-files",
+    },
+    {
+      id: "P4",
+      title: "Create d",
+      state: "blocked",
+      dependencies: [],
+      mark: "✕ blocked on D7",
+      worktree: "/r/orca-two-files",
+    },
+  ],
+  open: [{ id: "D7", question: "Which format?" }],
+  runs: [{ run: "R1", id: `${OBJECTIVE_KEY}-R1`, status: "⠋ running" }],
+  executor: {
+    kind: "run",
+    label: "run R1",
+    running: true,
+    agents: OBJECTIVE_AGENTS,
+  },
+  spend: [OBJECTIVE_AGENTS],
+  ...over,
+});
+
+/** The executor's implementer, its transcript file named. */
+export const objectiveAgents = (): AgentMetadata[] => [
+  agent({
+    outputFile: `${OBJECTIVE_AGENTS}/20260901-100000-implement-abc123.txt`,
+  }),
+];
+
+export const objectivePanel = (
+  over: Partial<ObjectiveView> = {},
+): OrcaPanel => ({
+  objective: {
+    view: objectiveView(over),
+    agents: objectiveAgents(),
+    spent: objectiveAgents(),
+  },
+  runs: [],
+});
+
+/** Two objectives in two states, one archived, and a legacy run. */
+export const objectiveList = (): OrcaPanel => ({
+  objectives: {
+    groups: [
+      {
+        state: "active",
+        objectives: [
+          {
+            key: OBJECTIVE_KEY,
+            title: "Two files",
+            branch: "feature/two-files",
+            progress: "1/4 phases done",
+            loaded: false,
+          },
+        ],
+      },
+      {
+        state: "discussing",
+        objectives: [
+          {
+            key: "20261106-130000-retry",
+            title: "Retry",
+            branch: "feature/retry",
+            progress: "no plan",
+            loaded: false,
+          },
+        ],
+      },
+    ],
+    archived: 2,
+  },
+  runs: [
+    { value: RUN_ID, label: "Two files run", description: "✓ done · verify" },
   ],
 });

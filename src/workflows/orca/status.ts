@@ -142,3 +142,47 @@ const PHASES: Record<string, string> = {
 export function phaseName(phase: string): string {
   return PHASES[phase] ?? phase.toLowerCase();
 }
+
+/** What the footer says about an objective's executor running in this session. */
+export type ExecutorIndicator =
+  | {
+      kind: "loop";
+      /** A ruling waits on the user. */
+      waiting?: boolean;
+      stopping?: boolean;
+      /** The phase it works on; none while final acceptance runs. */
+      phase?: string;
+      /** How many phases the plan holds. */
+      total: number;
+      /** The stage the phase is in, as its last stage event named it. */
+      stage?: string;
+    }
+  | {
+      kind: "run";
+      stopping?: boolean;
+      /** Phases delivered so far, of `total` the run builds. */
+      done: number;
+      total: number;
+    };
+
+/**
+ * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
+ * for a loop, `⠋ orca run 2/4` for a run, `! orca needs input` while a
+ * ruling waits, `■ orca stopping` once asked to stop.
+ */
+export function executorIndicator(
+  indicator: ExecutorIndicator,
+  frame: number,
+): string {
+  if (indicator.kind === "loop" && indicator.waiting) {
+    const row = statusRow("needs-input");
+    return `${row.symbol} orca ${row.word}`;
+  }
+  if (indicator.stopping)
+    return `${statusRow("cancelling").symbol} orca stopping`;
+  const spinner = statusRow("running", frame).symbol;
+  if (indicator.kind === "run")
+    return `${spinner} orca run ${indicator.done}/${indicator.total}`;
+  if (indicator.phase === undefined) return `${spinner} orca final acceptance`;
+  return `${spinner} orca ${indicator.phase}/${indicator.total}${indicator.stage ? ` ${indicator.stage}` : ""}`;
+}

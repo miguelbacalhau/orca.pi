@@ -38,6 +38,9 @@ import {
   agent,
   agents,
   NOW,
+  OBJECTIVE_KEY,
+  objectiveList,
+  objectivePanel,
   panel,
   RUN_ID,
   runList,
@@ -202,8 +205,16 @@ function setup(initial: OrcaPanel = panel()) {
       listeners.delete(listener);
     };
   });
+  const objectiveListeners = new Set<() => void>();
+  const subscribeObjectives = vi.fn((listener: () => void) => {
+    objectiveListeners.add(listener);
+    return () => {
+      objectiveListeners.delete(listener);
+    };
+  });
   const live = new FakeLive();
   const liveHost = {
+    subscribeObjectives,
     liveAgent: live.liveAgent,
     subscribeLive: live.subscribeLive,
     retainLive: live.retainLive,
@@ -238,6 +249,9 @@ function setup(initial: OrcaPanel = panel()) {
   const publish = (states: RunState[]) => {
     for (const listener of listeners) listener(states);
   };
+  const signal = () => {
+    for (const listener of objectiveListeners) listener();
+  };
   return {
     def,
     mode,
@@ -245,7 +259,10 @@ function setup(initial: OrcaPanel = panel()) {
     render,
     enter,
     publish,
+    signal,
     listeners,
+    objectiveListeners,
+    subscribeObjectives,
     dispatch,
     readPanel,
     listAgents,
@@ -536,18 +553,18 @@ describe("actions", () => {
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     const empty = setup({ runs: [] });
     await empty.enter();
-    expect(empty.render()).toContain("(no runs · ");
+    expect(empty.render()).toContain("(no objectives · ");
     empty.send("j");
     empty.send("\r");
     expect(empty.render()).not.toContain("›");
     expect(empty.dispatch).not.toHaveBeenCalled();
   });
 
-  it("opens the picker with l and the config with c anywhere, and archives with a only on a run", async () => {
+  it("opens the objective picker with l and the config with c anywhere, and archives with a only on a run or objective", async () => {
     const t = setup();
     await t.enter();
     t.send("l");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/orca list");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/orca open");
     await t.enter();
     t.send("a");
     expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
@@ -560,7 +577,7 @@ describe("actions", () => {
     list.send("a");
     expect(list.dispatch).not.toHaveBeenCalled();
     list.send("l");
-    expect(list.dispatch).toHaveBeenLastCalledWith("/orca list");
+    expect(list.dispatch).toHaveBeenLastCalledWith("/orca open");
     await list.enter();
     list.send("c");
     expect(list.dispatch).toHaveBeenLastCalledWith("/orca config");
@@ -705,7 +722,8 @@ describe("empty state and lifecycle", () => {
   it("lists the runs with the cursor on the first, wrapping with j/k", async () => {
     const t = setup(runList());
     await t.enter();
-    expect(t.render()).toContain("Orca runs");
+    expect(t.render()).toContain("Orca objectives");
+    expect(t.render()).toContain("Legacy runs");
     expect(t.render()).toContain("› Two files");
     t.send("j");
     expect(t.render()).toContain("› Other run");
@@ -756,7 +774,7 @@ describe("empty state and lifecycle", () => {
     t.publish([state({ id: "other-run-0000000000ab" })]);
     await flush();
     expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("Orca runs");
+    expect(t.render()).toContain("Orca objectives");
     expect(t.render()).toContain("› Two files");
   });
 
@@ -821,6 +839,88 @@ describe("empty state and lifecycle", () => {
     t.publish([state({ phase: "Verification" })]);
     expect(t.render()).toBe("loading…");
     expect(before).toContain("running  ·  implement");
+  });
+});
+
+describe("objectives", () => {
+  it("switches to a phase's worktree on Enter: a run phase's own, else the objective's", async () => {
+    const t = setup(objectivePanel());
+    await t.enter();
+    expect(t.render()).toContain("┌ Phases");
+    t.send("i");
+    t.send("j");
+    expect(t.render()).toContain("› P2");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenLastCalledWith(
+      "/worktree switch orca-two-files-P2",
+    );
+    await t.enter();
+    t.send("i");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenLastCalledWith(
+      "/worktree switch orca-two-files",
+    );
+    expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens an executor agent's transcript from its own file, and archives the objective with a", async () => {
+    const t = setup(objectivePanel());
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    expect(t.readTail).toHaveBeenCalledWith(
+      `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.txt`,
+      40,
+    );
+    expect(t.render()).toContain("Transcript · implement");
+    t.def.onEscape?.(t.mode);
+    // The events belong to a run of the run flow only.
+    t.send("e");
+    expect(t.def.screens.depth).toBe(1);
+    t.send("a");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
+  });
+
+  it("reads the objective again on the objectives signal, keeping the cursor", async () => {
+    const t = setup(objectivePanel());
+    await t.enter();
+    t.send("i");
+    t.readPanel.mockResolvedValue(
+      objectivePanel({ state: "blocked", executor: undefined }),
+    );
+    t.signal();
+    t.signal();
+    expect(t.readPanel).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(t.render()).toContain("Two files  ·  blocked");
+    expect(t.render()).toContain("┌ Agents ──");
+    expect(t.render()).toContain("› P1");
+    t.def.onExit?.(t.mode);
+    expect(t.objectiveListeners.size).toBe(0);
+  });
+
+  it("lists the objectives and legacy runs: Enter opens an objective or selects a run", async () => {
+    const t = setup(objectiveList());
+    await t.enter();
+    expect(t.render()).toContain("› Two files  feature/two-files");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca open ${OBJECTIVE_KEY}`);
+    await t.enter();
+    t.send("j");
+    t.send("j");
+    expect(t.render()).toContain("› Two files run");
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca list ${RUN_ID}`);
+    await t.enter();
+    // Nothing to archive from the list.
+    t.send("a");
+    expect(t.dispatch).toHaveBeenCalledTimes(2);
+    // The list follows the objectives signal too.
+    t.readPanel.mockResolvedValue(objectivePanel());
+    t.signal();
+    await flush();
+    expect(t.render()).toContain("┌ Phases");
   });
 });
 

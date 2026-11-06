@@ -334,13 +334,13 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
-          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, run, stop, status, prepare, list, /,
+          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, run, stop, status, archive, init, doctor, config, prepare, list, retry, cancel, help/,
         ),
         "error",
       );
       await h.orca("list", "one two");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-        "list: takes at most a run id\n/orca list [id]  pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
+        "list: takes at most a run id\n/orca list [id]  legacy run flow: pick a run (or take <id>) and load its context; a ✕ row offers dismissal or a lock takeover",
         "error",
       );
       // None of these reach the repository or the conversation.
@@ -363,14 +363,14 @@ describe("Orca commands and conversation tools", () => {
         "run",
         "stop",
         "status",
-        "prepare",
-        "list",
-        "retry",
-        "cancel",
         "archive",
         "init",
         "doctor",
         "config",
+        "prepare",
+        "list",
+        "retry",
+        "cancel",
         "help",
       ]);
       expect((await complete("st"))?.map((item) => item.value)).toEqual([
@@ -417,14 +417,14 @@ describe("Orca commands and conversation tools", () => {
         "run",
         "stop",
         "status",
-        "prepare",
-        "list",
-        "retry",
-        "cancel",
         "archive",
         "init",
         "doctor",
         "config",
+        "prepare",
+        "list",
+        "retry",
+        "cancel",
         "help",
       ]);
       expect(table?.leadingArgument).toBeUndefined();
@@ -2198,6 +2198,18 @@ describe("Orca objectives", () => {
       });
       expect(planned.plan).toBeUndefined();
       expect(planned.digest).toContain("Phases: 0/2 done");
+      // An installed plan says so in the chat, with its phases.
+      expect(h.appendEntry).toHaveBeenCalledWith("orca:notice", {
+        level: "success",
+        text: "Plan 2 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
+      });
+      expect(
+        h.appendEntry.mock.calls.filter(
+          ([type, value]) =>
+            type === "orca:notice" &&
+            String((value as { text: string }).text).startsWith("Plan 1"),
+        ),
+      ).toEqual([]);
       await expect(
         h.call("orca_plan", { objective: "20261106-120000-other" }),
       ).rejects.toThrow("not the one loaded");

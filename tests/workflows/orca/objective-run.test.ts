@@ -30,6 +30,7 @@ import {
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { objectiveView } from "../../../src/workflows/orca/objective-view.ts";
 import {
   runSnapshot,
   snapshotSpec,
@@ -474,7 +475,25 @@ describe("RunExecutor", () => {
     expect(
       events(manifest.directory).some((e) => e.type === "objective-drained"),
     ).toBe(true);
-    expect(s.notices().at(-1)).toMatch(/Run R1 ended[\s\S]*P1 done · P2 done/);
+    // The o view lists the drained run, every phase done in the objective
+    // worktree, and no executor.
+    const shown = await objectiveView(exec, s.repo, s.key);
+    expect(shown.runs).toEqual([
+      { run: "R1", id: `${s.key}-R1`, status: "drained" },
+    ]);
+    expect(shown.executor).toBeUndefined();
+    expect(shown.phases.map((p) => [p.id, p.mark, p.worktree])).toEqual([
+      ["P1", `✓ done ${s.state("P1")?.commit?.slice(0, 7)}`, s.worktree],
+      ["P2", `✓ done ${s.state("P2")?.commit?.slice(0, 7)}`, s.worktree],
+    ]);
+    // Each phase done, then the fast-forward, then the run's summary.
+    const tip = s.tip();
+    expect(s.notices().slice(-4)).toEqual([
+      `P1 done · ${s.state("P1")?.commit?.slice(0, 12)} · Create a`,
+      `P2 done · ${s.state("P2")?.commit?.slice(0, 12)} · Create b`,
+      `feature/two-files fast-forwarded · ${base.slice(0, 12)}..${tip.slice(0, 12)} · run R1`,
+      expect.stringMatching(/^Run R1 ended[\s\S]*P1 done · P2 done/),
+    ]);
     // The lock is free again: the loop may start.
     const lock = acquireOwnership(executorLock(s.repo, s.key));
     lock.release();
@@ -543,6 +562,11 @@ describe("RunExecutor", () => {
     expect(s.state("P1")?.state).toBe("done");
     expect(s.state("P2")).toMatchObject({ state: "blocked", blockedOn: "D2" });
     expect(s.state("P3")?.state).toBe("pending");
+    expect(s.notices()).toContainEqual(
+      expect.stringMatching(
+        /^P2 blocked on D2 · Create b\nP2 is blocked: Contract amendment/,
+      ),
+    );
     const d2 = loadDecisions(s.repo, s.key).find((d) => d.id === "D2");
     expect(d2).toMatchObject({
       state: "open",
@@ -684,6 +708,26 @@ describe("RunExecutor", () => {
     expect(s.tip()).toBe(base);
     expect(interruptedRun(loadPlan(s.repo, s.key))).toBe(`${s.key}-R1`);
     expect(s.state("P1")?.state).toBe("active");
+    // The o view shows the interrupted run: its phases, its agents, and the
+    // phase worktree Enter switches to.
+    const interrupted = await objectiveView(exec, s.repo, s.key);
+    expect(interrupted.executor).toEqual({
+      kind: "run",
+      label: "run R1",
+      running: false,
+      agents: path.join(s.repo.storage, "runs", `${s.key}-R1`, "agents"),
+    });
+    expect(interrupted.state).toBe("active");
+    const p2 = interrupted.phases.find((p) => p.id === "P2");
+    expect(p2?.mark).toMatch(/^● interrupted( · review r\d)? · run R1$/);
+    expect(p2?.worktree).toBe(path.join(s.repo.root, "orca-two-files-P2"));
+    expect(interrupted.runs).toEqual([
+      {
+        run: "R1",
+        id: `${s.key}-R1`,
+        status: expect.not.stringMatching(/drained/),
+      },
+    ]);
     // Named phases wait for the interrupted run.
     await expect(
       s.executor().start(s.ctx, s.repo, s.key, { phases: ["P2"] }),

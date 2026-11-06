@@ -59,7 +59,7 @@ import {
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
 import { askStopMode, LoopExecutor, notRunning } from "./loop.ts";
-import { ORCA, ORCA_NOTICE } from "./notice.ts";
+import { ORCA, ORCA_NOTICE, objectiveLines, orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import { objectiveKeySchema, phaseId } from "./objective.ts";
 import { planningSummary, planObjective } from "./objective-planning.ts";
@@ -93,6 +93,7 @@ import {
   readSection,
   writeObjective,
 } from "./objective-tools.ts";
+import { refreshObjectives, resetObjectives } from "./objective-view.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import { pendingResolutions } from "./resolution.ts";
 import { validateModels, worktreeName } from "./runtime.ts";
@@ -516,14 +517,17 @@ export default function orcaExtension(
     scopes: researchScopes,
     signal,
   });
-  /** The planning gate for objective `key`, approved in this session's UI. */
-  const plan = (
+  /**
+   * The planning gate for objective `key`, approved in this session's UI;
+   * an installed plan earns its chat line, whichever entry ran the gate.
+   */
+  const plan = async (
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
     signal?: AbortSignal,
-  ) =>
-    planObjective(
+  ) => {
+    const outcome = await planObjective(
       {
         ...snapshotAgent(ctx, repo, signal),
         approve: (title, document) =>
@@ -535,6 +539,22 @@ export default function orcaExtension(
       },
       key,
     );
+    if (outcome.status === "installed")
+      try {
+        orcaNotice(
+          pi,
+          objectiveLines.planInstalled(
+            loadObjective(repo, key).title,
+            outcome.proposal,
+            outcome.plan?.phases ?? [],
+          ),
+          "success",
+        );
+      } catch {
+        /* observer only */
+      }
+    return outcome;
+  };
   const discussResolution = (ctx: ExtensionContext, repo: Repository) =>
     loadContext(
       ctx,
@@ -591,7 +611,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "orca",
     description:
-      "Orca: :orca [new|open|plan|loop|run|stop|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
+      "Orca: :orca [new|open|plan|loop|run|stop|status|archive|init|doctor|config|prepare|list|retry|cancel] …",
     verbs: { names: orca.verbs },
   });
   pi.registerTool({
@@ -1328,6 +1348,7 @@ export default function orcaExtension(
     clearSelection();
     published = undefined;
     progress.set([]);
+    resetObjectives();
     ctx.ui.setStatus("orca", undefined);
     try {
       const repo = await getRepo(ctx);
@@ -1335,6 +1356,7 @@ export default function orcaExtension(
       const tick = () => {
         try {
           refresh(repo);
+          refreshObjectives(repo, loadedObjective(repo));
           controller.settleIndicator();
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;

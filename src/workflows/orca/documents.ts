@@ -233,6 +233,8 @@ export interface DigestSources {
 export function renderDigest(
   { objective, decisions, plan, proposal }: DigestSources,
   state: ObjectiveState,
+  /** Live phase marks by id, in place of the recorded ones. */
+  marks?: ReadonlyMap<string, string>,
 ): string {
   const count = (n: number, noun: string) =>
     `${n} ${noun}${n === 1 ? "" : "s"}`;
@@ -251,7 +253,9 @@ export function renderDigest(
     plan
       ? `Phases: ${done}/${phases.length} done`
       : "Phases: no plan installed",
-    ...phases.map((p) => `  ${p.id} ${p.title} · ${phaseMark(p)}`),
+    ...phases.map(
+      (p) => `  ${p.id} ${p.title} · ${marks?.get(p.id) ?? phaseMark(p)}`,
+    ),
     ...(proposal !== undefined
       ? [
           `Proposed plan ${proposal} not approved (declined or interrupted); /orca plan plans again`,

@@ -71,7 +71,13 @@ import {
 import { runSnapshot, snapshotSpec } from "./run-snapshot.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
-import { noticeLevel, phaseName, runStatus, statusRow } from "./status.ts";
+import {
+  executorIndicator,
+  noticeLevel,
+  phaseName,
+  runStatus,
+  statusRow,
+} from "./status.ts";
 import {
   acquireRunOwner,
   archived,
@@ -179,11 +185,29 @@ export function runUsage(manifest: Manifest): UsageSummary {
 export function renderRunReport(manifest: Manifest, report: Report): string {
   return renderReport(report, runUsage(manifest));
 }
-/** The footer's short indicator for the run this session is executing. */
+/**
+ * The footer's short indicator for the run this session is executing. An
+ * objective's run says how many of its phases are delivered, and
+ * `stopping` once asked to stop, now or after the phases in flight.
+ */
 export function runIndicator(
   state: ReturnType<typeof view>,
   frame: number,
+  objective?: { stopping: boolean },
 ): string {
+  if (objective)
+    return executorIndicator(
+      {
+        kind: "run",
+        stopping:
+          objective.stopping ||
+          state.cancellation === "cancelling" ||
+          state.cancellation === "requested",
+        done: state.items.filter((item) => item.stage === "succeeded").length,
+        total: state.items.length,
+      },
+      frame,
+    );
   const row = state.resolutions.length
     ? statusRow("needs-input")
     : state.cancellation === "cancelling" || state.cancellation === "requested"
@@ -1249,7 +1273,14 @@ export class OrcaController {
       // The footer spinner only: `progress` has one publisher, the
       // workflow's refresh, which publishes when what it shows changes.
       try {
-        ctx.ui.setStatus("orca", runIndicator(view(manifest), frame++));
+        ctx.ui.setStatus(
+          "orca",
+          runIndicator(
+            view(manifest),
+            frame++,
+            manifest.objective ? { stopping: schedulingStopped } : undefined,
+          ),
+        );
       } catch {
         /* UI observers cannot alter durable execution */
       }

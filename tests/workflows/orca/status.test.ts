@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  executorIndicator,
   indicatorColor,
   noticeLevel,
   phaseName,
@@ -107,5 +108,46 @@ describe("phase names", () => {
         "Setup",
       ].map(phaseName),
     ).toEqual(["preflight", "spec", "plan", "implement", "verify", "setup"]);
+  });
+});
+
+describe("executor indicator", () => {
+  it("says a loop's phase, its count and stage, a ruling awaited, and a stop", () => {
+    expect(
+      executorIndicator(
+        { kind: "loop", phase: "P3", total: 6, stage: "review" },
+        0,
+      ),
+    ).toBe("⠋ orca P3/6 review");
+    expect(executorIndicator({ kind: "loop", phase: "P1", total: 2 }, 1)).toBe(
+      "⠙ orca P1/2",
+    );
+    expect(executorIndicator({ kind: "loop", total: 2 }, 0)).toBe(
+      "⠋ orca final acceptance",
+    );
+    expect(
+      executorIndicator(
+        { kind: "loop", phase: "P3", total: 6, waiting: true, stopping: true },
+        0,
+      ),
+    ).toBe("! orca needs input");
+    expect(
+      executorIndicator(
+        { kind: "loop", phase: "P3", total: 6, stopping: true },
+        0,
+      ),
+    ).toBe("■ orca stopping");
+  });
+  it("says a run's delivered phases of its total, and a stop", () => {
+    expect(executorIndicator({ kind: "run", done: 2, total: 4 }, 0)).toBe(
+      "⠋ orca run 2/4",
+    );
+    expect(
+      executorIndicator({ kind: "run", done: 2, total: 4, stopping: true }, 0),
+    ).toBe("■ orca stopping");
+    // Each wears its status table color in the footer.
+    expect(indicatorColor("⠋ orca run 2/4")).toBe("accent");
+    expect(indicatorColor("■ orca stopping")).toBe("warning");
+    expect(indicatorColor("! orca needs input")).toBe("warning");
   });
 });

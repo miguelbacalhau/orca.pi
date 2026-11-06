@@ -25,7 +25,7 @@ import {
   reportSchema,
 } from "./controller.ts";
 import { loopOptions, phaseReport } from "./loop.ts";
-import { orcaNotice } from "./notice.ts";
+import { objectiveLines, orcaNotice } from "./notice.ts";
 import {
   degrade,
   type Executor,
@@ -194,6 +194,18 @@ export function nextRunNumber(repo: Repository, key: string): number {
         .filter((n) => Number.isInteger(n) && n > 0)
     : [];
   return Math.max(0, ...numbers) + 1;
+}
+
+/** The ids of objective `key`'s runs, `<key>-R<n>`, oldest first. */
+export function objectiveRunIds(repo: Repository, key: string): string[] {
+  const runs = path.join(repo.storage, "runs");
+  const prefix = `${key}-R`;
+  return (fs.existsSync(runs) ? fs.readdirSync(runs) : [])
+    .filter((name) => /^[1-9][0-9]*$/.test(name.slice(prefix.length)))
+    .filter((name) => name.startsWith(prefix))
+    .sort(
+      (a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)),
+    );
 }
 
 /** The checks a run gates on, or why there are none to gate on. */
@@ -653,6 +665,7 @@ export class RunExecutor {
                   : "Built",
             refresh: () => this.deps.refresh?.(ctx),
           });
+          announceDrain(pi, repo, key, run, drained);
           outcome = summary(run, drained);
         } else
           outcome = {
@@ -733,6 +746,58 @@ async function confirmRun(
   message: string,
 ): Promise<boolean> {
   return confirm(ctx, title, message);
+}
+
+/**
+ * The chat lines a drain earns before its summary: each phase it settled
+ * done or blocked, and the fast-forward of the objective's branch.
+ */
+function announceDrain(
+  pi: ExtensionAPI,
+  repo: Repository,
+  key: string,
+  manifest: Manifest,
+  drained: Drained,
+): void {
+  try {
+    const records = loadRecords(repo, key);
+    const phases = records.plan?.phases ?? [];
+    for (const id of drained.done) {
+      const phase = phases.find((p) => p.id === id);
+      if (phase?.commit)
+        orcaNotice(
+          pi,
+          objectiveLines.phaseDone(phase, phase.commit),
+          "success",
+        );
+    }
+    for (const { id, decision } of drained.blocked) {
+      const phase = phases.find((p) => p.id === id);
+      if (phase)
+        orcaNotice(
+          pi,
+          objectiveLines.phaseBlocked(
+            phase,
+            decision,
+            records.decisions.find((d) => d.id === decision)?.question,
+          ),
+          "warning",
+        );
+    }
+    if (drained.to !== drained.from)
+      orcaNotice(
+        pi,
+        objectiveLines.fastForwarded(
+          records.objective.branch,
+          drained.from,
+          drained.to,
+          manifest.objective?.run ?? manifest.id,
+        ),
+        "success",
+      );
+  } catch {
+    /* observer only */
+  }
 }
 
 /** The notice and outcome of a drained run. */
