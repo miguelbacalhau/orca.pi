@@ -93,8 +93,9 @@ with `/worktree` and `/pr`.
   background, and its records under `<root>/.orca/pi/objectives/<key>/`. It researches the idea
   in an isolated snapshot of the base and discusses it in the main conversation, writing the
   outcome, requirements, non-goals, constraints, direction and one decision per question as it
-  goes. When you say go and no decision is open, it plans (below). Building objectives comes in
-  a later release; until then runs keep their own entry point below.
+  goes. When you say go and no decision is open, it plans (below), and once a plan is
+  installed the loop builds it. Parallel runs over objectives come in a later release; until
+  then runs keep their own entry point below.
 - `/orca open [<slug>]` loads an objective into this session (a picker without a slug) and
   prints its digest. Starting Pi, or switching, into `orca-<slug>` loads it by itself. `/orca
   status` prints the loaded objective's state, phases and open decisions without a model turn.
@@ -109,6 +110,24 @@ with `/worktree` and `/pr`.
   review's findings, in a dialog: approving installs it as `plan.json` (`phases.md`); declining
   keeps the proposal and the objective lists as `planning` until you plan again. It refuses
   while a decision is open or a phase is active.
+- `/orca loop [--until P<n>] [<instructions>]` (or saying go on a planned objective) builds the
+  pending phases one after another in file order, inside the objective worktree, one commit per
+  phase on `feature/<slug>`: the item planner, the implementer, the phase's acceptance plus
+  every `phase` check of `.orca/checks.json` (it refuses without the file; run `/orca doctor`),
+  an independent review and repair rounds, then a commit of exactly the reviewed tree. Where a
+  run would stop the phase (a disputed finding, a check failing again, repair rounds spent, a
+  fix that belongs in the plan) you rule in a pick: one more repair round, decline the finding
+  with a reason the next review weighs, commit anyway (the deliverable becomes unverified), or
+  block (an open decision is written, the phase is `blocked`, the loop stops). Every ruling is
+  recorded as a decision. It stops after `--until`'s phase, when a phase blocks, or when none
+  is left, and then runs final acceptance (the `verify` row and the `final` checks). Each
+  phase's line lands in `report.md`. Checkpoints live under the objective's `loop/P<n>/`, so an
+  interrupted phase resumes from its last completed step, revalidating a dirty tree an
+  interrupted implementation left. With instructions, the conversation first writes one ad-hoc
+  phase (title, goal, 1–3 acceptance commands), validated against the plan, and runs it first
+  without the planner.
+- `/orca stop` asks whether to stop the loop now (at its next checkpoint; the phase stays
+  active and the next `/orca loop` resumes it) or after the current phase commits.
 - `/orca prepare <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation for a run: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base

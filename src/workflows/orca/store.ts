@@ -304,7 +304,8 @@ const payloadSchemas: Record<string, TSchema> = {
   committed: Type.Object({ key: string, commit: string, tree: string }),
   review: Type.Object({
     key: string,
-    round: Type.Integer({ minimum: 0, maximum: 2 }),
+    // A loop's rulings may take an item past the run's repair rounds.
+    round: Type.Integer({ minimum: 0 }),
     tree: string,
     bytes: string,
     message: string,
@@ -316,6 +317,21 @@ const payloadSchemas: Record<string, TSchema> = {
     // Absent in journals written before repairs could decline findings.
     declines: Type.Optional(Type.Array(declineSchema)),
   }),
+  // The user's ruling at a loop phase's stop point (`ReviewPolicy`).
+  ruling: Type.Object({
+    key: string,
+    stop: string,
+    round: Type.Integer({ minimum: 0 }),
+    kind: string,
+    ruling: Type.Union([
+      Type.Literal("continue"),
+      Type.Literal("decline"),
+      Type.Literal("commit"),
+    ]),
+    declines: Type.Optional(Type.Array(declineSchema)),
+  }),
+  // A loop phase resumed over an interrupted implementation's dirty tree.
+  revalidated: Type.Object({ key: string }),
   "review-accepted": Type.Object({
     key: string,
     tree: string,

@@ -40,6 +40,7 @@ import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
   type Brief,
   type Command,
+  commandSchema,
   contentSchema,
   identifier,
   optionsSchema,
@@ -57,9 +58,10 @@ import {
 } from "./controller.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
+import { askStopMode, LoopExecutor, notRunning } from "./loop.ts";
 import { ORCA, ORCA_NOTICE } from "./notice.ts";
 import type { Objective } from "./objective.ts";
-import { objectiveKeySchema } from "./objective.ts";
+import { objectiveKeySchema, phaseId } from "./objective.ts";
 import { planningSummary, planObjective } from "./objective-planning.ts";
 import {
   investigateObjective,
@@ -74,6 +76,7 @@ import {
 import {
   loadInvestigations,
   loadObjective,
+  loadPlan,
   loadResearch,
   provisioningOutcome,
 } from "./objective-store.ts";
@@ -269,6 +272,21 @@ export default function orcaExtension(
     onResolution: (ctx, repo, manifest) => {
       if (activeRun(repo)?.id === manifest.id)
         void discussResolution(ctx, repo);
+    },
+  });
+  const loops = new LoopExecutor(pi, {
+    ...(deps.agent ? { agent: deps.agent } : {}),
+    // The ended loop's state rides along with the next message.
+    onEnd: (ctx, repo, key, outcome) => {
+      if (loadedObjective(repo) === key)
+        void loadContext(
+          ctx,
+          repo,
+          `The loop stopped: ${outcome.reason}`,
+          false,
+          `Loop stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
+          "objective",
+        );
     },
   });
   const researchScopes = new Set<ExecutionScope>();
@@ -529,6 +547,7 @@ export default function orcaExtension(
     discussResolution,
     provision,
     plan: (ctx, repo, key) => plan(ctx, repo, key),
+    loops,
     doctor: (ctx, mode) =>
       runDoctor(
         ctx,
@@ -549,7 +568,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "orca",
     description:
-      "Orca: :orca [new|open|plan|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
+      "Orca: :orca [new|open|plan|loop|stop|status|prepare|list|retry|cancel|archive|init|doctor|config] …",
     verbs: { names: orca.verbs },
   });
   pi.registerTool({
@@ -1099,6 +1118,104 @@ export default function orcaExtension(
       );
     },
   });
+  pi.registerTool({
+    name: "orca_loop",
+    label: "Build Orca objective",
+    ...toolPresentation("Orca loop"),
+    description:
+      "Start the loop on the loaded objective: its pending phases, one after another in file order, in the objective worktree, one commit each on its branch; an interrupted (active) phase resumes first. Stops when none is left, after `until` (a phase id), when a phase blocks, or when stopped. Stop points (a disputed finding, a check failing again, repair rounds spent, a fix that belongs in the plan) are put to the user in pick mode. With `phase` (title, goal, 1–3 acceptance commands), first adds that ad-hoc phase, validated but not confirmed, and runs it without the planner. Refuses without .orca/checks.json, while a decision is open, or while another executor runs. Call it when the user says go on a ready objective, or to resume an active one. Pass `objective`, the loaded objective's key.",
+    parameters: Type.Object(
+      {
+        objective: objectiveKeySchema,
+        until: Type.Optional(phaseId),
+        phase: Type.Optional(
+          Type.Object(
+            {
+              title: Type.String({ minLength: 1 }),
+              goal: Type.String({ minLength: 1 }),
+              acceptance: Type.Array(commandSchema, {
+                minItems: 1,
+                maxItems: 3,
+              }),
+            },
+            { additionalProperties: false },
+          ),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      requireUI(ctx);
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const key = requireObjective(repo, params.objective);
+      const loop = await loops.start(ctx, repo, key, {
+        ...(params.until ? { until: params.until } : {}),
+        ...(params.phase ? { adHoc: params.phase } : {}),
+      });
+      return result(
+        {
+          objective: key,
+          status: "started",
+          phases: loop.phases,
+          adHoc: loop.adHoc?.id ?? null,
+        },
+        `Orca loop started · ${loop.phases.join(", ") || "final acceptance"}`,
+      );
+    },
+  });
+  pi.registerTool({
+    name: "orca_stop",
+    label: "Stop Orca loop",
+    ...toolPresentation("Stop Orca loop"),
+    description:
+      "Stop the loaded objective's running loop. `mode`: `after` lets the current phase commit, then stops (with `after: P<n>`, stops once that later phase is done instead); `now` stops at the next checkpoint, leaving the phase active for the next loop to resume. Without `mode` the user is asked. Pass `objective`, the loaded objective's key.",
+    parameters: Type.Object(
+      {
+        objective: objectiveKeySchema,
+        mode: Type.Optional(
+          Type.Union([Type.Literal("now"), Type.Literal("after")]),
+        ),
+        after: Type.Optional(phaseId),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      const repo = await getRepo(ctx);
+      const key = requireObjective(repo, params.objective);
+      const loop = loops.active.get(key);
+      if (!loop) {
+        const message = notRunning(loadPlan(repo, key));
+        return result(
+          { objective: key, status: "not-running", message },
+          message,
+        );
+      }
+      let mode = params.mode ?? (params.after ? "after" : undefined);
+      if (!mode) {
+        requireUI(ctx);
+        mode = await askStopMode(ctx, loop);
+      }
+      if (!mode)
+        return result(
+          { objective: key, status: "running" },
+          "Loop keeps running",
+        );
+      loop.stop(mode, params.after);
+      return result(
+        {
+          objective: key,
+          status: "stopping",
+          mode,
+          ...(params.after ? { after: params.after } : {}),
+        },
+        mode === "now"
+          ? "Loop stopping at its next checkpoint"
+          : `Loop stops after ${params.after ?? loop.current() ?? "the current phase"}`,
+      );
+    },
+  });
   pi.on("session_start", async (_event, ctx) => {
     if (refreshTimer) clearInterval(refreshTimer);
     currentRepo = undefined;
@@ -1151,7 +1268,7 @@ export default function orcaExtension(
   const stop = async () => {
     if (refreshTimer) clearInterval(refreshTimer);
     for (const scope of researchScopes) scope.cancel();
-    await controller.stopAll();
+    await Promise.all([controller.stopAll(), loops.stopAll()]);
     await Promise.all([...researchScopes].map((scope) => scope.drain()));
   };
   // A run executes inside this session instance, so a switch, fork, /new or
@@ -1159,12 +1276,15 @@ export default function orcaExtension(
   // quitting cannot be refused and still cancel and drain in shutdown.
   const guard = (_event: unknown, ctx: ExtensionContext) => {
     const running = [...controller.active.values()];
-    if (!running.length) return;
+    const building = [...loops.active.values()];
+    if (!running.length && !building.length) return;
     const titles = running
       .map((run) => run.manifest.brief.content.title)
       .join(", ");
     ctx.ui.notify(
-      `Orca run ${titles} is executing here. Wait for it, or stop it with /orca cancel.`,
+      running.length
+        ? `Orca run ${titles} is executing here. Wait for it, or stop it with /orca cancel.`
+        : `Orca's loop on ${building.map((loop) => loop.title).join(", ")} is running here. Wait for it, or stop it with /orca stop.`,
       "warning",
     );
     return { cancel: true };

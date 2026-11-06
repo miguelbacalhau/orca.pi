@@ -427,6 +427,11 @@ export const journalPayloads = {
     { executor: executorSchema, reason: text },
     { additionalProperties: false },
   ),
+  /** The loop's final acceptance on `commit`, once the last phase was done. */
+  "final-acceptance": Type.Object(
+    { commit: sha, passed: Type.Boolean() },
+    { additionalProperties: false },
+  ),
   "fast-forwarded": Type.Object(
     { run: identifier, from: sha, to: sha },
     { additionalProperties: false },

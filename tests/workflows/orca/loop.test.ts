@@ -1,0 +1,811 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Static, TSchema } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import { checksFile } from "../../../src/workflows/orca/checks.ts";
+import type { Finding } from "../../../src/workflows/orca/contracts.ts";
+import {
+  type ActiveLoop,
+  executorLock,
+  LoopExecutor,
+  latestAttempt,
+  loopRefusal,
+  nextPhase,
+  parseLoop,
+  rulingChoices,
+} from "../../../src/workflows/orca/loop.ts";
+import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
+import {
+  installPlan,
+  journalEvents,
+  loadDecisions,
+  loadPlan,
+  loadRecords,
+  loadReport,
+  saveDecision,
+  saveProposal,
+  stateOf,
+  updateObjective,
+} from "../../../src/workflows/orca/objective-store.ts";
+import type {
+  AgentRequest,
+  StageRunner,
+} from "../../../src/workflows/orca/stage-runner.ts";
+import { events } from "../../../src/workflows/orca/store.ts";
+import { exec, git } from "../../core/worktree/fixture.ts";
+import { answer, contextOf, fixture } from "./fixture.ts";
+import {
+  decision,
+  draft,
+  installed,
+  objective,
+  phase,
+} from "./objective-fixture.ts";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+const high = (id = "F1"): Finding & { fixLocation: "local-code" } => ({
+  id,
+  severity: "high",
+  location: "a.txt:1",
+  rationale: "Wrong content",
+  disposition: "open",
+  evidence: "a.txt holds the wrong line",
+  fixLocation: "local-code",
+});
+
+interface Script {
+  /** The review's findings for `key`'s `round`-th review (from 0). */
+  review?: (key: string, round: number) => Finding[];
+  /** What a repair writes into the item's files; the implementer's line by default. */
+  repair?: (key: string, round: number) => string;
+  /** Runs first; a defined result answers the request. */
+  hook?: (
+    request: AgentRequest,
+    context: Record<string, unknown>,
+  ) => Promise<unknown> | unknown;
+  /** Requirement ids the verifier says are unmet. */
+  unmet?: string[];
+}
+function scripted(script: Script = {}) {
+  const reviews = new Map<string, number>();
+  const repairs = new Map<string, number>();
+  const mock = vi.fn<StageRunner>(
+    async <T extends TSchema>(request: AgentRequest<T>) => {
+      const context = contextOf(request);
+      const override = await script.hook?.(request, context);
+      if (override !== undefined) return override as Static<T>;
+      const item = context.item as {
+        id: string;
+        title: string;
+        files: string[];
+      };
+      const cwd = request.options.cwd as string;
+      const write = (line: string) => {
+        for (const file of item.files.length ? item.files : ["notes.txt"])
+          fs.writeFileSync(path.join(cwd, file), line);
+      };
+      switch (request.stage) {
+        case "plan":
+          return {
+            steps: ["Write the file"],
+            interfaces: [],
+            checks: ["test -f"],
+            blockers: [],
+          } as Static<T>;
+        case "implement":
+          write(`${item.id}\n`);
+          return {
+            message: `feat: ${item.title}`,
+            summary: "Wrote it",
+            blockers: [],
+            readings: [],
+          } as Static<T>;
+        case "repair": {
+          const round = repairs.get(item.id) ?? 0;
+          repairs.set(item.id, round + 1);
+          write(script.repair?.(item.id, round) ?? `${item.id}\n`);
+          return {
+            message: `feat: ${item.title}`,
+            summary: "Repaired",
+            blockers: [],
+            declines: [],
+            readings: [],
+          } as Static<T>;
+        }
+        case "review": {
+          const round = reviews.get(item.id) ?? 0;
+          reviews.set(item.id, round + 1);
+          return {
+            findings: script.review?.(item.id, round) ?? [],
+          } as Static<T>;
+        }
+        case "verify":
+          return {
+            coverage: ["R1", "R2"].map((id) => ({
+              briefId: id,
+              met: !script.unmet?.includes(id),
+              evidence: id,
+            })),
+            blockers: [],
+          } as Static<T>;
+        default:
+          throw new Error(`Unexpected stage ${request.stage}`);
+      }
+    },
+  );
+  /** The requests of `stage`, for item `id` when given. */
+  const calls = (stage: string, id?: string) =>
+    mock.mock.calls
+      .map(([request]) => request)
+      .filter(
+        (request) =>
+          request.stage === stage &&
+          (id === undefined || contextOf(request).item?.id === id),
+      );
+  return { agent: mock as unknown as StageRunner, calls };
+}
+
+const CHECKS = {
+  provenance: { derivedAt: "2026-11-06T12:00:00.000Z", sources: {} },
+  checks: [
+    { id: "lint", run: "test -d .", timeout: 60, gate: "phase" },
+    { id: "e2e", run: "true", timeout: 60, gate: "final" },
+  ],
+};
+
+async function setup(
+  agent: StageRunner,
+  options: { checks?: boolean; plan?: boolean } = {},
+) {
+  const f = await fixture();
+  cleanups.push(f.bare.cleanup);
+  const created = await createObjectiveWorktree(exec, f.repo, {
+    idea: "Two files",
+    base: "main",
+    cwd: f.bare.main,
+  });
+  const key = created.key;
+  updateObjective(f.repo, key, {
+    outcome: "Deliver two independent files",
+    requirements: [
+      { id: "R1", text: "Deliver a.txt" },
+      { id: "R2", text: "Deliver b.txt" },
+    ],
+    constraints: [{ id: "C1", text: "Write nothing outside a.txt and b.txt" }],
+  });
+  saveDecision(f.repo, key, {
+    question: "Which line ending?",
+    state: "decided",
+    source: "discussion",
+    options: ["LF", "CRLF"],
+    decision: "LF",
+  });
+  if (options.plan !== false) {
+    const proposal = saveProposal(f.repo, key, draft());
+    installPlan(f.repo, key, proposal.number);
+  }
+  if (options.checks !== false) {
+    fs.mkdirSync(path.dirname(checksFile(f.repo.root)), { recursive: true });
+    fs.writeFileSync(checksFile(f.repo.root), JSON.stringify(CHECKS));
+  }
+  const executor = new LoopExecutor(f.pi, {
+    agent,
+    preflight: async () => {},
+  });
+  const worktree = created.worktree;
+  const plan = () => loadPlan(f.repo, key);
+  const state = (id: string) => plan()?.phases.find((p) => p.id === id);
+  const notices = () =>
+    f.pi.appendEntry.mock.calls.map(([, data]) =>
+      String((data as { text?: string }).text ?? JSON.stringify(data)),
+    );
+  return { ...f, key, worktree, executor, plan, state, notices };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+const run = async (s: Setup, options = {}) => {
+  const loop = await s.executor.start(s.ctx, s.repo, s.key, options);
+  return { loop, outcome: await loop.done };
+};
+
+describe("parseLoop", () => {
+  it("takes --until and leaves the rest as instructions", () => {
+    expect(parseLoop([])).toEqual({ instructions: "" });
+    expect(parseLoop(["--until", "P4", "add", "a", "note"])).toEqual({
+      until: "P4",
+      instructions: "add a note",
+    });
+    expect(() => parseLoop(["--until"])).toThrow("phase id");
+    expect(() => parseLoop(["--until", "4"])).toThrow("phase id");
+  });
+});
+
+describe("loop choice and refusals", () => {
+  const records = (phases = [phase(1), phase(2)]) => ({
+    objective: objective(),
+    decisions: [decision()],
+    plan: installed(phases),
+  });
+  it("picks the interrupted phase first, else the first pending one whose dependencies are done", () => {
+    expect(nextPhase(installed([phase(1), phase(2)]))?.id).toBe("P1");
+    expect(
+      nextPhase(
+        installed([
+          phase(1),
+          phase(2, { state: "active", executor: { kind: "loop" } }),
+        ]),
+      )?.id,
+    ).toBe("P2");
+    // P2 waits on a blocked P1; P3 is independent.
+    expect(
+      nextPhase(
+        installed([
+          phase(1, { state: "blocked", blockedOn: "D1" }),
+          phase(2, { dependencies: ["P1"] }),
+          phase(3),
+        ]),
+      )?.id,
+    ).toBe("P3");
+  });
+  it("refuses what cannot run, and says why", () => {
+    expect(loopRefusal(records())).toBeUndefined();
+    expect(loopRefusal({ ...records(), plan: undefined })).toMatch(
+      /No plan is installed/,
+    );
+    expect(
+      loopRefusal({
+        ...records(),
+        decisions: [decision(), decision({ id: "D2", state: "open" })],
+      }),
+    ).toMatch(/Decision D2 is open/);
+    expect(
+      loopRefusal(
+        records([
+          phase(1, { state: "active", executor: { kind: "run", run: "R1" } }),
+        ]),
+      ),
+    ).toMatch(/active under a run/);
+    expect(loopRefusal(records(), { until: "P9" })).toBe(
+      "No phase P9 in the plan",
+    );
+    const sha = "c".repeat(40);
+    expect(
+      loopRefusal(records([phase(1, { state: "done", commit: sha })]), {
+        until: "P1",
+      }),
+    ).toBe("P1 is already done");
+    expect(
+      loopRefusal(
+        records([
+          phase(1, { state: "blocked", blockedOn: "D2" }),
+          phase(2, { dependencies: ["P1"] }),
+        ]),
+      ),
+    ).toBe("P2 waits on P1, blocked on D2");
+    expect(
+      loopRefusal(records([phase(1, { state: "done", commit: sha })])),
+    ).toBe("Every phase is done; nothing to run");
+    expect(
+      loopRefusal(records([phase(1, { state: "done", commit: sha })]), {
+        finalPending: true,
+      }),
+    ).toBeUndefined();
+  });
+  it("offers what each stop point can be ruled", () => {
+    const labels = (stop: Parameters<typeof rulingChoices>[0]) =>
+      rulingChoices(stop).map((c) => c.label);
+    expect(
+      labels({
+        id: "round-1",
+        round: 1,
+        kind: "dispute",
+        reason: "r",
+        findings: [high()],
+      }),
+    ).toEqual([
+      "Continue: one more repair round",
+      "Decline a finding, with a reason",
+      "Commit anyway (the deliverable becomes unverified)",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(
+      labels({
+        id: "round-2",
+        round: 2,
+        kind: "check",
+        reason: "r",
+        findings: [],
+      }),
+    ).toEqual([
+      "Continue: one more repair round",
+      "Commit anyway (the deliverable becomes unverified)",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(
+      labels({
+        id: "plan",
+        round: 0,
+        kind: "amendment",
+        reason: "r",
+        findings: [],
+      }),
+    ).toEqual([
+      "Continue: implement anyway",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(
+      labels({
+        id: "repair-2",
+        round: 2,
+        kind: "amendment",
+        reason: "r",
+        findings: [],
+      })[0],
+    ).toBe("Continue: go on to review");
+  });
+});
+
+describe("LoopExecutor", () => {
+  it("builds the pending phases in file order, one commit each on the branch, then runs final acceptance", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const base = git(s.worktree, "rev-parse", "HEAD");
+    const { loop, outcome } = await run(s);
+    expect(loop.phases).toEqual(["P1", "P2"]);
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2"],
+      reason: "Every phase is done and final acceptance passed",
+    });
+    const p1 = s.state("P1");
+    const p2 = s.state("P2");
+    expect(p1).toMatchObject({ state: "done", executor: { kind: "loop" } });
+    expect(p2).toMatchObject({ state: "done", executor: { kind: "loop" } });
+    // One commit per phase, on feature/<slug>, in file order.
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(p2?.commit);
+    expect(git(s.worktree, "rev-parse", `${p2?.commit}^`)).toBe(p1?.commit);
+    expect(git(s.worktree, "rev-parse", `${p1?.commit}^`)).toBe(base);
+    expect(git(s.worktree, "log", "-2", "--format=%s").split("\n")).toEqual([
+      "feat: Create b",
+      "feat: Create a",
+    ]);
+    expect(git(s.worktree, "status", "--porcelain")).toBe("");
+    // The item planner runs per phase; the implementers ran in order.
+    expect(calls("plan").map((r) => contextOf(r).item.id)).toEqual([
+      "P1",
+      "P2",
+    ]);
+    expect(calls("implement").map((r) => contextOf(r).item.id)).toEqual([
+      "P1",
+      "P2",
+    ]);
+    // Every phase check gates each review round with the phase's acceptance.
+    const review = contextOf(calls("review", "P1")[0]);
+    expect(review.commands.map((c: { id: string }) => c.id)).toEqual([
+      "A1",
+      "lint",
+    ]);
+    expect(review.item.files).toEqual(["a.txt"]);
+    // Final acceptance: phase and final checks, the plan's, then verify.
+    expect(calls("verify")).toHaveLength(1);
+    const verify = JSON.parse(calls("verify")[0].prompt);
+    expect(verify.brief.requirements.map((r: { id: string }) => r.id)).toEqual([
+      "R1",
+      "R2",
+    ]);
+    expect(
+      verify.context.checks.map((c: { id: string; ok: boolean }) => [
+        c.id,
+        c.ok,
+      ]),
+    ).toEqual([
+      ["lint", true],
+      ["e2e", true],
+      ["final", true],
+    ]);
+    const report = loadReport(s.repo, s.key);
+    expect(report.deliverable).toEqual({ state: "verified" });
+    expect(report.phases).toEqual([
+      expect.objectContaining({
+        id: "P1",
+        executor: { kind: "loop" },
+        commit: p1?.commit,
+        rounds: 1,
+        repairs: 0,
+        declines: [],
+        unresolved: [],
+        checks: [
+          { id: "A1", passed: true },
+          { id: "lint", passed: true },
+        ],
+      }),
+      expect.objectContaining({ id: "P2", commit: p2?.commit }),
+    ]);
+    const journaled = journalEvents(s.repo, s.key);
+    expect(journaled.find((e) => e.type === "executor-started")?.data).toEqual({
+      executor: { kind: "loop" },
+      phases: ["P1", "P2"],
+    });
+    expect(journaled.at(-1)?.type).toBe("executor-stopped");
+    expect(journaled.find((e) => e.type === "final-acceptance")?.data).toEqual({
+      commit: p2?.commit,
+      passed: true,
+    });
+    expect(s.notices().some((n) => n.startsWith("P1 done"))).toBe(true);
+    // Checkpoints live under loop/P<n>/<attempt>/.
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
+    // The lock is released: another loop may start (and finds nothing).
+    expect(s.executor.active.size).toBe(0);
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "Every phase is done; nothing to run",
+    );
+  });
+
+  it("stops after --until, leaving later phases pending and final acceptance unrun", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.reason).toBe("Stopped after P1 (--until)");
+    expect(s.state("P1")?.state).toBe("done");
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(calls("verify")).toHaveLength(0);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("ready");
+  });
+
+  it("stops after this phase: the current phase commits, then the loop stops", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage === "implement") loop?.stop("after");
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    const outcome = await loop.done;
+    expect(outcome).toMatchObject({ done: ["P1"], reason: "Stopped after P1" });
+    expect(s.state("P1")?.state).toBe("done");
+    expect(s.state("P2")?.state).toBe("pending");
+  });
+
+  it("stops now at the next checkpoint and resumes the phase from its last completed step", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "review" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    const outcome = await loop.done;
+    expect(outcome.reason).toBe(
+      "Stopped now; P1 stays active and the next /orca loop resumes it",
+    );
+    expect(s.state("P1")).toMatchObject({ state: "active" });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("active");
+    // The next loop resumes P1: plan and implement replay from the journal.
+    const resumed = await run(s);
+    expect(resumed.loop.phases).toEqual(["P1", "P2"]);
+    expect(resumed.outcome.done).toEqual(["P1", "P2"]);
+    expect(calls("plan", "P1")).toHaveLength(1);
+    expect(calls("implement", "P1")).toHaveLength(1);
+    expect(calls("review", "P1")).toHaveLength(2);
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
+    expect(
+      git(s.worktree, "show", "--format=%s", "-s", s.state("P1")?.commit ?? ""),
+    ).toBe("feat: Create a");
+  });
+
+  it("revalidates a phase interrupted with a dirty tree: checks and review over the tree as it is", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "implement" && !stopped) {
+          stopped = true;
+          fs.writeFileSync(
+            path.join(request.options.cwd as string, "a.txt"),
+            "half done\n",
+          );
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    expect(git(s.worktree, "status", "--porcelain")).toContain("a.txt");
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    // The implementer never ran again; the reviewer saw the tree as it was.
+    expect(calls("implement", "P1")).toHaveLength(1);
+    expect(contextOf(calls("review", "P1")[0]).diff).toContain("half done");
+    const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
+    expect(events(attempt).some((e) => e.type === "revalidated")).toBe(true);
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "half done",
+    );
+  });
+
+  it("continues past the repair rounds on the user's ruling", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round < 3 ? [high()] : []),
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toMatch(
+      /^P1 Create a · round 2: repair rounds spent\n/,
+    );
+    expect(calls("repair", "P1")).toHaveLength(3);
+    const ruling = loadDecisions(s.repo, s.key).find(
+      (d) => d.source === "P1 round 2 (limit)",
+    );
+    expect(ruling).toMatchObject({
+      state: "decided",
+      decision: "Continue: one more repair round",
+    });
+    const entry = loadReport(s.repo, s.key).phases[0];
+    expect(entry).toMatchObject({ rounds: 4, repairs: 3 });
+    expect(entry.decisions).toContain(ruling?.id);
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("declines a disputed finding with a reason the next review weighs", async () => {
+    const { agent, calls } = scripted({
+      // The repair leaves the tree as it was; the review repeats F1 once more.
+      review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Decline")),
+    );
+    s.ctx.ui.input = vi.fn(async () => "a.txt holds its id on purpose");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    // No repair round after the decline: the next review weighed it.
+    expect(calls("repair", "P1")).toHaveLength(1);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(3);
+    expect(contextOf(reviews[2]).declines).toEqual([
+      { finding: "F1", reason: "a.txt holds its id on purpose" },
+    ]);
+    expect(reviews[2].prompt).toContain("a.txt holds its id on purpose");
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 round 1 (dispute)",
+      ),
+    ).toMatchObject({
+      state: "decided",
+      decision: "Decline F1: a.txt holds its id on purpose",
+      why: "a.txt holds its id on purpose",
+    });
+    expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
+      { finding: "F1", reason: "a.txt holds its id on purpose" },
+    ]);
+  });
+
+  it("commits anyway on the user's ruling, and the deliverable becomes unverified naming the phase", async () => {
+    const { agent } = scripted({
+      review: (key) => (key === "P1" ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Commit anyway")),
+    );
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    const p1 = s.state("P1");
+    expect(p1?.state).toBe("done");
+    expect(git(s.worktree, "show", `${p1?.commit}:a.txt`)).toBe("P1");
+    const report = loadReport(s.repo, s.key);
+    expect(report.deliverable).toEqual({
+      state: "unverified",
+      phase: "P1",
+      commit: p1?.commit,
+      why: "committed anyway at round 1 (dispute)",
+    });
+    expect(report.phases[0].unresolved.map((f) => f.id)).toEqual(["F1"]);
+    // Final acceptance passes, but the deliverable only goes down.
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 round 1 (dispute)",
+      )?.decision,
+    ).toBe("Commit anyway; the deliverable is unverified");
+  });
+
+  it("blocks the phase on an open decision and stops the loop", async () => {
+    const { agent, calls } = scripted({
+      review: (key) => (key === "P1" ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Block")),
+    );
+    const { outcome } = await run(s);
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    expect(open).toMatchObject({ source: "P1 round 1 (dispute)" });
+    expect(open?.question).toMatch(/^P1 is blocked: /);
+    expect(s.state("P1")).toMatchObject({
+      state: "blocked",
+      blockedOn: open?.id,
+    });
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(calls("implement", "P2")).toHaveLength(0);
+    expect(outcome.reason).toMatch(/^P1 is blocked on D2/);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("blocked");
+    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
+      id: "P1",
+      rounds: 2,
+    });
+    expect(loadReport(s.repo, s.key).phases[0].commit).toBeUndefined();
+    // The blocked phase's work stays in the tree; the next loop refuses to
+    // start P2 over it.
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "uncommitted changes",
+    );
+  });
+
+  it("adds an ad-hoc phase, validated but not confirmed, and runs it first without the planner", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const fields = {
+      title: "Add notes",
+      goal: "notes.txt exists",
+      acceptance: [
+        {
+          id: "N1",
+          command: "test",
+          args: ["-f", "notes.txt"],
+          timeout: 10000,
+        },
+      ],
+    };
+    await expect(
+      s.executor.start(s.ctx, s.repo, s.key, {
+        adHoc: { ...fields, requirements: ["R9"] },
+      }),
+    ).rejects.toThrow(/does not validate[\s\S]*R9/);
+    await expect(
+      s.executor.start(s.ctx, s.repo, s.key, {
+        adHoc: {
+          ...fields,
+          acceptance: [{ ...fields.acceptance[0], id: "A1" }],
+        },
+      }),
+    ).rejects.toThrow(/does not validate/);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+    const { loop, outcome } = await run(s, { adHoc: fields, until: "P3" });
+    expect(loop.adHoc).toMatchObject({ id: "P3", source: "loop" });
+    expect(loop.phases).toEqual(["P3"]);
+    expect(outcome.done).toEqual(["P3"]);
+    expect(s.plan()?.phases.map((p) => [p.id, p.state])).toEqual([
+      ["P3", "done"],
+      ["P1", "pending"],
+      ["P2", "pending"],
+    ]);
+    expect(calls("plan")).toHaveLength(0);
+    const implement = JSON.parse(calls("implement", "P3")[0].prompt);
+    expect(implement.context.item).toMatchObject({
+      id: "P3",
+      goal: "notes.txt exists",
+      files: [],
+    });
+    expect(calls("review", "P3")[0].prompt).toContain(
+      "No files are owned exclusively",
+    );
+    expect(git(s.worktree, "show", `${s.state("P3")?.commit}:notes.txt`)).toBe(
+      "P3",
+    );
+  });
+
+  it("records the deliverable unverified when final acceptance fails", async () => {
+    const { agent } = scripted({ unmet: ["R2"] });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
+      "Every phase is done; final acceptance failed: R2 unmet",
+    );
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "unverified",
+      phase: "P2",
+      commit: s.state("P2")?.commit,
+      why: "final acceptance failed: R2 unmet",
+    });
+    expect(
+      journalEvents(s.repo, s.key).find((e) => e.type === "final-acceptance")
+        ?.data,
+    ).toMatchObject({ passed: false });
+  });
+
+  it("records behavior-changing readings as decided decisions", async () => {
+    const { agent } = scripted({
+      hook: (request, context) =>
+        request.stage === "implement"
+          ? (() => {
+              const item = context.item as { id: string; files: string[] };
+              for (const file of item.files)
+                fs.writeFileSync(
+                  path.join(request.options.cwd as string, file),
+                  `${item.id}\n`,
+                );
+              return {
+                message: "feat: narrow",
+                summary: "Narrowed",
+                blockers: [],
+                readings: [
+                  {
+                    question: "Should a.txt end with a newline?",
+                    reading: "It does not need one",
+                  },
+                ],
+              };
+            })()
+          : undefined,
+    });
+    const s = await setup(agent);
+    await run(s, { until: "P1" });
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 (smaller scope)",
+      ),
+    ).toMatchObject({
+      state: "decided",
+      question: "Should a.txt end with a newline?",
+      decision: "It does not need one",
+    });
+  });
+
+  it("refuses without checks.json, a usable worktree, or the executor lock", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent, { checks: false });
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      /No \.orca\/checks\.json.*\/orca doctor/,
+    );
+    fs.writeFileSync(checksFile(s.repo.root), JSON.stringify(CHECKS));
+    fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "uncommitted changes; commit or discard them before P1 starts",
+    );
+    fs.rmSync(path.join(s.worktree, "stray.txt"));
+    const held = acquireOwnership(executorLock(s.repo, s.key));
+    try {
+      await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+        "Another executor is running",
+      );
+    } finally {
+      held.release();
+    }
+    git(s.worktree, "checkout", "-q", "--detach");
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "is not on feature/two-files",
+    );
+    // Nothing started: no phase changed and no executor was journaled.
+    expect(s.plan()?.phases.every((p) => p.state === "pending")).toBe(true);
+    expect(
+      journalEvents(s.repo, s.key).some((e) => e.type === "executor-started"),
+    ).toBe(false);
+  });
+});

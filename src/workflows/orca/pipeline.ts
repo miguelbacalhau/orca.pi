@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Static, Type } from "typebox";
+import { type Static, type TSchema, Type } from "typebox";
 import { ManualRecovery } from "../../core/execution/api.ts";
 import {
   fileIntegrationStore,
@@ -139,10 +139,15 @@ export function integrationChecks(runtime: Runtime): IntegrationCheck[] {
   }));
 }
 
+/**
+ * Stages the checkout's changes and returns the staged tree. With `files`,
+ * a change outside them is out of contract; without, every change is
+ * staged (a loop's phases own no files exclusively).
+ */
 async function stageOwned(
   runtime: Runtime,
   cwd: string,
-  files: string[],
+  files: readonly string[] | undefined,
 ): Promise<{ tree: string; bytes: string }> {
   const git = runtime.git;
   const changed = (await git.run(["diff", "HEAD", "--name-only", "-z"], cwd))
@@ -154,7 +159,7 @@ async function stageOwned(
     .split("\0")
     .filter(Boolean);
   for (const file of [...changed, ...untracked])
-    if (!files.includes(file))
+    if (files && !files.includes(file))
       throw new Error(`Out-of-contract file ${file}; retained at ${cwd}`);
   const paths = [...new Set([...changed, ...untracked])];
   if (paths.length) await git.run(["add", "--", ...paths], cwd);
@@ -276,6 +281,65 @@ const summary = (f: Finding) =>
   `${f.id} (${f.severity}, ${fixLocation(f)}) at ${f.location} — ${f.rationale}`;
 
 /**
+ * Where a review round would end the item. The run ends it (`reviewAndCommit`
+ * throws); the loop puts it to the user, whose ruling decides what follows.
+ * - `amendment`: a fix belongs outside the item (plan, spec or another
+ *   item), as a review escalation or a stage's blockers say;
+ * - `dispute`: a repair left the reviewed tree unchanged and the review
+ *   repeats a blocking finding without rebutting its decline;
+ * - `check`: likewise, and a check fails again;
+ * - `limit`: the repair rounds are spent and the review still blocks.
+ */
+export interface StopPoint {
+  /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`. */
+  id: string;
+  round: number;
+  kind: "amendment" | "dispute" | "check" | "limit";
+  reason: string;
+  /** The blocking findings it names: what a ruling can decline. */
+  findings: Finding[];
+}
+/**
+ * The user's ruling at a stop point: one more repair round, declining
+ * findings with reasons the next review weighs, or committing the tree as
+ * it stands. Blocking is the policy's: its `rule` throws instead.
+ */
+export type Ruling =
+  | { kind: "continue" }
+  | { kind: "decline"; declines: Decline[] }
+  | { kind: "commit" };
+/** How a caller other than the run settles the review loop's stop points. */
+export interface ReviewPolicy {
+  /** Rules on a stop point; throws to end the item another way. */
+  rule(stop: StopPoint): Promise<Ruling>;
+  /** Stage every change of the checkout, not only the item's files. */
+  unowned?: boolean;
+  /** The repair stage's output schema: a superset of `repairSchema`. */
+  repairSchema?: TSchema;
+  /** Sees each repair's output once it is journaled (replays included). */
+  repaired?(output: Static<typeof repairSchema>, round: number): void;
+}
+const rulingEventSchema = Type.Object({
+  key: Type.String(),
+  stop: Type.String(),
+  round: Type.Integer(),
+  kind: Type.String(),
+  ruling: Type.String(),
+  declines: Type.Optional(Type.Array(declineSchema)),
+});
+/** `declines` with `added` merged in, a later reason replacing an earlier one. */
+function mergeDeclines(
+  declines: readonly Decline[],
+  added: readonly Decline[],
+): Decline[] {
+  const ids = new Set(added.map((d) => d.finding));
+  return [...declines.filter((d) => !ids.has(d.finding)), ...added];
+}
+const blockingFinding = (f: Finding): boolean =>
+  (f.severity === "critical" || f.severity === "high") &&
+  f.disposition !== "fixed";
+
+/**
  * Checks, reviews and repairs an item's staged work until a review accepts
  * it, then commits exactly the reviewed tree. The controller owns the gates:
  * it runs every check before each review and hands failures to repair with
@@ -289,6 +353,10 @@ const summary = (f: Finding) =>
  *   fails again: the next round would see exactly the same evidence.
  * A decline alone never unblocks: the next fresh review weighs it, and only
  * its findings block.
+ *
+ * With a `policy`, each of those ends is a `StopPoint` the policy rules on
+ * instead, and the rounds are bounded by its rulings rather than by
+ * `repairRounds`: a ruling may continue past them.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -299,16 +367,16 @@ export async function reviewAndCommit(
   item: Item,
   plan: unknown,
   change: Static<typeof changeSchema>,
+  policy?: ReviewPolicy,
 ): Promise<string> {
+  const directory = runtime.manifest.directory;
+  const repairRounds = runtime.manifest.options.repairRounds;
+  const owned = policy?.unowned ? undefined : item.files;
   let previous: Review = { findings: [] };
   let declines: Decline[] = [];
   let message = change.message;
-  if (change.blockers.length)
-    throw new Error(
-      `Contract amendment required: ${change.blockers.join("; ")}`,
-    );
   // A commit intent is recoverable without rerunning checks/reviews over a new diff.
-  const committed = events(runtime.manifest.directory).findLast(
+  const committed = events(directory).findLast(
     (e) =>
       e.type === "review-accepted" && (e.data as { key?: string }).key === key,
   )?.data as
@@ -324,7 +392,64 @@ export async function reviewAndCommit(
       committed.bytes,
       committed.message,
     );
-  const reviews: SavedReview[] = events(runtime.manifest.directory)
+  // The rulings already made, and the declines they carry into every review.
+  const ruled = events(directory)
+    .filter(
+      (e) => e.type === "ruling" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(rulingEventSchema, e.data, "ruling"));
+  let userDeclines = ruled.flatMap((r) => r.declines ?? []);
+  const rule = async (stop: StopPoint & { error: string }): Promise<Ruling> => {
+    const { error, ...point } = stop;
+    if (!policy) throw new Error(error);
+    const ruling = await policy.rule(point);
+    if (!ruled.some((r) => r.stop === stop.id)) {
+      const data = {
+        key,
+        stop: stop.id,
+        round: stop.round,
+        kind: stop.kind,
+        ruling: ruling.kind,
+        ...(ruling.kind === "decline" ? { declines: ruling.declines } : {}),
+      };
+      event(directory, "ruling", data);
+      ruled.push(data);
+    }
+    if (ruling.kind === "decline")
+      userDeclines = mergeDeclines(userDeclines, ruling.declines);
+    return ruling;
+  };
+  /** Commits the tree as it stands, staged now: a ruling's "commit anyway". */
+  const commitAsIs = async (text: string): Promise<string> => {
+    const staged = await stageOwned(runtime, cwd, owned);
+    event(directory, "review-accepted", {
+      key,
+      tree: staged.tree,
+      bytes: staged.bytes,
+      message: text,
+    });
+    return commitReviewed(
+      runtime,
+      key,
+      cwd,
+      parent,
+      staged.tree,
+      staged.bytes,
+      text,
+    );
+  };
+  if (change.blockers.length) {
+    const ruling = await rule({
+      id: "implement",
+      round: 0,
+      kind: "amendment",
+      reason: `The implementer reported blockers: ${change.blockers.join("; ")}`,
+      findings: [],
+      error: `Contract amendment required: ${change.blockers.join("; ")}`,
+    });
+    if (ruling.kind === "commit") return commitAsIs(message);
+  }
+  const reviews: SavedReview[] = events(directory)
     .filter(
       (e) => e.type === "review" && (e.data as { key?: string }).key === key,
     )
@@ -350,7 +475,7 @@ export async function reviewAndCommit(
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   for (
     let round = saved?.round ?? 0;
-    round <= runtime.manifest.options.repairRounds;
+    policy !== undefined || round <= repairRounds;
     round++
   ) {
     if ((await runtime.git.run(["rev-parse", "HEAD"], cwd)) !== parent)
@@ -407,7 +532,7 @@ export async function reviewAndCommit(
             `${key}-checks-${round}`,
           );
           await runtime.cleanup(cwd, `${key}-${round}`);
-          return { ...(await stageOwned(runtime, cwd, item.files)), checks };
+          return { ...(await stageOwned(runtime, cwd, owned)), checks };
         },
       ));
     const checks = snapshot.checks;
@@ -446,7 +571,7 @@ export async function reviewAndCommit(
         (await runtime.git.run(["write-tree"], cwd)) !== snapshot.tree
       )
         throw new Error("Reviewed content changed during review");
-      event(runtime.manifest.directory, "review", {
+      event(directory, "review", {
         key,
         round,
         tree: snapshot.tree,
@@ -458,32 +583,100 @@ export async function reviewAndCommit(
         declines,
       });
     }
+    let stop: (StopPoint & { error: string }) | undefined;
     const escalated = reviewEscalations(review);
     if (escalated.length)
-      throw new Error(
-        `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
-      );
-    if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
+      stop = {
+        id: `round-${round}`,
+        round,
+        kind: "amendment",
+        reason: `The review found what the item's own files cannot fix: ${escalated.map(summary).join("; ")}`,
+        findings: escalated,
+        error: `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
+      };
+    else if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
       const repeated = repeatedFindings(previous, review, declines);
       const failing = checks.filter(
         (c) => !c.ok && prior?.checks.some((p) => p.id === c.id && !p.ok),
       );
+      const what = [
+        ...repeated.map((f) => `the review repeated ${summary(f)}`),
+        ...failing.map((c) => `check ${c.id} failed again`),
+      ].join("; ");
       if (repeated.length || failing.length)
-        throw new Error(
-          `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${[
-            ...repeated.map((f) => `the review repeated ${summary(f)}`),
-            ...failing.map((c) => `check ${c.id} failed again`),
-          ].join("; ")}`,
-        );
+        stop = {
+          id: `round-${round}`,
+          round,
+          kind: repeated.length ? "dispute" : "check",
+          reason: `The repair left the reviewed tree unchanged and ${what}`,
+          findings: repeated,
+          error: `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${what}`,
+        };
     }
     const blocked = reviewBlocks(review) || !checks.every((c) => c.ok);
     const polish =
       !blocked &&
       !polished &&
       reviewOpen(review).length > 0 &&
-      round < runtime.manifest.options.repairRounds;
-    if (!blocked && !polish) {
-      event(runtime.manifest.directory, "review-accepted", {
+      round < repairRounds;
+    if (!stop && blocked && round >= repairRounds) {
+      const failed = checks.filter((c) => !c.ok).map((c) => `check ${c.id}`);
+      const open = review.findings.filter(blockingFinding);
+      stop = {
+        id: `round-${round}`,
+        round,
+        kind: "limit",
+        reason: `The repair rounds are spent and the review still blocks: ${[...open.map(summary), ...failed.map((c) => `${c} failed`)].join("; ")}`,
+        findings: open,
+        error: `Review/check repair limit exhausted: ${key}`,
+      };
+    }
+    // What the next repair is handed: an amendment the user sends back to
+    // repair is fixed locally, and findings the user declined are not its.
+    let repairable = review;
+    let skipRepair = false;
+    if (stop) {
+      const ruling = await rule(stop);
+      if (ruling.kind === "commit") {
+        event(directory, "review-accepted", {
+          key,
+          tree: snapshot.tree,
+          bytes: snapshot.bytes,
+          checks,
+          message,
+        });
+        return commitReviewed(
+          runtime,
+          key,
+          cwd,
+          parent,
+          snapshot.tree,
+          snapshot.bytes,
+          message,
+        );
+      }
+      const declined = new Set(userDeclines.map((d) => d.finding));
+      const escalatedIds = new Set(
+        stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
+      );
+      repairable = {
+        findings: review.findings
+          .filter((f) => !declined.has(f.id))
+          .map((f) =>
+            escalatedIds.has(f.id)
+              ? { ...f, fixLocation: "local-code" as const }
+              : f,
+          ),
+      };
+      // A decline that leaves nothing to repair goes straight to the next
+      // review, which weighs it over the same tree.
+      skipRepair =
+        ruling.kind === "decline" &&
+        checks.every((c) => c.ok) &&
+        !repairable.findings.some(blockingFinding) &&
+        reviewOpen(repairable).length === 0;
+    } else if (!blocked && !polish) {
+      event(directory, "review-accepted", {
         key,
         tree: snapshot.tree,
         bytes: snapshot.bytes,
@@ -500,14 +693,16 @@ export async function reviewAndCommit(
         message,
       );
     }
-    if (round === runtime.manifest.options.repairRounds)
-      throw new Error(`Review/check repair limit exhausted: ${key}`);
     polished ||= polish;
     previous = review;
     prior = snapshot;
+    if (skipRepair) {
+      declines = mergeDeclines(declines, userDeclines);
+      continue;
+    }
     if (!runtime.stageFinished(`${key}/repair/round-${round + 1}`))
       await runtime.setup(cwd, `${key}-repair-${round}`);
-    const repair = await runtime.stage(
+    const repair = (await runtime.stage(
       "repair",
       `${key}/repair/round-${round + 1}`,
       cwd,
@@ -516,20 +711,31 @@ export async function reviewAndCommit(
         item,
         plan,
         parent,
-        review,
+        review: repairable,
         commands: commands.map(agentCheck),
         checks,
       } satisfies RepairContext,
-      repairSchema,
+      policy?.repairSchema ?? repairSchema,
       { compose: repairPrompt, mutating: true },
-    );
-    if (repair.blockers.length)
-      throw new Error(
-        `Contract amendment required: ${repair.blockers.join("; ")}`,
-      );
+    )) as Static<typeof repairSchema>;
+    policy?.repaired?.(repair, round + 1);
+    if (repair.blockers.length) {
+      const ruling = await rule({
+        id: `repair-${round + 1}`,
+        round: round + 1,
+        kind: "amendment",
+        reason: `The repair reported blockers: ${repair.blockers.join("; ")}`,
+        findings: [],
+        error: `Contract amendment required: ${repair.blockers.join("; ")}`,
+      });
+      if (ruling.kind === "commit") return commitAsIs(repair.message);
+    }
     message = repair.message;
-    declines = repair.declines.filter((d) =>
-      review.findings.some((f) => f.id === d.finding),
+    declines = mergeDeclines(
+      repair.declines.filter((d) =>
+        review.findings.some((f) => f.id === d.finding),
+      ),
+      userDeclines,
     );
   }
   throw new Error("Unreachable review state");

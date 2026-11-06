@@ -73,6 +73,11 @@ export interface PlanContext {
    * when it can see the worktrees.
    */
   residue?: ReadonlySet<string>;
+  /**
+   * The new phase the loop adds ad hoc (`/orca loop <instructions>`): it
+   * comes from the loop (`source: "loop"`) rather than the planner.
+   */
+  adHoc?: string;
 }
 export type PlanVerdict =
   | { ok: true; plan: PlanDraft }
@@ -237,10 +242,11 @@ export function validatePlan(
   const fresh = plan.phases.filter((p) => !before.has(p.id));
   for (const phase of fresh) {
     written.add(phase.id);
-    if (phase.state !== "pending" || phase.source !== "plan" || phase.executor)
+    const source = phase.id === context.adHoc ? "loop" : "plan";
+    if (phase.state !== "pending" || phase.source !== source || phase.executor)
       refuse(
         "state-changed",
-        `New phase ${phase.id} must be pending, from the plan, with no executor`,
+        `New phase ${phase.id} must be pending, from the ${source}, with no executor`,
         { phase: phase.id },
       );
     if (idNumber(phase.id) <= sequence)

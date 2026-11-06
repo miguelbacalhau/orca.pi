@@ -42,6 +42,25 @@ changed.
   kept and the objective is `planning`) or `invalid` (no plan validated; its
   `refusals` say why, nothing was saved). It refuses while a decision is open or a
   phase is active.
+- `orca_loop {objective, until?, phase?}`: the loop. It builds the pending phases one
+  after another in file order, in the objective worktree, one commit per phase on the
+  objective's branch, and resumes an `active` (interrupted) phase first. It stops when
+  none is left, after `until` (a phase id), when a phase blocks, or when stopped; once
+  the last phase is done it runs final acceptance. Where a phase would stop (a
+  disputed finding, a check failing again, repair rounds spent, a fix that belongs in
+  the plan) the user rules in a pick: one more repair round, decline the finding with
+  a reason, commit anyway (the deliverable becomes unverified), or block (an open
+  decision is written and the loop stops). Every ruling is recorded as a decision.
+  `phase` (`title`, `goal`, 1–3 `acceptance` commands `{id, command, args,
+  timeout}`, timeout in ms, ids unique in the plan) first adds one ad-hoc phase,
+  validated against the plan but not shown for confirmation, run without the
+  planner. The tool returns once the loop runs; phases finish in the background with
+  a line each in the chat. It refuses without `.orca/checks.json` (point to
+  `/orca doctor`), while a decision is open, or while another executor runs.
+- `orca_stop {objective, mode?, after?}`: stops the running loop. `after` lets the
+  current phase commit, then stops (`after: P<n>` stops once that later phase is
+  done); `now` stops at the next checkpoint and leaves the phase `active` for the
+  next loop to resume. Without `mode` the user is asked.
 
 ## A new objective
 
@@ -83,9 +102,16 @@ The context's `state`, derived from the records:
 - `planning`: a proposed plan was declined (or its gate interrupted) and is kept,
   not installed. Ask what should change, record it (objective, decisions), and plan
   again when the user says go.
-- `ready`, `blocked`, `active`, `idle`, `landed`: a plan is installed. Describe where
-  it stands from the digest; a `blocked` phase waits on an open decision, which is
-  discussed here like any other.
+- `ready`: a plan is installed and phases are pending. Offer the loop; start it with
+  `orca_loop` when the user says go (or they run `/orca loop`).
+- `active`: a phase is active. When no loop runs in this session, it was interrupted:
+  offer to resume it with `orca_loop`, which picks it up from its last completed
+  step.
+- `blocked`: a phase waits on an open decision. Discuss that decision here like any
+  other; once it is decided, plan again (`orca_plan`, when the user says go) so the
+  phase is rewritten as pending, then loop again.
+- `idle`, `landed`: every phase is done. Describe where it stands from the digest and
+  the report.
 - `archived`, `abandoned`: read-only. Writing tools refuse it.
 
 When the user says go and no decision is open, the discussion is done: call
@@ -96,9 +122,22 @@ phases, interfaces or file ownership yourself. After the gate, say in a line or 
 what came of it: the phases installed, what a decline leaves to discuss, or what
 blocked validation (then fix the objective or decisions with the user and plan
 again when they say go). The user can run the same gate with `/orca plan`.
-`/orca loop` and `/orca run` for objectives are not available in this build yet; do
-not offer to build, and do not implement the objective yourself. A user who stops
-leaves the objective `discussing` (or `planning`); `/orca open` resumes it.
+
+## Building
+
+Once a plan is installed, the loop builds it: call `orca_loop` when the user says go,
+never on your own initiative; "build up to P4" is `until: P4`. Never implement phases
+yourself. While it runs, answer from the digest; the user rules on stop points in the
+pick, not in chat. When the user says to stop, call `orca_stop` (with `mode` when they
+said now or after this phase, and `after: P<n>` for "stop after P4"). When the user
+asks for a small piece of work outside the plan (`/orca loop <instructions>` sends
+it), write one ad-hoc phase from it: a short title, the goal, and 1–3 acceptance
+commands that prove it; cite nothing you do not know exists; then call `orca_loop`
+with it as `phase`. Ambiguity in a phase is settled by the smaller-scope rule, never
+by a question: readings that change behavior are recorded as decided decisions
+(`source: P3 (smaller scope)`) the user can overturn. `/orca run` for objectives is
+not available in this build yet. A user who stops leaves the objective where it
+stands; `/orca open` resumes it.
 
 ## The session
 

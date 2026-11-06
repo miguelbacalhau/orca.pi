@@ -26,6 +26,7 @@ import {
   progress,
 } from "../../../src/workflows/orca/controller.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
+import { loadPlan } from "../../../src/workflows/orca/objective-store.ts";
 import { pendingResolutions } from "../../../src/workflows/orca/resolution.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
@@ -333,7 +334,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("bogus");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringMatching(
-          /^Unknown verb "bogus"\. Verbs: new, open, plan, status, prepare, list, /,
+          /^Unknown verb "bogus"\. Verbs: new, open, plan, loop, stop, status, prepare, list, /,
         ),
         "error",
       );
@@ -358,6 +359,8 @@ describe("Orca commands and conversation tools", () => {
         "new",
         "open",
         "plan",
+        "loop",
+        "stop",
         "status",
         "prepare",
         "list",
@@ -370,6 +373,10 @@ describe("Orca commands and conversation tools", () => {
         "help",
       ]);
       expect((await complete("st"))?.map((item) => item.value)).toEqual([
+        "stop",
+        "status",
+      ]);
+      expect((await complete("sta"))?.map((item) => item.value)).toEqual([
         "status",
       ]);
       expect(await complete("new some idea")).toEqual([]);
@@ -405,6 +412,8 @@ describe("Orca commands and conversation tools", () => {
         "new",
         "open",
         "plan",
+        "loop",
+        "stop",
         "status",
         "prepare",
         "list",
@@ -2194,6 +2203,152 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
+  it("builds the loaded objective with orca_loop and /orca loop, and says what /orca stop can stop", async () => {
+    const building: StageRunner = async (request) => {
+      const context = contextOf(request) ?? {};
+      const item = context.item as
+        | { id: string; title: string; files: string[] }
+        | undefined;
+      switch (request.stage) {
+        case "planner":
+          return draft() as never;
+        case "reconcile":
+          return { findings: [] } as never;
+        case "plan":
+          return {
+            steps: ["Write it"],
+            interfaces: [],
+            checks: ["test -f"],
+            blockers: [],
+          } as never;
+        case "implement":
+        case "repair":
+          for (const file of item?.files ?? [])
+            fs.writeFileSync(
+              path.join(request.options.cwd as string, file),
+              `${item?.id}\n`,
+            );
+          return {
+            message: `feat: ${item?.title}`,
+            summary: "Wrote it",
+            blockers: [],
+            readings: [],
+            ...(request.stage === "repair" ? { declines: [] } : {}),
+          } as never;
+        case "review":
+          return { findings: [] } as never;
+        case "verify":
+          return {
+            coverage: ["R1", "R2"].map((id) => ({
+              briefId: id,
+              met: true,
+              evidence: id,
+            })),
+            blockers: [],
+          } as never;
+        default:
+          return (await discussion(request)) as never;
+      }
+    };
+    const h = await harness(building);
+    try {
+      await h.orca("loop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("No objective loaded"),
+        "info",
+      );
+      await h.orca("new", "Two files");
+      const key = loadedObjective(h.repo);
+      if (!key) throw new Error("No objective loaded");
+      await h.call("orca_objective", {
+        objective: key,
+        write: {
+          outcome: "Deliver two independent files",
+          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
+          constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
+        },
+      });
+      await h.call("orca_decide", {
+        objective: key,
+        question: "Which line ending?",
+        state: "decided",
+        decision: "LF",
+      });
+      h.ctx.ui.select = answer();
+      await h.call("orca_plan", { objective: key });
+      await expect(h.call("orca_loop", { objective: key })).rejects.toThrow(
+        "/orca doctor",
+      );
+      const checks = path.join(h.repo.root, ".orca", "checks.json");
+      fs.mkdirSync(path.dirname(checks), { recursive: true });
+      fs.writeFileSync(
+        checks,
+        JSON.stringify({
+          provenance: { derivedAt: "now", sources: {} },
+          checks: [{ id: "lint", run: "true", timeout: 60, gate: "phase" }],
+        }),
+      );
+      await h.orca("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "No loop is running for this objective.",
+        "info",
+      );
+      const phase = (id: string) =>
+        loadPlan(h.repo, key)?.phases.find((p) => p.id === id)?.state;
+      const started = data(
+        await h.call("orca_loop", { objective: key, until: "P1" }),
+      );
+      expect(started).toMatchObject({
+        objective: key,
+        status: "started",
+        phases: ["P1"],
+        adHoc: null,
+      });
+      await vi.waitFor(
+        () =>
+          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
+            "Loop stopped · 1 phase done",
+          ),
+        { timeout: 20000 },
+      );
+      expect(phase("P1")).toBe("done");
+      expect(phase("P2")).toBe("pending");
+      const [ended, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(delivery.triggerTurn).toBe(false);
+      expect(ended.details.request).toBe(
+        "The loop stopped: Stopped after P1 (--until)",
+      );
+      expect(contextJson(ended).objective.state).toBe("ready");
+
+      // Instructions go to the session, which writes the ad-hoc phase.
+      await h.orca("loop", "--until P3 add a notes file");
+      const [adHoc, adHocDelivery] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(adHocDelivery.triggerTurn).toBe(true);
+      expect(adHoc.details.request).toMatch(
+        /^The user ran \/orca loop --until P3 with instructions: "add a notes file"\. .*orca_loop.*until P3/,
+      );
+
+      await h.orca("loop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Loop started · P2",
+        "info",
+      );
+      await vi.waitFor(() => expect(phase("P2")).toBe("done"), {
+        timeout: 20000,
+      });
+      await vi.waitFor(
+        () =>
+          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
+            "The loop stopped: Every phase is done and final acceptance passed",
+          ),
+        { timeout: 20000 },
+      );
+      const stopped = data(await h.call("orca_stop", { objective: key }));
+      expect(stopped).toMatchObject({ status: "not-running" });
+    } finally {
+      await h.stop();
+    }
+  }, 60000);
   it("opens an objective from the picker", async () => {
     const h = await harness(discussion);
     try {

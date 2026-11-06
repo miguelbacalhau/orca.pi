@@ -181,7 +181,15 @@ function tail(detail: string, limit: number): string {
 }
 
 function owned(item: Item): string {
+  // An objective's ad-hoc phase names no files: it owns what its task needs.
+  if (!item.files.length)
+    return "No files are owned exclusively: change what the task needs and nothing more.";
   return `Owned files: ${item.files.join(", ")}. Changing any other file is out of contract.`;
+}
+/** An objective phase's goal: an item built from a phase carries one. */
+function goal(item: Item): string[] {
+  const value = (item as Item & { goal?: unknown }).goal;
+  return typeof value === "string" ? [`Goal: ${value}`] : [];
 }
 /**
  * The item's requirements and acceptance, the spec's binding outcome,
@@ -203,6 +211,7 @@ function yardstick(spec: Spec, item: Item, plan: unknown): string {
   return [
     "## Yardstick",
     contractViewNote,
+    ...goal(item),
     `Requirements this item implements:\n${list(requirements)}`,
     `Acceptance checks:\n${list(item.acceptance.map((c) => `${c.id}: \`${agentCheck(c).run}\``))}`,
     ...bindingSections(spec),

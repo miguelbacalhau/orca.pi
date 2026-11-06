@@ -35,6 +35,12 @@ import {
 } from "./config.ts";
 import { canonicalModel, stages } from "./contracts.ts";
 import type { OrcaController } from "./controller.ts";
+import {
+  askStopMode,
+  type LoopExecutor,
+  notRunning,
+  parseLoop,
+} from "./loop.ts";
 import { orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
@@ -45,6 +51,7 @@ import {
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
+import { loadPlan } from "./objective-store.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
@@ -105,6 +112,8 @@ export interface OrcaCommandDeps {
     repo: Repository,
     key: string,
   ): Promise<PlanningOutcome>;
+  /** The loops this session runs, by objective key. */
+  loops: Pick<LoopExecutor, "start" | "active">;
   /** Open the chat discussion of the active run's pending blocker. */
   discussResolution(
     ctx: ExtensionContext,
@@ -234,17 +243,18 @@ function configKeys(target: ConfigTarget): Array<{
  * `/orca`: the workflow's one slash command. `new` creates an objective
  * (branch, worktree, records) and starts its research and discussion,
  * `open` loads an objective, `plan` runs its planning gate up to your
- * approval, `status` reports on the loaded objective (or else the selected
- * run). The run flow stays beside it until objectives
- * can run: `prepare` starts a run interview, `list` selects a run in place
- * and loads its context, `retry` opens the blocker discussion,
- * `cancel` asks the executing or selected run to stop at its next checkpoint,
- * `archive` hides a drained run, `init` and `doctor` set up and diagnose
- * worktree provisioning, and `config` chooses the per-stage model and
- * thinking defaults. Execution never starts from here: every verb
- * edits conversation targets or settings, loads context, plans (installing
- * only a plan the user approves), or requests cancellation, and the
- * controller is started only through the `orca_*` tools.
+ * approval, `loop` builds its pending phases in its worktree (with
+ * instructions, the session first writes an ad-hoc phase), `stop` stops
+ * that loop now or after its current phase, `status` reports on the loaded
+ * objective (or else the selected run). The run flow stays beside it until
+ * objectives can run in parallel: `prepare` starts a run interview, `list`
+ * selects a run in place and loads its context, `retry` opens the blocker
+ * discussion, `cancel` asks the executing or selected run to stop at its
+ * next checkpoint, `archive` hides a drained run, `init` and `doctor` set
+ * up and diagnose worktree provisioning, and `config` chooses the
+ * per-stage model and thinking defaults. A run's controller is started only
+ * through the `orca_*` tools; the loop starts from `/orca loop` or
+ * `orca_loop`.
  */
 export function createOrcaCommand(
   deps: OrcaCommandDeps,
@@ -258,6 +268,7 @@ export function createOrcaCommand(
     discussResolution,
     provision,
     plan,
+    loops,
     doctor,
     availableModels,
   } = deps;
@@ -265,7 +276,7 @@ export function createOrcaCommand(
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
-      "Create, open, plan and inspect Orca objectives; start, select, retry, cancel and archive runs; configure Orca: /orca <verb>",
+      "Create, open, plan, build and inspect Orca objectives; start, select, retry, cancel and archive runs; configure Orca: /orca <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
@@ -412,6 +423,85 @@ export function createOrcaCommand(
             false,
             summary.split("\n")[0],
             "objective",
+          );
+        },
+      }),
+      loop: {
+        usage: "[--until P<n>] [instructions]",
+        description:
+          "build the loaded objective's pending phases in order, one commit each; instructions first add one ad-hoc phase",
+        run: async (rest, ctx) => {
+          let parsed: ReturnType<typeof parseLoop>;
+          try {
+            parsed = parseLoop(rest);
+          } catch (error) {
+            throw new UsageError(errorMessage(error));
+          }
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          requireUI(ctx);
+          const { until, instructions } = parsed;
+          if (instructions) {
+            // The session writes the ad-hoc phase, then starts the loop.
+            await loadContext(
+              ctx,
+              repo,
+              `The user ran /orca loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call orca_loop with it${until ? ` and until ${until}` : ""}.`,
+              true,
+              "Loop · writing the ad-hoc phase",
+              "objective",
+            );
+            return;
+          }
+          await ctx.waitForIdle();
+          try {
+            const loop = await loops.start(
+              ctx,
+              repo,
+              key,
+              until ? { until } : {},
+            );
+            ctx.ui.notify(
+              `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
+              "info",
+            );
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not start the loop: ${errorMessage(error)}`,
+              "error",
+            );
+          }
+        },
+      },
+      stop: noArgs({
+        usage: "",
+        description:
+          "stop the loaded objective's loop: now, or after the current phase",
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          const loop = loops.active.get(key);
+          if (!loop) {
+            ctx.ui.notify(notRunning(loadPlan(repo, key)), "info");
+            return;
+          }
+          requireUI(ctx);
+          const mode = await askStopMode(ctx, loop);
+          if (!mode) return;
+          loop.stop(mode);
+          ctx.ui.notify(
+            mode === "now"
+              ? "Loop stopping at its next checkpoint"
+              : `Loop stops after ${loop.current() ?? "the current phase"}`,
+            "info",
           );
         },
       }),
