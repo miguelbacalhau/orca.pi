@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { verified, verifySetup } from "../../../src/core/provision/api.ts";
+import {
+  proven,
+  verified,
+  verifySetup,
+} from "../../../src/core/provision/api.ts";
 import {
   type BareRepo,
   commitFile,
@@ -101,5 +105,56 @@ describe("verifySetup", () => {
     expect(result).toMatchObject({ rc: 0, checkRc: 2, clean: true });
     expect(result.tail).toContain("broken");
     expect(verified(result)).toBe(false);
+  });
+
+  it("proves each check in the provisioned tree, on its own", async () => {
+    const bare = layout();
+    commitFile(bare.main, "bun.lock", "v1\n");
+    const result = await verifySetup(
+      exec,
+      bare.root,
+      "mkdir -p node_modules && echo dep > node_modules/dep",
+      {
+        checks: [
+          { id: "deps", run: "test -f node_modules/dep", timeoutMs: 10000 },
+          { id: "red", run: "echo failing >&2; exit 4", timeoutMs: 10000 },
+          { id: "slow", run: "sleep 5", timeoutMs: 1000 },
+          {
+            id: "dirty",
+            run: "echo v2 > bun.lock; echo out > out.txt",
+            timeoutMs: 10000,
+          },
+          { id: "after", run: "test ! -f out.txt", timeoutMs: 10000 },
+          { id: "stdin", run: 'read line; test -z "$line"', timeoutMs: 5000 },
+        ],
+      },
+    );
+    expect(result).toMatchObject({ rc: 0, clean: true, removed: true });
+    const byId = Object.fromEntries(result.checks.map((c) => [c.id, c]));
+    expect(proven(byId.deps)).toBe(true);
+    expect(byId.red).toMatchObject({ rc: 4, clean: true });
+    expect(byId.red.tail).toContain("failing");
+    expect(byId.slow).toMatchObject({ rc: 124, timedOut: true });
+    expect(byId.dirty).toMatchObject({ rc: 0, clean: false });
+    expect(byId.dirty.dirty).toContain("?? out.txt");
+    expect(byId.dirty.dirty).toContain("(tracked bytes changed)");
+    // The dirty check was put back before the next one ran.
+    expect(proven(byId.after)).toBe(true);
+    // stdin is closed: the read ends at once instead of hanging.
+    expect(byId.stdin.timedOut).toBe(false);
+    expect(result.checks.filter(proven).map((c) => c.id)).toEqual([
+      "deps",
+      "after",
+      "stdin",
+    ]);
+    expect(verified(result)).toBe(true);
+  });
+
+  it("runs no check after a failed candidate", async () => {
+    const bare = layout();
+    const result = await verifySetup(exec, bare.root, "exit 1", {
+      checks: [{ id: "test", run: "true", timeoutMs: 1000 }],
+    });
+    expect(result.checks).toEqual([]);
   });
 });

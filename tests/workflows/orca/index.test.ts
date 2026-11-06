@@ -671,6 +671,67 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("prefills the launch's checks from .orca/checks.json and says so in the dialog", async () => {
+    const h = await harness();
+    const start = stubStart();
+    vi.spyOn(runtime, "validateModels").mockResolvedValue();
+    try {
+      expect(data(await h.call("orca_context", {})).defaults).toMatchObject({
+        checks: null,
+        finalChecks: null,
+      });
+      fs.mkdirSync(path.join(h.repo.root, ".orca"), { recursive: true });
+      fs.writeFileSync(
+        path.join(h.repo.root, ".orca", "checks.json"),
+        JSON.stringify({
+          provenance: { derivedAt: "2026-11-06T00:00:00.000Z", sources: {} },
+          checks: [
+            { id: "diff", run: "git diff --check", timeout: 10, gate: "phase" },
+            { id: "status", run: "git status", timeout: 20, gate: "final" },
+          ],
+        }),
+      );
+      const defaults = data(await h.call("orca_context", {})).defaults;
+      expect(defaults.checks).toEqual([
+        {
+          id: "diff",
+          command: "bash",
+          args: ["-c", "git diff --check"],
+          timeout: 10000,
+        },
+      ]);
+      expect(defaults.finalChecks).toEqual([
+        {
+          id: "status",
+          command: "bash",
+          args: ["-c", "git status"],
+          timeout: 20000,
+        },
+      ]);
+      const prep = await prepare(h);
+      h.ctx.ui.select = decline;
+      await h.call("orca_launch", {
+        preparationId: prep.id,
+        revision: prep.revision,
+        options: {
+          ...options(),
+          checks: defaults.checks,
+          finalChecks: defaults.finalChecks,
+        },
+      });
+      const shown = h.appendEntry.mock.calls
+        .filter(([type]) => type === "orca:document")
+        .map(([, data]) => (data as { summary: string }).summary)
+        .join("\n");
+      expect(shown).toContain(
+        "**Checks:** 1 check, 1 final check (from .orca/checks.json)",
+      );
+      expect(shown).toContain("Checks: current (2 checks (1 final))");
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      await h.stop();
+    }
+  });
   it("refuses a slug whose base worktree is still on disk before asking for approval", async () => {
     const h = await harness();
     const start = stubStart();
@@ -745,9 +806,9 @@ describe("Orca commands and conversation tools", () => {
         };
         const launched = data(await h.call("orca_launch", params));
         expect(launched.status).toBe(success ? "started" : "created");
-        // A missing .orca/setup warns in the summary but does not block.
+        // A missing .orca/setup or .orca/checks.json warns in the summary but does not block.
         expect(shown).toContain(
-          "! Provisioning: absent — worktrees get tracked files only. Run /orca doctor.",
+          "! Provisioning: absent — worktrees get tracked files only · Checks: absent — no .orca/checks.json to gate on. Run /orca doctor.",
         );
         const active = activeRun(h.repo);
         expect(active?.id).toBe(launched.runId);

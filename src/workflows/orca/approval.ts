@@ -105,6 +105,15 @@ export function registerDocuments(pi: ExtensionAPI): void {
   );
 }
 
+/** How a document decision is worded and recorded. */
+export interface DocumentOptions {
+  details?: string;
+  signal?: AbortSignal;
+  question?: string;
+  recordDecline?: boolean;
+  labels?: { accept: string; decline: string; details?: string };
+}
+
 /**
  * Decide on a Markdown document. In the TUI the document lands in the chat
  * as a lasting entry, the durable record of what was asked, and the decision
@@ -122,36 +131,63 @@ export async function approveDocument(
   ctx: ExtensionContext,
   title: string,
   document: string,
-  options: {
-    details?: string;
-    signal?: AbortSignal;
-    question?: string;
-    recordDecline?: boolean;
-    labels?: { accept: string; decline: string; details?: string };
-  } = {},
+  options: DocumentOptions = {},
 ): Promise<boolean> {
-  const { signal, details } = options;
+  const accept = options.labels?.accept ?? "Approve";
+  return (
+    (await decideDocument(pi, ctx, title, document, {
+      ...options,
+      accepts: [accept],
+    })) === accept
+  );
+}
+
+/**
+ * `approveDocument` with several ways to accept, listed first in order:
+ * resolves to the accept label chosen, or undefined on decline or abort.
+ * Outside the TUI with more than one accept, pi's selector asks, with the
+ * full document in its title. `labels.accept` is unused here.
+ */
+export async function decideDocument(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  title: string,
+  document: string,
+  options: DocumentOptions & { accepts: readonly string[] },
+): Promise<string | undefined> {
+  const { signal, details, accepts } = options;
   const question = options.question ?? title;
-  if (signal?.aborted) return false;
-  if (ctx.mode !== "tui")
-    return ctx.ui.confirm(
-      question,
-      details ?? document,
+  const decline = options.labels?.decline ?? "Decline";
+  if (signal?.aborted) return undefined;
+  if (ctx.mode !== "tui") {
+    if (accepts.length === 1)
+      return (await ctx.ui.confirm(
+        question,
+        details ?? document,
+        signal ? { signal } : undefined,
+      ))
+        ? accepts[0]
+        : undefined;
+    const choice = await ctx.ui.select(
+      `${question}\n\n${details ?? document}`,
+      [...accepts, decline],
       signal ? { signal } : undefined,
     );
+    return choice !== undefined && accepts.includes(choice)
+      ? choice
+      : undefined;
+  }
   pi.appendEntry<DocumentData>(ORCA_DOCUMENT, {
     title,
     summary: document,
     ...(details === undefined ? {} : { details }),
   });
-  const accept = options.labels?.accept ?? "Approve";
-  const decline = options.labels?.decline ?? "Decline";
   const full = options.labels?.details ?? "Full document";
   const modal = pickAvailable();
   for (;;) {
     const expanded = ctx.ui.getToolsExpanded();
     const choices = [
-      { label: accept },
+      ...accepts.map((label) => ({ label })),
       ...(details === undefined
         ? []
         : [
@@ -174,14 +210,13 @@ export async function approveDocument(
       ctx.ui.setToolsExpanded(!expanded);
       continue;
     }
-    const approved = choice === accept;
+    if (choice !== undefined && accepts.includes(choice)) return choice;
     if (
-      !approved &&
       options.recordDecline &&
       !signal?.aborted &&
       !(modal && !pickAvailable())
     )
       orcaNotice(pi, `Declined: ${title}`, "quiet");
-    return approved;
+    return undefined;
   }
 }

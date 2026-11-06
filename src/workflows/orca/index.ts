@@ -29,6 +29,7 @@ import { integrationGit } from "../../core/worktree/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { approveDocument, registerDocuments } from "./approval.ts";
+import { checkDefaults } from "./checks.ts";
 import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import {
@@ -49,7 +50,7 @@ import {
   reportSchema,
   runUsage,
 } from "./controller.ts";
-import { provisioningSummary, runDoctor } from "./doctor.ts";
+import { readinessSummary, runDoctor } from "./doctor.ts";
 import { investigateResolution } from "./investigation.ts";
 import { ORCA, ORCA_NOTICE } from "./notice.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
@@ -101,6 +102,8 @@ export function renderLaunch(
   options: RunOptions,
   baseCommit: string,
   provisioning?: string,
+  /** Whether the checks are exactly the installed `.orca/checks.json`'s. */
+  checksFromFile = false,
 ): { summary: string; details: string } {
   const c = brief.content;
   const research =
@@ -123,7 +126,7 @@ export function renderLaunch(
     `## ${c.title}\n\n${c.outcome}\n\n` +
     `- **Scope:** ${count(c.requirements.length, "requirement")} (${c.requirements.map((r) => r.id).join(", ")}), ${count(c.nonGoals.length, "non-goal")}, ${count(c.constraints.length, "constraint")}\n` +
     `- **Base:** ${base} → \`feature/${options.slug}\`\n` +
-    `- **Checks:** ${count(options.checks.length, "check")}, ${count(options.finalChecks.length, "final check")}\n` +
+    `- **Checks:** ${count(options.checks.length, "check")}, ${count(options.finalChecks.length, "final check")}${checksFromFile ? " (from .orca/checks.json)" : ""}\n` +
     `- **Mode:** ${c.checkpoint} · ${c.doubtRule} · concurrency ${options.concurrency}\n` +
     `- **Research:** ${research}\n` +
     (provisioning ? `- ${provisioning}\n` : "") +
@@ -312,6 +315,9 @@ export default function orcaExtension(
         repairRounds: 2,
         agentAttempts: 2,
         publicationAttempts: 2,
+        // Prefilled from .orca/checks.json: phase checks gate every item,
+        // final checks run in final acceptance. Null when there is none.
+        ...(checkDefaults(repo.root) ?? { checks: null, finalChecks: null }),
       },
     };
   };
@@ -651,7 +657,7 @@ export default function orcaExtension(
         },
       );
       // So the interview can mention a missing or stale script early.
-      const provisioning = await provisioningSummary(pi, repo.root, branch);
+      const provisioning = await readinessSummary(pi, repo.root, branch);
       return result(
         { preparation: brief, research: detail, provisioning },
         status === "completed"
@@ -741,11 +747,15 @@ export default function orcaExtension(
       const expected = briefDigest(preparation);
       const baseCommit = await preflight(pi, ctx, repo, params.options);
       // Informs the approval; a missing or stale script never blocks launch.
+      const fromFile = checkDefaults(repo.root);
       const launch = renderLaunch(
         preparation,
         params.options,
         baseCommit,
-        await provisioningSummary(pi, repo.root, params.options.baseRef),
+        await readinessSummary(pi, repo.root, params.options.baseRef),
+        fromFile !== undefined &&
+          digest(fromFile.checks) === digest(params.options.checks) &&
+          digest(fromFile.finalChecks) === digest(params.options.finalChecks),
       );
       const approved = await approveDocument(
         pi,

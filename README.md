@@ -227,8 +227,9 @@ and `/worktree init`, every run worktree, and each integration candidate. Resear
 investigation snapshots get the script but no secrets, and an item's review runs with its
 secret links stripped. Provisioning is advisory: a failure is a warning, a `provision` event in
 the run's journal, and a `Provisioning:` line in the next agent's prompt, never a failed run. The
-launch dialog says whether the script is current, and warns when it is absent, hand-written, or
-drifted from the lockfiles and manifests it was derived from.
+launch dialog's readiness line says whether the script and `.orca/checks.json` are current, and
+warns, pointing at `/orca doctor`, when either is absent, hand-written or invalid, or drifted from
+the sources it was derived from.
 
 `/orca doctor` derives the script. A read-only agent reads the repository's own evidence (an
 existing setup script, the devcontainer, CI, lockfiles, the README), and the extension proves
@@ -237,6 +238,16 @@ and a clean-tree check, with at most two repair rounds. Only a verified candidat
 a diff against the installed script, and only your approval writes `.orca/setup` with its
 provenance header. The doctor never writes into `.orca/secrets/`; its report names the files the
 install expects.
+
+The same pass derives the repository's checks, `<root>/.orca/checks.json`, also machine-local
+and never committed: a list of `{ id, run, timeout, gate }` with the sources they came from
+fingerprinted under `provenance`. `phase` checks gate every item; `final` checks run only in
+final acceptance. Each check is proven in the provisioned throwaway worktree: it must exit 0 on
+the trunk, finish within its timeout (seconds), run with stdin closed, and leave `git status` and
+the tracked bytes untouched. One still failing after the repair rounds is left out and named in
+the report. The approval shows both files, the checks as a diff against the installed ones, and
+approves both or either on its own. Until objectives replace the launch dialog, its checks and
+final checks are prefilled from the file (`bash -c <run>`, timeouts in milliseconds).
 
 **Cancellation and recovery.** The controller lives in the Pi session. While a run executes,
 switching worktree or session, forking, `/new`, and `/resume` are refused with a notice naming

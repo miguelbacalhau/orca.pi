@@ -32,11 +32,48 @@ export interface Verification {
   secrets: SecretResult[];
   /** The rev the worktree was created at. */
   trunk: string;
+  /** One proof per probe in `VerifyOptions.checks`; empty when the candidate failed. */
+  checks: CheckProof[];
+}
+
+/** A repository check to prove in the provisioned throwaway worktree. */
+export interface CheckProbe {
+  id: string;
+  /** A shell command, run as `bash -c <run>` with stdin closed. */
+  run: string;
+  /** Its wall-clock cap. */
+  timeoutMs: number;
+}
+
+/** What one check did in the provisioned throwaway worktree. */
+export interface CheckProof {
+  id: string;
+  /** The exit status; 124 when it hit its cap. */
+  rc: number;
+  timedOut: boolean;
+  seconds: number;
+  /** Whether it left `git status` and the tracked bytes as it found them. */
+  clean: boolean;
+  /** Status lines it added, plus `(tracked bytes changed)` when it rewrote tracked content. */
+  dirty: string[];
+  /** The last 4 KB of its output. */
+  tail: string;
+}
+
+/** Whether a check is proven: green at the trunk, within its cap, the tree left clean. */
+export function proven(proof: CheckProof): boolean {
+  return proof.rc === 0 && !proof.timedOut && proof.clean;
 }
 
 export interface VerifyOptions {
   /** The repo's own build or typecheck command, run with bash after a successful candidate. */
   check?: string | null;
+  /**
+   * Checks proven one by one after a successful candidate (and its `check`),
+   * each judged on its own: a check that dirties the tree is reset before
+   * the next one runs, so it never blames its successors.
+   */
+  checks?: readonly CheckProbe[];
   trunk?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -58,7 +95,10 @@ export function verified(result: Verification): boolean {
  * envelope, then `check`, then an assertion that the tree is still clean
  * (`git status --porcelain --untracked-files=all` empty and tracked bytes
  * unchanged), so a script that rewrites a lockfile or leaves untracked
- * output fails here instead of breaking integration later. The worktree is
+ * output fails here instead of breaking integration later. After a
+ * successful candidate each of `checks` runs in the same provisioned tree,
+ * stdin closed under its own cap, and is judged on its exit status, its
+ * cap, and whether it left the tree as it found it. The worktree is
  * removed on failure too.
  */
 export async function verifySetup(
@@ -106,12 +146,46 @@ export async function verifySetup(
         checkRc = check.rc;
         tail = `${tail}${check.tail}`.slice(-TAIL_BYTES);
       }
-      const status = await git.run(
-        ["status", "--porcelain", "--untracked-files=all"],
-        worktree,
-      );
-      const dirty = status === "" ? [] : status.split("\n");
+      const porcelain = async () => {
+        const status = await git.run(
+          ["status", "--porcelain", "--untracked-files=all"],
+          worktree,
+        );
+        return status === "" ? [] : status.split("\n");
+      };
+      const dirty = await porcelain();
       const unchanged = (await git.trackedDigest(worktree)) === bytes;
+      const checks: CheckProof[] = [];
+      if (run.rc === 0)
+        for (const probe of options.checks ?? []) {
+          const before = await porcelain();
+          const digest = await git.trackedDigest(worktree);
+          const ran = await runEnvelope(["-c", probe.run], {
+            cwd: worktree,
+            env: environment,
+            timeoutMs: probe.timeoutMs,
+            signal: options.signal,
+          });
+          const added = (await porcelain()).filter(
+            (line) => !before.includes(line),
+          );
+          const rewrote = (await git.trackedDigest(worktree)) !== digest;
+          const clean = added.length === 0 && !rewrote;
+          checks.push({
+            id: probe.id,
+            rc: ran.rc,
+            timedOut: ran.timedOut,
+            seconds: ran.seconds,
+            clean,
+            dirty: rewrote ? [...added, "(tracked bytes changed)"] : added,
+            tail: ran.tail,
+          });
+          // Put back what it touched, ignored outputs aside, for the next one.
+          if (!clean) {
+            await git.run(["reset", "--hard", "-q"], worktree);
+            await git.run(["clean", "-fdq"], worktree);
+          }
+        }
       result = {
         rc: run.rc,
         checkRc,
@@ -122,6 +196,7 @@ export async function verifySetup(
         worktree,
         secrets,
         trunk: rev,
+        checks,
       };
     } finally {
       await removeThrowaway(git, worktree);

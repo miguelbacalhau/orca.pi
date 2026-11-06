@@ -49,8 +49,13 @@ export {
   setupFile,
   setupStatus,
 } from "./setup.ts";
-export type { Verification, VerifyOptions } from "./verify.ts";
-export { verified, verifySetup } from "./verify.ts";
+export type {
+  CheckProbe,
+  CheckProof,
+  Verification,
+  VerifyOptions,
+} from "./verify.ts";
+export { proven, verified, verifySetup } from "./verify.ts";
 
 /** One arrival's provisioning, secrets first and the script second. */
 export interface Provisioning {

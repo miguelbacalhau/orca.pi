@@ -7,6 +7,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import {
   approveDocument,
+  decideDocument,
   ORCA_DOCUMENT,
   registerDocuments,
   renderDocument,
@@ -218,5 +219,34 @@ describe("approveDocument", () => {
     ).resolves.toBe(true);
     expect(h.ui.confirm).toHaveBeenCalledWith("Spec", details, undefined);
     expect(h.appendEntry).not.toHaveBeenCalled();
+  });
+
+  it("offers several accepts first and resolves to the one chosen", async () => {
+    const h = harness(answer((_title, labels) => labels[1]));
+    const options = { accepts: ["Both", "Only A"], details };
+    await expect(
+      decideDocument(h.pi, h.ctx, "Files", "Summary", options),
+    ).resolves.toBe("Only A");
+    expect(h.ui.select.mock.calls[0][1]).toEqual([
+      "Both",
+      "Only A",
+      "Full document",
+      "Decline",
+    ]);
+    const declined = harness(decline);
+    await expect(
+      decideDocument(declined.pi, declined.ctx, "Files", "Summary", options),
+    ).resolves.toBeUndefined();
+    // Outside the TUI pi's selector asks, the full document in its title.
+    const rpc = harness(answer((_title, labels) => labels[0]));
+    const ctx = { ...rpc.ctx, mode: "rpc" } as unknown as ExtensionContext;
+    await expect(
+      decideDocument(rpc.pi, ctx, "Files", "Summary", options),
+    ).resolves.toBe("Both");
+    expect(rpc.ui.select).toHaveBeenCalledWith(
+      `Files\n\n${details}`,
+      ["Both", "Only A", "Decline"],
+      undefined,
+    );
   });
 });

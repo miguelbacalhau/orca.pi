@@ -10,8 +10,9 @@ Always call `orca_research` with its exact preparationId before interviewing, ev
 for a detailed or repeated description. Research uses an isolated recorded commit;
 disclose failure and continue from the user's intent when appropriate. Reflect
 relevant findings in the interview. When its `provisioning` line warns, mention it
-once early: run worktrees will lack dependencies until `/orca doctor` installs a
-script; it never blocks launch. Never consume old drafts or queued briefs.
+once early: run worktrees will lack dependencies, or checks will need establishing
+by hand, until `/orca doctor` installs `.orca/setup` and `.orca/checks.json`; it
+never blocks launch. Never consume old drafts or queued briefs.
 Preparations are internal interview state, not approved briefs or runs.
 
 Preparation and active run are separate targets. Starting an interview does not
@@ -54,6 +55,11 @@ values. Checks use executables and argument arrays, unique IDs and
 millisecond timeouts. Setup/cleanup must be repeatable; verification candidates must
 remain unchanged. Keep dependencies, outputs and credentials outside tracked changes,
 untracked candidate leftovers and review artifacts. Ask about missing prerequisites.
+When `defaults.checks` is not null it holds the repository's proven checks from
+`.orca/checks.json` (`defaults.finalChecks` its final-acceptance ones): propose them
+as the run's checks and final checks, with empty setup and cleanup (they were proven
+to leave the tree clean), without asking; change them only when the user asks. When
+it is null, establish checks with the user as above.
 
 Call `orca_launch` with the exact preparationId, revision and complete options. One
 extension-owned dialog binds the brief, base commit, reviewer, models, environment,

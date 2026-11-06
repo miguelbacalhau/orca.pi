@@ -9,10 +9,16 @@ import {
   setupStatus,
 } from "../../../src/core/provision/api.ts";
 import {
+  checksFile,
+  checksStatus,
+  readChecks,
+} from "../../../src/workflows/orca/checks.ts";
+import {
+  APPROVE,
   type DoctorAnswer,
   lineDiff,
-  provisioningLine,
   REPAIR_ROUNDS,
+  readinessLine,
   runDoctor,
 } from "../../../src/workflows/orca/doctor.ts";
 import type {
@@ -20,7 +26,7 @@ import type {
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile } from "../../core/worktree/fixture.ts";
-import { decline, fixture } from "./fixture.ts";
+import { answer as choose, decline, fixture } from "./fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -33,6 +39,8 @@ function answer(overrides: Partial<DoctorAnswer> = {}): DoctorAnswer {
     candidate: "echo installing\n",
     check: "test -f README.md",
     sources: ["package.json"],
+    checks: [],
+    checkSources: [],
     report: {
       whatItDoes: "Installs dependencies.",
       excluded: "`scripts/dev.sh`: starts a server.",
@@ -40,6 +48,7 @@ function answer(overrides: Partial<DoctorAnswer> = {}): DoctorAnswer {
       concurrency: "Only the package manager's own cache.",
       secretsExpected: ".npmrc",
       openQuestions: "",
+      checks: "",
     },
     ...overrides,
   };
@@ -220,8 +229,160 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     expect(requests).toEqual([]);
     expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
       level: "warning",
-      text: ".orca/setup: absent — worktrees get tracked files only\n.orca/secrets: absent",
+      text: ".orca/setup: absent — worktrees get tracked files only\n.orca/checks.json: absent — nothing to gate on\n.orca/secrets: absent",
     });
+  });
+
+  const good = {
+    id: "readme",
+    run: "test -f README.md",
+    timeout: 30,
+    gate: "phase" as const,
+  };
+  const final = {
+    id: "deps",
+    run: "test -f package.json",
+    timeout: 30,
+    gate: "final" as const,
+  };
+  const red = {
+    id: "red",
+    run: "echo broken >&2; exit 3",
+    timeout: 30,
+    gate: "phase" as const,
+  };
+
+  it("derives and proves checks, sends a red one back, and installs both files on one approval", async () => {
+    const select = vi.fn(choose());
+    const f = await setup({ select });
+    const { agent, requests } = doctorAgent(
+      answer({ checks: [good, red, final], checkSources: ["package.json"] }),
+      answer({ checks: [good, final], checkSources: ["package.json"] }),
+    );
+
+    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+
+    expect(requests).toHaveLength(2);
+    const revision = JSON.parse(requests[1].prompt).revision;
+    expect(revision.failingChecks).toEqual([
+      expect.objectContaining({
+        id: "red",
+        why: "red on the trunk (rc 3)",
+        rc: 3,
+        tail: expect.stringContaining("broken"),
+      }),
+    ]);
+    // One dialog, each file approvable on its own.
+    expect(select.mock.calls[0][1]).toEqual([
+      APPROVE.both,
+      APPROVE.setup,
+      APPROVE.checks,
+      "Full report",
+      "Decline",
+    ]);
+    expect(fs.existsSync(setupFile(f.bare.root))).toBe(true);
+    const read = readChecks(f.bare.root);
+    if (read.state !== "valid") throw new Error(read.state);
+    expect(read.file.checks).toEqual([good, final]);
+    expect(Object.keys(read.file.provenance.sources)).toEqual(["package.json"]);
+    expect(await checksStatus(f.pi, f.bare.root)).toMatchObject({
+      state: "current",
+    });
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "success",
+      text: expect.stringMatching(
+        /Installed .*\.orca\/setup[\s\S]*Installed .*\.orca\/checks\.json \(2 checks \(1 final\)\)/,
+      ),
+    });
+
+    // A change to a source drifts the checks, and the readiness line says so.
+    commitFile(f.bare.main, "package.json", '{"scripts":{}}\n');
+    expect(await checksStatus(f.pi, f.bare.root)).toMatchObject({
+      state: "drifted",
+      changed: ["package.json"],
+    });
+  });
+
+  it("leaves out a check still red after the repair rounds and names it", async () => {
+    const f = await setup();
+    const { agent, requests } = doctorAgent(
+      answer({ checks: [good, red], checkSources: ["package.json"] }),
+    );
+
+    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+
+    expect(requests).toHaveLength(REPAIR_ROUNDS + 1);
+    const read = readChecks(f.bare.root);
+    if (read.state !== "valid") throw new Error(read.state);
+    expect(read.file.checks).toEqual([good]);
+    const report = fs.readFileSync(
+      path.join(f.repo.storage, "doctor", "report.md"),
+      "utf8",
+    );
+    expect(report).toContain("### Left out, and why");
+    expect(report).toContain(
+      "`red` (`echo broken >&2; exit 3`): red on the trunk (rc 3)",
+    );
+    expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      level: "success",
+      text: expect.stringContaining("left out: red"),
+    });
+  });
+
+  it("installs only the file the user approves", async () => {
+    for (const [choice, setupInstalled, checksInstalled] of [
+      [APPROVE.setup, true, false],
+      [APPROVE.checks, false, true],
+    ] as const) {
+      const f = await setup({ select: choose(() => choice) });
+      const { agent } = doctorAgent(
+        answer({ checks: [good], checkSources: ["package.json"] }),
+      );
+
+      await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+
+      expect(fs.existsSync(setupFile(f.bare.root))).toBe(setupInstalled);
+      expect(fs.existsSync(checksFile(f.bare.root))).toBe(checksInstalled);
+    }
+  });
+
+  it("rejects a check that dirties the tree and shows the diff against the installed checks", async () => {
+    const select = vi.fn(choose());
+    const f = await setup({ select });
+    fs.writeFileSync(
+      checksFile(f.bare.root),
+      `${JSON.stringify({ provenance: { derivedAt: "2026-01-01T00:00:00.000Z", sources: {} }, checks: [final] })}\n`,
+    );
+    const dirty = {
+      id: "fmt",
+      run: "echo x >> package.json",
+      timeout: 30,
+      gate: "phase" as const,
+    };
+    const { agent, requests } = doctorAgent(
+      answer({ checks: [good, dirty], checkSources: ["package.json"] }),
+      answer({ checks: [good], checkSources: ["package.json"] }),
+    );
+
+    await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
+
+    const task = JSON.parse(requests[0].prompt);
+    expect(task.currentChecks).toEqual([final]);
+    expect(JSON.parse(requests[1].prompt).revision.failingChecks).toEqual([
+      expect.objectContaining({
+        id: "fmt",
+        why: expect.stringMatching(/^left the tree dirty: .*package\.json/),
+      }),
+    ]);
+    expect(f.pi.appendEntry).toHaveBeenCalledWith(
+      "orca:document",
+      expect.objectContaining({
+        title: "Install worktree provisioning and checks",
+        summary: expect.stringContaining(
+          "+ readme (phase, 30s): test -f README.md\n- deps (final, 30s): test -f package.json",
+        ),
+      }),
+    );
   });
 
   it("points outside a bare layout at /worktree init", async () => {
@@ -246,33 +407,76 @@ describe("lineDiff", () => {
   });
 });
 
-describe("provisioningLine", () => {
-  it("reports current quietly and warns on every other state", () => {
-    expect(
-      provisioningLine({
-        state: "current",
-        fingerprint: "abc1234",
-        header: { verified: "2026-09-24 rc=0" },
-        lines: 1,
-      }),
-    ).toBe("Provisioning: current (verified 2026-09-24)");
-    expect(provisioningLine({ state: "absent" })).toMatch(
-      /^! Provisioning: absent — worktrees get tracked files only\. Run \/orca doctor\.$/,
+describe("readinessLine", () => {
+  const current = {
+    state: "current" as const,
+    file: {
+      provenance: { derivedAt: "2026-09-24T00:00:00.000Z", sources: {} },
+      checks: [
+        {
+          id: "test",
+          run: "bun run test",
+          timeout: 600,
+          gate: "phase" as const,
+        },
+        {
+          id: "e2e",
+          run: "bun run e2e",
+          timeout: 1800,
+          gate: "final" as const,
+        },
+      ],
+    },
+  };
+  const setup = {
+    state: "current" as const,
+    fingerprint: "abc1234",
+    header: { verified: "2026-09-24 rc=0" },
+    lines: 1,
+  };
+
+  it("names both files, quietly when both are current", () => {
+    expect(readinessLine(setup, current)).toBe(
+      "Provisioning: current (verified 2026-09-24) · Checks: current (2 checks (1 final))",
     );
-    expect(provisioningLine({ state: "unstamped", lines: 2 })).toMatch(
+  });
+
+  it("warns and points at /orca doctor when either one is not current", () => {
+    expect(readinessLine({ state: "absent" }, current)).toMatch(
+      /^! Provisioning: absent — worktrees get tracked files only · Checks: current .*\. Run \/orca doctor\.$/,
+    );
+    expect(readinessLine({ state: "unstamped", lines: 2 }, current)).toMatch(
       /^! Provisioning: unstamped/,
     );
     expect(
-      provisioningLine({
-        state: "drifted",
-        fingerprint: "abc1234",
-        current: "def5678",
-        changed: ["bun.lock", "package.json"],
-        header: {},
-        lines: 1,
-      }),
+      readinessLine(
+        {
+          state: "drifted",
+          fingerprint: "abc1234",
+          current: "def5678",
+          changed: ["bun.lock", "package.json"],
+          header: {},
+          lines: 1,
+        },
+        current,
+      ),
     ).toContain(
       "drifted — changed since .orca/setup was derived: bun.lock, package.json",
     );
+    expect(readinessLine(setup, { state: "absent" })).toBe(
+      "! Provisioning: current (verified 2026-09-24) · Checks: absent — no .orca/checks.json to gate on. Run /orca doctor.",
+    );
+    expect(
+      readinessLine(setup, {
+        ...current,
+        state: "drifted",
+        changed: ["ci.yml"],
+      }),
+    ).toMatch(
+      /Checks: drifted — changed since \.orca\/checks\.json was derived: ci\.yml\. Run \/orca doctor\.$/,
+    );
+    expect(
+      readinessLine(setup, { state: "invalid", reason: "not JSON" }),
+    ).toContain("Checks: invalid .orca/checks.json (not JSON)");
   });
 });
