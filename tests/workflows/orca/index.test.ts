@@ -2506,6 +2506,98 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   }, 60000);
+  it("archives the loaded objective with /orca archive, restores it with --undo, and /orca open adds its worktree back", async () => {
+    const h = await harness(discussion);
+    try {
+      await h.orca("new", "--base main Park this");
+      const key = loadedObjective(h.repo);
+      if (!key) throw new Error("No objective loaded");
+      const worktree = path.join(h.repo.root, "orca-park-this");
+      fs.writeFileSync(path.join(worktree, "draft.txt"), "draft\n");
+      // A plain question naming what is set aside; a decline keeps it all.
+      const confirm = vi.fn(async () => false);
+      h.ctx.ui.confirm = confirm;
+      await h.orca("archive");
+      expect(confirm).toHaveBeenCalledWith(
+        "Set Park this aside? It has not landed",
+        expect.stringContaining(
+          '1 uncommitted change in orca-park-this become one "wip: Park this" commit.',
+        ),
+      );
+      expect(fs.existsSync(worktree)).toBe(true);
+      expect(loadedObjective(h.repo)).toBe(key);
+      // Refused from inside the worktree it would remove.
+      const cwd = h.ctx.cwd;
+      h.ctx.cwd = worktree;
+      await h.orca("archive");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("This session is in orca-park-this"),
+        "warning",
+      );
+      h.ctx.cwd = cwd;
+      // Refused while an executor holds it.
+      const lock = acquireOwnership(
+        path.join(h.repo.storage, "objectives", key, "executor"),
+      );
+      await h.orca("archive");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Orca cannot archive it: A loop or run holds Park this; stop it first (/orca stop)",
+        "warning",
+      );
+      lock.release();
+      h.ctx.ui.confirm = async () => true;
+      await h.orca("archive");
+      expect(fs.existsSync(worktree)).toBe(false);
+      expect(loadedObjective(h.repo)).toBeUndefined();
+      const tip = git(
+        h.repo.commonDir,
+        "rev-parse",
+        "refs/orca/archive/park-this",
+      );
+      expect(git(h.repo.commonDir, "log", "-1", "--format=%s", tip)).toBe(
+        "wip: Park this",
+      );
+      expect(h.appendEntry).toHaveBeenCalledWith(
+        "orca:notice",
+        expect.objectContaining({
+          text: expect.stringContaining("Set aside Park this"),
+        }),
+      );
+      await h.orca("open", "park-this");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Objective Park this is archived (set-aside).",
+        "info",
+      );
+      await h.orca("archive", "--undo nothing-here");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "No archived objective named nothing-here.",
+        "info",
+      );
+      await h.orca("archive", "--undo park-this");
+      expect(
+        git(h.repo.commonDir, "rev-parse", "refs/heads/feature/park-this"),
+      ).toBe(tip);
+      expect(fs.existsSync(worktree)).toBe(false);
+      await h.orca("open", "park-this");
+      expect(loadedObjective(h.repo)).toBe(key);
+      expect(fs.readFileSync(path.join(worktree, "draft.txt"), "utf8")).toBe(
+        "draft\n",
+      );
+      expect(h.appendEntry).toHaveBeenCalledWith(
+        "worktree:notice",
+        expect.objectContaining({
+          text: "Added orca-park-this on feature/park-this",
+        }),
+      );
+      await h.orca("archive", "--undo a b");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("--undo takes at most a slug"),
+        "error",
+      );
+    } finally {
+      await h.stop();
+    }
+  });
   it("opens an objective from the picker", async () => {
     const h = await harness(discussion);
     try {

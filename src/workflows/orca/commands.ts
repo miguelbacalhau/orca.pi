@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -43,6 +44,16 @@ import {
 } from "./loop.ts";
 import { orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
+import {
+  type Archived,
+  type ArchiveInspection,
+  archivedObjectives,
+  archiveObjectiveWorktree,
+  archiveQuestion,
+  inspectArchive,
+  reattachWorktree,
+  restoreArchived,
+} from "./objective-archive.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
   askRunStopMode,
@@ -57,7 +68,7 @@ import {
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
-import { loadPlan } from "./objective-store.ts";
+import { loadObjective, loadPlan } from "./objective-store.ts";
 import { pendingResolutions } from "./resolution.ts";
 import {
   activeRun,
@@ -256,11 +267,13 @@ function configKeys(target: ConfigTarget): Array<{
  * pending phases in parallel and fast-forwards its branch when it drains,
  * `stop` stops that loop or run now or after the work in flight, `status`
  * reports on the loaded
- * objective (or else the selected run). The run flow stays beside it until
+ * objective (or else the selected run), `archive` lands or sets aside the
+ * loaded objective (`--undo` restores one; with none loaded it hides the
+ * selected drained run). The run flow stays beside it until
  * objectives can run in parallel: `prepare` starts a run interview, `list`
  * selects a run in place and loads its context, `retry` opens the blocker
  * discussion, `cancel` asks the executing or selected run to stop at its
- * next checkpoint, `archive` hides a drained run, `init` and `doctor` set
+ * next checkpoint, `init` and `doctor` set
  * up and diagnose worktree provisioning, and `config` chooses the
  * per-stage model and thinking defaults. A run's controller is started only
  * through the `orca_*` tools; the loop starts from `/orca loop` or
@@ -283,6 +296,107 @@ export function createOrcaCommand(
     doctor,
     availableModels,
   } = deps;
+
+  /**
+   * `/orca archive` on the loaded objective: refused while an executor runs
+   * it here or holds its lock; asks, naming what goes and what is kept;
+   * then archives it and clears the session pointer.
+   */
+  const archiveLoaded = async (
+    ctx: ExtensionCommandContext,
+    repo: Repository,
+    key: string,
+  ): Promise<void> => {
+    if (loops.active.has(key) || runs.active.has(key)) {
+      ctx.ui.notify(
+        "A loop or run of this objective is running here; stop it first (/orca stop).",
+        "warning",
+      );
+      return;
+    }
+    let inspection: ArchiveInspection;
+    try {
+      inspection = await inspectArchive(pi, repo, key, ctx.cwd);
+    } catch (error) {
+      ctx.ui.notify(
+        `Orca cannot archive it: ${errorMessage(error)}`,
+        "warning",
+      );
+      return;
+    }
+    requireUI(ctx);
+    const question = archiveQuestion(inspection);
+    if (!(await confirm(ctx, question.title, question.body))) return;
+    await ctx.waitForIdle();
+    let archived: Archived;
+    try {
+      archived = await archiveObjectiveWorktree(pi, repo, inspection);
+    } catch (error) {
+      ctx.ui.notify(
+        `Orca could not archive it: ${errorMessage(error)}`,
+        "error",
+      );
+      return;
+    }
+    if (loadedObjective(repo) === key) selectObjective(repo, null);
+    await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+    const { objective } = inspection;
+    const { archive } = archived;
+    orcaNotice(
+      pi,
+      archive.outcome === "landed"
+        ? `Archived ${objective.title} · landed; ${objective.branch} and its worktree removed`
+        : `Set aside ${objective.title} · tip ${archive.tip?.slice(0, 7) ?? "none"}${archive.ref ? ` kept at ${archive.ref}` : ""}${archived.wip ? " (uncommitted work as one wip: commit)" : ""}\n/orca archive --undo ${objective.slug} restores it`,
+      "success",
+    );
+  };
+  /**
+   * `/orca archive --undo [slug]`: the archived objective named (or picked),
+   * its branch recreated; the next `/orca open` adds the worktree back.
+   */
+  const undoArchive = async (
+    ctx: ExtensionCommandContext,
+    repo: Repository,
+    ref: string | undefined,
+  ): Promise<void> => {
+    const archived = archivedObjectives(repo);
+    let objective = archived.find((o) => o.key === ref || o.slug === ref);
+    if (ref !== undefined && !objective) {
+      ctx.ui.notify(`No archived objective named ${ref}.`, "info");
+      return;
+    }
+    if (!objective) {
+      if (!archived.length) {
+        ctx.ui.notify("No archived objectives.", "info");
+        return;
+      }
+      const picked = await pick(ctx, {
+        title: "Restore an archived objective",
+        options: archived.map((o) => ({
+          value: o.key,
+          label: o.title,
+          description: `${o.archive?.outcome === "landed" ? "landed" : "set aside"} · ${o.branch}`,
+        })),
+      });
+      if (!picked) return;
+      objective = archived.find((o) => o.key === picked.value);
+      if (!objective) return;
+    }
+    try {
+      await restoreArchived(pi, repo, objective.key);
+    } catch (error) {
+      ctx.ui.notify(
+        `Orca could not restore it: ${errorMessage(error)}`,
+        "warning",
+      );
+      return;
+    }
+    orcaNotice(
+      pi,
+      `Restored ${objective.title} · ${objective.branch}\n/orca open ${objective.slug} adds its worktree back`,
+      "success",
+    );
+  };
 
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
@@ -383,6 +497,24 @@ export function createOrcaCommand(
           }
           await ctx.waitForIdle();
           selectObjective(repo, key);
+          // Restored by `/orca archive --undo` (or removed by hand): the
+          // worktree comes back on its branch, provisioned as when created.
+          const objective = loadObjective(repo, key);
+          try {
+            if (await reattachWorktree(pi, repo, objective)) {
+              provision(repo, objective);
+              announceWorktreeAdded(pi, {
+                name: path.basename(objective.worktree),
+                branch: objective.branch,
+              });
+              await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+            }
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not add the worktree back: ${errorMessage(error)}`,
+              "warning",
+            );
+          }
           const { records, digest } = await objectiveDigest(pi, repo, key);
           await loadContext(
             ctx,
@@ -808,14 +940,31 @@ export function createOrcaCommand(
           orcaNotice(pi, requestCancellation(run));
         },
       }),
-      archive: noArgs({
-        usage: "",
-        description: "archive the selected drained run, keeping its evidence",
-        run: async (_rest, ctx) => {
+      archive: {
+        usage: "[--undo [slug]]",
+        description:
+          "archive the loaded objective (landed: remove its worktree and branch; else set it aside), --undo restores one; with no objective loaded, the selected drained run",
+        run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
+          if (rest[0] === "--undo") {
+            if (rest.length > 2)
+              throw new UsageError("--undo takes at most a slug");
+            await undoArchive(ctx, repo, rest[1]);
+            return;
+          }
+          if (rest.length)
+            throw new UsageError("takes no arguments but --undo [slug]");
+          const key = loadedObjective(repo);
+          if (key) {
+            await archiveLoaded(ctx, repo, key);
+            return;
+          }
           const run = activeRun(repo);
           if (!run) {
-            ctx.ui.notify(NO_ACTIVE_RUN, "info");
+            ctx.ui.notify(
+              "No objective loaded and no run selected. Load one with /orca open, or select a run with /orca list.",
+              "info",
+            );
             return;
           }
           requireUI(ctx);
@@ -838,7 +987,13 @@ export function createOrcaCommand(
             "Run archived",
           );
         },
-      }),
+        complete: (done, word) =>
+          done.length === 0
+            ? ["--undo"]
+                .filter((candidate) => candidate.startsWith(word))
+                .map((candidate) => ({ value: candidate, label: candidate }))
+            : [],
+      },
       init: noArgs({
         usage: "",
         description:

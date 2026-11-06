@@ -1,0 +1,287 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  archivedObjectives,
+  archiveObjectiveWorktree,
+  archiveQuestion,
+  inspectArchive,
+  reattachWorktree,
+  restoreArchived,
+} from "../../../src/workflows/orca/objective-archive.ts";
+import {
+  createObjectiveWorktree,
+  deriveState,
+} from "../../../src/workflows/orca/objective-session.ts";
+import {
+  executorLock,
+  installPlan,
+  journalEvents,
+  loadObjective,
+  loadRecords,
+  saveProposal,
+  updateObjective,
+  updatePhase,
+} from "../../../src/workflows/orca/objective-store.ts";
+import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
+import { fixture } from "./fixture.ts";
+import { draft, phase } from "./objective-fixture.ts";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+async function setup(idea = "Ship it") {
+  const f = await fixture();
+  cleanups.push(f.bare.cleanup);
+  const objective = await createObjectiveWorktree(exec, f.repo, {
+    idea,
+    base: "main",
+    cwd: f.bare.main,
+  });
+  return { ...f, objective, key: objective.key };
+}
+/** A one-phase plan, its phase built (done) on the objective branch. */
+function built(f: Awaited<ReturnType<typeof setup>>): string {
+  updateObjective(f.repo, f.key, { requirements: [{ id: "R1", text: "a" }] });
+  saveProposal(f.repo, f.key, {
+    ...draft([phase(1)]),
+    constraints: [],
+    direction: [],
+  });
+  installPlan(f.repo, f.key, 1);
+  const commit = commitFile(f.objective.worktree, "a.txt", "a\n");
+  updatePhase(f.repo, f.key, "P1", {
+    state: "active",
+    executor: { kind: "loop" },
+  });
+  updatePhase(f.repo, f.key, "P1", { state: "done", commit });
+  return commit;
+}
+const branchExists = (f: { bare: { main: string } }, branch: string) => {
+  try {
+    git(f.bare.main, "rev-parse", "--verify", `refs/heads/${branch}`);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe("archiving an objective", () => {
+  it("removes a landed objective's worktree and branch, and records it archived", async () => {
+    const f = await setup();
+    const commit = built(f);
+    git(f.bare.main, "merge", "--ff-only", "feature/ship-it");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(inspection).toMatchObject({
+      landed: true,
+      tip: commit,
+      dirty: [],
+      worktree: true,
+      unfinished: [],
+    });
+    expect(archiveQuestion(inspection)).toEqual({
+      title: "Archive Ship it? It landed",
+      body: "feature/ship-it is merged into the trunk. Removes worktree orca-ship-it and branch feature/ship-it.",
+    });
+    const { archive, wip } = await archiveObjectiveWorktree(
+      exec,
+      f.repo,
+      inspection,
+      new Date("2026-11-07T00:00:00Z"),
+    );
+    expect(wip).toBeUndefined();
+    expect(archive).toEqual({
+      outcome: "landed",
+      at: "2026-11-07T00:00:00.000Z",
+      tip: commit,
+    });
+    expect(fs.existsSync(f.objective.worktree)).toBe(false);
+    expect(branchExists(f, "feature/ship-it")).toBe(false);
+    expect(git(f.bare.main, "worktree", "list")).not.toContain("orca-ship-it");
+    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
+      "archived",
+    );
+    expect(journalEvents(f.repo, f.key).at(-1)?.type).toBe("archived");
+    // The executor lock it held is released.
+    acquireOwnership(executorLock(f.repo, f.key)).release();
+  });
+
+  it("sets aside one not landed: a dirty tree as one wip commit, its tip kept, then undo and reopen", async () => {
+    const f = await setup();
+    const commit = built(f);
+    fs.writeFileSync(path.join(f.objective.worktree, "a.txt"), "changed\n");
+    fs.mkdirSync(path.join(f.objective.worktree, "notes"));
+    fs.writeFileSync(path.join(f.objective.worktree, "notes", "b.txt"), "b\n");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(inspection).toMatchObject({
+      landed: false,
+      tip: commit,
+      worktree: true,
+    });
+    expect(inspection.dirty).toHaveLength(2);
+    const question = archiveQuestion(inspection);
+    expect(question.title).toBe("Set Ship it aside? It has not landed");
+    expect(question.body).toBe(
+      [
+        '2 uncommitted changes in orca-ship-it become one "wip: Ship it" commit.',
+        "The tip is kept at refs/orca/archive/ship-it; /orca archive --undo ship-it restores the branch.",
+        "Removes worktree orca-ship-it and branch feature/ship-it.",
+      ].join("\n"),
+    );
+    const { archive, wip } = await archiveObjectiveWorktree(
+      exec,
+      f.repo,
+      inspection,
+    );
+    expect(wip).toBeDefined();
+    expect(archive).toMatchObject({
+      outcome: "set-aside",
+      tip: wip,
+      ref: "refs/orca/archive/ship-it",
+    });
+    expect(git(f.bare.main, "rev-parse", "refs/orca/archive/ship-it")).toBe(
+      wip,
+    );
+    expect(git(f.bare.main, "log", "-1", "--format=%s %P", wip ?? "")).toBe(
+      `wip: Ship it ${commit}`,
+    );
+    expect(git(f.bare.main, "show", `${wip}:notes/b.txt`)).toBe("b");
+    expect(fs.existsSync(f.objective.worktree)).toBe(false);
+    expect(branchExists(f, "feature/ship-it")).toBe(false);
+    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
+      "abandoned",
+    );
+    expect(archivedObjectives(f.repo).map((o) => o.key)).toEqual([f.key]);
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow("Ship it is already archived (set-aside)");
+
+    // Undo: the branch is back at the kept tip, the ref and record gone.
+    const restored = await restoreArchived(exec, f.repo, f.key);
+    expect(restored.archive).toBeUndefined();
+    expect(git(f.bare.main, "rev-parse", "feature/ship-it")).toBe(wip);
+    expect(() =>
+      git(f.bare.main, "rev-parse", "--verify", "refs/orca/archive/ship-it"),
+    ).toThrow();
+    expect(journalEvents(f.repo, f.key).at(-1)?.type).toBe("restored");
+    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
+      "idle",
+    );
+    // Opening adds the worktree back on the branch, once.
+    expect(
+      await reattachWorktree(exec, f.repo, loadObjective(f.repo, f.key)),
+    ).toBe(true);
+    expect(
+      fs.readFileSync(
+        path.join(f.objective.worktree, "notes", "b.txt"),
+        "utf8",
+      ),
+    ).toBe("b\n");
+    expect(git(f.objective.worktree, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+      "feature/ship-it",
+    );
+    expect(
+      await reattachWorktree(exec, f.repo, loadObjective(f.repo, f.key)),
+    ).toBe(false);
+  });
+
+  it("sets aside a merged branch whose tree is dirty, so nothing is lost", async () => {
+    const f = await setup();
+    built(f);
+    git(f.bare.main, "merge", "--ff-only", "feature/ship-it");
+    fs.writeFileSync(path.join(f.objective.worktree, "late.txt"), "late\n");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(inspection.landed).toBe(false);
+    const { archive } = await archiveObjectiveWorktree(
+      exec,
+      f.repo,
+      inspection,
+    );
+    expect(archive.outcome).toBe("set-aside");
+    expect(git(f.bare.main, "show", "refs/orca/archive/ship-it:late.txt")).toBe(
+      "late",
+    );
+  });
+
+  it("keeps a second set-aside objective of the same slug under its key", async () => {
+    const f = await setup();
+    const first = await archiveObjectiveWorktree(
+      exec,
+      f.repo,
+      await inspectArchive(exec, f.repo, f.key, f.bare.main),
+    );
+    expect(first.archive.ref).toBe("refs/orca/archive/ship-it");
+    commitFile(f.bare.main, "main.txt", "moved\n");
+    // Keys are per second.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const again = await createObjectiveWorktree(exec, f.repo, {
+      idea: "Ship it",
+      base: "main",
+      cwd: f.bare.main,
+    });
+    commitFile(again.worktree, "second.txt", "2\n");
+    const second = await archiveObjectiveWorktree(
+      exec,
+      f.repo,
+      await inspectArchive(exec, f.repo, again.key, f.bare.main),
+    );
+    expect(second.archive.ref).toBe(`refs/orca/archive/${again.key}`);
+    expect(git(f.bare.main, "rev-parse", "refs/orca/archive/ship-it")).toBe(
+      first.archive.tip,
+    );
+    // Undo of either while the other's branch is back is refused.
+    await restoreArchived(exec, f.repo, again.key);
+    await expect(restoreArchived(exec, f.repo, f.key)).rejects.toThrow(
+      "Branch feature/ship-it exists again; remove or rename it first",
+    );
+  });
+
+  it("refuses while an executor holds it, under an interrupted run, or from inside its worktree", async () => {
+    const f = await setup();
+    const lock = acquireOwnership(executorLock(f.repo, f.key));
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow("A loop or run holds Ship it; stop it first");
+    // Taken between the question and the archive: refused, nothing removed.
+    lock.release();
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    const again = acquireOwnership(executorLock(f.repo, f.key));
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ).rejects.toThrow("A loop or run holds Ship it");
+    again.release();
+    expect(fs.existsSync(f.objective.worktree)).toBe(true);
+
+    await expect(
+      inspectArchive(
+        exec,
+        f.repo,
+        f.key,
+        path.join(f.objective.worktree, "sub"),
+      ),
+    ).rejects.toThrow("This session is in orca-ship-it");
+
+    // The branch moved after the question.
+    commitFile(f.objective.worktree, "moved.txt", "m\n");
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ).rejects.toThrow("feature/ship-it moved since the question");
+
+    updateObjective(f.repo, f.key, { requirements: [{ id: "R1", text: "a" }] });
+    saveProposal(f.repo, f.key, {
+      ...draft([phase(1)]),
+      constraints: [],
+      direction: [],
+    });
+    installPlan(f.repo, f.key, 1);
+    updatePhase(f.repo, f.key, "P1", {
+      state: "active",
+      executor: { kind: "run", run: `${f.key}-R1` },
+    });
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow("P1 is active under an interrupted run");
+  });
+});

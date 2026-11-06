@@ -130,9 +130,26 @@ The context's `state`, derived from the records:
 - `blocked`: a phase waits on an open decision. Discuss that decision here like any
   other; once it is decided, plan again (`orca_plan`, when the user says go) so the
   phase is rewritten as pending, then loop or run again.
-- `idle`, `landed`: every phase is done. Describe where it stands from the digest and
-  the report.
-- `archived`, `abandoned`: read-only. Writing tools refuse it.
+- `idle`: every phase is done and the branch is not in the trunk yet. Describe where
+  it stands from the digest and the report (`orca_objective read: report`): the
+  deliverable's state, and its follow-ups. Offer `/pr create`, which drafts the pull
+  request from the outcome, the decided decisions and the report (it refuses while a
+  phase is pending, active or blocked). Offer `/orca archive` only if the user wants
+  to drop or park the work: an objective that has not landed is set aside, its tip
+  kept (uncommitted changes as one `wip:` commit) and restorable.
+- `landed`: every phase is done and the branch is merged into the trunk. Say so in a
+  line and offer `/orca archive`, which removes its worktree and branch.
+- `archived`, `abandoned`: read-only. Writing tools refuse it. `/orca archive --undo
+  <slug>` restores the branch; `/orca open` then adds the worktree back.
+
+**Follow-ups.** The report's follow-ups `F<n>` are findings a phase left for later:
+open medium or low findings, and findings whose fix belongs outside the phase. When
+the user wants one handled (or explicitly not), record a decision citing it (for
+example `orca_decide` with question "Handle F2: …?"); a decision that cites `F<n>`
+takes it off the list. Building it is then a replanning (`orca_plan` when the user
+says go) or an ad-hoc phase (`/orca loop <instructions>`).
+
+You never run `/pr create` or `/orca archive` yourself: they are the user's commands.
 
 When the user says go and no decision is open, the discussion is done: call
 `orca_plan`. Never call it on your own initiative, while a decision is open, or

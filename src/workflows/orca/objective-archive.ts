@@ -1,0 +1,341 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  acquireOwnership,
+  type Exec,
+  OwnershipUnavailable,
+} from "../../core/execution/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
+import type { Archive, Objective } from "./objective.ts";
+import { mergedIntoTrunk } from "./objective-session.ts";
+import {
+  archiveObjective,
+  executorLock,
+  loadObjective,
+  loadPlan,
+  objectiveDir,
+  objectiveKeys,
+} from "./objective-store.ts";
+import { lockPresent, type Repository } from "./store.ts";
+
+/**
+ * `/orca archive` for an objective, and `--undo`: what landing or setting
+ * one aside removes and keeps in git, and the archive record that makes its
+ * derived state `archived` or `abandoned`. A landed objective's branch is
+ * in the trunk, so its worktree and branch just go. One not landed keeps
+ * its tip at `refs/orca/archive/<slug>`, a dirty tree first committed as one
+ * `wip:` commit, so nothing is lost; `--undo` recreates the branch from it,
+ * and the next `/orca open` adds the worktree back (`reattachWorktree`).
+ */
+
+/** Where a set-aside objective's tip is kept. */
+export function archiveRef(slug: string): string {
+  return `refs/orca/archive/${slug}`;
+}
+
+/** What archiving the objective would do, as inspected before asking. */
+export interface ArchiveInspection {
+  objective: Objective;
+  /**
+   * Every phase done, the branch merged into the trunk, the tree clean: the
+   * worktree and branch just go. Anything else is set aside.
+   */
+  landed: boolean;
+  /** `feature/<slug>`'s tip, if the branch exists. */
+  tip?: string;
+  /** The worktree's uncommitted changes (`git status --porcelain` lines). */
+  dirty: string[];
+  /** Whether the worktree directory exists. */
+  worktree: boolean;
+  /** Phases not done, as `P3 pending`, for the question. */
+  unfinished: string[];
+}
+
+const contains = (parent: string, child: string): boolean => {
+  const real = (p: string) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const a = real(parent);
+  const b = real(child);
+  return b === a || b.startsWith(`${a}${path.sep}`);
+};
+
+async function branchTip(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+): Promise<string | undefined> {
+  return integrationGit(exec, repo.commonDir)
+    .resolve(`refs/heads/${objective.branch}`)
+    .catch(() => undefined);
+}
+async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
+  const status = await exec.exec(
+    "git",
+    ["status", "--porcelain", "--untracked-files=all"],
+    { cwd: worktree },
+  );
+  if (status.code !== 0)
+    throw new Error(
+      `Cannot read ${path.basename(worktree)}'s status: ${status.stderr.trim()}`,
+    );
+  return status.stdout.split("\n").filter((line) => line !== "");
+}
+
+/**
+ * Why objective `key` cannot be archived now, or what archiving it does.
+ * Refused: already archived, an executor (loop or run) or a planning pass
+ * holding it, an interrupted run (its phase worktrees and branches belong
+ * to the run's drain), the session standing in the objective worktree, and
+ * a worktree whose branch is gone.
+ */
+export async function inspectArchive(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+  cwd: string,
+): Promise<ArchiveInspection> {
+  const objective = loadObjective(repo, key);
+  if (objective.archive)
+    throw new Error(
+      `${objective.title} is already archived (${objective.archive.outcome})`,
+    );
+  if (lockPresent(executorLock(repo, key)))
+    throw new Error(
+      `A loop or run holds ${objective.title}; stop it first (/orca stop)`,
+    );
+  if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
+    throw new Error(`A planning pass for ${objective.title} is running`);
+  const phases = loadPlan(repo, key)?.phases ?? [];
+  const run = phases.find(
+    (p) => p.state === "active" && p.executor?.kind === "run",
+  );
+  if (run?.executor?.kind === "run")
+    throw new Error(
+      `${run.id} is active under an interrupted run; /orca run resumes and drains it first`,
+    );
+  const worktree = fs.existsSync(objective.worktree);
+  if (worktree && contains(objective.worktree, cwd))
+    throw new Error(
+      `This session is in ${path.basename(objective.worktree)}; switch to another worktree first (/worktree switch)`,
+    );
+  const tip = await branchTip(exec, repo, objective);
+  if (worktree && tip === undefined)
+    throw new Error(
+      `Branch ${objective.branch} is gone but ${path.basename(objective.worktree)} is still there; remove or fix it first`,
+    );
+  const dirty = worktree ? await porcelain(exec, objective.worktree) : [];
+  // Landed as the derived state says it (every phase done, the branch in
+  // the trunk), and nothing uncommitted on top that would be lost.
+  const landed =
+    tip !== undefined &&
+    phases.length > 0 &&
+    phases.every((p) => p.state === "done") &&
+    dirty.length === 0 &&
+    (await mergedIntoTrunk(exec, repo, objective));
+  return {
+    objective,
+    landed,
+    ...(tip ? { tip } : {}),
+    dirty,
+    worktree,
+    unfinished: phases
+      .filter((p) => p.state !== "done")
+      .map((p) => `${p.id} ${p.state}`),
+  };
+}
+
+/** The confirmation question's title and body for `inspection`. */
+export function archiveQuestion(inspection: ArchiveInspection): {
+  title: string;
+  body: string;
+} {
+  const { objective, landed, dirty, tip, unfinished } = inspection;
+  const name = path.basename(objective.worktree);
+  const removes = [
+    ...(inspection.worktree ? [`worktree ${name}`] : []),
+    ...(tip ? [`branch ${objective.branch}`] : []),
+  ];
+  const removed = removes.length
+    ? `Removes ${removes.join(" and ")}.`
+    : "Nothing left to remove.";
+  if (landed)
+    return {
+      title: `Archive ${objective.title}? It landed`,
+      body: `${objective.branch} is merged into the trunk. ${removed}`,
+    };
+  return {
+    title: `Set ${objective.title} aside? It has not landed`,
+    body: [
+      ...(unfinished.length ? [`Unfinished: ${unfinished.join(", ")}.`] : []),
+      ...(dirty.length
+        ? [
+            `${dirty.length} uncommitted change${dirty.length === 1 ? "" : "s"} in ${name} become one "wip: ${objective.title}" commit.`,
+          ]
+        : []),
+      tip
+        ? `The tip is kept at ${archiveRef(objective.slug)}; /orca archive --undo ${objective.slug} restores the branch.`
+        : "There is no branch to keep.",
+      removed,
+    ].join("\n"),
+  };
+}
+
+/** What the archive did, for the notice. */
+export interface Archived {
+  archive: Archive;
+  /** The `wip:` commit, when the tree was dirty. */
+  wip?: string;
+}
+
+/**
+ * Archives objective `key` as `inspection` found it. Holds the executor lock
+ * throughout, so no loop or run starts meanwhile, and re-checks that the
+ * branch has not moved since the question. Git first, the record last: an
+ * interrupted archive leaves the objective listed, and archiving again
+ * finishes it.
+ */
+export async function archiveObjectiveWorktree(
+  exec: Exec,
+  repo: Repository,
+  inspection: ArchiveInspection,
+  now: Date = new Date(),
+): Promise<Archived> {
+  const { objective } = inspection;
+  let lock: ReturnType<typeof acquireOwnership>;
+  try {
+    lock = acquireOwnership(executorLock(repo, objective.key));
+  } catch (error) {
+    if (error instanceof OwnershipUnavailable)
+      throw new Error(
+        `A loop or run holds ${objective.title}; stop it first (/orca stop)`,
+      );
+    throw error;
+  }
+  try {
+    const git = integrationGit(exec, repo.commonDir);
+    if ((await branchTip(exec, repo, objective)) !== inspection.tip)
+      throw new Error(
+        `${objective.branch} moved since the question; archive again`,
+      );
+    let tip = inspection.tip;
+    let wip: string | undefined;
+    if (!inspection.landed && inspection.worktree) {
+      const dirty = await porcelain(exec, objective.worktree);
+      if (dirty.length) {
+        await git.run(["add", "--all"], objective.worktree);
+        await git.run(
+          ["commit", "--no-verify", "-m", `wip: ${objective.title}`],
+          objective.worktree,
+        );
+        wip = await git.run(["rev-parse", "HEAD"], objective.worktree);
+        tip = wip;
+      }
+    }
+    let ref: string | undefined;
+    if (!inspection.landed && tip) {
+      ref = archiveRef(objective.slug);
+      const held = await git.resolve(ref).catch(() => undefined);
+      // Another objective of the same slug set its tip aside already: this
+      // one keeps its own under its key.
+      if (held !== undefined && held !== tip) ref = archiveRef(objective.key);
+      await git.run(["update-ref", ref, tip]);
+    }
+    if (inspection.worktree)
+      await git.removeWorktree(objective.worktree, { force: true });
+    await git.pruneWorktrees().catch(() => undefined);
+    if (inspection.tip !== undefined)
+      await git.run(["branch", "-D", objective.branch]);
+    const archive: Archive = {
+      outcome: inspection.landed ? "landed" : "set-aside",
+      at: now.toISOString(),
+      ...(tip ? { tip } : {}),
+      ...(ref ? { ref } : {}),
+    };
+    archiveObjective(repo, objective.key, archive);
+    return { archive, ...(wip ? { wip } : {}) };
+  } finally {
+    lock.release();
+  }
+}
+
+/** The archived objectives, newest first: what `--undo` offers. */
+export function archivedObjectives(repo: Repository): Objective[] {
+  return objectiveKeys(repo)
+    .reverse()
+    .flatMap((key) => {
+      try {
+        const objective = loadObjective(repo, key);
+        return objective.archive ? [objective] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/**
+ * `--undo`: recreates `feature/<slug>` from the kept tip (the archive ref,
+ * else the recorded tip of a landed objective), drops the archive ref, and
+ * removes the archive record. The worktree comes back on the next
+ * `/orca open`. Refused while the branch exists again, or when nothing was
+ * kept.
+ */
+export async function restoreArchived(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+): Promise<Objective> {
+  const objective = loadObjective(repo, key);
+  const archive = objective.archive;
+  if (!archive) throw new Error(`${objective.title} is not archived`);
+  const git = integrationGit(exec, repo.commonDir);
+  if (await branchTip(exec, repo, objective))
+    throw new Error(
+      `Branch ${objective.branch} exists again; remove or rename it first`,
+    );
+  const kept = archive.ref
+    ? await git.resolve(archive.ref).catch(() => undefined)
+    : undefined;
+  const commit =
+    kept ??
+    (archive.tip
+      ? await git.resolve(archive.tip).catch(() => undefined)
+      : undefined);
+  if (commit === undefined)
+    throw new Error(
+      `Nothing of ${objective.title} was kept to restore${archive.ref ? ` (${archive.ref} is gone)` : ""}`,
+    );
+  await git.run(["branch", objective.branch, commit]);
+  if (kept !== undefined && archive.ref)
+    await git.run(["update-ref", "-d", archive.ref, kept]).catch(() => {});
+  return archiveObjective(repo, key, undefined);
+}
+
+/**
+ * Adds the objective worktree back when its directory is gone and its
+ * branch exists (after `--undo`, or a worktree removed by hand): `true` when
+ * it did, so the caller provisions and announces it. A missing branch is an
+ * error the caller reports.
+ */
+export async function reattachWorktree(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+): Promise<boolean> {
+  if (objective.archive || fs.existsSync(objective.worktree)) return false;
+  const git = integrationGit(exec, repo.commonDir);
+  if (!(await branchTip(exec, repo, objective)))
+    throw new Error(
+      `${path.basename(objective.worktree)} is gone and so is ${objective.branch}`,
+    );
+  await git.pruneWorktrees().catch(() => undefined);
+  await git.createWorktree({
+    path: objective.worktree,
+    branch: objective.branch,
+  });
+  return true;
+}

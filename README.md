@@ -147,6 +147,25 @@ with `/worktree` and `/pr`.
   active and the next `/orca loop` resumes it) or after the current phase commits; for a run,
   now (at its next checkpoint) or after the phases in flight, and either way the run then
   drains, landing what was delivered.
+- Each objective keeps `report.md`, rewritten when a phase is done or blocked and when a run
+  drains: the deliverable `feature/<slug>`, `verified` or `unverified — P3 (<sha>) <why>` (it
+  only ever goes down, after a commit anyway or a failed final acceptance); per phase the
+  executor (`loop` or `run R<n>`), commit, decisions, review rounds, repairs, declines,
+  unresolved findings, checks and usage; what is blocked and on which decision; and the
+  follow-ups `F1`, `F2`, …: open medium or low findings and findings whose fix belongs outside
+  the phase, numbered once and never reused. A decision that cites `F<n>` takes it off the list.
+- `/pr create` on an objective's branch drafts from its outcome, its decided decisions and
+  `report.md`, and refuses while a phase is pending, active or blocked (or no plan is
+  installed). Other branches draft as before.
+- `/orca archive` lands or sets aside the loaded objective, after a Yes/No naming what goes and
+  what is kept, and unloads it. One that landed (every phase done, `feature/<slug>` merged into
+  the trunk, nothing uncommitted) loses its worktree and branch. Any other is set aside: a dirty
+  tree becomes one `wip:` commit, the tip is kept at `refs/orca/archive/<slug>`, then the
+  worktree and branch go. It refuses while a loop, run or planning pass holds the objective,
+  while an interrupted run's phases are active, and from inside the objective worktree.
+  `/orca archive --undo [<slug>]` (a picker without a slug) recreates the branch from the kept
+  tip, and the next `/orca open` adds the worktree back, provisioned. With no objective loaded,
+  `/orca archive` archives the selected run as below.
 - `/orca prepare <description>` researches the idea in an isolated snapshot and interviews you in
   the main conversation for a run: outcome, requirements, non-goals, direction, constraints, and how much
   doubt should stop the run. The interview ends in one launch dialog that binds the brief, base
@@ -179,8 +198,9 @@ with `/worktree` and `/pr`.
   Implementation, integration, and verification failures are terminal.
 - `/orca cancel` asks, after a Yes/No question, the run this session is executing (or, with
   none, the selected run) to stop at its next checkpoint; it can be continued later.
-- `/orca archive` hides the selected drained run, after a Yes/No question, and clears
-  selection, keeping its reports, journals, and worktrees. Completion never archives automatically.
+- `/orca archive`, with no objective loaded, hides the selected drained run, after a Yes/No
+  question, and clears selection, keeping its reports, journals, and worktrees. Completion never
+  archives automatically.
 - `/orca init` sets a repository up for Orca: it checks the layout (pointing at
   `/worktree init` outside it), shows the worktree provisioning state, and offers the doctor's
   deep pass. `/orca doctor` does the same diagnosis at any later time. See
