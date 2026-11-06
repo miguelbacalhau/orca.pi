@@ -1,0 +1,594 @@
+import { type Static, type TSchema, Type } from "typebox";
+import {
+  commandSchema,
+  declineSchema,
+  identifier,
+  recordedReviewSchema,
+  unique,
+  VERSION,
+  validate,
+} from "./contracts.ts";
+
+/**
+ * An objective's records: what `<root>/.orca/pi/objectives/<key>/` holds,
+ * and the pure rules over them. Storage is `objective-store.ts`; plan
+ * validation is `plan-validation.ts`; the Markdown is `documents.ts`.
+ */
+
+const text = Type.String({ minLength: 1 });
+const strings = Type.Array(text);
+const sha = Type.String({ pattern: "^[a-f0-9]{40,64}$" });
+/** `<prefix><n>`, n ≥ 1, no leading zero: the shape of every sequenced id. */
+function numbered(prefix: string) {
+  return Type.String({ pattern: `^${prefix}[1-9][0-9]{0,8}$` });
+}
+export const phaseId = numbered("P");
+export const requirementId = numbered("R");
+export const constraintId = numbered("C");
+export const decisionId = numbered("D");
+export const followUpId = numbered("F");
+
+export const slugSchema = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,39}$" });
+/** `<YYYYMMDD-HHMMSS>-<slug>`, UTC. */
+export const objectiveKeySchema = Type.String({
+  pattern: "^[0-9]{8}-[0-9]{6}-[a-z0-9][a-z0-9-]{0,39}$",
+});
+
+const entry = <T extends TSchema>(id: T) =>
+  Type.Object({ id, text }, { additionalProperties: false });
+
+/** How an objective left the list: landed (merged), or set aside. */
+export const archiveSchema = Type.Object(
+  {
+    outcome: Type.Union([Type.Literal("landed"), Type.Literal("set-aside")]),
+    at: text,
+    /** `feature/<slug>`'s tip when it was archived. */
+    tip: Type.Optional(sha),
+    /** Where a set-aside tip is kept: `refs/orca/archive/<slug>`. */
+    ref: Type.Optional(text),
+  },
+  { additionalProperties: false },
+);
+export type Archive = Static<typeof archiveSchema>;
+
+/** `objective.json`. The outcome starts empty: the discussion writes it. */
+export const objectiveSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    key: objectiveKeySchema,
+    slug: slugSchema,
+    title: text,
+    createdAt: text,
+    updatedAt: text,
+    base: Type.Object(
+      { ref: text, commit: sha },
+      { additionalProperties: false },
+    ),
+    branch: text,
+    worktree: text,
+    outcome: Type.String(),
+    requirements: Type.Array(entry(requirementId)),
+    nonGoals: strings,
+    constraints: Type.Array(entry(constraintId)),
+    direction: strings,
+    archive: Type.Optional(archiveSchema),
+  },
+  { additionalProperties: false },
+);
+export type Objective = Static<typeof objectiveSchema>;
+
+export const decisionStateSchema = Type.Union([
+  Type.Literal("open"),
+  Type.Literal("decided"),
+  Type.Literal("deferred"),
+]);
+export type DecisionState = Static<typeof decisionStateSchema>;
+/**
+ * A D-entry. `source` says where it was raised: `discussion`, or a phase's
+ * ruling such as `P3 round 2 (dispute)` or `P3 (smaller scope)`.
+ */
+export const decisionSchema = Type.Object(
+  {
+    id: decisionId,
+    question: text,
+    state: decisionStateSchema,
+    source: text,
+    options: strings,
+    decision: Type.Optional(text),
+    why: Type.Optional(text),
+  },
+  { additionalProperties: false },
+);
+export type Decision = Static<typeof decisionSchema>;
+export const decisionsSchema = Type.Object(
+  { version: Type.Literal(VERSION), decisions: Type.Array(decisionSchema) },
+  { additionalProperties: false },
+);
+
+export const executorSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("loop") }, { additionalProperties: false }),
+  Type.Object(
+    { kind: Type.Literal("run"), run: identifier },
+    { additionalProperties: false },
+  ),
+]);
+export type Executor = Static<typeof executorSchema>;
+export const phaseStateSchema = Type.Union([
+  Type.Literal("pending"),
+  Type.Literal("active"),
+  Type.Literal("done"),
+  Type.Literal("blocked"),
+]);
+export type PhaseState = Static<typeof phaseStateSchema>;
+/**
+ * A phase: the run's work item with a state. `executor` is set when one
+ * starts it and kept afterwards, so a phase back to `pending` is still known
+ * to have been attempted.
+ */
+export const phaseSchema = Type.Object(
+  {
+    id: phaseId,
+    title: text,
+    goal: text,
+    /** Phases that must be done first; each appears earlier in the file. */
+    dependencies: Type.Array(phaseId),
+    /** Expected ownership: the run's conflict signal. */
+    files: strings,
+    requirements: Type.Array(requirementId),
+    decisions: Type.Array(decisionId),
+    /** The phase's own commands; every `phase` check in checks.json gates it too. */
+    acceptance: Type.Array(commandSchema, { minItems: 1 }),
+    state: phaseStateSchema,
+    source: Type.Union([Type.Literal("plan"), Type.Literal("loop")]),
+    commit: Type.Optional(sha),
+    blockedOn: Type.Optional(decisionId),
+    executor: Type.Optional(executorSchema),
+  },
+  { additionalProperties: false },
+);
+export type Phase = Static<typeof phaseSchema>;
+
+/** A plan's constraint or direction entry, restated for the codebase, citing C* and D*. */
+const citedSchema = Type.Object(
+  {
+    cites: Type.Array(Type.Union([constraintId, decisionId]), { minItems: 1 }),
+    text,
+  },
+  { additionalProperties: false },
+);
+const draftProperties = {
+  phases: Type.Array(phaseSchema, { minItems: 1 }),
+  interfaces: strings,
+  assumptions: strings,
+  risks: strings,
+  constraints: Type.Array(citedSchema),
+  direction: Type.Array(citedSchema),
+  finalAcceptance: Type.Array(commandSchema, { minItems: 1 }),
+};
+/** What a planning pass writes: the whole next plan, done phases included. */
+export const planDraftSchema = Type.Object(draftProperties, {
+  additionalProperties: false,
+});
+export type PlanDraft = Static<typeof planDraftSchema>;
+/**
+ * `plan.json`: the installed plan. `proposal` names the proposal it was
+ * installed from; `sequence` is the highest phase number ever given, so a
+ * dropped phase's id is never given again.
+ */
+export const installedPlanSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    proposal: Type.Integer({ minimum: 1 }),
+    installedAt: text,
+    sequence: Type.Integer({ minimum: 1 }),
+    ...draftProperties,
+  },
+  { additionalProperties: false },
+);
+export type InstalledPlan = Static<typeof installedPlanSchema>;
+/**
+ * `plan/proposed-<n>.json`. `basis` is the digest of the plan installed when
+ * it was validated (null when none), so installing it over a plan that has
+ * moved since is refused.
+ */
+export const proposalSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    number: Type.Integer({ minimum: 1 }),
+    createdAt: text,
+    basis: Type.Union([text, Type.Null()]),
+    plan: planDraftSchema,
+  },
+  { additionalProperties: false },
+);
+export type Proposal = Static<typeof proposalSchema>;
+/** `plan/review-<n>.json`: the plan review's findings on proposal `n`. */
+export const planReviewSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    number: Type.Integer({ minimum: 1 }),
+    createdAt: text,
+    findings: recordedReviewSchema.properties.findings,
+  },
+  { additionalProperties: false },
+);
+export type PlanReview = Static<typeof planReviewSchema>;
+
+const count = Type.Integer({ minimum: 0 });
+export const usageSchema = Type.Object(
+  {
+    input: count,
+    output: count,
+    cacheRead: count,
+    cacheWrite: count,
+    cost: Type.Number({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+/** One phase's line in the report: the last execution that touched it. */
+export const reportPhaseSchema = Type.Object(
+  {
+    id: phaseId,
+    executor: executorSchema,
+    commit: Type.Optional(sha),
+    decisions: Type.Array(decisionId),
+    rounds: count,
+    repairs: count,
+    declines: Type.Array(declineSchema),
+    unresolved: recordedReviewSchema.properties.findings,
+    checks: Type.Array(
+      Type.Object(
+        { id: identifier, passed: Type.Boolean() },
+        { additionalProperties: false },
+      ),
+    ),
+    usage: Type.Optional(usageSchema),
+  },
+  { additionalProperties: false },
+);
+export type ReportPhase = Static<typeof reportPhaseSchema>;
+export const deliverableSchema = Type.Union([
+  Type.Object(
+    { state: Type.Literal("verified") },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      state: Type.Literal("unverified"),
+      phase: phaseId,
+      commit: Type.Optional(sha),
+      why: text,
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type Deliverable = Static<typeof deliverableSchema>;
+/**
+ * `report.json`. What is blocked is not stored: `report.md` reads it off the
+ * plan's blocked phases, so the two never disagree.
+ */
+export const objectiveReportSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    deliverable: deliverableSchema,
+    phases: Type.Array(reportPhaseSchema),
+    followUps: Type.Array(
+      Type.Object(
+        { id: followUpId, text, source: text },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type ObjectiveReport = Static<typeof objectiveReportSchema>;
+export function emptyReport(): ObjectiveReport {
+  return {
+    version: VERSION,
+    deliverable: { state: "verified" },
+    phases: [],
+    followUps: [],
+  };
+}
+/** The deliverable state only goes down: the first unverification is kept. */
+export function degrade(
+  deliverable: Deliverable,
+  next: Deliverable,
+): Deliverable {
+  return deliverable.state === "unverified" ? deliverable : next;
+}
+/** `report` with `entry` replacing that phase's line, or appended. */
+export function recordPhase(
+  report: ObjectiveReport,
+  entry: ReportPhase,
+): ObjectiveReport {
+  const at = report.phases.findIndex((p) => p.id === entry.id);
+  const phases = [...report.phases];
+  if (at < 0) phases.push(entry);
+  else phases[at] = entry;
+  return { ...report, phases };
+}
+
+/** `journal.jsonl`'s line: one objective event. */
+export const journalEventSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    at: Type.String(),
+    type: Type.String(),
+    data: Type.Unknown(),
+  },
+  { additionalProperties: false },
+);
+export type JournalEvent = Static<typeof journalEventSchema>;
+const executorStarted = Type.Object(
+  { executor: executorSchema, phases: Type.Array(phaseId) },
+  { additionalProperties: false },
+);
+/** Each journal event type and its payload. An unknown type is corrupt. */
+export const journalPayloads = {
+  created: Type.Object(
+    { key: objectiveKeySchema, branch: text, base: sha },
+    { additionalProperties: false },
+  ),
+  updated: Type.Object({}, { additionalProperties: false }),
+  decision: Type.Object(
+    { id: decisionId, state: decisionStateSchema },
+    { additionalProperties: false },
+  ),
+  proposed: Type.Object(
+    { number: Type.Integer({ minimum: 1 }) },
+    { additionalProperties: false },
+  ),
+  reviewed: Type.Object(
+    { number: Type.Integer({ minimum: 1 }), findings: count },
+    { additionalProperties: false },
+  ),
+  "plan-installed": Type.Object(
+    {
+      proposal: Type.Integer({ minimum: 1 }),
+      phases: Type.Array(phaseId),
+      sequence: Type.Integer({ minimum: 1 }),
+    },
+    { additionalProperties: false },
+  ),
+  "phase-added": Type.Object(
+    { id: phaseId, source: Type.Literal("loop") },
+    { additionalProperties: false },
+  ),
+  phase: Type.Object(
+    {
+      id: phaseId,
+      from: phaseStateSchema,
+      to: phaseStateSchema,
+      commit: Type.Optional(sha),
+      blockedOn: Type.Optional(decisionId),
+      executor: Type.Optional(executorSchema),
+    },
+    { additionalProperties: false },
+  ),
+  report: Type.Object({}, { additionalProperties: false }),
+  "executor-started": executorStarted,
+  "executor-stopped": Type.Object(
+    { executor: executorSchema, reason: text },
+    { additionalProperties: false },
+  ),
+  "fast-forwarded": Type.Object(
+    { run: identifier, from: sha, to: sha },
+    { additionalProperties: false },
+  ),
+  archived: Type.Object(
+    { outcome: archiveSchema.properties.outcome },
+    { additionalProperties: false },
+  ),
+  restored: Type.Object({}, { additionalProperties: false }),
+} satisfies Record<string, TSchema>;
+export type JournalType = keyof typeof journalPayloads;
+export type JournalPayload<T extends JournalType> = Static<
+  (typeof journalPayloads)[T]
+>;
+export function validateJournalEvent(
+  value: unknown,
+  label: string,
+): JournalEvent {
+  const entry = validate(journalEventSchema, value, label);
+  const schema = (journalPayloads as Record<string, TSchema>)[entry.type];
+  if (!schema) throw new Error(`Corrupt objective event type: ${entry.type}`);
+  validate(schema, entry.data, `${label}: ${entry.type}`);
+  return entry;
+}
+
+/** The key an objective created at `now` gets: `<YYYYMMDD-HHMMSS>-<slug>`, UTC. */
+export function objectiveKey(slug: string, now: Date): string {
+  validate(slugSchema, slug, "objective slug");
+  const stamp = now
+    .toISOString()
+    .replace(/[-:]/g, "")
+    .replace("T", "-")
+    .slice(0, 15);
+  return `${stamp}-${slug}`;
+}
+/** `n` of `<prefix><n>`. */
+export function idNumber(id: string): number {
+  const match = /^[A-Z]([1-9][0-9]*)$/.exec(id);
+  if (!match) throw new Error(`Not a sequenced id: ${id}`);
+  return Number(match[1]);
+}
+/** The id after the highest of `ids`: `R3` after `R1`, `R2`. */
+export function nextId(prefix: string, ids: readonly string[]): string {
+  return `${prefix}${Math.max(0, ...ids.map(idNumber)) + 1}`;
+}
+/** The highest phase number ever given: none before a plan is installed. */
+export function phaseSequence(plan: InstalledPlan | undefined): number {
+  return plan?.sequence ?? 0;
+}
+/** The id the next new phase gets. Ids are never reused. */
+export function nextPhaseId(plan: InstalledPlan | undefined): string {
+  return `P${phaseSequence(plan) + 1}`;
+}
+
+/**
+ * Field consistency for one phase's state: done has a commit, blocked a
+ * decision, active an executor; nothing carries another state's field.
+ * Empty when consistent.
+ */
+export function phaseStateProblems(phase: Phase): string[] {
+  const problems: string[] = [];
+  if (phase.state === "done" && !phase.commit)
+    problems.push(`${phase.id} is done without a commit`);
+  if (phase.state !== "done" && phase.commit)
+    problems.push(`${phase.id} is ${phase.state} but carries a commit`);
+  if (phase.state === "blocked" && !phase.blockedOn)
+    problems.push(`${phase.id} is blocked on no decision`);
+  if (phase.state !== "blocked" && phase.blockedOn)
+    problems.push(`${phase.id} is ${phase.state} but blocked on a decision`);
+  if (phase.state === "active" && !phase.executor)
+    problems.push(`${phase.id} is active without an executor`);
+  return problems;
+}
+/** A change an executor makes to a phase's state. */
+export type PhaseChange =
+  | { state: "active"; executor: Executor }
+  | { state: "done"; commit: string }
+  | { state: "blocked"; blockedOn: string }
+  | { state: "pending" };
+/**
+ * `phase` after `change`. An executor starts a pending phase, and ends an
+ * active one done, blocked, or back to pending (undelivered); the executor
+ * stays recorded. A blocked phase leaves `blocked` only through replanning,
+ * and a done phase never changes.
+ */
+export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
+  const allowed =
+    (phase.state === "pending" && change.state === "active") ||
+    (phase.state === "active" && change.state !== "active");
+  if (!allowed)
+    throw new Error(
+      `Phase ${phase.id} cannot go from ${phase.state} to ${change.state}`,
+    );
+  const { commit: _c, blockedOn: _b, ...rest } = phase;
+  const next: Phase = { ...rest, state: change.state };
+  if (change.state === "active") next.executor = change.executor;
+  if (change.state === "done")
+    next.commit = validate(sha, change.commit, "commit");
+  if (change.state === "blocked")
+    next.blockedOn = validate(decisionId, change.blockedOn, "decision id");
+  return next;
+}
+/** What the session writes for an ad-hoc phase (`/orca loop <instructions>`). */
+export type AdHocPhase = Pick<Phase, "title" | "goal" | "acceptance"> &
+  Partial<Pick<Phase, "files" | "requirements" | "decisions">>;
+/**
+ * `plan` with an ad-hoc phase under the next id, placed before the first
+ * pending phase so the loop runs it first. It depends on nothing, so the
+ * file order stays a valid sequence.
+ */
+export function addPhase(
+  plan: InstalledPlan,
+  fields: AdHocPhase,
+): { plan: InstalledPlan; phase: Phase } {
+  const phase = validate(
+    phaseSchema,
+    {
+      id: nextPhaseId(plan),
+      title: fields.title,
+      goal: fields.goal,
+      dependencies: [],
+      files: fields.files ?? [],
+      requirements: fields.requirements ?? [],
+      decisions: fields.decisions ?? [],
+      acceptance: fields.acceptance,
+      state: "pending",
+      source: "loop",
+    } satisfies Phase,
+    "ad-hoc phase",
+  );
+  unique(
+    phase.acceptance.map((c) => c.id),
+    "acceptance checks",
+  );
+  const phases = [...plan.phases];
+  const at = phases.findIndex((p) => p.state === "pending");
+  phases.splice(at < 0 ? phases.length : at, 0, phase);
+  return {
+    plan: { ...plan, phases, sequence: idNumber(phase.id) },
+    phase,
+  };
+}
+
+/** Decision ids are unique, and a decided one carries its decision. */
+export function assertDecisions(decisions: readonly Decision[]): void {
+  unique(
+    decisions.map((d) => d.id),
+    "decision ids",
+  );
+  for (const d of decisions)
+    if (d.state === "decided" && !d.decision)
+      throw new Error(`Decision ${d.id} is decided without a decision`);
+}
+/** Requirement and constraint ids are unique. */
+export function assertObjective(objective: Objective): void {
+  unique(
+    objective.requirements.map((r) => r.id),
+    "requirement ids",
+  );
+  unique(
+    objective.constraints.map((c) => c.id),
+    "constraint ids",
+  );
+}
+/**
+ * An installed plan's integrity, checked on every read: unique phase ids,
+ * consistent phase states, dependencies on earlier phases only, and a
+ * sequence at least the highest id it holds.
+ */
+export function assertInstalledPlan(plan: InstalledPlan): void {
+  unique(
+    plan.phases.map((p) => p.id),
+    "phase ids",
+  );
+  const seen = new Set<string>();
+  for (const phase of plan.phases) {
+    const problems = phaseStateProblems(phase);
+    if (problems.length) throw new Error(problems.join("; "));
+    for (const dependency of phase.dependencies)
+      if (!seen.has(dependency))
+        throw new Error(`${phase.id} depends on ${dependency}, not earlier`);
+    seen.add(phase.id);
+    if (idNumber(phase.id) > plan.sequence)
+      throw new Error(`${phase.id} is past the plan's sequence`);
+  }
+}
+
+export type ObjectiveState =
+  | "archived"
+  | "abandoned"
+  | "active"
+  | "planning"
+  | "blocked"
+  | "discussing"
+  | "ready"
+  | "landed"
+  | "idle";
+/** What the derived state reads. `merged`: `feature/<slug>` is in the trunk. */
+export interface StateFacts {
+  objective: Objective;
+  decisions: readonly Decision[];
+  plan?: InstalledPlan;
+  /** A proposal newer than the installed plan exists. */
+  proposed: boolean;
+  merged: boolean;
+}
+/** The objective's state: the first rule of the plan's table that holds. Never stored. */
+export function objectiveState(facts: StateFacts): ObjectiveState {
+  const { objective, decisions, plan, proposed, merged } = facts;
+  const phases = plan?.phases ?? [];
+  const open = decisions.some((d) => d.state === "open");
+  if (objective.archive)
+    return objective.archive.outcome === "landed" ? "archived" : "abandoned";
+  if (phases.some((p) => p.state === "active")) return "active";
+  if (proposed && !open) return "planning";
+  if (phases.some((p) => p.state === "blocked")) return "blocked";
+  if (open || !plan) return "discussing";
+  if (phases.some((p) => p.state === "pending")) return "ready";
+  return merged ? "landed" : "idle";
+}

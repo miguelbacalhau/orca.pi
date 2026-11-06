@@ -1,0 +1,291 @@
+import { describe, expect, it } from "vitest";
+import { VERSION } from "../../../src/workflows/orca/contracts.ts";
+import {
+  addPhase,
+  assertDecisions,
+  assertInstalledPlan,
+  degrade,
+  emptyReport,
+  idNumber,
+  nextId,
+  nextPhaseId,
+  objectiveKey,
+  objectiveState,
+  phaseStateProblems,
+  type ReportPhase,
+  recordPhase,
+  type StateFacts,
+  transitionPhase,
+  validateJournalEvent,
+} from "../../../src/workflows/orca/objective.ts";
+import {
+  decision,
+  installed,
+  objective,
+  phase,
+  SHA,
+} from "./objective-fixture.ts";
+
+describe("objective ids", () => {
+  it("keys an objective by its UTC creation time and slug", () => {
+    expect(
+      objectiveKey("two-files", new Date("2026-11-06T09:08:07.123Z")),
+    ).toBe("20261106-090807-two-files");
+    expect(() => objectiveKey("Not A Slug", new Date())).toThrow(
+      "Invalid objective slug",
+    );
+  });
+  it("continues past the highest id given", () => {
+    expect(idNumber("P12")).toBe(12);
+    expect(() => idNumber("P01")).toThrow("Not a sequenced id");
+    expect(nextId("D", [])).toBe("D1");
+    expect(nextId("D", ["D1", "D7", "D3"])).toBe("D8");
+    expect(nextPhaseId(undefined)).toBe("P1");
+    // P3 was dropped by a replan: the sequence remembers it.
+    expect(nextPhaseId(installed([phase(1), phase(2)], { sequence: 3 }))).toBe(
+      "P4",
+    );
+  });
+});
+
+describe("phase states", () => {
+  it("names the fields a state lacks or should not carry", () => {
+    expect(phaseStateProblems(phase(1))).toEqual([]);
+    expect(phaseStateProblems(phase(1, { state: "done" }))).toEqual([
+      "P1 is done without a commit",
+    ]);
+    expect(phaseStateProblems(phase(1, { commit: SHA }))).toEqual([
+      "P1 is pending but carries a commit",
+    ]);
+    expect(phaseStateProblems(phase(1, { state: "blocked" }))).toEqual([
+      "P1 is blocked on no decision",
+    ]);
+    expect(phaseStateProblems(phase(1, { state: "active" }))).toEqual([
+      "P1 is active without an executor",
+    ]);
+  });
+  it("moves pending → active → done, blocked or back to pending, keeping the executor", () => {
+    const active = transitionPhase(phase(1), {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    expect(active).toMatchObject({
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    expect(transitionPhase(active, { state: "done", commit: SHA })).toEqual({
+      ...active,
+      state: "done",
+      commit: SHA,
+    });
+    expect(
+      transitionPhase(active, { state: "blocked", blockedOn: "D7" }),
+    ).toMatchObject({
+      state: "blocked",
+      blockedOn: "D7",
+      executor: { kind: "loop" },
+    });
+    expect(transitionPhase(active, { state: "pending" })).toEqual({
+      ...active,
+      state: "pending",
+    });
+  });
+  it("refuses every other transition and malformed values", () => {
+    const done = phase(1, { state: "done", commit: SHA });
+    expect(() => transitionPhase(done, { state: "pending" })).toThrow(
+      "cannot go from done to pending",
+    );
+    expect(() =>
+      transitionPhase(phase(1), { state: "done", commit: SHA }),
+    ).toThrow("cannot go from pending to done");
+    const blocked = phase(1, {
+      state: "blocked",
+      blockedOn: "D2",
+      executor: { kind: "loop" },
+    });
+    expect(() =>
+      transitionPhase(blocked, { state: "active", executor: { kind: "loop" } }),
+    ).toThrow("cannot go from blocked to active");
+    const active = phase(1, { state: "active", executor: { kind: "loop" } });
+    expect(() =>
+      transitionPhase(active, { state: "done", commit: "nope" }),
+    ).toThrow("Invalid commit");
+  });
+  it("adds an ad-hoc phase under the next id, before the first pending one", () => {
+    const plan = installed(
+      [phase(1, { state: "done", commit: SHA }), phase(2)],
+      { sequence: 4 },
+    );
+    const { plan: next, phase: added } = addPhase(plan, {
+      title: "Fix the typo",
+      goal: "README spells Orca right",
+      acceptance: [
+        {
+          id: "typo",
+          command: "grep",
+          args: ["Orca", "README.md"],
+          timeout: 1000,
+        },
+      ],
+    });
+    expect(added).toMatchObject({
+      id: "P5",
+      state: "pending",
+      source: "loop",
+      dependencies: [],
+      files: [],
+    });
+    expect(next.phases.map((p) => p.id)).toEqual(["P1", "P5", "P2"]);
+    expect(next.sequence).toBe(5);
+    assertInstalledPlan(next);
+    expect(
+      addPhase(installed([phase(1, { state: "done", commit: SHA })]), {
+        title: "Last",
+        goal: "Appended",
+        acceptance: phase(2).acceptance,
+      }).plan.phases.map((p) => p.id),
+    ).toEqual(["P1", "P2"]);
+  });
+});
+
+describe("record integrity", () => {
+  it("checks an installed plan's ids, states, order and sequence", () => {
+    expect(() => assertInstalledPlan(installed())).not.toThrow();
+    expect(() =>
+      assertInstalledPlan(
+        installed([phase(2, { dependencies: ["P1"] }), phase(1)]),
+      ),
+    ).toThrow("P2 depends on P1, not earlier");
+    expect(() =>
+      assertInstalledPlan(
+        installed([phase(1)], { sequence: 1, phases: [phase(1), phase(1)] }),
+      ),
+    ).toThrow("Duplicate phase ids");
+    expect(() =>
+      assertInstalledPlan(installed([phase(1), phase(2)], { sequence: 1 })),
+    ).toThrow("P2 is past the plan's sequence");
+    expect(() =>
+      assertInstalledPlan(installed([phase(1, { state: "done" })])),
+    ).toThrow("P1 is done without a commit");
+  });
+  it("requires a decided decision to say what was decided", () => {
+    expect(() => assertDecisions([decision()])).not.toThrow();
+    expect(() => assertDecisions([decision({ decision: undefined })])).toThrow(
+      "D1 is decided without a decision",
+    );
+    expect(() => assertDecisions([decision(), decision()])).toThrow(
+      "Duplicate decision ids",
+    );
+  });
+  it("journals only known event types with their payloads", () => {
+    const at = "2026-11-06T12:00:00.000Z";
+    expect(
+      validateJournalEvent(
+        {
+          version: VERSION,
+          at,
+          type: "decision",
+          data: { id: "D1", state: "open" },
+        },
+        "event",
+      ).type,
+    ).toBe("decision");
+    expect(() =>
+      validateJournalEvent(
+        { version: VERSION, at, type: "nope", data: {} },
+        "event",
+      ),
+    ).toThrow("Corrupt objective event type: nope");
+    expect(() =>
+      validateJournalEvent(
+        { version: VERSION, at, type: "decision", data: { id: "X1" } },
+        "event",
+      ),
+    ).toThrow("Invalid event: decision");
+  });
+});
+
+describe("report", () => {
+  it("lets the deliverable only go down", () => {
+    const down = {
+      state: "unverified" as const,
+      phase: "P2",
+      why: "acceptance failed",
+    };
+    expect(degrade({ state: "verified" }, down)).toEqual(down);
+    expect(degrade(down, { state: "verified" })).toEqual(down);
+    expect(
+      degrade(down, { state: "unverified", phase: "P3", why: "later" }),
+    ).toEqual(down);
+  });
+  it("keeps one line per phase, the latest", () => {
+    const line: ReportPhase = {
+      id: "P1",
+      executor: { kind: "loop" },
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved: [],
+      checks: [],
+    };
+    const once = recordPhase(emptyReport(), line);
+    const twice = recordPhase(once, { ...line, rounds: 2 });
+    expect(twice.phases).toEqual([{ ...line, rounds: 2 }]);
+    expect(recordPhase(twice, { ...line, id: "P2" }).phases).toHaveLength(2);
+  });
+});
+
+describe("derived objective state", () => {
+  const facts = (overrides: Partial<StateFacts> = {}): StateFacts => ({
+    objective: objective(),
+    decisions: [decision()],
+    plan: installed(),
+    proposed: false,
+    merged: false,
+    ...overrides,
+  });
+  const open = decision({ id: "D2", state: "open", decision: undefined });
+  const done = phase(1, { state: "done", commit: SHA });
+  const active = phase(2, { state: "active", executor: { kind: "loop" } });
+  const blocked = phase(2, {
+    state: "blocked",
+    blockedOn: "D2",
+    executor: { kind: "loop" },
+  });
+  it.each([
+    [
+      "archived",
+      { objective: objective({ archive: { outcome: "landed", at: "now" } }) },
+    ],
+    [
+      "abandoned",
+      {
+        objective: objective({ archive: { outcome: "set-aside", at: "now" } }),
+        plan: installed([done, active]),
+      },
+    ],
+    ["active", { plan: installed([done, active]), proposed: true }],
+    ["planning", { proposed: true, plan: installed([done, blocked]) }],
+    [
+      "blocked",
+      {
+        proposed: true,
+        decisions: [decision(), open],
+        plan: installed([done, blocked]),
+      },
+    ],
+    ["discussing", { decisions: [decision(), open] }],
+    ["discussing", { plan: undefined, decisions: [] }],
+    ["ready", { plan: installed([done, phase(2)]) }],
+    ["landed", { plan: installed([done]), merged: true }],
+    ["idle", { plan: installed([done]) }],
+  ] as const)(
+    "is %s when its rule is the first that holds",
+    (state, overrides) => {
+      expect(objectiveState(facts(overrides as Partial<StateFacts>))).toBe(
+        state,
+      );
+    },
+  );
+});

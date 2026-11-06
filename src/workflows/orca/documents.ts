@@ -1,0 +1,200 @@
+import { formatUsage } from "../../core/subagents/api.ts";
+import type { Command } from "./contracts.ts";
+import type {
+  Decision,
+  InstalledPlan,
+  Objective,
+  ObjectiveReport,
+  Phase,
+  PlanDraft,
+} from "./objective.ts";
+
+/**
+ * The objective's Markdown documents, rendered from its records on every
+ * write and only ever read. Pure: each takes the records it shows.
+ */
+
+const short = (sha: string): string => sha.slice(0, 7);
+function list(entries: readonly string[], none = "None."): string {
+  return entries.length ? entries.map((e) => `- ${e}`).join("\n") : none;
+}
+function section(title: string, body: string): string {
+  return `## ${title}\n\n${body}\n`;
+}
+/** A command as a shell line, quoting the arguments that need it. */
+export function commandLine(command: Command): string {
+  const quote = (arg: string) =>
+    /^[A-Za-z0-9_./:=@%+,-]+$/.test(arg) ? arg : JSON.stringify(arg);
+  return [command.command, ...command.args].map(quote).join(" ");
+}
+
+export function renderObjective(objective: Objective): string {
+  const archive = objective.archive;
+  const archived = !archive
+    ? ""
+    : archive.outcome === "landed"
+      ? `Archived: landed, ${archive.at}\n`
+      : `Archived: set aside, ${archive.at}${archive.ref ? `; tip kept at \`${archive.ref}\`` : ""}\n`;
+  return [
+    `# ${objective.title}\n`,
+    `Objective \`${objective.key}\` · branch \`${objective.branch}\` · worktree \`${objective.worktree}\`\n` +
+      `Base: \`${objective.base.ref}\` (${short(objective.base.commit)}) · created ${objective.createdAt}\n${archived}`,
+    section("Outcome", objective.outcome || "Not written yet."),
+    section(
+      "Requirements",
+      list(
+        objective.requirements.map((r) => `${r.id}: ${r.text}`),
+        "None yet.",
+      ),
+    ),
+    section("Non-goals", list(objective.nonGoals)),
+    section(
+      "Constraints",
+      list(objective.constraints.map((c) => `${c.id}: ${c.text}`)),
+    ),
+    section("Direction", list(objective.direction)),
+  ].join("\n");
+}
+
+function renderDecision(d: Decision): string {
+  return [
+    `### ${d.id}: ${d.question}`,
+    `Source: ${d.source}`,
+    ...(d.options.length ? [`Options:\n${list(d.options)}`] : []),
+    ...(d.decision ? [`Decision: ${d.decision}`] : []),
+    ...(d.why ? [`Why: ${d.why}`] : []),
+  ].join("\n\n");
+}
+export function renderDecisions(decisions: readonly Decision[]): string {
+  const group = (title: string, state: Decision["state"]) => {
+    const entries = decisions.filter((d) => d.state === state);
+    return section(
+      title,
+      entries.length ? entries.map(renderDecision).join("\n\n") : "None.",
+    );
+  };
+  return [
+    "# Decisions\n",
+    group("Open", "open"),
+    group("Decided", "decided"),
+    group("Deferred", "deferred"),
+  ].join("\n");
+}
+
+/** A phase's row mark: `✓ done <sha>`, `● active`, `◌ pending`, `✕ blocked on D7`. */
+export function phaseMark(phase: Phase): string {
+  switch (phase.state) {
+    case "done":
+      return `✓ done${phase.commit ? ` ${short(phase.commit)}` : ""}`;
+    case "active":
+      return `● active${phase.executor?.kind === "run" ? ` · run ${phase.executor.run}` : phase.executor ? " · loop" : ""}`;
+    case "blocked":
+      return `✕ blocked on ${phase.blockedOn}`;
+    default:
+      return "◌ pending";
+  }
+}
+function renderPhase(phase: Phase): string {
+  const realizes = [...phase.requirements, ...phase.decisions];
+  return [
+    `### ${phase.id}: ${phase.title}`,
+    `${phaseMark(phase)}${phase.source === "loop" ? " · ad hoc" : ""}`,
+    phase.goal,
+    `Depends on: ${phase.dependencies.join(", ") || "nothing"}`,
+    `Realizes: ${realizes.join(", ") || "nothing cited"}`,
+    `Files:\n${list(
+      phase.files.map((f) => `\`${f}\``),
+      "None named.",
+    )}`,
+    `Acceptance:\n${list(phase.acceptance.map((c) => `\`${c.id}\`: \`${commandLine(c)}\``))}`,
+  ].join("\n\n");
+}
+/**
+ * `phases.md`: the installed plan, or a proposal the approval dialog shows.
+ * `title` names which one it is.
+ */
+export function renderPhases(
+  plan: PlanDraft | InstalledPlan | undefined,
+  title = "Phases",
+): string {
+  if (!plan) return `# ${title}\n\nNo plan installed yet.\n`;
+  const header =
+    "installedAt" in plan
+      ? `Installed ${plan.installedAt} from proposal ${plan.proposal}.\n`
+      : "Proposed; not installed.\n";
+  const cited = (entries: PlanDraft["constraints"]) =>
+    list(entries.map((e) => `${e.text} (${e.cites.join(", ")})`));
+  return [
+    `# ${title}\n`,
+    header,
+    section(
+      "Phases",
+      `${plan.phases.length} phases: ${plan.phases.filter((p) => p.state === "done").length} done.\n\n${plan.phases.map(renderPhase).join("\n\n")}`,
+    ),
+    section("Interfaces", list(plan.interfaces)),
+    section("Constraints", cited(plan.constraints)),
+    section("Direction", cited(plan.direction)),
+    section("Assumptions", list(plan.assumptions)),
+    section("Risks", list(plan.risks)),
+    section(
+      "Final acceptance",
+      list(
+        plan.finalAcceptance.map((c) => `\`${c.id}\`: \`${commandLine(c)}\``),
+      ),
+    ),
+  ].join("\n");
+}
+
+export interface ReportSources {
+  objective: Objective;
+  decisions: readonly Decision[];
+  plan?: InstalledPlan;
+}
+export function renderReport(
+  report: ObjectiveReport,
+  { objective, decisions, plan }: ReportSources,
+): string {
+  const d = report.deliverable;
+  const deliverable =
+    d.state === "verified"
+      ? "verified"
+      : `unverified — ${d.phase}${d.commit ? ` (${short(d.commit)})` : ""} ${d.why}`;
+  const phases = report.phases.map((p) => {
+    const executor =
+      p.executor.kind === "run" ? `run ${p.executor.run}` : "loop";
+    return [
+      `### ${p.id} (${executor})${p.commit ? ` ${short(p.commit)}` : ""}`,
+      `Decisions: ${p.decisions.join(", ") || "none"}`,
+      `Review rounds: ${p.rounds} · repairs: ${p.repairs}`,
+      `Checks: ${p.checks.map((c) => `${c.id} ${c.passed ? "✓" : "✕"}`).join(", ") || "none recorded"}`,
+      `Declines:\n${list(
+        p.declines.map((x) => `${x.finding}: ${x.reason}`),
+        "None.",
+      )}`,
+      `Unresolved findings:\n${list(
+        p.unresolved.map(
+          (f) => `${f.id} (${f.severity}) ${f.location} — ${f.rationale}`,
+        ),
+        "None.",
+      )}`,
+      ...(p.usage ? [`Usage: ${formatUsage(p.usage)}`] : []),
+    ].join("\n\n");
+  });
+  const question = new Map(decisions.map((x) => [x.id, x.question]));
+  const blocked = (plan?.phases ?? [])
+    .filter((p) => p.state === "blocked")
+    .map(
+      (p) =>
+        `${p.id} ${p.title}: waits on ${p.blockedOn}${question.has(p.blockedOn ?? "") ? ` (${question.get(p.blockedOn ?? "")})` : ""}`,
+    );
+  return [
+    `# Report: ${objective.title}\n`,
+    `Deliverable \`${objective.branch}\`: ${deliverable}\n`,
+    section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
+    section("Blocked", list(blocked)),
+    section(
+      "Follow-ups",
+      list(report.followUps.map((f) => `${f.id}: ${f.text} (${f.source})`)),
+    ),
+  ].join("\n");
+}

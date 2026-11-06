@@ -1,0 +1,320 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { InstalledPlan } from "../../../src/workflows/orca/objective.ts";
+import {
+  addAdHocPhase,
+  archiveObjective,
+  createObjective,
+  installPlan,
+  journalEvents,
+  loadDecisions,
+  loadObjective,
+  loadPlan,
+  loadProposal,
+  loadRecords,
+  loadReport,
+  loadReview,
+  objectiveDir,
+  objectiveKeys,
+  pendingProposal,
+  saveDecision,
+  saveProposal,
+  saveReport,
+  saveReview,
+  stateOf,
+  updateObjective,
+  updatePhase,
+} from "../../../src/workflows/orca/objective-store.ts";
+import type { Repository } from "../../../src/workflows/orca/store.ts";
+import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+function repo(): Repository {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-objective-")),
+  );
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  return {
+    commonDir: path.join(root, ".bare"),
+    root,
+    storage: path.join(root, ".orca", "pi"),
+  };
+}
+const NOW = new Date("2026-11-06T12:00:00Z");
+const KEY = "20261106-120000-two-files";
+/** A created objective, past the discussion: R1, R2, C1, decided D1. */
+function discussed(r = repo()): Repository {
+  createObjective(r, {
+    slug: "two-files",
+    title: "Two files",
+    base: { ref: "main", commit: BASE },
+    worktree: path.join(r.root, "orca-two-files"),
+    now: NOW,
+  });
+  updateObjective(r, KEY, {
+    outcome: "Deliver two independent files",
+    requirements: [
+      { id: "R1", text: "Deliver a.txt" },
+      { id: "R2", text: "Deliver b.txt" },
+    ],
+    constraints: [{ id: "C1", text: "Write nothing outside a.txt and b.txt" }],
+  });
+  saveDecision(r, KEY, {
+    question: "Which line ending?",
+    state: "decided",
+    source: "discussion",
+    options: ["LF", "CRLF"],
+    decision: "LF",
+  });
+  return r;
+}
+const read = (r: Repository, name: string) =>
+  fs.readFileSync(path.join(objectiveDir(r, KEY), name), "utf8");
+
+describe("objective storage", () => {
+  it("creates an objective's records and documents under its key", () => {
+    const r = repo();
+    const objective = createObjective(r, {
+      slug: "two-files",
+      title: "Two files",
+      base: { ref: "main", commit: BASE },
+      worktree: "/wt",
+      now: NOW,
+    });
+    expect(objective).toMatchObject({
+      key: KEY,
+      branch: "feature/two-files",
+      outcome: "",
+      requirements: [],
+    });
+    expect(objectiveDir(r, KEY)).toBe(
+      path.join(r.root, ".orca", "pi", "objectives", KEY),
+    );
+    expect(fs.readdirSync(objectiveDir(r, KEY)).sort()).toEqual([
+      "decisions.json",
+      "decisions.md",
+      "journal.jsonl",
+      "objective.json",
+      "objective.md",
+      "phases.md",
+      "report.json",
+      "report.md",
+    ]);
+    expect(objectiveKeys(r)).toEqual([KEY]);
+    expect(stateOf(loadRecords(r, KEY))).toBe("discussing");
+    expect(journalEvents(r, KEY).map((e) => e.type)).toEqual(["created"]);
+    expect(() =>
+      createObjective(r, {
+        slug: "two-files",
+        title: "Again",
+        base: { ref: "main", commit: BASE },
+        worktree: "/wt",
+        now: NOW,
+      }),
+    ).toThrow("already exists");
+    expect(() => objectiveDir(r, "../escape")).toThrow("Invalid objective key");
+  });
+  it("writes the discussion's content but never the identity", () => {
+    const r = discussed();
+    const updated = updateObjective(r, KEY, {
+      direction: ["Keep it small"],
+      // Not content: ignored.
+      ...({ slug: "other", branch: "x" } as object),
+    });
+    expect(updated).toMatchObject({
+      slug: "two-files",
+      branch: "feature/two-files",
+    });
+    expect(loadObjective(r, KEY).direction).toEqual(["Keep it small"]);
+    expect(read(r, "objective.md")).toContain("- Keep it small");
+    expect(() =>
+      updateObjective(r, KEY, {
+        requirements: [
+          { id: "R1", text: "a" },
+          { id: "R1", text: "b" },
+        ],
+      }),
+    ).toThrow("Duplicate requirement ids");
+  });
+  it("adds decisions under the next id and replaces them by id", () => {
+    const r = discussed();
+    const open = saveDecision(r, KEY, {
+      question: "Tabs?",
+      state: "open",
+      source: "discussion",
+      options: [],
+    });
+    expect(open.id).toBe("D2");
+    expect(stateOf(loadRecords(r, KEY))).toBe("discussing");
+    saveDecision(r, KEY, { ...open, state: "decided", decision: "Spaces" });
+    expect(loadDecisions(r, KEY).map((d) => [d.id, d.state])).toEqual([
+      ["D1", "decided"],
+      ["D2", "decided"],
+    ]);
+    expect(read(r, "decisions.md")).toContain("Decision: Spaces");
+    // Reopened: the decision is cleared, and the objective is discussing again.
+    saveDecision(r, KEY, { ...open, state: "open", decision: undefined });
+    expect(loadDecisions(r, KEY)[1]).not.toHaveProperty("decision");
+    expect(stateOf(loadRecords(r, KEY))).toBe("discussing");
+    saveDecision(r, KEY, { ...open, state: "decided", decision: "Spaces" });
+    expect(() => saveDecision(r, KEY, { ...open, id: "D9" })).toThrow(
+      "Unknown decision D9",
+    );
+    expect(() => saveDecision(r, KEY, { ...open, state: "decided" })).toThrow(
+      "decided without a decision",
+    );
+  });
+  it("keeps proposals and reviews, installs one, and sequences its phases", () => {
+    const r = discussed();
+    const proposal = saveProposal(r, KEY, draft());
+    expect(proposal).toMatchObject({ number: 1, basis: null });
+    expect(pendingProposal(r, KEY)).toBe(1);
+    expect(stateOf(loadRecords(r, KEY))).toBe("planning");
+    saveReview(r, KEY, 1, []);
+    expect(loadReview(r, KEY, 1)?.findings).toEqual([]);
+    expect(loadReview(r, KEY, 2)).toBeUndefined();
+    expect(() => saveReview(r, KEY, 2, [])).toThrow("Corrupt or unreadable");
+    const plan = installPlan(r, KEY, 1);
+    expect(plan).toMatchObject({ proposal: 1, sequence: 2 });
+    expect(loadPlan(r, KEY)).toEqual(plan);
+    expect(pendingProposal(r, KEY)).toBeUndefined();
+    expect(stateOf(loadRecords(r, KEY))).toBe("ready");
+    expect(read(r, "phases.md")).toContain("### P1: Create a");
+    expect(() => installPlan(r, KEY, 1)).toThrow("older than installed");
+  });
+  it("refuses a proposal validated against another plan, or no longer valid", () => {
+    const r = discussed();
+    saveProposal(r, KEY, draft());
+    saveProposal(r, KEY, draft());
+    installPlan(r, KEY, 1);
+    // Proposal 2 was validated with no plan installed; one is now.
+    expect(() => installPlan(r, KEY, 2)).toThrow(
+      "validated against another plan",
+    );
+    saveProposal(r, KEY, draft());
+    saveDecision(r, KEY, {
+      question: "Tabs?",
+      state: "open",
+      source: "discussion",
+      options: [],
+    });
+    expect(() => installPlan(r, KEY, 3)).toThrow(
+      "Proposal 3 no longer validates:\n- [open-decision] Decision D2 is open: Tabs?",
+    );
+  });
+  it("moves phases through an executor and journals each change", () => {
+    const r = discussed();
+    saveProposal(r, KEY, draft());
+    installPlan(r, KEY, 1);
+    updatePhase(r, KEY, "P1", { state: "active", executor: { kind: "loop" } });
+    expect(stateOf(loadRecords(r, KEY))).toBe("active");
+    expect(read(r, "phases.md")).toContain("● active · loop");
+    updatePhase(r, KEY, "P1", { state: "done", commit: SHA });
+    updatePhase(r, KEY, "P2", { state: "active", executor: { kind: "loop" } });
+    updatePhase(r, KEY, "P2", { state: "blocked", blockedOn: "D1" });
+    expect(stateOf(loadRecords(r, KEY))).toBe("blocked");
+    expect(() => updatePhase(r, KEY, "P1", { state: "pending" })).toThrow(
+      "cannot go from done to pending",
+    );
+    expect(() => updatePhase(r, KEY, "P9", { state: "pending" })).toThrow(
+      "Unknown phase P9",
+    );
+    expect(
+      journalEvents(r, KEY)
+        .filter((e) => e.type === "phase")
+        .map((e) => e.data),
+    ).toEqual([
+      { id: "P1", from: "pending", to: "active", executor: { kind: "loop" } },
+      { id: "P1", from: "active", to: "done", commit: SHA },
+      { id: "P2", from: "pending", to: "active", executor: { kind: "loop" } },
+      { id: "P2", from: "active", to: "blocked", blockedOn: "D1" },
+    ]);
+    expect(read(r, "report.md")).toContain("- P2 Create b: waits on D1");
+  });
+  it("replans: a dropped id is never given again", () => {
+    const r = discussed();
+    saveProposal(r, KEY, draft([phase(1), phase(2), phase(3)]));
+    installPlan(r, KEY, 1);
+    // P3 (never attempted) is dropped.
+    const second = saveProposal(r, KEY, draft());
+    expect(second.basis).not.toBeNull();
+    const plan: InstalledPlan = installPlan(r, KEY, 2);
+    expect(plan.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+    expect(plan.sequence).toBe(3);
+    const added = addAdHocPhase(r, KEY, {
+      title: "Fix the typo",
+      goal: "README spells Orca right",
+      acceptance: [{ id: "typo", command: "true", args: [], timeout: 1000 }],
+    });
+    expect(added.id).toBe("P4");
+    expect(loadPlan(r, KEY)?.phases.map((p) => p.id)).toEqual([
+      "P4",
+      "P1",
+      "P2",
+    ]);
+    expect(read(r, "phases.md")).toContain("◌ pending · ad hoc");
+    expect(journalEvents(r, KEY).at(-1)).toMatchObject({
+      type: "phase-added",
+      data: { id: "P4", source: "loop" },
+    });
+  });
+  it("saves the report and renders it", () => {
+    const r = discussed();
+    expect(loadReport(r, KEY).deliverable).toEqual({ state: "verified" });
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      followUps: [{ id: "F1", text: "Tidy names", source: "P1" }],
+    });
+    expect(read(r, "report.md")).toContain("- F1: Tidy names (P1)");
+    expect(() =>
+      saveReport(r, KEY, {
+        ...loadReport(r, KEY),
+        followUps: [{ id: "X", text: "t", source: "s" }],
+      }),
+    ).toThrow("Invalid report");
+  });
+  it("archives and restores, journaling both", () => {
+    const r = discussed();
+    archiveObjective(r, KEY, {
+      outcome: "set-aside",
+      at: "2026-11-07T00:00:00Z",
+      tip: SHA,
+      ref: "refs/orca/archive/two-files",
+    });
+    expect(stateOf(loadRecords(r, KEY))).toBe("abandoned");
+    expect(read(r, "objective.md")).toContain("Archived: set aside");
+    archiveObjective(r, KEY, undefined);
+    expect(loadObjective(r, KEY).archive).toBeUndefined();
+    expect(stateOf(loadRecords(r, KEY))).toBe("discussing");
+    expect(
+      journalEvents(r, KEY)
+        .map((e) => e.type)
+        .slice(-2),
+    ).toEqual(["archived", "restored"]);
+  });
+  it("lists only directories holding an objective, and fails closed on corruption", () => {
+    const r = discussed();
+    fs.mkdirSync(path.join(r.storage, "objectives", "not-a-key"), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(r.storage, "objectives", "20261106-130000-empty"));
+    expect(objectiveKeys(r)).toEqual([KEY]);
+    fs.writeFileSync(path.join(objectiveDir(r, KEY), "decisions.json"), "{}");
+    expect(() => loadRecords(r, KEY)).toThrow("Corrupt or unreadable");
+    fs.appendFileSync(
+      path.join(objectiveDir(r, KEY), "journal.jsonl"),
+      '{"version":1,"at":"x","type":"bogus","data":{}}\n',
+    );
+    expect(() => journalEvents(r, KEY)).toThrow("Corrupt objective event type");
+  });
+  it("reads a stored proposal back as written", () => {
+    const r = discussed();
+    saveProposal(r, KEY, draft());
+    expect(loadProposal(r, KEY, 1).plan).toEqual(draft());
+  });
+});

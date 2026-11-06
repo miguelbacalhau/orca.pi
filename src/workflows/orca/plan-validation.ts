@@ -1,0 +1,396 @@
+import { Check, Errors } from "typebox/value";
+import { safeFile } from "./contracts.ts";
+import {
+  type Decision,
+  type InstalledPlan,
+  idNumber,
+  type Objective,
+  type Phase,
+  type PlanDraft,
+  phaseSequence,
+  phaseStateProblems,
+  planDraftSchema,
+} from "./objective.ts";
+
+/**
+ * The planning gate's validation: today's `validateSpec` rules restated for
+ * phases, plus the replanning rules. Every failure is a typed refusal the
+ * planner gets back; all of them are collected, not just the first.
+ */
+export type PlanRule =
+  /** The proposal does not match the plan schema. */
+  | "schema"
+  /** A phase id, acceptance check id, file, dependency or citation repeats. */
+  | "duplicate"
+  /** A phase's state fields disagree (done without a commit, …). */
+  | "phase-state"
+  /** A citation names a requirement, constraint or decision the objective lacks. */
+  | "unknown-reference"
+  /** A phase or citation cites a decision that is not decided. */
+  | "undecided-decision"
+  /** A requirement or constraint no phase or citation covers. */
+  | "uncited"
+  /** A planned phase with no files, or realizing no requirement or decision. */
+  | "empty-phase"
+  /** A file path that is absolute, escapes, globs or names `.git`/`.pi`. */
+  | "unsafe-path"
+  /** Two phases that could run side by side own the same file. */
+  | "overlapping-ownership"
+  /** A done phase is not copied unchanged. */
+  | "done-changed"
+  /** An active phase is not copied unchanged. */
+  | "active-changed"
+  /** A phase blocked on an undecided decision is not copied unchanged. */
+  | "blocked-changed"
+  /** A phase blocked on a decided decision is not rewritten as pending under its id. */
+  | "blocked-not-reopened"
+  /** An attempted phase is dropped while its work may remain in the worktree. */
+  | "attempted-dropped"
+  /** A phase's state is not one replanning can give it. */
+  | "state-changed"
+  /** An existing phase's source or executor is rewritten. */
+  | "provenance-changed"
+  /** New ids do not continue the sequence, or reuse a given one. */
+  | "id-sequence"
+  /** A dependency points at a phase that is not earlier in the file. */
+  | "dependency-order"
+  /** A decision is open. */
+  | "open-decision";
+export interface PlanRefusal {
+  rule: PlanRule;
+  message: string;
+  phase?: string;
+  ref?: string;
+}
+export interface PlanContext {
+  objective: Objective;
+  decisions: readonly Decision[];
+  /** The installed plan being replanned; none for the first plan. */
+  previous?: InstalledPlan;
+  /**
+   * Attempted phases whose work may remain in a worktree. Omitted, every
+   * attempted phase not done is assumed to have some: the caller narrows it
+   * when it can see the worktrees.
+   */
+  residue?: ReadonlySet<string>;
+}
+export type PlanVerdict =
+  | { ok: true; plan: PlanDraft }
+  | { ok: false; refusals: PlanRefusal[] };
+
+/** JSON with sorted keys: equal values give equal strings whatever the key order. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v).sort(([a], [b]) => a.localeCompare(b)),
+        )
+      : v,
+  );
+}
+const same = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
+function repeats(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const v of values) (seen.has(v) ? repeated : seen).add(v);
+  return [...repeated];
+}
+/** An attempted phase: an executor has started it. */
+export function attempted(phase: Phase): boolean {
+  return phase.executor !== undefined;
+}
+
+/**
+ * Validates a planning pass's proposal against the objective, its decisions
+ * and the installed plan it replaces.
+ */
+export function validatePlan(
+  value: unknown,
+  context: PlanContext,
+): PlanVerdict {
+  if (!Check(planDraftSchema, value))
+    return {
+      ok: false,
+      refusals: [
+        {
+          rule: "schema",
+          message: `The plan does not match its schema: ${Errors(
+            planDraftSchema,
+            value,
+          )
+            .slice(0, 3)
+            .map((e) => `${e.instancePath || "/"} ${e.message}`)
+            .join("; ")}`,
+        },
+      ],
+    };
+  const plan = value as PlanDraft;
+  const refusals: PlanRefusal[] = [];
+  const refuse = (
+    rule: PlanRule,
+    message: string,
+    where: { phase?: string; ref?: string } = {},
+  ) => refusals.push({ rule, message, ...where });
+  const { objective, decisions, previous } = context;
+  const decisionOf = new Map(decisions.map((d) => [d.id, d]));
+  const before = new Map((previous?.phases ?? []).map((p) => [p.id, p]));
+  const proposed = new Map(plan.phases.map((p) => [p.id, p]));
+
+  // Ids, checks and per-phase lists repeat nothing.
+  for (const id of repeats(plan.phases.map((p) => p.id)))
+    refuse("duplicate", `Phase id ${id} appears more than once`, { phase: id });
+  for (const id of repeats([
+    ...plan.finalAcceptance.map((c) => c.id),
+    ...plan.phases.flatMap((p) => p.acceptance.map((c) => c.id)),
+  ]))
+    refuse("duplicate", `Acceptance check id ${id} appears more than once`, {
+      ref: id,
+    });
+  for (const phase of plan.phases)
+    for (const [label, list] of [
+      ["file", phase.files],
+      ["dependency", phase.dependencies],
+      ["requirement", phase.requirements],
+      ["decision", phase.decisions],
+    ] as const)
+      for (const id of repeats(list))
+        refuse("duplicate", `${phase.id} lists ${label} ${id} twice`, {
+          phase: phase.id,
+          ref: id,
+        });
+
+  for (const phase of plan.phases)
+    for (const problem of phaseStateProblems(phase))
+      refuse("phase-state", problem, { phase: phase.id });
+
+  // Replanning: what each previous phase may become.
+  /** Phases the planner wrote, as opposed to ones it had to carry over. */
+  const written = new Set<string>();
+  const held = new Set<string>();
+  for (const old of previous?.phases ?? []) {
+    const now = proposed.get(old.id);
+    const decision = old.blockedOn ? decisionOf.get(old.blockedOn) : undefined;
+    if (old.state === "done") {
+      if (!now || !same(now, old))
+        refuse(
+          "done-changed",
+          `Done phase ${old.id} must be copied unchanged`,
+          {
+            phase: old.id,
+          },
+        );
+    } else if (old.state === "active") {
+      if (!now || !same(now, old))
+        refuse(
+          "active-changed",
+          `Active phase ${old.id} must be copied unchanged`,
+          { phase: old.id },
+        );
+    } else if (old.state === "blocked" && decision?.state !== "decided") {
+      // Kept, even if changed, it holds its decision open; dropped, it does not.
+      if (now && old.blockedOn) held.add(old.blockedOn);
+      if (!now || !same(now, old))
+        refuse(
+          "blocked-changed",
+          `${old.id} is blocked on ${old.blockedOn}, which is not decided: it must stay as it is`,
+          { phase: old.id, ref: old.blockedOn },
+        );
+    } else if (old.state === "blocked") {
+      if (now?.state !== "pending")
+        refuse(
+          "blocked-not-reopened",
+          `${old.id} was blocked on ${old.blockedOn}, now decided: rewrite it as pending under ${old.id}`,
+          { phase: old.id, ref: old.blockedOn },
+        );
+      if (now) written.add(old.id);
+    } else if (!now) {
+      const remains = context.residue
+        ? context.residue.has(old.id)
+        : attempted(old);
+      if (attempted(old) && remains)
+        refuse(
+          "attempted-dropped",
+          `${old.id} was attempted and its work may remain in the worktree: it cannot be dropped`,
+          { phase: old.id },
+        );
+    } else {
+      if (now.state !== "pending")
+        refuse("state-changed", `Pending phase ${old.id} must stay pending`, {
+          phase: old.id,
+        });
+      written.add(old.id);
+    }
+    if (
+      now &&
+      written.has(old.id) &&
+      (now.source !== old.source || !same(now.executor, old.executor))
+    )
+      refuse(
+        "provenance-changed",
+        `${old.id} keeps its source and executor when rewritten`,
+        { phase: old.id },
+      );
+  }
+
+  // New phases continue the sequence and start pending, from the plan.
+  const sequence = phaseSequence(previous);
+  const fresh = plan.phases.filter((p) => !before.has(p.id));
+  for (const phase of fresh) {
+    written.add(phase.id);
+    if (phase.state !== "pending" || phase.source !== "plan" || phase.executor)
+      refuse(
+        "state-changed",
+        `New phase ${phase.id} must be pending, from the plan, with no executor`,
+        { phase: phase.id },
+      );
+    if (idNumber(phase.id) <= sequence)
+      refuse(
+        "id-sequence",
+        `${phase.id} was already given: new phases start at P${sequence + 1}`,
+        { phase: phase.id },
+      );
+  }
+  const numbers = fresh
+    .map((p) => idNumber(p.id))
+    .filter((n) => n > sequence)
+    .sort((a, b) => a - b);
+  const gap = numbers.find((n, i) => n !== sequence + i + 1);
+  if (gap !== undefined && new Set(numbers).size === numbers.length)
+    refuse(
+      "id-sequence",
+      `New phase ids must run P${sequence + 1}…P${sequence + numbers.length} without gaps; found P${gap}`,
+      { phase: `P${gap}` },
+    );
+
+  // Dependencies only on earlier phases.
+  const earlier = new Set<string>();
+  /** Every phase each one depends on, directly or not. */
+  const ancestors = new Map<string, Set<string>>();
+  for (const phase of plan.phases) {
+    const reach = new Set<string>();
+    for (const dependency of phase.dependencies) {
+      if (!earlier.has(dependency))
+        refuse(
+          "dependency-order",
+          `${phase.id} depends on ${dependency}, which is not an earlier phase`,
+          { phase: phase.id, ref: dependency },
+        );
+      reach.add(dependency);
+      for (const a of ancestors.get(dependency) ?? []) reach.add(a);
+    }
+    ancestors.set(phase.id, reach);
+    earlier.add(phase.id);
+  }
+
+  // What the planner wrote cites what exists and is decided.
+  const requirements = new Set(objective.requirements.map((r) => r.id));
+  const constraints = new Set(objective.constraints.map((c) => c.id));
+  const citeDecision = (id: string, where: string, phase?: string) => {
+    const decision = decisionOf.get(id);
+    if (!decision)
+      refuse("unknown-reference", `${where} cites unknown decision ${id}`, {
+        phase,
+        ref: id,
+      });
+    else if (decision.state !== "decided")
+      refuse(
+        "undecided-decision",
+        `${where} cites ${id}, which is ${decision.state}`,
+        { phase, ref: id },
+      );
+  };
+  for (const phase of plan.phases.filter((p) => written.has(p.id))) {
+    for (const id of phase.requirements)
+      if (!requirements.has(id))
+        refuse(
+          "unknown-reference",
+          `${phase.id} cites unknown requirement ${id}`,
+          { phase: phase.id, ref: id },
+        );
+    for (const id of phase.decisions) citeDecision(id, phase.id, phase.id);
+    if (phase.source === "plan" && !phase.files.length)
+      refuse("empty-phase", `${phase.id} owns no files`, { phase: phase.id });
+    if (
+      phase.source === "plan" &&
+      !phase.requirements.length &&
+      !phase.decisions.length
+    )
+      refuse("empty-phase", `${phase.id} realizes no requirement or decision`, {
+        phase: phase.id,
+      });
+    for (const file of phase.files)
+      if (!safeFile(file))
+        refuse("unsafe-path", `${phase.id} owns unsafe path ${file}`, {
+          phase: phase.id,
+          ref: file,
+        });
+  }
+  for (const [kind, entries] of [
+    ["Constraint", plan.constraints],
+    ["Direction", plan.direction],
+  ] as const)
+    for (const entry of entries) {
+      for (const id of repeats(entry.cites))
+        refuse("duplicate", `${kind} "${entry.text}" cites ${id} twice`, {
+          ref: id,
+        });
+      for (const id of entry.cites)
+        if (id.startsWith("C")) {
+          if (!constraints.has(id))
+            refuse(
+              "unknown-reference",
+              `${kind} "${entry.text}" cites unknown constraint ${id}`,
+              { ref: id },
+            );
+        } else citeDecision(id, `${kind} "${entry.text}"`);
+    }
+
+  // Every requirement and constraint is cited.
+  for (const r of objective.requirements)
+    if (!plan.phases.some((p) => p.requirements.includes(r.id)))
+      refuse("uncited", `No phase realizes requirement ${r.id}: ${r.text}`, {
+        ref: r.id,
+      });
+  for (const c of objective.constraints)
+    if (
+      ![...plan.constraints, ...plan.direction].some((e) =>
+        e.cites.includes(c.id),
+      )
+    )
+      refuse("uncited", `No plan entry cites constraint ${c.id}: ${c.text}`, {
+        ref: c.id,
+      });
+
+  // Exact ownership between phases that could run side by side.
+  const open = plan.phases.filter((p) => p.state !== "done");
+  for (const [i, a] of open.entries())
+    for (const b of open.slice(i + 1)) {
+      if (ancestors.get(b.id)?.has(a.id) || ancestors.get(a.id)?.has(b.id))
+        continue;
+      const overlap = a.files.find((x) =>
+        b.files.some(
+          (y) => x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`),
+        ),
+      );
+      if (overlap)
+        refuse(
+          "overlapping-ownership",
+          `${a.id} and ${b.id} both own ${overlap} but neither depends on the other`,
+          { phase: b.id, ref: overlap },
+        );
+    }
+
+  // No decision is open, but the ones held phases wait on.
+  for (const d of decisions)
+    if (d.state === "open" && !held.has(d.id))
+      refuse("open-decision", `Decision ${d.id} is open: ${d.question}`, {
+        ref: d.id,
+      });
+
+  return refusals.length ? { ok: false, refusals } : { ok: true, plan };
+}
+
+/** The refusals as the planner reads them back: one line each, by rule. */
+export function describeRefusals(refusals: readonly PlanRefusal[]): string {
+  return refusals.map((r) => `- [${r.rule}] ${r.message}`).join("\n");
+}
