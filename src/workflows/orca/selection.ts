@@ -82,7 +82,7 @@ export function requireObjective(repo: Repository, key: string): string {
   if (loaded !== key)
     throw new Error(
       loaded
-        ? `Objective ${key} is not the one loaded in this session (${loaded}); refresh with orca_context`
+        ? `Objective ${key} is not the one loaded in this session (${loaded}); refresh with obj_context`
         : `Objective ${key} is not loaded in this session; load it with /obj open`,
     );
   return loaded;

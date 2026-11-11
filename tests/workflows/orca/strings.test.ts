@@ -34,4 +34,12 @@ describe("names the objective workflow left behind", () => {
       ),
     ).toEqual([]);
   });
+
+  it("names no conversation tool by its orca_ name", () => {
+    expect(
+      matches(
+        /\borca_(objective|decide|plan|loop|run|stop|research|investigate|context)\b/,
+      ),
+    ).toEqual([]);
+  });
 });

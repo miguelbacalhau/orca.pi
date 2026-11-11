@@ -1616,7 +1616,7 @@ describe("footer indicator", () => {
       (e) => e.type === "report-ready",
     )?.data as { digest: string };
     expect(digest(saved)).toBe(ready.digest);
-    // Rendering again, as orca_run status does, changes nothing saved.
+    // Rendering again, as obj_run status does, changes nothing saved.
     renderRunReport(f.manifest, saved);
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(saved);
     // A report from before usage accounting still validates.

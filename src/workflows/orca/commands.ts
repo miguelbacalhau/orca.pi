@@ -199,7 +199,7 @@ async function takeOverLegacyLocks(
   );
 }
 
-/** One line per fact the `orca_run` tool's `status` action summarizes. */
+/** One line per fact the `obj_run` tool's `status` action summarizes. */
 export function runSummary(run: ReturnType<typeof view>): string {
   const cancellation: Record<string, string> = {
     requested: "Cancellation requested; awaiting acknowledgment and drain",
@@ -558,7 +558,7 @@ export function createObjCommand(
           await loadContext(
             ctx,
             repo,
-            "New objective: call orca_research with its key, then discuss it in this conversation.",
+            "New objective: call obj_research with its key, then discuss it in this conversation.",
             true,
             `Objective created · ${objective.branch}`,
           );
@@ -628,7 +628,7 @@ export function createObjCommand(
             await loadContext(
               ctx,
               repo,
-              `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call orca_loop with it${until ? ` and until ${until}` : ""}.`,
+              `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_loop with it${until ? ` and until ${until}` : ""}.`,
               true,
               "Loop · writing the ad-hoc phase",
             );

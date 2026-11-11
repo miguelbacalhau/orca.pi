@@ -407,11 +407,11 @@ export default function orcaExtension(
     verbs: { names: obj.verbs },
   });
   pi.registerTool({
-    name: "orca_run",
+    name: "obj_run",
     label: "Manage Orca run",
     ...toolPresentation("Orca run"),
     description:
-      "For the loaded objective (pass `objective`, its key): `start` builds its pending phases that can run (or the `phases` named, whose dependencies must be done or named too) in parallel, each in its own worktree, merged into an integration branch that fast-forwards the objective's branch when the run drains; it resumes the objective's interrupted run instead when there is one. The user approves it in one Yes/No. Refuses without .orca/checks.json, while a decision is open, while the objective worktree is dirty, or while another executor runs. `status` reports the objective's latest run. Stop a run with orca_stop.",
+      "For the loaded objective (pass `objective`, its key): `start` builds its pending phases that can run (or the `phases` named, whose dependencies must be done or named too) in parallel, each in its own worktree, merged into an integration branch that fast-forwards the objective's branch when the run drains; it resumes the objective's interrupted run instead when there is one. The user approves it in one Yes/No. Refuses without .orca/checks.json, while a decision is open, while the objective worktree is dirty, or while another executor runs. `status` reports the objective's latest run. Stop a run with obj_stop.",
     parameters: Type.Object(
       {
         objective: objectiveKeySchema,
@@ -465,7 +465,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_investigate",
+    name: "obj_investigate",
     label: "Investigate Orca objective",
     ...toolPresentation("Investigate Orca objective"),
     description:
@@ -494,7 +494,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_context",
+    name: "obj_context",
     label: "Refresh Orca context",
     ...toolPresentation("Orca context"),
     description:
@@ -509,7 +509,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_research",
+    name: "obj_research",
     label: "Research Orca objective",
     ...toolPresentation("Research Orca objective"),
     description:
@@ -546,7 +546,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_objective",
+    name: "obj_update",
     label: "Orca objective",
     ...toolPresentation("Orca objective"),
     description:
@@ -572,7 +572,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_decide",
+    name: "obj_decide",
     label: "Orca decision",
     ...toolPresentation("Orca decision"),
     description:
@@ -591,7 +591,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_plan",
+    name: "obj_plan",
     label: "Plan Orca objective",
     ...toolPresentation("Plan Orca objective"),
     description:
@@ -619,7 +619,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_loop",
+    name: "obj_loop",
     label: "Build Orca objective",
     ...toolPresentation("Orca loop"),
     description:
@@ -665,7 +665,7 @@ export default function orcaExtension(
     },
   });
   pi.registerTool({
-    name: "orca_stop",
+    name: "obj_stop",
     label: "Stop Orca executor",
     ...toolPresentation("Stop Orca executor"),
     description:

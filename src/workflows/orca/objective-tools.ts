@@ -23,8 +23,8 @@ import type { Repository } from "./store.ts";
 
 /**
  * The discussion's two writing tools over the loaded objective:
- * `orca_objective` reads the digest or one section and writes the
- * objective's content, `orca_decide` adds or updates one decision.
+ * `obj_update` reads the digest or one section and writes the
+ * objective's content, `obj_decide` adds or updates one decision.
  * Parameter schemas and the work behind them; `index.ts` registers them.
  */
 

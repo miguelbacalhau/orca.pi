@@ -342,6 +342,36 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("registers the obj_* tools, and conversation.md names only those", async () => {
+    const h = await harness();
+    try {
+      const names = [...h.tools.keys()].sort();
+      expect(names).toEqual([
+        "obj_context",
+        "obj_decide",
+        "obj_investigate",
+        "obj_loop",
+        "obj_plan",
+        "obj_research",
+        "obj_run",
+        "obj_stop",
+        "obj_update",
+      ]);
+      const conversation = fs.readFileSync(
+        new URL("../../../src/workflows/orca/conversation.md", import.meta.url),
+        "utf8",
+      );
+      const named = new Set(
+        [...conversation.matchAll(/\b(?:obj|orca)_[a-z_]+\b/g)].map(
+          ([name]) => name,
+        ),
+      );
+      expect(named.size).toBeGreaterThan(0);
+      for (const name of named) expect(names).toContain(name);
+    } finally {
+      await h.stop();
+    }
+  });
   it("hands :orca and :obj their commands' verb tables, help included, and dispatches through the session", async () => {
     const h = await harness();
     try {
@@ -430,7 +460,7 @@ describe("Orca commands and conversation tools", () => {
     try {
       await h.orca("config", "default fake/other low");
       await h.orca("config", "research fake/model high");
-      const context = data(await h.call("orca_context", {}));
+      const context = data(await h.call("obj_context", {}));
       expect(context.defaults.models.research).toEqual({
         model: "fake/model",
         thinking: "high",
@@ -443,7 +473,7 @@ describe("Orca commands and conversation tools", () => {
       expect(context.model).toBe("fake/model");
       await h.obj("new", "--base main Add retry backoff");
       const key = loadedObjective(h.repo);
-      await h.call("orca_research", { objective: key });
+      await h.call("obj_research", { objective: key });
       expect(agent).toHaveBeenCalledOnce();
       expect(agent.mock.calls[0][0].options).toMatchObject({
         model: "fake/model",
@@ -457,7 +487,7 @@ describe("Orca commands and conversation tools", () => {
       // inherits: the spawn names no model or thinking at all.
       fs.rmSync(path.join(h.repo.root, ".orca", "configs", "orca.json"));
       Object.assign(h.ctx, { model: undefined, thinkingLevel: undefined });
-      await h.call("orca_investigate", {
+      await h.call("obj_investigate", {
         objective: key,
         kind: "research",
         question: "Where?",
@@ -471,19 +501,15 @@ describe("Orca commands and conversation tools", () => {
   it("bases context and research on the default worktree's branch", async () => {
     const h = await harness();
     try {
-      expect(data(await h.call("orca_context", {})).defaults.baseRef).toBe(
-        null,
-      );
+      expect(data(await h.call("obj_context", {})).defaults.baseRef).toBe(null);
       git(h.bare.commonDir, "config", "orca.defaultWorktree", "feature");
       await refreshWorktrees(h.pi, h.bare.main);
-      expect(data(await h.call("orca_context", {})).defaults.baseRef).toBe(
+      expect(data(await h.call("obj_context", {})).defaults.baseRef).toBe(
         "feature/x",
       );
       await h.obj("new", "A new idea");
       const key = loadedObjective(h.repo);
-      const researched = data(
-        await h.call("orca_research", { objective: key }),
-      );
+      const researched = data(await h.call("obj_research", { objective: key }));
       expect(researched.research.commit).toBe(
         git(h.bare.feature, "rev-parse", "HEAD"),
       );
@@ -547,11 +573,11 @@ describe("Orca commands and conversation tools", () => {
       ]);
       expect(rows(true)).toEqual([
         " [ ORCA ] Objective created · feature/add-retry-backoff",
-        "          New objective: call orca_research with its key, then discuss it in this conversation.",
+        "          New objective: call obj_research with its key, then discuss it in this conversation.",
       ]);
       expect(
         h.tools
-          .get("orca_plan")
+          .get("obj_plan")
           ?.renderCall?.({} as never, theme, {} as never)
           .render(80),
       ).toEqual(["[ ORCA ] Plan Orca objective"]);
@@ -602,7 +628,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("keeps the footer, /obj open and orca_context working beside a broken legacy run", async () => {
+  it("keeps the footer, /obj open and obj_context working beside a broken legacy run", async () => {
     const h = await harness();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -619,7 +645,7 @@ describe("Orca commands and conversation tools", () => {
         "orca",
         "! orca state unavailable",
       );
-      expect(data(await h.call("orca_context", {})).objective).toBeNull();
+      expect(data(await h.call("obj_context", {})).objective).toBeNull();
       // Opening the broken run only explains itself.
       await h.obj("open", second.id);
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
@@ -859,9 +885,7 @@ describe("Orca objectives", () => {
         }),
       );
 
-      const researched = data(
-        await h.call("orca_research", { objective: key }),
-      );
+      const researched = data(await h.call("obj_research", { objective: key }));
       expect(researched).toMatchObject({
         objective: key,
         restored: false,
@@ -870,14 +894,14 @@ describe("Orca objectives", () => {
       });
       expect(researched.provisioning.readiness).toMatch(/^! Provisioning:/);
       expect(
-        data(await h.call("orca_research", { objective: key })).restored,
+        data(await h.call("obj_research", { objective: key })).restored,
       ).toBe(true);
-      await expect(h.call("orca_research", {})).rejects.toThrow(
+      await expect(h.call("obj_research", {})).rejects.toThrow(
         "is not the one loaded",
       );
 
       const written = data(
-        await h.call("orca_objective", {
+        await h.call("obj_update", {
           objective: key,
           write: {
             outcome: "Retries back off",
@@ -889,19 +913,18 @@ describe("Orca objectives", () => {
       expect(written.digest).toContain("Outcome: Retries back off");
       expect(written.digest).toContain("1 requirement (R1)");
       expect(
-        data(
-          await h.call("orca_objective", { objective: key, read: "objective" }),
-        ).objective.requirements,
+        data(await h.call("obj_update", { objective: key, read: "objective" }))
+          .objective.requirements,
       ).toEqual([{ id: "R1", text: "Back off exponentially" }]);
       await expect(
-        h.call("orca_objective", {
+        h.call("obj_update", {
           objective: "20261106-120000-other",
           read: "digest",
         }),
       ).rejects.toThrow("not the one loaded");
 
       const decided = data(
-        await h.call("orca_decide", {
+        await h.call("obj_decide", {
           objective: key,
           question: "Cap the delay?",
           state: "open",
@@ -909,7 +932,7 @@ describe("Orca objectives", () => {
       );
       expect(decided.decision.id).toBe("D1");
       const investigated = data(
-        await h.call("orca_investigate", {
+        await h.call("obj_investigate", {
           objective: key,
           kind: "research",
           question: "Where do retries live?",
@@ -944,9 +967,9 @@ describe("Orca objectives", () => {
         expect.stringContaining("No objective loaded"),
         "info",
       );
-      await expect(
-        h.call("orca_objective", { objective: key }),
-      ).rejects.toThrow("load it with /obj open");
+      await expect(h.call("obj_update", { objective: key })).rejects.toThrow(
+        "load it with /obj open",
+      );
       await h.obj("open", "nothing-here");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         "No objective named nothing-here. Open /obj open to pick one.",
@@ -968,7 +991,7 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  it("plans the loaded objective with orca_plan and /obj plan, installing only an approved plan", async () => {
+  it("plans the loaded objective with obj_plan and /obj plan, installing only an approved plan", async () => {
     const planning: StageRunner = async (request) =>
       (request.stage === "planner"
         ? draft()
@@ -985,7 +1008,7 @@ describe("Orca objectives", () => {
       await h.obj("new", "Two files");
       const key = loadedObjective(h.repo);
       if (!key) throw new Error("No objective loaded");
-      await h.call("orca_objective", {
+      await h.call("obj_update", {
         objective: key,
         write: {
           outcome: "Deliver two independent files",
@@ -993,21 +1016,21 @@ describe("Orca objectives", () => {
           constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
         },
       });
-      await h.call("orca_decide", {
+      await h.call("obj_decide", {
         objective: key,
         question: "Which line ending?",
         state: "decided",
         decision: "LF",
       });
-      await h.call("orca_decide", {
+      await h.call("obj_decide", {
         objective: key,
         question: "Cap the delay?",
         state: "open",
       });
-      await expect(h.call("orca_plan", { objective: key })).rejects.toThrow(
+      await expect(h.call("obj_plan", { objective: key })).rejects.toThrow(
         "Decision D2 is open",
       );
-      await h.call("orca_decide", {
+      await h.call("obj_decide", {
         objective: key,
         id: "D2",
         state: "deferred",
@@ -1035,7 +1058,7 @@ describe("Orca objectives", () => {
       );
 
       h.ctx.ui.select = answer();
-      const planned = data(await h.call("orca_plan", { objective: key }));
+      const planned = data(await h.call("obj_plan", { objective: key }));
       expect(planned).toMatchObject({
         objective: key,
         status: "installed",
@@ -1058,13 +1081,13 @@ describe("Orca objectives", () => {
         ),
       ).toEqual([]);
       await expect(
-        h.call("orca_plan", { objective: "20261106-120000-other" }),
+        h.call("obj_plan", { objective: "20261106-120000-other" }),
       ).rejects.toThrow("not the one loaded");
     } finally {
       await h.stop();
     }
   });
-  it("builds the loaded objective with orca_loop and /obj loop, and says what /obj stop can stop", async () => {
+  it("builds the loaded objective with obj_loop and /obj loop, and says what /obj stop can stop", async () => {
     const building: StageRunner = async (request) => {
       const context = contextOf(request) ?? {};
       const item = context.item as
@@ -1121,7 +1144,7 @@ describe("Orca objectives", () => {
       await h.obj("new", "Two files");
       const key = loadedObjective(h.repo);
       if (!key) throw new Error("No objective loaded");
-      await h.call("orca_objective", {
+      await h.call("obj_update", {
         objective: key,
         write: {
           outcome: "Deliver two independent files",
@@ -1129,15 +1152,15 @@ describe("Orca objectives", () => {
           constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
         },
       });
-      await h.call("orca_decide", {
+      await h.call("obj_decide", {
         objective: key,
         question: "Which line ending?",
         state: "decided",
         decision: "LF",
       });
       h.ctx.ui.select = answer();
-      await h.call("orca_plan", { objective: key });
-      await expect(h.call("orca_loop", { objective: key })).rejects.toThrow(
+      await h.call("obj_plan", { objective: key });
+      await expect(h.call("obj_loop", { objective: key })).rejects.toThrow(
         "/orca doctor",
       );
       const checks = path.join(h.repo.root, ".orca", "checks.json");
@@ -1157,7 +1180,7 @@ describe("Orca objectives", () => {
       const phase = (id: string) =>
         loadPlan(h.repo, key)?.phases.find((p) => p.id === id)?.state;
       const started = data(
-        await h.call("orca_loop", { objective: key, until: "P1" }),
+        await h.call("obj_loop", { objective: key, until: "P1" }),
       );
       expect(started).toMatchObject({
         objective: key,
@@ -1186,7 +1209,7 @@ describe("Orca objectives", () => {
       const [adHoc, adHocDelivery] = h.sendMessage.mock.calls.at(-1) ?? [];
       expect(adHocDelivery.triggerTurn).toBe(true);
       expect(adHoc.details.request).toMatch(
-        /^The user ran \/obj loop --until P3 with instructions: "add a notes file"\. .*orca_loop.*until P3/,
+        /^The user ran \/obj loop --until P3 with instructions: "add a notes file"\. .*obj_loop.*until P3/,
       );
 
       await h.obj("loop");
@@ -1204,13 +1227,13 @@ describe("Orca objectives", () => {
           ),
         { timeout: 20000 },
       );
-      const stopped = data(await h.call("orca_stop", { objective: key }));
+      const stopped = data(await h.call("obj_stop", { objective: key }));
       expect(stopped).toMatchObject({ status: "not-running" });
     } finally {
       await h.stop();
     }
   }, 60000);
-  it("runs the loaded objective with orca_run and /obj run, and stops a run with orca_stop", async () => {
+  it("runs the loaded objective with obj_run and /obj run, and stops a run with obj_stop", async () => {
     const building: StageRunner = async (request) => {
       const context = contextOf(request) ?? {};
       if (String(context.instruction ?? "").startsWith("Startup probe"))
@@ -1270,7 +1293,7 @@ describe("Orca objectives", () => {
       await h.obj("new", "Two files");
       const key = loadedObjective(h.repo);
       if (!key) throw new Error("No objective loaded");
-      await h.call("orca_objective", {
+      await h.call("obj_update", {
         objective: key,
         write: {
           outcome: "Deliver two independent files",
@@ -1278,14 +1301,14 @@ describe("Orca objectives", () => {
           constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
         },
       });
-      await h.call("orca_decide", {
+      await h.call("obj_decide", {
         objective: key,
         question: "Which line ending?",
         state: "decided",
         decision: "LF",
       });
       h.ctx.ui.select = answer();
-      await h.call("orca_plan", { objective: key });
+      await h.call("obj_plan", { objective: key });
       const checks = path.join(h.repo.root, ".orca", "checks.json");
       fs.mkdirSync(path.dirname(checks), { recursive: true });
       fs.writeFileSync(
@@ -1301,12 +1324,12 @@ describe("Orca objectives", () => {
         "error",
       );
       expect(
-        data(await h.call("orca_run", { objective: key, action: "status" })),
+        data(await h.call("obj_run", { objective: key, action: "status" })),
       ).toMatchObject({ run: null });
       const phase = (id: string) =>
         loadPlan(h.repo, key)?.phases.find((p) => p.id === id)?.state;
       const started = data(
-        await h.call("orca_run", {
+        await h.call("obj_run", {
           objective: key,
           action: "start",
           phases: ["P1"],
@@ -1342,10 +1365,10 @@ describe("Orca objectives", () => {
         "info",
       );
       await expect(
-        h.call("orca_stop", { objective: key, mode: "after", after: "P2" }),
+        h.call("obj_stop", { objective: key, mode: "after", after: "P2" }),
       ).rejects.toThrow("stops a loop");
       expect(
-        data(await h.call("orca_stop", { objective: key, mode: "after" })),
+        data(await h.call("obj_stop", { objective: key, mode: "after" })),
       ).toMatchObject({ status: "stopping", mode: "after", run: "R2" });
       await vi.waitFor(
         () =>
@@ -1356,7 +1379,7 @@ describe("Orca objectives", () => {
       );
       expect(phase("P2")).toBe("pending");
       expect(
-        data(await h.call("orca_run", { objective: key, action: "status" })),
+        data(await h.call("obj_run", { objective: key, action: "status" })),
       ).toMatchObject({ run: "R2", running: false, interrupted: false });
     } finally {
       await h.stop();
