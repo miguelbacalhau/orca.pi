@@ -18,7 +18,7 @@ Built and tested against Pi 1.0.3.
 modes. Cmd mode (`:`) is where commands run — Pi's `/` commands as well as the `:` commands the
 extension registers — with a completion menu above the input. Shell mode (`!`, labelled SH) runs Pi's `!` bash
 lines, completing `@` file references. Insert mode refuses `/` and `!` lines. From normal mode,
-`g` opens the git view and `o` the Orca view. When a command asks for a decision, the input
+`g` opens the git view and `o` the objective view (the obj mode). When a command asks for a decision, the input
 switches to pick mode (labelled PICK): the input holds the question and the choices, `enter` picks and `esc` cancels, and the mode you were in comes back afterwards. A plain question
 is Yes/No. Orca shows the document it asks about (a proposed plan, the doctor's report) in the
 chat first and asks Approve/Decline; what came of it is the one line that
@@ -32,7 +32,7 @@ worktree, and offers to delete the old files), or clones a URL into it with
 worktree to switch to; `switch`, `default`, `add`, `remove`, and `merge` do what they say;
 `/commit` commits everything pending, drafting the message with a subagent when none is given;
 `pi --worktree <name>` starts in a worktree; and `:wt` is the modal alias. Outside the layout
-every verb, and `/orca`, points at `/worktree init`.
+every verb, and `/orca` and `/obj`, point at `/worktree init`.
 
 **Pull requests through `gh`.** `/pr show`, `comments`, `checks`, `web`, `refresh`, `create`, and
 `ready` act on the active worktree's pull request; `:pr` is the alias. Only `/pr create` opens
@@ -83,15 +83,25 @@ reach the model; progress and replies to a query stay Pi's own transient lines.
 
 ## Orca
 
-`/orca` takes a feature from a one-line idea to a reviewed, integrated branch. Its unit of work
+Orca takes a feature from a one-line idea to a reviewed, integrated branch. Its unit of work
 is the **objective**: a branch `feature/<slug>`, a worktree `orca-<slug>` beside yours, and
 records that track the work as it goes (outcome, decisions, phases, report). Research, the
 discussion and the phase plan are done once per objective; two executors then build the plan,
-every child agent in a worktree of its own. `:orca` is the modal alias; a bare `/orca` prints
-the verbs. A mistyped verb gets a one-line list of the verbs, and wrong arguments only that
-verb's usage, as with `/worktree` and `/pr`.
+every child agent in a worktree of its own.
 
-- `/orca new [--base <ref>] <idea>` creates an objective: branch `feature/<slug>` from the base
+Two commands split the work: **`/orca` is about the repository, `/obj` is about an
+objective.** `/orca` sets a repository up, checks it and configures it (`init`, `doctor`,
+`config`); `/obj` creates, opens, plans, builds, inspects and archives objectives (`new`,
+`open`, `plan`, `loop`, `run`, `stop`, `status`, `archive`). No verb belongs to both, and a verb
+given to the wrong one gets the usual unknown-verb line. `:orca` and `:obj` are the modal
+aliases. A bare `/orca` prints its verbs; a bare `/obj` prints the loaded objective's status, or
+opens the picker when none is loaded (outside the TUI it prints the verbs), and `/obj help`
+prints the verbs. A mistyped verb gets a one-line list of the verbs, and wrong arguments only
+that verb's usage, as with `/worktree` and `/pr`.
+
+The objective verbs:
+
+- `/obj new [--base <ref>] <idea>` creates an objective: branch `feature/<slug>` from the base
   (the default worktree's branch unless named), worktree `orca-<slug>` provisioned in the
   background, and its records. It refuses a branch or worktree that already exists. Research
   runs once, in an isolated snapshot of the base, and the discussion follows in the main
@@ -99,12 +109,12 @@ verb's usage, as with `/worktree` and `/pr`.
   non-goals, constraints `C*`, direction, and one decision `D*` per question raised (`open`) or
   settled (`decided`). No phases, interfaces or file ownership are written during the
   discussion. When you say go and no decision is open, it plans (below).
-- `/orca open [<slug>]` loads an objective into this session (a picker without a slug) and
+- `/obj open [<slug>]` loads an objective into this session (a picker without a slug) and
   prints its digest. Starting Pi in, or switching into, `orca-<slug>` loads it by itself. One
   objective is loaded per session: a pointer, not a claim, cleared by `/new`, `/resume`,
   `/fork`, `/reload`, or a switch elsewhere. Loading never authorizes planning or execution.
   Given a legacy run's id, it opens that run read-only (see [Legacy runs](#legacy-runs)).
-- `/orca plan` (or saying go in the discussion) runs the planning gate. The planner explores a
+- `/obj plan` (or saying go in the discussion) runs the planning gate. The planner explores a
   read-only snapshot of the objective branch and writes the whole plan: phases sized as one
   reviewable commit each, independent where possible, with dependencies (always pointing at
   earlier phases, so file order is a valid sequence), files, the requirements and decisions
@@ -118,7 +128,7 @@ verb's usage, as with `/worktree` and `/pr`.
   active phases unchanged, rewrites a blocked phase as pending once its decision is decided,
   and never drops a phase whose work may remain. It refuses while a decision is open, a phase
   is active, or an executor holds the objective.
-- `/orca loop [--until P<n>] [<instructions>]` builds the pending phases one after another in
+- `/obj loop [--until P<n>] [<instructions>]` builds the pending phases one after another in
   file order, inside the objective worktree, one commit per phase directly on `feature/<slug>`.
   Where a phase would stop (a disputed finding, a check failing again, repair rounds spent, a
   fix that belongs in the plan) you rule in a pick: one more repair round, decline the finding
@@ -130,7 +140,7 @@ verb's usage, as with `/worktree` and `/pr`.
   phase (title, goal, 1–3 acceptance commands), validated against the plan, and runs it first
   without the planner. An interrupted phase stays `active` and resumes from its last completed
   step; a dirty tree an interrupted implementation left is revalidated rather than redone.
-- `/orca run [P<n>…]` builds every pending phase that can run (or the named ones, whose
+- `/obj run [P<n>…]` builds every pending phase that can run (or the named ones, whose
   dependencies must be done or named too) in parallel by dependency, after one Yes/No naming
   the phases, the concurrency and the models. It freezes its inputs when it starts (the
   objective, the decisions the phases cite, the plan's interfaces and final acceptance, the
@@ -144,21 +154,24 @@ verb's usage, as with `/worktree` and `/pr`.
   provisioned again; delivered phases are `done` with their merge commit, the rest `pending`
   again, and the run's worktrees and branches are removed. Partial success lands what was
   delivered. A run interrupted with the session leaves its phases `active`, and the next
-  `/orca run` resumes and drains it.
-- `/orca stop` asks how to stop the loaded objective's loop or run: now, at the next checkpoint
-  (a loop's phase stays active and the next `/orca loop` resumes it), or after the work in
+  `/obj run` resumes and drains it.
+- `/obj stop` asks how to stop the loaded objective's loop or run: now, at the next checkpoint
+  (a loop's phase stays active and the next `/obj loop` resumes it), or after the work in
   flight (the loop's current phase commits; a run starts no new phase). A run drains either
   way. In chat, "stop after P4" is the loop's `--until`.
-- `/orca status` prints the loaded objective's digest: its state, each phase's live row, open
+- `/obj status` prints the loaded objective's digest: its state, each phase's live row, open
   decisions and the executor, without a model turn.
-- `/orca archive` lands or sets aside the loaded objective, after a Yes/No naming what goes and
+- `/obj archive` lands or sets aside the loaded objective, after a Yes/No naming what goes and
   what is kept, and unloads it. One that landed (every phase done, `feature/<slug>` merged into
   the trunk, nothing uncommitted) loses its worktree and branch. Any other is set aside: a dirty
   tree becomes one `wip:` commit, the tip is kept at `refs/orca/archive/<slug>`, then the
   worktree and branch go. It refuses while a loop, run or planning pass holds the objective,
   while an interrupted run's phases are active, and from inside the objective worktree.
-  `/orca archive --undo [<slug>]` (a picker without a slug) recreates the branch from the kept
-  tip, and the next `/orca open` adds the worktree back, provisioned.
+  `/obj archive --undo [<slug>]` (a picker without a slug) recreates the branch from the kept
+  tip, and the next `/obj open` adds the worktree back, provisioned.
+
+The repository verbs:
+
 - `/orca init` sets a repository up for Orca: it checks the layout (pointing at
   `/worktree init` outside it), shows the provisioning and checks state, and offers the
   doctor's deep pass, so a repository set up through it has both `.orca/setup` and
@@ -181,16 +194,16 @@ executor runs it, or it was interrupted); `planning` (a proposed plan awaits app
 decision is open); `blocked` (a phase waits on an open decision); `discussing` (a decision is
 open, or there is no plan yet); `ready` (a phase is pending); `landed` (every phase done and
 `feature/<slug>` merged into the trunk); `idle` (every phase done). One executor at a time:
-while a loop or run holds an objective, its phases are `active` and `/orca loop`, `/orca run`
-and `/orca plan` are refused for it.
+while a loop or run holds an objective, its phases are `active` and `/obj loop`, `/obj run`
+and `/obj plan` are refused for it.
 
-**The conversation.** The discussion uses Orca's tools, each naming the loaded objective's key:
-`orca_research` (the one research pass), `orca_objective` (read the digest or a section; write
-the outcome, requirements, non-goals, constraints and direction), `orca_decide` (add or update
-a decision), `orca_investigate` (a read-only research or audit agent at the branch tip),
-`orca_context`, `orca_plan`, `orca_loop`, `orca_run` (`start` or `status`) and `orca_stop`.
+**The conversation.** The discussion uses the objective tools, each naming the loaded objective's key:
+`obj_research` (the one research pass), `obj_update` (read the digest or a section; write
+the outcome, requirements, non-goals, constraints and direction), `obj_decide` (add or update
+a decision), `obj_investigate` (a read-only research or audit agent at the branch tip),
+`obj_context`, `obj_plan`, `obj_loop`, `obj_run` (`start` or `status`) and `obj_stop`.
 It starts planning or execution only when you say go, never approves a plan in chat, and never
-runs `/pr create` or `/orca archive`.
+runs `/pr create` or `/obj archive`.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets every
 requirement; a requirement is never dropped. The line is fixed in the planner's, implementer's,
@@ -229,7 +242,7 @@ unresolved findings, checks and usage; what is blocked and on which decision; an
 numbered once and never reused. A decision that cites `F<n>` takes it off the list. `/pr create`
 on an objective's branch drafts from its outcome, its decided decisions and `report.md`, and
 refuses while a phase is pending, active or blocked (or no plan is installed). Merging and
-`/orca archive` stay yours.
+`/obj archive` stay yours.
 
 **Storage.** Everything lives under `<root>/.orca/pi/`, JSON records validated on every read,
 with Markdown rendered from them on every write, for reading only:
@@ -247,16 +260,16 @@ with Markdown rendered from them on every write, for reading only:
 A run's or a loop attempt's agents keep their transcripts and usage sidecars under its own
 `agents/`; the objective's spend in the `o` view is every one of them.
 
-**The `o` view.** A screen in place of the chat. With an objective loaded it shows it live: a
+**The `o` view** (the obj mode). A screen in place of the chat. With an objective loaded it shows it live: a
 header (title, state, branch, spend, deliverable, executor, runs), one row per phase (`✓ done
 <sha>`, `● implement · review r2 · run R1`, `◌ pending`, `✕ blocked on D7`), the open decisions,
 and the agents of the running (or interrupted) loop or run. `i` focuses the phases and `enter`
 switches to a phase's worktree: a running run phase's own `orca-<slug>-P<n>`, else the objective
 worktree. Without one it lists the objectives grouped by state, archived ones counted, then the
-legacy runs; `enter` opens either (`/orca open`). `j`/`k` move the agent cursor and `enter`
+legacy runs; `enter` opens either (`/obj open`). `j`/`k` move the agent cursor and `enter`
 opens that agent's transcript, which follows the cursor: a running agent streams live, drawn
 like the chat, and one that has finished shows the tail of its `.txt`. `esc` pops back, then
-leaves. `l`, `a`, and `c` send `/orca open`, `/orca archive`, and `/orca config`. Spend is in
+leaves. `l`, `a`, and `c` send `/obj open`, `/obj archive`, and `/orca config`. Spend is in
 the agents pane's `↑in ↓out $cost` form.
 
 The footer says what an objective's executor in this session is doing: `⠋ orca P3/6 review`
@@ -264,8 +277,8 @@ for a loop, `⠋ orca run 2/4` for a run, `⠋ orca final acceptance`, `! orca n
 ruling waits, `■ orca stopping` once asked to stop. The chat gets an `ORCA` line for each phase
 done or blocked, a run's fast-forward of the objective branch, and an installed plan.
 
-**Prerequisites.** The bare layout. `/orca loop` and `/orca run` refuse without a valid
-`.orca/checks.json` holding at least one `phase` check (run `/orca doctor`); `/orca new` and the
+**Prerequisites.** The bare layout. `/obj loop` and `/obj run` refuse without a valid
+`.orca/checks.json` holding at least one `phase` check (run `/orca doctor`); `/obj new` and the
 discussion work without it. Prefer dependency and output directories outside the tree: a check
 that changes tracked files or leaves visible untracked files fails. Do not check out
 `feature/<slug>-R<n>` or a phase's branch elsewhere while a run builds them. Each stage runs a
@@ -274,9 +287,9 @@ sandbox.
 
 **Stopping and recovery.** An executor lives in the Pi session. While a loop or run executes,
 switching worktree or session, forking, `/new`, and `/resume` are refused with a notice naming
-the objective; wait for it or stop it with `/orca stop`. Reloading or quitting cannot be
+the objective; wait for it or stop it with `/obj stop`. Reloading or quitting cannot be
 refused: a loop stops now, a run stops without draining, and both leave their phases `active`
-for the next `/orca loop` or `/orca run` to resume from their checkpoints. The executor holds the
+for the next `/obj loop` or `/obj run` to resume from their checkpoints. The executor holds the
 objective's lock and touches it every two seconds. If Pi dies abruptly, every process it
 started stops within 5 seconds, each running behind a gate that watches Pi's pipe; about 15
 seconds after Pi's last sign of life, the phase row reads `● interrupted`, and the next start
@@ -333,11 +346,11 @@ and approves both or either on its own. A phase still carries its own acceptance
 
 ### Legacy runs
 
-Runs launched before objectives, by the interview, brief and launch dialog that `/orca new` has
+Runs launched before objectives, by the interview, brief and launch dialog that `/obj new` has
 replaced, stay under `<root>/.orca/pi/runs/` and listed in the `o` view under "Legacy runs":
 readable, archivable, never resumed. Drain or finish an in-flight run before upgrading.
-`/orca open <run id>` (or `enter` on its row) shows one read-only: its header, work items,
-agents and transcripts, and `e` its recent events; `/orca archive` then hides it, after a
+`/obj open <run id>` (or `enter` on its row) shows one read-only: its header, work items,
+agents and transcripts, and `e` its recent events; `/obj archive` then hides it, after a
 Yes/No, keeping its reports, journals and worktrees. A run whose records cannot be read is a
 `✕` row naming the reason; remove its directory to drop it. `/pr create` on a legacy run's
 branch still drafts from its report. Their states read as before: `⠋ running`, `! needs
@@ -351,8 +364,8 @@ comments (`#9da5b4`) so the output stays readable on its box, and draws `muted` 
 `#7f848e` rather than the comment gray so it still reads on a selected row. Select it with
 `/settings` or `"theme": "onedark"` in `settings.json`.
 
-It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca`, `modeAgents`, and
-`modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
+It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca` (the obj mode, and Orca's chips), `modeAgents`,
+and `modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
 red, yellow, orange, purple, pink, and yellow; normal mode is green. The same keys color each
 mode's chip in the chat, and `modeGit` colors every branch name, in the footer, the git view,
 and the `o` view. It also defines `cmdlineCommand`, blue, the color the `:` line draws a
@@ -360,7 +373,7 @@ recognized command name in; under a theme without it the line falls back to pi's
 
 Under a theme without these keys, each mode falls back to a pi key picked for its hue in pi's
 built-in themes: insert to `mdLink`, cmd to `error`, shell to `warning`, git to `syntaxString`,
-orca to `customMessageLabel`, agents to `thinkingMedium`, and pick to `warning`.
+obj to `customMessageLabel`, agents to `thinkingMedium`, and pick to `warning`.
 
 Within a mode, `muted` is for secondary text and metadata (times, counts, models,
 descriptions) and `dim` for decoration only (separators, borders, placeholders, and empty

@@ -109,8 +109,10 @@ stub; extend it whenever a wiring line is added.
 ## Orca workflow
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
-is the objective (`/orca new`, `open`, `plan`, `loop`, `run`, `stop`, `status`, `archive`, plus
-`init`, `doctor`, `config`). Where things live:
+is the objective. It registers two commands, split by one rule: `/orca` is about the repository
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `plan`, `loop`, `run`,
+`stop`, `status`, `archive`); no verb belongs to both. The conversation tools work on the loaded
+objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
   gate's rules, pure), `documents.ts` (the Markdown, pure), `objective-store.ts` (the only
@@ -124,7 +126,7 @@ is the objective (`/orca new`, `open`, `plan`, `loop`, `run`, `stop`, `status`, 
   `controller.ts`, over a frozen `run-snapshot.ts`), both through `pipeline.ts` with the spec
   `objective-spec.ts` builds. One executor at a time per objective, under its executor lock.
 - Delivery and surfaces: `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
-  `status.ts`, `notice.ts`; the `o` view is `src/modes/orca/`.
+  `status.ts`, `notice.ts`; the `o` view is the obj mode, `src/modes/obj/`.
 - Repository setup: `doctor.ts` and `checks.ts` own `.orca/setup` and `.orca/checks.json`.
 
 Runs from before objectives (no `objective` in their manifest) are read-only: listed, opened,
@@ -152,7 +154,7 @@ runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orc
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
-  editor factory the substrate found in the slot, the git and orca mode hosts, and
+  editor factory the substrate found in the slot, the git and obj mode hosts, and
   `core/subagents`'s live agents. None of them holds a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays the `.txt`/`.json` pair; the pick queue holds only questions still waiting for an answer,
