@@ -6,7 +6,7 @@ import wireModal from "./core/modal/index.ts";
 import wireRules from "./core/rules/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireGit from "./modes/git/index.ts";
-import wireOrcaMode from "./modes/orca/index.ts";
+import wireObjMode from "./modes/obj/index.ts";
 import wireAgents from "./session/agents/index.ts";
 import wireGithub from "./session/github/index.ts";
 import wireWorktrees from "./session/worktrees/index.ts";
@@ -43,7 +43,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireAgents(pi);
   wireOrca(pi);
   wireGit(pi);
-  wireOrcaMode(pi);
+  wireObjMode(pi);
   wireAgentsMode(pi);
   wireModal(pi);
 }

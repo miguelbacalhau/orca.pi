@@ -12,8 +12,8 @@ import {
   modeByName,
   registerMode,
 } from "../../../src/core/modal/api.ts";
-import orcaModeExtension from "../../../src/modes/orca/index.ts";
-import { orcaModeHost } from "../../../src/modes/orca/mode.ts";
+import objModeExtension from "../../../src/modes/obj/index.ts";
+import { objModeHost } from "../../../src/modes/obj/mode.ts";
 import { panel } from "./fixture.ts";
 
 beforeEach(() => {
@@ -25,7 +25,7 @@ beforeEach(() => {
 function wire() {
   const sendUserMessage = vi.fn();
   const on = vi.fn();
-  orcaModeExtension({ on, sendUserMessage } as unknown as ExtensionAPI);
+  objModeExtension({ on, sendUserMessage } as unknown as ExtensionAPI);
   expect(on).toHaveBeenCalledExactlyOnceWith(
     "session_start",
     expect.any(Function),
@@ -48,20 +48,20 @@ const theme = {
   colors: {},
 } as unknown as Theme;
 
-describe("orca mode wiring", () => {
+describe("obj mode wiring", () => {
   it("registers o in interactive sessions only", () => {
     const wired = wire();
     wired.start("startup", "print");
-    expect(modeByName("orca")).toBeUndefined();
-    expect(() => orcaModeHost()).toThrow(/not installed/);
+    expect(modeByName("obj")).toBeUndefined();
+    expect(() => objModeHost()).toThrow(/not installed/);
     wired.start("startup");
-    expect(modeByName("orca")?.entryKey).toBe("o");
+    expect(modeByName("obj")?.entryKey).toBe("o");
   });
 
   it("keeps the mode reading the live host after every session replacement", async () => {
     const first = wire();
     first.start("startup");
-    const mode = modeByName("orca");
+    const mode = modeByName("obj");
     const ctx = {
       ctx: { cwd: "/r", ui: { notify: vi.fn() } },
       switchTo: vi.fn(),
@@ -70,10 +70,10 @@ describe("orca mode wiring", () => {
     for (const reason of ["reload", "new", "resume", "fork"] as const) {
       const next = wire();
       next.start(reason);
-      expect(modeByName("orca")).toBe(mode);
+      expect(modeByName("obj")).toBe(mode);
       const readPanel = vi.fn(async () => panel());
       const subscribe = vi.fn(() => () => {});
-      Object.assign(orcaModeHost(), { readPanel, subscribe });
+      Object.assign(objModeHost(), { readPanel, subscribe });
       mode?.onEnter?.(ctx);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(readPanel).toHaveBeenCalledOnce();
@@ -100,10 +100,10 @@ describe("orca mode wiring", () => {
     expect(() => wire().start("startup")).toThrow(/already taken/);
   });
 
-  it("replaces a marked mode another build registered under a different name", () => {
+  it("replaces the marked orca mode a build from before the rename registered on o", () => {
     const reset = vi.fn();
     registerMode({
-      name: "obj",
+      name: "orca",
       entryKey: "o",
       handleInput: vi.fn(),
       reset,
@@ -111,14 +111,54 @@ describe("orca mode wiring", () => {
     } as ModeDefinition);
     expect(() => wire().start("startup")).not.toThrow();
     expect(reset).toHaveBeenCalledOnce();
-    expect(modeByName("obj")).toBeUndefined();
-    expect(modeByName("orca")?.entryKey).toBe("o");
-    expect(findMode((def) => def.entryKey === "o")).toBe(modeByName("orca"));
+    expect(modeByName("orca")).toBeUndefined();
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(findMode((def) => def.entryKey === "o")).toBe(modeByName("obj"));
+  });
+
+  it("lets a build from before the rename replace the marked obj mode on o", async () => {
+    // That build's wiring is this one under the name `orca`.
+    vi.resetModules();
+    vi.doMock("../../../src/modes/obj/mode.ts", async (importOriginal) => {
+      const actual =
+        await importOriginal<typeof import("../../../src/modes/obj/mode.ts")>();
+      return {
+        ...actual,
+        createObjMode: (...args: Parameters<typeof actual.createObjMode>) =>
+          Object.assign(actual.createObjMode(...args), { name: "orca" }),
+      };
+    });
+    try {
+      const { default: orcaBuild } = await import(
+        "../../../src/modes/obj/index.ts"
+      );
+      wire().start("startup");
+      const obj = modeByName("obj") as ModeDefinition & { reset(): void };
+      const reset = vi.spyOn(obj, "reset");
+      const on = vi.fn();
+      orcaBuild({ on, sendUserMessage: vi.fn() } as unknown as ExtensionAPI);
+      const start = on.mock.calls[0]?.[1] as (
+        event: SessionStartEvent,
+        ctx: ExtensionContext,
+      ) => void;
+      expect(() =>
+        start({ type: "session_start", reason: "startup" }, {
+          mode: "tui",
+        } as ExtensionContext),
+      ).not.toThrow();
+      expect(reset).toHaveBeenCalledOnce();
+      expect(modeByName("obj")).toBeUndefined();
+      expect(modeByName("orca")?.entryKey).toBe("o");
+      expect(findMode((def) => def.entryKey === "o")).toBe(modeByName("orca"));
+    } finally {
+      vi.doUnmock("../../../src/modes/obj/mode.ts");
+      vi.resetModules();
+    }
   });
 
   it("leaves a differently named marked mode in place outside the TUI", () => {
     const other = {
-      name: "obj",
+      name: "orca",
       entryKey: "o",
       handleInput: vi.fn(),
       reset: vi.fn(),
@@ -126,13 +166,13 @@ describe("orca mode wiring", () => {
     } as ModeDefinition;
     registerMode(other);
     wire().start("startup", "print");
-    expect(modeByName("obj")).toBe(other);
-    expect(modeByName("orca")).toBeUndefined();
+    expect(modeByName("orca")).toBe(other);
+    expect(modeByName("obj")).toBeUndefined();
   });
 
   it("updates a retained pre-lifecycle definition when reloading the extension", () => {
     const old = {
-      name: "orca",
+      name: "obj",
       entryKey: "o",
       handleInput: vi.fn(),
       render: () => ["old input replacement"],
@@ -141,21 +181,21 @@ describe("orca mode wiring", () => {
     };
     registerMode(old);
     wire().start("reload");
-    expect(modeByName("orca")).toBe(old);
-    expect(modeByName("orca")?.onEscape).toBeTypeOf("function");
-    expect(modeByName("orca")?.onExit).toBeTypeOf("function");
-    expect(modeByName("orca")?.render).toBeUndefined();
-    expect(modeByName("orca")?.renderAbove).toBeUndefined();
-    expect(modeByName("orca")?.renderScreen).toBeTypeOf("function");
+    expect(modeByName("obj")).toBe(old);
+    expect(modeByName("obj")?.onEscape).toBeTypeOf("function");
+    expect(modeByName("obj")?.onExit).toBeTypeOf("function");
+    expect(modeByName("obj")?.render).toBeUndefined();
+    expect(modeByName("obj")?.renderAbove).toBeUndefined();
+    expect(modeByName("obj")?.renderScreen).toBeTypeOf("function");
   });
 
   it("invalidates pending reads and drops the store subscription on a session replacement", async () => {
     const reason = "reload";
     wire().start("startup");
-    const def = modeByName("orca");
+    const def = modeByName("obj");
     let reject!: (error: Error) => void;
     const unsubscribe = vi.fn();
-    Object.assign(orcaModeHost(), {
+    Object.assign(objModeHost(), {
       readPanel: () =>
         new Promise((_resolve, fail) => {
           reject = fail;
@@ -178,7 +218,7 @@ describe("orca mode wiring", () => {
     expect(def?.onEscape?.(mode)).toBe(false);
     expect(def?.renderScreen?.(80, 20, theme)[0]?.trimEnd()).toBe("loading…");
     // A subscription made in the old session would be to a dead store.
-    Object.assign(orcaModeHost(), {
+    Object.assign(objModeHost(), {
       readPanel: async () => panel(),
       subscribe: () => unsubscribe,
     });

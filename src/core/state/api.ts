@@ -46,7 +46,7 @@
  * Process state that must survive a replacement is deliberately not a store
  * and is anchored on `globalThis` instead: the modal registry, its pick
  * queue, its alias dispatchers, the editor factory it found in the slot, the
- * git and orca mode hosts, and `core/subagents`'s live agents. None of them
+ * git and obj mode hosts, and `core/subagents`'s live agents. None of them
  * holds a fact; the durable record of every spawn stays its `.txt`/`.json`
  * pair.
  */

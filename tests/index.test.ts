@@ -8,7 +8,7 @@ import { modeByName } from "../src/core/modal/api.ts";
 import orcaExtension from "../src/index.ts";
 
 describe("orca.pi extension root entry", () => {
-  it("wires footer, header, mentions, rules, then worktrees, github, agents, orca, git, orca mode, agents mode, and modal last", () => {
+  it("wires footer, header, mentions, rules, then worktrees, github, agents, orca, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -93,7 +93,7 @@ describe("orca.pi extension root entry", () => {
     starts[7]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("orca")?.entryKey).toBe("o");
+    expect(modeByName("obj")?.entryKey).toBe("o");
     starts[8]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);

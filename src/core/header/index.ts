@@ -4,7 +4,7 @@ import { createHeader, type HeaderHint } from "./component.ts";
 
 /** Normal-mode keys worth knowing, in the order they are listed. */
 const MODES: Array<[mode: string, description: string]> = [
-  ["orca", "objectives"],
+  ["obj", "objectives"],
   ["git", "git and worktrees"],
   ["cmd", "commands"],
   ["insert", "insert"],

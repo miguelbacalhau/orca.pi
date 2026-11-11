@@ -8,7 +8,7 @@ import {
   renderEvents,
   renderOverview,
   renderTranscript,
-} from "../../../src/modes/orca/panel.ts";
+} from "../../../src/modes/obj/panel.ts";
 import {
   agent,
   event,

@@ -82,7 +82,7 @@ describe("orca greeting header", () => {
         start = handler;
       },
     } as unknown as ExtensionAPI);
-    registerMode({ name: "orca", entryKey: "o", handleInput: () => {} });
+    registerMode({ name: "obj", entryKey: "o", handleInput: () => {} });
     const setHeader = vi.fn();
     start?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",

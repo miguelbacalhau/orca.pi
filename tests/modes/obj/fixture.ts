@@ -8,7 +8,7 @@ import type {
   OrcaPanel,
   RunPanel,
   RunState,
-} from "../../../src/modes/orca/mode.ts";
+} from "../../../src/modes/obj/mode.ts";
 import type {
   Manifest,
   ObjectiveView,

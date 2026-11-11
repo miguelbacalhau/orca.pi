@@ -132,7 +132,7 @@ export interface OrcaPanel {
  * recreated by every replacement too, so it is reached through the host and
  * subscribed to per visit, never held across sessions.
  */
-export interface OrcaModeHost {
+export interface ObjModeHost {
   readPanel(ctx: ExtensionContext): Promise<OrcaPanel>;
   listAgents(dir: string): AgentMetadata[];
   readTail(file: string, lines: number): Promise<string[]>;
@@ -176,10 +176,11 @@ export function cachedAgents(dir: string): AgentMetadata[] {
   return agents;
 }
 
+// The key keeps the value it had while the mode was named `orca`.
 const HOST_KEY: unique symbol = Symbol.for("orca.pi/orca-host");
 
-export function installOrcaModeHost(pi: ExtensionAPI): void {
-  const holder = globalThis as Record<symbol, OrcaModeHost | undefined>;
+export function installObjModeHost(pi: ExtensionAPI): void {
+  const holder = globalThis as Record<symbol, ObjModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (ctx) => readPanel(pi, ctx),
     listAgents: cachedAgents,
@@ -196,12 +197,12 @@ export function installOrcaModeHost(pi: ExtensionAPI): void {
   };
 }
 
-export function orcaModeHost(): OrcaModeHost {
-  const host = (globalThis as Record<symbol, OrcaModeHost | undefined>)[
+export function objModeHost(): ObjModeHost {
+  const host = (globalThis as Record<symbol, ObjModeHost | undefined>)[
     HOST_KEY
   ];
   if (host === undefined) {
-    throw new Error("orca mode host is not installed");
+    throw new Error("obj mode host is not installed");
   }
   return host;
 }
@@ -306,7 +307,7 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 }
 
 /**
- * The `orca` mode: entered with `o` from normal mode, it fills the screen
+ * The `obj` mode: entered with `o` from normal mode, it fills the screen
  * with the loaded objective (header, phases, open decisions, and its
  * executor's agents), else the legacy run `/obj open` opened, read-only
  * (identity and worktree, one row per work item, the agents), else the
@@ -330,8 +331,8 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * dialogs and notifications are visible. It never runs git, reads a
  * directory on a timer, or calls an executor.
  */
-export function createOrcaMode(
-  getHost: () => OrcaModeHost = orcaModeHost,
+export function createObjMode(
+  getHost: () => ObjModeHost = objModeHost,
 ): ModeDefinition & { screens: ScreenStack; reset(): void } {
   let panel: OrcaPanel | undefined;
   let focus: Focus | undefined;
@@ -827,7 +828,7 @@ export function createOrcaMode(
   });
 
   const definition = createScreenMode({
-    name: "orca",
+    name: "obj",
     entryKey: "o",
     color: ACCENT,
     root: overview,

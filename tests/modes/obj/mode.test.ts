@@ -23,13 +23,13 @@ import {
   type LiveListener,
 } from "../../../src/core/subagents/api.ts";
 import {
-  createOrcaMode,
-  type OrcaModeHost,
+  createObjMode,
+  type ObjModeHost,
   type OrcaPanel,
   type RunState,
   readPanel,
   readTail,
-} from "../../../src/modes/orca/mode.ts";
+} from "../../../src/modes/obj/mode.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import type { Manifest } from "../../../src/workflows/orca/api.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
@@ -220,7 +220,7 @@ function setup(initial: OrcaPanel = panel()) {
     retainLive: live.retainLive,
     createTranscriptView,
   };
-  let host: OrcaModeHost = {
+  let host: ObjModeHost = {
     dispatch,
     readPanel,
     listAgents,
@@ -228,7 +228,7 @@ function setup(initial: OrcaPanel = panel()) {
     subscribe,
     ...liveHost,
   };
-  const def = createOrcaMode(() => host);
+  const def = createObjMode(() => host);
   const notify = vi.fn();
   const mode: ModeContext = {
     ctx: { cwd: "/r", ui: { notify } } as unknown as ExtensionContext,
@@ -295,7 +295,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("orca cursor and screens", () => {
+describe("obj mode cursor and screens", () => {
   it("opens on the run without a cursor, subscribed to the store", async () => {
     const t = setup();
     expect(t.def.entryKey).toBe("o");
