@@ -4,7 +4,7 @@ import { progress as runProgress } from "./controller.ts";
 
 /** Every legacy run's projection as the workflow last published it; only the workflow writes it. */
 export const progress = readonly(runProgress);
-export { ORCA } from "./notice.ts";
+export { OBJECTIVE } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
 export {
   type ExecutorView,

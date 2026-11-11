@@ -42,7 +42,7 @@ import {
   notRunning,
   parseLoop,
 } from "./loop.ts";
-import { orcaNotice } from "./notice.ts";
+import { objNotice, orcaNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   type Archived,
@@ -302,7 +302,7 @@ export function createObjCommand(
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const { objective } = inspection;
     const { archive } = archived;
-    orcaNotice(
+    objNotice(
       pi,
       archive.outcome === "landed"
         ? `Archived ${objective.title} · landed; ${objective.branch} and its worktree removed`
@@ -351,7 +351,7 @@ export function createObjCommand(
       );
       return;
     }
-    orcaNotice(
+    objNotice(
       pi,
       `Restored ${objective.title} · ${objective.branch}\n/obj open ${objective.slug} adds its worktree back`,
       "success",
@@ -785,7 +785,7 @@ export function createObjCommand(
           }
           selectRun(repo, null);
           refresh(repo);
-          orcaNotice(pi, `Archived legacy run ${run.brief.content.title}`);
+          objNotice(pi, `Archived legacy run ${run.brief.content.title}`);
         },
         complete: (done, word) =>
           done.length === 0

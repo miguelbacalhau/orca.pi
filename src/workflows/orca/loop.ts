@@ -44,7 +44,7 @@ import {
   validate,
   verificationSchema,
 } from "./contracts.ts";
-import { objectiveLines, orcaNotice } from "./notice.ts";
+import { objectiveLines, objNotice } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
@@ -1285,14 +1285,14 @@ export class LoopExecutor {
             why,
           }),
         });
-        orcaNotice(
+        objNotice(
           pi,
           `Final acceptance failed · ${objective.branch}\n${why}`,
           "warning",
         );
         return `Every phase is done; ${why}`;
       }
-      orcaNotice(
+      objNotice(
         pi,
         `Final acceptance passed · ${objective.branch} is ${loadReport(repo, key).deliverable.state}`,
         "success",
@@ -1392,7 +1392,7 @@ export class LoopExecutor {
             )?.question;
             reason = `${phase.id} is blocked on ${value.decision}; discuss it, then /obj plan and /obj loop`;
             level = "warning";
-            orcaNotice(
+            objNotice(
               pi,
               objectiveLines.phaseBlocked(phase, value.decision, question),
               "warning",
@@ -1405,7 +1405,7 @@ export class LoopExecutor {
           });
           this.report(repo, key, after, manifest.directory);
           done.push(phase.id);
-          orcaNotice(
+          objNotice(
             pi,
             objectiveLines.phaseDone(phase, value.commit),
             "success",
@@ -1436,7 +1436,7 @@ export class LoopExecutor {
       }
       const outcome = { reason, done, level };
       try {
-        orcaNotice(pi, `Loop stopped · ${objective.title}\n${reason}`, level);
+        objNotice(pi, `Loop stopped · ${objective.title}\n${reason}`, level);
         this.deps.onEnd?.(ctx, repo, key, outcome);
       } catch {
         /* observer only */

@@ -15,16 +15,42 @@ export const ORCA: NoticeSource = {
   color: { key: "modeOrca", fallback: "customMessageLabel" },
 };
 
-/** The entry type of Orca's lasting outcomes in the transcript. */
+/**
+ * The objective's voice: what `/obj` and the `obj_*` tools say wears this
+ * chip, in Orca's color, while `ORCA` stays with the repository (`/orca`'s
+ * doctor, init, config and lock takeover).
+ */
+export const OBJECTIVE: NoticeSource = {
+  name: "objective",
+  color: ORCA.color,
+};
+
+/**
+ * The entry type of Orca's repository-level outcomes in the transcript. Kept
+ * registered as it is: sessions persist its entries, objective ones
+ * included from before `OBJ_NOTICE`.
+ */
 export const ORCA_NOTICE = "orca:notice";
 
-/** Records a lasting Orca outcome in the transcript. */
+/** Records a lasting repository-level Orca outcome in the transcript. */
 export function orcaNotice(
   pi: ExtensionAPI,
   text: string,
   level: NoticeLevel = "info",
 ): void {
   announce(pi, ORCA_NOTICE, text, level);
+}
+
+/** The entry type of an objective's lasting outcomes in the transcript. */
+export const OBJ_NOTICE = "obj:notice";
+
+/** Records a lasting outcome of an objective in the transcript. */
+export function objNotice(
+  pi: ExtensionAPI,
+  text: string,
+  level: NoticeLevel = "info",
+): void {
+  announce(pi, OBJ_NOTICE, text, level);
 }
 
 /**

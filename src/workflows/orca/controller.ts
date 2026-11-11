@@ -36,7 +36,7 @@ import {
   VERSION,
   verificationSchema,
 } from "./contracts.ts";
-import { orcaNotice } from "./notice.ts";
+import { objNotice } from "./notice.ts";
 import {
   type Delivery,
   executeItem,
@@ -907,7 +907,7 @@ export class OrcaController {
     })();
     void done.catch((error) => {
       try {
-        orcaNotice(
+        objNotice(
           this.pi,
           `Recovery required\n${errorMessage(error)}`,
           "error",

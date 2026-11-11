@@ -70,8 +70,9 @@ indicator in its status color: `⠋ orca P3/6 review`, `⠋ orca run 2/4`, `! or
 `■ orca stopping`.
 
 **Chat lines that say who spoke.** What a mode leaves in the chat leads with a solid chip in that
-mode's color: `ORCA` on Orca's context lines, its tool calls, a phase done or blocked, a
-plan installed, and a run's end; `GIT` on a
+mode's color: `OBJECTIVE` on an objective's context lines, its tool calls, a plan put to you
+or installed, a phase done or blocked, a run's end, and an archive; `ORCA` on the repository's
+setup (the doctor's report and what came of it, a lock taken over); `GIT` on a
 worktree added, removed, or merged, a commit, and a pull request opened or marked ready; `AGENTS`
 when a subagent of this session that no workflow owns fails, unless its spawner reports the
 failure itself: `/commit` and `/pr create` say a failed drafter once, in their own error, with
@@ -274,7 +275,7 @@ the agents pane's `↑in ↓out $cost` form.
 
 The footer says what an objective's executor in this session is doing: `⠋ orca P3/6 review`
 for a loop, `⠋ orca run 2/4` for a run, `⠋ orca final acceptance`, `! orca needs input` while a
-ruling waits, `■ orca stopping` once asked to stop. The chat gets an `ORCA` line for each phase
+ruling waits, `■ orca stopping` once asked to stop. The chat gets an `OBJECTIVE` line for each phase
 done or blocked, a run's fast-forward of the objective branch, and an installed plan.
 
 **Prerequisites.** The bare layout. `/obj loop` and `/obj run` refuse without a valid
@@ -364,9 +365,10 @@ comments (`#9da5b4`) so the output stays readable on its box, and draws `muted` 
 `#7f848e` rather than the comment gray so it still reads on a selected row. Select it with
 `/settings` or `"theme": "onedark"` in `settings.json`.
 
-It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca` (the obj mode, and Orca's chips), `modeAgents`,
-and `modePick`, keys beyond pi's own that give each of this package's modes its own color: blue,
-red, yellow, orange, purple, pink, and yellow; normal mode is green. The same keys color each
+It also defines `modeInsert`, `modeCmd`, `modeShell`, `modeGit`, `modeOrca` (the obj mode,
+and the `OBJECTIVE` and `ORCA` chips), `modeAgents`, and `modePick`, keys beyond pi's own that
+give each of this package's modes its own color: blue, red, yellow, orange, purple, pink, and
+yellow; normal mode is green. The same keys color each
 mode's chip in the chat, and `modeGit` colors every branch name, in the footer, the git view,
 and the `o` view. It also defines `cmdlineCommand`, blue, the color the `:` line draws a
 recognized command name in; under a theme without it the line falls back to pi's `accent`.

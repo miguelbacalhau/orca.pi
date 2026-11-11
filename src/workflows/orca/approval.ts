@@ -10,16 +10,28 @@ import {
 } from "@earendil-works/pi-tui";
 import { pick, pickAvailable } from "../../core/modal/api.ts";
 import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
-import { ORCA, orcaNotice } from "./notice.ts";
+import { OBJECTIVE, ORCA, objNotice, orcaNotice } from "./notice.ts";
 
 /** The entry type of a document Orca asks the user to decide on. */
 export const ORCA_DOCUMENT = "orca:document";
 
-/** What a document entry persists: the summary, and the full text if any. */
+/**
+ * Whose document it is: the repository's (the doctor's report, a lock
+ * takeover) wears the ORCA chip, an objective's (a proposed plan) the
+ * OBJECTIVE one.
+ */
+export type DocumentSource = "orca" | "objective";
+
+/**
+ * What a document entry persists: the summary, the full text if any, and
+ * whose it is. An entry without `source`, as every one written before it
+ * existed, is the repository's.
+ */
 export interface DocumentData {
   title: string;
   summary: string;
   details?: string;
+  source?: DocumentSource;
 }
 
 function markdownTheme(theme: Theme): MarkdownTheme {
@@ -46,12 +58,17 @@ function isDocumentData(data: unknown): data is DocumentData {
   return (
     typeof candidate?.title === "string" &&
     typeof candidate.summary === "string" &&
-    (candidate.details === undefined || typeof candidate.details === "string")
+    (candidate.details === undefined ||
+      typeof candidate.details === "string") &&
+    (candidate.source === undefined ||
+      candidate.source === "orca" ||
+      candidate.source === "objective")
   );
 }
 
 /**
- * A document in the chat: the Orca chip and its title, then the Markdown
+ * A document in the chat: its source's chip (ORCA unless it is an
+ * objective's) and its title, then the Markdown
  * hung under the title's first column. Collapsed it shows the summary and
  * says how to see the rest; expanded, the full document.
  */
@@ -61,7 +78,7 @@ export function renderDocument(
   expanded: boolean,
   pad = 1,
 ): Component {
-  const lead = `${chip(theme, ORCA)} `;
+  const lead = `${chip(theme, data.source === "objective" ? OBJECTIVE : ORCA)} `;
   const more = data.details !== undefined && !expanded;
   const head = new ChipLines(
     lead,
@@ -108,6 +125,8 @@ export function registerDocuments(pi: ExtensionAPI): void {
 /** How a document decision is worded and recorded. */
 export interface DocumentOptions {
   details?: string;
+  /** Whose document it is, persisted with the entry; the repository's when omitted. */
+  source?: DocumentSource;
   signal?: AbortSignal;
   question?: string;
   recordDecline?: boolean;
@@ -155,7 +174,7 @@ export async function decideDocument(
   document: string,
   options: DocumentOptions & { accepts: readonly string[] },
 ): Promise<string | undefined> {
-  const { signal, details, accepts } = options;
+  const { signal, details, accepts, source } = options;
   const question = options.question ?? title;
   const decline = options.labels?.decline ?? "Decline";
   if (signal?.aborted) return undefined;
@@ -181,6 +200,7 @@ export async function decideDocument(
     title,
     summary: document,
     ...(details === undefined ? {} : { details }),
+    ...(source === undefined ? {} : { source }),
   });
   const full = options.labels?.details ?? "Full document";
   const modal = pickAvailable();
@@ -216,7 +236,11 @@ export async function decideDocument(
       !signal?.aborted &&
       !(modal && !pickAvailable())
     )
-      orcaNotice(pi, `Declined: ${title}`, "quiet");
+      (source === "objective" ? objNotice : orcaNotice)(
+        pi,
+        `Declined: ${title}`,
+        "quiet",
+      );
     return undefined;
   }
 }

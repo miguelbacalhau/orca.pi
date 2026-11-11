@@ -549,7 +549,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("speaks as Orca in the chat: a chip on its context lines and tool titles", async () => {
+  it("speaks for the objective in the chat: an OBJECTIVE chip on its context lines, tool titles and notices, ORCA on the repository's", async () => {
     const h = await harness();
     // Only the chip is drawn visibly, so the rows read as plain text.
     const theme = {
@@ -569,18 +569,54 @@ describe("Orca commands and conversation tools", () => {
       const rows = (expanded: boolean) =>
         render?.(message, { expanded, outputPad: 1 }, theme)?.render(200);
       expect(rows(false)).toEqual([
-        " [ ORCA ] Objective created · feature/add-retry-backoff",
+        " [ OBJECTIVE ] Objective created · feature/add-retry-backoff",
       ]);
       expect(rows(true)).toEqual([
-        " [ ORCA ] Objective created · feature/add-retry-backoff",
-        "          New objective: call obj_research with its key, then discuss it in this conversation.",
+        " [ OBJECTIVE ] Objective created · feature/add-retry-backoff",
+        "               New objective: call obj_research with its key, then discuss it in this conversation.",
       ]);
+      for (const [name, title] of [
+        ["obj_plan", "Plan"],
+        ["obj_update", "Update"],
+        ["obj_loop", "Loop"],
+        ["obj_run", "Run"],
+      ])
+        expect(
+          h.tools
+            .get(name)
+            ?.renderCall?.({} as never, theme, {} as never)
+            .render(80),
+        ).toEqual([`[ OBJECTIVE ] ${title}`]);
+      // Notices: the objective's type wears OBJECTIVE, the repository's
+      // (and every entry an older session wrote) ORCA.
+      const entry = (type: string, data: unknown) => {
+        const renderer = vi
+          .mocked(h.pi.registerEntryRenderer)
+          .mock.calls.find(([registered]) => registered === type)?.[1];
+        return renderer?.(
+          { type: "custom", customType: type, data } as never,
+          {
+            expanded: false,
+          } as never,
+          theme,
+        )?.render(200)[0];
+      };
+      const notice = { level: "info", text: "Plan 1 installed" };
+      expect(entry("obj:notice", notice)).toContain("[ OBJECTIVE ]");
+      expect(entry("orca:notice", notice)).toContain("[ ORCA ]");
       expect(
-        h.tools
-          .get("obj_plan")
-          ?.renderCall?.({} as never, theme, {} as never)
-          .render(80),
-      ).toEqual(["[ ORCA ] Plan Orca objective"]);
+        entry("orca:document", {
+          title: "Plan",
+          summary: "Body",
+          source: "objective",
+        }),
+      ).toContain("[ OBJECTIVE ]");
+      expect(
+        entry("orca:document", {
+          title: "Install worktree provisioning",
+          summary: "Body",
+        }),
+      ).toContain("[ ORCA ]");
     } finally {
       await h.stop();
     }
@@ -733,7 +769,7 @@ describe("Orca commands and conversation tools", () => {
       await h.obj("archive");
       expect(archived(h.manifest)).toBe(true);
       expect(activeRun(h.repo)).toBeUndefined();
-      expect(h.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
+      expect(h.appendEntry).toHaveBeenLastCalledWith("obj:notice", {
         level: "info",
         text: `Archived legacy run ${content.title}`,
       });
@@ -1054,6 +1090,7 @@ describe("Orca objectives", () => {
         expect.objectContaining({
           title: "Plan for Two files",
           summary: expect.stringMatching(/^# Proposed plan 1\n/),
+          source: "objective",
         }),
       );
 
@@ -1069,14 +1106,14 @@ describe("Orca objectives", () => {
       expect(planned.plan).toBeUndefined();
       expect(planned.digest).toContain("Phases: 0/2 done");
       // An installed plan says so in the chat, with its phases.
-      expect(h.appendEntry).toHaveBeenCalledWith("orca:notice", {
+      expect(h.appendEntry).toHaveBeenCalledWith("obj:notice", {
         level: "success",
         text: "Plan 2 installed · 2 phases · Two files\nP1 Create a · P2 Create b",
       });
       expect(
         h.appendEntry.mock.calls.filter(
           ([type, value]) =>
-            type === "orca:notice" &&
+            type === "obj:notice" &&
             String((value as { text: string }).text).startsWith("Plan 1"),
         ),
       ).toEqual([]);
@@ -1437,7 +1474,7 @@ describe("Orca objectives", () => {
         "wip: Park this",
       );
       expect(h.appendEntry).toHaveBeenCalledWith(
-        "orca:notice",
+        "obj:notice",
         expect.objectContaining({
           text: expect.stringContaining("Set aside Park this"),
         }),

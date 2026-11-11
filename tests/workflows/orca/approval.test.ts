@@ -62,6 +62,38 @@ describe("document entry", () => {
     expect(rows.every((row) => visibleWidth(row) <= 40)).toBe(true);
   });
 
+  it("wears the OBJECTIVE chip for an objective's document, and ORCA otherwise", () => {
+    const head = (source?: "orca" | "objective") =>
+      renderDocument(
+        theme,
+        { title: "Plan", summary: "Body", ...(source ? { source } : {}) },
+        false,
+      ).render(80)[0];
+    expect(head("objective")).toContain("OBJECTIVE");
+    expect(head("orca")).toContain("ORCA");
+    expect(head("orca")).not.toContain("OBJECTIVE");
+  });
+
+  it("renders an old entry without a source with the ORCA chip", () => {
+    const registerEntryRenderer = vi.fn();
+    registerDocuments({ registerEntryRenderer } as unknown as ExtensionAPI);
+    const [, render] = registerEntryRenderer.mock.calls[0];
+    const rows = render(
+      { data: { title: "Install worktree provisioning", summary: "Body" } },
+      { expanded: false },
+      theme,
+    ).render(80);
+    expect(rows[0]).toContain("ORCA");
+    expect(rows[0]).not.toContain("OBJECTIVE");
+    expect(
+      render(
+        { data: { title: "Plan", summary: "Body", source: "elsewhere" } },
+        { expanded: false },
+        theme,
+      ),
+    ).toBeUndefined();
+  });
+
   it("fits every row to widths below the chip's own", () => {
     for (const expanded of [false, true])
       for (let width = 0; width < 16; width++) {
@@ -174,6 +206,21 @@ describe("approveDocument", () => {
       recordDecline: true,
     });
     expect(approving.appendEntry).toHaveBeenCalledOnce();
+  });
+
+  it("persists an objective's source and says its decline as the objective", async () => {
+    const h = harness(decline);
+    await approveDocument(h.pi, h.ctx, "Plan", "Summary", {
+      recordDecline: true,
+      source: "objective",
+    });
+    expect(h.appendEntry.mock.calls).toEqual([
+      [
+        ORCA_DOCUMENT,
+        { title: "Plan", summary: "Summary", source: "objective" },
+      ],
+      ["obj:notice", { level: "quiet", text: "Declined: Plan" }],
+    ]);
   });
 
   it("offers no full document without details", async () => {

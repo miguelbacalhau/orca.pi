@@ -213,11 +213,21 @@ describe("/orca doctor", { timeout: 20000 }, () => {
         details: expect.stringContaining("### Verification output"),
       }),
     );
+    // The repository's document: no source, so it wears the ORCA chip.
+    const document = vi
+      .mocked(f.pi.appendEntry)
+      .mock.calls.find(([type]) => type === "orca:document")?.[1];
+    expect(document).not.toHaveProperty("source");
     // One quiet line says what became of it, and nothing after it.
     expect(f.pi.appendEntry).toHaveBeenLastCalledWith("orca:notice", {
       level: "quiet",
       text: "Declined: Install worktree provisioning",
     });
+    expect(
+      vi
+        .mocked(f.pi.appendEntry)
+        .mock.calls.some(([type]) => type === "obj:notice"),
+    ).toBe(false);
   });
 
   it("shows the state first and runs nothing when the deep pass is declined", async () => {

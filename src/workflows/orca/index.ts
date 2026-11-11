@@ -35,7 +35,14 @@ import {
 } from "./controller.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { askStopMode, LoopExecutor, notRunning } from "./loop.ts";
-import { ORCA, ORCA_NOTICE, objectiveLines, orcaNotice } from "./notice.ts";
+import {
+  OBJ_NOTICE,
+  OBJECTIVE,
+  ORCA,
+  ORCA_NOTICE,
+  objectiveLines,
+  objNotice,
+} from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import { objectiveKeySchema, phaseId } from "./objective.ts";
 import { planningSummary, planObjective } from "./objective-planning.ts";
@@ -100,7 +107,7 @@ function toolPresentation(
   return {
     renderCall: (_args, theme) =>
       new ChipLines(
-        `${chip(theme, ORCA)} `,
+        `${chip(theme, OBJECTIVE)} `,
         theme.fg("toolTitle", theme.bold(label)),
       ),
     renderResult: (output, { isPartial }, theme, context) => {
@@ -326,6 +333,7 @@ export default function orcaExtension(
           approveDocument(pi, ctx, title, document, {
             signal,
             question: "Install this plan?",
+            source: "objective",
             labels: { accept: "Approve", decline: "Decline" },
           }),
       },
@@ -333,7 +341,7 @@ export default function orcaExtension(
     );
     if (outcome.status === "installed")
       try {
-        orcaNotice(
+        objNotice(
           pi,
           objectiveLines.planInstalled(
             loadObjective(repo, key).title,
@@ -352,7 +360,7 @@ export default function orcaExtension(
     "orca:context",
     (message, options, theme) =>
       new ChipLines(
-        `${chip(theme, ORCA)} `,
+        `${chip(theme, OBJECTIVE)} `,
         theme.fg("text", message.details?.summary ?? "Context loaded"),
         options.expanded && message.details?.request
           ? [theme.fg("muted", message.details.request)]
@@ -361,6 +369,7 @@ export default function orcaExtension(
       ),
   );
   registerNotices(pi, ORCA_NOTICE, ORCA);
+  registerNotices(pi, OBJ_NOTICE, OBJECTIVE);
   registerDocuments(pi);
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
@@ -408,8 +417,8 @@ export default function orcaExtension(
   });
   pi.registerTool({
     name: "obj_run",
-    label: "Manage Orca run",
-    ...toolPresentation("Orca run"),
+    label: "Run",
+    ...toolPresentation("Run"),
     description:
       "For the loaded objective (pass `objective`, its key): `start` builds its pending phases that can run (or the `phases` named, whose dependencies must be done or named too) in parallel, each in its own worktree, merged into an integration branch that fast-forwards the objective's branch when the run drains; it resumes the objective's interrupted run instead when there is one. The user approves it in one Yes/No. Refuses without .orca/checks.json, while a decision is open, while the objective worktree is dirty, or while another executor runs. `status` reports the objective's latest run. Stop a run with obj_stop.",
     parameters: Type.Object(
@@ -439,7 +448,7 @@ export default function orcaExtension(
             runId: run.id,
             phases: run.phases,
           },
-          `Orca run ${run.run} ${run.resumed ? "resumed" : "started"} · ${run.phases.join(", ") || "drain"}`,
+          `Run ${run.run} ${run.resumed ? "resumed" : "started"} · ${run.phases.join(", ") || "drain"}`,
         );
       }
       const manifest = latestRun(repo, key);
@@ -466,8 +475,8 @@ export default function orcaExtension(
   });
   pi.registerTool({
     name: "obj_investigate",
-    label: "Investigate Orca objective",
-    ...toolPresentation("Investigate Orca objective"),
+    label: "Investigate",
+    ...toolPresentation("Investigate"),
     description:
       "Run a read-only research agent for codebase questions or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Findings are saved with the objective.",
     parameters: Type.Object(
@@ -489,29 +498,26 @@ export default function orcaExtension(
       );
       return result(
         investigation,
-        `Orca ${kind} ${investigation.status} · findings saved with the objective`,
+        `${kind === "audit" ? "Audit" : "Research"} ${investigation.status} · findings saved with the objective`,
       );
     },
   });
   pi.registerTool({
     name: "obj_context",
-    label: "Refresh Orca context",
-    ...toolPresentation("Orca context"),
+    label: "Context",
+    ...toolPresentation("Context"),
     description:
       "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
     parameters: Type.Object({}),
     execute: async (_id, _params, _signal, _update, ctx) => {
       const repo = await getRepo(ctx);
-      return result(
-        await objectiveContext(ctx, repo),
-        "Orca context refreshed",
-      );
+      return result(await objectiveContext(ctx, repo), "Context refreshed");
     },
   });
   pi.registerTool({
     name: "obj_research",
-    label: "Research Orca objective",
-    ...toolPresentation("Research Orca objective"),
+    label: "Research",
+    ...toolPresentation("Research"),
     description:
       "Research the loaded objective (pass `objective`, its key) in an isolated snapshot of its base commit, once, before discussing; it then reports the objective worktree's provisioning. Failure is disclosed and saved.",
     parameters: Type.Object(
@@ -540,15 +546,15 @@ export default function orcaExtension(
           provisioning: { worktree, readiness },
         },
         research.status === "completed"
-          ? `Orca research ${restored ? "restored" : "completed"}`
-          : "Orca research unavailable · continue from the idea",
+          ? `Research ${restored ? "restored" : "completed"}`
+          : "Research unavailable · continue from the idea",
       );
     },
   });
   pi.registerTool({
     name: "obj_update",
-    label: "Orca objective",
-    ...toolPresentation("Orca objective"),
+    label: "Update",
+    ...toolPresentation("Update"),
     description:
       "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations), and write its title, outcome, requirements, non-goals, constraints or direction as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement or constraint. Pass `objective`, the loaded objective's key.",
     parameters: objectiveParameters,
@@ -562,19 +568,19 @@ export default function orcaExtension(
         const { state, digest } = await objectiveDigest(pi, repo, key);
         return result(
           { objective: key, state, digest },
-          params.write ? "Orca objective saved" : digest.split("\n")[0],
+          params.write ? "Objective saved" : digest.split("\n")[0],
         );
       }
       return result(
         { objective: key, [section]: readSection(repo, key, section) },
-        params.write ? "Orca objective saved" : `Orca objective · ${section}`,
+        params.write ? "Objective saved" : `Objective · ${section}`,
       );
     },
   });
   pi.registerTool({
     name: "obj_decide",
-    label: "Orca decision",
-    ...toolPresentation("Orca decision"),
+    label: "Decision",
+    ...toolPresentation("Decision"),
     description:
       "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. Pass `objective`, the loaded objective's key.",
     parameters: decideParameters,
@@ -592,8 +598,8 @@ export default function orcaExtension(
   });
   pi.registerTool({
     name: "obj_plan",
-    label: "Plan Orca objective",
-    ...toolPresentation("Plan Orca objective"),
+    label: "Plan",
+    ...toolPresentation("Plan"),
     description:
       "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open. Pass `objective`, the loaded objective's key.",
     parameters: Type.Object(
@@ -620,8 +626,8 @@ export default function orcaExtension(
   });
   pi.registerTool({
     name: "obj_loop",
-    label: "Build Orca objective",
-    ...toolPresentation("Orca loop"),
+    label: "Loop",
+    ...toolPresentation("Loop"),
     description:
       "Start the loop on the loaded objective: its pending phases, one after another in file order, in the objective worktree, one commit each on its branch; an interrupted (active) phase resumes first. Stops when none is left, after `until` (a phase id), when a phase blocks, or when stopped. Stop points (a disputed finding, a check failing again, repair rounds spent, a fix that belongs in the plan) are put to the user in pick mode. With `phase` (title, goal, 1–3 acceptance commands), first adds that ad-hoc phase, validated but not confirmed, and runs it without the planner. Refuses without .orca/checks.json, while a decision is open, or while another executor runs. Call it when the user says go on a ready objective, or to resume an active one. Pass `objective`, the loaded objective's key.",
     parameters: Type.Object(
@@ -660,14 +666,14 @@ export default function orcaExtension(
           phases: loop.phases,
           adHoc: loop.adHoc?.id ?? null,
         },
-        `Orca loop started · ${loop.phases.join(", ") || "final acceptance"}`,
+        `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
       );
     },
   });
   pi.registerTool({
     name: "obj_stop",
-    label: "Stop Orca executor",
-    ...toolPresentation("Stop Orca executor"),
+    label: "Stop",
+    ...toolPresentation("Stop"),
     description:
       "Stop the loaded objective's running loop or run. For a loop, `mode`: `after` lets the current phase commit, then stops (with `after: P<n>`, stops once that later phase is done instead); `now` stops at the next checkpoint, leaving the phase active for the next loop to resume. For a run, `after` starts no new phase and lets the ones in flight finish; `now` stops at the next checkpoint; either way the run then drains, fast-forwarding the objective's branch with what was delivered (`after: P<n>` is the loop's only). Without `mode` the user is asked. Pass `objective`, the loaded objective's key.",
     parameters: Type.Object(

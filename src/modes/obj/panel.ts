@@ -20,9 +20,9 @@ import {
 import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
+  OBJECTIVE,
   type ObjectiveListing,
   type ObjectiveState,
-  ORCA,
   type PhaseRow,
   phaseName,
   type RunStatus,
@@ -31,10 +31,10 @@ import {
 import type { ObjectivePanel, OrcaPanel, RunPanel, RunState } from "./mode.ts";
 
 /**
- * Orca's own accent, shared with its chips in the chat, so the mode reads
- * apart from insert's blue and as the voice of every Orca line.
+ * The objective chip's color, shared with every objective line in the chat,
+ * so the mode reads apart from insert's blue and as the voice of objectives.
  */
-export const ACCENT: ModeColor = ORCA.color;
+export const ACCENT: ModeColor = OBJECTIVE.color;
 
 /** The key `ACCENT` draws with under `theme`. */
 function accent(theme: Theme): ThemeColor {

@@ -25,7 +25,7 @@ import {
   reportSchema,
 } from "./controller.ts";
 import { loopOptions, phaseReport } from "./loop.ts";
-import { objectiveLines, orcaNotice } from "./notice.ts";
+import { objectiveLines, objNotice } from "./notice.ts";
 import {
   degrade,
   type Executor,
@@ -692,7 +692,7 @@ export class RunExecutor {
         }
       }
       try {
-        orcaNotice(
+        objNotice(
           pi,
           `Run ${label} ended · ${objective.title}\n${outcome.reason}`,
           outcome.level,
@@ -765,16 +765,12 @@ function announceDrain(
     for (const id of drained.done) {
       const phase = phases.find((p) => p.id === id);
       if (phase?.commit)
-        orcaNotice(
-          pi,
-          objectiveLines.phaseDone(phase, phase.commit),
-          "success",
-        );
+        objNotice(pi, objectiveLines.phaseDone(phase, phase.commit), "success");
     }
     for (const { id, decision } of drained.blocked) {
       const phase = phases.find((p) => p.id === id);
       if (phase)
-        orcaNotice(
+        objNotice(
           pi,
           objectiveLines.phaseBlocked(
             phase,
@@ -785,7 +781,7 @@ function announceDrain(
         );
     }
     if (drained.to !== drained.from)
-      orcaNotice(
+      objNotice(
         pi,
         objectiveLines.fastForwarded(
           records.objective.branch,
