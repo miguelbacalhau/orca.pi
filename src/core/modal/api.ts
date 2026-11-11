@@ -29,7 +29,13 @@ export {
   pick,
   pickAvailable,
 } from "./pick.ts";
-export { modeByName, registerCommand, registerMode } from "./registry.ts";
+export {
+  findMode,
+  modeByName,
+  registerCommand,
+  registerMode,
+  unregisterMode,
+} from "./registry.ts";
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export type {
   CommandDefinition,

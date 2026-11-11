@@ -97,6 +97,15 @@ export function registerMode(def: ModeDefinition): void {
 }
 
 /**
+ * Remove the mode named `name`. Returns whether a mode was registered under
+ * it. A mode that is renamed between builds uses this to drop the definition
+ * an earlier evaluation registered under its old name, freeing its entry key.
+ */
+export function unregisterMode(name: string): boolean {
+  return modalRegistry().modes.delete(name);
+}
+
+/**
  * Register a `:` command. Throws on a duplicate name, leaving the earlier
  * registration in place.
  */
@@ -111,6 +120,20 @@ export function registerCommand(def: CommandDefinition): void {
 /** The registered mode named `name`, or undefined. */
 export function modeByName(name: string): ModeDefinition | undefined {
   return modalRegistry().modes.get(name);
+}
+
+/**
+ * The first registered mode `match` accepts, in registration order, or
+ * undefined. Lets a mode find the definition an earlier evaluation left by a
+ * marker of its own rather than by a name that may have changed since.
+ */
+export function findMode(
+  match: (def: ModeDefinition) => boolean,
+): ModeDefinition | undefined {
+  for (const def of modalRegistry().modes.values()) {
+    if (match(def)) return def;
+  }
+  return undefined;
 }
 
 /**

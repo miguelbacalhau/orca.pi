@@ -6,7 +6,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  findMode,
   type ModeContext,
+  type ModeDefinition,
   modeByName,
   registerMode,
 } from "../../../src/core/modal/api.ts";
@@ -96,6 +98,36 @@ describe("orca mode wiring", () => {
       handleInput: () => {},
     });
     expect(() => wire().start("startup")).toThrow(/already taken/);
+  });
+
+  it("replaces a marked mode another build registered under a different name", () => {
+    const reset = vi.fn();
+    registerMode({
+      name: "obj",
+      entryKey: "o",
+      handleInput: vi.fn(),
+      reset,
+      [Symbol.for("orca.pi/orca-mode")]: true,
+    } as ModeDefinition);
+    expect(() => wire().start("startup")).not.toThrow();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(modeByName("obj")).toBeUndefined();
+    expect(modeByName("orca")?.entryKey).toBe("o");
+    expect(findMode((def) => def.entryKey === "o")).toBe(modeByName("orca"));
+  });
+
+  it("leaves a differently named marked mode in place outside the TUI", () => {
+    const other = {
+      name: "obj",
+      entryKey: "o",
+      handleInput: vi.fn(),
+      reset: vi.fn(),
+      [Symbol.for("orca.pi/orca-mode")]: true,
+    } as ModeDefinition;
+    registerMode(other);
+    wire().start("startup", "print");
+    expect(modeByName("obj")).toBe(other);
+    expect(modeByName("orca")).toBeUndefined();
   });
 
   it("updates a retained pre-lifecycle definition when reloading the extension", () => {

@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   commandByName,
+  findMode,
   modalRegistry,
   modeByEntryKey,
   modeByName,
   registerCommand,
   registerMode,
+  unregisterMode,
 } from "../../../src/core/modal/registry.ts";
 import type {
   CommandDefinition,
@@ -100,6 +102,40 @@ describe("registerMode", () => {
     expect(modeByName("normal")).toBeUndefined();
     expect(modeByEntryKey("n")).toBeUndefined();
     expect(modalRegistry().modes.size).toBe(0);
+  });
+});
+
+describe("unregisterMode", () => {
+  it("removes a mode and frees its name and entry key", () => {
+    registerMode(mode("old", "o"));
+
+    expect(unregisterMode("old")).toBe(true);
+    expect(modeByName("old")).toBeUndefined();
+    expect(modeByEntryKey("o")).toBeUndefined();
+    const next = mode("new", "o");
+    expect(() => registerMode(next)).not.toThrow();
+    expect(modeByEntryKey("o")).toBe(next);
+  });
+
+  it("reports an unknown name and leaves the registry untouched", () => {
+    registerMode(mode("kept", "k"));
+
+    expect(unregisterMode("missing")).toBe(false);
+    expect(modalRegistry().modes.size).toBe(1);
+  });
+});
+
+describe("findMode", () => {
+  it("returns the first mode the predicate accepts, in registration order", () => {
+    const marked = Symbol("marked");
+    const first = { ...mode("first", "f"), [marked]: true };
+    const second = { ...mode("second", "s"), [marked]: true };
+    registerMode(mode("plain", "p"));
+    registerMode(first);
+    registerMode(second);
+
+    expect(findMode((def) => marked in def)).toBe(first);
+    expect(findMode((def) => def.name === "nope")).toBeUndefined();
   });
 });
 
