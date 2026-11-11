@@ -703,7 +703,7 @@ describe("RunExecutor", () => {
     const base = s.tip();
     const { outcome } = await run(s);
     expect(outcome.drained).toBeUndefined();
-    expect(outcome.reason).toMatch(/stay active and \/orca run resumes R1/);
+    expect(outcome.reason).toMatch(/stay active and \/obj run resumes R1/);
     // Nothing landed; both phases stay with the run.
     expect(s.tip()).toBe(base);
     expect(interruptedRun(loadPlan(s.repo, s.key))).toBe(`${s.key}-R1`);

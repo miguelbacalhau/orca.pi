@@ -126,7 +126,7 @@ describe("archiving an objective", () => {
     expect(question.body).toBe(
       [
         '2 uncommitted changes in orca-ship-it become one "wip: Ship it" commit.',
-        "The tip is kept at refs/orca/archive/ship-it; /orca archive --undo ship-it restores the branch.",
+        "The tip is kept at refs/orca/archive/ship-it; /obj archive --undo ship-it restores the branch.",
         "Removes worktree orca-ship-it and branch feature/ship-it.",
       ].join("\n"),
     );

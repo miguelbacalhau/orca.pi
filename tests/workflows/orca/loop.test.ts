@@ -488,7 +488,7 @@ describe("LoopExecutor", () => {
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     const outcome = await loop.done;
     expect(outcome.reason).toBe(
-      "Stopped now; P1 stays active and the next /orca loop resumes it",
+      "Stopped now; P1 stays active and the next /obj loop resumes it",
     );
     expect(s.state("P1")).toMatchObject({ state: "active" });
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("active");

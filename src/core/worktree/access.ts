@@ -33,7 +33,7 @@ export function assertCheckoutAllowed(commonDir: string, ref: string): void {
       directory,
       probe,
       probe.verdict === "legacy"
-        ? `branch ${ref} is reserved by a lock an older Orca build left; take it over from /orca list`
+        ? `branch ${ref} is reserved by a lock an older Orca build left; take it over from /orca doctor`
         : `branch ${ref} is reserved for unoccupied publication; wait for its owner to drain`,
     );
 }

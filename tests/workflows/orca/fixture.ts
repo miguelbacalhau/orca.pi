@@ -438,7 +438,7 @@ export function phases(dependencies: string[][] = [[], []]): Phase[] {
 }
 /**
  * A repository with an objective's run R1 over `phases` (every one of them,
- * so it completes the plan), its manifest written as `/orca run` writes it:
+ * so it completes the plan), its manifest written as `/obj run` writes it:
  * the objective as its brief, `runOptions` and the frozen snapshot. The
  * fixture's `project` check is the phase gate, and `checks` more of
  * `.orca/checks.json`'s, frozen into the options the way a run freezes

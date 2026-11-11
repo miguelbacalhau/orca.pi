@@ -145,7 +145,7 @@ export class PhaseBlocked extends Error {
   }
 }
 
-/** `/orca loop [--until P<n>] [instructions]`'s words. */
+/** `/obj loop [--until P<n>] [instructions]`'s words. */
 export function parseLoop(words: readonly string[]): {
   until?: string;
   instructions: string;
@@ -219,7 +219,7 @@ export function loopRefusal(
   const { objective, decisions, plan } = records;
   if (objective.archive) return `Objective ${objective.title} is archived`;
   if (!plan)
-    return "No plan is installed: plan the objective first with /orca plan";
+    return "No plan is installed: plan the objective first with /obj plan";
   const held = plan.phases.filter(
     (p) => p.state === "active" && p.executor?.kind === "run",
   );
@@ -364,7 +364,7 @@ async function askRuling(
     signal.throwIfAborted();
     if (choice === undefined)
       throw new Error(
-        `The ruling on ${phase.id} was put off; /orca loop asks again`,
+        `The ruling on ${phase.id} was put off; /obj loop asks again`,
       );
     if (choice === continueLabel(stop)) return { kind: "continue" };
     if (choice === RULE.commit) return { kind: "commit" };
@@ -1104,7 +1104,7 @@ export class LoopExecutor {
     const cwd = objective.worktree;
     if (!fs.existsSync(cwd))
       throw new Error(
-        `The objective worktree ${cwd} is missing; /orca open re-adds it`,
+        `The objective worktree ${cwd} is missing; /obj open re-adds it`,
       );
     const branch = await pi.exec("git", ["symbolic-ref", "-q", "HEAD"], {
       cwd,
@@ -1256,7 +1256,7 @@ export class LoopExecutor {
       await handle.drain();
       if (result.status !== "completed")
         return result.status === "aborted"
-          ? "Stopped during final acceptance; the next /orca loop runs it again"
+          ? "Stopped during final acceptance; the next /obj loop runs it again"
           : `Final acceptance failed to run: ${result.error}`;
       const { checks: results, assessment } = result.value;
       const failed = results.filter((c) => !c.ok).map((c) => c.id);
@@ -1372,11 +1372,11 @@ export class LoopExecutor {
           await handle.drain();
           handle = undefined;
           if (result.status === "aborted") {
-            reason = `Stopped now; ${phase.id} stays active and the next /orca loop resumes it`;
+            reason = `Stopped now; ${phase.id} stays active and the next /obj loop resumes it`;
             break;
           }
           if (result.status === "failed") {
-            reason = `${phase.id} stopped: ${result.error}. It stays active; /orca loop resumes it`;
+            reason = `${phase.id} stopped: ${result.error}. It stays active; /obj loop resumes it`;
             level = "error";
             break;
           }
@@ -1390,7 +1390,7 @@ export class LoopExecutor {
             const question = loadDecisions(repo, key).find(
               (d) => d.id === value.decision,
             )?.question;
-            reason = `${phase.id} is blocked on ${value.decision}; discuss it, then /orca plan and /orca loop`;
+            reason = `${phase.id} is blocked on ${value.decision}; discuss it, then /obj plan and /obj loop`;
             level = "warning";
             orcaNotice(
               pi,
@@ -1512,18 +1512,18 @@ export async function askStopMode(
       { label: after, description: `${phase} commits, then the loop stops` },
       {
         label: now,
-        description: `stops at the next checkpoint; ${phase} stays active and the next /orca loop resumes it`,
+        description: `stops at the next checkpoint; ${phase} stays active and the next /obj loop resumes it`,
       },
     ],
   });
   return choice === after ? "after" : choice === now ? "now" : undefined;
 }
 
-/** What `/orca stop` says when no loop runs here for the objective. */
+/** What `/obj stop` says when no loop runs here for the objective. */
 export function notRunning(plan: InstalledPlan | undefined): string {
   const active = plan?.phases.find((p) => p.state === "active");
   if (active?.executor?.kind === "loop")
-    return `No loop runs in this session; ${active.id} was interrupted and the next /orca loop resumes it.`;
+    return `No loop runs in this session; ${active.id} was interrupted and the next /obj loop resumes it.`;
   if (active) return `${active.id} is active under another executor.`;
   return "No loop is running for this objective.";
 }

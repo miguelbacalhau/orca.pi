@@ -20,7 +20,7 @@ import {
  * as long as this session instance, like the executors the instance runs,
  * so `session_start` clears it and every session replacement
  * (`/worktree switch`, `/new`, `/resume`, `/fork`, `/reload`) or quitting
- * Pi loses it. `/orca open` loads an objective again (and `session_start`
+ * Pi loses it. `/obj open` loads an objective again (and `session_start`
  * loads the one whose worktree is the session's cwd), or opens a legacy run
  * read-only. A session has one cwd and so one repository; `repository`
  * guards against a mismatch rather than keying a map.
@@ -83,7 +83,7 @@ export function requireObjective(repo: Repository, key: string): string {
     throw new Error(
       loaded
         ? `Objective ${key} is not the one loaded in this session (${loaded}); refresh with orca_context`
-        : `Objective ${key} is not loaded in this session; load it with /orca open`,
+        : `Objective ${key} is not loaded in this session; load it with /obj open`,
     );
   return loaded;
 }

@@ -374,7 +374,7 @@ export function workflow(
           )
         )
           throw new Error(
-            "This run planned every item up front, before Orca planned items in readiness waves, so it cannot be resumed; run the objective again with /orca run",
+            "This run planned every item up front, before Orca planned items in readiness waves, so it cannot be resumed; run the objective again with /obj run",
           );
         await runPhase(0, async () => {
           await (deps.preflight ?? validateModels)(wf.host.ctx, manifest);

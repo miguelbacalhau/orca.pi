@@ -50,7 +50,7 @@ export class OwnershipUnavailable extends Error {
     readonly directory: string,
     readonly probe: Probe,
     message = probe.verdict === "legacy"
-      ? `lock ${directory} was left by an older Orca build; take it over from /orca list`
+      ? `lock ${directory} was left by an older Orca build; take it over from /orca doctor`
       : `lock ${directory} is held: ${probe.reason}`,
   ) {
     super(message);

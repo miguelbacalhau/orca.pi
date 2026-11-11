@@ -83,7 +83,7 @@ describe("orca mode wiring", () => {
       );
       mode?.handleInput("l", ctx);
       expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        "/orca open",
+        "/obj open",
         { expandPromptTemplates: true },
       );
     }

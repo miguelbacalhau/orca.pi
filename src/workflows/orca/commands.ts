@@ -9,6 +9,7 @@ import {
   defineCommand,
   noArgs,
   UsageError,
+  type Verb,
 } from "../../core/command/api.ts";
 import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
@@ -133,7 +134,7 @@ export interface OrcaCommandDeps {
 }
 
 export const NO_OBJECTIVE =
-  "No objective loaded. Load one with /orca open, or start one with /orca new <idea>.";
+  "No objective loaded. Load one with /obj open, or start one with /obj new <idea>.";
 
 /** What the takeover dialog says about one legacy lock's recorded owner. */
 function legacyLine(lock: LegacyLock): string {
@@ -238,38 +239,26 @@ function configKeys(target: ConfigTarget): Array<{
 }
 
 /**
- * `/orca`: the workflow's one slash command. `new` creates an objective
- * (branch, worktree, records) and starts its research and discussion,
- * `open` loads an objective (or opens a legacy run, launched before
- * objectives, read-only), `plan` runs its planning gate up to your
- * approval, `loop` builds its pending phases in its worktree (with
- * instructions, the session first writes an ad-hoc phase), `run` builds its
- * pending phases in parallel and fast-forwards its branch when it drains,
- * `stop` stops that loop or run now or after the work in flight, `status`
- * reports on the loaded objective, `archive` lands or sets aside the loaded
- * objective (`--undo` restores one; with none loaded it archives the open
- * legacy run), `init` and `doctor` set up and diagnose worktree
- * provisioning and the repository's checks, and `config` chooses the
- * per-stage model and thinking defaults.
+ * `/obj`: the objective workflow. `new` creates an objective (branch,
+ * worktree, records) and starts its research and discussion, `open` loads an
+ * objective (or opens a legacy run, launched before objectives, read-only),
+ * `plan` runs its planning gate up to your approval, `loop` builds its
+ * pending phases in its worktree (with instructions, the session first writes
+ * an ad-hoc phase), `run` builds its pending phases in parallel and
+ * fast-forwards its branch when it drains, `stop` stops that loop or run now
+ * or after the work in flight, `status` reports on the loaded objective, and
+ * `archive` lands or sets aside the loaded objective (`--undo` restores one;
+ * with none loaded it archives the open legacy run). Bare `/obj` is `status`
+ * with an objective loaded and `open`'s picker without one.
  */
-export function createOrcaCommand(
-  deps: OrcaCommandDeps,
+export function createObjCommand(
+  deps: Omit<OrcaCommandDeps, "doctor" | "availableModels">,
 ): DefinedCommand<ExtensionCommandContext> {
-  const {
-    pi,
-    getRepo,
-    refresh,
-    loadContext,
-    provision,
-    plan,
-    loops,
-    runs,
-    doctor,
-    availableModels,
-  } = deps;
+  const { pi, getRepo, refresh, loadContext, provision, plan, loops, runs } =
+    deps;
 
   /**
-   * `/orca archive` on the loaded objective: refused while an executor runs
+   * `/obj archive` on the loaded objective: refused while an executor runs
    * it here or holds its lock; asks, naming what goes and what is kept;
    * then archives it and clears the session pointer.
    */
@@ -280,7 +269,7 @@ export function createOrcaCommand(
   ): Promise<void> => {
     if (loops.active.has(key) || runs.active.has(key)) {
       ctx.ui.notify(
-        "A loop or run of this objective is running here; stop it first (/orca stop).",
+        "A loop or run of this objective is running here; stop it first (/obj stop).",
         "warning",
       );
       return;
@@ -317,13 +306,13 @@ export function createOrcaCommand(
       pi,
       archive.outcome === "landed"
         ? `Archived ${objective.title} · landed; ${objective.branch} and its worktree removed`
-        : `Set aside ${objective.title} · tip ${archive.tip?.slice(0, 7) ?? "none"}${archive.ref ? ` kept at ${archive.ref}` : ""}${archived.wip ? " (uncommitted work as one wip: commit)" : ""}\n/orca archive --undo ${objective.slug} restores it`,
+        : `Set aside ${objective.title} · tip ${archive.tip?.slice(0, 7) ?? "none"}${archive.ref ? ` kept at ${archive.ref}` : ""}${archived.wip ? " (uncommitted work as one wip: commit)" : ""}\n/obj archive --undo ${objective.slug} restores it`,
       "success",
     );
   };
   /**
-   * `/orca archive --undo [slug]`: the archived objective named (or picked),
-   * its branch recreated; the next `/orca open` adds the worktree back.
+   * `/obj archive --undo [slug]`: the archived objective named (or picked),
+   * its branch recreated; the next `/obj open` adds the worktree back.
    */
   const undoArchive = async (
     ctx: ExtensionCommandContext,
@@ -364,15 +353,15 @@ export function createOrcaCommand(
     }
     orcaNotice(
       pi,
-      `Restored ${objective.title} · ${objective.branch}\n/orca open ${objective.slug} adds its worktree back`,
+      `Restored ${objective.title} · ${objective.branch}\n/obj open ${objective.slug} adds its worktree back`,
       "success",
     );
   };
 
   /**
-   * `/orca open <id>` naming no objective: the legacy run with that id, a
+   * `/obj open <id>` naming no objective: the legacy run with that id, a
    * run launched before objectives, opened read-only for the `o` view
-   * (whose listing sends it) and `/orca archive`. It unloads the objective,
+   * (whose listing sends it) and `/obj archive`. It unloads the objective,
    * and is never resumed.
    */
   const openLegacyRun = async (
@@ -387,7 +376,7 @@ export function createOrcaCommand(
     );
     if (!entry) {
       ctx.ui.notify(
-        `No objective named ${id}. Open /orca open to pick one.`,
+        `No objective named ${id}. Open /obj open to pick one.`,
         "info",
       );
       return;
@@ -413,18 +402,123 @@ export function createOrcaCommand(
         `Legacy run ${entry.manifest.brief.content.title} · read-only, never resumed`,
         `${statusText(state)} · ${phaseName(state.phase)}`,
         `Report: ${entry.manifest.directory}/report.md`,
-        "/orca archive archives it",
+        "/obj archive archives it",
       ].join("\n"),
       "info",
     );
   };
 
-  return defineCommand<ExtensionCommandContext>({
-    name: "orca",
+  const open: Verb<ExtensionCommandContext> = {
+    usage: "[slug]",
     description:
-      "Create, open, plan, build, inspect and archive Orca objectives; set up and configure Orca: /orca <verb>",
+      "pick an objective (or name its slug) and load it into this session; a legacy run's id opens it read-only",
+    run: async (rest, ctx) => {
+      if (rest.length > 1) throw new UsageError("takes at most a slug");
+      const repo = await getRepo(ctx);
+      let key = rest[0];
+      if (key === undefined) {
+        const choices = await objectiveChoices(pi, repo, loadedObjective(repo));
+        if (!choices.length) {
+          ctx.ui.notify(
+            "No objectives. Use /obj new <idea> to start one.",
+            "info",
+          );
+          return;
+        }
+        const picked = await pick(ctx, {
+          title: "Orca objectives",
+          options: choices,
+        });
+        if (!picked) return;
+        key = picked.value;
+      } else {
+        const found = findObjective(repo, key);
+        if (!found) {
+          await openLegacyRun(ctx, repo, key);
+          return;
+        }
+        if (found.archive) {
+          ctx.ui.notify(
+            `Objective ${found.title} is archived (${found.archive.outcome}).`,
+            "info",
+          );
+          return;
+        }
+        key = found.key;
+      }
+      await ctx.waitForIdle();
+      selectObjective(repo, key);
+      // Restored by `/obj archive --undo` (or removed by hand): the
+      // worktree comes back on its branch, provisioned as when created.
+      const objective = loadObjective(repo, key);
+      try {
+        if (await reattachWorktree(pi, repo, objective)) {
+          provision(repo, objective);
+          announceWorktreeAdded(pi, {
+            name: path.basename(objective.worktree),
+            branch: objective.branch,
+          });
+          await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+        }
+      } catch (error) {
+        ctx.ui.notify(
+          `Orca could not add the worktree back: ${errorMessage(error)}`,
+          "warning",
+        );
+      }
+      const { records, digest } = await objectiveDigest(pi, repo, key);
+      await loadContext(
+        ctx,
+        repo,
+        "Orca objective loaded. Continue where it stands; loading does not authorize planning or execution.",
+        false,
+        `Objective loaded · ${records.objective.title}`,
+      );
+      ctx.ui.notify(digest, "info");
+    },
+  };
+  const status = noArgs<ExtensionCommandContext>({
+    usage: "",
+    description:
+      "report the loaded objective's state, phases and open decisions",
+    run: async (_rest, ctx) => {
+      const repo = await getRepo(ctx);
+      const key = loadedObjective(repo);
+      if (key) {
+        // What the disk cannot say: a stop asked of, or a ruling
+        // awaited by, an executor this session runs.
+        const loop = loops.active.get(key);
+        const running = runs.active.get(key);
+        ctx.ui.notify(
+          await liveDigest(pi, repo, key, {
+            stopping: (loop?.stopping() ?? running?.stopping()) !== undefined,
+            waiting: loop?.waiting() ?? false,
+          }),
+          "info",
+        );
+        return;
+      }
+      ctx.ui.notify(NO_OBJECTIVE, "info");
+    },
+  });
+
+  const command: DefinedCommand<ExtensionCommandContext> = defineCommand({
+    name: "obj",
+    description:
+      "Create, open, plan, build, inspect and archive objectives: /obj <verb>",
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
+    },
+    bare: {
+      description:
+        "the loaded objective's status; with none loaded, pick one to open",
+      run: async (ctx) => {
+        const repo = await getRepo(ctx);
+        if (loadedObjective(repo)) await status.run([], ctx);
+        // The picker needs the TUI; elsewhere the usage says what to type.
+        else if (ctx.mode !== "tui") ctx.ui.notify(command.usage, "info");
+        else await open.run([], ctx);
+      },
     },
     verbs: {
       new: {
@@ -470,79 +564,7 @@ export function createOrcaCommand(
           );
         },
       },
-      open: {
-        usage: "[slug]",
-        description:
-          "pick an objective (or name its slug) and load it into this session; a legacy run's id opens it read-only",
-        run: async (rest, ctx) => {
-          if (rest.length > 1) throw new UsageError("takes at most a slug");
-          const repo = await getRepo(ctx);
-          let key = rest[0];
-          if (key === undefined) {
-            const choices = await objectiveChoices(
-              pi,
-              repo,
-              loadedObjective(repo),
-            );
-            if (!choices.length) {
-              ctx.ui.notify(
-                "No objectives. Use /orca new <idea> to start one.",
-                "info",
-              );
-              return;
-            }
-            const picked = await pick(ctx, {
-              title: "Orca objectives",
-              options: choices,
-            });
-            if (!picked) return;
-            key = picked.value;
-          } else {
-            const found = findObjective(repo, key);
-            if (!found) {
-              await openLegacyRun(ctx, repo, key);
-              return;
-            }
-            if (found.archive) {
-              ctx.ui.notify(
-                `Objective ${found.title} is archived (${found.archive.outcome}).`,
-                "info",
-              );
-              return;
-            }
-            key = found.key;
-          }
-          await ctx.waitForIdle();
-          selectObjective(repo, key);
-          // Restored by `/orca archive --undo` (or removed by hand): the
-          // worktree comes back on its branch, provisioned as when created.
-          const objective = loadObjective(repo, key);
-          try {
-            if (await reattachWorktree(pi, repo, objective)) {
-              provision(repo, objective);
-              announceWorktreeAdded(pi, {
-                name: path.basename(objective.worktree),
-                branch: objective.branch,
-              });
-              await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-            }
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not add the worktree back: ${errorMessage(error)}`,
-              "warning",
-            );
-          }
-          const { records, digest } = await objectiveDigest(pi, repo, key);
-          await loadContext(
-            ctx,
-            repo,
-            "Orca objective loaded. Continue where it stands; loading does not authorize planning or execution.",
-            false,
-            `Objective loaded · ${records.objective.title}`,
-          );
-          ctx.ui.notify(digest, "info");
-        },
-      },
+      open,
       plan: noArgs({
         usage: "",
         description:
@@ -573,10 +595,10 @@ export function createOrcaCommand(
             ctx,
             repo,
             outcome.status === "installed"
-              ? "The user ran /orca plan and approved the plan; it is installed. Summarize it in a line or two."
+              ? "The user ran /obj plan and approved the plan; it is installed. Summarize it in a line or two."
               : outcome.status === "declined"
-                ? "The user ran /orca plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
-                : `The user ran /orca plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
+                ? "The user ran /obj plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
+                : `The user ran /obj plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
             false,
             summary.split("\n")[0],
           );
@@ -606,7 +628,7 @@ export function createOrcaCommand(
             await loadContext(
               ctx,
               repo,
-              `The user ran /orca loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call orca_loop with it${until ? ` and until ${until}` : ""}.`,
+              `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call orca_loop with it${until ? ` and until ${until}` : ""}.`,
               true,
               "Loop · writing the ad-hoc phase",
             );
@@ -697,7 +719,7 @@ export function createOrcaCommand(
             const interrupted = interruptedRun(plan);
             ctx.ui.notify(
               interrupted
-                ? `No run runs in this session; ${interrupted} was interrupted and /orca run resumes it.`
+                ? `No run runs in this session; ${interrupted} was interrupted and /obj run resumes it.`
                 : notRunning(plan),
               "info",
             );
@@ -715,31 +737,7 @@ export function createOrcaCommand(
           );
         },
       }),
-      status: noArgs({
-        usage: "",
-        description:
-          "report the loaded objective's state, phases and open decisions",
-        run: async (_rest, ctx) => {
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (key) {
-            // What the disk cannot say: a stop asked of, or a ruling
-            // awaited by, an executor this session runs.
-            const loop = loops.active.get(key);
-            const running = runs.active.get(key);
-            ctx.ui.notify(
-              await liveDigest(pi, repo, key, {
-                stopping:
-                  (loop?.stopping() ?? running?.stopping()) !== undefined,
-                waiting: loop?.waiting() ?? false,
-              }),
-              "info",
-            );
-            return;
-          }
-          ctx.ui.notify(NO_OBJECTIVE, "info");
-        },
-      }),
+      status,
       archive: {
         usage: "[--undo [slug]]",
         description:
@@ -762,7 +760,7 @@ export function createOrcaCommand(
           const run = activeRun(repo);
           if (!run) {
             ctx.ui.notify(
-              "No objective loaded and no legacy run open. Load an objective with /orca open.",
+              "No objective loaded and no legacy run open. Load an objective with /obj open.",
               "info",
             );
             return;
@@ -796,6 +794,30 @@ export function createOrcaCommand(
                 .map((candidate) => ({ value: candidate, label: candidate }))
             : [],
       },
+    },
+  });
+  return command;
+}
+
+/**
+ * `/orca`: what Orca keeps per repository. `init` and `doctor` set up and
+ * diagnose worktree provisioning and the repository's checks (`doctor` also
+ * takes over locks an older build left), and `config` chooses the default
+ * worktree and the per-stage model and thinking defaults. Everything about
+ * one objective is `/obj`'s.
+ */
+export function createOrcaCommand(
+  deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "availableModels">,
+): DefinedCommand<ExtensionCommandContext> {
+  const { pi, getRepo, doctor, availableModels } = deps;
+  return defineCommand<ExtensionCommandContext>({
+    name: "orca",
+    description:
+      "Set up, check and configure Orca for this repository: /orca <verb>",
+    help: (text, ctx, error) => {
+      ctx.ui.notify(text, error === undefined ? "info" : "error");
+    },
+    verbs: {
       init: noArgs({
         usage: "",
         description:

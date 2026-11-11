@@ -216,7 +216,7 @@ export const planReviewSchema = Type.Object(
 export type PlanReview = Static<typeof planReviewSchema>;
 
 /**
- * `research.json`: the one research pass `/orca new` asks for, made in an
+ * `research.json`: the one research pass `/obj new` asks for, made in an
  * isolated snapshot of the base commit. A failure is recorded too, so the
  * discussion continues from the idea and never researches twice.
  */
@@ -643,7 +643,7 @@ export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
     next.blockedOn = validate(decisionId, change.blockedOn, "decision id");
   return next;
 }
-/** What the session writes for an ad-hoc phase (`/orca loop <instructions>`). */
+/** What the session writes for an ad-hoc phase (`/obj loop <instructions>`). */
 export type AdHocPhase = Pick<Phase, "title" | "goal" | "acceptance"> &
   Partial<Pick<Phase, "files" | "requirements" | "decisions">>;
 /**

@@ -548,7 +548,7 @@ describe("actions", () => {
     t.send("j");
     t.send("\r");
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
-      "/orca open other-run-0000000000ab",
+      "/obj open other-run-0000000000ab",
     );
     expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
     const empty = setup({ runs: [] });
@@ -564,10 +564,10 @@ describe("actions", () => {
     const t = setup();
     await t.enter();
     t.send("l");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/orca open");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/obj open");
     await t.enter();
     t.send("a");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/obj archive");
     await t.enter();
     t.send("c");
     expect(t.dispatch).toHaveBeenLastCalledWith("/orca config");
@@ -577,7 +577,7 @@ describe("actions", () => {
     list.send("a");
     expect(list.dispatch).not.toHaveBeenCalled();
     list.send("l");
-    expect(list.dispatch).toHaveBeenLastCalledWith("/orca open");
+    expect(list.dispatch).toHaveBeenLastCalledWith("/obj open");
     await list.enter();
     list.send("c");
     expect(list.dispatch).toHaveBeenLastCalledWith("/orca config");
@@ -758,7 +758,7 @@ describe("empty state and lifecycle", () => {
     expect(t.render()).toContain("› Other run");
     t.send("j");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledWith("/orca open bad-run-0000000000ab");
+    expect(t.dispatch).toHaveBeenCalledWith("/obj open bad-run-0000000000ab");
   });
 
   it("drops back to the list when the selected run leaves a publish", async () => {
@@ -877,7 +877,7 @@ describe("objectives", () => {
     t.send("e");
     expect(t.def.screens.depth).toBe(1);
     t.send("a");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/orca archive");
+    expect(t.dispatch).toHaveBeenLastCalledWith("/obj archive");
   });
 
   it("reads the objective again on the objectives signal, keeping the cursor", async () => {
@@ -903,13 +903,13 @@ describe("objectives", () => {
     await t.enter();
     expect(t.render()).toContain("› Two files  feature/two-files");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca open ${OBJECTIVE_KEY}`);
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/obj open ${OBJECTIVE_KEY}`);
     await t.enter();
     t.send("j");
     t.send("j");
     expect(t.render()).toContain("› Two files run");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(`/orca open ${RUN_ID}`);
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/obj open ${RUN_ID}`);
     await t.enter();
     // Nothing to archive from the list.
     t.send("a");

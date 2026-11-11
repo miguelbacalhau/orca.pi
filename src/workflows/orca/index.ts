@@ -19,7 +19,12 @@ import {
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
 import { approveDocument, registerDocuments } from "./approval.ts";
-import { createOrcaCommand, requireUI, runSummary } from "./commands.ts";
+import {
+  createObjCommand,
+  createOrcaCommand,
+  requireUI,
+  runSummary,
+} from "./commands.ts";
 import { availableModels, defaultBase, resolveModels } from "./config.ts";
 import { commandSchema } from "./contracts.ts";
 import {
@@ -120,7 +125,7 @@ function toolPresentation(
 }
 
 /**
- * Registers the `/orca` command and the conversation tools; execution stays
+ * Registers the `/orca` and `/obj` commands and the conversation tools; execution stays
  * in the loop and run executors. Which objective the conversation targets
  * is an in-memory selection cleared in every `session_start`; everything
  * else is durable under `.orca/pi/`.
@@ -362,12 +367,6 @@ export default function orcaExtension(
   const orca = createOrcaCommand({
     pi,
     getRepo,
-    refresh,
-    loadContext,
-    provision,
-    plan: (ctx, repo, key) => plan(ctx, repo, key),
-    loops,
-    runs,
     doctor: (ctx, mode) =>
       runDoctor(
         ctx,
@@ -380,16 +379,32 @@ export default function orcaExtension(
       ),
     availableModels: () => (currentCtx ? availableModels(currentCtx) : []),
   });
-  pi.registerCommand(orca.name, {
-    description: orca.description,
-    handler: orca.handler,
-    getArgumentCompletions: orca.getArgumentCompletions,
+  const obj = createObjCommand({
+    pi,
+    getRepo,
+    refresh,
+    loadContext,
+    provision,
+    plan: (ctx, repo, key) => plan(ctx, repo, key),
+    loops,
+    runs,
   });
+  for (const command of [orca, obj])
+    pi.registerCommand(command.name, {
+      description: command.description,
+      handler: command.handler,
+      getArgumentCompletions: command.getArgumentCompletions,
+    });
   registerSlashAlias(pi, {
     name: "orca",
-    description:
-      "Orca: :orca [new|open|plan|loop|run|stop|status|archive|init|doctor|config] …",
+    description: "Orca: :orca [init|doctor|config] …",
     verbs: { names: orca.verbs },
+  });
+  registerSlashAlias(pi, {
+    name: "obj",
+    description:
+      "Objectives: :obj [new|open|plan|loop|run|stop|status|archive] …",
+    verbs: { names: obj.verbs },
   });
   pi.registerTool({
     name: "orca_run",
@@ -698,7 +713,7 @@ export default function orcaExtension(
         const plan = loadPlan(repo, key);
         const interrupted = interruptedRun(plan);
         const message = interrupted
-          ? `No run runs in this session; ${interrupted} was interrupted and /orca run resumes it.`
+          ? `No run runs in this session; ${interrupted} was interrupted and /obj run resumes it.`
           : notRunning(plan);
         return result(
           { objective: key, status: "not-running", message },
@@ -791,7 +806,7 @@ export default function orcaExtension(
     const building = [...loops.active.values(), ...runs.active.values()];
     if (!building.length) return;
     ctx.ui.notify(
-      `Orca is building ${building.map((executor) => executor.title).join(", ")} here. Wait for it, or stop it with /orca stop.`,
+      `Orca is building ${building.map((executor) => executor.title).join(", ")} here. Wait for it, or stop it with /obj stop.`,
       "warning",
     );
     return { cancel: true };

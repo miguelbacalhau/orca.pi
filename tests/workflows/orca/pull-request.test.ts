@@ -202,7 +202,7 @@ describe("orcaPullRequestContext", () => {
     });
     updatePhase(f.repo, key, "P3", { state: "blocked", blockedOn: "D2" });
     expect(await refusal()).toBe(
-      "objective Ship it is not finished: P2 active, P3 blocked on D2. Build or replan it first (/orca loop, /orca run, /orca plan).",
+      "objective Ship it is not finished: P2 active, P3 blocked on D2. Build or replan it first (/obj loop, /obj run, /obj plan).",
     );
     updatePhase(f.repo, key, "P2", { state: "pending" });
     expect(await refusal()).toContain("P2 pending, P3 blocked on D2");

@@ -24,8 +24,8 @@ export interface RunStatus {
 }
 
 /**
- * The one table of run states: the footer indicator, the `o` view, `/orca
- * list`, `/orca status`, and the run-end notices all say a state with its
+ * The one table of run states: the footer indicator, the `o` view, `/obj
+ * open`'s picker, `/obj status`, and the run-end notices all say a state with its
  * row. Green means done and nothing else; a running run is `accent`.
  */
 const TABLE: Record<

@@ -19,13 +19,13 @@ import {
 import { lockPresent, type Repository } from "./store.ts";
 
 /**
- * `/orca archive` for an objective, and `--undo`: what landing or setting
+ * `/obj archive` for an objective, and `--undo`: what landing or setting
  * one aside removes and keeps in git, and the archive record that makes its
  * derived state `archived` or `abandoned`. A landed objective's branch is
  * in the trunk, so its worktree and branch just go. One not landed keeps
  * its tip at `refs/orca/archive/<slug>`, a dirty tree first committed as one
  * `wip:` commit, so nothing is lost; `--undo` recreates the branch from it,
- * and the next `/orca open` adds the worktree back (`reattachWorktree`).
+ * and the next `/obj open` adds the worktree back (`reattachWorktree`).
  */
 
 /** Where a set-aside objective's tip is kept. */
@@ -106,7 +106,7 @@ export async function inspectArchive(
     );
   if (lockPresent(executorLock(repo, key)))
     throw new Error(
-      `A loop or run holds ${objective.title}; stop it first (/orca stop)`,
+      `A loop or run holds ${objective.title}; stop it first (/obj stop)`,
     );
   if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
     throw new Error(`A planning pass for ${objective.title} is running`);
@@ -116,7 +116,7 @@ export async function inspectArchive(
   );
   if (run?.executor?.kind === "run")
     throw new Error(
-      `${run.id} is active under an interrupted run; /orca run resumes and drains it first`,
+      `${run.id} is active under an interrupted run; /obj run resumes and drains it first`,
     );
   const worktree = fs.existsSync(objective.worktree);
   if (worktree && contains(objective.worktree, cwd))
@@ -178,7 +178,7 @@ export function archiveQuestion(inspection: ArchiveInspection): {
           ]
         : []),
       tip
-        ? `The tip is kept at ${archiveRef(objective.slug)}; /orca archive --undo ${objective.slug} restores the branch.`
+        ? `The tip is kept at ${archiveRef(objective.slug)}; /obj archive --undo ${objective.slug} restores the branch.`
         : "There is no branch to keep.",
       removed,
     ].join("\n"),
@@ -212,7 +212,7 @@ export async function archiveObjectiveWorktree(
   } catch (error) {
     if (error instanceof OwnershipUnavailable)
       throw new Error(
-        `A loop or run holds ${objective.title}; stop it first (/orca stop)`,
+        `A loop or run holds ${objective.title}; stop it first (/obj stop)`,
       );
     throw error;
   }
@@ -281,7 +281,7 @@ export function archivedObjectives(repo: Repository): Objective[] {
  * `--undo`: recreates `feature/<slug>` from the kept tip (the archive ref,
  * else the recorded tip of a landed objective), drops the archive ref, and
  * removes the archive record. The worktree comes back on the next
- * `/orca open`. Refused while the branch exists again, or when nothing was
+ * `/obj open`. Refused while the branch exists again, or when nothing was
  * kept.
  */
 export async function restoreArchived(

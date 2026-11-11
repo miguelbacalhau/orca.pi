@@ -26,7 +26,7 @@ import { type Repository, readJson, repository, runEntries } from "./store.ts";
  * not archived on that branch drafts from its outcome, its decided
  * decisions and `report.md`, and refuses while a phase is pending, active
  * or blocked (or no plan is installed), since the branch does not hold the
- * objective yet. The branch is a durable key — `/orca new` refuses a slug
+ * objective yet. The branch is a durable key — `/obj new` refuses a slug
  * whose branch exists — so it is found by branch, not by the session's
  * pointer, which a worktree switch clears.
  *
@@ -73,9 +73,7 @@ export function pullRequestRefusal(
       (p) =>
         `${p.id} ${p.state}${p.state === "blocked" ? ` on ${p.blockedOn}` : ""}`,
     )
-    .join(
-      ", ",
-    )}. Build or replan it first (/orca loop, /orca run, /orca plan).`;
+    .join(", ")}. Build or replan it first (/obj loop, /obj run, /obj plan).`;
 }
 
 /** The drafting document of a finished objective: outcome, decisions, report. */

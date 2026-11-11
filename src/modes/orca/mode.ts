@@ -109,7 +109,7 @@ export interface ObjectivePanel {
 export interface OrcaPanel {
   /** The objective loaded in this session; it takes the screen when there is one. */
   objective?: ObjectivePanel;
-  /** The legacy run `/orca open <id>` opened, read-only, while no objective is loaded. */
+  /** The legacy run `/obj open <id>` opened, read-only, while no objective is loaded. */
   run?: RunPanel;
   /** The objectives, drawn while neither an objective nor a run is up. */
   objectives?: ObjectiveListing;
@@ -125,7 +125,7 @@ export interface OrcaPanel {
 /**
  * What the mode needs from the world: the reader, the agents listing, a
  * transcript tail reader, the live run states, the live agents registry for
- * an agent still streaming, and a way to send an `/orca …` or
+ * an agent still streaming, and a way to send an `/obj …` or
  * `/worktree …` line into the session. The registered mode
  * reads a live host from a `globalThis` anchor rather than closing over a
  * `pi` that a session replacement leaves stale; the `progress` store is
@@ -308,13 +308,13 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 /**
  * The `orca` mode: entered with `o` from normal mode, it fills the screen
  * with the loaded objective (header, phases, open decisions, and its
- * executor's agents), else the legacy run `/orca open` opened, read-only
+ * executor's agents), else the legacy run `/obj open` opened, read-only
  * (identity and worktree, one row per work item, the agents), else the
  * list of objectives and legacy runs. Enter on an agent pushes its
  * transcript tail; `e` pushes a legacy run's recent events; Escape pops
  * back, and from the root leaves. Enter on a phase or item switches to its
- * worktree; on a listed objective or legacy run it sends `/orca open <key>`
- * or `/orca open <id>`.
+ * worktree; on a listed objective or legacy run it sends `/obj open <key>`
+ * or `/obj open <id>`.
  * The panel is read when the mode opens and on `r`; between reads it
  * follows the run states the workflow publishes and the objectives signal
  * the session's tick publishes when what an objective surface reads
@@ -325,7 +325,7 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * writes, and falls back to the `.txt` tail once it is dismissed or
  * evicted, or for one that never was live. In a conventional checkout it
  * sends `/worktree init` and leaves, so the verb's confirm is the offer to
- * convert. Keys that act turn into `/orca …` and `/worktree …` lines sent
+ * convert. Keys that act turn into `/obj …` and `/worktree …` lines sent
  * through the host, and the mode pops back to normal so the command's own
  * dialogs and notifications are visible. It never runs git, reads a
  * directory on a timer, or calls an executor.
@@ -786,12 +786,12 @@ export function createOrcaMode(
         mode.switchTo("normal");
       };
       if (data === "l") {
-        act("/orca open");
+        act("/obj open");
         return;
       }
       if (data === "a") {
-        // The loaded objective, else the open legacy run: what /orca archive takes.
-        if (panel !== undefined && !listing()) act("/orca archive");
+        // The loaded objective, else the open legacy run: what /obj archive takes.
+        if (panel !== undefined && !listing()) act("/obj archive");
         return;
       }
       if (data === "c") {
@@ -801,10 +801,10 @@ export function createOrcaMode(
       if (!matchesKey(data, "enter") || panel === undefined) return;
       if (listing()) {
         // Loading an objective, or opening a legacy run read-only, is
-        // `/orca open`'s, the key or id given.
+        // `/obj open`'s, the key or id given.
         if (focus === "runs" && selectedRun !== undefined) {
           act(
-            `/orca open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
+            `/obj open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
           );
         }
         return;

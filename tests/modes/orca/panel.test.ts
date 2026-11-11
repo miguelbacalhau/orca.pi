@@ -400,14 +400,14 @@ describe("orca sections", () => {
   it("lists the runs in the empty state, and says when there are none", () => {
     const text = draw({ focus: "runs", selectedRun: RUN_ID }, runList());
     expect(text).toContain("Orca objectives");
-    expect(text).toContain("(no objectives · /orca new <idea> starts one)");
+    expect(text).toContain("(no objectives · /obj new <idea> starts one)");
     expect(text).toContain("Legacy runs");
     expect(text).toContain(
       "› Two files  running-recently-observed · Implementation",
     );
     expect(text).toContain("  Other run  complete · Verification");
     expect(draw({}, { runs: [] })).toContain(
-      "(no objectives · /orca new <idea> starts one)",
+      "(no objectives · /obj new <idea> starts one)",
     );
     expect(draw({}, { runs: [] })).not.toContain("Legacy runs");
     // Unfocused and empty, the lone list still draws its border purple.
@@ -629,7 +629,7 @@ describe("objective screens", () => {
         executor: undefined,
       }),
     );
-    expect(fresh).toContain("(no plan yet · /orca plan writes one)");
+    expect(fresh).toContain("(no plan yet · /obj plan writes one)");
     expect(fresh).not.toContain("deliverable");
     expect(fresh).not.toContain("Open decisions");
     expect(fresh).not.toContain("runs ");
@@ -650,7 +650,7 @@ describe("objective screens", () => {
       "› Two files  feature/two-files · 1/4 phases done",
       "discussing",
       "  Retry  feature/retry · no plan",
-      "2 archived · /orca archive --undo restores one",
+      "2 archived · /obj archive --undo restores one",
       "",
       "Legacy runs",
       "  Two files run  ✓ done · verify",

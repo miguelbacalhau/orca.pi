@@ -483,12 +483,12 @@ function listingRows(
     rows.push({
       text: theme.fg(
         "dim",
-        `${listing.archived} archived · /orca archive --undo restores one`,
+        `${listing.archived} archived · /obj archive --undo restores one`,
       ),
     });
   if (rows.length === 0)
     rows.push({
-      text: theme.fg("dim", "(no objectives · /orca new <idea> starts one)"),
+      text: theme.fg("dim", "(no objectives · /obj new <idea> starts one)"),
     });
   if (panel.runs.length > 0) {
     rows.push({ text: "" }, { text: theme.fg("muted", "Legacy runs") });
@@ -563,7 +563,7 @@ function phaseRows(
         "dim",
         objective.view.planned
           ? "(no phases)"
-          : "(no plan yet · /orca plan writes one)",
+          : "(no plan yet · /obj plan writes one)",
       ),
     ];
   const focused = view.focus === "items";

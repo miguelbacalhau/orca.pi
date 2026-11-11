@@ -78,7 +78,7 @@ import {
 /** How many phases a run builds at once; `/orca config` has no row for it. */
 export const RUN_CONCURRENCY = 2;
 
-/** `/orca run [P<n>…]`'s words: phase ids, each once. */
+/** `/obj run [P<n>…]`'s words: phase ids, each once. */
 export function parseRun(words: readonly string[]): string[] {
   const ids: string[] = [];
   for (const word of words) {
@@ -117,12 +117,12 @@ export function runScope(
     return refuse(`Objective ${objective.title} is archived`);
   if (!plan)
     return refuse(
-      "No plan is installed: plan the objective first with /orca plan",
+      "No plan is installed: plan the objective first with /obj plan",
     );
   const active = plan.phases.filter((p) => p.state === "active");
   if (active.length)
     return refuse(
-      `${active.map((p) => p.id).join(", ")} ${active.length === 1 ? "is" : "are"} active under ${active[0].executor?.kind === "loop" ? "the loop: resume it with /orca loop" : "another run"}; one executor at a time`,
+      `${active.map((p) => p.id).join(", ")} ${active.length === 1 ? "is" : "are"} active under ${active[0].executor?.kind === "loop" ? "the loop: resume it with /obj loop" : "another run"}; one executor at a time`,
     );
   const held = new Set(
     plan.phases.flatMap((p) =>
@@ -332,7 +332,7 @@ async function idleWorktree(
   const cwd = objective.worktree;
   if (!fs.existsSync(cwd))
     throw new Error(
-      `The objective worktree ${cwd} is missing; /orca open re-adds it`,
+      `The objective worktree ${cwd} is missing; /obj open re-adds it`,
     );
   const branch = await exec.exec("git", ["symbolic-ref", "-q", "HEAD"], {
     cwd,
@@ -520,7 +520,7 @@ export class RunExecutor {
     if (interrupted) {
       if (named.length)
         throw new Error(
-          `Run ${interrupted} was interrupted; /orca run without phases resumes it first`,
+          `Run ${interrupted} was interrupted; /obj run without phases resumes it first`,
         );
       manifest = loadRunManifest(repo, key, interrupted);
     } else {
@@ -670,13 +670,13 @@ export class RunExecutor {
         } else
           outcome = {
             reason: shutdown
-              ? `Stopped with the session; ${phases.join(", ")} stay active and /orca run resumes ${label}`
-              : `${label} stopped: ${failure ?? "interrupted"}. ${phases.join(", ")} stay active; /orca run resumes it`,
+              ? `Stopped with the session; ${phases.join(", ")} stay active and /obj run resumes ${label}`
+              : `${label} stopped: ${failure ?? "interrupted"}. ${phases.join(", ")} stay active; /obj run resumes it`,
             level: shutdown ? "info" : "error",
           };
       } catch (error) {
         outcome = {
-          reason: `${label} could not drain: ${errorMessage(error)}. Its phases stay active; /orca run finishes the drain`,
+          reason: `${label} could not drain: ${errorMessage(error)}. Its phases stay active; /obj run finishes the drain`,
           level: "error",
         };
       } finally {
@@ -732,7 +732,7 @@ export class RunExecutor {
     return active;
   }
 
-  /** Stops every run now, without draining: the session is ending, and the next /orca run resumes them. */
+  /** Stops every run now, without draining: the session is ending, and the next /obj run resumes them. */
   async stopAll(): Promise<void> {
     const runs = [...this.active.values()];
     for (const run of runs) this.shutdowns.get(run.key)?.();
@@ -905,7 +905,7 @@ export async function drainRun(
       );
     if (!fs.existsSync(cwd))
       throw new Error(
-        `The objective worktree ${cwd} is missing; /orca open re-adds it`,
+        `The objective worktree ${cwd} is missing; /obj open re-adds it`,
       );
     if (await dirty(exec, cwd))
       throw new Error(

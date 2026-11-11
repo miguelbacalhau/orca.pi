@@ -367,7 +367,7 @@ function pick(change: Partial<ObjectiveContent>): Partial<ObjectiveContent> {
     fields.filter((f) => change[f] !== undefined).map((f) => [f, change[f]]),
   );
 }
-/** Records the archive (`/orca archive`), or removes it (`--undo`). */
+/** Records the archive (`/obj archive`), or removes it (`--undo`). */
 export function archiveObjective(
   repo: Repository,
   key: string,

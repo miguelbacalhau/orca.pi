@@ -73,7 +73,7 @@ export function slugFromIdea(idea: string): string {
   return slug || (words[0]?.slice(0, SLUG_LENGTH) ?? "") || "objective";
 }
 
-/** `/orca new [--base <ref>] <idea>`'s words, split. */
+/** `/obj new [--base <ref>] <idea>`'s words, split. */
 export function parseNew(words: readonly string[]): {
   idea: string;
   base?: string;
@@ -344,7 +344,7 @@ export async function listedObjectives(
   );
 }
 /**
- * The `/orca open` picker's rows: every objective not archived, grouped by
+ * The `/obj open` picker's rows: every objective not archived, grouped by
  * state, newest first within a state; the loaded one marked `●`.
  */
 export async function objectiveChoices(

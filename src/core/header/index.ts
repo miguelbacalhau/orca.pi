@@ -4,7 +4,7 @@ import { createHeader, type HeaderHint } from "./component.ts";
 
 /** Normal-mode keys worth knowing, in the order they are listed. */
 const MODES: Array<[mode: string, description: string]> = [
-  ["orca", "orca runs"],
+  ["orca", "objectives"],
   ["git", "git and worktrees"],
   ["cmd", "commands"],
   ["insert", "insert"],
@@ -19,7 +19,7 @@ function hints(): HeaderHint[] {
     const key = modeByName(mode)?.entryKey;
     return key === undefined ? [] : [{ key, description }];
   });
-  return [...keys, { key: ":orca new", description: "start a feature" }];
+  return [...keys, { key: ":obj new", description: "start an objective" }];
 }
 
 /** Replace pi's startup header with the orca greeting in each new session. */

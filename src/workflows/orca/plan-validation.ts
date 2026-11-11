@@ -74,7 +74,7 @@ export interface PlanContext {
    */
   residue?: ReadonlySet<string>;
   /**
-   * The new phase the loop adds ad hoc (`/orca loop <instructions>`): it
+   * The new phase the loop adds ad hoc (`/obj loop <instructions>`): it
    * comes from the loop (`source: "loop"`) rather than the planner.
    */
   adHoc?: string;

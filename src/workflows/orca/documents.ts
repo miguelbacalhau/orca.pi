@@ -226,7 +226,7 @@ export interface DigestSources {
   proposal?: number;
 }
 /**
- * The objective at a glance, as `/orca open` and `/orca status` print it and
+ * The objective at a glance, as `/obj open` and `/obj status` print it and
  * the conversation reads it: identity and state, the discussion's
  * coverage, every phase's mark, and the open decisions.
  */
@@ -258,7 +258,7 @@ export function renderDigest(
     ),
     ...(proposal !== undefined
       ? [
-          `Proposed plan ${proposal} not approved (declined or interrupted); /orca plan plans again`,
+          `Proposed plan ${proposal} not approved (declined or interrupted); /obj plan plans again`,
         ]
       : []),
   ].join("\n");

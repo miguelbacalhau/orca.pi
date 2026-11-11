@@ -53,7 +53,7 @@ describe("session selection and archive", () => {
     });
     expect(loadedObjective(f.repo)).toBeUndefined();
     expect(() => requireObjective(f.repo, objective.key)).toThrow(
-      "not loaded in this session; load it with /orca open",
+      "not loaded in this session; load it with /obj open",
     );
     expect(() => selectObjective(f.repo, "20261106-120000-missing")).toThrow();
     selectRun(f.repo, f.manifest.id);

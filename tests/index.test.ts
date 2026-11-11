@@ -65,6 +65,7 @@ describe("orca.pi extension root entry", () => {
       ["registerEntryRenderer", "orca:notice"],
       ["registerEntryRenderer", "orca:document"],
       ["registerCommand", "orca"],
+      ["registerCommand", "obj"],
       ["registerTool", "orca_run"],
       ["registerTool", "orca_investigate"],
       ["registerTool", "orca_context"],

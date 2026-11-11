@@ -31,7 +31,7 @@ import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
 import { id, type Repository } from "./store.ts";
 
 /**
- * The read-only agents the discussion uses: research once, at `/orca new`,
+ * The read-only agents the discussion uses: research once, at `/obj new`,
  * and investigations on demand. Each runs in an isolated detached snapshot
  * of one commit, provisioned without secrets (least privilege), with the
  * stage's model from `/orca config`, and records what it found under the

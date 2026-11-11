@@ -34,7 +34,7 @@ import {
 } from "./store.ts";
 
 /**
- * An objective as the `o` view and `/orca status` show it while it lives:
+ * An objective as the `o` view and `/obj status` show it while it lives:
  * each phase's row with what its executor is doing now, the executor itself
  * and whose agents it runs, the objective's runs, and the directories its
  * spend is read from. Read from disk only, so another session's executor
@@ -349,7 +349,7 @@ export interface LiveExecutor {
 }
 
 /**
- * `/orca status`: the objective's digest, with each phase's live mark and a
+ * `/obj status`: the objective's digest, with each phase's live mark and a
  * line for the executor (whether it runs, and what this session knows of it).
  */
 export async function liveDigest(
