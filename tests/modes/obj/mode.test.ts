@@ -525,21 +525,15 @@ describe("obj mode cursor and screens", () => {
 });
 
 describe("actions", () => {
-  it("switches to the selected item's worktree on Enter, when it has one", async () => {
+  it("never moves the session on Enter over an item", async () => {
     const t = setup();
     await t.enter();
     t.send("i");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
-      "/worktree switch orca-two-files-W1",
-    );
-    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
-    await t.enter();
-    t.send("i");
     t.send("j");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledTimes(1);
-    expect(t.mode.switchTo).toHaveBeenCalledTimes(1);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
   it("opens the highlighted legacy run on Enter in the empty state", async () => {
@@ -841,7 +835,7 @@ describe("empty state and lifecycle", () => {
 });
 
 describe("objectives", () => {
-  it("switches to a phase's worktree on Enter: a run phase's own, else the objective's", async () => {
+  it("moves the phase cursor with i and never moves the session on Enter", async () => {
     const t = setup(objectivePanel());
     await t.enter();
     expect(t.render()).toContain("┌ Phases");
@@ -849,16 +843,8 @@ describe("objectives", () => {
     t.send("j");
     expect(t.render()).toContain("› P2");
     t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(
-      "/worktree switch orca-two-files-P2",
-    );
-    await t.enter();
-    t.send("i");
-    t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(
-      "/worktree switch orca-two-files",
-    );
-    expect(t.mode.switchTo).toHaveBeenCalledTimes(2);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
   it("opens an executor agent's transcript from its own file, and archives the objective with a", async () => {

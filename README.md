@@ -264,10 +264,10 @@ A run's or a loop attempt's agents keep their transcripts and usage sidecars und
 **The `o` view** (the obj mode). A screen in place of the chat. With an objective loaded it shows it live: a
 header (title, state, branch, spend, deliverable, executor, runs), one row per phase (`✓ done
 <sha>`, `● implement · review r2 · run R1`, `◌ pending`, `✕ blocked on D7`), the open decisions,
-and the agents of the running (or interrupted) loop or run. `i` focuses the phases and `enter`
-switches to a phase's worktree: a running run phase's own `orca-<slug>-P<n>`, else the objective
-worktree. Without one it lists the objectives grouped by state, archived ones counted, then the
-legacy runs; `enter` opens either (`/obj open`). `j`/`k` move the agent cursor and `enter`
+and the agents of the running (or interrupted) loop or run. `i` focuses the phases. The view
+never moves the session: it stays where Pi was opened, the agents run in the objective's
+worktrees, and `/worktree switch` is the way into one. With no objective loaded it lists the
+objectives grouped by state, archived ones counted, then the legacy runs; `enter` opens either (`/obj open`). `j`/`k` move the agent cursor and `enter`
 opens that agent's transcript, which follows the cursor: a running agent streams live, drawn
 like the chat, and one that has finished shows the tail of its `.txt`. `esc` pops back, then
 leaves. `l`, `a`, and `c` send `/obj open`, `/obj archive`, and `/orca config`. Spend is in

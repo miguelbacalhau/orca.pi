@@ -313,9 +313,10 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * (identity and worktree, one row per work item, the agents), else the
  * list of objectives and legacy runs. Enter on an agent pushes its
  * transcript tail; `e` pushes a legacy run's recent events; Escape pops
- * back, and from the root leaves. Enter on a phase or item switches to its
- * worktree; on a listed objective or legacy run it sends `/obj open <key>`
- * or `/obj open <id>`.
+ * back, and from the root leaves. Enter on a listed objective or legacy run
+ * sends `/obj open <key>` or `/obj open <id>`. It never moves the session:
+ * `i` only moves a cursor over the phases or items, and reaching a worktree
+ * is `/worktree switch`'s alone.
  * The panel is read when the mode opens and on `r`; between reads it
  * follows the run states the workflow publishes and the objectives signal
  * the session's tick publishes when what an objective surface reads
@@ -326,7 +327,7 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * writes, and falls back to the `.txt` tail once it is dismissed or
  * evicted, or for one that never was live. In a conventional checkout it
  * sends `/worktree init` and leaves, so the verb's confirm is the offer to
- * convert. Keys that act turn into `/obj …` and `/worktree …` lines sent
+ * convert. Keys that act turn into `/obj …` and `/orca …` lines sent
  * through the host, and the mode pops back to normal so the command's own
  * dialogs and notifications are visible. It never runs git, reads a
  * directory on a timer, or calls an executor.
@@ -393,8 +394,8 @@ export function createObjMode(
     };
   };
 
-  /** The rows Enter switches worktrees from: a run's items, an objective's phases. */
-  const items = (): { id: string; worktree: string }[] =>
+  /** The rows `i` focuses: a run's items, an objective's phases. */
+  const items = (): { id: string }[] =>
     panel?.objective?.view.phases ?? panel?.run?.state.items ?? [];
   const agents = () =>
     panel?.objective !== undefined
@@ -807,13 +808,6 @@ export function createObjMode(
           act(
             `/obj open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
           );
-        }
-        return;
-      }
-      if (focus === "items") {
-        const item = items().find((entry) => entry.id === selectedItem);
-        if (item !== undefined && item.worktree !== "") {
-          act(`/worktree switch ${path.basename(item.worktree)}`);
         }
         return;
       }
