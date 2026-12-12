@@ -285,9 +285,25 @@ function findingLine(f: Finding): string {
   return `${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in ${where}`}) at ${f.location}: ${f.rationale} Evidence: ${f.evidence}${f.rebuttal ? ` Rebuttal of the decline: ${f.rebuttal}` : ""}`;
 }
 
+/** A finding the user declined at a ruling, as the journal recorded it. */
+export interface SettledFinding {
+  decline: Decline;
+  /** The finding as a review last returned it. */
+  finding?: Finding;
+}
+function settledLine({ decline, finding }: SettledFinding): string {
+  const what = finding
+    ? ` (${finding.severity}) at ${finding.location}: ${finding.rationale}`
+    : "";
+  return `${decline.finding}${what} Declined by the user: ${decline.reason}`;
+}
+
 /**
  * The review request: the subject, the yardstick, the controller's check
  * results as evidence, the previous findings, and the repair's declines.
+ * `settled` are the findings the user declined at a ruling: they are listed
+ * as closed, and left out of the previous findings and the repair's declines,
+ * which the context still carries them in.
  * The brief is not in it: the spec already carries the objective, outcome,
  * constraints, direction and the smaller-scope rule included, and the item
  * is judged against its own share of it.
@@ -295,8 +311,12 @@ function findingLine(f: Finding): string {
 export function reviewPrompt(
   context: ReviewContext,
   scope: Scope = "owned",
+  settled: readonly SettledFinding[] = [],
 ): string {
   const { item } = context;
+  const closed = new Set(settled.map((s) => s.decline.finding));
+  const previous = context.previous.findings.filter((f) => !closed.has(f.id));
+  const declines = context.declines.filter((d) => !closed.has(d.finding));
   return [
     `# Review work item ${item.id}: ${item.title}`,
     [
@@ -312,21 +332,30 @@ export function reviewPrompt(
       checkLines(context.commands, context.checks, 600, 4000) ||
         "No checks ran.",
     ].join("\n\n"),
-    ...(context.previous.findings.length
+    ...(previous.length
       ? [
           [
             "## Previous findings",
             "Re-check each against the current diff. Keep the ID of a finding that persists; mark it fixed only when the current diff proves it.",
-            list(context.previous.findings.map(findingLine)),
+            list(previous.map(findingLine)),
           ].join("\n\n"),
         ]
       : []),
-    ...(context.declines.length
+    ...(settled.length
+      ? [
+          [
+            "## Settled by the user",
+            "The user ruled on these findings and declined them. Each is settled and not open to rebuttal: never raise one again, in any wording, under any ID, at any severity, and never give its ID to another finding.",
+            list(settled.map(settledLine)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(declines.length
       ? [
           [
             "## Declined by the repair stage",
             "The repair stage rejected these findings, with its reasons. Re-raise a declined finding only if its reason is wrong: keep its ID and say why in its rebuttal. Otherwise drop it, or mark a medium or low one accepted.",
-            list(context.declines.map((d) => `${d.finding}: ${d.reason}`)),
+            list(declines.map((d) => `${d.finding}: ${d.reason}`)),
           ].join("\n\n"),
         ]
       : []),
@@ -385,8 +414,11 @@ export function repairPrompt(
 }
 
 /** An objective phase's review request: `reviewPrompt` in the phase's scope. */
-export function phaseReviewPrompt(context: ReviewContext): string {
-  return reviewPrompt(context, "phase");
+export function phaseReviewPrompt(
+  context: ReviewContext,
+  settled: readonly SettledFinding[] = [],
+): string {
+  return reviewPrompt(context, "phase", settled);
 }
 /** An objective phase's repair request: `repairPrompt` in the phase's scope. */
 export function phaseRepairPrompt(context: RepairContext): string {

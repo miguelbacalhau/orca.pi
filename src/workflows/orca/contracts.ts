@@ -334,7 +334,11 @@ export const changeSchema = Type.Object(
   { message: text, summary: text, blockers: strings },
   { additionalProperties: false },
 );
-/** A finding the repair stage rejected, and why: the next review weighs the reason. */
+/**
+ * A finding declined, and why. The repair stage's decline is weighed by the
+ * next review, which may rebut it; the user's, made at a loop's ruling,
+ * settles the finding (`unsettledReview`).
+ */
 export const declineSchema = Type.Object(
   { finding: identifier, reason: text },
   { additionalProperties: false },
@@ -457,6 +461,22 @@ export function phaseReview(review: Review): Review {
         : [{ ...f, fixLocation: "local-code" as const }],
     ),
   };
+}
+/**
+ * A review without the findings the user settled: one the user declined at a
+ * ruling never gates again, never reaches a repair and is never put to the
+ * user a second time, whatever the reviewer says of it since. A finding's ID
+ * is its identity across the rounds (the reviewer keeps it for a finding that
+ * persists), so the ID is what a settled decline matches. The recorded review
+ * keeps every finding as returned.
+ */
+export function unsettledReview(
+  review: Review,
+  settled: readonly Decline[],
+): Review {
+  if (!settled.length) return review;
+  const ids = new Set(settled.map((d) => d.finding));
+  return { findings: review.findings.filter((f) => !ids.has(f.id)) };
 }
 /**
  * The blocking findings `review` repeats from `previous` once a repair left

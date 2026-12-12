@@ -49,7 +49,8 @@ changed.
   the last phase is done it runs final acceptance. Where a phase would stop (a
   disputed finding, a check failing again, repair rounds spent, a fix that belongs in
   the plan) the user rules in a pick: one more repair round, decline the finding with
-  a reason, commit anyway (the deliverable becomes unverified), or block (an open
+  a reason (which settles it: it never gates again and the reviewer is told not to
+  raise it), commit anyway (the deliverable becomes unverified), or block (an open
   decision is written and the loop stops). Every ruling is recorded as a decision.
   A commit hook that fails goes back to a repair with its output and a fresh review
   before the next commit; a commit whose hook rewrote files is undone, changes kept,

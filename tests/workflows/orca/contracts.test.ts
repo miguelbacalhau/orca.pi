@@ -13,6 +13,7 @@ import {
   reviewEscalations,
   reviewOpen,
   reviewSchema,
+  unsettledReview,
   validate,
 } from "../../../src/workflows/orca/contracts.ts";
 import { command, content, options } from "./fixture.ts";
@@ -172,6 +173,27 @@ describe("feature execution contracts", () => {
         [],
       ),
     ).toEqual([]);
+  });
+  it("leaves the findings the user settled out of a review, by ID", () => {
+    const finding: Finding = {
+      id: "F1",
+      severity: "critical",
+      location: "a.ts:1",
+      rationale: "Wrong",
+      disposition: "open",
+      evidence: "none",
+      rebuttal: "The user's reason is wrong",
+    };
+    const review = { findings: [finding, { ...finding, id: "F2" }] };
+    expect(unsettledReview(review, [])).toBe(review);
+    const open = unsettledReview(review, [{ finding: "F1", reason: "No" }]);
+    expect(open.findings.map((f) => f.id)).toEqual(["F2"]);
+    expect(reviewBlocks(open)).toBe(true);
+    expect(
+      reviewBlocks(
+        unsettledReview(open, [{ finding: "F2", reason: "Nor this" }]),
+      ),
+    ).toBe(false);
   });
   it("requires a repair to say which findings it declined", () => {
     const change = { message: "fix: a", summary: "Fixed", blockers: [] };

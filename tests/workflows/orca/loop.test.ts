@@ -669,7 +669,7 @@ describe("LoopExecutor", () => {
     ]);
   });
 
-  it("declines a disputed finding with a reason the next review weighs", async () => {
+  it("declines a disputed finding with a reason, which settles it", async () => {
     const { agent, calls } = scripted({
       // The repair leaves the tree as it was; the review repeats F1 once more.
       review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
@@ -688,7 +688,9 @@ describe("LoopExecutor", () => {
     expect(contextOf(reviews[2]).declines).toEqual([
       { finding: "F1", reason: "a.txt holds its id on purpose" },
     ]);
-    expect(reviews[2].prompt).toContain("a.txt holds its id on purpose");
+    expect(reviews[2].prompt).toContain(
+      "F1 (high) at a.txt:1: Wrong content Declined by the user: a.txt holds its id on purpose",
+    );
     expect(
       loadDecisions(s.repo, s.key).find(
         (d) => d.source === "P1 round 1 (dispute)",
@@ -701,6 +703,132 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
       { finding: "F1", reason: "a.txt holds its id on purpose" },
     ]);
+  });
+
+  it("never gates again on a finding the user declined, however the reviewer re-raises it", async () => {
+    const { agent, calls } = scripted({
+      // The repair leaves the tree as it was, and the reviewer never lets go:
+      // once declined, it rebuts the decline in every review.
+      review: (key, round) =>
+        key === "P1"
+          ? [round < 2 ? high() : { ...high(), rebuttal: "It is still wrong" }]
+          : [],
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels.find((l) => l.startsWith("Decline"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "a.txt holds its id on purpose");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    // One ruling, and the re-raised finding reached no repair and no user.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("round 1: a disputed finding");
+    expect(calls("repair", "P1")).toHaveLength(1);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(3);
+    // The journaled context is what it always was; the prompt tells the
+    // user's decline apart, as closed rather than open to rebuttal.
+    expect(contextOf(reviews[2]).declines).toEqual([
+      { finding: "F1", reason: "a.txt holds its id on purpose" },
+    ]);
+    expect(reviews[2].prompt).toContain("## Settled by the user");
+    expect(reviews[2].prompt).toContain("not open to rebuttal");
+    expect(reviews[2].prompt).not.toContain("## Declined by the repair stage");
+    expect(reviews[2].prompt).not.toContain("## Previous findings");
+    expect(reviews[1].prompt).not.toContain("## Settled by the user");
+    const entry = loadReport(s.repo, s.key).phases[0];
+    expect(entry.declines).toEqual([
+      { finding: "F1", reason: "a.txt holds its id on purpose" },
+    ]);
+    expect(entry.unresolved).toEqual([]);
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("hands a repair and a later ruling only what the user has not declined", async () => {
+    const { agent, calls } = scripted({
+      // F1 comes back in every review; F2 until the fourth.
+      review: (key, round) =>
+        key !== "P1"
+          ? []
+          : [
+              { ...high(), ...(round > 2 ? { rebuttal: "Still wrong" } : {}) },
+              ...(round < 4 ? [high("F2")] : []),
+            ],
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      if (title.startsWith("Decline which"))
+        return labels.find((l) => l.startsWith("F1"));
+      asked.push(title);
+      return asked.length === 1
+        ? labels.find((l) => l.startsWith("Decline"))
+        : labels[0];
+    });
+    s.ctx.ui.input = vi.fn(async () => "F1 is how it should be");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    // The limit at round 2 names both; the user declines F1. The limit at
+    // round 3 names F2 alone, and the fifth review's F1 gates nothing.
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("round 2: repair rounds spent");
+    expect(asked[0]).toContain("F1 (high");
+    expect(asked[1]).toContain("round 3: repair rounds spent");
+    expect(asked[1]).toContain("F2 (high");
+    expect(asked[1]).not.toContain("F1 (high");
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(4);
+    const handed = (request: (typeof repairs)[number]) =>
+      contextOf(request).review.findings.map((f: Finding) => f.id);
+    expect(handed(repairs[1])).toEqual(["F1", "F2"]);
+    expect(handed(repairs[2])).toEqual(["F2"]);
+    expect(handed(repairs[3])).toEqual(["F2"]);
+    expect(calls("review", "P1")).toHaveLength(5);
+    expect(
+      loadReport(s.repo, s.key).phases[0].unresolved.map((f) => f.id),
+    ).toEqual([]);
+  });
+
+  it("resumes with the user's declines settled, from the journal alone", async () => {
+    let loop: ActiveLoop | undefined;
+    let seen = 0;
+    const { agent, calls } = scripted({
+      review: (key) =>
+        key === "P1" ? [{ ...high(), rebuttal: "It is still wrong" }] : [],
+      // The session ends in the review that follows the decline.
+      hook: (request) => {
+        if (request.stage === "review" && ++seen === 3) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    let rulings = 0;
+    s.ctx.ui.select = answer((_title, labels) => {
+      rulings++;
+      return labels.find((l) => l.startsWith("Decline"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "a.txt holds its id on purpose");
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    // The ruling replays; the review asked again is told what it settled.
+    expect(rulings).toBe(1);
+    expect(calls("repair", "P1")).toHaveLength(1);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(4);
+    expect(contextOf(reviews[3])).toEqual(contextOf(reviews[2]));
+    expect(reviews[3].prompt).toContain(
+      "F1 (high) at a.txt:1: Wrong content Declined by the user: a.txt holds its id on purpose",
+    );
   });
 
   it("commits anyway on the user's ruling, and the deliverable becomes unverified naming the phase", async () => {

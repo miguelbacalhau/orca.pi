@@ -29,6 +29,7 @@ import {
   reviewOpen,
   reviewSchema,
   type Spec,
+  unsettledReview,
   VERSION,
   validate,
 } from "./contracts.ts";
@@ -371,7 +372,8 @@ export interface StopPoint {
 }
 /**
  * The user's ruling at a stop point: one more repair round, declining
- * findings with reasons the next review weighs, or committing the tree as
+ * findings (which settles them: they never gate again, never reach a repair,
+ * and the next reviews are told they are closed), or committing the tree as
  * it stands. Blocking is the policy's: its `rule` throws instead.
  */
 export type Ruling =
@@ -482,10 +484,25 @@ export async function reviewAndCommit(
   const directory = runtime.manifest.directory;
   const repairRounds = runtime.manifest.options.repairRounds;
   const owned = policy?.unowned ? undefined : item.files;
-  // An unowned item is an objective phase: its prompts say so, and its
-  // reviews are judged as `phaseReview` says.
-  const judge = (review: Review): Review =>
-    policy?.unowned ? phaseReview(review) : review;
+  // The rulings already made. The findings the user declined in them are
+  // settled: they are carried into every review as closed and never judged.
+  const ruled = events(directory)
+    .filter(
+      (e) => e.type === "ruling" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(rulingEventSchema, e.data, "ruling"));
+  /** The user's declines, or those ruled before `round`'s review. */
+  const userDeclines = (round = Number.POSITIVE_INFINITY): Decline[] =>
+    ruled
+      .filter((r) => r.round < round)
+      .reduce<Decline[]>((all, r) => mergeDeclines(all, r.declines ?? []), []);
+  // `review` as its round judged it, without what the user had settled. An
+  // unowned item is an objective phase: its prompts say so, and its reviews
+  // are judged as `phaseReview` says.
+  const judge = (review: Review, round: number): Review => {
+    const open = unsettledReview(review, userDeclines(round));
+    return policy?.unowned ? phaseReview(open) : open;
+  };
   let previous: Review = { findings: [] };
   let declines: Decline[] = [];
   let message = change.message;
@@ -519,13 +536,6 @@ export async function reviewAndCommit(
     // A refusal is journaled where the rounds below ask for this commit again.
     if (typeof outcome === "string") return outcome;
   }
-  // The rulings already made, and the declines they carry into every review.
-  const ruled = events(directory)
-    .filter(
-      (e) => e.type === "ruling" && (e.data as { key?: string }).key === key,
-    )
-    .map((e) => validate(rulingEventSchema, e.data, "ruling"));
-  let userDeclines = ruled.flatMap((r) => r.declines ?? []);
   const rule = async (stop: StopPoint & { error: string }): Promise<Ruling> => {
     const { error, ...point } = stop;
     if (!policy) throw new ItemStopped(error, point);
@@ -542,8 +552,6 @@ export async function reviewAndCommit(
       event(directory, "ruling", data);
       ruled.push(data);
     }
-    if (ruling.kind === "decline")
-      userDeclines = mergeDeclines(userDeclines, ruling.declines);
     return ruling;
   };
   /**
@@ -675,6 +683,14 @@ export async function reviewAndCommit(
   // The round before the saved one, as the deadlock check compares against it.
   let prior: Pick<SavedReview, "tree" | "bytes" | "checks"> | undefined =
     saved && reviews.findLast((r) => r.round === saved.round - 1);
+  // Every finding as a review last returned it, up to the user's decline:
+  // what a settled one said.
+  const raised = new Map<string, Finding>();
+  const note = (findings: readonly Finding[], round: number) => {
+    const closed = new Set(userDeclines(round).map((d) => d.finding));
+    for (const f of findings) if (!closed.has(f.id)) raised.set(f.id, f);
+  };
+  for (const r of reviews) note(r.findings, r.round);
   if (saved) {
     previous = saved.previous;
     declines = saved.declines ?? [];
@@ -685,8 +701,8 @@ export async function reviewAndCommit(
   let polished = reviews.some(
     (r) =>
       r.round < (saved?.round ?? 0) &&
-      !reviewBlocks(judge(r)) &&
-      reviewOpen(judge(r)).length > 0 &&
+      !reviewBlocks(judge(r, r.round)) &&
+      reviewOpen(judge(r, r.round)).length > 0 &&
       r.checks.every((c) => c.ok),
   );
   for (
@@ -754,6 +770,12 @@ export async function reviewAndCommit(
     const diff = recorded
       ? ""
       : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
+    // The user's declines stay in the journaled context's `declines`, as
+    // they always were; the prompt alone tells them apart, as settled.
+    const settled = userDeclines().map((decline) => ({
+      decline,
+      finding: raised.get(decline.finding),
+    }));
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = recorded
@@ -777,7 +799,12 @@ export async function reviewAndCommit(
               diff,
             } satisfies ReviewContext,
             reviewSchema,
-            { compose: policy?.unowned ? phaseReviewPrompt : reviewPrompt },
+            {
+              compose: (context) =>
+                policy?.unowned
+                  ? phaseReviewPrompt(context, settled)
+                  : reviewPrompt(context, "owned", settled),
+            },
           ),
         );
     if (!recorded) {
@@ -798,8 +825,9 @@ export async function reviewAndCommit(
         declines,
       });
     }
+    note(review.findings, round);
     let stop: (StopPoint & { error: string }) | undefined;
-    const judged = judge(review);
+    const judged = judge(review, round);
     const escalated = reviewEscalations(judged);
     if (escalated.length)
       stop = {
@@ -864,11 +892,11 @@ export async function reviewAndCommit(
       previous = review;
       prior = snapshot;
       await refused(outcome, round);
-      declines = mergeDeclines(declines, userDeclines);
+      declines = mergeDeclines(declines, userDeclines());
       continue;
     }
     if (stop && ruling) {
-      const declined = new Set(userDeclines.map((d) => d.finding));
+      const declined = new Set(userDeclines().map((d) => d.finding));
       const escalatedIds = new Set(
         stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
       );
@@ -893,7 +921,7 @@ export async function reviewAndCommit(
     previous = review;
     prior = snapshot;
     if (skipRepair) {
-      declines = mergeDeclines(declines, userDeclines);
+      declines = mergeDeclines(declines, userDeclines());
       continue;
     }
     const repair = (await runtime.stage(
@@ -936,7 +964,7 @@ export async function reviewAndCommit(
       repair.declines.filter((d) =>
         review.findings.some((f) => f.id === d.finding),
       ),
-      userDeclines,
+      userDeclines(),
     );
   }
   throw new Error("Unreachable review state");

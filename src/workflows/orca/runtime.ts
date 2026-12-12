@@ -95,8 +95,9 @@ export class Runtime {
   /**
    * Runs a stage agent as a journaled step whose input is `context`, with
    * the prompt `prompt` describes. Only the context is journaled, so a
-   * composed prompt must be a pure function of it, and the brief is the
-   * manifest's, which never changes.
+   * composed prompt must be a pure function of it and of what the journal
+   * already holds for good (a loop's rulings, which a review's prompt marks
+   * as settled), and the brief is the manifest's, which never changes.
    */
   async stage<T extends TSchema, C = unknown>(
     stage: Exclude<Stage, "spec">,

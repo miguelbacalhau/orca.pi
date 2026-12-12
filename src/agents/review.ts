@@ -54,7 +54,9 @@ On a re-review, keep the ID of a finding that persists and mark it fixed only
 when the current diff proves it. A declined finding comes with the repair
 stage's reason: re-raise it only if that reason is wrong, keeping its ID and
 saying why in rebuttal; otherwise drop it, or mark a medium or low one
-accepted. Set rebuttal on no other finding.
+accepted. Set rebuttal on no other finding. A finding the request lists as
+settled by the user is closed, with no rebuttal: never raise it again, in any
+wording, under any ID, at any severity, and never reuse its ID.
 
 fixLocation says where the fix belongs, never how:
 - local-code: the item's owned files can fix it, including by restructuring

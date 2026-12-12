@@ -395,7 +395,7 @@ async function askRuling(
     if (!finding) continue;
     const reason = (
       await ctx.ui.input(
-        `Why decline ${finding.id}? The next review weighs the reason`,
+        `Why decline ${finding.id}? Your decline settles it`,
         finding.rationale,
         { signal },
       )
@@ -934,8 +934,8 @@ function finalWorkflow(
 
 /**
  * The report line of `phase` after an attempt: rounds, repairs, declines
- * (the repair's and the user's), the last review's unresolved findings and
- * checks, the decisions it realizes and those its rulings and readings
+ * (the repair's and the user's), the last review's unresolved findings (none
+ * the user settled) and checks, the decisions it realizes and those its rulings and readings
  * recorded, and the attempt's usage. A run's journal holds every phase's
  * events, keyed by phase id: it passes its executor and which of its
  * agents worked on the phase.
@@ -964,10 +964,14 @@ export function phaseReport(
   const declines = new Map<string, Decline>();
   for (const review of reviews)
     for (const d of review.declines ?? []) declines.set(d.finding, d);
+  // What the user declined is settled, whatever the last review says of it.
+  const settled = new Set<string>();
   for (const e of history)
     if (e.type === "ruling" && (e.data as { key: string }).key === phase.id)
-      for (const d of (e.data as { declines?: Decline[] }).declines ?? [])
+      for (const d of (e.data as { declines?: Decline[] }).declines ?? []) {
         declines.set(d.finding, d);
+        settled.add(d.finding);
+      }
   const last = reviews.at(-1);
   const prefix = `${phase.id} `;
   const own = decisions
@@ -988,7 +992,9 @@ export function phaseReport(
         (e.data as { key: string }).key.startsWith(`${phase.id}/repair/`),
     ).length,
     declines: [...declines.values()],
-    unresolved: (last?.findings ?? []).filter((f) => f.disposition !== "fixed"),
+    unresolved: (last?.findings ?? []).filter(
+      (f) => f.disposition !== "fixed" && !settled.has(f.id),
+    ),
     checks: (last?.checks ?? []).map((c) => ({ id: c.id, passed: c.ok })),
     usage,
   };

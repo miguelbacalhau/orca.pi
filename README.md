@@ -275,7 +275,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - Where a phase would stop, you rule in a pick. A phase stops on a disputed finding, a check
     failing again, spent repair rounds, or a fix that belongs in the plan. The choices:
     - one more repair round
-    - decline the finding with a reason, which the next review weighs
+    - decline the finding with a reason, which settles it: it never gates again, no repair is
+      handed it, and the reviews that follow are told it is closed
     - commit anyway, which makes the deliverable unverified
     - block: an open decision is written, the phase is `blocked`, and the loop stops
   - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
@@ -429,7 +430,8 @@ The controller owns the gates:
 
 - Only critical or high findings and failing checks block. A failing check reaches repair with
   its output.
-- A repair may decline a finding with its reason, which the next review weighs.
+- A repair may decline a finding with its reason, which the next review weighs. A finding you
+  decline at a loop's ruling is settled instead.
 - A blocking finding whose fix belongs in the plan or in another phase stops the phase rather
   than spend a repair round.
 - The phase also stops rather than spend its remaining rounds on the same evidence. That
