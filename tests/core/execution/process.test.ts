@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  assertProcessGroupStopped,
   ExecutionScope,
   gatedCommand,
   scopedExec,
@@ -144,6 +145,20 @@ for (const shell of shells) {
     });
   });
 }
+
+describe("assertProcessGroupStopped", () => {
+  it("kills a group that is still there and waits for it to go", async () => {
+    const child = spawn("/bin/sh", ["-c", "sleep 30 & sleep 30; wait"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    const pid = child.pid as number;
+    leftovers.push(pid);
+    expect(groupAlive(pid)).toBe(true);
+    await assertProcessGroupStopped(pid);
+    expect(groupAlive(pid)).toBe(false);
+  });
+});
 
 describe("scopedExec", () => {
   it("leaves no TERM-ignoring grandchild once a cancelled drain resolves", async () => {

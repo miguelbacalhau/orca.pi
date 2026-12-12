@@ -52,9 +52,11 @@ const STOPPED_RETRY_MS = 50;
 const STOPPED_WAIT_MS = 1000;
 
 /**
- * Resolves once group `pid` is gone. On macOS a group of zombies reports
- * `EPERM` until they are reparented, so `EPERM` is retried for a second
- * before it, or a live group, becomes `ManualRecovery`.
+ * Resolves once group `pid` is gone. A killed group lingers briefly: on macOS
+ * a group of zombies reports `EPERM` until they are reparented, and on Linux
+ * the signal still reaches members that are exiting or not yet reaped. So for
+ * a second the group is killed again and polled, and only a group still there
+ * after it becomes `ManualRecovery`.
  */
 export async function assertProcessGroupStopped(
   pid: number | undefined,
@@ -63,17 +65,15 @@ export async function assertProcessGroupStopped(
   const deadline = Date.now() + STOPPED_WAIT_MS;
   for (;;) {
     try {
-      process.kill(-pid, 0);
+      process.kill(-pid, "SIGKILL");
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ESRCH") return;
       if (code !== "EPERM") throw error;
-      if (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, STOPPED_RETRY_MS));
-        continue;
-      }
     }
-    throw new ManualRecovery(`child process group ${pid} still exists`);
+    if (Date.now() >= deadline)
+      throw new ManualRecovery(`child process group ${pid} still exists`);
+    await new Promise((resolve) => setTimeout(resolve, STOPPED_RETRY_MS));
   }
 }
 
