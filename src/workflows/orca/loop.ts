@@ -363,6 +363,7 @@ const KINDS: Record<StopPoint["kind"], string> = {
   check: "a check fails again",
   limit: "repair rounds spent",
   commit: "the commit was refused again",
+  empty: "the phase changed nothing",
 };
 /**
  * What "continue" means at `stop`: past a stage's blockers or a commit whose
@@ -382,9 +383,10 @@ function continueLabel(stop: StopPoint): string {
  * findings, accept its failing checks (as known red at the objective's
  * base when the repair said they are, or for this phase only), commit the
  * tree as it stands (not before anything is built, not over a refused
- * commit, since a hook is never bypassed, and not where only a check fails
- * again: carrying on with it red commits the same tree, restorably), or
- * block.
+ * commit, since a hook is never bypassed, not where the phase changed
+ * nothing, since a phase's commit is never its base, and not where only a
+ * check fails again: carrying on with it red commits the same tree,
+ * restorably), or block.
  */
 export function rulingChoices(
   stop: StopPoint,
@@ -406,7 +408,10 @@ export function rulingChoices(
     ...(offer.failing.length
       ? [{ label: RULE.carry, description: offer.failing.join(", ") }]
       : []),
-    ...(stop.id === "plan" || stop.kind === "commit" || stop.kind === "check"
+    ...(stop.id === "plan" ||
+    stop.kind === "commit" ||
+    stop.kind === "empty" ||
+    stop.kind === "check"
       ? []
       : [{ label: RULE.commit }]),
     { label: RULE.block },

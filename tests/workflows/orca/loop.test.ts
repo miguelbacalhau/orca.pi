@@ -419,6 +419,20 @@ describe("loop choice and refusals", () => {
       "Commit anyway (the deliverable becomes unverified)",
       "Block: open a decision and stop the loop",
     ]);
+    // A phase that changed nothing has no finding to decline and no tree
+    // to commit.
+    expect(
+      labels({
+        id: "round-1",
+        round: 1,
+        kind: "empty",
+        reason: "r",
+        findings: [],
+      }),
+    ).toEqual([
+      "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
     // A refused commit is never committed over: a hook is not bypassed.
     expect(
       labels({
@@ -1399,6 +1413,120 @@ describe("LoopExecutor", () => {
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "good",
     );
+  });
+
+  /** Commits a.txt as P1 would write it: the phase's work is already there. */
+  const alreadyDone = (s: Setup) => {
+    fs.writeFileSync(path.join(s.worktree, "a.txt"), "P1\n");
+    git(s.worktree, "add", "a.txt");
+    git(s.worktree, "commit", "-m", "feat: a, ahead of its phase");
+    return git(s.worktree, "rev-parse", "HEAD");
+  };
+  const journal = (s: Setup, type: string) =>
+    events(latestAttempt(s.repo, s.key, "P1") ?? "").filter(
+      (e) => e.type === type,
+    );
+
+  it("never passes or commits a phase that changed nothing: the controller raises the finding, and the user continues or blocks", async () => {
+    // The implementer and the repair both write what the base already holds.
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const base = alreadyDone(s);
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels.find((l) => l.startsWith("Block"));
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual([]);
+    // Green checks and no reviewer: the finding is the controller's own.
+    expect(calls("review", "P1")).toHaveLength(0);
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(1);
+    expect(contextOf(repairs[0]).review.findings).toEqual([
+      expect.objectContaining({ id: "empty-change", severity: "critical" }),
+    ]);
+    expect(repairs[0].prompt).toContain("produced no reviewable change");
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toMatch(
+      /^P1 Create a · round 1: the phase changed nothing\n/,
+    );
+    expect(asked[0].slice(1)).toEqual([
+      "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(s.state("P1")?.state).toBe("blocked");
+    expect(s.state("P1")?.commit).toBeUndefined();
+    expect(
+      loadDecisions(s.repo, s.key).find((d) => d.state === "open")?.source,
+    ).toBe("P1 round 1 (empty)");
+    expect(journal(s, "review-accepted")).toHaveLength(0);
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
+  });
+
+  it("reviews and commits a phase once a repair gives it a change", async () => {
+    const { agent, calls } = scripted({ repair: () => "P1 again\n" });
+    const s = await setup(agent);
+    const base = alreadyDone(s);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual([]);
+    // Only the tree that holds a change reaches a reviewer.
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(1);
+    expect(contextOf(reviews[0]).diff).toContain("+P1 again");
+    expect(
+      contextOf(reviews[0]).previous.findings.map((f: Finding) => f.id),
+    ).toEqual(["empty-change"]);
+    const commit = s.state("P1")?.commit ?? "";
+    expect(git(s.worktree, "rev-parse", `${commit}^`)).toBe(base);
+    expect(git(s.worktree, "rev-parse", `${commit}^{tree}`)).not.toBe(
+      git(s.worktree, "rev-parse", `${base}^{tree}`),
+    );
+    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
+      rounds: 2,
+      repairs: 1,
+    });
+  });
+
+  it("commits nothing on a commit anyway over an unchanged tree, and goes on into the rounds", async () => {
+    const { agent, calls } = scripted({
+      hook: (request) =>
+        request.stage === "implement"
+          ? {
+              message: "feat: Create a",
+              summary: "Wrote nothing",
+              blockers: ["a.txt is already there"],
+              readings: [],
+            }
+          : undefined,
+    });
+    const s = await setup(agent);
+    const base = alreadyDone(s);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title.split("\n")[0]);
+      return labels.find((l) =>
+        l.startsWith(asked.length === 1 ? "Commit anyway" : "Block"),
+      );
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual([]);
+    expect(asked).toEqual([
+      "P1 Create a · round 0: the fix belongs in the plan",
+      "P1 Create a · round 1: the phase changed nothing",
+    ]);
+    expect(journal(s, "commit-refused").map((e) => e.data)).toEqual([
+      expect.objectContaining({ attempt: 0, site: "implement", kind: "empty" }),
+    ]);
+    expect(calls("review", "P1")).toHaveLength(0);
+    expect(s.state("P1")?.state).toBe("blocked");
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
   });
 
   it("blocks the phase on an open decision and stops the loop", async () => {

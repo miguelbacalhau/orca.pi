@@ -301,6 +301,16 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
       change kept. The rewritten tree is checked and reviewed as it stands, so a hook that only
       reformats converges on the next commit.
     - A second refused commit is yours to rule on: continue or block, never commit anyway.
+  - A phase that changed nothing never passes review and is never committed or marked done: a
+    phase's commit is never its base.
+    - No reviewer is asked. The controller records one critical finding itself, that the loop
+      produced no reviewable change, and a repair gets it like any other.
+    - Where the tree is still the base's after that repair, or the repair rounds are spent, it
+      is yours to rule on: one more repair round, or block. There is nothing to decline and
+      nothing to commit, also when the phase's work was already done by an earlier one: block
+      it and decide what becomes of the phase.
+    - "Commit anyway" at another stop with nothing changed commits nothing, and the rounds go
+      on.
   - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
     stop it. Once the last phase is done, it runs final acceptance.
   - With instructions, the conversation first writes one ad-hoc phase (title, goal, 1–3
@@ -438,7 +448,8 @@ Both executors run the same pipeline for each phase:
    results only as evidence.
 5. At most two repair rounds follow.
 6. The commit holds exactly the reviewed tree. In the loop, a commit that a hook refuses or
-   rewrites goes back to repair and review; a run's item stops on it instead.
+   rewrites goes back to repair and review; a run's item stops on it instead. A loop phase
+   whose tree is its base's is never reviewed clean or committed; a run's item commits it.
 
 The controller owns the gates:
 

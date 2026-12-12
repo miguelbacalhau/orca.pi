@@ -276,12 +276,17 @@ const payloadSchemas: Record<string, TSchema> = {
     message: string,
   }),
   // A loop phase's commit that did not stand: a hook refused it (`hook`),
-  // or the tree was not the reviewed one and the commit was undone (`changed`).
+  // the tree was not the reviewed one and the commit was undone (`changed`),
+  // or the tree was its parent's and nothing was committed (`empty`).
   "commit-refused": Type.Object({
     key: string,
     attempt: Type.Integer({ minimum: 0 }),
     site: string,
-    kind: Type.Union([Type.Literal("hook"), Type.Literal("changed")]),
+    kind: Type.Union([
+      Type.Literal("hook"),
+      Type.Literal("changed"),
+      Type.Literal("empty"),
+    ]),
     detail: string,
   }),
   integration: Type.Object({

@@ -167,10 +167,16 @@ async function stageOwned(
  *   `detail` is its output;
  * - `changed`: the tree was no longer the reviewed one, before the commit or
  *   in it (a hook that rewrote files), and a commit already made was undone
- *   with a soft reset; `detail` is what differs from the reviewed tree.
+ *   with a soft reset; `detail` is what differs from the reviewed tree;
+ * - `empty`: the tree is the parent's own, so there is nothing to commit. A
+ *   phase's commit is never its base.
  */
 const refusalSchema = Type.Object({
-  refused: Type.Union([Type.Literal("hook"), Type.Literal("changed")]),
+  refused: Type.Union([
+    Type.Literal("hook"),
+    Type.Literal("changed"),
+    Type.Literal("empty"),
+  ]),
   detail: Type.String(),
 });
 type Refusal = Static<typeof refusalSchema>;
@@ -181,9 +187,10 @@ const clipped = (text: string, limit = 8000): string =>
 /**
  * Commits exactly the reviewed tree. A run's commit (`attempt` undefined)
  * stands or throws. A loop phase's `attempt`-th commit instead returns a
- * `Refusal` where a hook refused it or the tree is not the reviewed one, so
- * the review loop can repair and review again; each attempt after the first
- * is a step of its own, and a resume may always try again.
+ * `Refusal` where a hook refused it, the tree is not the reviewed one, or
+ * the tree is the parent's (an empty commit, which only a run makes), so the
+ * review loop can repair and review again; each attempt after the first is
+ * a step of its own, and a resume may always try again.
  */
 async function commitReviewed(
   runtime: Runtime,
@@ -272,9 +279,17 @@ async function commitReviewed(
         if (lenient) return changed();
         throw new Error("Reviewed content changed before commit");
       }
+      if (lenient && tree === (await git.tree(parent)))
+        return {
+          refused: "empty" as const,
+          detail: `The tree is that of ${parent}: the phase changed nothing.`,
+        };
       p.intent({ cwd, parent, tree, message });
       try {
-        await git.run(["commit", "--allow-empty", "-m", message], cwd);
+        await git.run(
+          ["commit", ...(lenient ? [] : ["--allow-empty"]), "-m", message],
+          cwd,
+        );
       } catch (error) {
         // A refused commit leaves HEAD where it was; anything else is not
         // a hook's verdict.
@@ -360,15 +375,19 @@ const summary = (f: Finding) =>
  * - `check`: likewise, and a check fails again;
  * - `limit`: the repair rounds are spent and the review still blocks;
  * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
- *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one), or
- *   the repair of a hook's refusal reported blockers (`hook-repair-<n>`).
- *   The controller never bypasses a hook, so no ruling commits here.
+ *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one or
+ *   held no change), or the repair of a hook's refusal reported blockers
+ *   (`hook-repair-<n>`). The controller never bypasses a hook, so no ruling
+ *   commits here;
+ * - `empty`: a loop phase's tree is its parent's where a round would stop
+ *   (a repair left it so, or the repair rounds are spent). There is nothing
+ *   to commit and nothing to decline: the ruling continues or blocks.
  */
 export interface StopPoint {
   /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`, and a refused commit's. */
   id: string;
   round: number;
-  kind: "amendment" | "dispute" | "check" | "limit" | "commit";
+  kind: "amendment" | "dispute" | "check" | "limit" | "commit" | "empty";
   reason: string;
   /** The blocking findings it names: what a ruling can decline. */
   findings: Finding[];
@@ -456,6 +475,22 @@ function mergeDeclines(
   const ids = new Set(added.map((d) => d.finding));
   return [...declines.filter((d) => !ids.has(d.finding)), ...added];
 }
+/**
+ * What a loop phase's review holds when the phase changed nothing: one
+ * critical finding, the same in every round, so that it repeats over an
+ * unchanged tree.
+ */
+export const emptyChange: Finding = {
+  id: "empty-change",
+  severity: "critical",
+  location: "(no file)",
+  rationale:
+    "The loop produced no reviewable change: the tree is the phase's base, with nothing staged and nothing untracked. An empty change is never a clean pass.",
+  disposition: "open",
+  evidence:
+    "The staged tree equals the parent commit's tree. Make the change the phase asks for; if the code already does it, say so in a decline of this finding, and the user decides what becomes of the phase.",
+  fixLocation: "local-code",
+};
 const blockingFinding = (f: Finding): boolean =>
   (f.severity === "critical" || f.severity === "high") &&
   f.disposition !== "fixed";
@@ -492,6 +527,13 @@ const blockingFinding = (f: Finding): boolean =>
  * reviewed again as it stands, so a hook that only reformats converges on
  * the next commit. A second refusal is a `commit` stop point. Without a
  * policy the commit stands or throws, as a run's always did.
+ *
+ * With a `policy`, a tree that is the parent's own never passes review and
+ * never commits. No reviewer is asked: the controller records the one
+ * critical finding itself (`emptyChange`), since what an empty subject
+ * earns is a fixed rule, not a judgment. The repair gets it like any other;
+ * where the round would stop it is an `empty` stop point, which no ruling
+ * declines or commits past. A run's item still commits an empty tree.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -655,7 +697,9 @@ export async function reviewAndCommit(
     const hook = refusal.kind === "hook";
     const what = hook
       ? `git commit refused the reviewed tree: ${refusal.detail}`
-      : `the tree was not the reviewed one, and a commit a hook rewrote was undone with its changes kept: ${refusal.detail}`;
+      : refusal.kind === "empty"
+        ? `there was nothing to commit: ${refusal.detail}`
+        : `the tree was not the reviewed one, and a commit a hook rewrote was undone with its changes kept: ${refusal.detail}`;
     if (refusal.attempt > 0)
       await rule({
         id: `${hook ? "hook" : "commit"}-${count}`,
@@ -742,6 +786,8 @@ export async function reviewAndCommit(
   }
   // Open medium/low findings earn one repair round of their own; a fresh
   // reviewer keeps finding nits, so whatever survives it is only reported.
+  // A phase's commit is never its base: its tree has to differ from this.
+  const base = policy ? await runtime.git.tree(parent) : undefined;
   let polished = reviews.some(
     (r) =>
       r.round < (saved?.round ?? 0) &&
@@ -826,37 +872,42 @@ export async function reviewAndCommit(
     const red = (over: ReadonlyMap<string, AcceptedCheck>) =>
       checks.filter((c) => !c.ok && !over.has(c.id));
     let failing = red(waived);
+    // A phase that changed nothing has no subject to review: the finding is
+    // the controller's, whatever an earlier journal recorded for the tree.
+    const empty = snapshot.tree === base;
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
-    const review: Review = recorded
-      ? { findings: recorded.findings }
-      : await runtime.withoutSecrets(cwd, () =>
-          runtime.stage(
-            "review",
-            `${key}/review/round-${round}`,
-            cwd,
-            {
-              spec,
-              item,
-              plan,
-              previous,
-              declines,
-              parent,
-              tree: snapshot.tree,
-              bytes: snapshot.bytes,
-              commands: commands.map(agentCheck),
-              checks,
-              diff,
-            } satisfies ReviewContext,
-            reviewSchema,
-            {
-              compose: (context) =>
-                policy?.unowned
-                  ? phaseReviewPrompt(context, settled, [...waived.values()])
-                  : reviewPrompt(context, "owned", settled),
-            },
-          ),
-        );
+    const review: Review = empty
+      ? { findings: [emptyChange] }
+      : recorded
+        ? { findings: recorded.findings }
+        : await runtime.withoutSecrets(cwd, () =>
+            runtime.stage(
+              "review",
+              `${key}/review/round-${round}`,
+              cwd,
+              {
+                spec,
+                item,
+                plan,
+                previous,
+                declines,
+                parent,
+                tree: snapshot.tree,
+                bytes: snapshot.bytes,
+                commands: commands.map(agentCheck),
+                checks,
+                diff,
+              } satisfies ReviewContext,
+              reviewSchema,
+              {
+                compose: (context) =>
+                  policy?.unowned
+                    ? phaseReviewPrompt(context, settled, [...waived.values()])
+                    : reviewPrompt(context, "owned", settled),
+              },
+            ),
+          );
     if (!recorded) {
       if (
         (await runtime.git.trackedDigest(cwd)) !== snapshot.bytes ||
@@ -877,7 +928,7 @@ export async function reviewAndCommit(
     }
     note(review.findings, round);
     let stop: (StopPoint & { error: string }) | undefined;
-    const judged = judge(review, round);
+    const judged = empty ? review : judge(review, round);
     const escalated = reviewEscalations(judged);
     if (escalated.length)
       stop = {
@@ -929,6 +980,22 @@ export async function reviewAndCommit(
         reason: `The repair rounds are spent and the review still blocks: ${[...open.map(summary), ...failed.map((c) => `${c} failed`)].join("; ")}`,
         findings: open,
         error: `Review/check repair limit exhausted: ${key}`,
+      };
+    }
+    if (empty && stop) {
+      const said = declines.find((d) => d.finding === emptyChange.id)?.reason;
+      const why = `${
+        prior?.tree === snapshot.tree
+          ? "The repair left the phase with no change"
+          : "The repair rounds are spent and the phase holds no change"
+      }: its tree is its base's${said ? `. The repair says: ${said}` : ""}`;
+      stop = {
+        id: `round-${round}`,
+        round,
+        kind: "empty",
+        reason: `${why}. Nothing can be committed or marked done: continue for one more repair round, or block and decide what becomes of the phase.`,
+        findings: [],
+        error: `No reviewable change on ${key}: ${why}`,
       };
     }
     // What the next repair is handed: an amendment the user sends back to

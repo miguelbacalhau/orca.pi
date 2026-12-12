@@ -61,6 +61,10 @@ changed.
   A commit hook that fails goes back to a repair with its output and a fresh review
   before the next commit; a commit whose hook rewrote files is undone, changes kept,
   and reviewed again; a second refused commit is the user's to continue or block.
+  A phase that changed nothing never passes review and is never committed or marked
+  done: the controller raises one critical finding itself, a repair gets it, and
+  where nothing changes still the user continues or blocks (no decline, no commit
+  anyway), also when an earlier phase already did the work.
   `phase` (`title`, `goal`, 1–3 `acceptance` commands `{id, command, args,
   timeout}`, timeout in ms, ids unique in the plan) first adds one ad-hoc phase,
   validated against the plan but not shown for confirmation, run without the
