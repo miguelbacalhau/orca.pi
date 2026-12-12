@@ -1,6 +1,6 @@
 {
   "name": "orca.pi",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi Coding Agent package: the orca.pi extension and its theme",
   "license": "MIT",
   "type": "module",
