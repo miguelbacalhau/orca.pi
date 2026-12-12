@@ -626,6 +626,56 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("names the models that did a tool's work on its title row: its agents', else the session's", async () => {
+    const h = await harness();
+    const theme = {
+      fg: (_color: string, text: string) => text,
+      bold: (text: string) => text,
+      inverse: (text: string) => `[${text}]`,
+      style: (text: string) => text,
+    } as unknown as Theme;
+    try {
+      await h.orca("config", "research fake/other");
+      await h.obj("new", "--base main Add retry backoff");
+      const key = loadedObjective(h.repo);
+      const update = vi.fn();
+      const call = (name: string, params: unknown) =>
+        h.tools
+          .get(name)
+          ?.execute(
+            "call",
+            params,
+            undefined,
+            update,
+            h.ctx as ExtensionToolContext,
+          );
+      // Research spawns its agent on the research row's model, and the row
+      // hears of it while the agent works.
+      const researched = await call("obj_research", { objective: key });
+      expect(researched?.details).toMatchObject({ models: ["fake/other"] });
+      expect(update).toHaveBeenCalledWith({
+        content: [],
+        details: { models: ["fake/other"] },
+      });
+      // Update spawns nothing: the session's model did its work.
+      const updated = await call("obj_update", { objective: key });
+      expect(updated?.details).toMatchObject({ models: ["fake/model"] });
+      // The title row reads the models the result stored in the row's state.
+      const tool = h.tools.get("obj_update");
+      const context = { state: {} } as never;
+      const title = tool?.renderCall?.({} as never, theme, context);
+      expect(title?.render(80)).toEqual(["[ OBJECTIVE ] Update"]);
+      tool?.renderResult?.(
+        updated as never,
+        { expanded: false, isPartial: false },
+        theme,
+        context,
+      );
+      expect(title?.render(80)).toEqual(["[ OBJECTIVE ] Update · model"]);
+    } finally {
+      await h.stop();
+    }
+  });
   it.each(["startup", "reload", "new", "resume", "fork"])(
     "session_start clears the selection and appends no message, reason=%s",
     async (reason) => {
