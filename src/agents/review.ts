@@ -21,7 +21,7 @@ reading of an ambiguity is not a defect: ${smallerScope}
 Hunt for: bugs, broken edge cases, unmet or weakened requirements, violations
 of the spec's interfaces, constraints or direction, regressions in surrounding
 code, remnants of an old mechanism the change replaces, files changed outside
-the item's ownership, and missing or weak tests. Attack the tests: the same
+the item's ownership when it owns its files, and missing or weak tests. Attack the tests: the same
 agent wrote code and tests, so a green run proves little; name the edge cases,
 error paths and boundaries the suite does not exercise.
 
@@ -65,7 +65,8 @@ fixLocation says where the fix belongs, never how:
   direction are wrong or contradictory.
 - another-item: the defect lives in files another work item owns.
 A finding outside local-code stops the item for a contract amendment; use one
-only when the item's own files truly cannot fix it.
+only when the item's own files truly cannot fix it. When the request says the
+item owns no files exclusively, its rules for where a fix belongs replace these.
 
 ${autonomousInstructions}
 `.trim(),

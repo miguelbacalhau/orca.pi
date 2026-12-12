@@ -570,6 +570,80 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
   });
 
+  it("repairs a finding placed in the plan inside the phase, beyond its expected files, without a ruling", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) =>
+        key === "P1" && round === 0
+          ? [
+              {
+                ...high(),
+                location: "c.txt:1",
+                rationale: "c.txt still expects the old content",
+                fixLocation: "plan-approach",
+              },
+            ]
+          : [],
+      hook: (request) => {
+        if (request.stage !== "repair") return undefined;
+        fs.writeFileSync(path.join(String(request.options.cwd), "c.txt"), "a");
+        return {
+          message: "feat: Create a",
+          summary: "Updated c.txt",
+          blockers: [],
+          declines: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual([]);
+    // Every prompt says the phase owns nothing; the repair gets the finding.
+    const [implement] = calls("implement", "P1");
+    const [review] = calls("review", "P1");
+    const [repair] = calls("repair", "P1");
+    for (const request of [implement, review, repair]) {
+      expect(request.prompt).toContain("No files are owned exclusively");
+      expect(request.prompt).toContain("a guide, not a fence");
+      expect(request.prompt).not.toContain("out of contract");
+      expect(request.prompt).not.toContain("which own their files");
+    }
+    expect(review.prompt).toContain("## Where a fix belongs");
+    expect(repair.prompt).toContain("F1 (high, open) at c.txt:1");
+    const commit = s.state("P1")?.commit ?? "";
+    expect(
+      git(s.worktree, "show", "--name-only", "--format=", commit).split("\n"),
+    ).toEqual(["a.txt", "c.txt"]);
+  });
+
+  it("reports a finding routed to another item as a follow-up and never gates on it", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) =>
+        key === "P1" && round === 0
+          ? [{ ...high("F2"), fixLocation: "another-item" }]
+          : [],
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual([]);
+    expect(calls("repair", "P1")).toHaveLength(0);
+    expect(loadReport(s.repo, s.key).phases[0].unresolved).toEqual([
+      expect.objectContaining({ id: "F2", fixLocation: "another-item" }),
+    ]);
+  });
+
   it("declines a disputed finding with a reason the next review weighs", async () => {
     const { agent, calls } = scripted({
       // The repair leaves the tree as it was; the review repeats F1 once more.
@@ -707,7 +781,10 @@ describe("LoopExecutor", () => {
       ["P2", "pending"],
     ]);
     expect(calls("plan")).toHaveLength(0);
-    const implement = JSON.parse(calls("implement", "P3")[0].prompt);
+    // The phase's scope, then the agent view of its context as JSON.
+    const implement = JSON.parse(
+      calls("implement", "P3")[0].prompt.split("\n\n").at(-1) ?? "",
+    );
     expect(implement.context.item).toMatchObject({
       id: "P3",
       goal: "notes.txt exists",

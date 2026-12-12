@@ -163,12 +163,26 @@ function tail(detail: string, limit: number): string {
     : trimmed;
 }
 
-function owned(item: Item): string {
+/**
+ * Whose files an agent may change. A run's item owns its files exactly: items
+ * run side by side and merge. An objective phase runs alone in the objective's
+ * worktree and owns nothing: its files are where the plan expected the change
+ * to land, a guide and not a fence.
+ */
+export type Scope = "owned" | "phase";
+function owned(item: Item, scope: Scope): string {
   // An objective's ad-hoc phase names no files: it owns what its task needs.
   if (!item.files.length)
     return "No files are owned exclusively: change what the task needs and nothing more.";
+  if (scope === "phase")
+    return `No files are owned exclusively. The plan expected the change to land in ${item.files.join(", ")}: a guide, not a fence. Change whatever the phase needs, including tests and callers elsewhere that the change breaks, and nothing the phase does not ask for.`;
   return `Owned files: ${item.files.join(", ")}. Changing any other file is out of contract.`;
 }
+/** Where a phase reviewer places a fix: the change's own, or a follow-up. */
+const phaseFixLocation = [
+  "## Where a fix belongs",
+  "This phase owns no files exclusively, so the fix locations work differently from the system prompt's. Use `local-code` for anything the phase's change can fix, wherever it lies: a test or caller elsewhere that the change breaks is the change's to fix. Use `another-item` only for a defect in code the change did not touch, or for work the phase does not ask for: it is reported to the user as a follow-up and never gates the phase. Never use `plan-approach` or `spec-interfaces`.",
+].join("\n\n");
 /** An objective phase's goal: an item built from a phase carries one. */
 function goal(item: Item): string[] {
   const value = (item as Item & { goal?: unknown }).goal;
@@ -179,12 +193,18 @@ function goal(item: Item): string[] {
  * constraints, direction and the smaller-scope rule, its interfaces and
  * non-goals, and the plan's intent.
  */
-function yardstick(spec: Spec, item: Item, plan: unknown): string {
+function yardstick(
+  spec: Spec,
+  item: Item,
+  plan: unknown,
+  scope: Scope,
+): string {
   const requirements = item.requirements.map((id) => {
     const requirement = spec.requirements.find((r) => r.id === id);
     return requirement ? `${id}: ${requirement.text}` : id;
   });
-  const others = spec.items
+  // A phase owns nothing, so no other phase's files fence it in.
+  const others = (scope === "phase" ? [] : spec.items)
     .filter(
       (other) =>
         other.id !== item.id &&
@@ -272,16 +292,20 @@ function findingLine(f: Finding): string {
  * constraints, direction and the smaller-scope rule included, and the item
  * is judged against its own share of it.
  */
-export function reviewPrompt(context: ReviewContext): string {
+export function reviewPrompt(
+  context: ReviewContext,
+  scope: Scope = "owned",
+): string {
   const { item } = context;
   return [
     `# Review work item ${item.id}: ${item.title}`,
     [
       "## Subject",
-      `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item)} Read surrounding code as you need; judge this diff and its tests.`,
+      `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item, scope)} Read surrounding code as you need; judge this diff and its tests.`,
       context.diff.trim() ? fenced(context.diff, "diff") : "The diff is empty.",
     ].join("\n\n"),
-    yardstick(context.spec, item, context.plan),
+    ...(scope === "phase" ? [phaseFixLocation] : []),
+    yardstick(context.spec, item, context.plan, scope),
     [
       "## Check results (evidence)",
       "The controller ran these checks itself, on exactly this staged tree, before this review. They are evidence, not requests. The controller runs the project checks again, and the merge gate, when it integrates the item; that is not this review's concern. Never raise a finding that asks for check output, a CI run or other evidence of process.",
@@ -311,8 +335,12 @@ export function reviewPrompt(context: ReviewContext): string {
 }
 
 /** The repair request: what to resolve, in which files, against which yardstick. */
-export function repairPrompt(context: RepairContext): string {
+export function repairPrompt(
+  context: RepairContext,
+  scope: Scope = "owned",
+): string {
   const { item } = context;
+  const where = scope === "phase" ? "" : " in the owned files";
   const findings = (context.review?.findings ?? []).filter(
     (f) => f.disposition === "open" && fixLocation(f) === "local-code",
   );
@@ -324,13 +352,13 @@ export function repairPrompt(context: RepairContext): string {
       : `Resolve the review findings and failed checks below. The item's changes are staged against parent commit ${context.parent ?? "HEAD"}; \`git diff HEAD\` shows them.`;
   return [
     `# Repair work item ${item.id}: ${item.title}`,
-    ["## Task", task, owned(item)].join("\n\n"),
-    yardstick(context.spec, item, context.plan),
+    ["## Task", task, owned(item, scope)].join("\n\n"),
+    yardstick(context.spec, item, context.plan, scope),
     ...(findings.length
       ? [
           [
             "## Findings to resolve",
-            "Fix each in the owned files, adding the tests a finding says are missing, or decline it with a concrete reason.",
+            `Fix each${where}, adding the tests a finding says are missing, or decline it with a concrete reason.`,
             list(findings.map(findingLine)),
           ].join("\n\n"),
         ]
@@ -339,7 +367,7 @@ export function repairPrompt(context: RepairContext): string {
       ? [
           [
             "## Failed checks",
-            "The controller ran these on the staged tree and they failed. Fix the cause in the owned files; the controller runs every check again on your result.",
+            `The controller ran these on the staged tree and they failed. Fix the cause${where}; the controller runs every check again on your result.`,
             checkLines(context.commands ?? [], failed, 600, 8000),
           ].join("\n\n"),
         ]
@@ -353,5 +381,25 @@ export function repairPrompt(context: RepairContext): string {
           ].join("\n\n"),
         ]
       : []),
+  ].join("\n\n");
+}
+
+/** An objective phase's review request: `reviewPrompt` in the phase's scope. */
+export function phaseReviewPrompt(context: ReviewContext): string {
+  return reviewPrompt(context, "phase");
+}
+/** An objective phase's repair request: `repairPrompt` in the phase's scope. */
+export function phaseRepairPrompt(context: RepairContext): string {
+  return repairPrompt(context, "phase");
+}
+/**
+ * An objective phase's implement request: the phase's scope, then the agent
+ * view of its context, as a run's implementer gets it.
+ */
+export function phaseImplementPrompt(context: { item: Item }): string {
+  return [
+    `# Implement phase ${context.item.id}: ${context.item.title}`,
+    `## Scope\n\n${owned(context.item, "phase")}`,
+    JSON.stringify({ context: agentContext(context) }),
   ].join("\n\n");
 }

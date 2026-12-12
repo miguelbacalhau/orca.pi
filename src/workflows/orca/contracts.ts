@@ -441,6 +441,24 @@ export function reviewEscalations(review: Review): Finding[] {
   );
 }
 /**
+ * A review as an objective phase's loop judges it. A phase owns no files
+ * exclusively, so whatever its change can fix is its own to fix, wherever it
+ * lies: a finding the reviewer placed in the plan or the spec is repaired in
+ * the phase like any other, and never stops it for an amendment no repair can
+ * make. A finding routed to `another-item` (code the change did not touch, or
+ * work the phase does not ask for) is a follow-up: it never gates and never
+ * reaches the repair. The recorded review keeps every finding as returned.
+ */
+export function phaseReview(review: Review): Review {
+  return {
+    findings: review.findings.flatMap((f) =>
+      fixLocation(f) === "another-item"
+        ? []
+        : [{ ...f, fixLocation: "local-code" as const }],
+    ),
+  };
+}
+/**
  * The blocking findings `review` repeats from `previous` once a repair left
  * the reviewed tree unchanged: same ID, blocking both times, and not newly
  * justified. Only a rebuttal of the repair's decline justifies a repeat; the

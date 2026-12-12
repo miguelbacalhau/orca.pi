@@ -19,6 +19,7 @@ import {
   type Finding,
   fixLocation,
   type Item,
+  phaseReview,
   type Review,
   recordedReviewSchema,
   repairSchema,
@@ -34,6 +35,8 @@ import {
 import type { PlannedItem } from "./planning.ts";
 import {
   agentCheck,
+  phaseRepairPrompt,
+  phaseReviewPrompt,
   type RepairContext,
   type ReviewContext,
   repairPrompt,
@@ -370,6 +373,10 @@ export async function reviewAndCommit(
   const directory = runtime.manifest.directory;
   const repairRounds = runtime.manifest.options.repairRounds;
   const owned = policy?.unowned ? undefined : item.files;
+  // An unowned item is an objective phase: its prompts say so, and its
+  // reviews are judged as `phaseReview` says.
+  const judge = (review: Review): Review =>
+    policy?.unowned ? phaseReview(review) : review;
   let previous: Review = { findings: [] };
   let declines: Decline[] = [];
   let message = change.message;
@@ -466,8 +473,8 @@ export async function reviewAndCommit(
   let polished = reviews.some(
     (r) =>
       r.round < (saved?.round ?? 0) &&
-      !reviewBlocks(r) &&
-      reviewOpen(r).length > 0 &&
+      !reviewBlocks(judge(r)) &&
+      reviewOpen(judge(r)).length > 0 &&
       r.checks.every((c) => c.ok),
   );
   const commands = reviewChecks(item, runtime.manifest.options.checks);
@@ -559,7 +566,7 @@ export async function reviewAndCommit(
               diff,
             } satisfies ReviewContext,
             reviewSchema,
-            { compose: reviewPrompt },
+            { compose: policy?.unowned ? phaseReviewPrompt : reviewPrompt },
           ),
         );
     if (!recorded) {
@@ -581,7 +588,8 @@ export async function reviewAndCommit(
       });
     }
     let stop: (StopPoint & { error: string }) | undefined;
-    const escalated = reviewEscalations(review);
+    const judged = judge(review);
+    const escalated = reviewEscalations(judged);
     if (escalated.length)
       stop = {
         id: `round-${round}`,
@@ -592,7 +600,7 @@ export async function reviewAndCommit(
         error: `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
       };
     else if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
-      const repeated = repeatedFindings(previous, review, declines);
+      const repeated = repeatedFindings(previous, judged, declines);
       const failing = checks.filter(
         (c) => !c.ok && prior?.checks.some((p) => p.id === c.id && !p.ok),
       );
@@ -610,15 +618,15 @@ export async function reviewAndCommit(
           error: `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${what}`,
         };
     }
-    const blocked = reviewBlocks(review) || !checks.every((c) => c.ok);
+    const blocked = reviewBlocks(judged) || !checks.every((c) => c.ok);
     const polish =
       !blocked &&
       !polished &&
-      reviewOpen(review).length > 0 &&
+      reviewOpen(judged).length > 0 &&
       round < repairRounds;
     if (!stop && blocked && round >= repairRounds) {
       const failed = checks.filter((c) => !c.ok).map((c) => `check ${c.id}`);
-      const open = review.findings.filter(blockingFinding);
+      const open = judged.findings.filter(blockingFinding);
       stop = {
         id: `round-${round}`,
         round,
@@ -630,7 +638,7 @@ export async function reviewAndCommit(
     }
     // What the next repair is handed: an amendment the user sends back to
     // repair is fixed locally, and findings the user declined are not its.
-    let repairable = review;
+    let repairable = judged;
     let skipRepair = false;
     if (stop) {
       const ruling = await rule(stop);
@@ -657,7 +665,7 @@ export async function reviewAndCommit(
         stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
       );
       repairable = {
-        findings: review.findings
+        findings: judged.findings
           .filter((f) => !declined.has(f.id))
           .map((f) =>
             escalatedIds.has(f.id)
@@ -711,7 +719,10 @@ export async function reviewAndCommit(
         checks,
       } satisfies RepairContext,
       policy?.repairSchema ?? repairSchema,
-      { compose: repairPrompt, mutating: true },
+      {
+        compose: policy?.unowned ? phaseRepairPrompt : repairPrompt,
+        mutating: true,
+      },
     )) as Static<typeof repairSchema>;
     policy?.repaired?.(repair, round + 1);
     if (repair.blockers.length) {

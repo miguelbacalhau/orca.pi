@@ -79,6 +79,7 @@ import {
   type StopPoint,
 } from "./pipeline.ts";
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
+import { phaseImplementPrompt } from "./prompts.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import { executorIndicator } from "./status.ts";
@@ -758,7 +759,7 @@ function phaseWorkflow(run: PhaseRun) {
               smallerScope: SMALLER_SCOPE,
             },
             loopChangeSchema,
-            { brief: false, mutating: true },
+            { compose: phaseImplementPrompt, mutating: true },
           );
           recordReadings(repo, key, id, change.readings);
         }
