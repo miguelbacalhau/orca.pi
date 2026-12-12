@@ -5,6 +5,7 @@ import {
   assertDecisions,
   assertInstalledPlan,
   degrade,
+  deliverableLine,
   emptyReport,
   followUpCandidates,
   idNumber,
@@ -16,6 +17,7 @@ import {
   type ReportPhase,
   recordPhase,
   refreshFollowUps,
+  restore,
   type StateFacts,
   takenFollowUps,
   transitionPhase,
@@ -220,6 +222,36 @@ describe("report", () => {
     expect(
       degrade(down, { state: "unverified", phase: "P3", why: "later" }),
     ).toEqual(down);
+  });
+  it("restores only what every reason lets a final acceptance restore", () => {
+    const tip = "c".repeat(40);
+    const carried = {
+      state: "unverified" as const,
+      phase: "P2",
+      why: "check lint red",
+      restorable: true as const,
+    };
+    const permanent = {
+      state: "unverified" as const,
+      phase: "P3",
+      why: "committed anyway",
+    };
+    // The first reason stays; a permanent one after it ends restoring.
+    expect(degrade(carried, { ...carried, phase: "P3" })).toEqual(carried);
+    expect(degrade(carried, permanent)).toEqual({
+      state: "unverified",
+      phase: "P2",
+      why: "check lint red",
+    });
+    expect(degrade(permanent, carried)).toEqual(permanent);
+    expect(restore(carried, tip)).toEqual({
+      state: "verified",
+      restored: { phase: "P2", why: "check lint red", by: tip },
+    });
+    expect(restore(permanent, tip)).toBe(permanent);
+    expect(deliverableLine(restore(carried, tip))).toBe(
+      "verified (was unverified — P2 check lint red; restored by final acceptance on ccccccc)",
+    );
   });
   it("keeps one line per phase, the latest", () => {
     const line: ReportPhase = {

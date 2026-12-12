@@ -19,6 +19,9 @@ import {
   assertDecisions,
   assertInstalledPlan,
   assertObjective,
+  type BaselineEntry,
+  baselineEntrySchema,
+  baselineSchema,
   type Decision,
   decisionsSchema,
   degrade,
@@ -50,6 +53,7 @@ import {
   type Research,
   refreshFollowUps,
   researchSchema,
+  restore,
   transitionPhase,
   validateJournalEvent,
 } from "./objective.ts";
@@ -167,6 +171,13 @@ export function loadPlan(
 export function loadReport(repo: Repository, key: string): ObjectiveReport {
   return readJson(file(repo, key, "report.json"), objectiveReportSchema);
 }
+/** The checks accepted as red at the objective's base: `baseline.json`, or none. */
+export function loadBaseline(repo: Repository, key: string): BaselineEntry[] {
+  const baselineFile = file(repo, key, "baseline.json");
+  return fs.existsSync(baselineFile)
+    ? readJson(baselineFile, baselineSchema).entries
+    : [];
+}
 /** The digest a proposal's `basis` records: of the installed plan, or null. */
 export function planDigest(plan: InstalledPlan | undefined): string | null {
   return plan ? digest(plan) : null;
@@ -226,6 +237,8 @@ export interface ObjectiveRecords {
   /** The pending proposal's number, if any. */
   proposal?: number;
   report: ObjectiveReport;
+  /** The checks accepted as red at the objective's base. */
+  baseline: BaselineEntry[];
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
@@ -236,6 +249,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     ...(plan ? { plan } : {}),
     ...(proposal !== undefined ? { proposal } : {}),
     report: loadReport(repo, key),
+    baseline: loadBaseline(repo, key),
   };
 }
 /** The derived state. `merged` (branch in the trunk) is git's to say. */
@@ -602,6 +616,57 @@ export function saveReport(
   );
   writeJson(file(repo, key, "report.json"), record);
   journal(repo, key, "report", {});
+  renderDocuments(repo, key);
+  return record;
+}
+
+/**
+ * Restores the deliverable after final acceptance passed on `tip`, when
+ * everything it was unverified for is what acceptance checks again
+ * (`restore`); otherwise the report is left as it is.
+ */
+export function restoreDeliverable(
+  repo: Repository,
+  key: string,
+  tip: string,
+): ObjectiveReport {
+  const current = loadReport(repo, key);
+  const deliverable = restore(current.deliverable, tip);
+  if (deliverable === current.deliverable) return current;
+  const record = validate(
+    objectiveReportSchema,
+    { ...current, deliverable },
+    "report",
+  );
+  writeJson(file(repo, key, "report.json"), record);
+  journal(repo, key, "report", {});
+  renderDocuments(repo, key);
+  return record;
+}
+/**
+ * Adds a baseline entry `B<n>`: `check` is red at the objective's base and
+ * no phase's to fix. Entries are only added, by a loop's ruling.
+ */
+export function addBaseline(
+  repo: Repository,
+  key: string,
+  entry: Omit<BaselineEntry, "id">,
+): BaselineEntry {
+  const entries = loadBaseline(repo, key);
+  const record = validate(
+    baselineEntrySchema,
+    { ...entry, id: `B${entries.length + 1}` },
+    "baseline entry",
+  );
+  writeJson(
+    file(repo, key, "baseline.json"),
+    validate(
+      baselineSchema,
+      { version: VERSION, entries: [...entries, record] },
+      "baseline",
+    ),
+  );
+  journal(repo, key, "baseline", { id: record.id, check: record.check });
   renderDocuments(repo, key);
   return record;
 }

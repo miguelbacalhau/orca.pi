@@ -8,6 +8,7 @@ import {
   agentSpec,
   contractViewNote,
   type ReviewContext,
+  redAtBase,
   repairPrompt,
   reviewPrompt,
 } from "../../../src/workflows/orca/prompts.ts";
@@ -173,6 +174,26 @@ describe("review prompt", () => {
       diff: "+```\n+code\n+```\n",
     });
     expect(prompt).toContain("````diff\n+```\n+code\n+```\n\n````");
+  });
+});
+
+describe("red at base", () => {
+  it("reads the checks a repair's summary names, one per line, and nothing looser", () => {
+    expect([
+      ...redAtBase(
+        [
+          "Fixed F1.",
+          "Red at base: lint — gocognit on main.go",
+          "- red at base: `unit-tests`: TestClock flakes",
+          "The suite is red at base: all of it",
+          "Red at base:",
+        ].join("\n"),
+      ),
+    ]).toEqual([
+      ["lint", "gocognit on main.go"],
+      ["unit-tests", "TestClock flakes"],
+    ]);
+    expect(redAtBase("Repaired").size).toBe(0);
   });
 });
 

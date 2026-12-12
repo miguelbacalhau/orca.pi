@@ -498,3 +498,22 @@ export function repeatedFindings(
       !(declined.has(f.id) && f.rebuttal !== undefined),
   );
 }
+
+/**
+ * A red check the user accepted, which gates no round from then on: for the
+ * whole objective, as a baseline entry (`entry`) saying what in it was red
+ * at the objective's base (`description`), or for this item only. The check
+ * is accepted by its id; a review is told what was accepted, and raises
+ * whatever else its output shows as a finding.
+ */
+export const acceptedCheckSchema = Type.Object(
+  {
+    check: Type.String(),
+    scope: Type.Union([Type.Literal("objective"), Type.Literal("phase")]),
+    entry: Type.Optional(Type.String()),
+    description: Type.Optional(Type.String()),
+    reason: Type.String(),
+  },
+  { additionalProperties: false },
+);
+export type AcceptedCheck = Static<typeof acceptedCheckSchema>;

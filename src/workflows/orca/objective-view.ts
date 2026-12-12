@@ -5,11 +5,12 @@ import { probeOwnership } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
 import { executorLabel, phaseMark, renderDigest } from "./documents.ts";
 import { latestAttempt, loopDir } from "./loop.ts";
-import type {
-  Executor,
-  InstalledPlan,
-  ObjectiveState,
-  Phase,
+import {
+  deliverableLine,
+  type Executor,
+  type InstalledPlan,
+  type ObjectiveState,
+  type Phase,
 } from "./objective.ts";
 import { loadRunManifest, objectiveRunIds as runIds } from "./objective-run.ts";
 import { deriveState, listedObjectives } from "./objective-session.ts";
@@ -144,7 +145,7 @@ export interface ObjectiveView {
   branch: string;
   base: string;
   worktree: string;
-  /** `verified`, or `unverified — P3 (<sha>) <why>`. */
+  /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
   deliverable: string;
   planned: boolean;
   phases: PhaseRow[];
@@ -318,7 +319,6 @@ function buildView(
       worktree,
     };
   });
-  const deliverable = report.deliverable;
   return {
     key,
     slug: objective.slug,
@@ -327,10 +327,7 @@ function buildView(
     branch: objective.branch,
     base: `${objective.base.ref} (${objective.base.commit.slice(0, 7)})`,
     worktree: objective.worktree,
-    deliverable:
-      deliverable.state === "verified"
-        ? "verified"
-        : `unverified — ${deliverable.phase}${deliverable.commit ? ` (${deliverable.commit.slice(0, 12)})` : ""} ${deliverable.why}`,
+    deliverable: deliverableLine(report.deliverable, 12),
     planned: plan !== undefined,
     phases,
     open: decisions

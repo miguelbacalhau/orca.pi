@@ -482,6 +482,7 @@ export async function runFixture(
       ],
     }),
     report: emptyReport(),
+    baseline: [],
   };
   const checks = {
     provenance: { derivedAt: new Date().toISOString(), sources: {} },

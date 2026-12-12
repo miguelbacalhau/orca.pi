@@ -9,11 +9,13 @@ import type {
 } from "../../../src/workflows/orca/objective.ts";
 import {
   addAdHocPhase,
+  addBaseline,
   archiveObjective,
   createObjective,
   installPlan,
   journal,
   journalEvents,
+  loadBaseline,
   loadDecisions,
   loadInvestigations,
   loadObjective,
@@ -27,6 +29,7 @@ import {
   objectiveKeys,
   pendingProposal,
   provisioningOutcome,
+  restoreDeliverable,
   saveDecision,
   saveInvestigation,
   saveProposal,
@@ -400,6 +403,71 @@ describe("objective storage", () => {
     expect(read(r, "report.md")).toContain(
       "Deliverable `feature/two-files`: unverified — P1 (bbbbbbb) committed anyway",
     );
+  });
+  it("restores a deliverable lowered only by what final acceptance checks again", () => {
+    const r = discussed();
+    const carried = {
+      state: "unverified" as const,
+      phase: "P1",
+      commit: SHA,
+      why: "committed with check lint red, accepted for the phase",
+      restorable: true as const,
+    };
+    saveReport(r, KEY, { ...loadReport(r, KEY), deliverable: carried });
+    // A report saved as verified never restores it; only the named operation.
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      deliverable: { state: "verified" },
+    });
+    expect(loadReport(r, KEY).deliverable).toEqual(carried);
+    const tip = "c".repeat(40);
+    expect(restoreDeliverable(r, KEY, tip).deliverable).toEqual({
+      state: "verified",
+      restored: { phase: "P1", commit: SHA, why: carried.why, by: tip },
+    });
+    expect(read(r, "report.md")).toContain(
+      "Deliverable `feature/two-files`: verified (was unverified — P1 (bbbbbbb) committed with check lint red, accepted for the phase; restored by final acceptance on ccccccc)",
+    );
+    // A permanent reason on top of a restorable one stays for good.
+    saveReport(r, KEY, { ...loadReport(r, KEY), deliverable: carried });
+    saveReport(r, KEY, {
+      ...loadReport(r, KEY),
+      deliverable: {
+        state: "unverified",
+        phase: "P2",
+        why: "committed anyway",
+      },
+    });
+    const { restorable: _restorable, ...permanent } = carried;
+    expect(restoreDeliverable(r, KEY, tip).deliverable).toEqual(permanent);
+  });
+  it("adds baseline entries, numbered and never reused, journaled and rendered", () => {
+    const r = discussed();
+    expect(loadBaseline(r, KEY)).toEqual([]);
+    expect(read(r, "report.md")).not.toContain("Known red at base");
+    const entry = {
+      check: "lint",
+      description: "gocognit on main.go",
+      reason: "Red before the objective started",
+      source: "P1 round 1 (check)",
+    };
+    expect(addBaseline(r, KEY, entry)).toEqual({ id: "B1", ...entry });
+    expect(addBaseline(r, KEY, { ...entry, check: "test" }).id).toBe("B2");
+    expect(loadRecords(r, KEY).baseline.map((b) => [b.id, b.check])).toEqual([
+      ["B1", "lint"],
+      ["B2", "test"],
+    ]);
+    expect(journalEvents(r, KEY).at(-1)).toMatchObject({
+      type: "baseline",
+      data: { id: "B2", check: "test" },
+    });
+    expect(read(r, "report.md")).toContain(
+      "## Known red at base\n\n- B1 `lint`: gocognit on main.go — Red before the objective started (P1 round 1 (check))",
+    );
+    expect(() => addBaseline(r, KEY, { ...entry, description: "" })).toThrow(
+      "Invalid baseline entry",
+    );
+    expect(loadBaseline(r, KEY)).toHaveLength(2);
   });
   it("archives and restores, journaling both", () => {
     const r = discussed();

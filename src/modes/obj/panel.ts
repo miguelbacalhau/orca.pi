@@ -531,7 +531,7 @@ function objectiveHeader(
   );
   if (shown.planned)
     rows.push(
-      `${theme.fg("muted", "deliverable")} ${theme.fg(shown.deliverable === "verified" ? "success" : "warning", shown.deliverable)}`,
+      `${theme.fg("muted", "deliverable")} ${theme.fg(shown.deliverable.startsWith("verified") ? "success" : "warning", shown.deliverable)}`,
     );
   const executor = shown.executor;
   if (executor !== undefined)

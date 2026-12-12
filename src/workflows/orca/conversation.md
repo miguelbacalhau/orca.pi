@@ -50,8 +50,14 @@ changed.
   disputed finding, a check failing again, repair rounds spent, a fix that belongs in
   the plan) the user rules in a pick: one more repair round, decline the finding with
   a reason (which settles it: it never gates again and the reviewer is told not to
-  raise it), commit anyway (the deliverable becomes unverified), or block (an open
-  decision is written and the loop stops). Every ruling is recorded as a decision.
+  raise it), accept a failing check as known red at the base for the whole objective
+  (offered when the repair reports it fails the same way without the phase's change:
+  it becomes a baseline entry `B<n>`, no later phase asks about it, and the
+  deliverable stays verified), carry on with the failing checks red for this phase
+  only (the deliverable is unverified until a final acceptance passes), commit anyway
+  (the deliverable becomes unverified for good; not offered where only a check fails
+  again), or block (an open decision is written and the loop stops). Every ruling is
+  recorded as a decision.
   A commit hook that fails goes back to a repair with its output and a fresh review
   before the next commit; a commit whose hook rewrote files is undone, changes kept,
   and reviewed again; a second refused commit is the user's to continue or block.

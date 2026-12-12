@@ -12,6 +12,8 @@ import {
   integrate,
 } from "../../core/integration/api.ts";
 import {
+  type AcceptedCheck,
+  acceptedCheckSchema,
   type Command,
   changeSchema,
   type Decline,
@@ -36,6 +38,7 @@ import {
 import type { PlannedItem } from "./planning.ts";
 import {
   agentCheck,
+  type CheckResult,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type RepairContext,
@@ -373,17 +376,31 @@ export interface StopPoint {
 /**
  * The user's ruling at a stop point: one more repair round, declining
  * findings (which settles them: they never gate again, never reach a repair,
- * and the next reviews are told they are closed), or committing the tree as
- * it stands. Blocking is the policy's: its `rule` throws instead.
+ * and the next reviews are told they are closed), accepting failing checks
+ * (which stop gating; the round commits if nothing else blocks it, and is
+ * repaired otherwise), or committing the tree as it stands. Blocking is the
+ * policy's: its `rule` throws instead.
  */
 export type Ruling =
   | { kind: "continue" }
   | { kind: "decline"; declines: Decline[] }
+  | { kind: "accept"; accepted: AcceptedCheck[] }
   | { kind: "commit" };
 /** How a caller other than the run settles the review loop's stop points. */
 export interface ReviewPolicy {
-  /** Rules on a stop point; throws to end the item another way. */
-  rule(stop: StopPoint): Promise<Ruling>;
+  /**
+   * Rules on a stop point; throws to end the item another way. `failing`
+   * are the round's failed checks nothing accepts yet: what an `accept`
+   * ruling may name. It is not part of the stop, whose journaled shape a
+   * resumed ruling replays against.
+   */
+  rule(stop: StopPoint, failing: readonly CheckResult[]): Promise<Ruling>;
+  /**
+   * The checks accepted outside this item's own rulings: the objective's
+   * baseline. An entry one of this item's rulings recorded counts from the
+   * round after that ruling, as the journal says, not from here.
+   */
+  accepted?(): AcceptedCheck[];
   /** Stage every change of the checkout, not only the item's files. */
   unowned?: boolean;
   /** The repair stage's output schema: a superset of `repairSchema`. */
@@ -412,6 +429,7 @@ const rulingEventSchema = Type.Object({
   kind: Type.String(),
   ruling: Type.String(),
   declines: Type.Optional(Type.Array(declineSchema)),
+  accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
 });
 /** A loop phase's refused commit, as journaled: `attempt` counts from 0. */
 const refusedEventSchema = Type.Object({
@@ -461,6 +479,11 @@ const blockingFinding = (f: Finding): boolean =>
  * instead, and the rounds are bounded by its rulings rather than by
  * `repairRounds`: a ruling may continue past them.
  *
+ * With a `policy`, a failing check gates only until it is accepted: by the
+ * policy (`accepted`, an objective's baseline) or by an `accept` ruling at a
+ * stop point, which the round's failing checks are offered to. An accepted
+ * check is never repaired, and the reviews are told what was accepted.
+ *
  * With a `policy`, a commit that does not stand goes back into the rounds
  * rather than ending the item. A hook's refusal reaches a repair as a failed
  * check with its output, and a fresh review follows before the next commit;
@@ -503,6 +526,23 @@ export async function reviewAndCommit(
     const open = unsettledReview(review, userDeclines(round));
     return policy?.unowned ? phaseReview(open) : open;
   };
+  /**
+   * The red checks that do not gate `round`, by check id: the policy's, and
+   * those this item's rulings accepted before it. A ruling's own acceptance
+   * is in force from the next round, so a resumed round judges as it did.
+   */
+  const acceptedAt = (round: number): Map<string, AcceptedCheck> => {
+    const own = new Set(
+      ruled.flatMap((r) => (r.accepted ?? []).map((a) => a.entry)),
+    );
+    const all = new Map<string, AcceptedCheck>();
+    for (const a of policy?.accepted?.() ?? [])
+      if (!a.entry || !own.has(a.entry)) all.set(a.check, a);
+    for (const r of ruled)
+      if (r.round < round)
+        for (const a of r.accepted ?? []) all.set(a.check, a);
+    return all;
+  };
   let previous: Review = { findings: [] };
   let declines: Decline[] = [];
   let message = change.message;
@@ -536,10 +576,13 @@ export async function reviewAndCommit(
     // A refusal is journaled where the rounds below ask for this commit again.
     if (typeof outcome === "string") return outcome;
   }
-  const rule = async (stop: StopPoint & { error: string }): Promise<Ruling> => {
+  const rule = async (
+    stop: StopPoint & { error: string },
+    failing: readonly CheckResult[] = [],
+  ): Promise<Ruling> => {
     const { error, ...point } = stop;
     if (!policy) throw new ItemStopped(error, point);
-    const ruling = await policy.rule(point);
+    const ruling = await policy.rule(point, failing);
     if (!ruled.some((r) => r.stop === stop.id)) {
       const data = {
         key,
@@ -548,6 +591,7 @@ export async function reviewAndCommit(
         kind: stop.kind,
         ruling: ruling.kind,
         ...(ruling.kind === "decline" ? { declines: ruling.declines } : {}),
+        ...(ruling.kind === "accept" ? { accepted: ruling.accepted } : {}),
       };
       event(directory, "ruling", data);
       ruled.push(data);
@@ -703,7 +747,7 @@ export async function reviewAndCommit(
       r.round < (saved?.round ?? 0) &&
       !reviewBlocks(judge(r, r.round)) &&
       reviewOpen(judge(r, r.round)).length > 0 &&
-      r.checks.every((c) => c.ok),
+      r.checks.every((c) => c.ok || acceptedAt(r.round + 1).has(c.id)),
   );
   for (
     let round = saved?.round ?? 0;
@@ -776,6 +820,12 @@ export async function reviewAndCommit(
       decline,
       finding: raised.get(decline.finding),
     }));
+    // Likewise the red checks the user accepted: they gate nothing, and the
+    // prompts say what was accepted.
+    const waived = acceptedAt(round);
+    const red = (over: ReadonlyMap<string, AcceptedCheck>) =>
+      checks.filter((c) => !c.ok && !over.has(c.id));
+    let failing = red(waived);
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = recorded
@@ -802,7 +852,7 @@ export async function reviewAndCommit(
             {
               compose: (context) =>
                 policy?.unowned
-                  ? phaseReviewPrompt(context, settled)
+                  ? phaseReviewPrompt(context, settled, [...waived.values()])
                   : reviewPrompt(context, "owned", settled),
             },
           ),
@@ -840,14 +890,14 @@ export async function reviewAndCommit(
       };
     else if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
       const repeated = repeatedFindings(previous, judged, declines);
-      const failing = checks.filter(
-        (c) => !c.ok && prior?.checks.some((p) => p.id === c.id && !p.ok),
+      const again = failing.filter((c) =>
+        prior?.checks.some((p) => p.id === c.id && !p.ok),
       );
       const what = [
         ...repeated.map((f) => `the review repeated ${summary(f)}`),
-        ...failing.map((c) => `check ${c.id} failed again`),
+        ...again.map((c) => `check ${c.id} failed again`),
       ].join("; ");
-      if (repeated.length || failing.length)
+      if (repeated.length || again.length)
         stop = {
           id: `round-${round}`,
           round,
@@ -857,14 +907,20 @@ export async function reviewAndCommit(
           error: `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${what}`,
         };
     }
-    const blocked = reviewBlocks(judged) || !checks.every((c) => c.ok);
-    const polish =
-      !blocked &&
-      !polished &&
-      reviewOpen(judged).length > 0 &&
-      round < repairRounds;
+    const gate = () => {
+      const blocked = reviewBlocks(judged) || failing.length > 0;
+      return {
+        blocked,
+        polish:
+          !blocked &&
+          !polished &&
+          reviewOpen(judged).length > 0 &&
+          round < repairRounds,
+      };
+    };
+    let { blocked, polish } = gate();
     if (!stop && blocked && round >= repairRounds) {
-      const failed = checks.filter((c) => !c.ok).map((c) => `check ${c.id}`);
+      const failed = failing.map((c) => `check ${c.id}`);
       const open = judged.findings.filter(blockingFinding);
       stop = {
         id: `round-${round}`,
@@ -879,8 +935,17 @@ export async function reviewAndCommit(
     // repair is fixed locally, and findings the user declined are not its.
     let repairable = judged;
     let skipRepair = false;
-    const ruling = stop ? await rule(stop) : undefined;
-    if (ruling?.kind === "commit" || (!stop && !blocked && !polish)) {
+    const ruling = stop ? await rule(stop, failing) : undefined;
+    // Accepted checks stop gating at once: the round commits its reviewed
+    // tree when nothing else blocks it.
+    if (ruling?.kind === "accept") {
+      failing = red(acceptedAt(round + 1));
+      ({ blocked, polish } = gate());
+    }
+    if (
+      ruling?.kind === "commit" ||
+      ((!stop || ruling?.kind === "accept") && !blocked && !polish)
+    ) {
       const text = message;
       const outcome = await commit(`round-${round}`, () => ({
         tree: snapshot.tree,
@@ -913,7 +978,7 @@ export async function reviewAndCommit(
       // review, which weighs it over the same tree.
       skipRepair =
         ruling.kind === "decline" &&
-        checks.every((c) => c.ok) &&
+        failing.length === 0 &&
         !repairable.findings.some(blockingFinding) &&
         reviewOpen(repairable).length === 0;
     }
@@ -939,7 +1004,10 @@ export async function reviewAndCommit(
       } satisfies RepairContext,
       policy?.repairSchema ?? repairSchema,
       {
-        compose: policy?.unowned ? phaseRepairPrompt : repairPrompt,
+        compose: policy?.unowned
+          ? (context: RepairContext) =>
+              phaseRepairPrompt(context, [...acceptedAt(round + 1).values()])
+          : repairPrompt,
         mutating: true,
       },
     )) as Static<typeof repairSchema>;

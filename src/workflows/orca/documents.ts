@@ -1,7 +1,9 @@
 import { formatUsage } from "../../core/subagents/api.ts";
 import type { Command } from "./contracts.ts";
 import {
+  type BaselineEntry,
   type Decision,
+  deliverableLine,
   type Executor,
   type InstalledPlan,
   type Objective,
@@ -9,6 +11,7 @@ import {
   type ObjectiveState,
   type Phase,
   type PlanDraft,
+  type ReportPhase,
   takenFollowUps,
 } from "./objective.ts";
 
@@ -160,23 +163,27 @@ export interface ReportSources {
   objective: Objective;
   decisions: readonly Decision[];
   plan?: InstalledPlan;
+  /** The checks accepted as red at the objective's base. */
+  baseline?: readonly BaselineEntry[];
+}
+/** A check's mark in a phase line: `lint ✓`, `test ✕`, and why a red one was let through. */
+function checkMark(check: ReportPhase["checks"][number]): string {
+  if (check.passed) return `${check.id} ✓`;
+  if (check.known) return `${check.id} ✕ (known red at base: ${check.known})`;
+  return `${check.id} ✕${check.accepted ? " (accepted for this phase)" : ""}`;
 }
 export function renderReport(
   report: ObjectiveReport,
-  { objective, decisions, plan }: ReportSources,
+  { objective, decisions, plan, baseline = [] }: ReportSources,
 ): string {
-  const d = report.deliverable;
-  const deliverable =
-    d.state === "verified"
-      ? "verified"
-      : `unverified — ${d.phase}${d.commit ? ` (${short(d.commit)})` : ""} ${d.why}`;
+  const deliverable = deliverableLine(report.deliverable);
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
     return [
       `### ${p.id}${title.has(p.id) ? ` ${title.get(p.id)}` : ""} (${executorLabel(p.executor)})${p.commit ? ` ${short(p.commit)}` : ""}`,
       `Decisions: ${p.decisions.join(", ") || "none"}`,
       `Review rounds: ${p.rounds} · repairs: ${p.repairs}`,
-      `Checks: ${p.checks.map((c) => `${c.id} ${c.passed ? "✓" : "✕"}`).join(", ") || "none recorded"}`,
+      `Checks: ${p.checks.map(checkMark).join(", ") || "none recorded"}`,
       `Declines:\n${list(
         p.declines.map((x) => `${x.finding}: ${x.reason}`),
         "None.",
@@ -209,6 +216,19 @@ export function renderReport(
     `Deliverable \`${objective.branch}\`: ${deliverable}\n`,
     section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
     section("Blocked", list(blocked)),
+    ...(baseline.length
+      ? [
+          section(
+            "Known red at base",
+            list(
+              baseline.map(
+                (b) =>
+                  `${b.id} \`${b.check}\`: ${b.description} — ${b.reason} (${b.source})`,
+              ),
+            ),
+          ),
+        ]
+      : []),
     section(
       "Follow-ups",
       `${list(open.map((f) => `${f.id}: ${f.text} (${f.source})`))}${

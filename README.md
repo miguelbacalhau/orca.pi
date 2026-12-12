@@ -277,8 +277,18 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     - one more repair round
     - decline the finding with a reason, which settles it: it never gates again, no repair is
       handed it, and the reviews that follow are told it is closed
-    - commit anyway, which makes the deliverable unverified
+    - accept a failing check as known red at the base, for the whole objective. It is offered
+      when the repair reports that the check fails the same way without the phase's change. The
+      check goes into the objective's baseline (`B1`, `B2`, …) with what in it is red and your
+      reason, no later phase is asked about it, and the deliverable stays verified.
+    - carry on with the failing checks red, for this phase only. The deliverable is unverified
+      until a final acceptance passes.
+    - commit anyway, which makes the deliverable unverified for good. It is not offered where
+      only a check fails again: carrying on commits the same reviewed tree.
     - block: an open decision is written, the phase is `blocked`, and the loop stops
+  - An accepted check stops gating at once: the round commits its reviewed tree when nothing
+    else blocks it. The review is told what was accepted and raises anything else the check's
+    output shows as a finding; a repair is told to leave it red.
   - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
   - A commit that does not stand goes back into the rounds; the loop never bypasses a hook.
     - A commit hook that fails reaches a repair as a failed check with its output, and a fresh
@@ -429,7 +439,7 @@ Both executors run the same pipeline for each phase:
 The controller owns the gates:
 
 - Only critical or high findings and failing checks block. A failing check reaches repair with
-  its output.
+  its output. In the loop, a check you accepted at a ruling no longer blocks.
 - A repair may decline a finding with its reason, which the next review weighs. A finding you
   decline at a loop's ruling is settled instead.
 - A blocking finding whose fix belongs in the plan or in another phase stops the phase rather
@@ -450,7 +460,10 @@ In a run, phases are planned in readiness waves:
 
 Final acceptance runs only when the executor leaves every phase done. It runs the `verify` row,
 every `final` check, and the plan's final acceptance. A failure makes the deliverable
-unverified; it never discards it.
+unverified; it never discards it. The loop's final acceptance passes over a red check in the
+objective's baseline or accepted for a phase, and tells the verifier which. When it passes, it
+restores a deliverable that was unverified only for such a check or for an earlier failed final
+acceptance.
 
 ### Report and delivery
 
@@ -458,7 +471,11 @@ Each objective keeps `report.md`. It is rewritten when a phase is done or blocke
 drains. It gives:
 
 - the deliverable `feature/<slug>`, marked `verified` or `unverified — P3 (<sha>) <why>`. The
-  mark only ever goes down, after a commit anyway or a failed final acceptance.
+  mark goes down after a commit anyway, a check carried red through a phase, or a failed final
+  acceptance. Only a passing loop final acceptance brings it back, and never after a commit
+  anyway; a restored mark keeps what it was unverified for.
+- the baseline, when it has entries: each check accepted as known red at the base, with what
+  in it is red, your reason and the ruling that accepted it
 - per phase: the executor (`loop` or `run R<n>`), commit, decisions, review rounds, repairs,
   declines, unresolved findings, checks and usage
 - what is blocked, and on which decision

@@ -118,7 +118,8 @@ objective and are named `obj_*`. Where things live:
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
   gate's rules, pure), `documents.ts` (the Markdown, pure), `objective-store.ts` (the only
   writer of `.orca/pi/objectives/<key>/`: every write validates, journals, and re-renders the
-  documents). Derived state is computed, never stored.
+  documents). Derived state is computed, never stored. `baseline.json` holds the checks a loop
+  ruling accepted as red at the objective's base; entries are only added.
 - Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
   `conversation.md`, the instructions every context message carries; it names only tools that
   `index.ts` registers.

@@ -28,6 +28,7 @@ export const requirementId = numbered("R");
 export const constraintId = numbered("C");
 export const decisionId = numbered("D");
 export const followUpId = numbered("F");
+export const baselineId = numbered("B");
 
 export const slugSchema = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,39}$" });
 /** `<YYYYMMDD-HHMMSS>-<slug>`, UTC. */
@@ -293,7 +294,14 @@ export const reportPhaseSchema = Type.Object(
     unresolved: recordedReviewSchema.properties.findings,
     checks: Type.Array(
       Type.Object(
-        { id: identifier, passed: Type.Boolean() },
+        {
+          id: identifier,
+          passed: Type.Boolean(),
+          /** Red, and the baseline entry that accepts it as red at the base. */
+          known: Type.Optional(baselineId),
+          /** Red, and accepted by the user for this phase only. */
+          accepted: Type.Optional(Type.Boolean()),
+        },
         { additionalProperties: false },
       ),
     ),
@@ -302,22 +310,61 @@ export const reportPhaseSchema = Type.Object(
   { additionalProperties: false },
 );
 export type ReportPhase = Static<typeof reportPhaseSchema>;
+const unverification = {
+  phase: phaseId,
+  commit: Type.Optional(sha),
+  why: text,
+};
 export const deliverableSchema = Type.Union([
   Type.Object(
-    { state: Type.Literal("verified") },
+    {
+      state: Type.Literal("verified"),
+      /** What it was unverified for, and the tip whose final acceptance restored it. */
+      restored: Type.Optional(
+        Type.Object(
+          { ...unverification, by: sha },
+          { additionalProperties: false },
+        ),
+      ),
+    },
     { additionalProperties: false },
   ),
   Type.Object(
     {
       state: Type.Literal("unverified"),
-      phase: phaseId,
-      commit: Type.Optional(sha),
-      why: text,
+      ...unverification,
+      /**
+       * Every reason so far is one final acceptance checks again: a check
+       * accepted red for a phase, or a failed final acceptance. Absent once
+       * any reason is permanent (a commit anyway), and in older records.
+       */
+      restorable: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
 ]);
 export type Deliverable = Static<typeof deliverableSchema>;
+/**
+ * `baseline.json`'s entry `B<n>`: a check the user accepted as already red
+ * at the objective's base, for the whole objective. `description` says what
+ * in it is red, in stable terms; `source` names the ruling that accepted it.
+ */
+export const baselineEntrySchema = Type.Object(
+  {
+    id: baselineId,
+    check: identifier,
+    description: text,
+    reason: text,
+    source: text,
+  },
+  { additionalProperties: false },
+);
+export type BaselineEntry = Static<typeof baselineEntrySchema>;
+/** `baseline.json`: entries are only ever added, so ids are never reused. */
+export const baselineSchema = Type.Object(
+  { version: Type.Literal(VERSION), entries: Type.Array(baselineEntrySchema) },
+  { additionalProperties: false },
+);
 /**
  * A follow-up `F<n>`: a finding a phase left for later. `source` names the
  * phase and the finding (`P3 finding F-2`) and is what keeps its id stable.
@@ -354,12 +401,39 @@ export function emptyReport(): ObjectiveReport {
     followUps: [],
   };
 }
-/** The deliverable state only goes down: the first unverification is kept. */
+/**
+ * The deliverable state goes down and keeps its first unverification; a
+ * later reason that is not restorable makes it permanent. Only `restore`
+ * brings it back.
+ */
 export function degrade(
   deliverable: Deliverable,
   next: Deliverable,
 ): Deliverable {
-  return deliverable.state === "unverified" ? deliverable : next;
+  if (deliverable.state !== "unverified") return next;
+  if (next.state !== "unverified" || next.restorable) return deliverable;
+  const { restorable: _restorable, ...permanent } = deliverable;
+  return permanent;
+}
+/**
+ * The deliverable after final acceptance passed on `tip`: verified again
+ * when every reason it was unverified for is one that acceptance re-checks.
+ */
+export function restore(deliverable: Deliverable, tip: string): Deliverable {
+  if (deliverable.state !== "unverified" || !deliverable.restorable)
+    return deliverable;
+  const { state: _state, restorable: _restorable, ...was } = deliverable;
+  return { state: "verified", restored: { ...was, by: tip } };
+}
+/** `verified`, or `unverified — P3 (<sha>) <why>`, with what a restored one was. */
+export function deliverableLine(deliverable: Deliverable, length = 7): string {
+  const was = (d: { phase: string; commit?: string; why: string }) =>
+    `unverified — ${d.phase}${d.commit ? ` (${d.commit.slice(0, length)})` : ""} ${d.why}`;
+  if (deliverable.state === "unverified") return was(deliverable);
+  const restored = deliverable.restored;
+  return restored
+    ? `verified (was ${was(restored)}; restored by final acceptance on ${restored.by.slice(0, length)})`
+    : "verified";
 }
 /**
  * The follow-ups a phase line leaves: findings still open that never block
@@ -517,6 +591,11 @@ export const journalPayloads = {
   "executor-started": executorStarted,
   "executor-stopped": Type.Object(
     { executor: executorSchema, reason: text },
+    { additionalProperties: false },
+  ),
+  /** A check accepted as red at the objective's base: `baseline.json`'s entry. */
+  baseline: Type.Object(
+    { id: baselineId, check: identifier },
     { additionalProperties: false },
   ),
   /** The loop's final acceptance on `commit`, once the last phase was done. */

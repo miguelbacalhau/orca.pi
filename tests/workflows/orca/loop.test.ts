@@ -160,7 +160,7 @@ const CHECKS = {
 
 async function setup(
   agent: StageRunner,
-  options: { checks?: boolean; plan?: boolean } = {},
+  options: { checks?: boolean; plan?: boolean; lint?: string } = {},
 ) {
   const f = await fixture();
   cleanups.push(f.bare.cleanup);
@@ -191,7 +191,15 @@ async function setup(
   }
   if (options.checks !== false) {
     fs.mkdirSync(path.dirname(checksFile(f.repo.root)), { recursive: true });
-    fs.writeFileSync(checksFile(f.repo.root), JSON.stringify(CHECKS));
+    fs.writeFileSync(
+      checksFile(f.repo.root),
+      JSON.stringify({
+        ...CHECKS,
+        checks: CHECKS.checks.map((c) =>
+          c.id === "lint" && options.lint ? { ...c, run: options.lint } : c,
+        ),
+      }),
+    );
   }
   const executor = new LoopExecutor(f.pi, {
     agent,
@@ -322,6 +330,45 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
+    // Failing checks may be accepted: as red at the base when the repair
+    // said so, or for the phase. Where only a check fails again, carrying
+    // on stands in for committing anyway.
+    const check = {
+      id: "round-2",
+      round: 2,
+      kind: "check" as const,
+      reason: "r",
+      findings: [],
+    };
+    expect(
+      rulingChoices(check, {
+        failing: ["lint", "test"],
+        atBase: [{ check: "lint", description: "gocognit on main.go" }],
+      }),
+    ).toEqual([
+      { label: "Continue: one more repair round" },
+      {
+        label: "Accept it as known red at the base, for the whole objective",
+        description: "lint: gocognit on main.go",
+      },
+      {
+        label:
+          "Carry on with it red, this phase only (unverified until final acceptance passes)",
+        description: "lint, test",
+      },
+      { label: "Block: open a decision and stop the loop" },
+    ]);
+    expect(
+      rulingChoices(
+        { ...check, kind: "limit", findings: [high()] },
+        { failing: ["lint"], atBase: [] },
+      ).map((c) => c.label),
+    ).toEqual([
+      "Continue: one more repair round",
+      "Decline a finding, with a reason",
+      "Carry on with it red, this phase only (unverified until final acceptance passes)",
       "Commit anyway (the deliverable becomes unverified)",
       "Block: open a decision and stop the loop",
     ]);
@@ -863,6 +910,268 @@ describe("LoopExecutor", () => {
     ).toBe("Commit anyway; the deliverable is unverified");
   });
 
+  /** A repair that changes nothing and answers with `summary`. */
+  const idleRepair = (summary: string) => (request: AgentRequest) =>
+    request.stage === "repair"
+      ? {
+          message: "feat: unchanged",
+          summary,
+          blockers: [],
+          declines: [],
+          readings: [],
+        }
+      : undefined;
+  const AT_BASE =
+    "Nothing to repair.\nRed at base: lint — exits 1 on every tree, this one's parent included";
+
+  it("accepts a check the repair found red at the base for the whole objective: no later phase asks, and the deliverable stays verified", async () => {
+    const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
+    const s = await setup(agent, { lint: "false" });
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels.find((l) => l.startsWith("Accept it as known red"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "lint was red before this objective");
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    // One ruling, in P1, once its repair left the check failing again.
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toMatch(
+      /^P1 Create a · round 1: a check fails again\n[\s\S]*The repair says it is red at the base too: lint — exits 1 on every tree, this one's parent included$/,
+    );
+    expect(asked[0].slice(1).map((l) => l.split(" — ")[0])).toEqual(
+      rulingChoices(
+        { id: "round-1", round: 1, kind: "check", reason: "r", findings: [] },
+        { failing: ["lint"], atBase: [{ check: "lint", description: "d" }] },
+      ).map((c) => c.label),
+    );
+    const source = "P1 round 1 (check)";
+    expect(loadRecords(s.repo, s.key).baseline).toEqual([
+      {
+        id: "B1",
+        check: "lint",
+        description: "exits 1 on every tree, this one's parent included",
+        reason: "lint was red before this objective",
+        source,
+      },
+    ]);
+    expect(
+      loadDecisions(s.repo, s.key).find((d) => d.source === source),
+    ).toMatchObject({
+      state: "decided",
+      decision:
+        "Accept check lint as known red at the base (B1): exits 1 on every tree, this one's parent included",
+      why: "lint was red before this objective",
+    });
+    // P1 committed the tree its round reviewed; P2 never repaired or asked.
+    expect(calls("repair", "P1")).toHaveLength(1);
+    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("repair", "P2")).toHaveLength(0);
+    const review = calls("review", "P2")[0];
+    expect(review.prompt).toContain("### lint (`bash -c false`): FAILED");
+    expect(review.prompt).toContain(
+      "## Accepted red checks\n\nThe user accepted these failures: they do not gate this change",
+    );
+    expect(review.prompt).toContain(
+      "- lint: known red at the objective's base (B1): exits 1 on every tree, this one's parent included",
+    );
+    // The journaled context carries no baseline: only the prompt does.
+    expect(contextOf(review)).not.toHaveProperty("accepted");
+    const report = loadReport(s.repo, s.key);
+    expect(report.deliverable).toEqual({ state: "verified" });
+    expect(report.phases.map((p) => p.checks.at(-1))).toEqual([
+      { id: "lint", passed: false, known: "B1" },
+      { id: "lint", passed: false, known: "B1" },
+    ]);
+    expect(
+      fs.readFileSync(
+        path.join(s.repo.storage, "objectives", s.key, "report.md"),
+        "utf8",
+      ),
+    ).toContain("lint ✕ (known red at base: B1)");
+    // Final acceptance passes over it, and tells the verifier why.
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(contextOf(calls("verify")[0]).accepted).toEqual([
+      {
+        check: "lint",
+        why: "known red at the objective's base (B1): exits 1 on every tree, this one's parent included",
+      },
+    ]);
+  });
+
+  it("offers the baseline only when the repair says the check is red at the base; carrying on is per phase and restored by a passing final acceptance", async () => {
+    const { agent, calls } = scripted({ hook: idleRepair("Could not fix it") });
+    const s = await setup(agent, { lint: "false" });
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels.find((l) => l.startsWith("Carry on with it red"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "lint is broken upstream");
+    const first = await run(s, { until: "P1" });
+    expect(first.outcome.done).toEqual(["P1"]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].join("\n")).not.toContain("known red at the base");
+    expect(asked[0].join("\n")).not.toContain("Commit anyway");
+    expect(loadRecords(s.repo, s.key).baseline).toEqual([]);
+    const p1 = s.state("P1");
+    const carried = {
+      state: "unverified",
+      phase: "P1",
+      commit: p1?.commit,
+      why: "committed with check lint red, accepted for the phase",
+      restorable: true,
+    };
+    expect(loadReport(s.repo, s.key).deliverable).toEqual(carried);
+    expect(loadReport(s.repo, s.key).phases[0].checks.at(-1)).toEqual({
+      id: "lint",
+      passed: false,
+      accepted: true,
+    });
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 round 1 (check)",
+      ),
+    ).toMatchObject({
+      decision: "Carry on with check lint red, this phase only",
+      why: "lint is broken upstream",
+    });
+    // The next phase's failure is its own: it is asked about again.
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P2"]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1][0]).toMatch(/^P2 /);
+    expect(calls("repair", "P2")).toHaveLength(1);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    const { restorable: _restorable, state: _state, ...was } = carried;
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+      restored: {
+        ...was,
+        by: git(s.worktree, "rev-parse", "HEAD"),
+      },
+    });
+  });
+
+  it("keeps a commit anyway permanent: a passing final acceptance restores nothing", async () => {
+    const { agent } = scripted({
+      hook: idleRepair("Could not fix it"),
+      review: (key) => (key === "P2" ? [high()] : []),
+    });
+    const s = await setup(agent, { lint: "false" });
+    s.ctx.ui.select = answer((title, labels) =>
+      labels.find((l) =>
+        l.startsWith(title.startsWith("P1") ? "Carry on" : "Commit anyway"),
+      ),
+    );
+    s.ctx.ui.input = vi.fn(async () => "lint is broken upstream");
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    expect(outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "unverified",
+      phase: "P1",
+      commit: s.state("P1")?.commit,
+      why: "committed with check lint red, accepted for the phase",
+    });
+  });
+
+  it("resumes past an accepted baseline from the journal: the ruling replays and the entry is written once", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        // The session ends in P2's review, after P1's ruling and commit.
+        if (
+          request.stage === "review" &&
+          contextOf(request).item?.id === "P2"
+        ) {
+          if (loop) {
+            loop.stop("now");
+            loop = undefined;
+            throw new Error("killed");
+          }
+          return undefined;
+        }
+        return idleRepair(AT_BASE)(request);
+      },
+    });
+    const s = await setup(agent, { lint: "false" });
+    let rulings = 0;
+    s.ctx.ui.select = answer((_title, labels) => {
+      rulings++;
+      return labels.find((l) => l.startsWith("Accept it as known red"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "red before the objective");
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("done");
+    expect(s.state("P2")?.state).toBe("active");
+    const resumed = await run(s);
+    expect(resumed.outcome.done).toEqual(["P2"]);
+    expect(rulings).toBe(1);
+    expect(loadRecords(s.repo, s.key).baseline.map((b) => b.id)).toEqual([
+      "B1",
+    ]);
+    expect(calls("repair")).toHaveLength(1);
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+    });
+  });
+
+  it("resumes a phase stopped after its baseline ruling: the round judges as it did, and the repair is told what was accepted", async () => {
+    let loop: ActiveLoop | undefined;
+    let repairs = 0;
+    const { agent, calls } = scripted({
+      // A finding blocks beside the check, so a repair follows the ruling.
+      review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage !== "repair") return undefined;
+        // The session ends in the repair that follows the ruling.
+        if (++repairs === 2) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return idleRepair(AT_BASE)(request);
+      },
+    });
+    const s = await setup(agent, { lint: "false" });
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels.find((l) => l.startsWith("Accept it as known red"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "red before the objective");
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    // The stop is the one first ruled on, though the baseline now holds
+    // its check: the ruling replays instead of being asked again.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/round 1: a disputed finding/);
+    expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
+    const repair = calls("repair", "P1").at(-1);
+    expect(repair?.prompt).not.toContain("## Failed checks");
+    expect(repair?.prompt).toContain(
+      "## Accepted red checks\n\nThe user accepted these failures. They are not yours to fix",
+    );
+    expect(calls("repair", "P1")[0].prompt).toContain(
+      "say so in your summary on a line of its own: `Red at base: <check id> —",
+    );
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+    });
+  });
+
   /** Installs `script` as the repository's pre-commit hook. */
   const preCommit = (s: Setup, script: string) => {
     const hooks = path.join(
@@ -1145,6 +1454,7 @@ describe("LoopExecutor", () => {
       phase: "P2",
       commit: s.state("P2")?.commit,
       why: "final acceptance failed: R2 unmet",
+      restorable: true,
     });
     expect(
       journalEvents(s.repo, s.key).find((e) => e.type === "final-acceptance")

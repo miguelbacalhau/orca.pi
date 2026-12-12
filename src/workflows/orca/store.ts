@@ -21,6 +21,7 @@ import {
   reserveUnoccupiedTarget,
 } from "../../core/worktree/api.ts";
 import {
+  acceptedCheckSchema,
   type Brief,
   briefSchema,
   declineSchema,
@@ -259,9 +260,12 @@ const payloadSchemas: Record<string, TSchema> = {
     ruling: Type.Union([
       Type.Literal("continue"),
       Type.Literal("decline"),
+      Type.Literal("accept"),
       Type.Literal("commit"),
     ]),
     declines: Type.Optional(Type.Array(declineSchema)),
+    // The red checks an `accept` ruling stops gating on.
+    accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
   }),
   // A loop phase resumed over an interrupted implementation's dirty tree.
   revalidated: Type.Object({ key: string }),

@@ -30,6 +30,8 @@ import {
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import {
+  type AcceptedCheck,
+  acceptedCheckSchema,
   type Command,
   changeSchema,
   type Decline,
@@ -48,6 +50,7 @@ import { objectiveLines, objNotice } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
+  type BaselineEntry,
   type Decision,
   degrade,
   type Executor,
@@ -60,14 +63,17 @@ import {
 import { objectiveBrief, objectiveSpec, phaseItem } from "./objective-spec.ts";
 import {
   addAdHocPhase,
+  addBaseline,
   executorLock,
   journal,
   journalEvents,
+  loadBaseline,
   loadDecisions,
   loadRecords,
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
+  restoreDeliverable,
   saveDecision,
   saveReport,
   updatePhase,
@@ -79,7 +85,11 @@ import {
   type StopPoint,
 } from "./pipeline.ts";
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
-import { phaseImplementPrompt } from "./prompts.ts";
+import {
+  type CheckResult,
+  phaseImplementPrompt,
+  redAtBase,
+} from "./prompts.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import { executorIndicator } from "./status.ts";
@@ -305,9 +315,22 @@ const RULE = {
   continue: "Continue: one more repair round",
   proceed: "Continue: go on to review",
   decline: "Decline a finding, with a reason",
+  baseline: "Accept it as known red at the base, for the whole objective",
+  carry:
+    "Carry on with it red, this phase only (unverified until final acceptance passes)",
   commit: "Commit anyway (the deliverable becomes unverified)",
   block: "Block: open a decision and stop the loop",
 } as const;
+/**
+ * The failing checks a ruling may accept: all of them for the phase, and
+ * for the whole objective those the last repair said fail the same way
+ * without the phase's change, with what it said is red in each.
+ */
+export interface CheckOffer {
+  failing: string[];
+  atBase: Array<{ check: string; description: string }>;
+}
+const NO_CHECKS: CheckOffer = { failing: [], atBase: [] };
 const KINDS: Record<StopPoint["kind"], string> = {
   amendment: "the fix belongs in the plan",
   dispute: "a disputed finding",
@@ -330,14 +353,34 @@ function continueLabel(stop: StopPoint): string {
 }
 /**
  * What a ruling at `stop` may choose: continue, decline one of its
- * findings, commit the tree as it stands (not before anything is built, and
- * not over a refused commit: a hook is never bypassed), or block.
+ * findings, accept its failing checks (as known red at the objective's
+ * base when the repair said they are, or for this phase only), commit the
+ * tree as it stands (not before anything is built, not over a refused
+ * commit, since a hook is never bypassed, and not where only a check fails
+ * again: carrying on with it red commits the same tree, restorably), or
+ * block.
  */
-export function rulingChoices(stop: StopPoint): PickChoice[] {
+export function rulingChoices(
+  stop: StopPoint,
+  offer: CheckOffer = NO_CHECKS,
+): PickChoice[] {
   return [
     { label: continueLabel(stop) },
     ...(stop.findings.length ? [{ label: RULE.decline }] : []),
-    ...(stop.id === "plan" || stop.kind === "commit"
+    ...(offer.atBase.length
+      ? [
+          {
+            label: RULE.baseline,
+            description: offer.atBase
+              .map((b) => `${b.check}: ${b.description}`)
+              .join("; "),
+          },
+        ]
+      : []),
+    ...(offer.failing.length
+      ? [{ label: RULE.carry, description: offer.failing.join(", ") }]
+      : []),
+    ...(stop.id === "plan" || stop.kind === "commit" || stop.kind === "check"
       ? []
       : [{ label: RULE.commit }]),
     { label: RULE.block },
@@ -351,6 +394,11 @@ const rulingAnswerSchema = Type.Union([
     declines: Type.Array(declineSchema),
     decision: text,
   }),
+  Type.Object({
+    kind: Type.Literal("accept"),
+    accepted: Type.Array(acceptedCheckSchema),
+    decision: text,
+  }),
   Type.Object({ kind: Type.Literal("commit"), decision: text }),
   Type.Object({ kind: Type.Literal("block"), decision: text }),
 ]);
@@ -362,12 +410,20 @@ async function askRuling(
   signal: AbortSignal,
   phase: Phase,
   stop: StopPoint,
+  offer: CheckOffer = NO_CHECKS,
 ): Promise<RulingChoice> {
-  const choices = rulingChoices(stop);
+  const choices = rulingChoices(stop, offer);
+  const reasoned = async (title: string, placeholder: string) => {
+    const reason = (await ctx.ui.input(title, placeholder, { signal }))?.trim();
+    signal.throwIfAborted();
+    return reason;
+  };
   for (;;) {
     const choice = await pick(ctx, {
       title: `${phase.id} ${phase.title} · round ${stop.round}: ${KINDS[stop.kind]}`,
-      message: stop.reason,
+      message: offer.atBase.length
+        ? `${stop.reason}\nThe repair says it is red at the base too: ${offer.atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`
+        : stop.reason,
       choices,
       signal,
     });
@@ -379,6 +435,37 @@ async function askRuling(
     if (choice === continueLabel(stop)) return { kind: "continue" };
     if (choice === RULE.commit) return { kind: "commit" };
     if (choice === RULE.block) return { kind: "block" };
+    if (choice === RULE.baseline) {
+      const reason = await reasoned(
+        `Why accept ${offer.atBase.map((b) => b.check).join(", ")} as red at the base? Every later phase passes over it`,
+        "It fails the same way without this objective's changes",
+      );
+      if (!reason) continue;
+      return {
+        kind: "accept",
+        accepted: offer.atBase.map((b) => ({
+          check: b.check,
+          scope: "objective" as const,
+          description: b.description,
+          reason,
+        })),
+      };
+    }
+    if (choice === RULE.carry) {
+      const reason = await reasoned(
+        `Why carry on with ${offer.failing.join(", ")} red in ${phase.id}?`,
+        "Not this phase's to fix",
+      );
+      if (!reason) continue;
+      return {
+        kind: "accept",
+        accepted: offer.failing.map((check) => ({
+          check,
+          scope: "phase" as const,
+          reason,
+        })),
+      };
+    }
     const label = (f: Finding) => `${f.id} (${f.severity}) ${f.location}`;
     const which =
       stop.findings.length === 1
@@ -418,6 +505,7 @@ export function recordRuling(
   phase: string,
   stop: StopPoint,
   choice: RulingChoice,
+  offer: CheckOffer = NO_CHECKS,
 ): Decision {
   const source = rulingSource(phase, stop);
   if (choice.kind === "block")
@@ -434,20 +522,66 @@ export function recordRuling(
       ? continueLabel(stop)
       : choice.kind === "commit"
         ? "Commit anyway; the deliverable is unverified"
-        : choice.declines
-            .map((d) => `Decline ${d.finding}: ${d.reason}`)
-            .join("; ");
+        : choice.kind === "accept"
+          ? choice.accepted.map(acceptance).join("; ")
+          : choice.declines
+              .map((d) => `Decline ${d.finding}: ${d.reason}`)
+              .join("; ");
   return saveDecision(repo, key, {
     question: clip(`${phase} round ${stop.round}: ${stop.reason}`),
     state: "decided",
     source,
-    options: rulingChoices(stop).map((c) => c.label),
-    decision,
-    why:
+    options: rulingChoices(stop, offer).map((c) => c.label),
+    decision: clip(decision),
+    why: clip(
       choice.kind === "decline"
         ? choice.declines.map((d) => d.reason).join("; ")
-        : "Ruled by the user at the stop point",
+        : choice.kind === "accept"
+          ? (choice.accepted[0]?.reason ?? "Accepted by the user")
+          : "Ruled by the user at the stop point",
+    ),
   });
+}
+/** An accepted check as its decision reads. */
+function acceptance(a: AcceptedCheck): string {
+  return a.scope === "objective"
+    ? `Accept check ${a.check} as known red at the base${a.entry ? ` (${a.entry})` : ""}: ${a.description ?? a.reason}`
+    : `Carry on with check ${a.check} red, this phase only`;
+}
+/** The objective's baseline as the review loop reads it: accepted checks. */
+function baselineChecks(entries: readonly BaselineEntry[]): AcceptedCheck[] {
+  return entries.map((b) => ({
+    check: b.check,
+    scope: "objective" as const,
+    entry: b.id,
+    description: b.description,
+    reason: b.reason,
+  }));
+}
+/**
+ * What the repair before round `round`'s checks said is red at the base
+ * too, read off its saved answer: a resumed ruling offers what the first did.
+ */
+function saidAtBase(
+  directory: string,
+  phase: string,
+  round: number,
+): Map<string, string> {
+  const file = path.join(
+    directory,
+    "plans",
+    `${phase}-repair-round-${round}.json`,
+  );
+  try {
+    const summary = (
+      JSON.parse(fs.readFileSync(file, "utf8")) as {
+        summary?: unknown;
+      }
+    ).summary;
+    return redAtBase(typeof summary === "string" ? summary : "");
+  } catch {
+    return new Map();
+  }
 }
 
 /** Records behavior-changing readings as decided decisions, each once. */
@@ -665,7 +799,10 @@ function phaseWorkflow(run: PhaseRun) {
         run.checks,
         manifest,
       );
-      const rule = async (stop: StopPoint): Promise<Ruling> => {
+      const rule = async (
+        stop: StopPoint,
+        failing: readonly CheckResult[] = [],
+      ): Promise<Ruling> => {
         const answer = await wf.step(
           {
             id: `${id}/ruling/${stop.id}`,
@@ -692,13 +829,44 @@ function phaseWorkflow(run: PhaseRun) {
           async () => {
             run.asking(true);
             try {
-              const choice = await askRuling(
+              const said = saidAtBase(manifest.directory, id, stop.round);
+              const offer: CheckOffer = {
+                failing: failing.map((c) => c.id),
+                atBase: failing.flatMap((c) =>
+                  said.has(c.id)
+                    ? [{ check: c.id, description: said.get(c.id) as string }]
+                    : [],
+                ),
+              };
+              const asked = await askRuling(
                 wf.host.ctx,
                 wf.signal,
                 phase,
                 stop,
+                offer,
               );
-              const decision = recordRuling(repo, key, id, stop, choice);
+              // A check accepted for the whole objective is a baseline
+              // entry, written before the ruling is journaled.
+              const choice: RulingChoice =
+                asked.kind === "accept"
+                  ? {
+                      kind: "accept",
+                      accepted: asked.accepted.map((a) =>
+                        a.scope === "objective"
+                          ? {
+                              ...a,
+                              entry: addBaseline(repo, key, {
+                                check: a.check,
+                                description: clip(a.description ?? a.reason),
+                                reason: clip(a.reason),
+                                source: rulingSource(id, stop),
+                              }).id,
+                            }
+                          : a,
+                      ),
+                    }
+                  : asked;
+              const decision = recordRuling(repo, key, id, stop, choice, offer);
               return { ...choice, decision: decision.id };
             } finally {
               run.asking(false);
@@ -774,6 +942,7 @@ function phaseWorkflow(run: PhaseRun) {
         }
         const policy: ReviewPolicy = {
           rule,
+          accepted: () => baselineChecks(loadBaseline(repo, key)),
           unowned: true,
           repairSchema: loopRepairSchema,
           repaired: (output) =>
@@ -859,9 +1028,29 @@ const finalResultSchema = Type.Object({
   assessment: verificationSchema,
 });
 /**
+ * The red checks final acceptance passes over, by check id, with why: the
+ * objective's baseline, and those a phase's ruling accepted for that phase,
+ * as its report line recorded.
+ */
+function acceptedFinally(
+  records: Pick<ObjectiveRecords, "baseline" | "report">,
+): Map<string, string> {
+  const accepted = new Map<string, string>();
+  for (const p of records.report.phases)
+    for (const c of p.checks)
+      if (c.accepted) accepted.set(c.id, `accepted by the user during ${p.id}`);
+  for (const b of records.baseline)
+    accepted.set(
+      b.check,
+      `known red at the objective's base (${b.id}): ${b.description}`,
+    );
+  return accepted;
+}
+/**
  * The loop's final acceptance once the last phase is done: every phase and
  * final check and the plan's final acceptance on the objective worktree's
- * tip, then the `verify` agent against the objective.
+ * tip, then the `verify` agent against the objective. A red check the user
+ * accepted (`acceptedFinally`) is handed to the agent as accepted.
  */
 function finalWorkflow(
   repo: Repository,
@@ -913,6 +1102,12 @@ function finalWorkflow(
         { manifest: runtime.identity, cwd, commands },
         () => runtime.commands(wf.exec, cwd, commands, "final"),
       );
+      const accepted = acceptedFinally(records);
+      const waived = results.flatMap((c) =>
+        !c.ok && accepted.has(c.id)
+          ? [{ check: c.id, why: accepted.get(c.id) as string }]
+          : [],
+      );
       const assessment = await runtime.stage(
         "verify",
         "final/assessment",
@@ -923,6 +1118,9 @@ function finalWorkflow(
           ),
           checks: results,
           commit: manifest.baseCommit,
+          // Only when a red check is an accepted one: a step journaled
+          // before any was accepted replays against the same input.
+          ...(waived.length ? { accepted: waived } : {}),
         },
         verificationSchema,
         { brief: true },
@@ -935,7 +1133,8 @@ function finalWorkflow(
 /**
  * The report line of `phase` after an attempt: rounds, repairs, declines
  * (the repair's and the user's), the last review's unresolved findings (none
- * the user settled) and checks, the decisions it realizes and those its rulings and readings
+ * the user settled) and checks (a red one marked with the `baseline` entry
+ * or the phase ruling that accepted it), the decisions it realizes and those its rulings and readings
  * recorded, and the attempt's usage. A run's journal holds every phase's
  * events, keyed by phase id: it passes its executor and which of its
  * agents worked on the phase.
@@ -946,6 +1145,7 @@ export function phaseReport(
   directory: string,
   executor: Executor = LOOP,
   agents: (agent: AgentMetadata) => boolean = () => true,
+  baseline: readonly BaselineEntry[] = [],
 ): ReportPhase {
   const history = events(directory);
   const reviews = history
@@ -966,12 +1166,32 @@ export function phaseReport(
     for (const d of review.declines ?? []) declines.set(d.finding, d);
   // What the user declined is settled, whatever the last review says of it.
   const settled = new Set<string>();
+  // The checks a ruling accepted red for this phase only.
+  const carried = new Set<string>();
   for (const e of history)
-    if (e.type === "ruling" && (e.data as { key: string }).key === phase.id)
-      for (const d of (e.data as { declines?: Decline[] }).declines ?? []) {
+    if (e.type === "ruling" && (e.data as { key: string }).key === phase.id) {
+      const data = e.data as {
+        declines?: Decline[];
+        accepted?: AcceptedCheck[];
+      };
+      for (const d of data.declines ?? []) {
         declines.set(d.finding, d);
         settled.add(d.finding);
       }
+      for (const a of data.accepted ?? [])
+        if (a.scope === "phase") carried.add(a.check);
+    }
+  const mark = (c: { id: string; ok: boolean }) => {
+    const known = c.ok
+      ? undefined
+      : baseline.findLast((b) => b.check === c.id)?.id;
+    return {
+      id: c.id,
+      passed: c.ok,
+      ...(known ? { known } : {}),
+      ...(!c.ok && !known && carried.has(c.id) ? { accepted: true } : {}),
+    };
+  };
   const last = reviews.at(-1);
   const prefix = `${phase.id} `;
   const own = decisions
@@ -995,7 +1215,7 @@ export function phaseReport(
     unresolved: (last?.findings ?? []).filter(
       (f) => f.disposition !== "fixed" && !settled.has(f.id),
     ),
-    checks: (last?.checks ?? []).map((c) => ({ id: c.id, passed: c.ok })),
+    checks: (last?.checks ?? []).map(mark),
     usage,
   };
 }
@@ -1275,7 +1495,10 @@ export class LoopExecutor {
           ? "Stopped during final acceptance; the next /obj loop runs it again"
           : `Final acceptance failed to run: ${result.error}`;
       const { checks: results, assessment } = result.value;
-      const failed = results.filter((c) => !c.ok).map((c) => c.id);
+      const accepted = acceptedFinally(latest);
+      const failed = results
+        .filter((c) => !c.ok && !accepted.has(c.id))
+        .map((c) => c.id);
       const unmet = latest.objective.requirements
         .filter(
           (r) => !assessment.coverage.some((c) => c.briefId === r.id && c.met),
@@ -1299,6 +1522,8 @@ export class LoopExecutor {
             phase: last?.id ?? "P1",
             commit: tip,
             why,
+            // A later final acceptance checks all of it again.
+            restorable: true,
           }),
         });
         objNotice(
@@ -1308,9 +1533,10 @@ export class LoopExecutor {
         );
         return `Every phase is done; ${why}`;
       }
+      // Passing restores a deliverable lowered only by what it re-checks.
       objNotice(
         pi,
-        `Final acceptance passed · ${objective.branch} is ${loadReport(repo, key).deliverable.state}`,
+        `Final acceptance passed · ${objective.branch} is ${restoreDeliverable(repo, key, tip).deliverable.state}`,
         "success",
       );
       return "Every phase is done and final acceptance passed";
@@ -1481,7 +1707,11 @@ export class LoopExecutor {
     return active;
   }
 
-  /** Writes `phase`'s report line, and lowers the deliverable when it was committed anyway. */
+  /**
+   * Writes `phase`'s report line, and lowers the deliverable when it was
+   * committed anyway, or, until a final acceptance passes, with a check the
+   * user accepted red for the phase.
+   */
   private report(
     repo: Repository,
     key: string,
@@ -1489,20 +1719,39 @@ export class LoopExecutor {
     directory: string,
   ): void {
     const report = loadReport(repo, key);
-    const entry = phaseReport(phase, loadDecisions(repo, key), directory);
+    const entry = phaseReport(
+      phase,
+      loadDecisions(repo, key),
+      directory,
+      LOOP,
+      undefined,
+      loadBaseline(repo, key),
+    );
     const anyway = phase.commit
       ? committedAnyway(directory, phase.id)
       : undefined;
+    const carried = phase.commit
+      ? entry.checks.filter((c) => c.accepted).map((c) => c.id)
+      : [];
+    const lowered = {
+      state: "unverified" as const,
+      phase: phase.id,
+      ...(phase.commit ? { commit: phase.commit } : {}),
+    };
     saveReport(repo, key, {
       ...recordPhase(report, entry),
       deliverable: anyway
         ? degrade(report.deliverable, {
-            state: "unverified",
-            phase: phase.id,
-            ...(phase.commit ? { commit: phase.commit } : {}),
+            ...lowered,
             why: `committed anyway at round ${anyway.round} (${anyway.kind})`,
           })
-        : report.deliverable,
+        : carried.length
+          ? degrade(report.deliverable, {
+              ...lowered,
+              why: `committed with ${carried.map((id) => `check ${id}`).join(", ")} red, accepted for the phase`,
+              restorable: true,
+            })
+          : report.deliverable,
     });
   }
 

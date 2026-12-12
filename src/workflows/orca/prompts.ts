@@ -1,5 +1,6 @@
 import { smallerScope } from "../../agents/instructions.ts";
 import {
+  type AcceptedCheck,
   type BriefContent,
   briefCitations,
   type Command,
@@ -285,6 +286,27 @@ function findingLine(f: Finding): string {
   return `${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in ${where}`}) at ${f.location}: ${f.rationale} Evidence: ${f.evidence}${f.rebuttal ? ` Rebuttal of the decline: ${f.rebuttal}` : ""}`;
 }
 
+/** An accepted red check, as a prompt names it. */
+function acceptedLine(a: AcceptedCheck): string {
+  return a.scope === "objective"
+    ? `${a.check}: known red at the objective's base${a.entry ? ` (${a.entry})` : ""}: ${a.description ?? a.reason}`
+    : `${a.check}: accepted by the user for this phase: ${a.reason}`;
+}
+/** The line a repair's summary says a check is red at the base too with. */
+export const RED_AT_BASE = "Red at base:";
+/**
+ * The checks a repair's summary says fail the same way without the phase's
+ * change, by check id, with what it says is red in each.
+ */
+export function redAtBase(summary: string): Map<string, string> {
+  const named = new Map<string, string>();
+  for (const match of summary.matchAll(
+    /^[ \t]*(?:[-*][ \t]*)?red at base:[ \t]*`?([A-Za-z0-9][A-Za-z0-9-]*)`?[ \t]*(?:—|–|-|:)[ \t]*(.+)$/gim,
+  ))
+    named.set(match[1], match[2].trim());
+  return named;
+}
+
 /** A finding the user declined at a ruling, as the journal recorded it. */
 export interface SettledFinding {
   decline: Decline;
@@ -312,8 +334,12 @@ export function reviewPrompt(
   context: ReviewContext,
   scope: Scope = "owned",
   settled: readonly SettledFinding[] = [],
+  accepted: readonly AcceptedCheck[] = [],
 ): string {
   const { item } = context;
+  const waived = accepted.filter((a) =>
+    context.checks.some((c) => c.id === a.check && !c.ok),
+  );
   const closed = new Set(settled.map((s) => s.decline.finding));
   const previous = context.previous.findings.filter((f) => !closed.has(f.id));
   const declines = context.declines.filter((d) => !closed.has(d.finding));
@@ -332,6 +358,15 @@ export function reviewPrompt(
       checkLines(context.commands, context.checks, 600, 4000) ||
         "No checks ran.",
     ].join("\n\n"),
+    ...(waived.length
+      ? [
+          [
+            "## Accepted red checks",
+            "The user accepted these failures: they do not gate this change, and a failure an entry describes is never a finding. Raise a finding about one of these checks only when its output above shows a failure the entry does not describe and this change causes: that one is new, and is judged as any other finding.",
+            list(waived.map(acceptedLine)),
+          ].join("\n\n"),
+        ]
+      : []),
     ...(previous.length
       ? [
           [
@@ -367,13 +402,16 @@ export function reviewPrompt(
 export function repairPrompt(
   context: RepairContext,
   scope: Scope = "owned",
+  accepted: readonly AcceptedCheck[] = [],
 ): string {
   const { item } = context;
   const where = scope === "phase" ? "" : " in the owned files";
   const findings = (context.review?.findings ?? []).filter(
     (f) => f.disposition === "open" && fixLocation(f) === "local-code",
   );
-  const failed = (context.checks ?? []).filter((c) => !c.ok);
+  const red = (context.checks ?? []).filter((c) => !c.ok);
+  const failed = red.filter((c) => !accepted.some((a) => a.check === c.id));
+  const waived = accepted.filter((a) => red.some((c) => c.id === a.check));
   const task = context.conflict
     ? `Resolve the merge in progress in this worktree: ${context.conflict.source} merged into ${context.conflict.target}. Conflicted files:\n${list(context.conflict.files)}`
     : context.verification
@@ -397,7 +435,21 @@ export function repairPrompt(
           [
             "## Failed checks",
             `The controller ran these on the staged tree and they failed. Fix the cause${where}; the controller runs every check again on your result.`,
+            ...(scope === "phase"
+              ? [
+                  `A check that fails the same way without this phase's change, at parent commit ${context.parent ?? "HEAD"} too, predates it and is not this phase's to fix. Leave it red, and say so in your summary on a line of its own: \`${RED_AT_BASE} <check id> — <what in it is red, in stable terms: the failing rule and the items it names>\`. The user decides whether to accept it for the whole objective.`,
+                ]
+              : []),
             checkLines(context.commands ?? [], failed, 600, 8000),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(waived.length
+      ? [
+          [
+            "## Accepted red checks",
+            "The user accepted these failures. They are not yours to fix: leave them red, and add nothing new to what fails in them.",
+            list(waived.map(acceptedLine)),
           ].join("\n\n"),
         ]
       : []),
@@ -417,12 +469,16 @@ export function repairPrompt(
 export function phaseReviewPrompt(
   context: ReviewContext,
   settled: readonly SettledFinding[] = [],
+  accepted: readonly AcceptedCheck[] = [],
 ): string {
-  return reviewPrompt(context, "phase", settled);
+  return reviewPrompt(context, "phase", settled, accepted);
 }
 /** An objective phase's repair request: `repairPrompt` in the phase's scope. */
-export function phaseRepairPrompt(context: RepairContext): string {
-  return repairPrompt(context, "phase");
+export function phaseRepairPrompt(
+  context: RepairContext,
+  accepted: readonly AcceptedCheck[] = [],
+): string {
+  return repairPrompt(context, "phase", accepted);
 }
 /**
  * An objective phase's implement request: the phase's scope, then the agent
