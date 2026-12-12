@@ -746,7 +746,7 @@ describe("LoopExecutor", () => {
     ).toEqual(["D\tREADME.md", "A\ta.txt"]);
   });
 
-  it("continues past the repair rounds on the user's ruling", async () => {
+  it("asks when a finding a repair was handed is back, and continues one round at a time", async () => {
     const { agent, calls } = scripted({
       review: (key, round) => (key === "P1" && round < 3 ? [high()] : []),
       repair: (_key, round) => `repair ${round}\n`,
@@ -759,22 +759,309 @@ describe("LoopExecutor", () => {
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(asked).toHaveLength(1);
+    // The second review brings F1 back, and so does the third: each asks.
+    expect(asked).toHaveLength(2);
     expect(asked[0][0]).toMatch(
-      /^P1 Create a · round 2: repair rounds spent\n/,
+      /^P1 Create a · round 1: the review rounds stalled\nA finding an earlier repair was handed is back: F1\. The review blocks on: F1 \(high/,
     );
+    expect(asked[0].slice(1)).toEqual([
+      "Continue: one more repair round",
+      "Decline a finding, with a reason",
+      "Commit anyway (the deliverable becomes unverified)",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(asked[1][0]).toMatch(/· round 2: the review rounds stalled\n/);
     expect(calls("repair", "P1")).toHaveLength(3);
     const ruling = loadDecisions(s.repo, s.key).find(
-      (d) => d.source === "P1 round 2 (limit)",
+      (d) => d.source === "P1 round 1 (stall)",
     );
     expect(ruling).toMatchObject({
       state: "decided",
       decision: "Continue: one more repair round",
     });
+    expect(journal(s, "ruling").map((e) => e.data)).toEqual([
+      expect.objectContaining({ stop: "round-1", kind: "stall" }),
+      expect.objectContaining({ stop: "round-2", kind: "stall" }),
+    ]);
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry).toMatchObject({ rounds: 4, repairs: 3 });
     expect(entry.decisions).toContain(ruling?.id);
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("has no round cap below the fifth review: new blocking findings, no more than before, move on unasked", async () => {
+    const { agent, calls } = scripted({
+      // A new finding in each of the first four reviews.
+      review: (key, round) =>
+        key === "P1" && round < 4 ? [high(`F${round + 1}`)] : [],
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    expect(calls("repair", "P1")).toHaveLength(4);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(5);
+    // A later reviewer is told which IDs are taken: IDs match the rounds.
+    expect(reviews[3].prompt).toContain(
+      "Give a new finding an ID none of these used: F1, F2, F3.",
+    );
+    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
+      rounds: 5,
+      repairs: 4,
+    });
+  });
+
+  it("asks at every review from the fifth that still blocks, whatever it found", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) =>
+        key === "P1" && round < 6 ? [high(`F${round + 1}`)] : [],
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain(
+      "round 4: the review rounds stalled\nThis is review 5 of the phase: from review 5 on, every one that still blocks asks. The review blocks on: F5 (high",
+    );
+    expect(asked[1]).toContain("round 5: the review rounds stalled");
+    expect(journal(s, "ruling").map((e) => e.data)).toEqual([
+      expect.objectContaining({ stop: "round-4", kind: "stall" }),
+      expect.objectContaining({ stop: "round-5", kind: "stall" }),
+    ]);
+    expect(calls("review", "P1")).toHaveLength(7);
+  });
+
+  it("asks when a review blocks on more findings than the one before", async () => {
+    const { agent, calls } = scripted({
+      review: (key, round) =>
+        key !== "P1"
+          ? []
+          : round === 0
+            ? [high("F1")]
+            : round === 1
+              ? [high("F2"), high("F3")]
+              : [],
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain(
+      "round 1: the review rounds stalled\nThe review blocks on more findings than the one before: 2, up from 1. The review blocks on: F2 (high",
+    );
+    expect(calls("repair", "P1")).toHaveLength(2);
+  });
+
+  it("ends on the minor pass: medium and low findings get one repair that no review follows", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const low = { ...high("F3"), severity: "low" as const };
+    const { agent, calls } = scripted({
+      // A fresh reviewer would find a new high in whatever it is shown.
+      review: (key, round) =>
+        key !== "P1"
+          ? []
+          : round === 0
+            ? [high(), medium]
+            : round === 1
+              ? [low]
+              : [high("F9")],
+      repair: (_key, round) => `repair ${round}\n`,
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    // The medium rode along with the high; the low earned the minor pass.
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(2);
+    expect(
+      contextOf(repairs[0]).review.findings.map((f: Finding) => f.id),
+    ).toEqual(["F1", "F2"]);
+    expect(repairs[0].prompt).not.toContain("## No review follows");
+    expect(
+      contextOf(repairs[1]).review.findings.map((f: Finding) => f.id),
+    ).toEqual(["F3"]);
+    expect(repairs[1].prompt).toContain("## No review follows");
+    expect(calls("review", "P1")).toHaveLength(2);
+    // The commit holds the minor pass's edits, checked and unreviewed.
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "repair 1",
+    );
+    expect(journal(s, "review").map((e) => e.data)).toEqual([
+      expect.objectContaining({ round: 0 }),
+      expect.objectContaining({ round: 1 }),
+      expect.objectContaining({ round: 2, unreviewed: true, findings: [] }),
+    ]);
+    const entry = loadReport(s.repo, s.key).phases[0];
+    expect(entry).toMatchObject({ rounds: 2, repairs: 2 });
+    expect(entry.unresolved.map((f) => f.id)).toEqual(["F3"]);
+    expect(entry.checks.every((c) => c.passed)).toBe(true);
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("repairs the checks a minor pass broke without a review, and asks when they stay red", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      // The minor pass breaks lint, the next repair does not mend it, the
+      // one the user asks for does.
+      repair: (_key, round) => (round < 2 ? "broken\n" : "P1\n"),
+    });
+    const s = await setup(agent, { lint: "! grep -q broken a.txt" });
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(calls("review", "P1")).toHaveLength(1);
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(3);
+    for (const repair of repairs)
+      expect(repair.prompt).toContain("## No review follows");
+    expect(repairs[1].prompt).toContain("## Failed checks");
+    expect(contextOf(repairs[1]).review.findings).toEqual([]);
+    // Red again after a repair that had it to fix: the user's to rule on.
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toContain(
+      "round 2: a check fails again\nThe checks are still red after a repair that had failing checks to fix: check lint failed again",
+    );
+    expect(asked[0].slice(1)).toEqual([
+      "Continue: one more repair round",
+      "Carry on with it red, this phase only (unverified until final acceptance passes)",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "P1",
+    );
+    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({ rounds: 1 });
+  });
+
+  it("resumes after a minor pass without asking a reviewer", async () => {
+    let loop: ActiveLoop | undefined;
+    let repairs = 0;
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      repair: (_key, round) => (round < 1 ? "broken\n" : "P1\n"),
+      // The session ends in the repair of the check the minor pass broke.
+      hook: (request) => {
+        if (request.stage === "repair" && ++repairs === 2) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent, { lint: "! grep -q broken a.txt" });
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    expect(calls("review", "P1")).toHaveLength(1);
+    expect(calls("repair", "P1").at(-1)?.prompt).toContain(
+      "## No review follows",
+    );
+    expect(
+      journal(s, "review").map(
+        (e) => (e.data as { unreviewed?: boolean }).unreviewed,
+      ),
+    ).toEqual([undefined, true, true]);
+  });
+
+  it("asks when a check is red again after its repair, though the tree changed", async () => {
+    const { agent, calls } = scripted({
+      repair: (_key, round) => (round < 2 ? `broken ${round}\n` : "P1\n"),
+      hook: (request) => {
+        if (request.stage !== "implement") return undefined;
+        const cwd = String(request.options.cwd);
+        const { item } = contextOf(request);
+        if (item.id !== "P1") return undefined;
+        fs.writeFileSync(path.join(cwd, "a.txt"), "broken\n");
+        return {
+          message: "feat: Create a",
+          summary: "Wrote it",
+          status: "done",
+          questions: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent, { lint: "! grep -q broken a.txt" });
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    // The first failure is repaired unasked; every one after it asks.
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("round 1: a check fails again");
+    expect(asked[1]).toContain("round 2: a check fails again");
+    expect(calls("repair", "P1")).toHaveLength(3);
+    expect(calls("review", "P1")).toHaveLength(4);
+  });
+
+  it("keeps the repair-round limit of an attempt begun under it", async () => {
+    let loop: ActiveLoop | undefined;
+    let seen = 0;
+    const { agent, calls } = scripted({
+      review: (key, round) =>
+        key === "P1" && round < 3 ? [high(`F${round + 1}`)] : [],
+      repair: (_key, round) => `repair ${round}\n`,
+      // The session ends in the first review.
+      hook: (request) => {
+        if (request.stage === "review" && ++seen === 1) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    await loop.done;
+    // The contract as an attempt froze it before the stall rule.
+    const file = path.join(
+      latestAttempt(s.repo, s.key, "P1") ?? "",
+      "contract.json",
+    );
+    const { stall, ...contract } = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(stall).toBe(true);
+    fs.writeFileSync(file, JSON.stringify(contract));
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title.split("\n")[0]);
+      return labels[0];
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual(["P1 Create a · round 2: repair rounds spent"]);
+    expect(journal(s, "ruling").map((e) => e.data)).toEqual([
+      expect.objectContaining({ stop: "round-2", kind: "limit" }),
+    ]);
+    expect(calls("repair", "P1")).toHaveLength(3);
   });
 
   it("repairs a finding placed in the plan inside the phase, beyond its expected files, without a ruling", async () => {
@@ -876,7 +1163,7 @@ describe("LoopExecutor", () => {
     );
     expect(
       loadDecisions(s.repo, s.key).find(
-        (d) => d.source === "P1 round 1 (dispute)",
+        (d) => d.source === "P1 round 1 (stall)",
       ),
     ).toMatchObject({
       state: "decided",
@@ -908,7 +1195,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual(["P1"]);
     // One ruling, and the re-raised finding reached no repair and no user.
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("round 1: a disputed finding");
+    expect(asked[0]).toContain("round 1: the review rounds stalled");
     expect(calls("repair", "P1")).toHaveLength(1);
     const reviews = calls("review", "P1");
     expect(reviews).toHaveLength(3);
@@ -955,24 +1242,26 @@ describe("LoopExecutor", () => {
     s.ctx.ui.input = vi.fn(async () => "F1 is how it should be");
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    // The limit at round 2 names both; the user declines F1. The limit at
-    // round 3 names F2 alone, and the fifth review's F1 gates nothing.
-    expect(asked).toHaveLength(2);
-    expect(asked[0]).toContain("round 2: repair rounds spent");
+    // The stall at round 1 names both; the user declines F1. The stalls at
+    // rounds 2 and 3 name F2 alone, and the fifth review's F1 gates nothing.
+    expect(asked).toHaveLength(3);
+    expect(asked[0]).toContain("round 1: the review rounds stalled");
     expect(asked[0]).toContain("F1 (high");
-    expect(asked[1]).toContain("round 3: repair rounds spent");
+    expect(asked[1]).toContain("round 2: the review rounds stalled");
     expect(asked[1]).toContain("F2 (high");
-    expect(asked[1]).not.toContain("F1 (high");
+    expect(asked[1]).not.toContain("F1");
+    expect(asked[2]).toContain("round 3: the review rounds stalled");
     const repairs = calls("repair", "P1");
     expect(repairs).toHaveLength(4);
     const handed = (request: (typeof repairs)[number]) =>
       contextOf(request).review.findings.map((f: Finding) => f.id);
-    expect(handed(repairs[1])).toEqual(["F1", "F2"]);
+    expect(handed(repairs[0])).toEqual(["F1", "F2"]);
+    expect(handed(repairs[1])).toEqual(["F2"]);
     expect(handed(repairs[2])).toEqual(["F2"]);
     // A repair is a fresh agent: it is told what the user settled.
-    expect(repairs[1].prompt).not.toContain("## Settled by the user");
-    expect(repairs[2].prompt).toContain("## Settled by the user");
-    expect(repairs[2].prompt).toContain(
+    expect(repairs[0].prompt).not.toContain("## Settled by the user");
+    expect(repairs[1].prompt).toContain("## Settled by the user");
+    expect(repairs[1].prompt).toContain(
       "F1 (high) at a.txt:1: Wrong content Declined by the user: F1 is how it should be",
     );
     expect(handed(repairs[3])).toEqual(["F2"]);
@@ -1051,13 +1340,16 @@ describe("LoopExecutor", () => {
     const asked: string[] = [];
     s.ctx.ui.select = answer((title, labels) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Fix it"));
+      return labels.find((l) => l.startsWith("Fix it")) ?? labels[0];
     });
     s.ctx.ui.input = vi.fn(async () => "The requirement names another line");
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    // One ruling: the later decline of what the user sent back counts for nothing.
-    expect(asked).toHaveLength(1);
+    // One ruling on the dispute: the later decline of what the user sent
+    // back counts for nothing. F1 back after its fix is a stall, continued.
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("the repair declined a blocking finding");
+    expect(asked[1]).toContain("round 1: the review rounds stalled");
     const repairs = calls("repair", "P1");
     expect(repairs).toHaveLength(3);
     // The fix follows the ruling at once, before the next review.
@@ -1089,10 +1381,12 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([]);
   });
 
-  it("leaves a repair's decline of a medium finding to the next review, unasked", async () => {
+  it("lets a repair's decline of a medium finding stand, unasked: the next review is told never to raise it again", async () => {
     const medium = { ...high("F2"), severity: "medium" as const };
     const { agent, calls } = scripted({
-      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      review: (key, round) =>
+        key === "P1" && round === 0 ? [high(), medium] : [],
+      repair: (_key, round) => `repair ${round}\n`,
       declines: () => [{ finding: "F2", reason: "Not worth it" }],
     });
     const s = await setup(agent);
@@ -1106,6 +1400,30 @@ describe("LoopExecutor", () => {
       { finding: "F2", reason: "Not worth it" },
     ]);
     expect(reviews[1].prompt).toContain("## Declined by the repair stage");
+    expect(reviews[1].prompt).toContain(
+      "Its declines stand: never raise one of them again",
+    );
+    expect(reviews[1].prompt).not.toContain("Re-raise a declined finding");
+    expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
+      { finding: "F2", reason: "Not worth it" },
+    ]);
+  });
+
+  it("records a minor pass's decline, which no review follows", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      declines: () => [{ finding: "F2", reason: "Not worth it" }],
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    expect(calls("review", "P1")).toHaveLength(1);
+    expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
+      { finding: "F2", reason: "Not worth it" },
+    ]);
   });
 
   it("resumes past a ruled dispute from the journal: the ruling replays and the review is asked as it was", async () => {
@@ -1201,7 +1519,7 @@ describe("LoopExecutor", () => {
       state: "unverified",
       phase: "P1",
       commit: p1?.commit,
-      why: "committed anyway at round 1 (dispute)",
+      why: "committed anyway at round 1 (stall)",
     });
     expect(report.phases[0].unresolved.map((f) => f.id)).toEqual(["F1"]);
     // Final acceptance passes, but the deliverable only goes down.
@@ -1210,7 +1528,7 @@ describe("LoopExecutor", () => {
     );
     expect(
       loadDecisions(s.repo, s.key).find(
-        (d) => d.source === "P1 round 1 (dispute)",
+        (d) => d.source === "P1 round 1 (stall)",
       )?.decision,
     ).toBe("Commit anyway; the deliverable is unverified");
   });
@@ -1463,7 +1781,7 @@ describe("LoopExecutor", () => {
     // The stop is the one first ruled on, though the baseline now holds
     // its check: the ruling replays instead of being asked again.
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatch(/round 1: a disputed finding/);
+    expect(asked[0]).toMatch(/round 1: the review rounds stalled/);
     expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
     const repair = calls("repair", "P1").at(-1);
     expect(repair?.prompt).not.toContain("## Failed checks");
@@ -1583,6 +1901,32 @@ describe("LoopExecutor", () => {
     expect(git(s.worktree, "rev-parse", `${commit}^`)).toBe(base);
     expect(git(s.worktree, "show", `${commit}:a.txt`)).toBe("formatted");
     expect(git(s.worktree, "status", "--porcelain")).toBe("");
+  });
+
+  it("reviews again what a hook refused after a minor pass", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      // The minor pass writes what the hook refuses; the hook's repair mends it.
+      repair: (_key, round) => (round === 0 ? "bad\n" : "P1\n"),
+    });
+    const s = await setup(agent);
+    preCommit(s, REFUSING);
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    expect(refusals(s)).toEqual([
+      expect.objectContaining({ attempt: 0, site: "round-1", kind: "hook" }),
+    ]);
+    // No review followed the minor pass; one judged the hook's repair.
+    expect(calls("repair", "P1")).toHaveLength(2);
+    expect(calls("review", "P1")).toHaveLength(2);
+    expect(
+      journal(s, "review").map(
+        (e) => (e.data as { unreviewed?: boolean }).unreviewed,
+      ),
+    ).toEqual([undefined, true, undefined]);
   });
 
   it("puts a second refused commit to the user, who cannot commit over the hook", async () => {
@@ -1849,7 +2193,7 @@ describe("LoopExecutor", () => {
     );
     const { outcome } = await run(s);
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
-    expect(open).toMatchObject({ source: "P1 round 1 (dispute)" });
+    expect(open).toMatchObject({ source: "P1 round 1 (stall)" });
     expect(open?.question).toMatch(/^P1 is blocked: /);
     expect(s.state("P1")).toMatchObject({
       state: "blocked",

@@ -140,7 +140,10 @@ archived, never started or resumed. Recorded schemas keep the fields only they w
 optional or readable, and nothing writes them. A loop attempt whose `contract.json` has no
 `asks` began before its implementer and repair answered with a status (`needs_input`,
 `infeasible`): it replays under `legacyChangeSchema` and `legacyRepairSchema`, whose `blockers`
-are still a stop point. Ambiguity resolves to the smaller scope
+are still a stop point. One whose `contract.json` has no `stall` began under the repair-round
+limit: it keeps the `dispute`, `check` and `limit` stops and its re-reviewed polish round, so
+its journaled rulings replay; an attempt since is braked by the stall rule
+(`ReviewPolicy.stall`). Ambiguity resolves to the smaller scope
 (`smallerScope` in `agents/instructions.ts`); there is no setting for it. Tests build legacy
 runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orca/fixture.ts`).
 

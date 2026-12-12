@@ -46,9 +46,14 @@ changed.
   after another in file order, in the objective worktree, one commit per phase on the
   objective's branch, and resumes an `active` (interrupted) phase first. It stops when
   none is left, after `until` (a phase id), when a phase blocks, or when stopped; once
-  the last phase is done it runs final acceptance (below). Where a phase would stop (a
-  disputed finding, a check failing again, repair rounds spent, a fix that belongs in
-  the plan) the user rules in a pick: one more repair round, decline the finding with
+  the last phase is done it runs final acceptance (below). A phase has no round cap;
+  it stops where its reviews stall (from the second review on, one that still blocks
+  and brings back a finding an earlier repair was handed, blocks on more findings than
+  the one before, or is the fifth or later), where checks are still red after a repair
+  that had them to fix, or where a commit is refused twice. A review that no longer
+  blocks but leaves medium or low findings open gets one repair that no review
+  follows, then the commit. Where a phase stops the user rules in a pick: one more
+  repair round, decline the finding with
   a reason (which settles it: it never gates again and the reviewer is told not to
   raise it), accept a failing check as known red at the base for the whole objective
   (offered when the repair reports it fails the same way without the phase's change:

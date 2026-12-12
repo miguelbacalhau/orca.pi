@@ -359,6 +359,8 @@ function settledLine({ decline, finding }: SettledFinding): string {
  * results as evidence, the previous findings, and the repair's declines: a
  * run's reviewer may rebut one, a phase's never raises one again (in a loop
  * they are medium or low, the user having ruled on the rest).
+ * `used` are the finding IDs the item's earlier reviews gave out, which a
+ * new finding must not take: a loop matches findings across rounds by ID.
  * `settled` are the findings the user declined at a ruling: they are listed
  * as closed, and left out of the previous findings and the repair's declines,
  * which the context still carries them in.
@@ -372,6 +374,7 @@ export function reviewPrompt(
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
   answered: readonly StageAnswer[] = [],
+  used: readonly string[] = [],
 ): string {
   const { item } = context;
   const waived = accepted.filter((a) =>
@@ -379,6 +382,9 @@ export function reviewPrompt(
   );
   const closed = new Set(settled.map((s) => s.decline.finding));
   const previous = context.previous.findings.filter((f) => !closed.has(f.id));
+  const taken = used.length
+    ? `An ID names one finding for the whole phase, and the controller reads a blocking finding under an earlier ID as that finding come back. Give a new finding an ID none of these used: ${used.join(", ")}.`
+    : undefined;
   const declines = context.declines.filter((d) => !closed.has(d.finding));
   return [
     `# Review work item ${item.id}: ${item.title}`,
@@ -417,11 +423,13 @@ export function reviewPrompt(
       ? [
           [
             "## Previous findings",
-            "Re-check each against the current diff. Keep the ID of a finding that persists; mark it fixed only when the current diff proves it.",
+            `Re-check each against the current diff. Keep the ID of a finding that persists; mark it fixed only when the current diff proves it.${taken ? ` ${taken}` : ""}`,
             list(previous.map(findingLine)),
           ].join("\n\n"),
         ]
-      : []),
+      : taken
+        ? [`## Finding IDs\n\n${taken}`]
+        : []),
     ...(settled.length
       ? [
           [
@@ -446,6 +454,11 @@ export function reviewPrompt(
   ].join("\n\n");
 }
 
+/** What a phase's repair is told when no review follows it. */
+const lastPass = [
+  "## No review follows",
+  "The review no longer blocks this phase, and no reviewer sees what you change now: the controller runs the checks on your result and commits it. Fix or decline the medium and low findings below, and any failed check, with the smallest change that does it. Change nothing else.",
+].join("\n\n");
 /** What the user ruled in a loop that a phase's repair is told. */
 export interface RepairRulings {
   /** The findings the user declined: closed, and not a repair's to reopen. */
@@ -456,6 +469,8 @@ export interface RepairRulings {
   asks?: boolean;
   /** What the user answered the phase's stages so far. */
   answered?: readonly StageAnswer[];
+  /** No review follows this repair: the controller checks and commits it. */
+  last?: boolean;
 }
 /**
  * The repair request: what to resolve, in which files, against which
@@ -500,6 +515,7 @@ export function repairPrompt(
   return [
     `# Repair work item ${item.id}: ${item.title}`,
     ["## Task", task, owned(item, scope)].join("\n\n"),
+    ...(rulings.last ? [lastPass] : []),
     yardstick(context.spec, item, context.plan, scope),
     ...(findings.length
       ? [
@@ -582,8 +598,9 @@ export function phaseReviewPrompt(
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
   answered: readonly StageAnswer[] = [],
+  used: readonly string[] = [],
 ): string {
-  return reviewPrompt(context, "phase", settled, accepted, answered);
+  return reviewPrompt(context, "phase", settled, accepted, answered, used);
 }
 /** An objective phase's repair request: `repairPrompt` in the phase's scope. */
 export function phaseRepairPrompt(

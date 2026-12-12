@@ -272,8 +272,24 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 - `/obj loop [--until P<n>] [<instructions>]` builds the pending phases one after another in
   file order, inside the objective worktree. Each phase is one commit directly on
   `feature/<slug>`.
-  - Where a phase would stop, you rule in a pick. A phase stops on a disputed finding, a check
-    failing again, spent repair rounds, or a fix that belongs in the plan. The choices:
+  - A phase has no round cap: it is repaired and reviewed again until a review no longer
+    blocks. The stall rule is the brake. From the second review on, one that still blocks is
+    yours to rule on when
+    - a blocking finding an earlier repair was handed is back (findings match by their ID,
+      which the reviewer keeps for a finding that persists),
+    - it blocks on more findings than the review before, or
+    - it is the fifth review or a later one.
+
+    Otherwise the phase moves on to the next repair unasked: new blocking findings, no more
+    than before, are progress. Continuing is one round at a time.
+  - Checks still red after a repair that already had failing checks to fix are yours to rule
+    on too, whether or not the tree changed.
+  - Medium and low findings ride along with the blocking ones. A review that no longer blocks
+    and leaves some open earns one minor pass: a repair fixes or declines them, and no review
+    follows it. The controller runs the checks on the result and commits it, so those edits
+    go unreviewed; the report lists the findings. Checks the pass broke are repaired the same
+    way, and a commit a hook refuses is reviewed again.
+  - Where a phase stops, you rule in a pick. The choices:
     - one more repair round
     - decline the finding with a reason, which settles it: it never gates again, no repair is
       handed it, and the reviews that follow are told it is closed
@@ -303,7 +319,7 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     - block
   - Every repair is told which findings you settled, so it does not undo one, and which you
     sent back.
-  - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
+  - Every ruling is recorded as a decision with its source (`P3 round 2 (stall)`).
   - An implementer or a repair cannot ask you anything directly, so its answer carries a
     status:
     - `needs_input`, with questions only you can answer, such as two readings of the phase
@@ -327,8 +343,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     phase's commit is never its base.
     - No reviewer is asked. The controller records one critical finding itself, that the loop
       produced no reviewable change, and a repair gets it like any other.
-    - Where the tree is still the base's after that repair, or the repair rounds are spent, it
-      is yours to rule on: one more repair round, or block. There is nothing to decline and
+    - Where the tree is still the base's after that repair, it is yours to rule on: one more
+      repair round, or block. There is nothing to decline and
       nothing to commit, also when the phase's work was already done by an earlier one: block
       it and decide what becomes of the phase.
   - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
@@ -484,7 +500,9 @@ Both executors run the same pipeline for each phase:
 4. An independent reviewer judges the diff. It checks it against the phase's requirements, the
    plan's interfaces, and the binding outcome, constraints and direction. It sees the check
    results only as evidence.
-5. At most two repair rounds follow.
+5. Repair rounds follow, each reviewed again: at most two in a run, where an item that still
+   blocks then stops; as many as it takes in the loop, where the stall rule asks you instead
+   (see `/obj loop`).
 6. The commit holds exactly the reviewed tree. In the loop, a commit that a hook refuses or
    rewrites goes back to repair and review; a run's item stops on it instead. A loop phase
    whose tree is its base's is never reviewed clean or committed; a run's item commits it.
@@ -506,7 +524,8 @@ The controller owns the gates:
 - The phase also stops rather than spend its remaining rounds on the same evidence. That
   happens when a repair leaves the tree unchanged and the review repeats a blocking finding, or
   when a check fails again.
-- Open medium or low findings get one repair round of their own. Whatever survives is reported.
+- Open medium or low findings get one repair round of their own. Whatever survives is
+  reported. A run reviews that round again; in the loop no review follows it.
 
 In a run, phases are planned in readiness waves:
 

@@ -126,7 +126,10 @@ import {
 export const LOOP: Executor = { kind: "loop" };
 /**
  * The limits the loop starts each phase with, and the run each item:
- * `/orca config` has no rows for them. Rulings may go past `repairRounds`.
+ * `/orca config` has no rows for them. `repairRounds` bounds a run's item,
+ * and a loop phase whose attempt began before the stall rule
+ * (`contract.json` without `stall`), where rulings may go past it; a loop
+ * phase since has no cap, and the stall rule is its brake.
  */
 export const LOOP_LIMITS = { repairRounds: 2, agentAttempts: 2 } as const;
 
@@ -436,6 +439,7 @@ const KINDS: Record<StopPoint["kind"], string> = {
   dispute: "a disputed finding",
   check: "a check fails again",
   limit: "repair rounds spent",
+  stall: "the review rounds stalled",
   commit: "the commit was refused again",
   empty: "the phase changed nothing",
   decline: "the repair declined a blocking finding",
@@ -713,7 +717,7 @@ function raise(
 }
 /**
  * Records a ruling as a decision: a decided one with its source (`P3 round 2
- * (dispute)`), or, for a block, the open decision the phase now waits on.
+ * (stall)`), or, for a block, the open decision the phase now waits on.
  */
 export function recordRuling(
   repo: Repository,
@@ -1030,7 +1034,7 @@ function phaseWorkflow(run: PhaseRun) {
       const parent = manifest.baseCommit;
       // The contract this attempt started with: a resume replays its steps
       // against exactly the inputs they were journaled with.
-      const { spec, item, asks } = attemptContract(
+      const { spec, item, asks, stall } = attemptContract(
         records,
         phase,
         run.checks,
@@ -1212,6 +1216,7 @@ function phaseWorkflow(run: PhaseRun) {
         rule,
         accepted: () => baselineChecks(loadBaseline(repo, key)),
         unowned: true,
+        stall,
         repairSchema: asks ? loopRepairSchema : legacyRepairSchema,
         repaired: (output) =>
           recordReadings(
@@ -1332,6 +1337,13 @@ const contractSchema = Type.Object({
    * journaled steps replay under the answers they were asked for.
    */
   asks: Type.Optional(Type.Boolean()),
+  /**
+   * The attempt's rounds are braked by the stall rule and end on a minor
+   * pass no review follows (`ReviewPolicy.stall`). Absent on an attempt
+   * begun under the repair-round limit: its journaled rulings replay as the
+   * stops they were asked at.
+   */
+  stall: Type.Optional(Type.Boolean()),
 });
 /**
  * The spec and item of `phase` as its attempt froze them in `contract.json`,
@@ -1342,7 +1354,12 @@ function attemptContract(
   phase: Phase,
   checks: readonly RepoCheck[],
   manifest: Manifest,
-): { spec: Spec; item: ReturnType<typeof phaseItem>; asks: boolean } {
+): {
+  spec: Spec;
+  item: ReturnType<typeof phaseItem>;
+  asks: boolean;
+  stall: boolean;
+} {
   const file = path.join(manifest.directory, "contract.json");
   if (fs.existsSync(file)) {
     const saved = readJson(file, contractSchema);
@@ -1350,10 +1367,12 @@ function attemptContract(
       spec: saved.spec as Spec,
       item: saved.item as ReturnType<typeof phaseItem>,
       asks: saved.asks === true,
+      stall: saved.stall === true,
     };
   }
   const contract = {
     asks: true,
+    stall: true,
     spec: objectiveSpec(
       records.objective,
       records.decisions.filter((d) => !isRulingSource(d.source)),
@@ -1374,7 +1393,7 @@ function finalSpec(directory: string, build: () => Spec): Spec {
   return spec;
 }
 /**
- * Whether a decision's source is a loop ruling's (`P3 round 2 (dispute)`):
+ * Whether a decision's source is a loop ruling's (`P3 round 2 (stall)`):
  * how a stop point of one phase was passed, which is no direction for
  * another. The user's answers to a stage's questions are not rulings: later
  * phases are built under them.
@@ -1838,8 +1857,12 @@ export function phaseReport(
           findings: Finding[];
           checks: Array<{ id: string; ok: boolean }>;
           declines?: Decline[];
+          unreviewed?: boolean;
         },
     );
+  // A round after the minor pass ran the checks and asked no reviewer: the
+  // last review's findings are what the report lists, fixed there or not.
+  const reviewed = reviews.filter((r) => !r.unreviewed);
   const declines = new Map<string, Decline>();
   for (const review of reviews)
     for (const d of review.declines ?? []) declines.set(d.finding, d);
@@ -1884,14 +1907,14 @@ export function phaseReport(
     executor,
     ...(phase.commit ? { commit: phase.commit } : {}),
     decisions: [...new Set([...phase.decisions, ...own])],
-    rounds: reviews.length,
+    rounds: reviewed.length,
     repairs: history.filter(
       (e) =>
         e.type === "stage-completed" &&
         (e.data as { key: string }).key.startsWith(`${phase.id}/repair/`),
     ).length,
     declines: [...declines.values()],
-    unresolved: (last?.findings ?? []).filter(
+    unresolved: (reviewed.at(-1)?.findings ?? []).filter(
       (f) => f.disposition !== "fixed" && !settled.has(f.id),
     ),
     checks: (last?.checks ?? []).map(mark),

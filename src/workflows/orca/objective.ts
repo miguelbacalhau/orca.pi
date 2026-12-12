@@ -87,7 +87,7 @@ export const decisionStateSchema = Type.Union([
 export type DecisionState = Static<typeof decisionStateSchema>;
 /**
  * A D-entry. `source` says where it was raised: `discussion`, or a phase's
- * ruling such as `P3 round 2 (dispute)` or `P3 (smaller scope)`.
+ * ruling such as `P3 round 2 (stall)` or `P3 (smaller scope)`.
  */
 export const decisionSchema = Type.Object(
   {

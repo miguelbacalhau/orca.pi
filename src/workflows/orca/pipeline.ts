@@ -365,6 +365,8 @@ export const savedReviewSchema = Type.Object({
   checks: checkResultsSchema,
   // What the review was told the last repair declined; absent before declines.
   declines: Type.Optional(Type.Array(declineSchema)),
+  // A round no reviewer was asked for: it follows a loop phase's minor pass.
+  unreviewed: Type.Optional(Type.Boolean()),
 });
 type SavedReview = Static<typeof savedReviewSchema>;
 const summary = (f: Finding) =>
@@ -379,6 +381,8 @@ const summary = (f: Finding) =>
  *   repeats a blocking finding without rebutting its decline;
  * - `check`: likewise, and a check fails again;
  * - `limit`: the repair rounds are spent and the review still blocks;
+ * - `stall`: a loop phase's review rounds stopped converging (`why`), under
+ *   the stall rule that replaces the three above (`ReviewPolicy.stall`);
  * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
  *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one or
  *   held no change), or the repair of a hook's refusal reported blockers
@@ -401,6 +405,7 @@ export interface StopPoint {
     | "dispute"
     | "check"
     | "limit"
+    | "stall"
     | "commit"
     | "empty"
     | "decline";
@@ -409,7 +414,15 @@ export interface StopPoint {
   findings: Finding[];
   /** A `decline` stop's: the repair's decline of its one finding. */
   declined?: Decline;
+  /** A `stall` stop's: the rule that fired. */
+  why?: "reappeared" | "grew" | "cap";
 }
+/**
+ * The review of a loop phase from which every one that still blocks asks
+ * the user, counted from 1: there is no hard cap, and each ruling continues
+ * one round.
+ */
+export const STALL_CAP = 5;
 /**
  * The user's ruling at a stop point: one more repair round, declining
  * findings (which settles them: they never gate again, never reach a repair,
@@ -443,6 +456,11 @@ export interface ReviewPolicy {
   accepted?(): AcceptedCheck[];
   /** Stage every change of the checkout, not only the item's files. */
   unowned?: boolean;
+  /**
+   * Brake the rounds with the stall rule instead of `repairRounds`, and end
+   * them on a minor pass no review follows (see `reviewAndCommit`).
+   */
+  stall?: boolean;
   /**
    * The repair stage's output schema: `repairSchema`'s fields and more. One
    * with a status in place of `blockers` goes with `settle`.
@@ -626,6 +644,25 @@ const blockingFinding = (f: Finding): boolean =>
  * instead, and the rounds are bounded by its rulings rather than by
  * `repairRounds`: a ruling may continue past them.
  *
+ * With a `policy` that says `stall`, the rounds have no cap and the brakes
+ * are these instead of `dispute`, `check` over an unchanged tree and `limit`.
+ * A review from the second on that still blocks is a `stall` stop when
+ * - a blocking finding is one an earlier review raised and no repair
+ *   declined (`reappeared`): its repair was handed it and it is back. A
+ *   finding's ID is its identity across the rounds, so IDs are what match;
+ * - it blocks on more findings than the review before, which blocked too
+ *   (`grew`), both counted without what the user has settled since;
+ * - it is the fifth review or a later one (`cap`, `STALL_CAP`).
+ * The first that holds names the stop; otherwise the round is repaired and
+ * reviewed again. "Continue" is one round: the next asks again if it stalls.
+ * A round whose checks fail after a repair that already had failing checks
+ * to fix is a `check` stop, whatever the tree: the failure is not going
+ * away. Medium and low findings ride along with the blocking ones; a review
+ * that does not block and leaves some open earns the one minor pass, a
+ * repair no review follows: the controller checks its result and commits
+ * it, repairing failed checks (still unreviewed) until they pass or the
+ * user rules. A commit a hook refuses there is reviewed again.
+ *
  * With a `policy`, a failing check gates only until it is accepted: by the
  * policy (`accepted`, an objective's baseline) or by an `accept` ruling at a
  * stop point, which the round's failing checks are offered to. An accepted
@@ -711,10 +748,16 @@ export async function reviewAndCommit(
   // `review` as its round judged it, without what the user had settled. An
   // unowned item is an objective phase: its prompts say so, and its reviews
   // are judged as `phaseReview` says.
-  const judge = (review: Review, round: number): Review => {
-    const open = unsettledReview(review, userDeclines(beforeReview(round)));
+  const judgeWithout = (review: Review, settled: readonly Decline[]) => {
+    const open = unsettledReview(review, settled);
     return policy?.unowned ? phaseReview(open) : open;
   };
+  const judge = (review: Review, round: number): Review =>
+    judgeWithout(review, userDeclines(beforeReview(round)));
+  const stall = policy?.stall === true;
+  // Under the stall rule: the next round follows the minor pass, or the
+  // repair of an unreviewed round's checks, and no reviewer is asked for it.
+  let unreviewed = false;
   /**
    * The red checks that do not gate `round`, by check id: the policy's, and
    * those this item's rulings accepted before it. A ruling's own acceptance
@@ -858,15 +901,19 @@ export async function reviewAndCommit(
   /** Every answer the user gave this item's stages so far. */
   const answersNow = (): StageAnswer[] =>
     answered(directory, key).flatMap((a) => a.answers);
-  /** A phase's repair request: what the user accepted, settled, sent back and answered. */
+  /**
+   * A phase's repair request: what the user accepted, settled, sent back and
+   * answered, and whether a review follows the repair.
+   */
   const phaseRepair =
-    (accepted: readonly AcceptedCheck[] = []) =>
+    (accepted: readonly AcceptedCheck[] = [], last = false) =>
     (context: RepairContext) =>
       phaseRepairPrompt(context, accepted, {
         settled: settledNow(),
         ordered: userOrders(),
         asks: policy?.settle !== undefined,
         answered: answersNow(),
+        last,
       });
   /**
    * Runs a repair as step `step`, and under a policy that settles answers
@@ -901,6 +948,55 @@ export async function reviewAndCommit(
       (n, asked) => turn(`${step}/answer-${n}`, { ...context, ...asked }),
     );
   };
+  /**
+   * Why the review of `round` stalled, under the stall rule: computed from
+   * the journaled reviews and the rulings made before it alone, so that a
+   * resumed round asks exactly what it asked.
+   */
+  const stalledAt = (
+    round: number,
+    judged: Review,
+  ): { why: NonNullable<StopPoint["why"]>; reason: string } | undefined => {
+    const gating = judged.findings.filter(blockingFinding);
+    if (round < 1 || !gating.length) return undefined;
+    const settled = userDeclines(beforeReview(round));
+    const at = (n: number) => reviews.findLast((r) => r.round === n);
+    // What the repairs before this review were handed and did not decline.
+    const handed = new Set<string>();
+    for (let n = 0; n < round; n++) {
+      const declined = new Set(
+        (at(n + 1)?.declines ?? []).map((d) => d.finding),
+      );
+      for (const f of judgeWithout({ findings: at(n)?.findings ?? [] }, settled)
+        .findings)
+        if (
+          (blockingFinding(f) || f.disposition === "open") &&
+          !declined.has(f.id)
+        )
+          handed.add(f.id);
+    }
+    const back = gating.filter((f) => handed.has(f.id));
+    if (back.length)
+      return {
+        why: "reappeared",
+        reason: `${back.length === 1 ? "A finding" : "Findings"} an earlier repair was handed ${back.length === 1 ? "is" : "are"} back: ${back.map((f) => f.id).join(", ")}`,
+      };
+    const before = { findings: at(round - 1)?.findings ?? [] };
+    const was = judgeWithout(before, settled).findings.filter(
+      blockingFinding,
+    ).length;
+    if (reviewBlocks(judge(before, round - 1)) && gating.length > was)
+      return {
+        why: "grew",
+        reason: `The review blocks on more findings than the one before: ${gating.length}, up from ${was}`,
+      };
+    if (round + 1 >= STALL_CAP)
+      return {
+        why: "cap",
+        reason: `This is review ${round + 1} of the phase: from review ${STALL_CAP} on, every one that still blocks asks`,
+      };
+    return undefined;
+  };
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   /**
    * Sends a refused commit back into the rounds: a second refusal is the
@@ -908,6 +1004,8 @@ export async function reviewAndCommit(
    * failed check. The next round checks and reviews whatever tree results.
    */
   const refused = async (refusal: RefusedCommit, round: number) => {
+    // Whatever becomes of the tree now is reviewed before the next commit.
+    unreviewed = false;
     const count = refusal.attempt + 1;
     const hook = refusal.kind === "hook";
     const what = hook
@@ -980,6 +1078,7 @@ export async function reviewAndCommit(
     previous = saved.previous;
     declines = saved.declines ?? [];
     message = saved.message;
+    unreviewed = stall && saved.unreviewed === true;
   }
   // Open medium/low findings earn one repair round of their own; a fresh
   // reviewer keeps finding nits, so whatever survives it is only reported.
@@ -1069,51 +1168,56 @@ export async function reviewAndCommit(
     // A phase that changed nothing has no subject to review: the finding is
     // the controller's, whatever an earlier journal recorded for the tree.
     const empty = snapshot.tree === base;
+    // After the minor pass the controller's checks are the only gate.
+    const skipped = stall && unreviewed && !empty;
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = empty
       ? { findings: [emptyChange] }
       : recorded
         ? { findings: recorded.findings }
-        : await runtime.withoutSecrets(cwd, () =>
-            runtime.stage(
-              "review",
-              `${key}/review/round-${round}`,
-              cwd,
-              {
-                spec,
-                item,
-                plan,
-                previous,
-                declines,
-                parent,
-                tree: snapshot.tree,
-                bytes: snapshot.bytes,
-                commands: commands.map(agentCheck),
-                checks,
-                diff,
-              } satisfies ReviewContext,
-              reviewSchema,
-              {
-                compose: (context) =>
-                  policy?.unowned
-                    ? phaseReviewPrompt(
-                        context,
-                        settled,
-                        [...waived.values()],
-                        answersNow(),
-                      )
-                    : reviewPrompt(context, "owned", settled),
-              },
-            ),
-          );
+        : skipped
+          ? { findings: [] }
+          : await runtime.withoutSecrets(cwd, () =>
+              runtime.stage(
+                "review",
+                `${key}/review/round-${round}`,
+                cwd,
+                {
+                  spec,
+                  item,
+                  plan,
+                  previous,
+                  declines,
+                  parent,
+                  tree: snapshot.tree,
+                  bytes: snapshot.bytes,
+                  commands: commands.map(agentCheck),
+                  checks,
+                  diff,
+                } satisfies ReviewContext,
+                reviewSchema,
+                {
+                  compose: (context) =>
+                    policy?.unowned
+                      ? phaseReviewPrompt(
+                          context,
+                          settled,
+                          [...waived.values()],
+                          answersNow(),
+                          stall ? [...raised.keys()] : [],
+                        )
+                      : reviewPrompt(context, "owned", settled),
+                },
+              ),
+            );
     if (!recorded) {
       if (
         (await runtime.git.trackedDigest(cwd)) !== snapshot.bytes ||
         (await runtime.git.run(["write-tree"], cwd)) !== snapshot.tree
       )
         throw new Error("Reviewed content changed during review");
-      event(directory, "review", {
+      const record = {
         key,
         round,
         tree: snapshot.tree,
@@ -1123,7 +1227,10 @@ export async function reviewAndCommit(
         findings: review.findings,
         checks,
         declines,
-      });
+        ...(skipped ? { unreviewed: true } : {}),
+      };
+      event(directory, "review", record);
+      reviews.push(record);
     }
     note(review.findings, round);
     let stop: (StopPoint & { error: string }) | undefined;
@@ -1138,7 +1245,44 @@ export async function reviewAndCommit(
         findings: escalated,
         error: `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
       };
-    else if (prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes) {
+    else if (stall) {
+      const failed = failing.map((c) => `check ${c.id} failed`);
+      const stalled = stalledAt(round, judged);
+      // What failed before the last repair, and is not accepted since.
+      const redBefore = (prior?.checks ?? []).filter(
+        (c) => !c.ok && !waived.has(c.id),
+      );
+      if (stalled) {
+        const open = judged.findings.filter(blockingFinding);
+        stop = {
+          id: `round-${round}`,
+          round,
+          kind: "stall",
+          why: stalled.why,
+          reason: `${stalled.reason}. The review blocks on: ${[...open.map(summary), ...failed].join("; ")}`,
+          findings: open,
+          error: `Review of ${key} stalled (${stalled.why}): ${stalled.reason}`,
+        };
+      } else if (failing.length && redBefore.length) {
+        const what = failing
+          .map(
+            (c) =>
+              `check ${c.id} failed${redBefore.some((p) => p.id === c.id) ? " again" : ""}`,
+          )
+          .join("; ");
+        stop = {
+          id: `round-${round}`,
+          round,
+          kind: "check",
+          reason: `The checks are still red after a repair that had failing checks to fix: ${what}`,
+          findings: [],
+          error: `Unresolvable check failure on ${key}: ${what}`,
+        };
+      }
+    } else if (
+      prior?.tree === snapshot.tree &&
+      prior.bytes === snapshot.bytes
+    ) {
       const repeated = repeatedFindings(previous, judged, declines);
       const again = failing.filter((c) =>
         prior?.checks.some((p) => p.id === c.id && !p.ok),
@@ -1165,11 +1309,11 @@ export async function reviewAndCommit(
           !blocked &&
           !polished &&
           reviewOpen(judged).length > 0 &&
-          round < repairRounds,
+          (stall || round < repairRounds),
       };
     };
     let { blocked, polish } = gate();
-    if (!stop && blocked && round >= repairRounds) {
+    if (!stall && !stop && blocked && round >= repairRounds) {
       const failed = failing.map((c) => `check ${c.id}`);
       const open = judged.findings.filter(blockingFinding);
       stop = {
@@ -1181,12 +1325,17 @@ export async function reviewAndCommit(
         error: `Review/check repair limit exhausted: ${key}`,
       };
     }
-    if (empty && stop) {
+    // Under the stall rule a repair that leaves the phase empty stops it
+    // whether or not it declined the finding, as a repeat over an unchanged
+    // tree always did.
+    if (empty && (stop || (stall && prior?.tree === snapshot.tree))) {
       const said = declines.find((d) => d.finding === emptyChange.id)?.reason;
       const why = `${
         prior?.tree === snapshot.tree
           ? "The repair left the phase with no change"
-          : "The repair rounds are spent and the phase holds no change"
+          : stall
+            ? "The review rounds stalled and the phase holds no change"
+            : "The repair rounds are spent and the phase holds no change"
       }: its tree is its base's${said ? `. The repair says: ${said}` : ""}`;
       stop = {
         id: `round-${round}`,
@@ -1251,6 +1400,10 @@ export async function reviewAndCommit(
         reviewOpen(repairable).length === 0;
     }
     polished ||= polish;
+    // The minor pass, or the repair of an unreviewed round's checks: no
+    // review follows it.
+    unreviewed = stall && (polish || skipped);
+    const last = unreviewed;
     previous = review;
     prior = snapshot;
     if (skipRepair) {
@@ -1294,7 +1447,7 @@ export async function reviewAndCommit(
         checks,
       },
       policy?.unowned
-        ? phaseRepair([...acceptedAt(round + 1).values()])
+        ? phaseRepair([...acceptedAt(round + 1).values()], last)
         : repairPrompt,
     );
     message = repair.message;
