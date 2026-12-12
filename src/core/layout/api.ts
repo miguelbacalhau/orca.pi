@@ -1,9 +1,10 @@
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { type Ink, paint } from "../theme/api.ts";
 
 /** The space between two columns of a grid. */
 export const COLUMN_GAP = "  ";
@@ -139,7 +140,7 @@ export interface SectionOptions {
   /** Draws the border in the accent colour. */
   focused?: boolean;
   /** The focused border's colour. Default: the theme's `borderAccent`. */
-  accent?: ThemeColor;
+  accent?: Ink;
   /** The highlighted row, `-1` for none. */
   selected?: number;
   /** Borders included. Default: as tall as its rows. */
@@ -169,7 +170,7 @@ export function section(
   } = options;
   const inner = Math.max(0, width - 2);
   const border = (text: string) =>
-    theme.fg(focused ? accent : "borderMuted", text);
+    paint(theme, focused ? accent : "borderMuted", text);
   const label = truncateToWidth(` ${title} `, inner, "");
   const lines = [
     border("┌") +

@@ -90,7 +90,8 @@ export default function mentionsExtension(pi: ExtensionAPI): void {
   pi.on("before_agent_start", async (event, ctx) => {
     const ignored = ignoreNext;
     ignoreNext = false;
-    if (ignored) {
+    // A run a custom message starts (`triggerTurn`) has no prompt to scan.
+    if (ignored || !("prompt" in event)) {
       return undefined;
     }
     const loaded = await load(event.prompt, ctx);

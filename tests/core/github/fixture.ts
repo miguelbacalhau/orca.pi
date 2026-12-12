@@ -39,6 +39,7 @@ export function stubExec(
         stderr: answer === undefined ? `no stub for ${command}` : "",
         code: answer === undefined ? 127 : 0,
         killed: false,
+        truncated: false,
         ...answer,
       };
     },

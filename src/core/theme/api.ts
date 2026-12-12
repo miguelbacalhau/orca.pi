@@ -1,40 +1,57 @@
 /**
- * Mode colors: a pi theme key, or a key of a mode's own that the active theme
- * may lack, and `themeColor` to resolve either to the key it draws with.
- * Shared by the modal substrate, notices, and every mode's rendering; a pure
- * library that registers nothing.
+ * Mode colors: a pi theme key, or a hue of a mode's own that no pi key
+ * carries, and `themeColor`/`paint` to resolve and draw either. Shared by the
+ * modal substrate, notices, and every mode's rendering; a pure library that
+ * registers nothing.
  */
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { type Color, parseColor } from "@earendil-works/pi-tui";
 
 /**
- * A theme key of a mode's own, beyond pi's closed `ThemeColor` set. Pi's
- * loader keeps every entry of a theme's `colors`, so a theme can give each
- * mode a hue without borrowing a key pi paints something else with. Under a
- * theme without the key — pi's built-ins, anyone else's — the mode draws in
- * `fallback`, a pi key every theme defines.
+ * One Dark's hues, the palette each mode's own color is picked from. Pi
+ * rejects a theme file whose `colors` holds a key it does not define, so a
+ * mode's hue lives here rather than in `themes/onedark.json`.
+ */
+export const ONE_DARK = {
+  red: parseColor("#e06c75"),
+  orange: parseColor("#d19a66"),
+  yellow: parseColor("#e5c07b"),
+  blue: parseColor("#61afef"),
+  magenta: parseColor("#c678dd"),
+  pink: parseColor("#ff87af"),
+} as const;
+
+/**
+ * A mode's own color, beyond pi's closed `ThemeColor` set: `hue` under a
+ * dark theme, so each mode reads apart without borrowing a key pi paints
+ * something else with, and `fallback`, a pi key every theme defines, under a
+ * light theme, where One Dark's hues are too pale to read.
  */
 export interface CustomModeColor {
-  key: string;
+  hue: Color;
   fallback: ThemeColor;
 }
 
-/** A pi theme key, or a mode's own key with its fallback. */
+/** A pi theme key, or a mode's own hue with its fallback. */
 export type ModeColor = ThemeColor | CustomModeColor;
+
+/** What a `ModeColor` draws with under a theme: a pi key or a concrete color. */
+export type Ink = ThemeColor | Color;
 
 /**
  * Git's color: the git mode's box and chip, and every branch name wherever
- * it is drawn — the footer, the git view, Orca's runs and items. Orange:
- * the `modeGit` key its themes define, else pi's string color.
+ * it is drawn — the footer, the git view, Orca's runs and items. Orange,
+ * else pi's string color.
  */
 export const GIT_COLOR: CustomModeColor = {
-  key: "modeGit",
+  hue: ONE_DARK.orange,
   fallback: "syntaxString",
 };
 
 /**
- * The theme key `color` draws with under `theme`: a pi key as is, a mode's
- * own key when the theme defines it, and otherwise its fallback — `theme.fg`
- * throws on a key the theme lacks.
+ * What `color` draws with under `theme`: a pi key as is, a mode's own hue
+ * under a dark theme, and its fallback under a light one. Draw the result
+ * with `paint`.
  *
  * The color policy the rest of the package follows: `muted` is secondary
  * text and metadata (timestamps, counts, models, descriptions); `dim` is
@@ -42,9 +59,17 @@ export const GIT_COLOR: CustomModeColor = {
  * empty state is `dim`, never `warning`. Green (`success`) means done, and a
  * branch name is always `GIT_COLOR`.
  */
-export function themeColor(theme: Theme, color: ModeColor): ThemeColor {
+export function themeColor(theme: Theme, color: ModeColor): Ink {
   if (typeof color === "string") return color;
-  return Object.hasOwn(theme.colors, color.key)
-    ? (color.key as ThemeColor)
-    : color.fallback;
+  return theme.appearance === "light" ? color.fallback : color.hue;
+}
+
+/**
+ * `text` in `ink`: a pi key through `theme.fg`, a concrete color through
+ * `theme.style`, which converts it to what the terminal supports.
+ */
+export function paint(theme: Theme, ink: Ink, text: string): string {
+  return typeof ink === "string"
+    ? theme.fg(ink, text)
+    : theme.style(text, { fg: ink });
 }

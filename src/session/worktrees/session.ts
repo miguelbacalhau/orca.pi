@@ -61,6 +61,8 @@ export function prepareSession(
   if (file === undefined || header === null) {
     throw new Error("created session has no file");
   }
+  // pi creates the session directory only when it first writes a file itself.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(header)}\n`, { flag: "wx" });
   return { file, forkedFrom: undefined };
 }

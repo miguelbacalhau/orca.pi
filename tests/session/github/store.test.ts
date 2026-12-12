@@ -392,9 +392,16 @@ describe("ensureDetail", () => {
             stderr: string;
             code: number;
             killed: boolean;
+            truncated: boolean;
           }>((resolve) => {
             release.push(() =>
-              resolve({ stdout: body, stderr: "", code: 0, killed: false }),
+              resolve({
+                stdout: body,
+                stderr: "",
+                code: 0,
+                killed: false,
+                truncated: false,
+              }),
             );
           });
         }

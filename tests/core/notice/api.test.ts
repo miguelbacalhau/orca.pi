@@ -14,43 +14,45 @@ import {
   registerNotices,
   renderNotice,
 } from "../../../src/core/notice/api.ts";
+import { ONE_DARK } from "../../../src/core/theme/api.ts";
+import { styleThrough } from "../theme/stub.ts";
 
 const ORCA: NoticeSource = {
   name: "orca",
-  color: { key: "modeOrca", fallback: "customMessageLabel" },
+  color: { hue: ONE_DARK.magenta, fallback: "customMessageLabel" },
 };
 
+const tag = (color: string, text: string) => `<${color}>${text}</>`;
+
 /**
- * A theme that defines `modeOrca`, not `modeAbsent`, and draws each style as
- * a visible tag, so a test reads which color and style reached which text.
- * Tags are plain characters: layout tests use `plain` instead.
+ * A dark theme that draws each style as a visible tag, a One Dark hue by its
+ * name, so a test reads which color and style reached which text. Tags are
+ * plain characters: layout tests use `plain` instead.
  */
 const tagged = {
-  fg: (color: string, text: string) => `<${color}>${text}</>`,
+  fg: tag,
+  style: styleThrough(tag),
   bold: (text: string) => `*${text}*`,
   inverse: (text: string) => `[${text}]`,
-  colors: { modeOrca: "" },
+  appearance: "dark",
 } as unknown as Theme;
 
 /** A theme that styles nothing, so widths are the text's own. */
 const plain = {
   fg: (_color: string, text: string) => text,
+  style: (text: string) => text,
   bold: (text: string) => text,
   inverse: (text: string) => text,
-  colors: {},
 } as unknown as Theme;
 
 describe("chip", () => {
   it("draws the uppercased name, padded, solid in the source's color", () => {
-    expect(chip(tagged, ORCA)).toBe("*[<modeOrca> ORCA </>]*");
+    expect(chip(tagged, ORCA)).toBe("*[<magenta> ORCA </>]*");
   });
 
-  it("falls back when the theme lacks the source's key", () => {
-    const absent = {
-      name: "git",
-      color: { key: "modeAbsent", fallback: "accent" },
-    } as const;
-    expect(chip(tagged, absent)).toBe("*[<accent> GIT </>]*");
+  it("falls back under a light theme", () => {
+    const light = { ...tagged, appearance: "light" } as Theme;
+    expect(chip(light, ORCA)).toBe("*[<customMessageLabel> ORCA </>]*");
   });
 });
 
@@ -92,8 +94,8 @@ describe("renderNotice", () => {
       text: "Recovery required\nlock held",
     }).render(200);
     expect(rows).toEqual([
-      " *[<modeOrca> ORCA </>]* <error>✕</> <error>Recovery required</>",
-      `${" ".repeat(37)}<muted>lock held</>`,
+      " *[<magenta> ORCA </>]* <error>✕</> <error>Recovery required</>",
+      `${" ".repeat(36)}<muted>lock held</>`,
     ]);
   });
 
@@ -103,13 +105,13 @@ describe("renderNotice", () => {
         level: "info",
         text: "Run selected",
       }).render(200),
-    ).toEqual([" *[<modeOrca> ORCA </>]* <text>Run selected</>"]);
+    ).toEqual([" *[<magenta> ORCA </>]* <text>Run selected</>"]);
     expect(
       renderNotice(tagged, ORCA, {
         level: "success",
         text: "Run complete",
       }).render(200),
-    ).toEqual([" *[<modeOrca> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+    ).toEqual([" *[<magenta> ORCA </>]* <success>✓</> <text>Run complete</>"]);
   });
 
   it("draws a quiet notice dim and without a glyph", () => {
@@ -119,7 +121,7 @@ describe("renderNotice", () => {
         text: "Declined: Install worktree provisioning",
       }).render(200),
     ).toEqual([
-      " *[<modeOrca> ORCA </>]* <dim>Declined: Install worktree provisioning</>",
+      " *[<magenta> ORCA </>]* <dim>Declined: Install worktree provisioning</>",
     ]);
   });
 
@@ -185,7 +187,7 @@ describe("registerNotices and announce", () => {
         { expanded: false },
         tagged,
       )?.render(200),
-    ).toEqual([" *[<modeOrca> ORCA </>]* <success>✓</> <text>Run complete</>"]);
+    ).toEqual([" *[<magenta> ORCA </>]* <success>✓</> <text>Run complete</>"]);
   });
 
   it("defaults to info and draws nothing for data it did not write", () => {

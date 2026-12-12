@@ -1,15 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { announce, type NoticeSource } from "../../core/notice/api.ts";
+import { ONE_DARK } from "../../core/theme/api.ts";
 import { type AgentsSource, liveSource } from "./source.ts";
 
 /**
- * The agents voice: the `modeAgents` key its themes define (pink), else
- * pi's periwinkle. The agents mode draws its box in the same color, so a
+ * The agents voice: pink, else pi's periwinkle. The agents mode draws its box in the same color, so a
  * line in the chat reads as the mode that holds the transcript.
  */
 export const AGENTS: NoticeSource = {
   name: "agents",
-  color: { key: "modeAgents", fallback: "thinkingMedium" },
+  color: { hue: ONE_DARK.pink, fallback: "thinkingMedium" },
 };
 
 /** The entry type of a failed subagent's line in the transcript. */

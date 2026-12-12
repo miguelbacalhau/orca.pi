@@ -166,7 +166,8 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
         child.stdin.write("go\n");
         const code = await done;
         if (failure) throw failure;
-        return { stdout, stderr, code, killed };
+        // Owned children stream without a cap, so output is never cut.
+        return { stdout, stderr, code, killed, truncated: false };
       } catch (error) {
         kill();
         await done;

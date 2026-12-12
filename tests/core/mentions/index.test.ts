@@ -47,12 +47,16 @@ function wired() {
     handlers.get("input")?.({ type: "input", ...event }, ctx) as Promise<
       InputEventResult | undefined
     >;
-  const start = (prompt: string) =>
+  const startWith = (event: Record<string, unknown>) =>
     handlers.get("before_agent_start")?.(
-      { type: "before_agent_start", prompt } as BeforeAgentStartEvent,
+      {
+        type: "before_agent_start",
+        ...event,
+      } as unknown as BeforeAgentStartEvent,
       ctx,
     ) as Promise<BeforeAgentStartEventResult | undefined>;
-  return { input, start, notify, renderers };
+  const start = (prompt: string) => startWith({ messageType: "user", prompt });
+  return { input, start, startWith, notify, renderers };
 }
 
 describe("mentions wiring", () => {
@@ -95,6 +99,18 @@ describe("mentions wiring", () => {
       text: `also @a.ts\n\n<file name="${join(cwd, "a.ts")}">\nalpha\nbeta\n</file>\n`,
       images: [],
     });
+  });
+
+  it("leaves a run a custom message starts alone: it has no prompt", async () => {
+    const { startWith, notify } = wired();
+
+    const result = await startWith({
+      messageType: "custom",
+      message: { customType: "orca:context", content: "see @a.ts" },
+    });
+
+    expect(result).toBeUndefined();
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("ignores extension-sourced input, idle or streaming", async () => {
@@ -170,7 +186,7 @@ describe("mentions wiring", () => {
           ],
         },
       },
-      { expanded: true, outputPad: 2 },
+      { expanded: true, outputPad: 2, keyText: () => "", keyHint: () => "" },
       theme,
     );
 

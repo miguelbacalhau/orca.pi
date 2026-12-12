@@ -40,8 +40,9 @@ Formatting is Biome with 2-space indentation, repository-wide.
   the entry.
 - `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
   `tests/session/<domain>/`, `tests/workflows/<name>/`, `tests/modes/<name>/`,
-  `tests/demo/<name>/`, and `tests/index.test.ts` for the entry. Nothing under `tests/` or
-  `demo/` ships.
+  `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
+  pi's theme schema), and `tests/index.test.ts` for the entry. Nothing under `tests/` or `demo/`
+  ships.
 
 ## Layers
 

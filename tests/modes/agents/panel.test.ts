@@ -19,7 +19,7 @@ const theme = {
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
   inverse: (text: string) => text,
-  colors: {},
+  style: (text: string) => text,
 } as unknown as Theme;
 
 describe("tiling", () => {

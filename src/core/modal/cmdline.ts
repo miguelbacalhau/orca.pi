@@ -1,4 +1,4 @@
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
@@ -9,7 +9,13 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
-import { type CustomModeColor, themeColor } from "../theme/api.ts";
+import {
+  type CustomModeColor,
+  type Ink,
+  ONE_DARK,
+  paint,
+  themeColor,
+} from "../theme/api.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
 import type {
   CommandDefinition,
@@ -37,12 +43,12 @@ function isBashLine(typed: string): boolean {
 }
 
 /**
- * The color of a recognized command or verb token on the `:` line: the
- * `cmdlineCommand` key its themes define, blue, else pi's accent. Private to
- * this module, which is the only place that draws it.
+ * The color of a recognized command or verb token on the `:` line: blue,
+ * else pi's accent. Private to this module, which is the only place that
+ * draws it.
  */
 const COMMAND_COLOR: CustomModeColor = {
-  key: "cmdlineCommand",
+  hue: ONE_DARK.blue,
   fallback: "accent",
 };
 
@@ -260,7 +266,7 @@ function styleTail(
   spans: readonly Span[],
   offset: number,
   theme: Theme,
-  command: ThemeColor,
+  command: Ink,
 ): string {
   let out = "";
   let from = 0;
@@ -273,7 +279,7 @@ function styleTail(
     const end = Math.min(tail.length, span.end - offset);
     if (end <= start) continue;
     plain(start);
-    out += theme.fg(command, tail.slice(start, end));
+    out += paint(theme, command, tail.slice(start, end));
     from = end;
   }
   plain(tail.length);
@@ -360,8 +366,8 @@ export function createCmdMode(): ModeDefinition {
   return createLineMode({
     name: "cmd",
     entryKey: ":",
-    // The `modeCmd` key its themes define, red, else pi's error red.
-    color: { key: "modeCmd", fallback: "error" },
+    // Red, else pi's error red.
+    color: { hue: ONE_DARK.red, fallback: "error" },
     prefix: "",
   });
 }
@@ -375,9 +381,9 @@ export function createShellMode(): ModeDefinition {
   return createLineMode({
     name: "sh",
     entryKey: "!",
-    // The `modeShell` key its themes define, yellow, else pi's warning
-    // yellow: pi's `bashMode` is green, normal mode's color.
-    color: { key: "modeShell", fallback: "warning" },
+    // Yellow, else pi's warning yellow: pi's `bashMode` is green, normal
+    // mode's color.
+    color: { hue: ONE_DARK.yellow, fallback: "warning" },
     prefix: "!",
   });
 }

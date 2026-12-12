@@ -7,6 +7,7 @@ import {
   renderOverview,
   renderReview,
 } from "../../../src/modes/git/panel.ts";
+import { styleThrough } from "../../core/theme/stub.ts";
 import { detail, index, pullRequest, thread } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {
@@ -16,13 +17,13 @@ function themeWithSpies(ansi = false) {
   const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  // `modeGit` resolves, as under this package's themes.
-  const colors = { modeGit: "" };
+  // A dark theme: git's own orange draws through `fg` by its One Dark name.
   return {
     theme: {
       fg,
       bg,
-      colors,
+      style: styleThrough(fg),
+      appearance: "dark",
       bold: (text: string) => text,
     } as unknown as Theme,
     fg,
@@ -90,11 +91,11 @@ describe("git sections", () => {
     }
     expect(lines.at(-1)).toMatch(/^└.*┘ └.*┘$/);
     expect(lines.join("\n")).not.toContain("›");
-    expect(bordered(fg, "modeGit")).toBe(false);
+    expect(bordered(fg, "orange")).toBe(false);
     expect(bg).not.toHaveBeenCalled();
     expect(fg).toHaveBeenCalledWith("success", "*");
     expect(fg).toHaveBeenCalledWith("text", "feature");
-    expect(fg).toHaveBeenCalledWith("modeGit", "feature/x");
+    expect(fg).toHaveBeenCalledWith("orange", "feature/x");
   });
 
   it("confines selection to Worktrees and keeps simple titles while selecting elsewhere", () => {
@@ -116,11 +117,11 @@ describe("git sections", () => {
     expect(rendered).not.toContain("Status ·");
     expect(rendered).not.toContain("Log ·");
     expect(rendered).not.toContain("esc clear focus");
-    expect(fg).toHaveBeenCalledWith("modeGit", "feature/x");
-    expect(fg).toHaveBeenCalledWith("modeGit", "abc1234");
+    expect(fg).toHaveBeenCalledWith("orange", "feature/x");
+    expect(fg).toHaveBeenCalledWith("orange", "abc1234");
     expect(
       fg.mock.calls
-        .filter(([role]) => role === "modeGit")
+        .filter(([role]) => role === "orange")
         .every(([, text]) => !text.includes("Status") && !text.includes("Log")),
     ).toBe(true);
   });
@@ -146,7 +147,7 @@ describe("git sections", () => {
       expect(fg).toHaveBeenCalledWith("warning", code);
     expect(fg).toHaveBeenCalledWith("toolDiffRemoved", "D");
     for (const code of ["?", "R", "C"])
-      expect(fg).toHaveBeenCalledWith("modeGit", code);
+      expect(fg).toHaveBeenCalledWith("orange", code);
     expect(fg).not.toHaveBeenCalledWith("warning", "mixed.ts");
   });
 
@@ -365,7 +366,7 @@ describe("the Pull requests box", () => {
     expect(drawn.find((line) => line.includes("#128"))).toContain("› #128");
     expect(bg).toHaveBeenCalledTimes(1);
     expect(bg.mock.calls[0]?.[1]).toContain("#128");
-    expect(bordered(fg, "modeGit")).toBe(true);
+    expect(bordered(fg, "orange")).toBe(true);
     expect(drawn.find((line) => line.includes(" main"))).not.toContain("›");
   });
 

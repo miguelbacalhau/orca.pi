@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/earendil-works/pi/main/packages/coding-agent/src/modes/interactive/theme/theme-schema.json",
+  "$schema": "https://pi.dev/schemas/theme.schema.json",
   "name": "onedark",
   "appearance": "dark",
   "vars": {
@@ -19,7 +19,6 @@
     "cyan": "#56b6c2",
     "blue": "#61afef",
     "magenta": "#c678dd",
-    "pink": "#ff87af",
     "toolSuccessBg": "#2b332e",
     "toolErrorBg": "#3a2b30",
     "customMsgBg": "#2f2b38"
@@ -86,16 +85,7 @@
     "thinkingXhigh": "orange",
     "thinkingMax": "red",
 
-    "bashMode": "green",
-
-    "modeInsert": "blue",
-    "modeCmd": "red",
-    "modeShell": "yellow",
-    "modeGit": "orange",
-    "modeOrca": "magenta",
-    "modeAgents": "pink",
-    "modePick": "yellow",
-    "cmdlineCommand": "blue"
+    "bashMode": "green"
   },
   "export": {
     "pageBg": "bgDark",

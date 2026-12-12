@@ -93,6 +93,7 @@ async function harness(agent: StageRunner = research) {
           stdout: "--tools --approve",
           stderr: "",
           killed: false,
+          truncated: false,
         })
       : f.pi.exec(command, args, opts),
   );
@@ -556,7 +557,7 @@ describe("Orca commands and conversation tools", () => {
       fg: (_color: string, text: string) => text,
       bold: (text: string) => text,
       inverse: (text: string) => `[${text}]`,
-      colors: { modeOrca: "" },
+      style: (text: string) => text,
     } as unknown as Theme;
     try {
       await h.obj("new", "--base main Add retry backoff");
@@ -567,7 +568,11 @@ describe("Orca commands and conversation tools", () => {
         | MessageRenderer
         | undefined;
       const rows = (expanded: boolean) =>
-        render?.(message, { expanded, outputPad: 1 }, theme)?.render(200);
+        render?.(
+          message,
+          { expanded, outputPad: 1, keyText: () => "", keyHint: () => "" },
+          theme,
+        )?.render(200);
       expect(rows(false)).toEqual([
         " [ OBJECTIVE ] Objective created · feature/add-retry-backoff",
       ]);

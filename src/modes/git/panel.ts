@@ -23,7 +23,13 @@ import {
   shape,
   windowed,
 } from "../../core/layout/api.ts";
-import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
+import {
+  GIT_COLOR,
+  type Ink,
+  type ModeColor,
+  paint,
+  themeColor,
+} from "../../core/theme/api.ts";
 import type {
   WorktreeEntry,
   WorktreeSnapshot,
@@ -35,8 +41,8 @@ import type { GitPanel } from "./mode.ts";
 /** Git's own accent, the color it speaks with in the chat. */
 export const ACCENT: ModeColor = GIT.color;
 
-/** The key `ACCENT` draws with under `theme`. */
-function accent(theme: Theme): ThemeColor {
+/** What `ACCENT` draws with under `theme`. */
+function accent(theme: Theme): Ink {
   return themeColor(theme, ACCENT);
 }
 
@@ -119,7 +125,7 @@ function statusLine(raw: string, theme: Theme): string {
   const line = plainText(raw);
   const pair = line.slice(0, 2);
   if (CONFLICTS.has(pair)) return theme.fg("error", pair) + line.slice(2);
-  const roles: Record<string, ThemeColor> = {
+  const roles: Record<string, Ink> = {
     A: "toolDiffAdded",
     M: "warning",
     T: "warning",
@@ -130,7 +136,7 @@ function statusLine(raw: string, theme: Theme): string {
   };
   return (
     Array.from(pair, (char) =>
-      roles[char] === undefined ? char : theme.fg(roles[char], char),
+      roles[char] === undefined ? char : paint(theme, roles[char], char),
     ).join("") + line.slice(2)
   );
 }
@@ -139,8 +145,8 @@ function logLine(raw: string, theme: Theme): string {
   const line = plainText(raw);
   const space = line.indexOf(" ");
   return space < 0
-    ? theme.fg(accent(theme), line)
-    : theme.fg(accent(theme), line.slice(0, space)) + line.slice(space);
+    ? paint(theme, accent(theme), line)
+    : paint(theme, accent(theme), line.slice(0, space)) + line.slice(space);
 }
 
 function checkColor(pr: PullRequest): ThemeColor {
@@ -203,7 +209,8 @@ function pullRequestRows(
       const ahead = index.ahead.get(pr.number);
       const word = decisionWord(pr);
       return [
-        `${row === selected ? theme.fg(accent(theme), "›") : " "} ${theme.fg(
+        `${row === selected ? paint(theme, accent(theme), "›") : " "} ${paint(
+          theme,
           pr.isDraft ? "dim" : accent(theme),
           hyperlink(`#${pr.number}`, plainText(pr.url)),
         )}`,
@@ -211,7 +218,7 @@ function pullRequestRows(
           ? theme.fg(checkColor(pr), checkGlyph(pr.checks))
           : theme.fg("muted", ahead < 0 ? "↑?" : `↑${ahead}`),
         word === "" ? "" : theme.fg(decisionColor(pr), word),
-        theme.fg(themeColor(theme, GIT_COLOR), plainText(pr.branch)),
+        paint(theme, themeColor(theme, GIT_COLOR), plainText(pr.branch)),
       ];
     }),
   );
@@ -258,10 +265,11 @@ function worktreeRows(
         "…",
       );
       return [
-        `${index === selected ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", name)}${
+        `${index === selected ? paint(theme, accent(theme), "›") : " "} ${theme.fg("text", name)}${
           mark === "" ? "" : ` ${theme.fg("success", "*")}`
         }`,
-        theme.fg(
+        paint(
+          theme,
           entry.branch === undefined ? "dim" : themeColor(theme, GIT_COLOR),
           truncateToWidth(branchText(entry), branchWidth, "…"),
         ),
@@ -279,7 +287,7 @@ function threadLines(
   const hunk = plainText(thread.diffHunk).split("\n")[0]?.trim() ?? "";
   const lines = hunk === "" ? [] : [theme.fg("muted", `  ${hunk}`)];
   thread.comments.forEach((comment, index) => {
-    const author = theme.fg(accent(theme), plainText(comment.author));
+    const author = paint(theme, accent(theme), plainText(comment.author));
     lines.push(
       index === 0 ? `  :${thread.line ?? "?"}  ${author}` : `  ↳ ${author}`,
     );
@@ -315,9 +323,9 @@ function reviewRows(
   const showAll = view.showAll === true;
 
   const lines = [
-    `${theme.fg(accent(theme), `#${subject.number}`)} ${plainText(subject.title)}`,
+    `${paint(theme, accent(theme), `#${subject.number}`)} ${plainText(subject.title)}`,
     [
-      `${theme.fg(themeColor(theme, GIT_COLOR), plainText(subject.branch))} ${theme.fg("dim", "→")} ${theme.fg(themeColor(theme, GIT_COLOR), plainText(subject.base))}`,
+      `${paint(theme, themeColor(theme, GIT_COLOR), plainText(subject.branch))} ${theme.fg("dim", "→")} ${paint(theme, themeColor(theme, GIT_COLOR), plainText(subject.base))}`,
       ...[
         ...(subject.isDraft ? ["draft"] : []),
         `checks ${checkGlyph(subject.checks)}`.trimEnd(),
@@ -356,7 +364,7 @@ function reviewRows(
     lines.push("", theme.fg("muted", "Reviews"));
     for (const review of reviews) {
       lines.push(
-        `  ${theme.fg(accent(theme), plainText(review.author))}  ${theme.fg("muted", plainText(review.state))}`,
+        `  ${paint(theme, accent(theme), plainText(review.author))}  ${theme.fg("muted", plainText(review.state))}`,
       );
     }
   }

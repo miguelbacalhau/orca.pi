@@ -5,6 +5,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { ONE_DARK } from "../theme/api.ts";
 import { modeByName } from "./registry.ts";
 import type { ModeDefinition } from "./types.ts";
 
@@ -176,7 +177,7 @@ export async function confirm(
 export function createPickMode(): ModeDefinition {
   return {
     name: PICK,
-    color: { key: "modePick", fallback: "warning" },
+    color: { hue: ONE_DARK.yellow, fallback: "warning" },
     onEscape() {
       current()?.settle(undefined);
       return true;

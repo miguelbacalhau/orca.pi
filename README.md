@@ -63,8 +63,8 @@ TypeScript directly.
 
 ## Quick start
 
-1. **Pick the theme** (optional). Choose `onedark` in `/settings`. It gives each mode its own
-   color (see [Theme](#theme)).
+1. **Pick the theme** (optional). Choose `onedark` in `/settings`. Each mode has its own color
+   under any dark theme (see [Theme](#theme)).
 2. **Adopt the bare layout.** In a repository, run `/worktree init` to convert it in place, or
    run `/worktree init <url> [<path>]` to clone a repository straight into the layout. Every
    mutating step asks you first.
@@ -638,23 +638,24 @@ it is a dark theme. Select it with `/settings` or `"theme": "onedark"` in `setti
 - It draws `muted` text in `#7f848e` rather than the comment gray, so it still reads on a
   selected row.
 
-It defines keys beyond Pi's own that give each of this package's modes its own color. Normal
-mode is green.
+Each of this package's modes has its own color, a One Dark hue the extension draws itself, so
+the hues hold under any dark theme, this one or another. Under a light theme, where those hues
+are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 
-| Mode | Key | Color | Fallback under other themes |
-|---|---|---|---|
-| insert | `modeInsert` | blue | `mdLink` |
-| cmd | `modeCmd` | red | `error` |
-| shell | `modeShell` | yellow | `warning` |
-| git | `modeGit` | orange | `syntaxString` |
-| obj (and the `OBJECTIVE` and `ORCA` chips) | `modeOrca` | purple | `customMessageLabel` |
-| agents | `modeAgents` | pink | `thinkingMedium` |
-| pick | `modePick` | yellow | `warning` |
+| Mode | Color | Under a light theme |
+|---|---|---|
+| insert | blue | `mdLink` |
+| cmd | red | `error` |
+| shell | yellow | `warning` |
+| git | orange | `syntaxString` |
+| obj (and the `OBJECTIVE` and `ORCA` chips) | purple | `customMessageLabel` |
+| agents | pink | `thinkingMedium` |
+| pick | yellow | `warning` |
 
-The same keys color each mode's chip in the chat. `modeGit` colors every branch name, in the
-footer, the git view, and the `o` view. `cmdlineCommand`, blue, is the color the `:` line draws
-a recognized command name in. Under a theme without it, the line falls back to Pi's `accent`.
-Each fallback in the table is a Pi key picked for its hue in Pi's built-in themes.
+The same colors tint each mode's chip in the chat. Git's orange colors every branch name, in the
+footer, the git view, and the `o` view. The `:` line draws a recognized command name in blue,
+or in Pi's `accent` under a light theme. Each light-theme key in the table is picked for its hue
+in Pi's built-in themes.
 
 Within a mode, `muted` is for secondary text and metadata (times, counts, models,
 descriptions). `dim` is for decoration only: separators, borders, placeholders, and empty

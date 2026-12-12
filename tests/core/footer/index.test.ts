@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { setStatusColor } from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
 import wireFooter from "../../../src/core/footer/index.ts";
+import { styleThrough } from "../theme/stub.ts";
 
 function fixture() {
   const usage = {
@@ -42,10 +43,10 @@ function fixture() {
     },
     getContextUsage: () => context.usage,
   } as unknown as ExtensionContext;
-  const theme = {
-    fg: vi.fn((_color: string, value: string) => `\x1b[32m${value}\x1b[39m`),
-    colors: { modeGit: "" },
-  } as unknown as Theme;
+  const fg = vi.fn(
+    (_color: string, value: string) => `\x1b[32m${value}\x1b[39m`,
+  );
+  const theme = { fg, style: styleThrough(fg) } as unknown as Theme;
   const unsubscribe = vi.fn();
   const data = {
     getGitBranch: () => "main",
@@ -71,7 +72,7 @@ describe("single-line footer", () => {
       "↑500 ↓100 R250 W50 $0.10 · 42.0% · test-model · high",
     );
     expect(text).not.toMatch(/[\r\n]|\(auto\)|\(sub\)/);
-    expect(f.theme.fg).toHaveBeenCalledWith("modeGit", "main");
+    expect(f.theme.fg).toHaveBeenCalledWith("orange", "main");
     expect(f.theme.fg).toHaveBeenCalledWith("muted", "42.0%");
     expect(f.theme.fg).toHaveBeenCalledWith("warning", "high");
   });

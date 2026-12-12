@@ -4,15 +4,15 @@ import {
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
+import { ONE_DARK } from "../../core/theme/api.ts";
 
 /**
- * Orca's voice: the `modeOrca` key its themes define, else pi's custom
- * message purple, so the mode box and every Orca line in the chat read as
- * one.
+ * Orca's voice: magenta, else pi's custom message purple, so the mode box
+ * and every Orca line in the chat read as one.
  */
 export const ORCA: NoticeSource = {
   name: "orca",
-  color: { key: "modeOrca", fallback: "customMessageLabel" },
+  color: { hue: ONE_DARK.magenta, fallback: "customMessageLabel" },
 };
 
 /**

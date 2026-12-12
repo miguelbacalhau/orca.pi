@@ -17,7 +17,13 @@ import {
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
-import { GIT_COLOR, type ModeColor, themeColor } from "../../core/theme/api.ts";
+import {
+  GIT_COLOR,
+  type Ink,
+  type ModeColor,
+  paint,
+  themeColor,
+} from "../../core/theme/api.ts";
 import { elapsed } from "../../session/agents/api.ts";
 import {
   OBJECTIVE,
@@ -36,8 +42,8 @@ import type { ObjectivePanel, OrcaPanel, RunPanel, RunState } from "./mode.ts";
  */
 export const ACCENT: ModeColor = OBJECTIVE.color;
 
-/** The key `ACCENT` draws with under `theme`. */
-function accent(theme: Theme): ThemeColor {
+/** What `ACCENT` draws with under `theme`. */
+function accent(theme: Theme): Ink {
   return themeColor(theme, ACCENT);
 }
 
@@ -98,7 +104,7 @@ export function panelStatus(state: RunState, view: PanelView): RunStatus {
   return runStatus(state, Math.floor(view.now / 250));
 }
 
-function stageColor(stage: string, theme: Theme): ThemeColor {
+function stageColor(stage: string, theme: Theme): Ink {
   switch (stage) {
     case "succeeded":
       return "success";
@@ -160,7 +166,7 @@ function modelRows(run: RunPanel, theme: Theme): string[] {
   const total = Object.keys(models).length;
   return [...byModel].map(
     ([model, stages]) =>
-      `${theme.fg(accent(theme), model)}  ${theme.fg("muted", stages.length === total ? "all stages" : stages.join(", "))}`,
+      `${paint(theme, accent(theme), model)}  ${theme.fg("muted", stages.length === total ? "all stages" : stages.join(", "))}`,
   );
 }
 
@@ -174,7 +180,7 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
       theme.fg("text", manifest.brief.content.title),
       theme.fg("muted", manifest.id.slice(-8)),
       theme.fg(status.color, `${status.symbol} ${status.word}`),
-      theme.fg(accent(theme), phaseName(state.phase)),
+      paint(theme, accent(theme), phaseName(state.phase)),
     ].join(dot),
   ];
   const cancellation: Record<string, string> = {
@@ -193,7 +199,7 @@ function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
   }
   rows.push(
     [
-      `${theme.fg("muted", "target")} ${theme.fg(themeColor(theme, GIT_COLOR), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
+      `${theme.fg("muted", "target")} ${paint(theme, themeColor(theme, GIT_COLOR), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
       `${theme.fg("muted", "base")} ${manifest.baseCommit.slice(0, 7)}`,
     ].join(dot),
   );
@@ -233,16 +239,16 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
     state.items.map((item) => {
       const cursor =
         focused && item.id === view.selectedItem
-          ? theme.fg(accent(theme), "›")
+          ? paint(theme, accent(theme), "›")
           : " ";
       // The item's branch, or its worktree when detached on a conflict.
       const where =
         item.branch !== ""
-          ? theme.fg(themeColor(theme, GIT_COLOR), item.branch)
+          ? paint(theme, themeColor(theme, GIT_COLOR), item.branch)
           : theme.fg("muted", path.basename(item.worktree));
       return [
         `${cursor} ${theme.fg("text", item.id)}`,
-        theme.fg(stageColor(item.stage, theme), item.stage),
+        paint(theme, stageColor(item.stage, theme), item.stage),
         theme.fg("text", item.title),
         item.dependencies.length > 0
           ? theme.fg("muted", `← ${item.dependencies.join(",")}`)
@@ -293,7 +299,7 @@ function agentRows(
         agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
       const cursor =
         focused && agent.id === view.selectedAgent
-          ? theme.fg(accent(theme), "›")
+          ? paint(theme, accent(theme), "›")
           : " ";
       return [
         `${cursor} ${theme.fg("text", agent.name)}`,
@@ -381,7 +387,7 @@ function eventRows(state: RunState, depth: number, theme: Theme): string[] {
   }
   return state.recent.slice(-Math.max(0, depth)).map((event) => {
     const detail = eventDetail(event);
-    return `${theme.fg("muted", event.at.slice(11, 19))}  ${theme.fg(accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
+    return `${theme.fg("muted", event.at.slice(11, 19))}  ${paint(theme, accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
   });
 }
 
@@ -411,7 +417,7 @@ function transcriptRows(
 }
 
 /** The color an objective's derived state is said in. */
-export function stateColor(state: ObjectiveState, theme: Theme): ThemeColor {
+export function stateColor(state: ObjectiveState, theme: Theme): Ink {
   switch (state) {
     case "active":
       return accent(theme);
@@ -461,7 +467,7 @@ function listingRows(
   const focused = view.focus === "runs";
   const row = (value: string, label: string, description?: string) => ({
     value,
-    text: `${focused && value === view.selectedRun ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", label)}${description === undefined ? "" : `  ${theme.fg("muted", description)}`}`,
+    text: `${focused && value === view.selectedRun ? paint(theme, accent(theme), "›") : " "} ${theme.fg("text", label)}${description === undefined ? "" : `  ${theme.fg("muted", description)}`}`,
   });
   const listing: ObjectiveListing = panel.objectives ?? {
     groups: [],
@@ -469,7 +475,9 @@ function listingRows(
   };
   const rows: ListingRow[] = [];
   for (const group of listing.groups) {
-    rows.push({ text: theme.fg(stateColor(group.state, theme), group.state) });
+    rows.push({
+      text: paint(theme, stateColor(group.state, theme), group.state),
+    });
     for (const entry of group.objectives)
       rows.push(
         row(
@@ -509,10 +517,10 @@ function objectiveHeader(
   const rows = [
     [
       theme.fg("text", shown.title),
-      theme.fg(stateColor(shown.state, theme), shown.state),
+      paint(theme, stateColor(shown.state, theme), shown.state),
     ].join(dot),
     [
-      `${theme.fg("muted", "branch")} ${theme.fg(themeColor(theme, GIT_COLOR), shown.branch)}`,
+      `${theme.fg("muted", "branch")} ${paint(theme, themeColor(theme, GIT_COLOR), shown.branch)}`,
       `${theme.fg("muted", "base")} ${shown.base}`,
     ].join(dot),
     `${theme.fg("muted", "worktree")} ${shown.worktree}`,
@@ -528,7 +536,7 @@ function objectiveHeader(
   const executor = shown.executor;
   if (executor !== undefined)
     rows.push(
-      `${theme.fg("muted", "executor")} ${theme.fg(executor.running ? accent(theme) : "warning", `${executor.label} ${executor.running ? "running" : "interrupted"}`)}`,
+      `${theme.fg("muted", "executor")} ${paint(theme, executor.running ? accent(theme) : "warning", `${executor.label} ${executor.running ? "running" : "interrupted"}`)}`,
     );
   if (shown.runs.length > 0)
     rows.push(
@@ -537,7 +545,7 @@ function objectiveHeader(
   return rows;
 }
 
-function phaseColor(row: PhaseRow, theme: Theme): ThemeColor {
+function phaseColor(row: PhaseRow, theme: Theme): Ink {
   switch (row.state) {
     case "done":
       return "success";
@@ -569,8 +577,8 @@ function phaseRows(
   const focused = view.focus === "items";
   return grid(
     phases.map((phase) => [
-      `${focused && phase.id === view.selectedItem ? theme.fg(accent(theme), "›") : " "} ${theme.fg("text", phase.id)}`,
-      theme.fg(phaseColor(phase, theme), phase.mark),
+      `${focused && phase.id === view.selectedItem ? paint(theme, accent(theme), "›") : " "} ${theme.fg("text", phase.id)}`,
+      paint(theme, phaseColor(phase, theme), phase.mark),
       theme.fg("text", phase.title),
       phase.dependencies.length > 0
         ? theme.fg("muted", `← ${phase.dependencies.join(",")}`)

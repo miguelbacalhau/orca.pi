@@ -44,7 +44,7 @@ const theme = {
   bg: (_color: string, text: string) => text,
   bold: (text: string) => text,
   inverse: (text: string) => text,
-  colors: {},
+  style: (text: string) => text,
 } as unknown as Theme;
 
 beforeAll(() => {

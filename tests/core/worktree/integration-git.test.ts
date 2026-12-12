@@ -24,6 +24,7 @@ describe("integration worktree registry operations", () => {
             stdout: "",
             stderr: "simulated failure",
             killed: false,
+            truncated: false,
           };
         },
       };

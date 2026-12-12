@@ -3,13 +3,13 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { fill, padTo, windowed } from "../../core/layout/api.ts";
 import { formatUsage, type LiveAgent } from "../../core/subagents/api.ts";
-import { type ModeColor, themeColor } from "../../core/theme/api.ts";
+import { type ModeColor, paint, themeColor } from "../../core/theme/api.ts";
 import { AGENTS, elapsed } from "../../session/agents/api.ts";
 
 /**
- * The agents mode's own accent, the color agents speak with in the chat: the
- * `modeAgents` key its themes define, else pi's periwinkle, so the mode
- * reads apart from every other mode and from the warning color.
+ * The agents mode's own accent, the color agents speak with in the chat:
+ * pink, else pi's periwinkle, so the mode reads apart from every other mode
+ * and from the warning color.
  */
 export const ACCENT: ModeColor = AGENTS.color;
 
@@ -160,12 +160,12 @@ export function box(
   const inner = width - 2;
   const accent = themeColor(theme, ACCENT);
   const border = (text: string) =>
-    theme.fg(focused ? accent : "borderMuted", text);
+    paint(theme, focused ? accent : "borderMuted", text);
   const label = truncateToWidth(` ${title} `, Math.max(0, inner - 1), "…");
   const lines = [
     border("┌") +
       (focused
-        ? theme.fg(accent, label)
+        ? paint(theme, accent, label)
         : theme.bold(theme.fg("text", label))) +
       border(`${"─".repeat(Math.max(0, inner - visibleWidth(label)))}┐`),
   ];

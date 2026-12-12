@@ -14,6 +14,7 @@ import {
   type EditorTheme,
   type OverlayHandle,
   type OverlayOptions,
+  renderFakeCursor,
   type TUI,
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
@@ -31,6 +32,8 @@ import type {
   ModeContext,
   ModeDefinition,
 } from "../../../src/core/modal/types.ts";
+import { ONE_DARK } from "../../../src/core/theme/api.ts";
+import { styleThrough } from "../theme/stub.ts";
 
 const ESC = "\x1b";
 const CTRL_P = "\x10";
@@ -122,16 +125,14 @@ function createEditor(
   const requestRender = vi.fn();
   const fg = vi.fn((_color: string, text: string) => text);
   const inverse = vi.fn((text: string) => text);
-  // The theme defines the substrate's mode keys and a test's `modeOwn`, but
-  // not `modeAbsent`, the one a test names to reach a mode color's fallback.
-  const colors = {
-    modeInsert: "",
-    modeCmd: "",
-    modeShell: "",
-    modePick: "",
-    modeOwn: "",
-  };
-  const appTheme = { fg, inverse, colors } as unknown as Theme;
+  // A dark theme, under which a mode's own hue draws through `fg` by its
+  // One Dark name; a test sets `appearance` to reach a color's fallback.
+  const appTheme = {
+    fg,
+    inverse,
+    style: styleThrough(fg),
+    appearance: "dark",
+  } as unknown as Theme;
   // Every handle also reports to the shared `overlay`, so a test showing one
   // overlay can assert on it directly; `handles` tells several apart.
   const overlay = { hide: vi.fn(), setHidden: vi.fn() };
@@ -353,9 +354,11 @@ describe("modal caret", () => {
     const output = editor.render(80).join("\n");
     expect(output).toContain(`${CURSOR_MARKER}海`);
     expect(output).not.toContain(`${CURSOR_MARKER}\x1b[7m`);
+    expect(output).not.toContain(renderFakeCursor("海"));
     send(editor, ESC);
     const normal = editor.render(80).join("\n");
-    expect(normal).toContain("\x1b[7m海\x1b[0m");
+    // Pi's solid draft cursor, which the TUI paints inverse.
+    expect(normal).toContain(renderFakeCursor("海"));
     expect(normal).not.toContain(CURSOR_MARKER);
   });
 
@@ -415,7 +418,7 @@ describe("modal caret", () => {
       if (key) send(editor, key);
       const output = editor.render(80).join("\n");
       expect(output).not.toContain(CURSOR_MARKER);
-      expect(output).toContain("\x1b[7m \x1b[0m");
+      expect(output).toContain(renderFakeCursor(" "));
     }
     expect(tui.terminal.write).not.toHaveBeenCalled();
     expect(tui.getShowHardwareCursor()).toBe(false);
@@ -950,7 +953,7 @@ describe("the mode box's colors", () => {
 
   it("renders insert tinted its own color, border and label", () => {
     expect(createInsertMode().color).toEqual({
-      key: "modeInsert",
+      hue: ONE_DARK.blue,
       fallback: "mdLink",
     });
 
@@ -958,15 +961,15 @@ describe("the mode box's colors", () => {
     (editor as CustomEditor).focused = true;
     editor.render(80);
 
-    expect(fg).toHaveBeenCalledWith("modeInsert", "│ INSERT │");
-    expect(fg).toHaveBeenCalledWith("modeInsert", "─".repeat(67));
-    expect(fg).toHaveBeenCalledWith("modeInsert", "│");
+    expect(fg).toHaveBeenCalledWith("blue", "│ INSERT │");
+    expect(fg).toHaveBeenCalledWith("blue", "─".repeat(67));
+    expect(fg).toHaveBeenCalledWith("blue", "│");
     expect(inverse).not.toHaveBeenCalled();
     fg.mockClear();
     (editor as CustomEditor).focused = false;
     editor.render(80);
-    expect(fg).not.toHaveBeenCalledWith("modeInsert", "─".repeat(67));
-    expect(fg).not.toHaveBeenCalledWith("modeInsert", "│");
+    expect(fg).not.toHaveBeenCalledWith("blue", "─".repeat(67));
+    expect(fg).not.toHaveBeenCalledWith("blue", "│");
   });
 
   it("falls back to plain dim text for a mode that declares no color", () => {
@@ -1017,29 +1020,24 @@ describe("fixed box geometry", () => {
     expect(inverse).not.toHaveBeenCalled();
   });
 
-  it("draws a mode's own key when the theme defines it, else its fallback", () => {
+  it("draws a mode's own hue under a dark theme, else its fallback", () => {
     registerMode({
       name: "own",
       entryKey: "o",
-      color: { key: "modeOwn", fallback: "accent" },
+      color: { hue: ONE_DARK.pink, fallback: "error" },
       handleInput: () => {},
     });
-    registerMode({
-      name: "absent",
-      entryKey: "a",
-      color: { key: "modeAbsent", fallback: "error" },
-      handleInput: () => {},
-    });
-    const { editor, fg } = createEditor();
+    const { editor, fg, appTheme } = createEditor();
 
     send(editor, "o");
     editor.render(80);
-    expect(fg).toHaveBeenCalledWith("modeOwn", "│  OWN   │");
+    expect(fg).toHaveBeenCalledWith("pink", "│  OWN   │");
 
-    send(editor, ESC, "a");
+    fg.mockClear();
+    (appTheme as { appearance: string }).appearance = "light";
     editor.render(80);
-    expect(fg).toHaveBeenCalledWith("error", "│ ABSENT │");
-    expect(fg).not.toHaveBeenCalledWith("modeAbsent", expect.anything());
+    expect(fg).toHaveBeenCalledWith("error", "│  OWN   │");
+    expect(fg).not.toHaveBeenCalledWith("pink", expect.anything());
   });
 
   it("never moves the input region's width or left edge across switches", () => {
@@ -1736,8 +1734,8 @@ describe("the floating insert popup", () => {
       `│${"   b.ts".padEnd(67, " ")}│`,
       `╰${RULE}╯`,
     ]);
-    expect(fg).toHaveBeenCalledWith("modeInsert", `╭${RULE}╮`);
-    expect(fg).toHaveBeenCalledWith("modeInsert", "│");
+    expect(fg).toHaveBeenCalledWith("blue", `╭${RULE}╮`);
+    expect(fg).toHaveBeenCalledWith("blue", "│");
   });
 
   it("leaves the editor's height alone, so the menu sits where it did", () => {

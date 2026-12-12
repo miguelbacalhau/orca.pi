@@ -18,6 +18,7 @@ import {
 } from "../../../src/core/modal/cmdline.ts";
 import { registerCommand } from "../../../src/core/modal/registry.ts";
 import type { ModeContext, VerbTable } from "../../../src/core/modal/types.ts";
+import { styleThrough } from "../theme/stub.ts";
 
 const ENTER = "\r";
 const BACKSPACE = "\x7f";
@@ -35,7 +36,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
  * and every assertion can name the role it expects.
  */
 const SGR: Record<string, string> = {
-  cmdlineCommand: "34",
+  blue: "34",
   accent: "36",
   text: "37",
 };
@@ -47,18 +48,17 @@ const fg = vi.fn((color: string, text: string): string => {
   return `\x1b[${code}m${text}\x1b[39m`;
 });
 
-function stubTheme(colors: Record<string, string>): Theme {
-  return {
-    fg,
-    inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
-    colors,
-  } as unknown as Theme;
-}
+/** A dark theme, the one a mode's own hue draws under. */
+const theme = {
+  fg,
+  style: styleThrough(fg),
+  inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
+} as unknown as Theme;
 
-/** The theme the mode's own key resolves under. */
-const theme = stubTheme({ cmdlineCommand: "" });
+/** A light theme, under which a mode's own color is its pi fallback. */
+const lightTheme = { ...theme, appearance: "light" } as Theme;
 
-/** `text` as the stub draws a recognized command (the `cmdlineCommand` role). */
+/** `text` as the stub draws a recognized command (One Dark's blue). */
 const command = (text: string) => `\x1b[34m${text}\x1b[39m`;
 /** `text` as the stub draws everything else (the `text` role). */
 const plain = (text: string) => `\x1b[37m${text}\x1b[39m`;
@@ -286,7 +286,7 @@ describe("cmd mode highlighting", () => {
     expect(mode.render?.(80, theme)).toEqual([
       `${command("abort")}${plain(" x")}${CURSOR}`,
     ]);
-    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "abort");
+    expect(fg).toHaveBeenCalledWith("blue", "abort");
   });
 
   it("draws a partial or unregistered name wholly in text", () => {
@@ -350,15 +350,15 @@ describe("cmd mode highlighting", () => {
     expect(fg.mock.calls.every(([role]) => role === "text")).toBe(true);
   });
 
-  it("falls back to pi's accent under a theme without the key", () => {
+  it("falls back to pi's accent under a light theme", () => {
     registerBuiltins();
     const { mode } = typedMode("abort x");
 
-    expect(mode.render?.(80, stubTheme({}))).toEqual([
+    expect(mode.render?.(80, lightTheme)).toEqual([
       `\x1b[36mabort\x1b[39m${plain(" x")}${CURSOR}`,
     ]);
     expect(fg).toHaveBeenCalledWith("accent", "abort");
-    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+    expect(fg).not.toHaveBeenCalledWith("blue", expect.anything());
   });
 
   it("never styles a `!` line in cmd mode", () => {
@@ -445,7 +445,7 @@ describe("cmd mode highlighting", () => {
     expect(mode.render?.(80, theme)).toEqual([
       `${command("x")}${plain(" ")}${command("switch")}${plain(`${NBSP}main`)}${CURSOR}`,
     ]);
-    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "switch");
+    expect(fg).toHaveBeenCalledWith("blue", "switch");
   });
 });
 
@@ -468,7 +468,7 @@ describe("cmd mode pi-name highlighting", () => {
     expect(render(mode)).toEqual([`${plain("reload")}${CURSOR}`]);
     await flush();
     expect(render(mode)).toEqual([`${command("reload")}${CURSOR}`]);
-    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "reload");
+    expect(fg).toHaveBeenCalledWith("blue", "reload");
   });
 
   it("keeps a confirmed name highlighted after a space and through its arguments", async () => {
@@ -536,7 +536,7 @@ describe("cmd mode pi-name highlighting", () => {
 
     expect(labels(mode)).toEqual(["reload"]);
     expect(render(mode)).toEqual([`${plain("rel")}${CURSOR}`]);
-    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+    expect(fg).not.toHaveBeenCalledWith("blue", expect.anything());
   });
 
   it("ignores an answer for an earlier token that lands after a newer request", async () => {
@@ -553,7 +553,7 @@ describe("cmd mode pi-name highlighting", () => {
     pending.at(-1)?.resolve(null);
     await flush();
     expect(render(mode)).toEqual([`${plain("reload ")}${CURSOR}`]);
-    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", expect.anything());
+    expect(fg).not.toHaveBeenCalledWith("blue", expect.anything());
   });
 
   it("highlights the previewed pi name a Tab selects", async () => {
@@ -635,8 +635,8 @@ describe("cmd mode pi-name highlighting", () => {
     expect(render(mode)).toEqual([
       `${command("model")}${plain(" model-fastx")}${CURSOR}`,
     ]);
-    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "model");
-    expect(fg).not.toHaveBeenCalledWith("cmdlineCommand", "model-fast");
+    expect(fg).toHaveBeenCalledWith("blue", "model");
+    expect(fg).not.toHaveBeenCalledWith("blue", "model-fast");
   });
 
   it("keeps a registry name highlighted whatever the provider says", async () => {
@@ -711,7 +711,7 @@ describe("cmd mode verb highlighting", () => {
     expect(render(mode)).toEqual([
       `${command("x")}${plain(" ")}${command("switch")}${plain(" main")}${CURSOR}`,
     ]);
-    expect(fg).toHaveBeenCalledWith("cmdlineCommand", "switch");
+    expect(fg).toHaveBeenCalledWith("blue", "switch");
   });
 
   it("draws a partial or unknown verb in text", () => {

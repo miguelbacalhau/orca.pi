@@ -2,7 +2,6 @@ import {
   CustomEditor,
   type ExtensionContext,
   type KeybindingsManager,
-  type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import {
   type AutocompleteProvider,
@@ -19,7 +18,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
-import { themeColor } from "../theme/api.ts";
+import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
 import { attachPickHost, detachPickHost, PICK, type PickHost } from "./pick.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
 import { routeNormal } from "./router.ts";
@@ -88,6 +87,14 @@ const MENU_COLUMN_GAP = 2;
 
 /** The `→ ` / `  ` selection prefix of a menu row. */
 const MENU_PREFIX_WIDTH = 2;
+
+/**
+ * The cursor cell pi draws right after its cursor marker: an inverse cell
+ * before pi 1.10, a fake-cursor span since (whose end a clipped line drops).
+ */
+const CURSOR_CELL =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: a cursor cell is exactly these escape sequences.
+  /^(?:\x1b\[7m(.*?)\x1b\[(?:0|27)m|\x1b_pi:fc\x07(.*?)(?:\x1b_pi:\/fc\x07|$))/su;
 
 /**
  * An input region's rows plus the index of its bottom rule, the row the mode
@@ -295,9 +302,9 @@ export function createInsertMode(): ModeDefinition {
     name: "insert",
     textInput: true,
     entryKey: "i",
-    // The `modeInsert` key its themes define, else pi's link blue: pi's own
-    // accent is violet in its built-in themes, orca's color.
-    color: { key: "modeInsert", fallback: "mdLink" },
+    // Blue, else pi's link blue: pi's own accent is violet in its built-in
+    // themes, orca's color.
+    color: { hue: ONE_DARK.blue, fallback: "mdLink" },
     handleInput(data, mode) {
       mode.passthrough(data);
     },
@@ -809,20 +816,18 @@ class ModalEditor extends CustomEditor {
   render(width: number): string[] {
     this.frame++;
     const frame = this.renderFrame(width);
-    // Pi draws an inverse cell after its hardware cursor marker, and so does
-    // cmd mode, through the theme. Remove only that cell's styling, keeping
-    // its grapheme and the marker (including IME placement). Other inverse
-    // text and wrapped editors stay intact: the rest of the line keeps its
+    // Pi draws a cursor cell after its hardware cursor marker — an inverse
+    // cell before pi 1.10, a fake-cursor span since — and cmd mode an inverse
+    // one, through the theme. Remove only that cell's styling, keeping its
+    // grapheme and the marker (including IME placement). Other inverse text
+    // and wrapped editors stay intact: the rest of the line keeps its
     // styling, so the cell is cut out rather than the line stripped.
     const out = this.inputActive
       ? frame.map((line) =>
           line
             .split(CURSOR_MARKER)
             .map((part, index) =>
-              index === 0
-                ? part
-                : // biome-ignore lint/suspicious/noControlCharactersInRegex: an inverse cursor cell is exactly these ANSI sequences.
-                  part.replace(/^\x1b\[7m(.*?)\x1b\[(?:0|27)m/u, "$1"),
+              index === 0 ? part : part.replace(CURSOR_CELL, "$1$2"),
             )
             .join(CURSOR_MARKER),
         )
@@ -943,7 +948,7 @@ class ModalEditor extends CustomEditor {
    * text. Every row is built raw — clipped, centered, padded — and only then
    * colored, so no escape sequence disturbs the geometry.
    */
-  private modeBox(color: ThemeColor | undefined): string[] {
+  private modeBox(color: Ink | undefined): string[] {
     const cellWidth = BOX_WIDTH - 2;
     // `truncateToWidth` closes a real clip with a `\x1b[0m`, which would end the
     // tinted span mid-row and leave the padding past the clip uncolored. The
@@ -958,7 +963,7 @@ class ModalEditor extends CustomEditor {
     const rule = "─".repeat(cellWidth);
     const theme = this.ctx.ui.theme;
     if (color !== undefined) {
-      const tint = (text: string) => theme.fg(color, text);
+      const tint = (text: string) => paint(theme, color, text);
       return [tint(`╭${rule}╮`), tint(`│${cell}│`), tint(`╰${rule}╯`)];
     }
     const pipe = this.borderColor("│");
@@ -982,14 +987,14 @@ class ModalEditor extends CustomEditor {
    * second one, is emitted unmodified, popup included — up to two columns
    * narrower than the region, an accepted degradation rather than a throw.
    */
-  private boxAround(rows: string[], liftPopup: boolean): InputRegion {
+  private boxAround(rows: readonly string[], liftPopup: boolean): InputRegion {
     const top = rows[0];
     if (top === undefined || !isRuleRow(top)) {
-      return { rows, anchor: rows.length - 1 };
+      return { rows: [...rows], anchor: rows.length - 1 };
     }
     const bottom = rows.findIndex((row, index) => index > 0 && isRuleRow(row));
     if (bottom === -1) {
-      return { rows, anchor: rows.length - 1 };
+      return { rows: [...rows], anchor: rows.length - 1 };
     }
     const rule = (line: string) =>
       this.inputBorder(stripTerminalSequences(line));
@@ -1013,7 +1018,7 @@ class ModalEditor extends CustomEditor {
     return { rows: out, anchor: bottom };
   }
 
-  private get modeColor(): ThemeColor | undefined {
+  private get modeColor(): Ink | undefined {
     if (this.modeName === NORMAL) return "success";
     const color = modeByName(this.modeName)?.color;
     return color === undefined
@@ -1029,7 +1034,7 @@ class ModalEditor extends CustomEditor {
   private inputBorder(text: string): string {
     const color =
       this.focused && this.modeName !== NORMAL ? this.modeColor : undefined;
-    if (color !== undefined) return this.ctx.ui.theme.fg(color, text);
+    if (color !== undefined) return paint(this.ctx.ui.theme, color, text);
     return this.inputActive
       ? this.borderColor(text)
       : this.editorTheme.borderColor(text);
@@ -1216,8 +1221,8 @@ class ModalEditor extends CustomEditor {
     const theme = this.ctx.ui.theme;
     const color = def?.color;
     if (color === undefined) return this.borderColor;
-    const key = themeColor(theme, color);
-    return (text: string) => theme.fg(key, text);
+    const ink = themeColor(theme, color);
+    return (text: string) => paint(theme, ink, text);
   }
 
   /**

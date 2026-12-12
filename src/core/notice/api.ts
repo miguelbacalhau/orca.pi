@@ -9,7 +9,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type ModeColor, themeColor } from "../theme/api.ts";
+import { type ModeColor, paint, themeColor } from "../theme/api.ts";
 
 /**
  * What a caught `error` says, for a line the user reads: an `Error`'s
@@ -56,7 +56,8 @@ const LEVELS: Record<
 export function chip(theme: Theme, source: NoticeSource): string {
   return theme.bold(
     theme.inverse(
-      theme.fg(
+      paint(
+        theme,
         themeColor(theme, source.color),
         ` ${source.name.toUpperCase()} `,
       ),

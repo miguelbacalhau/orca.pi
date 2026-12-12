@@ -43,7 +43,7 @@ export const exec: Exec = {
               : typeof error.code === "number"
                 ? error.code
                 : 1;
-          resolve({ stdout, stderr, code, killed: false });
+          resolve({ stdout, stderr, code, killed: false, truncated: false });
         },
       );
     }),

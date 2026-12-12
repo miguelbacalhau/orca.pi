@@ -15,7 +15,7 @@ const theme = {
   fg: (_: string, text: string) => text,
   bold: (text: string) => text,
   bg: (_role: string, text: string) => text,
-  colors: {},
+  style: (text: string) => text,
 } as unknown as Theme;
 const entry = (name: string) => ({
   path: `/r/${name}`,

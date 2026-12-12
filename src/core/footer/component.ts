@@ -11,7 +11,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatCount } from "../subagents/api.ts";
-import { GIT_COLOR, themeColor } from "../theme/api.ts";
+import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
 import { statusColor } from "./status.ts";
 
 /** Columns kept clear at either end of the row. */
@@ -51,7 +51,7 @@ export function createFooter(
         join([
           theme.fg("accent", singleLine(short ? basename(cwd) || cwd : path)),
           branch
-            ? theme.fg(themeColor(theme, GIT_COLOR), singleLine(branch))
+            ? paint(theme, themeColor(theme, GIT_COLOR), singleLine(branch))
             : "",
         ]);
       const session = ctx.sessionManager.getSessionName();

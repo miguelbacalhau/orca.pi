@@ -17,12 +17,13 @@ import type { EditorFactory } from "../../../src/core/modal/editor.ts";
 import modalExtension from "../../../src/core/modal/index.ts";
 import { modalRegistry } from "../../../src/core/modal/registry.ts";
 import type { ModeDefinition } from "../../../src/core/modal/types.ts";
+import { ONE_DARK } from "../../../src/core/theme/api.ts";
 
 const ESC = "\x1b";
 const ENTER = "\r";
 const PASTE = `${ESC}[200~pasted${ESC}[201~`;
-const CMD_COLOR = { key: "modeCmd", fallback: "error" };
-const INSERT_COLOR = { key: "modeInsert", fallback: "mdLink" };
+const CMD_COLOR = { hue: ONE_DARK.red, fallback: "error" };
+const INSERT_COLOR = { hue: ONE_DARK.blue, fallback: "mdLink" };
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const PREVIOUS_KEY = Symbol.for("orca.pi/modal-previous-factory");
@@ -81,7 +82,7 @@ const appTheme = {
   name: "test",
   fg: (_color: string, text: string) => text,
   inverse: (text: string) => text,
-  colors: {},
+  style: (text: string) => text,
 } as unknown as Theme;
 
 /** Pi has one editor slot per session; every context here shares this one. */

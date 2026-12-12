@@ -61,7 +61,7 @@ function setup() {
     fg: (_color: string, text: string) => text,
     bold: identity,
     inverse: identity,
-    colors: {},
+    style: identity,
   } as unknown as Theme;
   const editorTheme = {
     borderColor: identity,

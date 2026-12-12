@@ -9,6 +9,7 @@ import {
   renderOverview,
   renderTranscript,
 } from "../../../src/modes/obj/panel.ts";
+import { styleThrough } from "../../core/theme/stub.ts";
 import {
   agent,
   event,
@@ -30,11 +31,16 @@ function themeWithSpies(ansi = false) {
   const bg = vi.fn((_role: string, text: string) =>
     ansi ? `\x1b[7m${text}\x1b[27m` : text,
   );
-  // This package's own keys are absent, as under a theme other than its own.
-  const colors = {};
+  // A light theme, so every mode color draws as its pi fallback.
   const bold = (text: string) => text;
   return {
-    theme: { fg, bg, bold, colors } as unknown as Theme,
+    theme: {
+      fg,
+      bg,
+      bold,
+      style: styleThrough(fg),
+      appearance: "light",
+    } as unknown as Theme,
     fg,
     bg,
   };
