@@ -143,6 +143,40 @@ export interface RepairContext {
   conflict?: { source: string; target: string; files: string[] };
   /** A failed whole-feature verification: the verifier's assessment, keyed by brief requirement IDs. */
   verification?: { assessment: unknown };
+  /** A loop stage's turn after it asked the user: every answer so far. */
+  answers?: StageAnswer[];
+  /** What the turn that asked said it had done. */
+  progress?: string;
+}
+/** A question a loop's stage put to the user, and the user's answer. */
+export interface StageAnswer {
+  question: string;
+  answer: string;
+}
+/**
+ * How a loop's implementer and repair reach the user, which they cannot do
+ * directly: the `status` of their answer.
+ */
+export const stageStatus =
+  "You cannot ask the user anything directly: the `status` of your answer is the only way to reach them. `needs_input`: a decision only the user can make stands in the way, such as two readings that ship different behavior and that neither the code nor the contract settles. Build neither: put each question in `questions`, answerable on its own, and say in the summary what is built so far. The answers come back to this stage, which runs again over the work tree as you leave it. Never ask what the code, the contract or the narrower reading settles. `infeasible`: the phase cannot be built at all as planned (the code fights it, or it needs work far outside the phase). Say exactly why in the summary: the phase is blocked on an open decision for the user, and the loop stops. `done`, with no questions, in every other case.";
+/**
+ * What the user answered a phase's stages so far, as a later stage reads
+ * it; `turn` when this stage is the next turn of one that asked.
+ */
+function answeredSection(
+  answers: readonly StageAnswer[],
+  turn?: { progress?: string },
+): string {
+  return [
+    "## Answered by the user",
+    "Stages of this phase stopped to ask the user these questions. The answers bind like the contract's direction: build to them, and never ask one again.",
+    list(answers.map((a) => `${a.question} → ${a.answer}`)),
+    ...(turn
+      ? [
+          `An earlier turn of this stage asked the last of them. The work tree holds what it built: read \`git status\` and \`git diff HEAD\` first, keep that work and build on it.${turn.progress ? ` What it said it had done: ${turn.progress}` : ""}`,
+        ]
+      : []),
+  ].join("\n\n");
 }
 
 const list = (lines: readonly string[], none = "None."): string =>
@@ -335,6 +369,7 @@ export function reviewPrompt(
   scope: Scope = "owned",
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
+  answered: readonly StageAnswer[] = [],
 ): string {
   const { item } = context;
   const waived = accepted.filter((a) =>
@@ -352,6 +387,15 @@ export function reviewPrompt(
     ].join("\n\n"),
     ...(scope === "phase" ? [phaseFixLocation] : []),
     yardstick(context.spec, item, context.plan, scope),
+    ...(answered.length
+      ? [
+          [
+            "## Answered by the user",
+            "The stages that built this change asked the user these questions. The answers are direction for it, binding like the contract's: judge the change with them, and never raise a finding against what an answer chose.",
+            list(answered.map((a) => `${a.question} → ${a.answer}`)),
+          ].join("\n\n"),
+        ]
+      : []),
     [
       "## Check results (evidence)",
       "The controller ran these checks itself, on exactly this staged tree, before this review. They are evidence, not requests. The controller runs the project checks again, and the merge gate, when it integrates the item; that is not this review's concern. Never raise a finding that asks for check output, a CI run or other evidence of process.",
@@ -404,6 +448,10 @@ export interface RepairRulings {
   settled?: readonly SettledFinding[];
   /** The findings a repair declined and the user sent back, with the user's reason. */
   ordered?: readonly Decline[];
+  /** The repair's answer has a status: it may ask the user, or call the phase unbuildable. */
+  asks?: boolean;
+  /** What the user answered the phase's stages so far. */
+  answered?: readonly StageAnswer[];
 }
 /**
  * The repair request: what to resolve, in which files, against which
@@ -432,6 +480,11 @@ export function repairPrompt(
     findings.some((f) => f.id === d.finding),
   );
   const settled = rulings.settled ?? [];
+  // A turn's own answers are among the phase's; its context alone has them
+  // where nothing else was handed in.
+  const answered = rulings.answered?.length
+    ? rulings.answered
+    : (context.answers ?? []);
   const red = (context.checks ?? []).filter((c) => !c.ok);
   const failed = red.filter((c) => !accepted.some((a) => a.check === c.id));
   const waived = accepted.filter((a) => red.some((c) => c.id === a.check));
@@ -496,6 +549,17 @@ export function repairPrompt(
           ].join("\n\n"),
         ]
       : []),
+    ...(answered.length
+      ? [
+          answeredSection(
+            answered,
+            context.answers?.length
+              ? { progress: context.progress }
+              : undefined,
+          ),
+        ]
+      : []),
+    ...(rulings.asks ? [`## Reaching the user\n\n${stageStatus}`] : []),
     ...(context.verification
       ? [
           [
@@ -513,8 +577,9 @@ export function phaseReviewPrompt(
   context: ReviewContext,
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
+  answered: readonly StageAnswer[] = [],
 ): string {
-  return reviewPrompt(context, "phase", settled, accepted);
+  return reviewPrompt(context, "phase", settled, accepted, answered);
 }
 /** An objective phase's repair request: `repairPrompt` in the phase's scope. */
 export function phaseRepairPrompt(
@@ -528,10 +593,16 @@ export function phaseRepairPrompt(
  * An objective phase's implement request: the phase's scope, then the agent
  * view of its context, as a run's implementer gets it.
  */
-export function phaseImplementPrompt(context: { item: Item }): string {
+export function phaseImplementPrompt(context: {
+  item: Item;
+  answers?: StageAnswer[];
+  progress?: string;
+}): string {
+  const { answers, progress, ...rest } = context;
   return [
     `# Implement phase ${context.item.id}: ${context.item.title}`,
     `## Scope\n\n${owned(context.item, "phase")}`,
-    JSON.stringify({ context: agentContext(context) }),
+    ...(answers?.length ? [answeredSection(answers, { progress })] : []),
+    JSON.stringify({ context: agentContext(rest) }),
   ].join("\n\n");
 }

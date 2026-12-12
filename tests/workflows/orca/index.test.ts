@@ -1207,8 +1207,9 @@ describe("Orca objectives", () => {
           return {
             message: `feat: ${item?.title}`,
             summary: "Wrote it",
-            blockers: [],
             readings: [],
+            status: "done",
+            questions: [],
             ...(request.stage === "repair" ? { declines: [] } : {}),
           } as never;
         case "review":

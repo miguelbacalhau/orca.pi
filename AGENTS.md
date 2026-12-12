@@ -137,7 +137,10 @@ objective and are named `obj_*`. Where things live:
 Runs from before objectives (no `objective` in their manifest) are read-only: listed, opened,
 archived, never started or resumed. Recorded schemas keep the fields only they wrote (a brief's
 `doubtRule` and `checkpoint`, the options' `setup` and `cleanup`, the `resolution-*` events) as
-optional or readable, and nothing writes them. Ambiguity resolves to the smaller scope
+optional or readable, and nothing writes them. A loop attempt whose `contract.json` has no
+`asks` began before its implementer and repair answered with a status (`needs_input`,
+`infeasible`): it replays under `legacyChangeSchema` and `legacyRepairSchema`, whose `blockers`
+are still a stop point. Ambiguity resolves to the smaller scope
 (`smallerScope` in `agents/instructions.ts`); there is no setting for it. Tests build legacy
 runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orca/fixture.ts`).
 

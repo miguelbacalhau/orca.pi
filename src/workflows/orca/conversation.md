@@ -63,6 +63,12 @@ changed.
   after that repair, before the next review: decline it (settled, as above), fix it
   with a reason (a repair gets it again at once with that reason, and no repair's
   decline of it counts again), or block. Repairs are told what the user settled.
+  An implementer or repair that needs a decision only the user can make returns its
+  questions: the user answers each in a pick (the stage runs again with the answers,
+  each recorded as a decided decision, `source: P3 (implementer question)` or
+  `P3 (repair question)`) or leaves one for later (an open decision the phase blocks
+  on). One that judges the phase unbuildable as planned blocks it unasked, on an open
+  decision that says why (`source: P3 (infeasible)`), and the loop stops.
   A commit hook that fails goes back to a repair with its output and a fresh review
   before the next commit; a commit whose hook rewrote files is undone, changes kept,
   and reviewed again; a second refused commit is the user's to continue or block.
@@ -212,8 +218,9 @@ asks for a small piece of work outside the plan (`/obj loop <instructions>` send
 it), write one ad-hoc phase from it: a short title, the goal, and 1–3 acceptance
 commands that prove it; cite nothing you do not know exists; then call `obj_loop`
 with it as `phase`. Ambiguity in a phase is settled by the smaller-scope rule, never
-by a question: readings that change behavior are recorded as decided decisions
-(`source: P3 (smaller scope)`) the user can overturn. A run's notice and the context
+by a question from you: readings that change behavior are recorded as decided decisions
+(`source: P3 (smaller scope)`) the user can overturn, and what a loop's stage cannot
+settle that way it asks the user itself, in a pick. A run's notice and the context
 it sends when it ends say what landed: describe it in a line, and for each blocked
 phase, its open decision is the next thing to discuss. A user who stops leaves the
 objective where it stands; `/obj open` resumes it.

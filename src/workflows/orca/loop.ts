@@ -85,13 +85,17 @@ import {
   type ReviewPolicy,
   type Ruling,
   reviewAndCommit,
+  type StageQuestion,
   type StopPoint,
+  settleStage,
 } from "./pipeline.ts";
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
 import {
   type CheckResult,
   phaseImplementPrompt,
   redAtBase,
+  type StageAnswer,
+  stageStatus,
 } from "./prompts.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
@@ -137,20 +141,72 @@ const readingsSchema = Type.Array(
       "Each ambiguity you resolved to the narrower reading where that reading changes behavior a user could notice; empty when none did.",
   },
 );
-/** The implementer's answer in a loop: the run's, plus behavior-changing readings. */
+const statusSchema = Type.Union(
+  [
+    Type.Literal("done"),
+    Type.Literal("needs_input"),
+    Type.Literal("infeasible"),
+  ],
+  {
+    description:
+      "`done`: the work asked for is in the tree. `needs_input`: a decision only the user can make stands in the way; `questions` holds it. `infeasible`: the phase cannot be built as planned; the summary says exactly why.",
+  },
+);
+const questionsSchema = Type.Array(text, {
+  description:
+    "The questions only the user can answer, each answerable on its own; empty unless the status is `needs_input`.",
+});
+const { blockers: _blockers, ...changeFields } = changeSchema.properties;
+/**
+ * The implementer's answer in a loop: a status in place of the run's
+ * blockers (questions for the user, or a phase that cannot be built), and
+ * behavior-changing readings.
+ */
 export const loopChangeSchema = Type.Object(
+  {
+    ...changeFields,
+    readings: readingsSchema,
+    status: statusSchema,
+    questions: questionsSchema,
+  },
+  { additionalProperties: false },
+);
+/** The repair's answer in a loop: likewise, with its declines. */
+export const loopRepairSchema = Type.Object(
+  {
+    ...changeFields,
+    declines: repairSchema.properties.declines,
+    readings: readingsSchema,
+    status: statusSchema,
+    questions: questionsSchema,
+  },
+  { additionalProperties: false },
+);
+/**
+ * The answers of an attempt begun before a loop's stages had a status: the
+ * run's, blockers included, plus readings. Such an attempt replays and
+ * finishes under them, and its blockers are still a stop point.
+ */
+export const legacyChangeSchema = Type.Object(
   { ...changeSchema.properties, readings: readingsSchema },
   { additionalProperties: false },
 );
-/** The repair's answer in a loop: the run's, plus behavior-changing readings. */
-export const loopRepairSchema = Type.Object(
+export const legacyRepairSchema = Type.Object(
   { ...repairSchema.properties, readings: readingsSchema },
   { additionalProperties: false },
 );
 type Reading = Static<typeof readingsSchema>[number];
-const SMALLER_SCOPE =
+type LoopChange = Omit<
+  Static<typeof loopChangeSchema>,
+  "status" | "questions"
+> &
+  Partial<Pick<Static<typeof loopChangeSchema>, "status" | "questions">> & {
+    blockers?: string[];
+  };
+const LEGACY_SMALLER_SCOPE =
   "Ambiguity resolves to the narrower reading that still meets every requirement; never drop a requirement, and never report an ambiguity as a blocker. List in `readings` each such reading that changes behavior a user could notice: it is recorded as a decision the user can overturn.";
-
+const SMALLER_SCOPE =
+  "Ambiguity the code does not settle resolves to the narrower reading that still meets every requirement; never drop a requirement. List in `readings` each such reading that changes behavior a user could notice: it is recorded as a decision the user can overturn.";
 /** Thrown inside a phase when a ruling blocked it on open decision `decision`. */
 export class PhaseBlocked extends Error {
   constructor(readonly decision: string) {
@@ -341,6 +397,17 @@ export function rulingSource(phase: string, stop: StopPoint): string {
 export function readingSource(phase: string): string {
   return `${phase} (smaller scope)`;
 }
+/** The `source` of a question `stage` put to the user, and of its answer. */
+export function questionSource(
+  phase: string,
+  stage: StageQuestion["stage"],
+): string {
+  return `${phase} (${stage === "implement" ? "implementer" : "repair"} question)`;
+}
+/** The `source` of the open decision a phase judged unbuildable waits on. */
+export function infeasibleSource(phase: string): string {
+  return `${phase} (infeasible)`;
+}
 
 const RULE = {
   continue: "Continue: one more repair round",
@@ -374,8 +441,10 @@ const KINDS: Record<StopPoint["kind"], string> = {
   decline: "the repair declined a blocking finding",
 };
 /**
- * What "continue" means at `stop`: past a stage's blockers or a commit whose
- * tree was not the reviewed one, or one more repair round.
+ * What "continue" means at `stop`: past the planner's blockers, a commit
+ * whose tree was not the reviewed one, or the blockers of an implementer or
+ * repair in an attempt begun before those stages answered with a status
+ * (`legacyChangeSchema`), or one more repair round.
  */
 function continueLabel(stop: StopPoint): string {
   if (stop.id === "plan") return "Continue: implement anyway";
@@ -565,6 +634,83 @@ async function askRuling(
 
 const clip = (value: string, limit = 400) =>
   value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+
+const ASK = {
+  answer: "Answer it: your answer goes back to the stage",
+  later: "Decide later: open a decision and stop the loop",
+} as const;
+/** What asking a question may choose: answer it, or leave it open. */
+export const questionChoices: PickChoice[] = [
+  { label: ASK.answer },
+  { label: ASK.later },
+];
+/** Who asks, as the user reads it. */
+const asker = (stage: StageQuestion["stage"]) =>
+  stage === "implement" ? "implementer" : "repair";
+/**
+ * Puts a stage's questions to the user one by one, in pick mode: each is
+ * answered in a line, or left for later, which ends the asking there.
+ * Throws when the user puts one off.
+ */
+async function askQuestions(
+  ctx: ExtensionContext,
+  signal: AbortSignal,
+  phase: Phase,
+  at: StageQuestion,
+  questions: readonly string[],
+): Promise<{ answers: StageAnswer[]; later?: string }> {
+  const who = asker(at.stage);
+  const answers: StageAnswer[] = [];
+  for (const [index, question] of questions.entries())
+    for (;;) {
+      const choice = await pick(ctx, {
+        title: `${phase.id} ${phase.title} · round ${at.round}: the ${who} asks${questions.length > 1 ? ` (${index + 1} of ${questions.length})` : ""}`,
+        message: question,
+        choices: questionChoices,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (choice === undefined)
+        throw new Error(
+          `The ${who}'s ${questions.length === 1 ? "question" : "questions"} on ${phase.id} ${questions.length === 1 ? "was" : "were"} put off; /obj loop asks again`,
+        );
+      if (choice === ASK.later) return { answers, later: question };
+      const answer = (
+        await ctx.ui.input(question, `Your answer goes to the ${who}`, {
+          signal,
+        })
+      )?.trim();
+      signal.throwIfAborted();
+      if (!answer) continue;
+      answers.push({ question, answer });
+      break;
+    }
+  return { answers };
+}
+const settledSchema = Type.Union([
+  Type.Object({
+    answers: Type.Array(
+      Type.Object({ question: text, answer: text, decision: text }),
+    ),
+  }),
+  Type.Object({ blocked: text }),
+]);
+/** Saves a decision a stage's status raised, once: a restarted step finds it. */
+function raise(
+  repo: Repository,
+  key: string,
+  fields: Parameters<typeof saveDecision>[2],
+): Decision {
+  return (
+    loadDecisions(repo, key).find(
+      (d) =>
+        d.source === fields.source &&
+        d.question === fields.question &&
+        d.state === fields.state &&
+        d.decision === fields.decision,
+    ) ?? saveDecision(repo, key, fields)
+  );
+}
 /**
  * Records a ruling as a decision: a decided one with its source (`P3 round 2
  * (dispute)`), or, for a block, the open decision the phase now waits on.
@@ -643,14 +789,20 @@ function saidAtBase(
   phase: string,
   round: number,
 ): Map<string, string> {
-  const file = path.join(
-    directory,
-    "plans",
-    `${phase}-repair-round-${round}.json`,
-  );
+  // The turn that ran last, where the repair stopped to ask the user.
+  const name = `${phase}-repair-round-${round}`;
+  const turn = (file: string) =>
+    Number(/-answer-([0-9]+)\.json$/.exec(file)?.[1] ?? 0);
   try {
+    const plans = path.join(directory, "plans");
+    const file = fs
+      .readdirSync(plans)
+      .filter((f) => f === `${name}.json` || f.startsWith(`${name}-answer-`))
+      .sort((a, b) => turn(a) - turn(b))
+      .at(-1);
+    if (!file) return new Map();
     const summary = (
-      JSON.parse(fs.readFileSync(file, "utf8")) as {
+      JSON.parse(fs.readFileSync(path.join(plans, file), "utf8")) as {
         summary?: unknown;
       }
     ).summary;
@@ -855,7 +1007,9 @@ interface PhaseRun {
  * One attempt of one phase as a checkpointed workflow: the item planner
  * (not for an ad-hoc phase), the implementer — or, when an interrupted
  * implementation left the tree dirty, revalidation of the tree as it is —
- * then the run's review loop, its stop points ruled by the user.
+ * then the run's review loop, its stop points ruled by the user. An
+ * implementer or repair that needs the user's decision is run again with
+ * the answers, and one that judges the phase unbuildable blocks it.
  */
 function phaseWorkflow(run: PhaseRun) {
   return defineWorkflow({
@@ -876,7 +1030,7 @@ function phaseWorkflow(run: PhaseRun) {
       const parent = manifest.baseCommit;
       // The contract this attempt started with: a resume replays its steps
       // against exactly the inputs they were journaled with.
-      const { spec, item } = attemptContract(
+      const { spec, item, asks } = attemptContract(
         records,
         phase,
         run.checks,
@@ -960,6 +1114,114 @@ function phaseWorkflow(run: PhaseRun) {
         const { decision: _decision, ...ruling } = answer;
         return ruling;
       };
+      /**
+       * Settles a stage's answer that is not `done`. Its questions go to
+       * the user, each answer a decided decision, and come back for the
+       * stage's next turn; one left for later is the open decision the
+       * phase blocks on. A phase judged unbuildable blocks unasked, on an
+       * open decision that says why.
+       */
+      const settle: ReviewPolicy["settle"] = async (at, output) => {
+        const status = output.status ?? "done";
+        if (status === "done") return undefined;
+        // A stage that needs input and asks nothing is asked what it said.
+        const questions =
+          status === "infeasible"
+            ? []
+            : output.questions?.length
+              ? output.questions
+              : [output.summary];
+        const settled = await wf.step(
+          {
+            id: `${id}/${status === "infeasible" ? "infeasible" : "questions"}/${at.site}`,
+            version: VERSION,
+            input: Type.Unknown(),
+            output: settledSchema,
+            maxAttempts: Number.MAX_SAFE_INTEGER,
+            recovery: {
+              kind: "reconcile",
+              reconcile: async (_p, _i, previous) =>
+                previous.status === "completed"
+                  ? {
+                      action: "completed",
+                      value: validate(
+                        settledSchema,
+                        previous.output,
+                        "stage answers",
+                      ),
+                    }
+                  : { action: "restart" },
+            },
+          },
+          { phase: id, at, status, questions, summary: output.summary },
+          async () => {
+            if (status === "infeasible")
+              return {
+                blocked: raise(repo, key, {
+                  question: clip(
+                    `${id} cannot be built as planned: ${output.summary} How should it go on?`,
+                  ),
+                  state: "open",
+                  source: infeasibleSource(id),
+                  options: [],
+                }).id,
+              };
+            run.asking(true);
+            try {
+              const asked = await askQuestions(
+                wf.host.ctx,
+                wf.signal,
+                phase,
+                at,
+                questions,
+              );
+              const source = questionSource(id, at.stage);
+              const answers = asked.answers.map((a) => ({
+                ...a,
+                decision: raise(repo, key, {
+                  question: clip(a.question),
+                  state: "decided",
+                  source,
+                  options: [],
+                  decision: clip(a.answer),
+                  why: `Answered by the user for the ${asker(at.stage)}`,
+                }).id,
+              }));
+              return asked.later === undefined
+                ? { answers }
+                : {
+                    blocked: raise(repo, key, {
+                      question: clip(asked.later),
+                      state: "open",
+                      source,
+                      options: [],
+                    }).id,
+                  };
+            } finally {
+              run.asking(false);
+            }
+          },
+        );
+        if ("blocked" in settled) throw new PhaseBlocked(settled.blocked);
+        return settled.answers.map(({ question, answer }) => ({
+          question,
+          answer,
+        }));
+      };
+      const policy: ReviewPolicy = {
+        rule,
+        accepted: () => baselineChecks(loadBaseline(repo, key)),
+        unowned: true,
+        repairSchema: asks ? loopRepairSchema : legacyRepairSchema,
+        repaired: (output) =>
+          recordReadings(
+            repo,
+            key,
+            id,
+            (output as { readings?: Reading[] }).readings ?? [],
+          ),
+        ...(asks ? { settle } : {}),
+      };
       try {
         const itemPlan =
           phase.source !== "plan"
@@ -985,7 +1247,7 @@ function phaseWorkflow(run: PhaseRun) {
             reason: `The planner reported blockers: ${itemPlan.blockers.join("; ")}`,
             findings: [],
           });
-        let change: Static<typeof loopChangeSchema>;
+        let change: LoopChange;
         if (
           !runtime.stageFinished(`${id}/implement`) &&
           (await dirty(wf.exec, cwd))
@@ -1003,39 +1265,44 @@ function phaseWorkflow(run: PhaseRun) {
           change = {
             message: `feat: ${phase.title}`,
             summary: "Revalidated the tree an interrupted attempt left",
-            blockers: [],
             readings: [],
           };
         } else {
-          change = await runtime.stage(
-            "implement",
-            `${id}/implement`,
-            cwd,
-            {
-              spec,
-              item,
-              plan: itemPlan,
-              tip: parent,
-              smallerScope: SMALLER_SCOPE,
-            },
-            loopChangeSchema,
-            { compose: phaseImplementPrompt, mutating: true },
+          const context = {
+            spec,
+            item,
+            plan: itemPlan,
+            tip: parent,
+            ...(asks
+              ? { smallerScope: SMALLER_SCOPE, asking: stageStatus }
+              : { smallerScope: LEGACY_SMALLER_SCOPE }),
+          };
+          const implement = async (
+            step: string,
+            asked: object = {},
+          ): Promise<LoopChange> => {
+            const output: LoopChange = await runtime.stage(
+              "implement",
+              step,
+              cwd,
+              { ...context, ...asked },
+              asks ? loopChangeSchema : legacyChangeSchema,
+              { compose: phaseImplementPrompt, mutating: true },
+            );
+            recordReadings(repo, key, id, output.readings);
+            return output;
+          };
+          // Each turn that stops to ask runs again with the answers, over
+          // the tree as the turn before left it.
+          change = await settleStage(
+            policy,
+            manifest.directory,
+            id,
+            { site: "implement", round: 0, stage: "implement" },
+            await implement(`${id}/implement`),
+            (turn, asked) => implement(`${id}/implement/answer-${turn}`, asked),
           );
-          recordReadings(repo, key, id, change.readings);
         }
-        const policy: ReviewPolicy = {
-          rule,
-          accepted: () => baselineChecks(loadBaseline(repo, key)),
-          unowned: true,
-          repairSchema: loopRepairSchema,
-          repaired: (output) =>
-            recordReadings(
-              repo,
-              key,
-              id,
-              (output as Static<typeof loopRepairSchema>).readings ?? [],
-            ),
-        };
         const commit = await reviewAndCommit(
           runtime,
           id,
@@ -1059,6 +1326,12 @@ function phaseWorkflow(run: PhaseRun) {
 const contractSchema = Type.Object({
   spec: Type.Unknown(),
   item: Type.Unknown(),
+  /**
+   * The attempt's implement and repair stages answer with a status
+   * (`loopChangeSchema`). Absent on an attempt begun before they did: its
+   * journaled steps replay under the answers they were asked for.
+   */
+  asks: Type.Optional(Type.Boolean()),
 });
 /**
  * The spec and item of `phase` as its attempt froze them in `contract.json`,
@@ -1069,16 +1342,18 @@ function attemptContract(
   phase: Phase,
   checks: readonly RepoCheck[],
   manifest: Manifest,
-): { spec: Spec; item: ReturnType<typeof phaseItem> } {
+): { spec: Spec; item: ReturnType<typeof phaseItem>; asks: boolean } {
   const file = path.join(manifest.directory, "contract.json");
   if (fs.existsSync(file)) {
     const saved = readJson(file, contractSchema);
     return {
       spec: saved.spec as Spec,
       item: saved.item as ReturnType<typeof phaseItem>,
+      asks: saved.asks === true,
     };
   }
   const contract = {
+    asks: true,
     spec: objectiveSpec(
       records.objective,
       records.decisions.filter((d) => !isRulingSource(d.source)),
@@ -1098,7 +1373,12 @@ function finalSpec(directory: string, build: () => Spec): Spec {
   writeJson(file, { spec, item: null });
   return spec;
 }
-/** Whether a decision's source is a loop ruling's (`P3 round 2 (dispute)`). */
+/**
+ * Whether a decision's source is a loop ruling's (`P3 round 2 (dispute)`):
+ * how a stop point of one phase was passed, which is no direction for
+ * another. The user's answers to a stage's questions are not rulings: later
+ * phases are built under them.
+ */
 function isRulingSource(source: string): boolean {
   return /^P[0-9]+ round [0-9]+ \(/.test(source);
 }

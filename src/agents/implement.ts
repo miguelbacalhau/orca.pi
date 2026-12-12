@@ -19,8 +19,13 @@ say in the summary why it does not hold.
 Do not commit, switch branches, alter refs, or change files outside that scope.
 Do not stage arbitrary leftovers.
 
-Return a repository-conventional commit message, summary, and blockers.
-Contract-level ambiguity is a blocker; never silently drop scope.
+Return a repository-conventional commit message and a summary, with whatever
+else the answer asks for. Never silently drop scope. What the narrower reading
+cannot settle goes where the answer has a place for it. A decision only the
+user can make, such as two readings that ship different behavior, is a
+question under the status \`needs_input\` where the answer has a status, and
+a blocker where it has only blockers. Work that cannot be built as planned is
+the status \`infeasible\`, or a blocker likewise.
 
 ${autonomousInstructions}
 `.trim(),

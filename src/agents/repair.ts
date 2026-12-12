@@ -24,12 +24,14 @@ A finding you judge incorrect you may decline: list it in declines with its ID
 and a concrete reason. The next review sees your reason and re-raises the
 finding only if the reason is wrong, unless the request says who rules on a
 decline instead. A fix that needs the plan or the spec
-changed, or files outside that scope, is a blocker: contract amendments must
-block.
+changed, or files outside that scope, is never made: contract amendments must
+block. Where the answer has a status, that is \`infeasible\`, or \`needs_input\`
+with the question when a decision of the user's would settle it; where it has
+only blockers, it is a blocker.
 
 Do not commit, move refs, change files outside that scope or drop requirements.
-Return a repository-conventional commit message, a summary, declines and
-blockers.
+Return a repository-conventional commit message, a summary and declines, with
+whatever else the answer asks for.
 
 ${autonomousInstructions}
 `.trim(),

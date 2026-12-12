@@ -109,7 +109,8 @@ function scripted(script: Script = {}) {
           return {
             message: `feat: ${item.title}`,
             summary: "Wrote it",
-            blockers: [],
+            status: "done",
+            questions: [],
             readings: [],
           } as Static<T>;
         case "repair": {
@@ -119,7 +120,8 @@ function scripted(script: Script = {}) {
           return {
             message: `feat: ${item.title}`,
             summary: "Repaired",
-            blockers: [],
+            status: "done",
+            questions: [],
             declines: script.declines?.(item.id, round) ?? [],
             readings: [],
           } as Static<T>;
@@ -729,7 +731,8 @@ describe("LoopExecutor", () => {
         return {
           message: "feat: Create a",
           summary: "Wrote it",
-          blockers: [],
+          status: "done",
+          questions: [],
           readings: [],
         };
       },
@@ -793,7 +796,8 @@ describe("LoopExecutor", () => {
         return {
           message: "feat: Create a",
           summary: "Updated c.txt",
-          blockers: [],
+          status: "done",
+          questions: [],
           declines: [],
           readings: [],
         };
@@ -1217,7 +1221,8 @@ describe("LoopExecutor", () => {
       ? {
           message: "feat: unchanged",
           summary,
-          blockers: [],
+          status: "done",
+          questions: [],
           declines: [],
           readings: [],
         }
@@ -1508,7 +1513,8 @@ describe("LoopExecutor", () => {
         return {
           message: "feat: Create a",
           summary: "Wrote it",
-          blockers: [],
+          status: "done",
+          questions: [],
           readings: [],
         };
       },
@@ -1625,7 +1631,8 @@ describe("LoopExecutor", () => {
           return {
             message: "feat: Create a",
             summary: "Wrote it",
-            blockers: [],
+            status: "done",
+            questions: [],
             readings: [],
           };
         }
@@ -1662,6 +1669,11 @@ describe("LoopExecutor", () => {
     git(s.worktree, "commit", "-m", "feat: a, ahead of its phase");
     return git(s.worktree, "rev-parse", "HEAD");
   };
+  const propertiesOf = (request: AgentRequest) =>
+    (request.schema as unknown as { properties: Record<string, unknown> })
+      .properties;
+  const itemOf = (context: Record<string, unknown>) =>
+    (context.item as { id: string }).id;
   const journal = (s: Setup, type: string) =>
     events(latestAttempt(s.repo, s.key, "P1") ?? "").filter(
       (e) => e.type === type,
@@ -1754,20 +1766,47 @@ describe("LoopExecutor", () => {
     });
   });
 
-  it("commits nothing on a commit anyway over an unchanged tree, and goes on into the rounds", async () => {
+  it("replays an attempt begun before stages had a status under the answers it was asked for: blockers stay a stop, and a commit anyway over an unchanged tree commits nothing", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
     const { agent, calls } = scripted({
-      hook: (request) =>
-        request.stage === "implement"
+      hook: (request) => {
+        if (request.stage === "plan" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        // Both stages answer as that attempt's schemas ask.
+        return request.stage === "implement"
           ? {
               message: "feat: Create a",
               summary: "Wrote nothing",
               blockers: ["a.txt is already there"],
               readings: [],
             }
-          : undefined,
+          : request.stage === "repair"
+            ? {
+                message: "feat: Create a",
+                summary: "Nothing to change",
+                blockers: [],
+                declines: [],
+                readings: [],
+              }
+            : undefined;
+      },
     });
     const s = await setup(agent);
     const base = alreadyDone(s);
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    await loop.done;
+    // The contract as an attempt froze it before stages had a status.
+    const file = path.join(
+      latestAttempt(s.repo, s.key, "P1") ?? "",
+      "contract.json",
+    );
+    const { asks, ...contract } = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(asks).toBe(true);
+    fs.writeFileSync(file, JSON.stringify(contract));
     const asked: string[] = [];
     s.ctx.ui.select = answer((title, labels) => {
       asked.push(title.split("\n")[0]);
@@ -1777,6 +1816,17 @@ describe("LoopExecutor", () => {
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual([]);
+    const [implement] = calls("implement", "P1");
+    expect(Object.keys(propertiesOf(implement))).toEqual([
+      "message",
+      "summary",
+      "blockers",
+      "readings",
+    ]);
+    expect(contextOf(implement).smallerScope).toContain(
+      "never report an ambiguity as a blocker",
+    );
+    expect(contextOf(implement).asking).toBeUndefined();
     expect(asked).toEqual([
       "P1 Create a · round 0: the fix belongs in the plan",
       "P1 Create a · round 1: the phase changed nothing",
@@ -2014,7 +2064,8 @@ describe("LoopExecutor", () => {
       return {
         message: `feat: ${item.title}`,
         summary: "Wrote it",
-        blockers: [],
+        status: "done",
+        questions: [],
         readings: [],
       };
     },
@@ -2223,7 +2274,8 @@ describe("LoopExecutor", () => {
               return {
                 message: "feat: narrow",
                 summary: "Narrowed",
-                blockers: [],
+                status: "done",
+                questions: [],
                 readings: [
                   {
                     question: "Should a.txt end with a newline?",
@@ -2245,6 +2297,265 @@ describe("LoopExecutor", () => {
       question: "Should a.txt end with a newline?",
       decision: "It does not need one",
     });
+  });
+
+  /** An implementer's or repair's answer with a status. */
+  const stageAnswer = (fields: Record<string, unknown>) => ({
+    message: "feat: Create a",
+    summary: "Wrote it",
+    readings: [],
+    status: "done",
+    questions: [],
+    ...fields,
+  });
+  const writeA = (request: AgentRequest, line: string) =>
+    fs.writeFileSync(path.join(request.options.cwd as string, "a.txt"), line);
+
+  it("puts the implementer's questions to the user and runs it again with the answers, each a decided decision later stages are told", async () => {
+    let turns = 0;
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [high()] : []),
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1")
+          return undefined;
+        if (turns++ === 0) {
+          writeA(request, "half\n");
+          return stageAnswer({
+            summary: "Wrote half of a.txt",
+            status: "needs_input",
+            questions: ["Upper or lower case?", "Tabs or spaces?"],
+          });
+        }
+        writeA(request, "P1 lower\n");
+        return stageAnswer({});
+      },
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const input = vi.fn(async (title: string) =>
+      title.startsWith("Upper") ? "Lower" : "Spaces",
+    );
+    s.ctx.ui.input = input as never;
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    expect(asked).toEqual([
+      "P1 Create a · round 0: the implementer asks (1 of 2)\nUpper or lower case?",
+      "P1 Create a · round 0: the implementer asks (2 of 2)\nTabs or spaces?",
+    ]);
+    expect(input.mock.calls.map(([title]) => title)).toEqual([
+      "Upper or lower case?",
+      "Tabs or spaces?",
+    ]);
+    // The first turn is told how to reach the user, and has a status to do it with.
+    const [first, second] = calls("implement", "P1");
+    expect(calls("implement", "P1")).toHaveLength(2);
+    expect(propertiesOf(first)).not.toHaveProperty("blockers");
+    expect(propertiesOf(first)).toHaveProperty("status");
+    expect(contextOf(first).asking).toContain("needs_input");
+    expect(contextOf(first).smallerScope).not.toContain("blocker");
+    expect(first.prompt).not.toContain("## Answered by the user");
+    // The second is a step of its own with the answers, over the tree as it was left.
+    const answers = [
+      { question: "Upper or lower case?", answer: "Lower" },
+      { question: "Tabs or spaces?", answer: "Spaces" },
+    ];
+    expect(contextOf(second)).toMatchObject({
+      answers,
+      progress: "Wrote half of a.txt",
+    });
+    expect(second.prompt).toContain("## Answered by the user");
+    expect(second.prompt).toContain("- Upper or lower case? → Lower");
+    expect(second.prompt).toContain(
+      "What it said it had done: Wrote half of a.txt",
+    );
+    // Each answer is a decided decision of the phase.
+    const decided = loadDecisions(s.repo, s.key).filter(
+      (d) => d.source === "P1 (implementer question)",
+    );
+    expect(decided).toMatchObject([
+      { state: "decided", question: answers[0].question, decision: "Lower" },
+      { state: "decided", question: answers[1].question, decision: "Spaces" },
+    ]);
+    expect(loadReport(s.repo, s.key).phases[0].decisions).toEqual(
+      expect.arrayContaining(decided.map((d) => d.id)),
+    );
+    expect(journal(s, "answered").map((e) => e.data)).toEqual([
+      { key: "P1", site: "implement", round: 0, stage: "implement", answers },
+    ]);
+    // The review and the fresh repair that follow are told the answers.
+    expect(calls("review", "P1")[0].prompt).toContain(
+      "- Tabs or spaces? → Spaces",
+    );
+    const [repair] = calls("repair", "P1");
+    expect(repair.prompt).toContain("- Upper or lower case? → Lower");
+    expect(repair.prompt).toContain("## Reaching the user");
+    expect(repair.prompt).not.toContain("An earlier turn of this stage");
+    // A later phase is built under them as direction.
+    expect(
+      contextOf(calls("implement", "P2")[0]).spec.direction.map(
+        (d: { text: string }) => d.text,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("Upper or lower case? → Lower"),
+      ]),
+    );
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "P1",
+    );
+  });
+
+  it("asks again after the questions were put off, and replays the answers on a resume without asking twice", async () => {
+    let turns = 0;
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (request.stage === "review" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        if (request.stage !== "implement" || itemOf(context) !== "P1")
+          return undefined;
+        if (turns++ === 0)
+          return stageAnswer({
+            summary: "Nothing yet",
+            status: "needs_input",
+            questions: ["Upper or lower case?"],
+          });
+        writeA(request, "P1\n");
+        return stageAnswer({});
+      },
+    });
+    const s = await setup(agent);
+    let picks = 0;
+    s.ctx.ui.select = answer((_title, labels) =>
+      picks++ === 0 ? undefined : labels[0],
+    );
+    const input = vi.fn(async () => "Lower");
+    s.ctx.ui.input = input as never;
+    const put = await run(s, { until: "P1" });
+    expect(put.outcome.reason).toContain(
+      "The implementer's question on P1 was put off; /obj loop asks again",
+    );
+    expect(s.state("P1")?.state).toBe("active");
+    expect(loadDecisions(s.repo, s.key)).toHaveLength(1);
+    // Asked again and answered; then stopped in the review that follows.
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    await loop.done;
+    expect(input).toHaveBeenCalledTimes(1);
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(input).toHaveBeenCalledTimes(1);
+    expect(picks).toBe(2);
+    expect(calls("implement", "P1")).toHaveLength(2);
+    expect(journal(s, "answered")).toHaveLength(1);
+    expect(
+      loadDecisions(s.repo, s.key).filter(
+        (d) => d.source === "P1 (implementer question)",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("blocks the phase unasked when the implementer judges it unbuildable, on an open decision that says why", async () => {
+    const { agent, calls } = scripted({
+      hook: (request) =>
+        request.stage === "implement"
+          ? stageAnswer({
+              summary: "a.txt is generated by the build and cannot be written.",
+              status: "infeasible",
+            })
+          : undefined,
+    });
+    const s = await setup(agent);
+    const select = vi.fn(answer());
+    s.ctx.ui.select = select;
+    const { outcome } = await run(s);
+    expect(select).not.toHaveBeenCalled();
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    expect(open).toMatchObject({
+      source: "P1 (infeasible)",
+      question:
+        "P1 cannot be built as planned: a.txt is generated by the build and cannot be written. How should it go on?",
+    });
+    expect(s.state("P1")).toMatchObject({
+      state: "blocked",
+      blockedOn: open?.id,
+    });
+    expect(outcome.done).toEqual([]);
+    expect(outcome.reason).toMatch(/^P1 is blocked on D2/);
+    // Nothing unbuilt is reviewed or repaired, and no later phase starts.
+    expect(calls("review")).toHaveLength(0);
+    expect(calls("repair")).toHaveLength(0);
+    expect(calls("implement", "P2")).toHaveLength(0);
+  });
+
+  it("puts a repair's question to the user and runs that repair again with the answer; one left for later blocks the phase", async () => {
+    let repairs = 0;
+    const { agent, calls } = scripted({
+      review: (_key, round) => (round === 0 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage !== "repair") return undefined;
+        if (repairs++ === 0)
+          return stageAnswer({
+            summary: "F1 has two fixes",
+            declines: [],
+            status: "needs_input",
+            questions: ["Keep the id or the title in a.txt?"],
+          });
+        writeA(request, "P1 fixed\n");
+        return stageAnswer({ summary: "Kept the id", declines: [] });
+      },
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title.split("\n")[0]);
+      return labels[0];
+    });
+    s.ctx.ui.input = vi.fn(async () => "The id") as never;
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual(["P1 Create a · round 1: the repair asks"]);
+    const [first, second] = calls("repair", "P1");
+    expect(calls("repair", "P1")).toHaveLength(2);
+    expect(contextOf(first).answers).toBeUndefined();
+    expect(contextOf(second)).toMatchObject({
+      review: contextOf(first).review,
+      answers: [
+        { question: "Keep the id or the title in a.txt?", answer: "The id" },
+      ],
+      progress: "F1 has two fixes",
+    });
+    expect(second.prompt).toContain("An earlier turn of this stage");
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 (repair question)",
+      ),
+    ).toMatchObject({ state: "decided", decision: "The id" });
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "P1 fixed",
+    );
+
+    // P2's repair asks too, and the user leaves it for later.
+    repairs = 0;
+    s.ctx.ui.select = answer((_title, labels) => labels[1]);
+    const later = await run(s);
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    expect(open).toMatchObject({
+      source: "P2 (repair question)",
+      question: "Keep the id or the title in a.txt?",
+    });
+    expect(s.state("P2")).toMatchObject({
+      state: "blocked",
+      blockedOn: open?.id,
+    });
+    expect(later.outcome.reason).toMatch(/^P2 is blocked on /);
   });
 
   it("refuses without checks.json, a usable worktree, or the executor lock", async () => {

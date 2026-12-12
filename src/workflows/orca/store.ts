@@ -270,6 +270,14 @@ const payloadSchemas: Record<string, TSchema> = {
     // The red checks an `accept` ruling stops gating on.
     accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
   }),
+  // The user's answers to the questions of a loop phase's stage.
+  answered: Type.Object({
+    key: string,
+    site: string,
+    round: Type.Integer({ minimum: 0 }),
+    stage: Type.Union([Type.Literal("implement"), Type.Literal("repair")]),
+    answers: Type.Array(Type.Object({ question: string, answer: string })),
+  }),
   // A loop's final acceptance attempt was settled, and how: the next one on
   // the same tip runs afresh.
   "final-concluded": Type.Object({ outcome: string }),

@@ -304,6 +304,18 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - Every repair is told which findings you settled, so it does not undo one, and which you
     sent back.
   - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
+  - An implementer or a repair cannot ask you anything directly, so its answer carries a
+    status:
+    - `needs_input`, with questions only you can answer, such as two readings of the phase
+      that ship different behavior. Each is put to you in a pick: answer it in a line, or
+      decide later, which writes it as an open decision, blocks the phase on it, and stops the
+      loop. Once all are answered, the same stage runs again with your answers, over the work
+      tree as it was left. Each answer is a decided decision (`P3 (implementer question)`,
+      `P3 (repair question)`): the reviews and repairs that follow in the phase are told it,
+      and later phases are built under it.
+    - `infeasible`: the phase cannot be built as planned. You are not asked: an open decision
+      is written that says why (`P3 (infeasible)`), the phase is `blocked` on it, and the loop
+      stops. Nothing unbuilt is reviewed.
   - A commit that does not stand goes back into the rounds; the loop never bypasses a hook.
     - A commit hook that fails reaches a repair as a failed check with its output, and a fresh
       review follows before the next commit.
@@ -319,8 +331,6 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
       is yours to rule on: one more repair round, or block. There is nothing to decline and
       nothing to commit, also when the phase's work was already done by an earlier one: block
       it and decide what becomes of the phase.
-    - "Commit anyway" at another stop with nothing changed commits nothing, and the rounds go
-      on.
   - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
     stop it. Once the last phase is done, it runs final acceptance on the committed tip; a
     worktree with uncommitted changes is refused, and nothing runs.
@@ -458,7 +468,9 @@ chat, and never runs `/pr create` or `/obj archive`.
 requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's,
 repair's and reviewer's prompts, and the reviewer does not count that reading as a defect. When
 the reading an implementer chose changes behavior, it is recorded as a decided decision
-(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned.
+(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. In a loop,
+a decision the narrower reading cannot make, because only you can choose between two readings
+that ship different behavior, is put to you as the stage's question instead.
 
 ### How a phase is built
 

@@ -46,6 +46,7 @@ import {
   repairPrompt,
   reviewPrompt,
   type SettledFinding,
+  type StageAnswer,
 } from "./prompts.ts";
 import type { Runtime } from "./runtime.ts";
 import { digest, event, events, readJson, writeJson } from "./store.ts";
@@ -381,7 +382,7 @@ const summary = (f: Finding) =>
  * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
  *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one or
  *   held no change), or the repair of a hook's refusal reported blockers
- *   (`hook-repair-<n>`). The controller never bypasses a hook, so no ruling
+ *   (`hook-repair-<n>`, where repairs still report them). The controller never bypasses a hook, so no ruling
  *   commits here;
  * - `empty`: a loop phase's tree is its parent's where a round would stop
  *   (a repair left it so, or the repair rounds are spent). There is nothing
@@ -442,10 +443,98 @@ export interface ReviewPolicy {
   accepted?(): AcceptedCheck[];
   /** Stage every change of the checkout, not only the item's files. */
   unowned?: boolean;
-  /** The repair stage's output schema: a superset of `repairSchema`. */
+  /**
+   * The repair stage's output schema: `repairSchema`'s fields and more. One
+   * with a status in place of `blockers` goes with `settle`.
+   */
   repairSchema?: TSchema;
   /** Sees each repair's output once it is journaled (replays included). */
-  repaired?(output: Static<typeof repairSchema>, round: number): void;
+  repaired?(output: RepairOutput, round: number): void;
+  /**
+   * Settles a stage's answer whose status is not `done`: the user's answers
+   * to its questions, which the stage's next turn is given, or undefined
+   * when it is done. Throws to end the item another way: a phase judged
+   * unbuildable, or a question left for later. With it, repairs are told
+   * how to reach the user.
+   */
+  settle?(
+    at: StageQuestion,
+    output: StageOutput,
+  ): Promise<StageAnswer[] | undefined>;
+}
+/** Where a stage's answer is settled: unique within the item. */
+export interface StageQuestion {
+  /** `implement`, `repair-<n>` and the like, then `-answer-<turn>` for a later turn's. */
+  site: string;
+  round: number;
+  stage: "implement" | "repair";
+}
+/** What settling reads of an implement or repair answer. */
+export interface StageOutput {
+  summary: string;
+  /** Absent where the stage reports `blockers` instead: a run's, always done. */
+  status?: "done" | "needs_input" | "infeasible";
+  questions?: string[];
+}
+/** A change as the review loop reads it: a run's, or a loop's with a status. */
+export type ChangeOutput = Omit<Static<typeof changeSchema>, "blockers"> &
+  StageOutput & { blockers?: string[] };
+/** A repair's answer, likewise. */
+export type RepairOutput = ChangeOutput & { declines: Decline[] };
+const answeredEventSchema = Type.Object({
+  key: Type.String(),
+  site: Type.String(),
+  round: Type.Integer(),
+  stage: Type.String(),
+  answers: Type.Array(
+    Type.Object({ question: Type.String(), answer: Type.String() }),
+  ),
+});
+/** What the user answered `key`'s stages, in the order they asked. */
+function answered(
+  directory: string,
+  key: string,
+): Static<typeof answeredEventSchema>[] {
+  return events(directory)
+    .filter(
+      (e) => e.type === "answered" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(answeredEventSchema, e.data, "answers"));
+}
+/**
+ * A stage's answer once nothing in it waits on the user: `first`, or the
+ * answer of the last turn `again` ran. Each turn that asks runs once more
+ * (`again`, counted from 1) with every answer so far and what the asking
+ * turn said it had done, over the work tree as that turn left it.
+ */
+export async function settleStage<O extends StageOutput>(
+  policy: Pick<ReviewPolicy, "settle"> | undefined,
+  directory: string,
+  key: string,
+  at: StageQuestion,
+  first: O,
+  again: (
+    turn: number,
+    asked: { answers: StageAnswer[]; progress: string },
+  ) => Promise<O>,
+): Promise<O> {
+  const answers: StageAnswer[] = [];
+  let output = first;
+  for (let turn = 1; policy?.settle; turn++) {
+    const asked =
+      turn === 1 ? at : { ...at, site: `${at.site}-answer-${turn - 1}` };
+    const more = await policy.settle(asked, output);
+    if (!more) break;
+    // Journaled once, for the prompts of every stage that follows.
+    if (!answered(directory, key).some((a) => a.site === asked.site))
+      event(directory, "answered", { key, ...asked, answers: more });
+    answers.push(...more);
+    output = await again(turn, {
+      answers: [...answers],
+      progress: output.summary,
+    });
+  }
+  return output;
 }
 /**
  * A run's item ended at a stop point no policy ruled on: a fix that belongs
@@ -567,6 +656,14 @@ const blockingFinding = (f: Finding): boolean =>
  * the decline of `emptyChange` (which the `empty` stop point reports), are
  * handed to the next review as before. Every phase repair is told what the
  * user settled and what the user sent back.
+ *
+ * With a `policy` that settles answers (`settle`), a repair whose status is
+ * not `done` is the policy's: it throws to end the item (a phase judged
+ * unbuildable), or returns the user's answers to the repair's questions, and
+ * that repair runs again with them as a step of its own, over the tree as it
+ * stands. The answers are journaled (`answered`), and every review and repair
+ * of the item after them is told them. Such a repair reports no blockers,
+ * so none of the stops for them is reached.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -576,7 +673,7 @@ export async function reviewAndCommit(
   spec: Spec,
   item: Item,
   plan: unknown,
-  change: Static<typeof changeSchema>,
+  change: ChangeOutput,
   policy?: ReviewPolicy,
 ): Promise<string> {
   const directory = runtime.manifest.directory;
@@ -758,14 +855,52 @@ export async function reviewAndCommit(
       decline,
       finding: raised.get(decline.finding),
     }));
-  /** A phase's repair request: what the user accepted, settled and sent back. */
+  /** Every answer the user gave this item's stages so far. */
+  const answersNow = (): StageAnswer[] =>
+    answered(directory, key).flatMap((a) => a.answers);
+  /** A phase's repair request: what the user accepted, settled, sent back and answered. */
   const phaseRepair =
     (accepted: readonly AcceptedCheck[] = []) =>
     (context: RepairContext) =>
       phaseRepairPrompt(context, accepted, {
         settled: settledNow(),
         ordered: userOrders(),
+        asks: policy?.settle !== undefined,
+        answered: answersNow(),
       });
+  /**
+   * Runs a repair as step `step`, and under a policy that settles answers
+   * runs it again for as long as it asks the user: each later turn is a
+   * step of its own (`<step>/answer-<turn>`) that is given the answers.
+   */
+  const repairStage = async (
+    step: string,
+    site: string,
+    round: number,
+    context: RepairContext,
+    compose: (context: RepairContext) => string,
+  ): Promise<RepairOutput> => {
+    const turn = async (id: string, input: RepairContext) => {
+      const output = (await runtime.stage(
+        "repair",
+        id,
+        cwd,
+        input,
+        policy?.repairSchema ?? repairSchema,
+        { compose, mutating: true },
+      )) as RepairOutput;
+      policy?.repaired?.(output, round);
+      return output;
+    };
+    return settleStage(
+      policy,
+      directory,
+      key,
+      { site, round, stage: "repair" },
+      await turn(step, context),
+      (n, asked) => turn(`${step}/answer-${n}`, { ...context, ...asked }),
+    );
+  };
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   /**
    * Sends a refused commit back into the rounds: a second refusal is the
@@ -790,10 +925,10 @@ export async function reviewAndCommit(
         error: `Commit of ${key} refused again: ${what}`,
       });
     if (!hook) return;
-    const repair = (await runtime.stage(
-      "repair",
+    const repair = await repairStage(
       `${key}/repair/commit-${count}`,
-      cwd,
+      `hook-repair-${count}`,
+      round,
       {
         spec,
         item,
@@ -808,16 +943,11 @@ export async function reviewAndCommit(
             detail: `git commit refused the reviewed tree. A commit hook's failure is fixed in the change, never bypassed.\n${refusal.detail}`,
           },
         ],
-      } satisfies RepairContext,
-      policy?.repairSchema ?? repairSchema,
-      {
-        compose: policy?.unowned ? phaseRepair() : repairPrompt,
-        mutating: true,
       },
-    )) as Static<typeof repairSchema>;
-    policy?.repaired?.(repair, round);
+      policy?.unowned ? phaseRepair() : repairPrompt,
+    );
     message = repair.message;
-    if (repair.blockers.length)
+    if (repair.blockers?.length)
       await rule({
         id: `hook-repair-${count}`,
         round,
@@ -827,7 +957,7 @@ export async function reviewAndCommit(
         error: `Contract amendment required: ${repair.blockers.join("; ")}`,
       });
   };
-  if (change.blockers.length) {
+  if (change.blockers?.length) {
     const ruling = await rule({
       id: "implement",
       round: 0,
@@ -967,7 +1097,12 @@ export async function reviewAndCommit(
               {
                 compose: (context) =>
                   policy?.unowned
-                    ? phaseReviewPrompt(context, settled, [...waived.values()])
+                    ? phaseReviewPrompt(
+                        context,
+                        settled,
+                        [...waived.values()],
+                        answersNow(),
+                      )
                     : reviewPrompt(context, "owned", settled),
               },
             ),
@@ -1128,9 +1263,9 @@ export async function reviewAndCommit(
      */
     const blockers = async (
       site: string,
-      output: Static<typeof repairSchema>,
+      output: RepairOutput,
     ): Promise<string | undefined> => {
-      if (!output.blockers.length) return undefined;
+      if (!output.blockers?.length) return undefined;
       const ruling = await rule({
         id: site,
         round: round + 1,
@@ -1145,10 +1280,10 @@ export async function reviewAndCommit(
       await refused(outcome, round + 1);
       return undefined;
     };
-    const repair = (await runtime.stage(
-      "repair",
+    const repair = await repairStage(
       `${key}/repair/round-${round + 1}`,
-      cwd,
+      `repair-${round + 1}`,
+      round + 1,
       {
         spec,
         item,
@@ -1157,16 +1292,11 @@ export async function reviewAndCommit(
         review: repairable,
         commands: commands.map(agentCheck),
         checks,
-      } satisfies RepairContext,
-      policy?.repairSchema ?? repairSchema,
-      {
-        compose: policy?.unowned
-          ? phaseRepair([...acceptedAt(round + 1).values()])
-          : repairPrompt,
-        mutating: true,
       },
-    )) as Static<typeof repairSchema>;
-    policy?.repaired?.(repair, round + 1);
+      policy?.unowned
+        ? phaseRepair([...acceptedAt(round + 1).values()])
+        : repairPrompt,
+    );
     message = repair.message;
     const committed = await blockers(`repair-${round + 1}`, repair);
     if (committed) return committed;
@@ -1207,21 +1337,19 @@ export async function reviewAndCommit(
     // A dispute the user rejected is fixed before the review that follows,
     // by a repair that is told the user's reason.
     if (rejected.length) {
-      const fix = (await runtime.stage(
-        "repair",
+      const fix = await repairStage(
         `${key}/repair/round-${round + 1}-fix`,
-        cwd,
+        `repair-${round + 1}-fix`,
+        round + 1,
         {
           spec,
           item,
           plan,
           parent,
           review: { findings: rejected },
-        } satisfies RepairContext,
-        policy?.repairSchema ?? repairSchema,
-        { compose: phaseRepair(), mutating: true },
-      )) as Static<typeof repairSchema>;
-      policy?.repaired?.(fix, round + 1);
+        },
+        phaseRepair(),
+      );
       message = fix.message;
       const committed = await blockers(`repair-${round + 1}-fix`, fix);
       if (committed) return committed;
