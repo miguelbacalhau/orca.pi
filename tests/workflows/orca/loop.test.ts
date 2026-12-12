@@ -325,6 +325,31 @@ describe("loop choice and refusals", () => {
       "Commit anyway (the deliverable becomes unverified)",
       "Block: open a decision and stop the loop",
     ]);
+    // A refused commit is never committed over: a hook is not bypassed.
+    expect(
+      labels({
+        id: "hook-2",
+        round: 1,
+        kind: "commit",
+        reason: "r",
+        findings: [],
+      }),
+    ).toEqual([
+      "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(
+      labels({
+        id: "commit-2",
+        round: 1,
+        kind: "commit",
+        reason: "r",
+        findings: [],
+      }),
+    ).toEqual([
+      "Continue: go on to review",
+      "Block: open a decision and stop the loop",
+    ]);
     expect(
       labels({
         id: "plan",
@@ -708,6 +733,188 @@ describe("LoopExecutor", () => {
         (d) => d.source === "P1 round 1 (dispute)",
       )?.decision,
     ).toBe("Commit anyway; the deliverable is unverified");
+  });
+
+  /** Installs `script` as the repository's pre-commit hook. */
+  const preCommit = (s: Setup, script: string) => {
+    const hooks = path.join(
+      git(
+        s.worktree,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+      ),
+      "hooks",
+    );
+    fs.mkdirSync(hooks, { recursive: true });
+    fs.writeFileSync(path.join(hooks, "pre-commit"), `#!/bin/sh\n${script}\n`, {
+      mode: 0o755,
+    });
+  };
+  const refusals = (s: Setup) =>
+    events(latestAttempt(s.repo, s.key, "P1") ?? "")
+      .filter((e) => e.type === "commit-refused")
+      .map((e) => e.data as { attempt: number; site: string; kind: string });
+  const REFUSING =
+    'if grep -q bad a.txt 2>/dev/null; then echo "lint: a.txt holds bad"; exit 1; fi';
+
+  it("sends a failing commit hook back to repair with its output, then reviews again before committing", async () => {
+    const { agent, calls } = scripted({
+      repair: () => "good\n",
+      hook: (request) => {
+        if (request.stage !== "implement") return undefined;
+        fs.writeFileSync(
+          path.join(request.options.cwd as string, "a.txt"),
+          "bad\n",
+        );
+        return {
+          message: "feat: Create a",
+          summary: "Wrote it",
+          blockers: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent);
+    preCommit(s, REFUSING);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const base = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toEqual([]);
+    expect(refusals(s)).toEqual([
+      expect.objectContaining({ attempt: 0, site: "round-0", kind: "hook" }),
+    ]);
+    // The hook's output reached one repair as a failed check, and a fresh
+    // review judged the repaired tree before the second commit.
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(1);
+    expect(contextOf(repairs[0]).checks).toEqual([
+      {
+        id: "commit-hook",
+        ok: false,
+        detail: expect.stringContaining("lint: a.txt holds bad"),
+      },
+    ]);
+    expect(repairs[0].prompt).toContain("lint: a.txt holds bad");
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(2);
+    expect(contextOf(reviews[1]).diff).toContain("+good");
+    const commit = s.state("P1")?.commit ?? "";
+    expect(git(s.worktree, "rev-parse", `${commit}^`)).toBe(base);
+    expect(git(s.worktree, "show", `${commit}:a.txt`)).toBe("good");
+    expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
+      rounds: 2,
+      repairs: 1,
+    });
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("undoes a commit whose hook rewrote the tree and reviews the rewritten tree before committing it", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    preCommit(
+      s,
+      "[ -f a.txt ] || exit 0\nprintf 'formatted\\n' > a.txt\ngit add a.txt",
+    );
+    const base = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(refusals(s)).toEqual([
+      expect.objectContaining({ attempt: 0, site: "round-0", kind: "changed" }),
+    ]);
+    // No repair: the hook's output is checked and reviewed as it stands, and
+    // the hook leaves that tree alone on the next commit.
+    expect(calls("repair", "P1")).toHaveLength(0);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(2);
+    expect(contextOf(reviews[0]).diff).toContain("+P1");
+    expect(contextOf(reviews[1]).diff).toContain("+formatted");
+    const commit = s.state("P1")?.commit ?? "";
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(commit);
+    expect(git(s.worktree, "rev-parse", `${commit}^`)).toBe(base);
+    expect(git(s.worktree, "show", `${commit}:a.txt`)).toBe("formatted");
+    expect(git(s.worktree, "status", "--porcelain")).toBe("");
+  });
+
+  it("puts a second refused commit to the user, who cannot commit over the hook", async () => {
+    const { agent, calls } = scripted({ repair: () => "bad again\n" });
+    const s = await setup(agent);
+    preCommit(s, 'echo "hook says no"; exit 1');
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      return labels.find((l) => l.startsWith("Block"));
+    });
+    const base = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual([]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toMatch(
+      /^P1 Create a · round 1: the commit was refused again\n/,
+    );
+    expect(asked[0][0]).toContain("hook says no");
+    expect(asked[0].slice(1)).toEqual([
+      "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
+    expect(refusals(s).map((r) => [r.attempt, r.site, r.kind])).toEqual([
+      [0, "round-0", "hook"],
+      [1, "round-1", "hook"],
+    ]);
+    expect(calls("repair", "P1")).toHaveLength(1);
+    expect(calls("review", "P1")).toHaveLength(2);
+    expect(s.state("P1")?.state).toBe("blocked");
+    expect(
+      loadDecisions(s.repo, s.key).find((d) => d.state === "open")?.source,
+    ).toBe("P1 round 1 (commit)");
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
+  });
+
+  it("resumes a phase stopped while repairing a refused commit, without asking for the same commit twice", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      repair: () => "good\n",
+      hook: (request) => {
+        const cwd = request.options.cwd as string;
+        if (request.stage === "implement") {
+          fs.writeFileSync(path.join(cwd, "a.txt"), "bad\n");
+          return {
+            message: "feat: Create a",
+            summary: "Wrote it",
+            blockers: [],
+            readings: [],
+          };
+        }
+        if (request.stage === "repair" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    preCommit(s, REFUSING);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    expect(refusals(s)).toHaveLength(1);
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    // The first review and the refusal replay from the journal; only the
+    // repair and the review of its result run.
+    expect(refusals(s)).toHaveLength(1);
+    expect(calls("implement", "P1")).toHaveLength(1);
+    expect(calls("review", "P1")).toHaveLength(2);
+    expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
+      "good",
+    );
   });
 
   it("blocks the phase on an open decision and stops the loop", async () => {

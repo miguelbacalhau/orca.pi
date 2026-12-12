@@ -51,6 +51,9 @@ changed.
   the plan) the user rules in a pick: one more repair round, decline the finding with
   a reason, commit anyway (the deliverable becomes unverified), or block (an open
   decision is written and the loop stops). Every ruling is recorded as a decision.
+  A commit hook that fails goes back to a repair with its output and a fresh review
+  before the next commit; a commit whose hook rewrote files is undone, changes kept,
+  and reviewed again; a second refused commit is the user's to continue or block.
   `phase` (`title`, `goal`, 1–3 `acceptance` commands `{id, command, args,
   timeout}`, timeout in ms, ids unique in the plan) first adds one ad-hoc phase,
   validated against the plan but not shown for confirmation, run without the

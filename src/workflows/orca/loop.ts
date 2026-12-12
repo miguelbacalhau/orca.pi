@@ -313,24 +313,33 @@ const KINDS: Record<StopPoint["kind"], string> = {
   dispute: "a disputed finding",
   check: "a check fails again",
   limit: "repair rounds spent",
+  commit: "the commit was refused again",
 };
-/** What "continue" means at `stop`: past a stage's blockers, or one more repair round. */
+/**
+ * What "continue" means at `stop`: past a stage's blockers or a commit whose
+ * tree was not the reviewed one, or one more repair round.
+ */
 function continueLabel(stop: StopPoint): string {
   if (stop.id === "plan") return "Continue: implement anyway";
-  return stop.id === "implement" || stop.id.startsWith("repair-")
+  return stop.id === "implement" ||
+    stop.id.startsWith("repair-") ||
+    stop.id.startsWith("hook-repair-") ||
+    stop.id.startsWith("commit-")
     ? RULE.proceed
     : RULE.continue;
 }
 /**
  * What a ruling at `stop` may choose: continue, decline one of its
- * findings, commit the tree as it stands (not before anything is built),
- * or block.
+ * findings, commit the tree as it stands (not before anything is built, and
+ * not over a refused commit: a hook is never bypassed), or block.
  */
 export function rulingChoices(stop: StopPoint): PickChoice[] {
   return [
     { label: continueLabel(stop) },
     ...(stop.findings.length ? [{ label: RULE.decline }] : []),
-    ...(stop.id === "plan" ? [] : [{ label: RULE.commit }]),
+    ...(stop.id === "plan" || stop.kind === "commit"
+      ? []
+      : [{ label: RULE.commit }]),
     { label: RULE.block },
   ];
 }

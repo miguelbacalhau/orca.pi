@@ -271,6 +271,15 @@ const payloadSchemas: Record<string, TSchema> = {
     bytes: string,
     message: string,
   }),
+  // A loop phase's commit that did not stand: a hook refused it (`hook`),
+  // or the tree was not the reviewed one and the commit was undone (`changed`).
+  "commit-refused": Type.Object({
+    key: string,
+    attempt: Type.Integer({ minimum: 0 }),
+    site: string,
+    kind: Type.Union([Type.Literal("hook"), Type.Literal("changed")]),
+    detail: string,
+  }),
   integration: Type.Object({
     key: string,
     operationId: Type.String({ pattern: "^[A-Za-z0-9-]+$" }),

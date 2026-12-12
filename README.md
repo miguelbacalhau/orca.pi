@@ -279,6 +279,13 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     - commit anyway, which makes the deliverable unverified
     - block: an open decision is written, the phase is `blocked`, and the loop stops
   - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
+  - A commit that does not stand goes back into the rounds; the loop never bypasses a hook.
+    - A commit hook that fails reaches a repair as a failed check with its output, and a fresh
+      review follows before the next commit.
+    - A hook that rewrote files and let the commit through gets that commit undone with every
+      change kept. The rewritten tree is checked and reviewed as it stands, so a hook that only
+      reformats converges on the next commit.
+    - A second refused commit is yours to rule on: continue or block, never commit anyway.
   - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
     stop it. Once the last phase is done, it runs final acceptance.
   - With instructions, the conversation first writes one ad-hoc phase (title, goal, 1–3
@@ -415,7 +422,8 @@ Both executors run the same pipeline for each phase:
    plan's interfaces, and the binding outcome, constraints and direction. It sees the check
    results only as evidence.
 5. At most two repair rounds follow.
-6. The commit holds exactly the reviewed tree.
+6. The commit holds exactly the reviewed tree. In the loop, a commit that a hook refuses or
+   rewrites goes back to repair and review; a run's item stops on it instead.
 
 The controller owns the gates:
 

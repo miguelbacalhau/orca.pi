@@ -156,6 +156,31 @@ async function stageOwned(
   };
 }
 
+/**
+ * Why a loop phase's commit did not stand, with HEAD back at the parent and
+ * every change kept:
+ * - `hook`: `git commit` exited non-zero, a hook's refusal as a rule;
+ *   `detail` is its output;
+ * - `changed`: the tree was no longer the reviewed one, before the commit or
+ *   in it (a hook that rewrote files), and a commit already made was undone
+ *   with a soft reset; `detail` is what differs from the reviewed tree.
+ */
+const refusalSchema = Type.Object({
+  refused: Type.Union([Type.Literal("hook"), Type.Literal("changed")]),
+  detail: Type.String(),
+});
+type Refusal = Static<typeof refusalSchema>;
+/** The end of a refused commit's output: as much as a repair is shown. */
+const clipped = (text: string, limit = 8000): string =>
+  text.length > limit ? `…${text.slice(text.length - limit)}` : text;
+
+/**
+ * Commits exactly the reviewed tree. A run's commit (`attempt` undefined)
+ * stands or throws. A loop phase's `attempt`-th commit instead returns a
+ * `Refusal` where a hook refused it or the tree is not the reviewed one, so
+ * the review loop can repair and review again; each attempt after the first
+ * is a step of its own, and a resume may always try again.
+ */
 async function commitReviewed(
   runtime: Runtime,
   key: string,
@@ -164,33 +189,68 @@ async function commitReviewed(
   tree: string,
   bytes: string,
   message: string,
-): Promise<string> {
+  attempt?: number,
+): Promise<string | Refusal> {
+  const git = runtime.git;
+  const lenient = attempt !== undefined;
+  const changed = async (): Promise<Refusal> => ({
+    refused: "changed",
+    detail: clipped(
+      [
+        await git.run(["diff", "--stat", "--no-color", tree], cwd),
+        await git.run(["ls-files", "--others", "--exclude-standard"], cwd),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    ),
+  });
+  /** Whether the commit at HEAD is not the reviewed tree, or left changes behind. */
+  const differs = async (actual: string): Promise<boolean> =>
+    (await git.tree(actual)) !== tree || !(await git.clean(cwd));
+  /** Takes back a commit that is not the reviewed tree; its changes stay staged. */
+  const undo = async (): Promise<Refusal> => {
+    await git.run(["reset", "--soft", parent], cwd);
+    return changed();
+  };
   return runtime.wf.step(
     {
-      id: `${key}/commit`,
+      id: attempt ? `${key}/commit/retry-${attempt}` : `${key}/commit`,
       version: VERSION,
       input: Type.Unknown(),
-      output: Type.String(),
+      output: lenient
+        ? Type.Union([Type.String(), refusalSchema])
+        : Type.String(),
       metadata: Type.Unknown(),
-      maxAttempts: 2,
+      maxAttempts: lenient ? Number.MAX_SAFE_INTEGER : 2,
       recovery: {
         kind: "reconcile",
         reconcile: async (_p, _input, previous) => {
-          const actual = await runtime.git.run(["rev-parse", "HEAD"], cwd);
-          if (actual === parent) return { action: "restart" };
-          const firstParent = await runtime.git.run([
-            "rev-parse",
-            `${actual}^`,
-          ]);
           if (
-            (await runtime.git.tree(actual)) !== tree ||
-            firstParent !== parent ||
-            !(await runtime.git.clean(cwd))
+            previous.status === "completed" &&
+            typeof previous.output !== "string"
           )
+            return {
+              action: "completed",
+              value: validate(refusalSchema, previous.output, "commit refusal"),
+            };
+          const actual = await git.run(["rev-parse", "HEAD"], cwd);
+          if (actual === parent) return { action: "restart" };
+          const firstParent = await git.run(["rev-parse", `${actual}^`]);
+          if (firstParent !== parent || (await differs(actual))) {
+            // An interrupted loop commit a hook changed is undone like a
+            // finished one; this also frees a phase an earlier version left
+            // for manual recovery.
+            if (
+              lenient &&
+              firstParent === parent &&
+              previous.status !== "completed"
+            )
+              return { action: "completed", value: await undo() };
             return {
               action: "manual",
               reason: `Commit content/parent changed at ${cwd}`,
             };
+          }
           if (previous.status === "completed" && actual !== previous.output)
             return { action: "manual", reason: "Committed branch moved" };
           return { action: "completed", value: actual };
@@ -199,23 +259,42 @@ async function commitReviewed(
     },
     { cwd, parent, tree, bytes, message },
     async (p) => {
-      if (
-        (await runtime.git.run(["write-tree"], cwd)) !== tree ||
-        (await runtime.git.trackedDigest(cwd)) !== bytes ||
-        (await runtime.git.run(["rev-parse", "HEAD"], cwd)) !== parent
-      )
+      if ((await git.run(["rev-parse", "HEAD"], cwd)) !== parent)
         throw new Error("Reviewed content changed before commit");
-      p.intent({ cwd, parent, tree, message });
-      await runtime.git.run(["commit", "--allow-empty", "-m", message], cwd);
-      const actual = await runtime.git.run(["rev-parse", "HEAD"], cwd);
       if (
-        (await runtime.git.tree(actual)) !== tree ||
-        (await runtime.git.run(["rev-parse", `${actual}^`])) !== parent ||
-        !(await runtime.git.clean(cwd))
-      )
+        (await git.run(["write-tree"], cwd)) !== tree ||
+        (await git.trackedDigest(cwd)) !== bytes
+      ) {
+        if (lenient) return changed();
+        throw new Error("Reviewed content changed before commit");
+      }
+      p.intent({ cwd, parent, tree, message });
+      try {
+        await git.run(["commit", "--allow-empty", "-m", message], cwd);
+      } catch (error) {
+        // A refused commit leaves HEAD where it was; anything else is not
+        // a hook's verdict.
+        if (
+          !lenient ||
+          p.signal.aborted ||
+          (await git.run(["rev-parse", "HEAD"], cwd)) !== parent
+        )
+          throw error;
+        return {
+          refused: "hook" as const,
+          detail: clipped(
+            error instanceof Error ? error.message : String(error),
+          ),
+        };
+      }
+      const actual = await git.run(["rev-parse", "HEAD"], cwd);
+      const firstParent = await git.run(["rev-parse", `${actual}^`]);
+      if (firstParent !== parent || (await differs(actual))) {
+        if (lenient && firstParent === parent) return undo();
         throw new ManualRecovery(
           "Commit hooks changed reviewed content; retained for inspection",
         );
+      }
       event(runtime.manifest.directory, "committed", {
         key,
         commit: actual,
@@ -275,13 +354,17 @@ const summary = (f: Finding) =>
  * - `dispute`: a repair left the reviewed tree unchanged and the review
  *   repeats a blocking finding without rebutting its decline;
  * - `check`: likewise, and a check fails again;
- * - `limit`: the repair rounds are spent and the review still blocks.
+ * - `limit`: the repair rounds are spent and the review still blocks;
+ * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
+ *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one), or
+ *   the repair of a hook's refusal reported blockers (`hook-repair-<n>`).
+ *   The controller never bypasses a hook, so no ruling commits here.
  */
 export interface StopPoint {
-  /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`. */
+  /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`, and a refused commit's. */
   id: string;
   round: number;
-  kind: "amendment" | "dispute" | "check" | "limit";
+  kind: "amendment" | "dispute" | "check" | "limit" | "commit";
   reason: string;
   /** The blocking findings it names: what a ruling can decline. */
   findings: Finding[];
@@ -328,6 +411,23 @@ const rulingEventSchema = Type.Object({
   ruling: Type.String(),
   declines: Type.Optional(Type.Array(declineSchema)),
 });
+/** A loop phase's refused commit, as journaled: `attempt` counts from 0. */
+const refusedEventSchema = Type.Object({
+  key: Type.String(),
+  attempt: Type.Integer({ minimum: 0 }),
+  /** Where the commit was asked for: a stop point's id, or `round-<n>`. */
+  site: Type.String(),
+  kind: refusalSchema.properties.refused,
+  detail: Type.String(),
+});
+type RefusedCommit = Static<typeof refusedEventSchema>;
+/** What a commit is made of: the reviewed tree, and what its review ran. */
+interface Reviewed {
+  tree: string;
+  bytes: string;
+  message: string;
+  checks?: unknown;
+}
 /** `declines` with `added` merged in, a later reason replacing an earlier one. */
 function mergeDeclines(
   declines: readonly Decline[],
@@ -358,6 +458,15 @@ const blockingFinding = (f: Finding): boolean =>
  * With a `policy`, each of those ends is a `StopPoint` the policy rules on
  * instead, and the rounds are bounded by its rulings rather than by
  * `repairRounds`: a ruling may continue past them.
+ *
+ * With a `policy`, a commit that does not stand goes back into the rounds
+ * rather than ending the item. A hook's refusal reaches a repair as a failed
+ * check with its output, and a fresh review follows before the next commit;
+ * a tree that is not the reviewed one (a hook that rewrote files and let the
+ * commit through, which is undone with its changes kept) is checked and
+ * reviewed again as it stands, so a hook that only reformats converges on
+ * the next commit. A second refusal is a `commit` stop point. Without a
+ * policy the commit stands or throws, as a run's always did.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -380,15 +489,24 @@ export async function reviewAndCommit(
   let previous: Review = { findings: [] };
   let declines: Decline[] = [];
   let message = change.message;
+  // Every tree a commit was asked for, and the commits a policy saw refused.
+  const accepted = events(directory)
+    .filter(
+      (e) =>
+        e.type === "review-accepted" &&
+        (e.data as { key?: string }).key === key,
+    )
+    .map((e) => e.data as Reviewed);
+  const refusals: RefusedCommit[] = events(directory)
+    .filter(
+      (e) =>
+        e.type === "commit-refused" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(refusedEventSchema, e.data, "refused commit"));
   // A commit intent is recoverable without rerunning checks/reviews over a new diff.
-  const committed = events(directory).findLast(
-    (e) =>
-      e.type === "review-accepted" && (e.data as { key?: string }).key === key,
-  )?.data as
-    | { key: string; tree: string; bytes: string; message: string }
-    | undefined;
-  if (committed)
-    return commitReviewed(
+  const committed = accepted.at(-1);
+  if (committed && accepted.length > refusals.length) {
+    const outcome = await commitReviewed(
       runtime,
       key,
       cwd,
@@ -396,7 +514,11 @@ export async function reviewAndCommit(
       committed.tree,
       committed.bytes,
       committed.message,
+      policy ? refusals.length : undefined,
     );
+    // A refusal is journaled where the rounds below ask for this commit again.
+    if (typeof outcome === "string") return outcome;
+  }
   // The rulings already made, and the declines they carry into every review.
   const ruled = events(directory)
     .filter(
@@ -424,24 +546,110 @@ export async function reviewAndCommit(
       userDeclines = mergeDeclines(userDeclines, ruling.declines);
     return ruling;
   };
-  /** Commits the tree as it stands, staged now: a ruling's "commit anyway". */
-  const commitAsIs = async (text: string): Promise<string> => {
-    const staged = await stageOwned(runtime, cwd, owned);
-    event(directory, "review-accepted", {
-      key,
-      tree: staged.tree,
-      bytes: staged.bytes,
-      message: text,
-    });
-    return commitReviewed(
+  /**
+   * Commits what `reviewed` names, asked for at `site`: the commit, or under
+   * a policy the refusal that sends the item back into the rounds. A resume
+   * asks again at the same site and gets the journaled answer.
+   */
+  const commit = async (
+    site: string,
+    reviewed: () => Promise<Reviewed> | Reviewed,
+  ): Promise<string | RefusedCommit> => {
+    const known = refusals.find((r) => r.site === site);
+    const attempt = known?.attempt ?? refusals.length;
+    let asked = accepted[attempt];
+    if (!asked) {
+      asked = await reviewed();
+      event(directory, "review-accepted", { key, ...asked });
+      accepted.push(asked);
+    }
+    const outcome = await commitReviewed(
       runtime,
       key,
       cwd,
       parent,
-      staged.tree,
-      staged.bytes,
-      text,
+      asked.tree,
+      asked.bytes,
+      asked.message,
+      policy ? attempt : undefined,
     );
+    if (typeof outcome === "string") return outcome;
+    if (known) return known;
+    const refusal: RefusedCommit = {
+      key,
+      attempt,
+      site,
+      kind: outcome.refused,
+      detail: outcome.detail,
+    };
+    event(directory, "commit-refused", refusal);
+    refusals.push(refusal);
+    return refusal;
+  };
+  /** Commits the tree as it stands, staged now: a ruling's "commit anyway". */
+  const commitAsIs = (site: string, text: string) =>
+    commit(site, async () => ({
+      ...(await stageOwned(runtime, cwd, owned)),
+      message: text,
+    }));
+  const commands = reviewChecks(item, runtime.manifest.options.checks);
+  /**
+   * Sends a refused commit back into the rounds: a second refusal is the
+   * user's to rule on, and a hook's refusal is repaired with its output as a
+   * failed check. The next round checks and reviews whatever tree results.
+   */
+  const refused = async (refusal: RefusedCommit, round: number) => {
+    const count = refusal.attempt + 1;
+    const hook = refusal.kind === "hook";
+    const what = hook
+      ? `git commit refused the reviewed tree: ${refusal.detail}`
+      : `the tree was not the reviewed one, and a commit a hook rewrote was undone with its changes kept: ${refusal.detail}`;
+    if (refusal.attempt > 0)
+      await rule({
+        id: `${hook ? "hook" : "commit"}-${count}`,
+        round,
+        kind: "commit",
+        reason: `The commit was refused again: ${what}`,
+        findings: [],
+        error: `Commit of ${key} refused again: ${what}`,
+      });
+    if (!hook) return;
+    const repair = (await runtime.stage(
+      "repair",
+      `${key}/repair/commit-${count}`,
+      cwd,
+      {
+        spec,
+        item,
+        plan,
+        parent,
+        review: { findings: [] },
+        commands: commands.map(agentCheck),
+        checks: [
+          {
+            id: "commit-hook",
+            ok: false,
+            detail: `git commit refused the reviewed tree. A commit hook's failure is fixed in the change, never bypassed.\n${refusal.detail}`,
+          },
+        ],
+      } satisfies RepairContext,
+      policy?.repairSchema ?? repairSchema,
+      {
+        compose: policy?.unowned ? phaseRepairPrompt : repairPrompt,
+        mutating: true,
+      },
+    )) as Static<typeof repairSchema>;
+    policy?.repaired?.(repair, round);
+    message = repair.message;
+    if (repair.blockers.length)
+      await rule({
+        id: `hook-repair-${count}`,
+        round,
+        kind: "commit",
+        reason: `The repair of the commit hook's failure reported blockers: ${repair.blockers.join("; ")}`,
+        findings: [],
+        error: `Contract amendment required: ${repair.blockers.join("; ")}`,
+      });
   };
   if (change.blockers.length) {
     const ruling = await rule({
@@ -452,7 +660,11 @@ export async function reviewAndCommit(
       findings: [],
       error: `Contract amendment required: ${change.blockers.join("; ")}`,
     });
-    if (ruling.kind === "commit") return commitAsIs(message);
+    if (ruling.kind === "commit") {
+      const outcome = await commitAsIs("implement", message);
+      if (typeof outcome === "string") return outcome;
+      await refused(outcome, 0);
+    }
   }
   const reviews: SavedReview[] = events(directory)
     .filter(
@@ -477,7 +689,6 @@ export async function reviewAndCommit(
       reviewOpen(judge(r)).length > 0 &&
       r.checks.every((c) => c.ok),
   );
-  const commands = reviewChecks(item, runtime.manifest.options.checks);
   for (
     let round = saved?.round ?? 0;
     policy !== undefined || round <= repairRounds;
@@ -640,26 +851,23 @@ export async function reviewAndCommit(
     // repair is fixed locally, and findings the user declined are not its.
     let repairable = judged;
     let skipRepair = false;
-    if (stop) {
-      const ruling = await rule(stop);
-      if (ruling.kind === "commit") {
-        event(directory, "review-accepted", {
-          key,
-          tree: snapshot.tree,
-          bytes: snapshot.bytes,
-          checks,
-          message,
-        });
-        return commitReviewed(
-          runtime,
-          key,
-          cwd,
-          parent,
-          snapshot.tree,
-          snapshot.bytes,
-          message,
-        );
-      }
+    const ruling = stop ? await rule(stop) : undefined;
+    if (ruling?.kind === "commit" || (!stop && !blocked && !polish)) {
+      const text = message;
+      const outcome = await commit(`round-${round}`, () => ({
+        tree: snapshot.tree,
+        bytes: snapshot.bytes,
+        checks,
+        message: text,
+      }));
+      if (typeof outcome === "string") return outcome;
+      previous = review;
+      prior = snapshot;
+      await refused(outcome, round);
+      declines = mergeDeclines(declines, userDeclines);
+      continue;
+    }
+    if (stop && ruling) {
       const declined = new Set(userDeclines.map((d) => d.finding));
       const escalatedIds = new Set(
         stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
@@ -680,23 +888,6 @@ export async function reviewAndCommit(
         checks.every((c) => c.ok) &&
         !repairable.findings.some(blockingFinding) &&
         reviewOpen(repairable).length === 0;
-    } else if (!blocked && !polish) {
-      event(directory, "review-accepted", {
-        key,
-        tree: snapshot.tree,
-        bytes: snapshot.bytes,
-        checks,
-        message,
-      });
-      return commitReviewed(
-        runtime,
-        key,
-        cwd,
-        parent,
-        snapshot.tree,
-        snapshot.bytes,
-        message,
-      );
     }
     polished ||= polish;
     previous = review;
@@ -725,6 +916,7 @@ export async function reviewAndCommit(
       },
     )) as Static<typeof repairSchema>;
     policy?.repaired?.(repair, round + 1);
+    message = repair.message;
     if (repair.blockers.length) {
       const ruling = await rule({
         id: `repair-${round + 1}`,
@@ -734,9 +926,12 @@ export async function reviewAndCommit(
         findings: [],
         error: `Contract amendment required: ${repair.blockers.join("; ")}`,
       });
-      if (ruling.kind === "commit") return commitAsIs(repair.message);
+      if (ruling.kind === "commit") {
+        const outcome = await commitAsIs(`repair-${round + 1}`, repair.message);
+        if (typeof outcome === "string") return outcome;
+        await refused(outcome, round + 1);
+      }
     }
-    message = repair.message;
     declines = mergeDeclines(
       repair.declines.filter((d) =>
         review.findings.some((f) => f.id === d.finding),
