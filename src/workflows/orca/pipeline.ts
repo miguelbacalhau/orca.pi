@@ -152,8 +152,11 @@ async function stageOwned(
   for (const file of [...changed, ...untracked])
     if (files && !files.includes(file))
       throw new Error(`Out-of-contract file ${file}; retained at ${cwd}`);
-  const paths = [...new Set([...changed, ...untracked])];
-  if (paths.length) await git.run(["add", "--", ...paths], cwd);
+  // Every change is in contract by now, so stage them all. Naming the paths
+  // would fail on a deletion staged by an earlier round: the path is then in
+  // neither the index nor the work tree, and `git add` refuses it.
+  if (changed.length || untracked.length)
+    await git.run(["add", "--all", "--", ":/"], cwd);
   return {
     tree: await git.run(["write-tree"], cwd),
     bytes: await git.trackedDigest(cwd),

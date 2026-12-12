@@ -698,6 +698,31 @@ describe("LoopExecutor", () => {
     );
   });
 
+  it("stages a deleted file again in a later round", async () => {
+    const { agent } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage !== "implement") return undefined;
+        const cwd = String(request.options.cwd);
+        fs.writeFileSync(path.join(cwd, "a.txt"), "P1\n");
+        fs.rmSync(path.join(cwd, "README.md"));
+        return {
+          message: "feat: Create a",
+          summary: "Wrote it",
+          blockers: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    const commit = s.state("P1")?.commit ?? "";
+    expect(
+      git(s.worktree, "show", "--name-status", "--format=", commit).split("\n"),
+    ).toEqual(["D\tREADME.md", "A\ta.txt"]);
+  });
+
   it("continues past the repair rounds on the user's ruling", async () => {
     const { agent, calls } = scripted({
       review: (key, round) => (key === "P1" && round < 3 ? [high()] : []),
