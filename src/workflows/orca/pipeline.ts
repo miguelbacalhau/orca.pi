@@ -45,6 +45,7 @@ import {
   type ReviewContext,
   repairPrompt,
   reviewPrompt,
+  type SettledFinding,
 } from "./prompts.ts";
 import type { Runtime } from "./runtime.ts";
 import { digest, event, events, readJson, writeJson } from "./store.ts";
@@ -384,28 +385,44 @@ const summary = (f: Finding) =>
  *   commits here;
  * - `empty`: a loop phase's tree is its parent's where a round would stop
  *   (a repair left it so, or the repair rounds are spent). There is nothing
- *   to commit and nothing to decline: the ruling continues or blocks.
+ *   to commit and nothing to decline: the ruling continues or blocks;
+ * - `decline`: a loop phase's repair declined a critical or high finding
+ *   (`decline-<n>-<finding>`, asked after repair `<n>` and before review
+ *   `<n>`). A repair never settles one: the ruling declines it, which
+ *   settles it, sends it back to be fixed (`fix`), or blocks.
  */
 export interface StopPoint {
-  /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`, and a refused commit's. */
+  /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`, a refused commit's, and a repair's decline's. */
   id: string;
   round: number;
-  kind: "amendment" | "dispute" | "check" | "limit" | "commit" | "empty";
+  kind:
+    | "amendment"
+    | "dispute"
+    | "check"
+    | "limit"
+    | "commit"
+    | "empty"
+    | "decline";
   reason: string;
   /** The blocking findings it names: what a ruling can decline. */
   findings: Finding[];
+  /** A `decline` stop's: the repair's decline of its one finding. */
+  declined?: Decline;
 }
 /**
  * The user's ruling at a stop point: one more repair round, declining
  * findings (which settles them: they never gate again, never reach a repair,
  * and the next reviews are told they are closed), accepting failing checks
  * (which stop gating; the round commits if nothing else blocks it, and is
- * repaired otherwise), or committing the tree as it stands. Blocking is the
- * policy's: its `rule` throws instead.
+ * repaired otherwise), committing the tree as it stands, or, where a repair
+ * declined a blocking finding, sending it back to be fixed with the user's
+ * reason (a repair is told it, and cannot decline that finding again).
+ * Blocking is the policy's: its `rule` throws instead.
  */
 export type Ruling =
   | { kind: "continue" }
   | { kind: "decline"; declines: Decline[] }
+  | { kind: "fix"; fixes: Decline[] }
   | { kind: "accept"; accepted: AcceptedCheck[] }
   | { kind: "commit" };
 /** How a caller other than the run settles the review loop's stop points. */
@@ -451,8 +468,11 @@ const rulingEventSchema = Type.Object({
   kind: Type.String(),
   ruling: Type.String(),
   declines: Type.Optional(Type.Array(declineSchema)),
+  /** The findings sent back to repair, each with the user's reason. */
+  fixes: Type.Optional(Type.Array(declineSchema)),
   accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
 });
+type RuledEvent = Static<typeof rulingEventSchema>;
 /** A loop phase's refused commit, as journaled: `attempt` counts from 0. */
 const refusedEventSchema = Type.Object({
   key: Type.String(),
@@ -537,6 +557,16 @@ const blockingFinding = (f: Finding): boolean =>
  * earns is a fixed rule, not a judgment. The repair gets it like any other;
  * where the round would stop it is an `empty` stop point, which no ruling
  * declines or commits past. A run's item still commits an empty tree.
+ *
+ * With a `policy`, a repair's decline of a critical or high finding is a
+ * dispute, never the next review's to weigh: each is a `decline` stop point,
+ * ruled right after the repair and before the next review. Declined by the
+ * user, the finding is settled like any other the user declined; sent back,
+ * it goes to a repair of its own with the user's reason before that review,
+ * and no repair's decline of it counts again. Medium and low declines, and
+ * the decline of `emptyChange` (which the `empty` stop point reports), are
+ * handed to the next review as before. Every phase repair is told what the
+ * user settled and what the user sent back.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -559,16 +589,33 @@ export async function reviewAndCommit(
       (e) => e.type === "ruling" && (e.data as { key?: string }).key === key,
     )
     .map((e) => validate(rulingEventSchema, e.data, "ruling"));
-  /** The user's declines, or those ruled before `round`'s review. */
-  const userDeclines = (round = Number.POSITIVE_INFINITY): Decline[] =>
+  // A ruling on a repair's decline is made after repair `n` and before
+  // review `n`, and carries round `n`: it precedes that review, and follows
+  // the repair, whose handed findings a resume must rebuild without it.
+  const beforeReview = (round: number) => (r: RuledEvent) =>
+    r.round < round || (r.round === round && r.kind === "decline");
+  const beforeRepair = (round: number) => (r: RuledEvent) => r.round < round;
+  /** The user's declines, or those of the rulings `when` selects. */
+  const userDeclines = (when: (r: RuledEvent) => boolean = () => true) =>
     ruled
-      .filter((r) => r.round < round)
+      .filter(when)
       .reduce<Decline[]>((all, r) => mergeDeclines(all, r.declines ?? []), []);
+  /**
+   * The findings the user sent back to repair, each with the user's reason,
+   * without those the user declined since.
+   */
+  const userOrders = (when: (r: RuledEvent) => boolean = () => true) => {
+    const closed = new Set(userDeclines().map((d) => d.finding));
+    return ruled
+      .filter(when)
+      .reduce<Decline[]>((all, r) => mergeDeclines(all, r.fixes ?? []), [])
+      .filter((d) => !closed.has(d.finding));
+  };
   // `review` as its round judged it, without what the user had settled. An
   // unowned item is an objective phase: its prompts say so, and its reviews
   // are judged as `phaseReview` says.
   const judge = (review: Review, round: number): Review => {
-    const open = unsettledReview(review, userDeclines(round));
+    const open = unsettledReview(review, userDeclines(beforeReview(round)));
     return policy?.unowned ? phaseReview(open) : open;
   };
   /**
@@ -636,6 +683,7 @@ export async function reviewAndCommit(
         kind: stop.kind,
         ruling: ruling.kind,
         ...(ruling.kind === "decline" ? { declines: ruling.declines } : {}),
+        ...(ruling.kind === "fix" ? { fixes: ruling.fixes } : {}),
         ...(ruling.kind === "accept" ? { accepted: ruling.accepted } : {}),
       };
       event(directory, "ruling", data);
@@ -689,6 +737,35 @@ export async function reviewAndCommit(
       ...(await stageOwned(runtime, cwd, owned)),
       message: text,
     }));
+  const reviews: SavedReview[] = events(directory)
+    .filter(
+      (e) => e.type === "review" && (e.data as { key?: string }).key === key,
+    )
+    .map((e) => validate(savedReviewSchema, e.data, "saved review"));
+  // Every finding as a review last returned it, up to the user's decline:
+  // what a settled one said.
+  const raised = new Map<string, Finding>();
+  const note = (findings: readonly Finding[], round: number) => {
+    const closed = new Set(
+      userDeclines(beforeReview(round)).map((d) => d.finding),
+    );
+    for (const f of findings) if (!closed.has(f.id)) raised.set(f.id, f);
+  };
+  for (const r of reviews) note(r.findings, r.round);
+  /** What the user settled so far, each as a review last returned it. */
+  const settledNow = (): SettledFinding[] =>
+    userDeclines().map((decline) => ({
+      decline,
+      finding: raised.get(decline.finding),
+    }));
+  /** A phase's repair request: what the user accepted, settled and sent back. */
+  const phaseRepair =
+    (accepted: readonly AcceptedCheck[] = []) =>
+    (context: RepairContext) =>
+      phaseRepairPrompt(context, accepted, {
+        settled: settledNow(),
+        ordered: userOrders(),
+      });
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   /**
    * Sends a refused commit back into the rounds: a second refusal is the
@@ -734,7 +811,7 @@ export async function reviewAndCommit(
       } satisfies RepairContext,
       policy?.repairSchema ?? repairSchema,
       {
-        compose: policy?.unowned ? phaseRepairPrompt : repairPrompt,
+        compose: policy?.unowned ? phaseRepair() : repairPrompt,
         mutating: true,
       },
     )) as Static<typeof repairSchema>;
@@ -765,23 +842,10 @@ export async function reviewAndCommit(
       await refused(outcome, 0);
     }
   }
-  const reviews: SavedReview[] = events(directory)
-    .filter(
-      (e) => e.type === "review" && (e.data as { key?: string }).key === key,
-    )
-    .map((e) => validate(savedReviewSchema, e.data, "saved review"));
   const saved = reviews.at(-1);
   // The round before the saved one, as the deadlock check compares against it.
   let prior: Pick<SavedReview, "tree" | "bytes" | "checks"> | undefined =
     saved && reviews.findLast((r) => r.round === saved.round - 1);
-  // Every finding as a review last returned it, up to the user's decline:
-  // what a settled one said.
-  const raised = new Map<string, Finding>();
-  const note = (findings: readonly Finding[], round: number) => {
-    const closed = new Set(userDeclines(round).map((d) => d.finding));
-    for (const f of findings) if (!closed.has(f.id)) raised.set(f.id, f);
-  };
-  for (const r of reviews) note(r.findings, r.round);
   if (saved) {
     previous = saved.previous;
     declines = saved.declines ?? [];
@@ -865,10 +929,7 @@ export async function reviewAndCommit(
       : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
     // The user's declines stay in the journaled context's `declines`, as
     // they always were; the prompt alone tells them apart, as settled.
-    const settled = userDeclines().map((decline) => ({
-      decline,
-      finding: raised.get(decline.finding),
-    }));
+    const settled = settledNow();
     // Likewise the red checks the user accepted: they gate nothing, and the
     // prompts say what was accepted.
     const waived = acceptedAt(round);
@@ -1027,11 +1088,13 @@ export async function reviewAndCommit(
       previous = review;
       prior = snapshot;
       await refused(outcome, round);
-      declines = mergeDeclines(declines, userDeclines());
+      declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
     }
     if (stop && ruling) {
-      const declined = new Set(userDeclines().map((d) => d.finding));
+      const declined = new Set(
+        userDeclines(beforeRepair(round + 1)).map((d) => d.finding),
+      );
       const escalatedIds = new Set(
         stop.kind === "amendment" ? stop.findings.map((f) => f.id) : [],
       );
@@ -1056,9 +1119,32 @@ export async function reviewAndCommit(
     previous = review;
     prior = snapshot;
     if (skipRepair) {
-      declines = mergeDeclines(declines, userDeclines());
+      declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
     }
+    /**
+     * A repair's blockers are the user's to rule on at `site`: the commit,
+     * when the ruling commits the tree as it stands and the commit holds.
+     */
+    const blockers = async (
+      site: string,
+      output: Static<typeof repairSchema>,
+    ): Promise<string | undefined> => {
+      if (!output.blockers.length) return undefined;
+      const ruling = await rule({
+        id: site,
+        round: round + 1,
+        kind: "amendment",
+        reason: `The repair reported blockers: ${output.blockers.join("; ")}`,
+        findings: [],
+        error: `Contract amendment required: ${output.blockers.join("; ")}`,
+      });
+      if (ruling.kind !== "commit") return undefined;
+      const outcome = await commitAsIs(site, output.message);
+      if (typeof outcome === "string") return outcome;
+      await refused(outcome, round + 1);
+      return undefined;
+    };
     const repair = (await runtime.stage(
       "repair",
       `${key}/repair/round-${round + 1}`,
@@ -1075,32 +1161,82 @@ export async function reviewAndCommit(
       policy?.repairSchema ?? repairSchema,
       {
         compose: policy?.unowned
-          ? (context: RepairContext) =>
-              phaseRepairPrompt(context, [...acceptedAt(round + 1).values()])
+          ? phaseRepair([...acceptedAt(round + 1).values()])
           : repairPrompt,
         mutating: true,
       },
     )) as Static<typeof repairSchema>;
     policy?.repaired?.(repair, round + 1);
     message = repair.message;
-    if (repair.blockers.length) {
+    const committed = await blockers(`repair-${round + 1}`, repair);
+    if (committed) return committed;
+    // The repair's declines of blocking findings are disputes, the user's
+    // to rule on before the next review. Not one the user already sent
+    // back, which no repair declines again, and not the controller's own
+    // finding of an empty change, which the `empty` stop point reports.
+    const sentBack = new Set(
+      userOrders(beforeRepair(round + 1)).map((d) => d.finding),
+    );
+    const disputes = policy
+      ? repair.declines.flatMap((decline) => {
+          const finding = repairable.findings.find(
+            (f) => f.id === decline.finding,
+          );
+          return finding &&
+            blockingFinding(finding) &&
+            finding.id !== emptyChange.id &&
+            !sentBack.has(finding.id)
+            ? [{ decline, finding }]
+            : [];
+        })
+      : [];
+    const rejected: Finding[] = [];
+    for (const { decline, finding } of disputes) {
+      const what = `the repair declined ${summary(finding)}. Its reason: ${decline.reason}`;
       const ruling = await rule({
-        id: `repair-${round + 1}`,
+        id: `decline-${round + 1}-${finding.id}`,
         round: round + 1,
-        kind: "amendment",
-        reason: `The repair reported blockers: ${repair.blockers.join("; ")}`,
-        findings: [],
-        error: `Contract amendment required: ${repair.blockers.join("; ")}`,
+        kind: "decline",
+        reason: `The repair declined a ${finding.severity} finding, which only you can settle: ${summary(finding)}. Its reason: ${decline.reason}`,
+        findings: [finding],
+        declined: decline,
+        error: `Disputed finding on ${key}: ${what}`,
       });
-      if (ruling.kind === "commit") {
-        const outcome = await commitAsIs(`repair-${round + 1}`, repair.message);
-        if (typeof outcome === "string") return outcome;
-        await refused(outcome, round + 1);
-      }
+      if (ruling.kind !== "decline") rejected.push(finding);
     }
+    // A dispute the user rejected is fixed before the review that follows,
+    // by a repair that is told the user's reason.
+    if (rejected.length) {
+      const fix = (await runtime.stage(
+        "repair",
+        `${key}/repair/round-${round + 1}-fix`,
+        cwd,
+        {
+          spec,
+          item,
+          plan,
+          parent,
+          review: { findings: rejected },
+        } satisfies RepairContext,
+        policy?.repairSchema ?? repairSchema,
+        { compose: phaseRepair(), mutating: true },
+      )) as Static<typeof repairSchema>;
+      policy?.repaired?.(fix, round + 1);
+      message = fix.message;
+      const committed = await blockers(`repair-${round + 1}-fix`, fix);
+      if (committed) return committed;
+    }
+    // What the next review weighs is the repair's own to decline: nothing
+    // the user sent back, and what the user declined in the user's words.
+    const back = new Set([
+      ...userOrders().map((d) => d.finding),
+      ...rejected.map((f) => f.id),
+    ]);
     declines = mergeDeclines(
-      repair.declines.filter((d) =>
-        review.findings.some((f) => f.id === d.finding),
+      repair.declines.filter(
+        (d) =>
+          review.findings.some((f) => f.id === d.finding) &&
+          !back.has(d.finding),
       ),
       userDeclines(),
     );

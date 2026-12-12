@@ -336,8 +336,10 @@ export const changeSchema = Type.Object(
 );
 /**
  * A finding declined, and why. The repair stage's decline is weighed by the
- * next review, which may rebut it; the user's, made at a loop's ruling,
- * settles the finding (`unsettledReview`).
+ * next review, which may rebut it; in a loop that holds for a medium or low
+ * finding only, and its decline of a critical or high one is put to the
+ * user. The user's, made at a loop's ruling, settles the finding
+ * (`unsettledReview`).
  */
 export const declineSchema = Type.Object(
   { finding: identifier, reason: text },

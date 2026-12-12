@@ -293,6 +293,16 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - An accepted check stops gating at once: the round commits its reviewed tree when nothing
     else blocks it. The review is told what was accepted and raises anything else the check's
     output shows as a finding; a repair is told to leave it red.
+  - A repair may decline a medium or low finding, which the next review weighs. Its decline of
+    a critical or high finding is a dispute, and yours to rule on right after that repair,
+    before the next review:
+    - decline it, which settles it as above; left without a reason of your own, the decline
+      carries the repair's
+    - fix it, with your reason: a repair gets the finding again at once with that reason, a
+      review follows, and no repair's decline of that finding counts again
+    - block
+  - Every repair is told which findings you settled, so it does not undo one, and which you
+    sent back.
   - Every ruling is recorded as a decision with its source (`P3 round 2 (dispute)`).
   - A commit that does not stand goes back into the rounds; the loop never bypasses a hook.
     - A commit hook that fails reaches a repair as a failed check with its output, and a fresh
@@ -471,8 +481,9 @@ The controller owns the gates:
 
 - Only critical or high findings and failing checks block. A failing check reaches repair with
   its output. In the loop, a check you accepted at a ruling no longer blocks.
-- A repair may decline a finding with its reason, which the next review weighs. A finding you
-  decline at a loop's ruling is settled instead.
+- A repair may decline a finding with its reason, which the next review weighs. In the loop
+  that holds for medium and low findings only: a repair's decline of a critical or high
+  finding is put to you. A finding you decline at a loop's ruling is settled instead.
 - A blocking finding whose fix belongs in the plan or in another phase stops the phase rather
   than spend a repair round.
 - The phase also stops rather than spend its remaining rounds on the same evidence. That

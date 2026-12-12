@@ -351,6 +351,8 @@ const RULE = {
     "Carry on with it red, this phase only (unverified until final acceptance passes)",
   commit: "Commit anyway (the deliverable becomes unverified)",
   block: "Block: open a decision and stop the loop",
+  agree: "Decline it: the repair is right, and your decline settles it",
+  fix: "Fix it: send it back to repair with your reason",
 } as const;
 /**
  * The failing checks a ruling may accept: all of them for the phase, and
@@ -369,6 +371,7 @@ const KINDS: Record<StopPoint["kind"], string> = {
   limit: "repair rounds spent",
   commit: "the commit was refused again",
   empty: "the phase changed nothing",
+  decline: "the repair declined a blocking finding",
 };
 /**
  * What "continue" means at `stop`: past a stage's blockers or a commit whose
@@ -391,12 +394,16 @@ function continueLabel(stop: StopPoint): string {
  * commit, since a hook is never bypassed, not where the phase changed
  * nothing, since a phase's commit is never its base, and not where only a
  * check fails again: carrying on with it red commits the same tree,
- * restorably), or block.
+ * restorably), or block. Where the repair declined a critical or high
+ * finding the choices are that dispute's alone: decline it, which settles
+ * it, send it back to be fixed, or block.
  */
 export function rulingChoices(
   stop: StopPoint,
   offer: CheckOffer = NO_CHECKS,
 ): PickChoice[] {
+  if (stop.kind === "decline")
+    return [{ label: RULE.agree }, { label: RULE.fix }, { label: RULE.block }];
   return [
     { label: continueLabel(stop) },
     ...(stop.findings.length ? [{ label: RULE.decline }] : []),
@@ -435,6 +442,11 @@ const rulingAnswerSchema = Type.Union([
     accepted: Type.Array(acceptedCheckSchema),
     decision: text,
   }),
+  Type.Object({
+    kind: Type.Literal("fix"),
+    fixes: Type.Array(declineSchema),
+    decision: text,
+  }),
   Type.Object({ kind: Type.Literal("commit"), decision: text }),
   Type.Object({ kind: Type.Literal("block"), decision: text }),
 ]);
@@ -471,6 +483,28 @@ async function askRuling(
     if (choice === continueLabel(stop)) return { kind: "continue" };
     if (choice === RULE.commit) return { kind: "commit" };
     if (choice === RULE.block) return { kind: "block" };
+    if (choice === RULE.agree || choice === RULE.fix) {
+      const [disputed] = stop.findings;
+      if (choice === RULE.fix) {
+        const reason = await reasoned(
+          `Why must ${disputed.id} be fixed? Your reason goes to the repair`,
+          disputed.rationale,
+        );
+        if (!reason) continue;
+        return { kind: "fix", fixes: [{ finding: disputed.id, reason }] };
+      }
+      // Just agreeing leaves the repair's reason as the decline's.
+      const theirs = stop.declined?.reason ?? "The repair's decline stands";
+      const reason = await reasoned(
+        `Why decline ${disputed.id}? Your decline settles it; leave it empty to keep the repair's reason`,
+        theirs,
+      );
+      if (reason === undefined) continue;
+      return {
+        kind: "decline",
+        declines: [{ finding: disputed.id, reason: reason || theirs }],
+      };
+    }
     if (choice === RULE.baseline) {
       const reason = await reasoned(
         `Why accept ${offer.atBase.map((b) => b.check).join(", ")} as red at the base? Every later phase passes over it`,
@@ -560,9 +594,13 @@ export function recordRuling(
         ? "Commit anyway; the deliverable is unverified"
         : choice.kind === "accept"
           ? choice.accepted.map(acceptance).join("; ")
-          : choice.declines
-              .map((d) => `Decline ${d.finding}: ${d.reason}`)
-              .join("; ");
+          : choice.kind === "fix"
+            ? choice.fixes
+                .map((d) => `Fix ${d.finding}: ${d.reason}`)
+                .join("; ")
+            : choice.declines
+                .map((d) => `Decline ${d.finding}: ${d.reason}`)
+                .join("; ");
   return saveDecision(repo, key, {
     question: clip(`${phase} round ${stop.round}: ${stop.reason}`),
     state: "decided",
@@ -572,9 +610,11 @@ export function recordRuling(
     why: clip(
       choice.kind === "decline"
         ? choice.declines.map((d) => d.reason).join("; ")
-        : choice.kind === "accept"
-          ? (choice.accepted[0]?.reason ?? "Accepted by the user")
-          : "Ruled by the user at the stop point",
+        : choice.kind === "fix"
+          ? choice.fixes.map((d) => d.reason).join("; ")
+          : choice.kind === "accept"
+            ? (choice.accepted[0]?.reason ?? "Accepted by the user")
+            : "Ruled by the user at the stop point",
     ),
   });
 }

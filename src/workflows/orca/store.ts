@@ -260,10 +260,13 @@ const payloadSchemas: Record<string, TSchema> = {
     ruling: Type.Union([
       Type.Literal("continue"),
       Type.Literal("decline"),
+      Type.Literal("fix"),
       Type.Literal("accept"),
       Type.Literal("commit"),
     ]),
     declines: Type.Optional(Type.Array(declineSchema)),
+    // The findings a `fix` ruling sent back to repair, with the user's reasons.
+    fixes: Type.Optional(Type.Array(declineSchema)),
     // The red checks an `accept` ruling stops gating on.
     accepted: Type.Optional(Type.Array(acceptedCheckSchema)),
   }),

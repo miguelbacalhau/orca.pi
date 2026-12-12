@@ -22,7 +22,8 @@ changing what it names.
 
 A finding you judge incorrect you may decline: list it in declines with its ID
 and a concrete reason. The next review sees your reason and re-raises the
-finding only if the reason is wrong. A fix that needs the plan or the spec
+finding only if the reason is wrong, unless the request says who rules on a
+decline instead. A fix that needs the plan or the spec
 changed, or files outside that scope, is a blocker: contract amendments must
 block.
 

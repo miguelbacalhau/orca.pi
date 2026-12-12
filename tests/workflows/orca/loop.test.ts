@@ -65,6 +65,11 @@ interface Script {
   review?: (key: string, round: number) => Finding[];
   /** What a repair writes into the item's files; the implementer's line by default. */
   repair?: (key: string, round: number) => string;
+  /** The findings `key`'s `round`-th repair (from 0) declines. */
+  declines?: (
+    key: string,
+    round: number,
+  ) => Array<{ finding: string; reason: string }>;
   /** Runs first; a defined result answers the request. */
   hook?: (
     request: AgentRequest,
@@ -115,7 +120,7 @@ function scripted(script: Script = {}) {
             message: `feat: ${item.title}`,
             summary: "Repaired",
             blockers: [],
-            declines: [],
+            declines: script.declines?.(item.id, round) ?? [],
             readings: [],
           } as Static<T>;
         }
@@ -388,6 +393,21 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: one more repair round",
+      "Block: open a decision and stop the loop",
+    ]);
+    // A repair's decline of a blocking finding is settled or sent back.
+    expect(
+      labels({
+        id: "decline-1-F1",
+        round: 1,
+        kind: "decline",
+        reason: "r",
+        findings: [high()],
+        declined: { finding: "F1", reason: "It is right" },
+      }),
+    ).toEqual([
+      "Decline it: the repair is right, and your decline settles it",
+      "Fix it: send it back to repair with your reason",
       "Block: open a decision and stop the loop",
     ]);
     // Failing checks may be accepted: as red at the base when the repair
@@ -945,11 +965,180 @@ describe("LoopExecutor", () => {
       contextOf(request).review.findings.map((f: Finding) => f.id);
     expect(handed(repairs[1])).toEqual(["F1", "F2"]);
     expect(handed(repairs[2])).toEqual(["F2"]);
+    // A repair is a fresh agent: it is told what the user settled.
+    expect(repairs[1].prompt).not.toContain("## Settled by the user");
+    expect(repairs[2].prompt).toContain("## Settled by the user");
+    expect(repairs[2].prompt).toContain(
+      "F1 (high) at a.txt:1: Wrong content Declined by the user: F1 is how it should be",
+    );
     expect(handed(repairs[3])).toEqual(["F2"]);
     expect(calls("review", "P1")).toHaveLength(5);
     expect(
       loadReport(s.repo, s.key).phases[0].unresolved.map((f) => f.id),
     ).toEqual([]);
+  });
+
+  it("puts a repair's decline of a blocking finding to the user before the next review: declining it settles it", async () => {
+    const { agent, calls } = scripted({
+      // The reviewer never lets go of F1, whatever the repair says.
+      review: (key, round) =>
+        key === "P1"
+          ? [round === 0 ? high() : { ...high(), rebuttal: "Still wrong" }]
+          : [],
+      declines: () => [{ finding: "F1", reason: "a.txt is as the plan says" }],
+    });
+    const s = await setup(agent);
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels]);
+      // The ruling comes before any review of the repair's result.
+      expect(calls("review", "P1")).toHaveLength(1);
+      return labels.find((l) => l.startsWith("Decline it"));
+    });
+    // Just agreeing: the repair's reason is the decline's.
+    s.ctx.ui.input = vi.fn(async () => "");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toContain(
+      "round 1: the repair declined a blocking finding",
+    );
+    expect(asked[0][0]).toContain("F1 (high, local-code) at a.txt:1");
+    expect(asked[0][0]).toContain("Its reason: a.txt is as the plan says");
+    expect(asked[0].slice(1)).toEqual([
+      "Decline it: the repair is right, and your decline settles it",
+      "Fix it: send it back to repair with your reason",
+      "Block: open a decision and stop the loop",
+    ]);
+    // Settled: the re-raised finding gates nothing and reaches no repair.
+    expect(calls("repair", "P1")).toHaveLength(1);
+    expect(calls("repair", "P1")[0].prompt).toContain(
+      "declining one disputes it",
+    );
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1].prompt).toContain("## Settled by the user");
+    expect(reviews[1].prompt).not.toContain("## Declined by the repair stage");
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 round 1 (decline)",
+      ),
+    ).toMatchObject({
+      state: "decided",
+      decision: "Decline F1: a.txt is as the plan says",
+    });
+    const entry = loadReport(s.repo, s.key).phases[0];
+    expect(entry.declines).toEqual([
+      { finding: "F1", reason: "a.txt is as the plan says" },
+    ]);
+    expect(entry.unresolved).toEqual([]);
+  });
+
+  it("sends a rejected dispute back to a repair with the user's reason, and no repair declines it again", async () => {
+    const { agent, calls } = scripted({
+      // F1 is still there after the fix; it is gone in the third review.
+      review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
+      repair: (_key, round) => `repair ${round}\n`,
+      // The first repair disputes F1; the one after the fix declines it again.
+      declines: (_key, round) =>
+        round === 1 ? [] : [{ finding: "F1", reason: "It is right" }],
+    });
+    const s = await setup(agent);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels.find((l) => l.startsWith("Fix it"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "The requirement names another line");
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    // One ruling: the later decline of what the user sent back counts for nothing.
+    expect(asked).toHaveLength(1);
+    const repairs = calls("repair", "P1");
+    expect(repairs).toHaveLength(3);
+    // The fix follows the ruling at once, before the next review.
+    expect(
+      contextOf(repairs[1]).review.findings.map((f: Finding) => f.id),
+    ).toEqual(["F1"]);
+    expect(repairs[0].prompt).not.toContain("## Sent back by the user");
+    for (const repair of repairs.slice(1)) {
+      expect(repair.prompt).toContain("## Sent back by the user");
+      expect(repair.prompt).toContain("F1: The requirement names another line");
+    }
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(3);
+    // No review is handed the repair's decline of it to weigh.
+    for (const review of reviews.slice(1)) {
+      expect(contextOf(review).declines).toEqual([]);
+      expect(review.prompt).not.toContain("## Declined by the repair stage");
+      expect(review.prompt).not.toContain("## Settled by the user");
+    }
+    expect(
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "P1 round 1 (decline)",
+      ),
+    ).toMatchObject({
+      state: "decided",
+      decision: "Fix F1: The requirement names another line",
+      why: "The requirement names another line",
+    });
+    expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([]);
+  });
+
+  it("leaves a repair's decline of a medium finding to the next review, unasked", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [medium] : []),
+      declines: () => [{ finding: "F2", reason: "Not worth it" }],
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = vi.fn(async () => undefined);
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(s.ctx.ui.select).not.toHaveBeenCalled();
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(2);
+    expect(contextOf(reviews[1]).declines).toEqual([
+      { finding: "F2", reason: "Not worth it" },
+    ]);
+    expect(reviews[1].prompt).toContain("## Declined by the repair stage");
+  });
+
+  it("resumes past a ruled dispute from the journal: the ruling replays and the review is asked as it was", async () => {
+    let loop: ActiveLoop | undefined;
+    let seen = 0;
+    const { agent, calls } = scripted({
+      review: (key, round) => (key === "P1" && round === 0 ? [high()] : []),
+      declines: () => [{ finding: "F1", reason: "It is right" }],
+      // The session ends in the review that follows the ruling.
+      hook: (request) => {
+        if (request.stage === "review" && ++seen === 2) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    let rulings = 0;
+    s.ctx.ui.select = answer((_title, labels) => {
+      rulings++;
+      return labels.find((l) => l.startsWith("Decline it"));
+    });
+    s.ctx.ui.input = vi.fn(async () => "The plan says so");
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    const resumed = await run(s, { until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(rulings).toBe(1);
+    expect(calls("repair", "P1")).toHaveLength(1);
+    const reviews = calls("review", "P1");
+    expect(reviews).toHaveLength(3);
+    expect(contextOf(reviews[2])).toEqual(contextOf(reviews[1]));
+    expect(contextOf(reviews[2]).declines).toEqual([
+      { finding: "F1", reason: "The plan says so" },
+    ]);
   });
 
   it("resumes with the user's declines settled, from the journal alone", async () => {
@@ -1513,6 +1702,26 @@ describe("LoopExecutor", () => {
     ).toBe("P1 round 1 (empty)");
     expect(journal(s, "review-accepted")).toHaveLength(0);
     expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
+  });
+
+  it("reports a repair's decline of the empty change at the empty stop, not as a dispute", async () => {
+    const { agent } = scripted({
+      declines: () => [
+        { finding: "empty-change", reason: "An earlier phase wrote it" },
+      ],
+    });
+    const s = await setup(agent);
+    alreadyDone(s);
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels.find((l) => l.startsWith("Block"));
+    });
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual([]);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("round 1: the phase changed nothing");
+    expect(asked[0]).toContain("The repair says: An earlier phase wrote it");
   });
 
   it("reviews and commits a phase once a repair gives it a change", async () => {

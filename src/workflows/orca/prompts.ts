@@ -398,17 +398,34 @@ export function reviewPrompt(
   ].join("\n\n");
 }
 
-/** The repair request: what to resolve, in which files, against which yardstick. */
+/** What the user ruled in a loop that a phase's repair is told. */
+export interface RepairRulings {
+  /** The findings the user declined: closed, and not a repair's to reopen. */
+  settled?: readonly SettledFinding[];
+  /** The findings a repair declined and the user sent back, with the user's reason. */
+  ordered?: readonly Decline[];
+}
+/**
+ * The repair request: what to resolve, in which files, against which
+ * yardstick. A phase's repair may decline only a medium or low finding; its
+ * decline of a critical or high one is a dispute the user rules on. It is
+ * told which of its findings the user sent back, and what the user settled.
+ */
 export function repairPrompt(
   context: RepairContext,
   scope: Scope = "owned",
   accepted: readonly AcceptedCheck[] = [],
+  rulings: RepairRulings = {},
 ): string {
   const { item } = context;
   const where = scope === "phase" ? "" : " in the owned files";
   const findings = (context.review?.findings ?? []).filter(
     (f) => f.disposition === "open" && fixLocation(f) === "local-code",
   );
+  const ordered = (rulings.ordered ?? []).filter((d) =>
+    findings.some((f) => f.id === d.finding),
+  );
+  const settled = rulings.settled ?? [];
   const red = (context.checks ?? []).filter((c) => !c.ok);
   const failed = red.filter((c) => !accepted.some((a) => a.check === c.id));
   const waived = accepted.filter((a) => red.some((c) => c.id === a.check));
@@ -425,8 +442,28 @@ export function repairPrompt(
       ? [
           [
             "## Findings to resolve",
-            `Fix each${where}, adding the tests a finding says are missing, or decline it with a concrete reason.`,
+            scope === "phase"
+              ? "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason, which the next review weighs. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed."
+              : `Fix each${where}, adding the tests a finding says are missing, or decline it with a concrete reason.`,
             list(findings.map(findingLine)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(ordered.length
+      ? [
+          [
+            "## Sent back by the user",
+            "A repair declined these findings and the user ruled that each is to be fixed, for the reason given. Fix them: none can be declined again.",
+            list(ordered.map((d) => `${d.finding}: ${d.reason}`)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(settled.length
+      ? [
+          [
+            "## Settled by the user",
+            "The user ruled on these findings and declined them. Each is settled: change nothing for it, and never undo what it leaves in place while you fix something else.",
+            list(settled.map(settledLine)),
           ].join("\n\n"),
         ]
       : []),
@@ -477,8 +514,9 @@ export function phaseReviewPrompt(
 export function phaseRepairPrompt(
   context: RepairContext,
   accepted: readonly AcceptedCheck[] = [],
+  rulings: RepairRulings = {},
 ): string {
-  return repairPrompt(context, "phase", accepted);
+  return repairPrompt(context, "phase", accepted, rulings);
 }
 /**
  * An objective phase's implement request: the phase's scope, then the agent

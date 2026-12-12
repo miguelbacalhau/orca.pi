@@ -58,6 +58,11 @@ changed.
   (the deliverable becomes unverified for good; not offered where only a check fails
   again), or block (an open decision is written and the loop stops). Every ruling is
   recorded as a decision.
+  A repair may decline only a medium or low finding (the next review weighs that).
+  Its decline of a critical or high finding is a dispute the user rules on right
+  after that repair, before the next review: decline it (settled, as above), fix it
+  with a reason (a repair gets it again at once with that reason, and no repair's
+  decline of it counts again), or block. Repairs are told what the user settled.
   A commit hook that fails goes back to a repair with its output and a fresh review
   before the next commit; a commit whose hook rewrote files is undone, changes kept,
   and reviewed again; a second refused commit is the user's to continue or block.
