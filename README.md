@@ -293,9 +293,9 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - An accepted check stops gating at once: the round commits its reviewed tree when nothing
     else blocks it. The review is told what was accepted and raises anything else the check's
     output shows as a finding; a repair is told to leave it red.
-  - A repair may decline a medium or low finding, which the next review weighs. Its decline of
-    a critical or high finding is a dispute, and yours to rule on right after that repair,
-    before the next review:
+  - A repair may decline a medium or low finding, and that decline stands: no later review of
+    the phase raises it again. Its decline of a critical or high finding is a dispute, and
+    yours to rule on right after that repair, before the next review:
     - decline it, which settles it as above; left without a reason of your own, the decline
       carries the repair's
     - fix it, with your reason: a repair gets the finding again at once with that reason, a
@@ -493,9 +493,14 @@ The controller owns the gates:
 
 - Only critical or high findings and failing checks block. A failing check reaches repair with
   its output. In the loop, a check you accepted at a ruling no longer blocks.
-- A repair may decline a finding with its reason, which the next review weighs. In the loop
-  that holds for medium and low findings only: a repair's decline of a critical or high
-  finding is put to you. A finding you decline at a loop's ruling is settled instead.
+- A repair may decline a finding with its reason, which a run's next review weighs. In the
+  loop a repair's decline of a medium or low finding stands, and no later review raises it
+  again; its decline of a critical or high finding is put to you. A finding you decline at a
+  loop's ruling is settled instead.
+- The reviewer hunts for real defects and says what triggers each. A reachable but rare path
+  is at most medium unless it loses data or opens a security hole, and a review that finds
+  nothing blocking is a legitimate result: severity is never inflated to have found
+  something.
 - A blocking finding whose fix belongs in the plan or in another phase stops the phase rather
   than spend a repair round.
 - The phase also stops rather than spend its remaining rounds on the same evidence. That

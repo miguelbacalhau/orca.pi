@@ -356,7 +356,9 @@ function settledLine({ decline, finding }: SettledFinding): string {
 
 /**
  * The review request: the subject, the yardstick, the controller's check
- * results as evidence, the previous findings, and the repair's declines.
+ * results as evidence, the previous findings, and the repair's declines: a
+ * run's reviewer may rebut one, a phase's never raises one again (in a loop
+ * they are medium or low, the user having ruled on the rest).
  * `settled` are the findings the user declined at a ruling: they are listed
  * as closed, and left out of the previous findings and the repair's declines,
  * which the context still carries them in.
@@ -433,7 +435,9 @@ export function reviewPrompt(
       ? [
           [
             "## Declined by the repair stage",
-            "The repair stage rejected these findings, with its reasons. Re-raise a declined finding only if its reason is wrong: keep its ID and say why in its rebuttal. Otherwise drop it, or mark a medium or low one accepted.",
+            scope === "phase"
+              ? "The repair stage left these medium or low findings deliberately, with its reasons. Its declines stand: never raise one of them again, in any wording, under any ID, at any severity, and set no rebuttal. A critical or high finding is never declined this way: the user rules on it."
+              : "The repair stage rejected these findings, with its reasons. Re-raise a declined finding only if its reason is wrong: keep its ID and say why in its rebuttal. Otherwise drop it, or mark a medium or low one accepted.",
             list(declines.map((d) => `${d.finding}: ${d.reason}`)),
           ].join("\n\n"),
         ]
@@ -502,7 +506,7 @@ export function repairPrompt(
           [
             "## Findings to resolve",
             scope === "phase"
-              ? "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason, which the next review weighs. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed."
+              ? "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason: your decline stands, and no later review raises the finding again. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed."
               : `Fix each${where}, adding the tests a finding says are missing, or decline it with a concrete reason.`,
             list(findings.map(findingLine)),
           ].join("\n\n"),

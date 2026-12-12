@@ -58,7 +58,8 @@ changed.
   (the deliverable becomes unverified for good; not offered where only a check fails
   again), or block (an open decision is written and the loop stops). Every ruling is
   recorded as a decision.
-  A repair may decline only a medium or low finding (the next review weighs that).
+  A repair may decline only a medium or low finding (that stands: no later review
+  raises it again).
   Its decline of a critical or high finding is a dispute the user rules on right
   after that repair, before the next review: decline it (settled, as above), fix it
   with a reason (a repair gets it again at once with that reason, and no repair's

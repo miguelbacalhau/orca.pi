@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { smallerScope } from "../../../src/agents/instructions.ts";
+import { reviewAgent } from "../../../src/agents/review.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
   agentBrief,
@@ -7,6 +8,7 @@ import {
   agentContext,
   agentSpec,
   contractViewNote,
+  phaseReviewPrompt,
   type ReviewContext,
   redAtBase,
   repairPrompt,
@@ -167,6 +169,26 @@ describe("review prompt", () => {
     });
     expect(first).not.toContain("## Previous findings");
     expect(first).not.toContain("## Declined");
+  });
+  it("tells a phase's reviewer that the repair's declines stand", () => {
+    const prompt = phaseReviewPrompt(reviewContext());
+    expect(prompt).toContain("- F1: R1 asks for exactly this text.");
+    expect(prompt).toContain(
+      "Its declines stand: never raise one of them again, in any wording, under any ID, at any severity",
+    );
+    expect(prompt).not.toContain("Re-raise a declined finding");
+  });
+  it("calibrates the reviewer: a trigger for each finding, no inflated severity", () => {
+    const prompt = reviewAgent.systemPrompt;
+    expect(prompt).toContain("Every finding needs a trigger");
+    expect(prompt).toContain(
+      "a reachable but rare path, unless its impact is data loss",
+    );
+    expect(prompt).toContain("is a legitimate outcome when the hunt was real");
+    expect(prompt).toContain("Never inflate a severity");
+    expect(prompt).not.toContain("assume at least");
+    expect(prompt).not.toContain("choose high");
+    expect(prompt).not.toContain("failure mode");
   });
   it("fences a diff that contains a fence", () => {
     const prompt = reviewPrompt({
