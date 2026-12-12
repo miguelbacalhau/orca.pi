@@ -66,7 +66,10 @@ changed.
   validated against the plan but not shown for confirmation, run without the
   planner. The tool returns once the loop runs; phases finish in the background with
   a line each in the chat. It refuses without `.orca/checks.json` (point to
-  `/orca doctor`), while a decision is open, or while another executor runs.
+  `/orca doctor`), while a decision is open, while another executor runs, or while a
+  phase is blocked: a blocked phase stops the whole loop, independent later phases
+  and an ad-hoc `phase` included, until its decision is decided and the plan redone
+  (only a phase the loop left active still resumes).
 - `obj_run {objective, action, phases?}`: the run. `action: start` builds the
   pending phases that can run (or the `phases` named; each one's dependencies must be
   done or named too) in parallel by dependency, each phase in its own worktree,
@@ -139,7 +142,8 @@ The context's `state`, derived from the records:
   the run and drains it.
 - `blocked`: a phase waits on an open decision. Discuss that decision here like any
   other; once it is decided, plan again (`obj_plan`, when the user says go) so the
-  phase is rewritten as pending, then loop or run again.
+  phase is rewritten as pending, then loop or run again. Until then the loop starts
+  no phase, not even one independent of the blocked one; do not offer it.
 - `idle`: every phase is done and the branch is not in the trunk yet. Describe where
   it stands from the digest and the report (`obj_update read: report`): the
   deliverable's state, and its follow-ups. Offer `/pr create`, which drafts the pull

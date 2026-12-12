@@ -286,6 +286,10 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     - commit anyway, which makes the deliverable unverified for good. It is not offered where
       only a check fails again: carrying on commits the same reviewed tree.
     - block: an open decision is written, the phase is `blocked`, and the loop stops
+  - A blocked phase stops the whole loop. While one is blocked, `/obj loop` starts no phase,
+    not even one independent of it, and adds no ad-hoc phase: it refuses, naming the phase and
+    the decision it waits on. Decide it in the discussion, then `/obj plan` rewrites the phase
+    as pending. Only a phase the loop left `active` still resumes.
   - An accepted check stops gating at once: the round commits its reviewed tree when nothing
     else blocks it. The review is told what was accepted and raises anything else the check's
     output shows as a finding; a repair is told to leave it red.

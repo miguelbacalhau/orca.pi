@@ -178,12 +178,16 @@ export function parseLoop(words: readonly string[]): {
 /**
  * The phase the loop works on next: the one it left active (interrupted),
  * else the first pending phase in file order whose dependencies are done.
+ * A blocked phase stops the whole pass: while one is blocked no pending
+ * phase starts, however independent, since what it waits on may change the
+ * scope the later phases build under.
  */
 export function nextPhase(plan: InstalledPlan): Phase | undefined {
   const active = plan.phases.find(
     (p) => p.state === "active" && p.executor?.kind === "loop",
   );
   if (active) return active;
+  if (plan.phases.some((p) => p.state === "blocked")) return undefined;
   const done = new Set(
     plan.phases.filter((p) => p.state === "done").map((p) => p.id),
   );
@@ -192,17 +196,39 @@ export function nextPhase(plan: InstalledPlan): Phase | undefined {
   );
 }
 
-/** Why no phase can run although some are pending: the first one's wait. */
-function waiting(plan: InstalledPlan): string | undefined {
-  const pending = plan.phases.find((p) => p.state === "pending");
-  if (!pending) return undefined;
-  const byId = new Map(plan.phases.map((p) => [p.id, p]));
-  const dependency = pending.dependencies
-    .map((id) => byId.get(id))
-    .find((p) => p?.state !== "done");
-  return dependency
-    ? `${pending.id} waits on ${dependency.id}${dependency.state === "blocked" ? `, blocked on ${dependency.blockedOn}` : ` (${dependency.state})`}`
-    : undefined;
+/**
+ * Why no phase starts while one is blocked, or undefined when none is: the
+ * blocked phases with the decision each waits on, and what lifts the stop:
+ * deciding what is still undecided, then replanning, which rewrites the
+ * phase as pending.
+ */
+export function blockedStop(
+  plan: InstalledPlan,
+  decisions: readonly Decision[],
+): string | undefined {
+  const blocked = plan.phases.filter((p) => p.state === "blocked");
+  if (!blocked.length) return undefined;
+  const decided = new Set(
+    decisions.filter((d) => d.state === "decided").map((d) => d.id),
+  );
+  const undecided = [
+    ...new Set(
+      blocked.flatMap((p) =>
+        p.blockedOn && !decided.has(p.blockedOn) ? [p.blockedOn] : [],
+      ),
+    ),
+  ];
+  const ids = blocked.map((p) => p.id).join(", ");
+  const [first, ...rest] = blocked;
+  const names = [
+    `${first.id} is blocked on ${first.blockedOn}`,
+    ...rest.map((p) => `${p.id} on ${p.blockedOn}`),
+  ].join(", ");
+  return `${names}: no phase starts while one is blocked. ${
+    undecided.length
+      ? `Decide ${undecided.join(", ")} in the discussion, then /obj plan rewrites ${ids} as pending`
+      : `What ${blocked.length === 1 ? "it waits" : "they wait"} on is decided: /obj plan rewrites ${ids} as pending`
+  }`;
 }
 
 /** Every phase done and no final acceptance recorded since the last phase changed. */
@@ -219,9 +245,11 @@ export function needsFinalAcceptance(
 /**
  * Why the loop cannot start on these records, or undefined: an archived
  * objective, no installed plan, a phase another executor holds, an open
- * decision no blocked phase waits on, an `until` that names no phase still
- * to build, or nothing to run. `adHoc`: an ad-hoc phase is about to be
- * added, so there is something to run.
+ * decision no blocked phase waits on, a blocked phase (see `blockedStop`;
+ * only a phase the loop left active still resumes past it, and no ad-hoc
+ * phase is added), an `until` that names no phase still to build, or
+ * nothing to run. `adHoc`: an ad-hoc phase is about to be added, so there
+ * is something to run.
  */
 export function loopRefusal(
   records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
@@ -246,6 +274,9 @@ export function loopRefusal(
   );
   if (open.length)
     return `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before building`;
+  const stop = blockedStop(plan, decisions);
+  if (stop && (options.adHoc || nextPhase(plan)?.state !== "active"))
+    return stop;
   if (options.until !== undefined) {
     const target = plan.phases.find((p) => p.id === options.until);
     if (!target) return `No phase ${options.until} in the plan`;
@@ -255,12 +286,7 @@ export function loopRefusal(
   }
   if (options.adHoc || nextPhase(plan) || options.finalPending)
     return undefined;
-  return (
-    waiting(plan) ??
-    (plan.phases.some((p) => p.state === "blocked")
-      ? "No phase can run: every one left is blocked"
-      : "Every phase is done; nothing to run")
-  );
+  return "Every phase is done; nothing to run";
 }
 
 /**
@@ -1559,10 +1585,7 @@ export class LoopExecutor {
               reason = await finalAcceptance();
             else
               reason =
-                waiting(plan) ??
-                (plan.phases.some((p) => p.state === "blocked")
-                  ? "No phase can run: every one left is blocked"
-                  : "Every phase is done");
+                blockedStop(plan, records.decisions) ?? "Every phase is done";
             break;
           }
           current = phase.id;

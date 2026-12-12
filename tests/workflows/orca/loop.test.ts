@@ -248,16 +248,71 @@ describe("loop choice and refusals", () => {
         ]),
       )?.id,
     ).toBe("P2");
-    // P2 waits on a blocked P1; P3 is independent.
+    // A blocked phase stops the pass: P3 is independent of it and waits too.
+    const blocked = phase(1, { state: "blocked", blockedOn: "D1" });
+    expect(
+      nextPhase(
+        installed([blocked, phase(2, { dependencies: ["P1"] }), phase(3)]),
+      ),
+    ).toBeUndefined();
+    // Only the phase the loop left active still resumes past it.
     expect(
       nextPhase(
         installed([
-          phase(1, { state: "blocked", blockedOn: "D1" }),
-          phase(2, { dependencies: ["P1"] }),
+          blocked,
+          phase(2, { state: "active", executor: { kind: "loop" } }),
           phase(3),
         ]),
       )?.id,
-    ).toBe("P3");
+    ).toBe("P2");
+  });
+  it("starts no phase while one is blocked, naming it, its decision and what lifts it", () => {
+    const open = decision({ id: "D2", state: "open" });
+    const held = [
+      phase(1, { state: "blocked", blockedOn: "D2" }),
+      phase(2, { dependencies: ["P1"] }),
+      phase(3),
+    ];
+    const waits = { ...records(held), decisions: [decision(), open] };
+    const refusal =
+      "P1 is blocked on D2: no phase starts while one is blocked. Decide D2 in the discussion, then /obj plan rewrites P1 as pending";
+    expect(loopRefusal(waits)).toBe(refusal);
+    expect(loopRefusal(waits, { until: "P3" })).toBe(refusal);
+    expect(loopRefusal(waits, { adHoc: true })).toBe(refusal);
+    // Decided but not replanned: the phase is still blocked.
+    expect(
+      loopRefusal({
+        ...waits,
+        decisions: [decision(), { ...open, state: "decided", decision: "LF" }],
+      }),
+    ).toBe(
+      "P1 is blocked on D2: no phase starts while one is blocked. What it waits on is decided: /obj plan rewrites P1 as pending",
+    );
+    expect(
+      loopRefusal({
+        ...waits,
+        decisions: [decision(), open, decision({ id: "D3", state: "open" })],
+        plan: installed([
+          ...held,
+          phase(4, { state: "blocked", blockedOn: "D3" }),
+        ]),
+      }),
+    ).toBe(
+      "P1 is blocked on D2, P4 on D3: no phase starts while one is blocked. Decide D2, D3 in the discussion, then /obj plan rewrites P1, P4 as pending",
+    );
+    // An interrupted phase resumes, but no ad-hoc phase joins it.
+    const resuming = {
+      ...waits,
+      plan: installed([
+        held[0],
+        phase(2, { state: "active", executor: { kind: "loop" } }),
+        phase(3),
+      ]),
+    };
+    expect(loopRefusal(resuming)).toBeUndefined();
+    expect(loopRefusal(resuming, { adHoc: true })).toMatch(
+      /^P1 is blocked on D2: no phase starts/,
+    );
   });
   it("refuses what cannot run, and says why", () => {
     expect(loopRefusal(records())).toBeUndefined();
@@ -286,14 +341,6 @@ describe("loop choice and refusals", () => {
         until: "P1",
       }),
     ).toBe("P1 is already done");
-    expect(
-      loopRefusal(
-        records([
-          phase(1, { state: "blocked", blockedOn: "D2" }),
-          phase(2, { dependencies: ["P1"] }),
-        ]),
-      ),
-    ).toBe("P2 waits on P1, blocked on D2");
     expect(
       loopRefusal(records([phase(1, { state: "done", commit: sha })])),
     ).toBe("Every phase is done; nothing to run");
@@ -1379,11 +1426,19 @@ describe("LoopExecutor", () => {
       rounds: 2,
     });
     expect(loadReport(s.repo, s.key).phases[0].commit).toBeUndefined();
-    // The blocked phase's work stays in the tree; the next loop refuses to
-    // start P2 over it.
+    // P2 is independent of P1 and the tree is clean, yet no phase starts
+    // while P1 is blocked: what it waits on may change P2's scope.
+    git(s.worktree, "reset", "--hard");
+    git(s.worktree, "clean", "-fd");
+    const refusal = `P1 is blocked on ${open?.id}: no phase starts while one is blocked. Decide ${open?.id} in the discussion, then /obj plan rewrites P1 as pending`;
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      "uncommitted changes",
+      refusal,
     );
+    await expect(
+      s.executor.start(s.ctx, s.repo, s.key, { until: "P2" }),
+    ).rejects.toThrow(refusal);
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(calls("implement", "P2")).toHaveLength(0);
   });
 
   it("adds an ad-hoc phase, validated but not confirmed, and runs it first without the planner", async () => {
