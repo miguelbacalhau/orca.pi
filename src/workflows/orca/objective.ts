@@ -141,7 +141,15 @@ export const phaseSchema = Type.Object(
     /** The phase's own commands; every `phase` check in checks.json gates it too. */
     acceptance: Type.Array(commandSchema, { minItems: 1 }),
     state: phaseStateSchema,
-    source: Type.Union([Type.Literal("plan"), Type.Literal("loop")]),
+    /**
+     * Where it comes from: the planner, the loop's ad-hoc phase, or a
+     * failed final acceptance, whose fix phase restores what regressed.
+     */
+    source: Type.Union([
+      Type.Literal("plan"),
+      Type.Literal("loop"),
+      Type.Literal("verify"),
+    ]),
     commit: Type.Optional(sha),
     blockedOn: Type.Optional(decisionId),
     executor: Type.Optional(executorSchema),
@@ -573,7 +581,10 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   "phase-added": Type.Object(
-    { id: phaseId, source: Type.Literal("loop") },
+    {
+      id: phaseId,
+      source: Type.Union([Type.Literal("loop"), Type.Literal("verify")]),
+    },
     { additionalProperties: false },
   ),
   phase: Type.Object(
@@ -598,7 +609,11 @@ export const journalPayloads = {
     { id: baselineId, check: identifier },
     { additionalProperties: false },
   ),
-  /** The loop's final acceptance on `commit`, once the last phase was done. */
+  /**
+   * A final acceptance settled on `commit`, once the last phase was done:
+   * passed, or failed and accepted as it is. One the user stopped, or whose
+   * regressions became a fix phase, records nothing and runs again.
+   */
   "final-acceptance": Type.Object(
     { commit: sha, passed: Type.Boolean() },
     { additionalProperties: false },
@@ -722,7 +737,10 @@ export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
     next.blockedOn = validate(decisionId, change.blockedOn, "decision id");
   return next;
 }
-/** What the session writes for an ad-hoc phase (`/obj loop <instructions>`). */
+/**
+ * What the session writes for an ad-hoc phase (`/obj loop <instructions>`),
+ * and the loop for the fix phase of a failed final acceptance.
+ */
 export type AdHocPhase = Pick<Phase, "title" | "goal" | "acceptance"> &
   Partial<Pick<Phase, "files" | "requirements" | "decisions">>;
 /**
@@ -733,6 +751,7 @@ export type AdHocPhase = Pick<Phase, "title" | "goal" | "acceptance"> &
 export function addPhase(
   plan: InstalledPlan,
   fields: AdHocPhase,
+  source: Exclude<Phase["source"], "plan"> = "loop",
 ): { plan: InstalledPlan; phase: Phase } {
   const phase = validate(
     phaseSchema,
@@ -746,7 +765,7 @@ export function addPhase(
       decisions: fields.decisions ?? [],
       acceptance: fields.acceptance,
       state: "pending",
-      source: "loop",
+      source,
     } satisfies Phase,
     "ad-hoc phase",
   );
@@ -816,6 +835,7 @@ export type ObjectiveState =
   | "discussing"
   | "ready"
   | "landed"
+  | "verify"
   | "idle";
 /** What the derived state reads. `merged`: `feature/<slug>` is in the trunk. */
 export interface StateFacts {
@@ -825,6 +845,8 @@ export interface StateFacts {
   /** A proposal newer than the installed plan exists. */
   proposed: boolean;
   merged: boolean;
+  /** No final acceptance covers the last phase done (`verificationOf`). */
+  verify?: boolean;
 }
 /** The objective's state: the first rule of the plan's table that holds. Never stored. */
 export function objectiveState(facts: StateFacts): ObjectiveState {
@@ -838,5 +860,47 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
   if (phases.some((p) => p.state === "blocked")) return "blocked";
   if (open || !plan) return "discussing";
   if (phases.some((p) => p.state === "pending")) return "ready";
-  return merged ? "landed" : "idle";
+  if (merged) return "landed";
+  return facts.verify ? "verify" : "idle";
+}
+
+/**
+ * Where the final acceptance stands, read off the journal: `pending` while
+ * every phase is done and none was settled since the last phase changed,
+ * and the last one settled, if any. Never stored.
+ */
+export interface Verification {
+  pending: boolean;
+  last?: { commit: string; passed: boolean };
+}
+export function verificationOf(
+  plan: InstalledPlan | undefined,
+  history: readonly { type: string; data: unknown }[],
+): Verification {
+  const lastPhase = history.findLastIndex((e) => e.type === "phase");
+  const lastFinal = history.findLastIndex((e) => e.type === "final-acceptance");
+  const last =
+    lastFinal < 0
+      ? undefined
+      : (history[lastFinal].data as { commit: string; passed: boolean });
+  return {
+    pending:
+      (plan?.phases.every((p) => p.state === "done") ?? false) &&
+      lastFinal < lastPhase,
+    ...(last ? { last: { commit: last.commit, passed: last.passed } } : {}),
+  };
+}
+/** `passed on <sha>`, `failed on <sha>, accepted as it is`, or what runs it. */
+export function verificationLine(
+  verification: Verification,
+  length = 7,
+): string {
+  const { pending, last } = verification;
+  const was = last
+    ? `${last.passed ? "passed" : "failed"} on ${last.commit.slice(0, length)}`
+    : undefined;
+  if (pending)
+    return `pending${was ? ` (last ${was})` : ""}; /obj loop runs it`;
+  if (!last) return "not run";
+  return last.passed ? (was as string) : `${was}, accepted as it is`;
 }

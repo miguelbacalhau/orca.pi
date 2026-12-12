@@ -22,6 +22,8 @@ import {
   takenFollowUps,
   transitionPhase,
   validateJournalEvent,
+  verificationLine,
+  verificationOf,
 } from "../../../src/workflows/orca/objective.ts";
 import {
   decision,
@@ -387,6 +389,8 @@ describe("derived objective state", () => {
     ["discussing", { plan: undefined, decisions: [] }],
     ["ready", { plan: installed([done, phase(2)]) }],
     ["landed", { plan: installed([done]), merged: true }],
+    ["landed", { plan: installed([done]), merged: true, verify: true }],
+    ["verify", { plan: installed([done]), verify: true }],
     ["idle", { plan: installed([done]) }],
   ] as const)(
     "is %s when its rule is the first that holds",
@@ -396,4 +400,43 @@ describe("derived objective state", () => {
       );
     },
   );
+});
+
+describe("verificationOf", () => {
+  const done = phase(1, { state: "done", commit: SHA });
+  const moved = { type: "phase", data: { id: "P1", to: "done" } };
+  const settled = (passed: boolean) => ({
+    type: "final-acceptance",
+    data: { commit: SHA, passed },
+  });
+  it("is pending while every phase is done and none was settled since the last phase changed", () => {
+    expect(verificationOf(undefined, [])).toEqual({ pending: false });
+    expect(verificationOf(installed([done, phase(2)]), [moved])).toEqual({
+      pending: false,
+    });
+    const pending = verificationOf(installed([done]), [moved]);
+    expect(pending).toEqual({ pending: true });
+    expect(verificationLine(pending)).toBe("pending; /obj loop runs it");
+    const passed = verificationOf(installed([done]), [moved, settled(true)]);
+    expect(passed).toEqual({
+      pending: false,
+      last: { commit: SHA, passed: true },
+    });
+    expect(verificationLine(passed)).toBe("passed on bbbbbbb");
+    expect(
+      verificationLine(
+        verificationOf(installed([done]), [moved, settled(false)]),
+      ),
+    ).toBe("failed on bbbbbbb, accepted as it is");
+    // A phase done after it makes it stale.
+    const stale = verificationOf(installed([done]), [
+      moved,
+      settled(false),
+      moved,
+    ]);
+    expect(stale.pending).toBe(true);
+    expect(verificationLine(stale)).toBe(
+      "pending (last failed on bbbbbbb); /obj loop runs it",
+    );
+  });
 });

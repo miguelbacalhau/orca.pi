@@ -55,7 +55,9 @@ import {
   researchSchema,
   restore,
   transitionPhase,
+  type Verification,
   validateJournalEvent,
+  verificationOf,
 } from "./objective.ts";
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
 import {
@@ -239,6 +241,8 @@ export interface ObjectiveRecords {
   report: ObjectiveReport;
   /** The checks accepted as red at the objective's base. */
   baseline: BaselineEntry[];
+  /** Where the final acceptance stands, as the journal has it. */
+  verification: Verification;
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
@@ -250,6 +254,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     ...(proposal !== undefined ? { proposal } : {}),
     report: loadReport(repo, key),
     baseline: loadBaseline(repo, key),
+    verification: verificationOf(plan, journalEvents(repo, key)),
   };
 }
 /** The derived state. `merged` (branch in the trunk) is git's to say. */
@@ -263,6 +268,7 @@ export function stateOf(
     plan: records.plan,
     proposed: records.proposal !== undefined,
     merged,
+    verify: records.verification.pending,
   });
 }
 
@@ -575,15 +581,19 @@ export function updatePhase(
   renderDocuments(repo, key);
   return phase;
 }
-/** Adds an ad-hoc phase to the installed plan (`addPhase`), journaled. */
+/**
+ * Adds an ad-hoc phase to the installed plan (`addPhase`), journaled: the
+ * session's, or (`verify`) the fix phase of a failed final acceptance.
+ */
 export function addAdHocPhase(
   repo: Repository,
   key: string,
   fields: AdHocPhase,
+  source: "loop" | "verify" = "loop",
 ): Phase {
-  const { plan, phase } = addPhase(installed(repo, key), fields);
+  const { plan, phase } = addPhase(installed(repo, key), fields, source);
   writePlan(repo, key, plan);
-  journal(repo, key, "phase-added", { id: phase.id, source: "loop" });
+  journal(repo, key, "phase-added", { id: phase.id, source });
   renderDocuments(repo, key);
   return phase;
 }
@@ -642,6 +652,19 @@ export function restoreDeliverable(
   journal(repo, key, "report", {});
   renderDocuments(repo, key);
   return record;
+}
+/**
+ * Records a final acceptance settled on `commit`: passed, or failed and
+ * accepted as it is. Until a phase changes, none runs again.
+ */
+export function settleFinalAcceptance(
+  repo: Repository,
+  key: string,
+  commit: string,
+  passed: boolean,
+): void {
+  journal(repo, key, "final-acceptance", { commit, passed });
+  renderDocuments(repo, key);
 }
 /**
  * Adds a baseline entry `B<n>`: `check` is red at the objective's base and

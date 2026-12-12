@@ -46,7 +46,7 @@ changed.
   after another in file order, in the objective worktree, one commit per phase on the
   objective's branch, and resumes an `active` (interrupted) phase first. It stops when
   none is left, after `until` (a phase id), when a phase blocks, or when stopped; once
-  the last phase is done it runs final acceptance. Where a phase would stop (a
+  the last phase is done it runs final acceptance (below). Where a phase would stop (a
   disputed finding, a check failing again, repair rounds spent, a fix that belongs in
   the plan) the user rules in a pick: one more repair round, decline the finding with
   a reason (which settles it: it never gates again and the reviewer is told not to
@@ -65,6 +65,18 @@ changed.
   done: the controller raises one critical finding itself, a repair gets it, and
   where nothing changes still the user continues or blocks (no decline, no commit
   anyway), also when an earlier phase already did the work.
+  Final acceptance runs on the committed tip (a worktree with uncommitted changes is
+  refused): every check, the plan's final acceptance and every done phase's own
+  acceptance, then the verifier against the objective and its decisions. Commands
+  that fail are regressions: the first time, the loop adds one fix phase for them
+  unasked, runs it, and verifies again. A failure after a fix phase, or one with only
+  gaps (an unmet requirement, a verifier's blocker), is the user's to rule on in a
+  pick: fix it (another fix phase), discuss (an open decision is written, sourced
+  `final acceptance after P<n>`, and the loop stops: discuss it here, plan what it
+  asks for, then loop again), accept (with regressions the deliverable becomes
+  unverified until a later final acceptance passes; with only gaps the outcome
+  counts as delivered), or stop (nothing is recorded). Until one passes or is
+  accepted the state is `verify`, and the next `obj_loop` runs it again.
   `phase` (`title`, `goal`, 1–3 `acceptance` commands `{id, command, args,
   timeout}`, timeout in ms, ids unique in the plan) first adds one ad-hoc phase,
   validated against the plan but not shown for confirmation, run without the
@@ -148,7 +160,12 @@ The context's `state`, derived from the records:
   other; once it is decided, plan again (`obj_plan`, when the user says go) so the
   phase is rewritten as pending, then loop or run again. Until then the loop starts
   no phase, not even one independent of the blocked one; do not offer it.
-- `idle`: every phase is done and the branch is not in the trunk yet. Describe where
+- `verify`: every phase is done and no final acceptance was settled since the last
+  one: it never ran (a stopped loop, a run that left it out), was stopped, or
+  failed without being accepted. The digest's `Final acceptance:` line says so.
+  Offer `obj_loop`, which runs it (and nothing else); the user rules on a failure.
+- `idle`: every phase is done, its final acceptance passed or was accepted as it
+  is, and the branch is not in the trunk yet. Describe where
   it stands from the digest and the report (`obj_update read: report`): the
   deliverable's state, and its follow-ups. Offer `/pr create`, which drafts the pull
   request from the outcome, the decided decisions and the report (it refuses while a

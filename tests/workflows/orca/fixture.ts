@@ -483,6 +483,7 @@ export async function runFixture(
     }),
     report: emptyReport(),
     baseline: [],
+    verification: { pending: false },
   };
   const checks = {
     provenance: { derivedAt: new Date().toISOString(), sources: {} },

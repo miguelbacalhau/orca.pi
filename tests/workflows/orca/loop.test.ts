@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import {
   loadPlan,
   loadRecords,
   loadReport,
+  objectiveDir,
   saveDecision,
   saveProposal,
   stateOf,
@@ -160,7 +162,12 @@ const CHECKS = {
 
 async function setup(
   agent: StageRunner,
-  options: { checks?: boolean; plan?: boolean; lint?: string } = {},
+  options: {
+    checks?: boolean;
+    plan?: boolean;
+    lint?: string;
+    e2e?: string;
+  } = {},
 ) {
   const f = await fixture();
   cleanups.push(f.bare.cleanup);
@@ -196,7 +203,11 @@ async function setup(
       JSON.stringify({
         ...CHECKS,
         checks: CHECKS.checks.map((c) =>
-          c.id === "lint" && options.lint ? { ...c, run: options.lint } : c,
+          c.id === "lint" && options.lint
+            ? { ...c, run: options.lint }
+            : c.id === "e2e" && options.e2e
+              ? { ...c, run: options.e2e }
+              : c,
         ),
       }),
     );
@@ -537,8 +548,23 @@ describe("LoopExecutor", () => {
     ).toEqual([
       ["lint", true],
       ["e2e", true],
+      ["A1", true],
+      ["A2", true],
       ["final", true],
     ]);
+    // The verifier judges against the decisions the phases were built under.
+    expect(
+      verify.context.spec.binding.direction.map(
+        (d: { briefIds: string[] }) => d.briefIds[0],
+      ),
+    ).toContain("D1");
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
+    expect(
+      fs.readFileSync(
+        path.join(objectiveDir(s.repo, s.key), "report.md"),
+        "utf8",
+      ),
+    ).toContain(`Final acceptance: passed on ${p2?.commit?.slice(0, 7)}`);
     const report = loadReport(s.repo, s.key);
     expect(report.deliverable).toEqual({ state: "verified" });
     expect(report.phases).toEqual([
@@ -1625,24 +1651,328 @@ describe("LoopExecutor", () => {
     );
   });
 
-  it("records the deliverable unverified when final acceptance fails", async () => {
-    const { agent } = scripted({ unmet: ["R2"] });
+  const FINAL = "final acceptance after P2";
+  const finals = (s: Setup) =>
+    journalEvents(s.repo, s.key).filter((e) => e.type === "final-acceptance");
+  /** Answers every ruling on final acceptance with the label starting `choice()`. */
+  const ruling = (s: Setup, choice: () => string) => {
+    const asked: string[][] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push([title, ...labels.map((l) => l.split(" — ")[0])]);
+      return labels.find((l) => l.startsWith(choice()));
+    });
+    return asked;
+  };
+
+  it("puts a gap to the user: a stop records nothing and the next loop verifies again, an accept settles it as delivered", async () => {
+    const { agent, calls } = scripted({ unmet: ["R2"] });
     const s = await setup(agent);
+    let choice = "Stop";
+    const asked = ruling(s, () => choice);
     const { outcome } = await run(s);
-    expect(outcome.reason).toBe(
-      "Every phase is done; final acceptance failed: R2 unmet",
-    );
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2"],
+      reason:
+        "Final acceptance failed: R2 unmet. Nothing is recorded; the next /obj loop runs it again",
+      level: "warning",
+    });
+    // A gap is no regression: no fix phase is offered or added.
+    expect(asked).toEqual([
+      [
+        "Final acceptance after P2 failed\nR2 unmet",
+        "Discuss: open a decision and stop the loop",
+        "Accept: the outcome is delivered as it stands",
+        "Stop: record nothing; the next /obj loop runs final acceptance again",
+      ],
+    ]);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
+    expect(finals(s)).toEqual([]);
+    expect(loadDecisions(s.repo, s.key).map((d) => d.source)).toEqual([
+      "discussion",
+    ]);
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
-      state: "unverified",
-      phase: "P2",
-      commit: s.state("P2")?.commit,
-      why: "final acceptance failed: R2 unmet",
-      restorable: true,
+      state: "verified",
+    });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
+    // It verifies only the committed tip: a dirty tree is refused, unrun.
+    fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");
+    const dirty = await run(s);
+    expect(dirty.loop.phases).toEqual([]);
+    expect(dirty.outcome.reason).toMatch(
+      /^The objective worktree has uncommitted changes \(stray\.txt\): final acceptance checks only the committed tip and did not run/,
+    );
+    expect(calls("verify")).toHaveLength(1);
+    fs.rmSync(path.join(s.worktree, "stray.txt"));
+    // The next loop runs all of it again, and asks again.
+    choice = "Accept";
+    const again = await run(s);
+    expect(calls("verify")).toHaveLength(2);
+    expect(asked).toHaveLength(2);
+    expect(again.outcome.reason).toBe(
+      "Every phase is done; final acceptance was accepted as delivered with R2 unmet",
+    );
+    expect(finals(s).map((e) => e.data)).toEqual([
+      { commit: s.state("P2")?.commit, passed: true },
+    ]);
+    expect(
+      loadDecisions(s.repo, s.key).find((d) => d.source === FINAL),
+    ).toMatchObject({
+      state: "decided",
+      question: "Final acceptance after P2 failed: R2 unmet",
+      decision: "Accept: the outcome is delivered as it stands",
+    });
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+    });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "Every phase is done; nothing to run",
+    );
+  });
+
+  it("opens a decision to discuss a failed final acceptance, and verifies again once it is decided", async () => {
+    const script: Script = { unmet: ["R2"] };
+    const { agent, calls } = scripted(script);
+    const s = await setup(agent);
+    ruling(s, () => "Discuss");
+    const { outcome } = await run(s);
+    const open = loadDecisions(s.repo, s.key).find((d) => d.source === FINAL);
+    expect(open).toMatchObject({
+      state: "open",
+      question:
+        "Final acceptance after P2 failed: R2 unmet. How should the objective go on?",
+    });
+    expect(outcome.reason).toBe(
+      `Final acceptance failed: R2 unmet. ${open?.id} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
+    );
+    expect(finals(s)).toEqual([]);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      `Decision ${open?.id} is open`,
+    );
+    saveDecision(s.repo, s.key, {
+      ...(open as NonNullable<typeof open>),
+      state: "decided",
+      decision: "b.txt is delivered as it is",
+    });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
+    script.unmet = [];
+    const again = await run(s);
+    expect(again.outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    // The verifier is told what the discussion decided.
+    expect(calls("verify")).toHaveLength(2);
+    expect(calls("verify")[1].prompt).toContain("b.txt is delivered as it is");
+  });
+
+  /** P2 deletes what P1 delivered; `fix` says what each fix phase's implementer does. */
+  const regressing = (fix: (id: string, cwd: string) => void): Script => ({
+    hook: (request, context) => {
+      if (request.stage !== "implement") return undefined;
+      const item = context.item as { id: string; title: string };
+      const cwd = request.options.cwd as string;
+      if (item.id === "P1") return undefined;
+      if (item.id === "P2") {
+        fs.rmSync(path.join(cwd, "a.txt"));
+        fs.writeFileSync(path.join(cwd, "b.txt"), "P2\n");
+      } else fix(item.id, cwd);
+      return {
+        message: `feat: ${item.title}`,
+        summary: "Wrote it",
+        blockers: [],
+        readings: [],
+      };
+    },
+  });
+
+  it("turns a regression into a fix phase unasked, runs it in the same pass, and verifies again", async () => {
+    const { agent, calls } = scripted(
+      regressing((_id, cwd) =>
+        fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n"),
+      ),
+    );
+    const s = await setup(agent);
+    const asked = ruling(s, () => "Stop");
+    const { loop, outcome } = await run(s);
+    expect(asked).toEqual([]);
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2", "P3"],
+      reason: "Every phase is done and final acceptance passed",
+    });
+    expect(loop.phases).toEqual(["P1", "P2", "P3"]);
+    const p3 = s.state("P3");
+    expect(p3).toMatchObject({
+      state: "done",
+      source: "verify",
+      title: "Restore A1, final after P2",
+      // What P1, whose acceptance regressed, realizes.
+      requirements: ["R1"],
+      acceptance: [
+        { id: "P3-A1", command: "test", args: ["-f", "a.txt"] },
+        { id: "P3-final", command: "ls", args: ["a.txt", "b.txt"] },
+      ],
+    });
+    expect(p3?.goal).toMatch(
+      /^Final acceptance on the tip after P2 found regressions: A1, final failed/,
+    );
+    expect(
+      journalEvents(s.repo, s.key).find((e) => e.type === "phase-added")?.data,
+    ).toEqual({ id: "P3", source: "verify" });
+    // The fix phase runs without the item planner, like an ad-hoc one.
+    expect(calls("plan").map((r) => contextOf(r).item.id)).toEqual([
+      "P1",
+      "P2",
+    ]);
+    expect(git(s.worktree, "show", `${p3?.commit}:a.txt`)).toBe("restored");
+    // Only the passing acceptance is settled; the failed one recorded nothing.
+    expect(finals(s).map((e) => e.data)).toEqual([
+      { commit: p3?.commit, passed: true },
+    ]);
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+    });
+    // The second acceptance runs the fix phase's commands once, as the originals.
+    expect(calls("verify")).toHaveLength(2);
+    expect(
+      JSON.parse(calls("verify")[1].prompt).context.checks.map(
+        (c: { id: string }) => c.id,
+      ),
+    ).toEqual(["lint", "e2e", "A1", "A2", "final"]);
+    expect(
+      fs.readFileSync(path.join(objectiveDir(s.repo, s.key), "phases.md"), {
+        encoding: "utf8",
+      }),
+    ).toContain("· fix, from final acceptance");
+  });
+
+  /**
+   * A `final` check that fails while a flag file outside the worktree
+   * exists: the fix phase P3 restores a.txt and raises the flag, so the
+   * acceptance after it finds a regression no phase's review ran; any later
+   * phase lowers it.
+   */
+  const flagged = () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-flag-"));
+    cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const flag = path.join(directory, "flag");
+    const script = regressing((id, cwd) => {
+      if (id === "P3") {
+        fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n");
+        fs.writeFileSync(flag, "");
+      } else {
+        fs.writeFileSync(path.join(cwd, "notes.txt"), `${id}\n`);
+        fs.rmSync(flag, { force: true });
+      }
+    });
+    return { script, e2e: `test ! -e ${flag}` };
+  };
+
+  it("asks once the acceptance after a fix phase fails again: fix it adds another fix phase", async () => {
+    const { script, e2e } = flagged();
+    const { agent } = scripted(script);
+    const s = await setup(agent, { e2e });
+    const asked = ruling(s, () => "Fix it");
+    const { outcome } = await run(s);
+    expect(asked).toEqual([
+      [
+        "Final acceptance after P3 failed again\ncheck e2e",
+        "Fix it: add a fix phase and run it",
+        "Discuss: open a decision and stop the loop",
+        "Accept it as it is (the deliverable becomes unverified)",
+        "Stop: record nothing; the next /obj loop runs final acceptance again",
+      ],
+    ]);
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2", "P3", "P4"],
+      reason: "Every phase is done and final acceptance passed",
+    });
+    expect(s.state("P4")).toMatchObject({
+      source: "verify",
+      title: "Restore e2e after P3",
+      requirements: [],
+      acceptance: [{ id: "P4-e2e" }],
     });
     expect(
-      journalEvents(s.repo, s.key).find((e) => e.type === "final-acceptance")
-        ?.data,
-    ).toMatchObject({ passed: false });
+      loadDecisions(s.repo, s.key).find(
+        (d) => d.source === "final acceptance after P3",
+      ),
+    ).toMatchObject({
+      state: "decided",
+      decision: "Fix it: add a fix phase and run it",
+    });
+  });
+
+  it("records a failed final acceptance the user accepts: the deliverable is unverified until a later one passes", async () => {
+    const { script, e2e } = flagged();
+    const { agent } = scripted(script);
+    const s = await setup(agent, { e2e });
+    ruling(s, () => "Accept");
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2", "P3"],
+      reason:
+        "Every phase is done; final acceptance failed and was accepted as it is: check e2e",
+    });
+    const tip = s.state("P3")?.commit;
+    const unverified = {
+      phase: "P3",
+      commit: tip,
+      why: "final acceptance failed: check e2e",
+    };
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "unverified",
+      ...unverified,
+      restorable: true,
+    });
+    expect(finals(s).map((e) => e.data)).toEqual([
+      { commit: tip, passed: false },
+    ]);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "Every phase is done; nothing to run",
+    );
+    // An ad-hoc phase lowers the flag: the acceptance after it passes.
+    const later = await run(s, {
+      adHoc: {
+        title: "Add notes",
+        goal: "notes.txt exists",
+        acceptance: [
+          {
+            id: "N1",
+            command: "test",
+            args: ["-f", "notes.txt"],
+            timeout: 10000,
+          },
+        ],
+      },
+    });
+    expect(later.outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+      restored: { ...unverified, by: git(s.worktree, "rev-parse", "HEAD") },
+    });
+  });
+
+  it("asks again, without running the checks twice, when the ruling on final acceptance was put off", async () => {
+    const { agent, calls } = scripted({ unmet: ["R2"] });
+    const s = await setup(agent);
+    let choice = "nothing";
+    const asked = ruling(s, () => choice);
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({
+      level: "error",
+      reason: expect.stringContaining(
+        "The ruling on final acceptance was put off; /obj loop asks again",
+      ),
+    });
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
+    choice = "Stop";
+    await run(s);
+    expect(asked).toHaveLength(2);
+    expect(calls("verify")).toHaveLength(1);
   });
 
   it("records behavior-changing readings as decided decisions", async () => {

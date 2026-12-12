@@ -75,7 +75,8 @@ export interface PlanContext {
   residue?: ReadonlySet<string>;
   /**
    * The new phase the loop adds ad hoc (`/obj loop <instructions>`): it
-   * comes from the loop (`source: "loop"`) rather than the planner.
+   * comes from the loop (`source: "loop"`, or `"verify"` for the fix phase
+   * of a failed final acceptance) rather than the planner.
    */
   adHoc?: string;
 }
@@ -242,8 +243,13 @@ export function validatePlan(
   const fresh = plan.phases.filter((p) => !before.has(p.id));
   for (const phase of fresh) {
     written.add(phase.id);
-    const source = phase.id === context.adHoc ? "loop" : "plan";
-    if (phase.state !== "pending" || phase.source !== source || phase.executor)
+    const adHoc = phase.id === context.adHoc;
+    const source = adHoc ? "loop" : "plan";
+    if (
+      phase.state !== "pending" ||
+      (phase.source === "plan") === adHoc ||
+      phase.executor
+    )
       refuse(
         "state-changed",
         `New phase ${phase.id} must be pending, from the ${source}, with no executor`,

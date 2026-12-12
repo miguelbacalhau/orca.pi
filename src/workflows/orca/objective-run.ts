@@ -44,6 +44,7 @@ import {
   type ObjectiveRecords,
   saveDecision,
   saveReport,
+  settleFinalAcceptance,
   updatePhase,
 } from "./objective-store.ts";
 import { freezeSnapshot } from "./run-snapshot.ts";
@@ -1022,10 +1023,7 @@ export async function drainRun(
           (e.data as { commit: string }).commit === result.commit,
       )
     )
-      journal(repo, key, "final-acceptance", {
-        commit: result.commit,
-        passed,
-      });
+      settleFinalAcceptance(repo, key, result.commit, passed);
     if (!passed) {
       const why = `final acceptance failed: ${[
         ...result.coverage

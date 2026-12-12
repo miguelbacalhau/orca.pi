@@ -312,7 +312,22 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     - "Commit anyway" at another stop with nothing changed commits nothing, and the rounds go
       on.
   - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
-    stop it. Once the last phase is done, it runs final acceptance.
+    stop it. Once the last phase is done, it runs final acceptance on the committed tip; a
+    worktree with uncommitted changes is refused, and nothing runs.
+    - Regressions are the commands a done phase, the plan or the checks promise that fail at
+      the tip. The first time, the loop adds one fix phase for them without asking (marked
+      `fix, from final acceptance` in `phases.md`), runs it like any phase, and runs final
+      acceptance again.
+    - A failure after a fix phase, or one with only gaps (a requirement the verifier finds
+      unmet, or its blockers), is yours to rule on:
+      - fix it (regressions only): another fix phase, then final acceptance again
+      - discuss: an open decision is written and the loop stops
+      - accept: with regressions the deliverable becomes unverified until a later final
+        acceptance passes; with only gaps you judge the outcome delivered, and it passes
+      - stop: nothing is recorded
+    - Until a final acceptance passes or you accept one, the objective is `verify`, and the
+      next `/obj loop` runs it again. The ruling is recorded as a decision with its source
+      (`final acceptance after P4`).
   - With instructions, the conversation first writes one ad-hoc phase (title, goal, 1–3
     acceptance commands). The phase is validated against the plan and runs first, without the
     planner.
@@ -404,7 +419,8 @@ holds:
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
-| `idle` | every phase is done |
+| `verify` | every phase is done and no final acceptance was settled since the last one: `/obj loop` runs it |
+| `idle` | every phase is done and its final acceptance passed or was accepted |
 
 One executor runs at a time. While a loop or run holds an objective, its phases are `active`,
 and `/obj loop`, `/obj run` and `/obj plan` are refused for it.
@@ -474,11 +490,14 @@ In a run, phases are planned in readiness waves:
   checked in a detached worktree, and only a clean, unoccupied target is updated.
 
 Final acceptance runs only when the executor leaves every phase done. It runs the `verify` row,
-every `final` check, and the plan's final acceptance. A failure makes the deliverable
-unverified; it never discards it. The loop's final acceptance passes over a red check in the
-objective's baseline or accepted for a phase, and tells the verifier which. When it passes, it
-restores a deliverable that was unverified only for such a check or for an earlier failed final
-acceptance.
+every `final` check, and the plan's final acceptance. A failure never discards the deliverable.
+A run's failure makes it unverified. The loop's final acceptance also runs every phase check
+and every done phase's own acceptance again, since a later phase may have broken an earlier
+one, and gives the verifier the decided decisions. It passes over a red check in the
+objective's baseline or accepted for a phase, and tells the verifier which. Its failure becomes
+a fix phase or your ruling (see `/obj loop`), and makes the deliverable unverified only when
+you accept it with regressions. When it passes, it restores a deliverable that was unverified
+only for such a check or for an earlier failed final acceptance.
 
 ### Report and delivery
 
@@ -487,8 +506,10 @@ drains. It gives:
 
 - the deliverable `feature/<slug>`, marked `verified` or `unverified — P3 (<sha>) <why>`. The
   mark goes down after a commit anyway, a check carried red through a phase, or a failed final
-  acceptance. Only a passing loop final acceptance brings it back, and never after a commit
-  anyway; a restored mark keeps what it was unverified for.
+  acceptance (a run's, or a loop's you accepted). Only a passing loop final acceptance brings
+  it back, and never after a commit anyway; a restored mark keeps what it was unverified for.
+- once every phase is done, the final acceptance: `pending`, `passed on <sha>`, or `failed on
+  <sha>, accepted as it is`
 - the baseline, when it has entries: each check accepted as known red at the base, with what
   in it is red, your reason and the ruling that accepted it
 - per phase: the executor (`loop` or `run R<n>`), commit, decisions, review rounds, repairs,
@@ -513,7 +534,7 @@ Markdown is rendered from them on every write and is for reading only:
 ├── objective.md     decisions.md     phases.md   report.md
 ├── plan/            proposed-<n>.json and review-<n>.json, one per planning pass
 ├── research.json    investigations/<n>.json
-└── loop/            the loop's per-phase attempts (P<n>/<k>/) and final acceptance
+└── loop/            the loop's per-phase attempts (P<n>/<k>/) and final acceptance (final/<tip>-<k>/)
 .orca/pi/runs/<objective key>-R<n>/   a run's manifest, frozen snapshot, journal and report
 ```
 

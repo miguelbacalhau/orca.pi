@@ -127,6 +127,9 @@ objective and are named `obj_*`. Where things live:
 - Executors: `loop.ts` (in the objective worktree) and `objective-run.ts` (the run controller,
   `controller.ts`, over a frozen `run-snapshot.ts`), both through `pipeline.ts` with the spec
   `objective-spec.ts` builds. One executor at a time per objective, under its executor lock.
+  The loop ends on final acceptance: its regressions become a fix phase (`source: "verify"`),
+  and only a pass or a failure the user accepted is journaled (`final-acceptance`); until then
+  the derived state is `verify` and the next loop runs it again.
 - Delivery and surfaces: `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts`; the `o` view is the obj mode, `src/modes/obj/`.
 - Repository setup: `doctor.ts` and `checks.ts` own `.orca/setup` and `.orca/checks.json`.

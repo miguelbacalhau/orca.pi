@@ -13,6 +13,8 @@ import {
   type PlanDraft,
   type ReportPhase,
   takenFollowUps,
+  type Verification,
+  verificationLine,
 } from "./objective.ts";
 
 /**
@@ -112,7 +114,7 @@ function renderPhase(phase: Phase): string {
   const realizes = [...phase.requirements, ...phase.decisions];
   return [
     `### ${phase.id}: ${phase.title}`,
-    `${phaseMark(phase)}${phase.source === "loop" ? " · ad hoc" : ""}`,
+    `${phaseMark(phase)}${phase.source === "loop" ? " · ad hoc" : phase.source === "verify" ? " · fix, from final acceptance" : ""}`,
     phase.goal,
     `Depends on: ${phase.dependencies.join(", ") || "nothing"}`,
     `Realizes: ${realizes.join(", ") || "nothing cited"}`,
@@ -165,6 +167,8 @@ export interface ReportSources {
   plan?: InstalledPlan;
   /** The checks accepted as red at the objective's base. */
   baseline?: readonly BaselineEntry[];
+  /** Where the final acceptance stands; said once every phase is done. */
+  verification?: Verification;
 }
 /** A check's mark in a phase line: `lint ✓`, `test ✕`, and why a red one was let through. */
 function checkMark(check: ReportPhase["checks"][number]): string {
@@ -174,8 +178,9 @@ function checkMark(check: ReportPhase["checks"][number]): string {
 }
 export function renderReport(
   report: ObjectiveReport,
-  { objective, decisions, plan, baseline = [] }: ReportSources,
+  { objective, decisions, plan, baseline = [], verification }: ReportSources,
 ): string {
+  const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   const deliverable = deliverableLine(report.deliverable);
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
@@ -214,6 +219,9 @@ export function renderReport(
   return [
     `# Report: ${objective.title}\n`,
     `Deliverable \`${objective.branch}\`: ${deliverable}\n`,
+    ...(verification && settled
+      ? [`Final acceptance: ${verificationLine(verification)}\n`]
+      : []),
     section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
     section("Blocked", list(blocked)),
     ...(baseline.length
@@ -244,6 +252,8 @@ export interface DigestSources {
   plan?: InstalledPlan;
   /** The pending proposal's number, if any. */
   proposal?: number;
+  /** Where the final acceptance stands; said once every phase is done. */
+  verification?: Verification;
 }
 /**
  * The objective at a glance, as `/obj open` and `/obj status` print it and
@@ -251,7 +261,7 @@ export interface DigestSources {
  * coverage, every phase's mark, and the open decisions.
  */
 export function renderDigest(
-  { objective, decisions, plan, proposal }: DigestSources,
+  { objective, decisions, plan, proposal, verification }: DigestSources,
   state: ObjectiveState,
   /** Live phase marks by id, in place of the recorded ones. */
   marks?: ReadonlyMap<string, string>,
@@ -276,6 +286,9 @@ export function renderDigest(
     ...phases.map(
       (p) => `  ${p.id} ${p.title} · ${marks?.get(p.id) ?? phaseMark(p)}`,
     ),
+    ...(verification && phases.length > 0 && done === phases.length
+      ? [`Final acceptance: ${verificationLine(verification)}`]
+      : []),
     ...(proposal !== undefined
       ? [
           `Proposed plan ${proposal} not approved (declined or interrupted); /obj plan plans again`,

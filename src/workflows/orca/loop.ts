@@ -46,6 +46,7 @@ import {
   validate,
   verificationSchema,
 } from "./contracts.ts";
+import { commandLine } from "./documents.ts";
 import { objectiveLines, objNotice } from "./notice.ts";
 import {
   type AdHocPhase,
@@ -59,6 +60,7 @@ import {
   type Phase,
   type ReportPhase,
   recordPhase,
+  verificationOf,
 } from "./objective.ts";
 import { objectiveBrief, objectiveSpec, phaseItem } from "./objective-spec.ts";
 import {
@@ -76,6 +78,7 @@ import {
   restoreDeliverable,
   saveDecision,
   saveReport,
+  settleFinalAcceptance,
   updatePhase,
 } from "./objective-store.ts";
 import {
@@ -231,15 +234,16 @@ export function blockedStop(
   }`;
 }
 
-/** Every phase done and no final acceptance recorded since the last phase changed. */
+/**
+ * Every phase done and no final acceptance settled since the last phase
+ * changed: one that failed and was stopped, discussed, or sent to a fix
+ * phase settles nothing, so it runs again.
+ */
 export function needsFinalAcceptance(
   plan: InstalledPlan,
-  history: readonly { type: string }[],
+  history: readonly { type: string; data: unknown }[],
 ): boolean {
-  if (!plan.phases.every((p) => p.state === "done")) return false;
-  const lastPhase = history.findLastIndex((e) => e.type === "phase");
-  const lastFinal = history.findLastIndex((e) => e.type === "final-acceptance");
-  return lastFinal < lastPhase;
+  return verificationOf(plan, history).pending;
 }
 
 /**
@@ -299,13 +303,14 @@ export function adHocRefusal(
   records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
   fields: AdHocPhase,
   residue: ReadonlySet<string>,
+  source: "loop" | "verify" = "loop",
 ): string | undefined {
   const { plan: current } = records;
   if (!current) return "No plan is installed";
   let next: InstalledPlan;
   let id: string;
   try {
-    const added = addPhase(current, fields);
+    const added = addPhase(current, fields, source);
     next = added.plan;
     id = added.phase.id;
   } catch (error) {
@@ -778,7 +783,8 @@ const phaseResultSchema = Type.Union([
 ]);
 type PhaseResult = Static<typeof phaseResultSchema>;
 
-async function dirty(exec: Exec, cwd: string): Promise<boolean> {
+/** The paths git says are changed or untracked in `cwd`, as it prints them. */
+async function changes(exec: Exec, cwd: string): Promise<string[]> {
   const result = await exec.exec(
     "git",
     ["status", "--porcelain", "--untracked-files=all"],
@@ -786,7 +792,13 @@ async function dirty(exec: Exec, cwd: string): Promise<boolean> {
   );
   if (result.code !== 0)
     throw new Error(`Cannot read the objective worktree's status at ${cwd}`);
-  return result.stdout.trim() !== "";
+  return result.stdout
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => line.slice(3));
+}
+async function dirty(exec: Exec, cwd: string): Promise<boolean> {
+  return (await changes(exec, cwd)).length > 0;
 }
 
 interface PhaseRun {
@@ -910,7 +922,7 @@ function phaseWorkflow(run: PhaseRun) {
       };
       try {
         const itemPlan =
-          phase.source === "loop"
+          phase.source !== "plan"
             ? {
                 steps: [phase.goal],
                 interfaces: [],
@@ -1054,10 +1066,6 @@ function isRulingSource(source: string): boolean {
 const checkResultsSchema = Type.Array(
   Type.Object({ id: Type.String(), ok: Type.Boolean(), detail: Type.String() }),
 );
-const finalResultSchema = Type.Object({
-  checks: checkResultsSchema,
-  assessment: verificationSchema,
-});
 /**
  * The red checks final acceptance passes over, by check id, with why: the
  * objective's baseline, and those a phase's ruling accepted for that phase,
@@ -1077,37 +1085,274 @@ function acceptedFinally(
     );
   return accepted;
 }
+
 /**
- * The loop's final acceptance once the last phase is done: every phase and
- * final check and the plan's final acceptance on the objective worktree's
- * tip, then the `verify` agent against the objective. A red check the user
- * accepted (`acceptedFinally`) is handed to the agent as accepted.
+ * What final acceptance runs on the committed tip: every phase and final
+ * check, the plan's final acceptance, and every done phase's own acceptance,
+ * since a later phase may have broken what an earlier one delivered. A fix
+ * phase's acceptance repeats the commands it restores, so only those of its
+ * commands nothing else runs are added.
  */
-function finalWorkflow(
+export function finalCommands(
+  options: Pick<RunOptions, "checks" | "finalChecks">,
+  plan: InstalledPlan,
+): Command[] {
+  const ids = new Set<string>();
+  const lines = new Set<string>();
+  const commands: Command[] = [];
+  const add = (command: Command, copy = false) => {
+    const line = commandLine(command);
+    if (ids.has(command.id) || (copy && lines.has(line))) return;
+    ids.add(command.id);
+    lines.add(line);
+    commands.push(command);
+  };
+  for (const c of options.checks) add(c);
+  for (const c of options.finalChecks) add(c);
+  const done = plan.phases.filter((p) => p.state === "done");
+  for (const p of done)
+    if (p.source !== "verify") for (const c of p.acceptance) add(c);
+  for (const c of plan.finalAcceptance) add(c);
+  for (const p of done)
+    if (p.source === "verify") for (const c of p.acceptance) add(c, true);
+  return commands;
+}
+
+/** What a failed final acceptance found. Empty lists: it passed. */
+export interface VerifyFailure {
+  /**
+   * The commands red at the tip that nothing accepted: what a done phase,
+   * the plan or the repository's checks promised. A fix phase restores them.
+   */
+  regressions: string[];
+  /**
+   * What the verifier found short of the objective that no command covers:
+   * unmet requirements and its blockers. Only the user decides on these.
+   */
+  gaps: string[];
+}
+export function verifyFailure(
+  results: readonly CheckResult[],
+  assessment: Static<typeof verificationSchema>,
+  accepted: ReadonlyMap<string, string>,
+  requirements: readonly { id: string }[],
+): VerifyFailure {
+  return {
+    regressions: results
+      .filter((c) => !c.ok && !accepted.has(c.id))
+      .map((c) => c.id),
+    gaps: [
+      ...requirements
+        .filter(
+          (r) => !assessment.coverage.some((c) => c.briefId === r.id && c.met),
+        )
+        .map((r) => `${r.id} unmet`),
+      ...assessment.blockers,
+    ],
+  };
+}
+/** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
+export function failureLine(failure: VerifyFailure): string {
+  return [
+    ...failure.regressions.map((id) => `check ${id}`),
+    ...failure.gaps,
+  ].join("; ");
+}
+
+/**
+ * The phase final acceptance comes after: the last one done, as the journal
+ * has it, else the plan's last.
+ */
+function lastDone(
+  plan: InstalledPlan,
+  history: readonly { type: string; data: unknown }[],
+): Phase {
+  const id = (
+    history.findLast(
+      (e) => e.type === "phase" && (e.data as { to: string }).to === "done",
+    )?.data as { id: string } | undefined
+  )?.id;
+  return (plan.phases.find((p) => p.id === id) ?? plan.phases.at(-1)) as Phase;
+}
+/**
+ * The one fix phase a failed final acceptance adds: it restores the
+ * regressions, no more. Its acceptance is the failing commands under the
+ * new phase's ids, and it realizes what the phases that own them did. Gaps
+ * never go in it.
+ */
+export function fixPhase(
+  plan: InstalledPlan,
+  after: string,
+  failing: readonly CheckResult[],
+  commands: readonly Command[],
+  guidance: readonly string[] = [],
+): AdHocPhase {
+  const id = nextPhaseId(plan);
+  const ids = failing.map((c) => c.id);
+  const owners = plan.phases.filter((p) =>
+    p.acceptance.some((c) => ids.includes(c.id)),
+  );
+  const flat = (value: string) => value.trim().replace(/\s+/g, " ");
+  return {
+    title: clip(`Restore ${ids.join(", ")} after ${after}`, 120),
+    goal: clip(
+      [
+        `Final acceptance on the tip after ${after} found regressions: ${ids.join(", ")} failed, which done phases, the plan or the repository's checks promise.`,
+        "Restore each of them without undoing any done phase's own acceptance.",
+        ...failing.map(
+          (c) =>
+            `${c.id}: ${clip(flat(c.detail) || "failed without output", 300)}`,
+        ),
+        ...(guidance.length
+          ? [`The verifier said: ${flat(guidance.join("; "))}`]
+          : []),
+      ].join(" "),
+      2000,
+    ),
+    acceptance: commands
+      .filter((c) => ids.includes(c.id))
+      .map((c) => ({ ...c, id: `${id}-${c.id}`.slice(0, 100) })),
+    requirements: [...new Set(owners.flatMap((p) => p.requirements))],
+    decisions: [...new Set(owners.flatMap((p) => p.decisions))],
+  };
+}
+
+const VERIFY = {
+  fix: "Fix it: add a fix phase and run it",
+  discuss: "Discuss: open a decision and stop the loop",
+  failed: "Accept it as it is (the deliverable becomes unverified)",
+  delivered: "Accept: the outcome is delivered as it stands",
+  stop: "Stop: record nothing; the next /obj loop runs final acceptance again",
+} as const;
+/**
+ * What a ruling on a failed final acceptance may choose: a fix phase when
+ * something regressed, a decision to discuss, accepting it (unverified
+ * with regressions; delivered when only gaps remain), or stopping.
+ */
+export function verifyChoices(failure: VerifyFailure): PickChoice[] {
+  return [
+    ...(failure.regressions.length
+      ? [{ label: VERIFY.fix, description: failure.regressions.join(", ") }]
+      : []),
+    { label: VERIFY.discuss },
+    { label: failure.regressions.length ? VERIFY.failed : VERIFY.delivered },
+    { label: VERIFY.stop },
+  ];
+}
+const verifyRulingSchema = Type.Object({
+  kind: Type.Union([
+    Type.Literal("fix"),
+    Type.Literal("discuss"),
+    Type.Literal("accept"),
+    Type.Literal("stop"),
+  ]),
+  /** The decision that records it; none for a stop. */
+  decision: Type.Optional(text),
+});
+type VerifyRuling = Static<typeof verifyRulingSchema>;
+/** A decision's `source` when a ruling on final acceptance after `phase` recorded it. */
+export function verifySource(phase: string): string {
+  return `final acceptance after ${phase}`;
+}
+/** Puts a failed final acceptance to the user; throws when they put it off. */
+async function askVerifyRuling(
+  ctx: ExtensionContext,
+  signal: AbortSignal,
+  after: Phase,
+  failure: VerifyFailure,
+): Promise<VerifyRuling["kind"]> {
+  const choice = await pick(ctx, {
+    title: `Final acceptance after ${after.id} failed${after.source === "verify" ? " again" : ""}`,
+    message: failureLine(failure),
+    choices: verifyChoices(failure),
+    signal,
+  });
+  signal.throwIfAborted();
+  if (choice === VERIFY.fix) return "fix";
+  if (choice === VERIFY.discuss) return "discuss";
+  if (choice === VERIFY.failed || choice === VERIFY.delivered) return "accept";
+  if (choice === VERIFY.stop) return "stop";
+  throw new Error(
+    "The ruling on final acceptance was put off; /obj loop asks again",
+  );
+}
+/**
+ * Records a ruling on a failed final acceptance as a decision: a decided
+ * one, or, to discuss it, the open decision the objective now waits on.
+ * A stop records nothing.
+ */
+export function recordVerifyRuling(
   repo: Repository,
   key: string,
-  manifest: Manifest,
-  agent: StageRunner,
-  checks: readonly RepoCheck[],
-) {
+  after: string,
+  failure: VerifyFailure,
+  kind: VerifyRuling["kind"],
+): Decision | undefined {
+  if (kind === "stop") return undefined;
+  const source = verifySource(after);
+  const failed = `Final acceptance after ${after} failed: ${failureLine(failure)}`;
+  if (kind === "discuss")
+    return saveDecision(repo, key, {
+      question: clip(`${failed}. How should the objective go on?`),
+      state: "open",
+      source,
+      options: [],
+    });
+  return saveDecision(repo, key, {
+    question: clip(failed),
+    state: "decided",
+    source,
+    options: verifyChoices(failure).map((c) => c.label),
+    decision:
+      kind === "fix"
+        ? VERIFY.fix
+        : failure.regressions.length
+          ? VERIFY.failed
+          : VERIFY.delivered,
+    why: "Ruled by the user at final acceptance",
+  });
+}
+
+const finalResultSchema = Type.Object({
+  checks: checkResultsSchema,
+  assessment: verificationSchema,
+  ruling: Type.Optional(verifyRulingSchema),
+});
+interface FinalRun {
+  repo: Repository;
+  key: string;
+  manifest: Manifest;
+  agent: StageRunner;
+  checks: readonly RepoCheck[];
+  /** The phase it comes after. */
+  after: string;
+  /** Says when a ruling waits on the user. */
+  asking(waiting: boolean): void;
+}
+/**
+ * The loop's final acceptance once the last phase is done, on the objective
+ * worktree's committed tip: `finalCommands`, then the `verify` agent against
+ * the objective and its decisions. A red check the user accepted
+ * (`acceptedFinally`) is handed to the agent as accepted. A failure is the
+ * user's to rule on, except regressions found the first time: those become
+ * a fix phase unasked, so the ruling waits for the acceptance after it.
+ */
+function finalWorkflow(run: FinalRun) {
   return defineWorkflow({
-    name: "loop-final-v1",
+    name: "loop-final-v2",
     description: "An objective's final acceptance, after its last phase",
     args: nullArgs,
     result: finalResultSchema,
     phases: [],
     async run(wf: WorkflowContext<OrcaHost>) {
-      const runtime = new Runtime(wf, manifest, agent);
+      const { repo, key, manifest } = run;
+      const runtime = new Runtime(wf, manifest, run.agent);
       const records = loadRecords(repo, key);
       const plan = records.plan;
-      if (!plan) throw new Error("No plan installed");
+      const after = plan?.phases.find((p) => p.id === run.after);
+      if (!plan || !after) throw new Error("No plan installed");
       const cwd = records.objective.worktree;
-      const seen = new Set<string>();
-      const commands: Command[] = [
-        ...manifest.options.checks,
-        ...manifest.options.finalChecks,
-        ...plan.finalAcceptance,
-      ].filter((c) => !seen.has(c.id) && Boolean(seen.add(c.id)));
+      const commands = finalCommands(manifest.options, plan);
       const results = await wf.step(
         {
           id: "final/checks",
@@ -1145,20 +1390,103 @@ function finalWorkflow(
         cwd,
         {
           spec: finalSpec(manifest.directory, () =>
-            objectiveSpec(records.objective, [], plan, checks),
+            objectiveSpec(
+              records.objective,
+              records.decisions.filter((d) => !isRulingSource(d.source)),
+              plan,
+              run.checks,
+            ),
           ),
           checks: results,
           commit: manifest.baseCommit,
-          // Only when a red check is an accepted one: a step journaled
-          // before any was accepted replays against the same input.
+          // Only when a red check is an accepted one.
           ...(waived.length ? { accepted: waived } : {}),
         },
         verificationSchema,
         { brief: true },
       );
-      return { checks: results, assessment };
+      const failure = verifyFailure(
+        results,
+        assessment,
+        accepted,
+        records.objective.requirements,
+      );
+      if (
+        !failureLine(failure) ||
+        (failure.regressions.length && after.source !== "verify")
+      )
+        return { checks: results, assessment };
+      const ruling = await wf.step(
+        {
+          id: "final/ruling",
+          version: VERSION,
+          input: Type.Unknown(),
+          output: verifyRulingSchema,
+          maxAttempts: Number.MAX_SAFE_INTEGER,
+          recovery: {
+            kind: "reconcile",
+            reconcile: async (_p, _i, previous) =>
+              previous.status === "completed"
+                ? {
+                    action: "completed",
+                    value: validate(
+                      verifyRulingSchema,
+                      previous.output,
+                      "ruling",
+                    ),
+                  }
+                : { action: "restart" },
+          },
+        },
+        { after: after.id, failure },
+        async () => {
+          run.asking(true);
+          try {
+            const kind = await askVerifyRuling(
+              wf.host.ctx,
+              wf.signal,
+              after,
+              failure,
+            );
+            const decision = recordVerifyRuling(
+              repo,
+              key,
+              after.id,
+              failure,
+              kind,
+            );
+            return { kind, ...(decision ? { decision: decision.id } : {}) };
+          } finally {
+            run.asking(false);
+          }
+        },
+      );
+      return { checks: results, assessment, ruling };
     },
   });
+}
+/**
+ * The directory the final acceptance on `tip` runs under: the latest
+ * attempt on it while that one is not concluded (interrupted, or its ruling
+ * put off), else a new one, so a stopped acceptance runs all of it again.
+ */
+function finalAttempt(repo: Repository, key: string, tip: string): string {
+  const root = path.join(loopDir(repo, key), "final");
+  const prefix = `${tip.slice(0, 12)}-`;
+  const attempt = (n: number) => path.join(root, `${prefix}${n}`);
+  const last = (fs.existsSync(root) ? fs.readdirSync(root) : [])
+    .filter(
+      (name) =>
+        name.startsWith(prefix) &&
+        /^[1-9][0-9]*$/.test(name.slice(prefix.length)),
+    )
+    .map((name) => Number(name.slice(prefix.length)))
+    .sort((a, b) => a - b)
+    .at(-1);
+  if (last === undefined) return attempt(1);
+  return events(attempt(last)).some((e) => e.type === "final-concluded")
+    ? attempt(last + 1)
+    : attempt(last);
 }
 
 /**
@@ -1336,9 +1664,7 @@ export class LoopExecutor {
     if (this.active.has(key))
       throw new Error("A loop is already running for this objective here");
     let records = loadRecords(repo, key);
-    const finalPending = () =>
-      records.plan !== undefined &&
-      needsFinalAcceptance(records.plan, journalEvents(repo, key));
+    const finalPending = () => records.verification.pending;
     // `until` may name the ad-hoc phase about to be added.
     const adHocId =
       options.adHoc && records.plan ? nextPhaseId(records.plan) : undefined;
@@ -1497,80 +1823,166 @@ export class LoopExecutor {
     const agent = this.deps.agent ?? stageRunner(ctx);
     const done: string[] = [];
 
-    const finalAcceptance = async (): Promise<string> => {
+    /**
+     * Runs final acceptance on the committed tip and settles what it finds:
+     * a pass, or a failure the user accepted, is recorded; regressions
+     * become a fix phase (`added`) for this loop to run before it verifies
+     * again; anything else records nothing, so the next loop runs it again.
+     */
+    const finalAcceptance = async (): Promise<{
+      reason: string;
+      level?: NoticeLevel;
+      added?: Phase;
+    }> => {
+      current = undefined;
+      const changed = await changes(pi, cwd);
+      if (changed.length)
+        return {
+          reason: `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj loop runs it`,
+          level: "warning",
+        };
       const latest = loadRecords(repo, key);
+      const plan = latest.plan as InstalledPlan;
       const tip = (
         await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
       ).stdout.trim();
-      const directory = path.join(
-        loopDir(repo, key),
-        "final",
-        tip.slice(0, 12),
-      );
+      const after = lastDone(plan, journalEvents(repo, key));
+      const directory = finalAttempt(repo, key, tip);
       const manifest =
         readManifest(directory) ??
         createAttempt(latest, repo, directory, runOptions, tip);
-      current = undefined;
       handle = runAttempt(
         pi,
         ctx,
         manifest,
-        finalWorkflow(repo, key, manifest, agent, checks),
+        finalWorkflow({
+          repo,
+          key,
+          manifest,
+          agent,
+          checks,
+          after: after.id,
+          asking: (value) => {
+            asking = value;
+          },
+        }),
       );
       const result = (await handle.wait()) as WorkflowResult<
         Static<typeof finalResultSchema>
       >;
       await handle.drain();
+      handle = undefined;
+      if (result.status === "aborted")
+        return {
+          reason:
+            "Stopped during final acceptance; the next /obj loop runs it again",
+        };
       if (result.status !== "completed")
-        return result.status === "aborted"
-          ? "Stopped during final acceptance; the next /obj loop runs it again"
-          : `Final acceptance failed to run: ${result.error}`;
-      const { checks: results, assessment } = result.value;
-      const accepted = acceptedFinally(latest);
-      const failed = results
-        .filter((c) => !c.ok && !accepted.has(c.id))
-        .map((c) => c.id);
-      const unmet = latest.objective.requirements
-        .filter(
-          (r) => !assessment.coverage.some((c) => c.briefId === r.id && c.met),
-        )
-        .map((r) => r.id);
-      const passed =
-        !failed.length && !unmet.length && !assessment.blockers.length;
-      journal(repo, key, "final-acceptance", { commit: tip, passed });
-      if (!passed) {
-        const last = (latest.plan?.phases ?? []).at(-1);
-        const why = `final acceptance failed: ${[
-          ...failed.map((id) => `check ${id}`),
-          ...unmet.map((id) => `${id} unmet`),
-          ...assessment.blockers,
-        ].join("; ")}`;
-        const report = loadReport(repo, key);
-        saveReport(repo, key, {
-          ...report,
-          deliverable: degrade(report.deliverable, {
-            state: "unverified",
-            phase: last?.id ?? "P1",
-            commit: tip,
-            why,
-            // A later final acceptance checks all of it again.
-            restorable: true,
-          }),
-        });
+        return {
+          reason: `Final acceptance stopped: ${result.error}. Nothing is recorded; the next /obj loop resumes it`,
+          level: "error",
+        };
+      // Concluded last: an attempt interrupted before this is settled again.
+      const conclude = (outcome: string) =>
+        event(directory, "final-concluded", { outcome });
+      const { checks: results, assessment, ruling } = result.value;
+      const failure = verifyFailure(
+        results,
+        assessment,
+        acceptedFinally(latest),
+        latest.objective.requirements,
+      );
+      const why = failureLine(failure);
+      const passed = (reason: string) => {
+        settleFinalAcceptance(repo, key, tip, true);
+        // Passing restores a deliverable lowered only by what it re-checks.
+        const state = restoreDeliverable(repo, key, tip).deliverable.state;
+        conclude("passed");
         objNotice(
           pi,
-          `Final acceptance failed · ${objective.branch}\n${why}`,
+          `Final acceptance passed · ${objective.branch} is ${state}`,
+          "success",
+        );
+        return { reason };
+      };
+      if (!why)
+        return passed("Every phase is done and final acceptance passed");
+      const kind = ruling?.kind ?? "fix";
+      if (kind === "fix") {
+        const fields = fixPhase(
+          plan,
+          after.id,
+          results.filter((c) => failure.regressions.includes(c.id)),
+          finalCommands(manifest.options, plan),
+          assessment.blockers,
+        );
+        const refusal = adHocRefusal(
+          loadRecords(repo, key),
+          fields,
+          new Set(),
+          "verify",
+        );
+        if (refusal) {
+          conclude("refused");
+          return {
+            reason: `Final acceptance failed: ${why}. Its fix phase does not validate, and nothing is recorded:\n${refusal}`,
+            level: "warning",
+          };
+        }
+        const added = addAdHocPhase(repo, key, fields, "verify");
+        conclude("fix");
+        objNotice(
+          pi,
+          `Final acceptance failed · ${objective.branch}\n${why}\nFix phase ${added.id} added: ${added.title}`,
           "warning",
         );
-        return `Every phase is done; ${why}`;
+        return {
+          added,
+          reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj loop runs it, then final acceptance again`,
+          level: "warning",
+        };
       }
-      // Passing restores a deliverable lowered only by what it re-checks.
+      if (kind === "discuss") {
+        conclude("discuss");
+        return {
+          reason: `Final acceptance failed: ${why}. ${ruling?.decision} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
+          level: "warning",
+        };
+      }
+      if (kind === "stop") {
+        conclude("stopped");
+        return {
+          reason: `Final acceptance failed: ${why}. Nothing is recorded; the next /obj loop runs it again`,
+          level: "warning",
+        };
+      }
+      // Accepted with only gaps left, the user judges the outcome delivered.
+      if (!failure.regressions.length)
+        return passed(
+          `Every phase is done; final acceptance was accepted as delivered with ${why}`,
+        );
+      const report = loadReport(repo, key);
+      saveReport(repo, key, {
+        ...report,
+        deliverable: degrade(report.deliverable, {
+          state: "unverified",
+          phase: after.id,
+          commit: tip,
+          why: `final acceptance failed: ${why}`,
+          // A later final acceptance checks all of it again.
+          restorable: true,
+        }),
+      });
+      settleFinalAcceptance(repo, key, tip, false);
+      conclude("accepted");
       objNotice(
         pi,
-        `Final acceptance passed · ${objective.branch} is ${restoreDeliverable(repo, key, tip).deliverable.state}`,
-        "success",
+        `Final acceptance failed · ${objective.branch}\n${why}\nAccepted as it is: the deliverable is unverified`,
+        "warning",
       );
-      return "Every phase is done and final acceptance passed";
+      return {
+        reason: `Every phase is done; final acceptance failed and was accepted as it is: ${why}`,
+      };
     };
 
     const body = async (): Promise<LoopOutcome> => {
@@ -1586,11 +1998,19 @@ export class LoopExecutor {
           const plan = records.plan as InstalledPlan;
           const phase = nextPhase(plan);
           if (!phase) {
-            if (needsFinalAcceptance(plan, journalEvents(repo, key)))
-              reason = await finalAcceptance();
-            else
+            if (!records.verification.pending) {
               reason =
                 blockedStop(plan, records.decisions) ?? "Every phase is done";
+              break;
+            }
+            const final = await finalAcceptance();
+            // Its fix phase runs in this pass, and acceptance again after it.
+            if (final.added && !stopping) {
+              phases.push(final.added.id);
+              continue;
+            }
+            reason = final.reason;
+            level = final.level ?? "info";
             break;
           }
           current = phase.id;
@@ -1681,10 +2101,14 @@ export class LoopExecutor {
             "success",
           );
           if (until === phase.id || stopping === "after") {
-            const rest = loadRecords(repo, key).plan as InstalledPlan;
-            reason = needsFinalAcceptance(rest, journalEvents(repo, key))
-              ? await finalAcceptance()
-              : `Stopped after ${phase.id}${until === phase.id ? " (--until)" : ""}`;
+            const stopped = `Stopped after ${phase.id}${until === phase.id ? " (--until)" : ""}`;
+            if (loadRecords(repo, key).verification.pending) {
+              const final = await finalAcceptance();
+              reason = final.added
+                ? `${stopped}. ${final.reason}`
+                : final.reason;
+              level = final.level ?? "info";
+            } else reason = stopped;
             break;
           }
         }

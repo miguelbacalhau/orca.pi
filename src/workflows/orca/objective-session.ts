@@ -307,6 +307,7 @@ const STATE_ORDER: ObjectiveState[] = [
   "planning",
   "discussing",
   "ready",
+  "verify",
   "idle",
   "landed",
 ];

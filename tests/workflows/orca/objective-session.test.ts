@@ -23,6 +23,7 @@ import {
   provisioningOutcome,
   saveDecision,
   saveProposal,
+  settleFinalAcceptance,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -299,6 +300,13 @@ describe("derived state", () => {
     });
     updatePhase(f.repo, objective.key, "P1", { state: "done", commit });
     expect(await mergedIntoTrunk(exec, f.repo, objective)).toBe(false);
+    // No final acceptance covers P1 yet, and the digest says what runs it.
+    const pending = await objectiveDigest(exec, f.repo, objective.key);
+    expect(pending.state).toBe("verify");
+    expect(pending.digest).toContain(
+      "Final acceptance: pending; /obj loop runs it",
+    );
+    settleFinalAcceptance(f.repo, objective.key, commit, true);
     expect((await objectiveDigest(exec, f.repo, objective.key)).state).toBe(
       "idle",
     );

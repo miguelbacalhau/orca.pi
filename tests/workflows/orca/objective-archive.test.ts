@@ -166,8 +166,9 @@ describe("archiving an objective", () => {
       git(f.bare.main, "rev-parse", "--verify", "refs/orca/archive/ship-it"),
     ).toThrow();
     expect(journalEvents(f.repo, f.key).at(-1)?.type).toBe("restored");
+    // Every phase is done and no final acceptance was settled.
     expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
-      "idle",
+      "verify",
     );
     // Opening adds the worktree back on the branch, once.
     expect(
