@@ -419,8 +419,14 @@ export function repairPrompt(
 ): string {
   const { item } = context;
   const where = scope === "phase" ? "" : " in the owned files";
+  // A critical or high finding cannot be accepted away: it blocks until
+  // fixed, so the repair must see it whatever the reviewer marked it.
   const findings = (context.review?.findings ?? []).filter(
-    (f) => f.disposition === "open" && fixLocation(f) === "local-code",
+    (f) =>
+      fixLocation(f) === "local-code" &&
+      (f.disposition === "open" ||
+        (f.disposition === "accepted" &&
+          (f.severity === "critical" || f.severity === "high"))),
   );
   const ordered = (rulings.ordered ?? []).filter((d) =>
     findings.some((f) => f.id === d.finding),

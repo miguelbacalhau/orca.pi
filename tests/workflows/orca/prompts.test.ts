@@ -207,9 +207,14 @@ describe("repair prompt", () => {
           finding,
           { ...finding, id: "F2", severity: "low", disposition: "accepted" },
           { ...finding, id: "F3", severity: "medium" },
+          // Accepted, but a high finding still blocks: the repair sees it.
+          { ...finding, id: "F4", disposition: "accepted" },
+          { ...finding, id: "F5", disposition: "fixed" },
         ],
       },
     });
+    expect(prompt).toContain("- F4 (high, accepted) at a.txt:1");
+    expect(prompt).not.toContain("F5 (");
     expect(prompt).toContain("# Repair work item W1: Create a");
     expect(prompt).toContain("staged against parent commit parent-commit");
     expect(prompt).toContain("Owned files: a.txt.");
