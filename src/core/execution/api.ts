@@ -25,7 +25,8 @@
  * and whose owner is gone (another boot, no such PID, or a PID with a
  * different start time) is stale: its owner died long enough ago that its
  * children are gone too, so the next acquirer takes it over and
- * `Ownership.reclaimed` names the previous owner. A live owner on this host
+ * `Ownership.reclaimed` names the previous owner (unless a racing acquirer
+ * installs first, after the reclaim). A live owner on this host
  * is never taken over, whatever its beat says, and nothing is killed on the
  * strength of a recorded PID. A held lock, or one an older build left without
  * `owner.json`, throws `OwnershipUnavailable`; `takeOverLegacy` moves the

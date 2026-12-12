@@ -378,7 +378,9 @@ const ATTEMPTS = 4;
  * Takes the lock at `directory`, a directory holding `owner.json`, and
  * beats it until release. A stale lock (its beat is `STALE_MS` old and its
  * owner is gone) is taken over without asking, and `reclaimed` names the
- * previous owner. A held or legacy lock throws `OwnershipUnavailable`. A
+ * previous owner. When acquirers race, the one that takes the lock may not
+ * be the one that moved the stale lock aside, and then no acquisition names
+ * it. A held or legacy lock throws `OwnershipUnavailable`. A
  * live owner on this host is never taken over, whatever its beat says, and
  * nothing is killed on the strength of a recorded pid. Local filesystems
  * only; these locks coordinate cooperative Orca callers, not arbitrary

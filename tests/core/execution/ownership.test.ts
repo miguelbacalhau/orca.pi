@@ -238,8 +238,10 @@ describe("across processes", () => {
     expect(
       results.filter((result) => result === "OwnershipUnavailable"),
     ).toHaveLength(2);
+    // The winner may have found the lock free after a loser moved the stale
+    // one aside, and then names no previous owner.
     const [, winner, reclaimed] = winners[0].split(" ");
-    expect(reclaimed).toBe(token);
+    expect(["undefined", token]).toContain(reclaimed);
     expect(probeOwnership(dir).owner?.token).toBe(winner);
     expect(
       fs.readdirSync(path.dirname(dir)).filter((name) => name !== "start"),
