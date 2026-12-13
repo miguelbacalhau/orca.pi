@@ -76,7 +76,7 @@ A core module is one of two kinds:
   and calls. These are the modal substrate (`modal`) and four leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `state`, `workflow`,
-  `execution`, `scheduler`, `integration`, `provision`, `subagents`, `notice`, `theme`,
+  `execution`, `provision`, `subagents`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
 
@@ -111,7 +111,7 @@ stub; extend it whenever a wiring line is added.
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `plan`, `loop`, `run`,
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `plan`, `loop`,
 `stop`, `status`, `archive`); no verb belongs to both. The conversation tools work on the loaded
 objective and are named `obj_*`. Where things live:
 
@@ -124,28 +124,21 @@ objective and are named `obj_*`. Where things live:
   `conversation.md`, the instructions every context message carries; it names only tools that
   `index.ts` registers.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
-- Executors: `loop.ts` (in the objective worktree) and `objective-run.ts` (the run controller,
-  `controller.ts`, over a frozen `run-snapshot.ts`), both through `pipeline.ts` with the spec
-  `objective-spec.ts` builds. One executor at a time per objective, under its executor lock.
-  The loop ends on final acceptance: its regressions become a fix phase (`source: "verify"`),
-  and only a pass or a failure the user accepted is journaled (`final-acceptance`); until then
-  the derived state is `verify` and the next loop runs it again.
-- Delivery and surfaces: `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
-  `status.ts`, `notice.ts`; the `o` view is the obj mode, `src/modes/obj/`.
-- Repository setup: `doctor.ts` and `checks.ts` own `.orca/setup` and `.orca/checks.json`.
-
-Runs from before objectives (no `objective` in their manifest) are read-only: listed, opened,
-archived, never started or resumed. Recorded schemas keep the fields only they wrote (a brief's
-`doubtRule` and `checkpoint`, the options' `setup` and `cleanup`, the `resolution-*` events) as
-optional or readable, and nothing writes them. A loop attempt whose `contract.json` has no
-`asks` began before its implementer and repair answered with a status (`needs_input`,
-`infeasible`): it replays under `legacyChangeSchema` and `legacyRepairSchema`, whose `blockers`
-are still a stop point. One whose `contract.json` has no `stall` began under the repair-round
-limit: it keeps the `dispute`, `check` and `limit` stops and its re-reviewed polish round, so
-its journaled rulings replay; an attempt since is braked by the stall rule
-(`ReviewPolicy.stall`). Ambiguity resolves to the smaller scope
-(`smallerScope` in `agents/instructions.ts`); there is no setting for it. Tests build legacy
-runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orca/fixture.ts`).
+- Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
+  `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review
+  and commit cycle in `pipeline.ts`. Keep checkpoints bound to their inputs and the staged tree.
+  Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
+  incompatible active attempt before writing. Retired run directories are outside this workflow.
+- Planning can install a plan alone or launch one approved build. Bind approval to the plan,
+  tip, checks, requirements and decisions. Loading or reporting never grants execution.
+- `decisions.ts` binds a check question to its session, objective, step and candidate. The
+  `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
+  its effect. No conversation decision grants a waiver or permission to publish.
+- Final acceptance covers the whole delivery. Use `verdict` from `objective.ts` across surfaces
+  and recheck the previewed tip through the session GitHub provider before ready publication.
+- Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
+  `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
+  `checks.ts`. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
 
 ## Rules
 
@@ -160,7 +153,7 @@ runs with `legacyRun` and objective runs with `runFixture` (`tests/workflows/orc
   rule 5), never only at import scope. A store may instead hold a deliberately non-durable
   pointer to durable facts, which its owner resets in `session_start`; Orca's loaded objective
   is the example. Whoever changes what a read model mirrors calls its owner's refresh
-  afterwards, in-process: an Orca loop or run never outlives the session instance that started
+  afterwards, in-process: an Orca loop never outlives the session instance that started
   it, so the closure it calls is always live.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the

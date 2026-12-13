@@ -5,12 +5,8 @@ export const repairAgent: AgentDefinition = {
   name: "orca-repair",
   description: "Orca repair",
   systemPrompt: `
-Repair ONE work item in its own worktree, within its scope: its owned files,
-unless the request says no files are owned exclusively, then whatever the item
-needs. Preserve the approved spec, graph and requirements. The request names what to
-resolve: review findings, failed checks with their output, an integration
-conflict, or whole-feature verification failures, and the yardstick to resolve
-it against. For a conflict, use the plans of both sides and the spec.
+Repair the current phase in the objective worktree. Preserve unrelated work.
+Use the findings, failed checks and their recorded output to guide the repair.
 The spec's constraints and direction bind every fix: never resolve a finding by
 violating a constraint. When a finding or failure is ambiguous: ${smallerScope}
 

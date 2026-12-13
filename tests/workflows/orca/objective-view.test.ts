@@ -126,10 +126,10 @@ describe("phase row marks", () => {
     );
     const run = phase(1, {
       state: "active",
-      executor: { kind: "run", run: "20261106-120000-two-files-R1" },
+      executor: { kind: "loop" },
     });
     expect(phaseRowMark(run, { stage: "implement", round: 2 })).toBe(
-      "● implement · review r2 · run R1",
+      "● implement · review r2 · loop",
     );
     const loop = phase(1, { state: "active", executor: { kind: "loop" } });
     expect(phaseRowMark(loop, { stage: "review", round: 2 })).toBe(
@@ -169,10 +169,9 @@ describe("objective view", () => {
         state: "active",
         branch: "feature/two-files",
         base: "main (aaaaaaa)",
-        deliverable: "verified",
+        deliverable: "running",
         planned: true,
         open: [],
-        runs: [],
         executor: {
           kind: "loop",
           label: "loop",
@@ -252,13 +251,8 @@ describe("objective view", () => {
       path.join(loopDir(repo, key), "P1", "1", "agents"),
       path.join(loopDir(repo, key), "P1", "2", "agents"),
       path.join(loopDir(repo, key), "final", "abc", "agents"),
-      path.join(repo.storage, "runs", `${key}-R1`, "agents"),
     ];
     for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
-    // Another objective's run is not this one's.
-    fs.mkdirSync(path.join(repo.storage, "runs", `${key}x-R1`, "agents"), {
-      recursive: true,
-    });
     expect(spendDirs(repo, key).sort()).toEqual([...dirs].sort());
   });
 });

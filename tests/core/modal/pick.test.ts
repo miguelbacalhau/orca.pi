@@ -106,6 +106,16 @@ const choices = [
 ];
 
 describe("pick mode", () => {
+  it("does not accept an arriving question with the draft's Enter", async () => {
+    const h = setup();
+    h.send("i", "d");
+    const result = pick(h.ctx, { title: "Unexpected question", choices });
+    h.send(ENTER);
+    expect(h.editor.render(80).join("\n")).toContain("PICK");
+    h.send(TAB, ENTER);
+    await expect(result).resolves.toBe("Decline");
+    expect(h.editor.getText()).toBe("d");
+  });
   it("holds the input with the question, shows the choices, and returns to the mode it left", async () => {
     const h = setup();
     h.send("i", "d", "r", "a", "f", "t");

@@ -26,14 +26,10 @@ import {
   createObjMode,
   type ObjModeHost,
   type OrcaPanel,
-  type RunState,
   readPanel,
   readTail,
 } from "../../../src/modes/obj/mode.ts";
-import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
-import type { Manifest } from "../../../src/workflows/orca/api.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
-import { fixture, retainBaseWorktree } from "../../workflows/orca/fixture.ts";
 import {
   agent,
   agents,
@@ -42,25 +38,7 @@ import {
   objectiveList,
   objectivePanel,
   panel,
-  RUN_ID,
-  runList,
-  state,
 } from "./fixture.ts";
-
-/** The run this session has selected, when a test picks one. */
-const selected = vi.hoisted(() => ({
-  manifest: undefined as Manifest | undefined,
-}));
-
-vi.mock("../../../src/workflows/orca/api.ts", async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import("../../../src/workflows/orca/api.ts")>();
-  return {
-    ...original,
-    activeRun: (repo: Parameters<typeof original.activeRun>[0]) =>
-      selected.manifest ?? original.activeRun(repo),
-  };
-});
 
 const theme = {
   fg: (_: string, text: string) => text,
@@ -198,13 +176,6 @@ function setup(initial: OrcaPanel = panel()) {
     "line one",
     "line two",
   ]);
-  const listeners = new Set<(states: RunState[]) => void>();
-  const subscribe = vi.fn((listener: (states: RunState[]) => void) => {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  });
   const objectiveListeners = new Set<() => void>();
   const subscribeObjectives = vi.fn((listener: () => void) => {
     objectiveListeners.add(listener);
@@ -225,7 +196,6 @@ function setup(initial: OrcaPanel = panel()) {
     readPanel,
     listAgents,
     readTail,
-    subscribe,
     ...liveHost,
   };
   const def = createObjMode(() => host);
@@ -246,9 +216,6 @@ function setup(initial: OrcaPanel = panel()) {
     def.onEnter?.(mode);
     await flush();
   };
-  const publish = (states: RunState[]) => {
-    for (const listener of listeners) listener(states);
-  };
   const signal = () => {
     for (const listener of objectiveListeners) listener();
   };
@@ -258,16 +225,15 @@ function setup(initial: OrcaPanel = panel()) {
     send,
     render,
     enter,
-    publish,
     signal,
-    listeners,
+    listeners: objectiveListeners,
     objectiveListeners,
     subscribeObjectives,
     dispatch,
     readPanel,
     listAgents,
     readTail,
-    subscribe,
+    subscribe: subscribeObjectives,
     notify,
     live,
     replaceHost: () => {
@@ -276,14 +242,13 @@ function setup(initial: OrcaPanel = panel()) {
         readPanel,
         listAgents,
         readTail,
-        subscribe,
         ...liveHost,
       };
     },
   };
 }
-const implementFile = `/r/.orca/pi/runs/${RUN_ID}/agents/20260901-100000-implement-abc123.txt`;
-const planFile = `/r/.orca/pi/runs/${RUN_ID}/agents/20260901-095000-plan-def456.txt`;
+const implementFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.txt`;
+const planFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-095000-plan-def456.txt`;
 
 beforeEach(() => {
   delete (globalThis as Record<symbol, unknown>)[
@@ -302,7 +267,7 @@ describe("obj mode cursor and screens", () => {
     await t.enter();
     const drawn = t.render();
     expect(drawn).toContain("Two files");
-    expect(drawn).toContain("Work items");
+    expect(drawn).toContain("Phases");
     expect(drawn).toContain("Agents");
     expect(drawn).toContain("running    3m12s");
     expect(drawn).not.toContain("›");
@@ -327,18 +292,18 @@ describe("obj mode cursor and screens", () => {
     t.send("\x1b[B");
     expect(t.render()).toContain("› implement");
     t.send("i");
-    expect(t.render()).toContain("› W1");
+    expect(t.render()).toContain("› P1");
     expect(t.render()).not.toContain("› implement");
     t.send("j");
-    expect(t.render()).toContain("› W2");
+    expect(t.render()).toContain("› P2");
     t.send("k");
-    expect(t.render()).toContain("› W1");
+    expect(t.render()).toContain("› P1");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
     // The agent selection was kept behind the items focus; i returns to W1.
     t.send("i");
-    expect(t.render()).toContain("› W1");
+    expect(t.render()).toContain("› P1");
   });
 
   it("opens the transcript on Enter and pops it on Escape", async () => {
@@ -349,7 +314,7 @@ describe("obj mode cursor and screens", () => {
     expect(t.def.screens.depth).toBe(2);
     expect(t.render()).toContain("Transcript · implement");
     expect(t.render()).toContain("loading…");
-    expect(t.render()).not.toContain("Work items");
+    expect(t.render()).not.toContain("Phases");
     await flush();
     expect(t.render()).toContain("line one");
     // The tail is read as tall as the last frame, 40 rows here.
@@ -464,24 +429,6 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).toContain("line one");
   });
 
-  it("opens the events on e and pops them on Escape", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("e");
-    expect(t.def.screens.depth).toBe(2);
-    expect(t.render()).toContain("Events");
-    expect(t.render()).toContain("W1/implement in w1");
-    expect(t.render()).not.toContain("Agents");
-    expect(t.def.onEscape?.(t.mode)).toBe(true);
-    expect(t.render()).toContain("Agents");
-    expect(t.render()).not.toContain("Events");
-    // Without a run there are no events to open.
-    const list = setup(runList());
-    await list.enter();
-    list.send("e");
-    expect(list.def.screens.depth).toBe(1);
-  });
-
   it("starts every visit on the overview, whatever was open", async () => {
     const t = setup();
     await t.enter();
@@ -536,24 +483,6 @@ describe("actions", () => {
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
-  it("opens the highlighted legacy run on Enter in the empty state", async () => {
-    const t = setup(runList());
-    await t.enter();
-    t.send("j");
-    t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
-      "/obj open other-run-0000000000ab",
-    );
-    expect(t.mode.switchTo).toHaveBeenCalledWith("normal");
-    const empty = setup({ runs: [] });
-    await empty.enter();
-    expect(empty.render()).toContain("(no objectives · ");
-    empty.send("j");
-    empty.send("\r");
-    expect(empty.render()).not.toContain("›");
-    expect(empty.dispatch).not.toHaveBeenCalled();
-  });
-
   it("opens the objective picker with l and the config with c anywhere, and archives with a only on a run or objective", async () => {
     const t = setup();
     await t.enter();
@@ -566,7 +495,7 @@ describe("actions", () => {
     t.send("c");
     expect(t.dispatch).toHaveBeenLastCalledWith("/orca config");
     expect(t.mode.switchTo).toHaveBeenCalledTimes(3);
-    const list = setup(runList());
+    const list = setup(objectiveList());
     await list.enter();
     list.send("a");
     expect(list.dispatch).not.toHaveBeenCalled();
@@ -625,7 +554,7 @@ describe("usage", () => {
     }
     await t.enter();
     const drawn = t.render();
-    expect(drawn).toContain("usage ↑140 ↓0 $0.75");
+    expect(drawn).toContain("spend ↑140 ↓0 $0.75");
     expect(drawn).not.toContain("unreported");
     expect(drawn).toContain("↑40 ↓0 $0.25");
     expect(drawn).toContain("↑100 ↓0 $0.50");
@@ -633,27 +562,6 @@ describe("usage", () => {
 });
 
 describe("live updates", () => {
-  it("follows the run's publishes and reads again when one omits it", async () => {
-    const t = setup();
-    await t.enter();
-    t.listAgents.mockClear();
-    t.publish([state({ phase: "Verification" })]);
-    expect(t.render()).toContain("running  ·  verify");
-    expect(t.listAgents).toHaveBeenCalledExactlyOnceWith(
-      `/r/.orca/pi/runs/${RUN_ID}/agents`,
-    );
-    t.publish([state({ id: "other-run-0000000000ab", phase: "Setup" })]);
-    // One read at a time, however many publishes omit the run.
-    t.publish([]);
-    expect(t.readPanel).toHaveBeenCalledTimes(2);
-    await flush();
-    expect(t.render()).toContain("running  ·  implement");
-    expect(t.render()).not.toContain("·  setup");
-    t.publish([state({ status: "owned-or-uncertain" })]);
-    expect(t.render()).toContain("stale      3m12s");
-    expect(t.render()).toContain("unobserved");
-  });
-
   it("clears a vanished agent selection and pops its transcript", async () => {
     const t = setup();
     await t.enter();
@@ -661,8 +569,9 @@ describe("live updates", () => {
     t.send("\r");
     await flush();
     expect(t.render()).toContain("Transcript");
-    t.listAgents.mockReturnValue([]);
-    t.publish([state()]);
+    t.readPanel.mockResolvedValue(panel({ agents: [] }));
+    t.signal();
+    await flush();
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
     expect(t.render()).toContain("(no agents yet)");
@@ -677,12 +586,14 @@ describe("live updates", () => {
     t.send("\r");
     await flush();
     expect(t.readTail).toHaveBeenCalledTimes(1);
-    t.publish([state()]);
-    t.publish([state()]);
+    t.signal();
+    t.signal();
+    await flush();
     expect(t.readTail).toHaveBeenCalledTimes(2);
     await flush();
     t.def.onEscape?.(t.mode);
-    t.publish([state()]);
+    t.signal();
+    await flush();
     expect(t.readTail).toHaveBeenCalledTimes(2);
   });
 
@@ -691,11 +602,17 @@ describe("live updates", () => {
     await t.enter();
     t.send("i");
     t.send("j");
-    expect(t.render()).toContain("› W2");
-    t.publish([state({ items: [state().items[0] as RunState["items"][0]] })]);
+    expect(t.render()).toContain("› P2");
+    t.readPanel.mockResolvedValue(
+      objectivePanel({
+        phases: objectivePanel().objective?.view.phases.slice(0, 1),
+      }),
+    );
+    t.signal();
+    await flush();
     expect(t.render()).not.toContain("›");
     t.send("i");
-    expect(t.render()).toContain("› W1");
+    expect(t.render()).toContain("› P1");
   });
 
   it("r reads again and replaces the subscription", async () => {
@@ -713,63 +630,6 @@ describe("live updates", () => {
 });
 
 describe("empty state and lifecycle", () => {
-  it("lists the runs with the cursor on the first, wrapping with j/k", async () => {
-    const t = setup(runList());
-    await t.enter();
-    expect(t.render()).toContain("Orca objectives");
-    expect(t.render()).toContain("Legacy runs");
-    expect(t.render()).toContain("› Two files");
-    t.send("j");
-    expect(t.render()).toContain("› Other run");
-    t.send("j");
-    expect(t.render()).toContain("› Two files");
-    t.send("k");
-    expect(t.render()).toContain("› Other run");
-    expect(t.subscribe).toHaveBeenCalledOnce();
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
-    // Neither items nor events exist without a run: the keys do nothing.
-    t.send("i");
-    t.send("e");
-    expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("› Other run");
-  });
-
-  it("refreshes the list on a publish while no run is selected, and routes a broken row", async () => {
-    const t = setup(runList());
-    await t.enter();
-    t.send("j");
-    const broken = {
-      value: "bad-run-0000000000ab",
-      label: "✕ Bad run",
-      description: "Corrupt or unreadable artifact · owned; not dismissable",
-    };
-    t.readPanel.mockResolvedValue({ runs: [...runList().runs, broken] });
-    t.publish([]);
-    await flush();
-    expect(t.render()).toContain("✕ Bad run");
-    expect(t.render()).toContain("owned; not dismissable");
-    // The cursor stays on its row.
-    expect(t.render()).toContain("› Other run");
-    t.send("j");
-    t.send("\r");
-    expect(t.dispatch).toHaveBeenCalledWith("/obj open bad-run-0000000000ab");
-  });
-
-  it("drops back to the list when the selected run leaves a publish", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("j");
-    t.send("\r");
-    await flush();
-    expect(t.render()).toContain("Transcript");
-    t.readPanel.mockResolvedValue(runList());
-    t.publish([state({ id: "other-run-0000000000ab" })]);
-    await flush();
-    expect(t.def.screens.depth).toBe(1);
-    expect(t.render()).toContain("Orca objectives");
-    expect(t.render()).toContain("› Two files");
-  });
-
   it("reports a current failure and leaves the mode", async () => {
     const t = setup();
     t.readPanel.mockRejectedValue(new Error("boom"));
@@ -780,7 +640,7 @@ describe("empty state and lifecycle", () => {
   });
 
   it("offers the conversion in a conventional checkout", async () => {
-    const convertible = setup({ runs: [], convertible: true });
+    const convertible = setup({ convertible: true });
     await convertible.enter();
     expect(convertible.dispatch).toHaveBeenCalledExactlyOnceWith(
       "/worktree init",
@@ -828,9 +688,9 @@ describe("empty state and lifecycle", () => {
     const before = t.render();
     t.def.reset();
     t.replaceHost();
-    t.publish([state({ phase: "Verification" })]);
+    t.signal();
     expect(t.render()).toBe("loading…");
-    expect(before).toContain("running  ·  implement");
+    expect(before).toContain("executor loop running");
   });
 });
 
@@ -843,6 +703,9 @@ describe("objectives", () => {
     t.send("j");
     expect(t.render()).toContain("› P2");
     t.send("\r");
+    expect(t.render()).toContain("P2 · Create b");
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    expect(t.render()).toContain("› P2");
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
@@ -884,22 +747,16 @@ describe("objectives", () => {
     expect(t.objectiveListeners.size).toBe(0);
   });
 
-  it("lists the objectives and legacy runs: Enter opens an objective or a legacy run", async () => {
+  it("lists the objectives and opens one with Enter", async () => {
     const t = setup(objectiveList());
     await t.enter();
     expect(t.render()).toContain("› Two files  feature/two-files");
     t.send("\r");
     expect(t.dispatch).toHaveBeenLastCalledWith(`/obj open ${OBJECTIVE_KEY}`);
     await t.enter();
-    t.send("j");
-    t.send("j");
-    expect(t.render()).toContain("› Two files run");
-    t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(`/obj open ${RUN_ID}`);
-    await t.enter();
     // Nothing to archive from the list.
     t.send("a");
-    expect(t.dispatch).toHaveBeenCalledTimes(2);
+    expect(t.dispatch).toHaveBeenCalledTimes(1);
     // The list follows the objectives signal too.
     t.readPanel.mockResolvedValue(objectivePanel());
     t.signal();
@@ -936,24 +793,6 @@ describe("readTail", () => {
   });
 });
 
-describe("readPanel with a selected run", () => {
-  it("resolves a run worktree created since the session last read the layout", async () => {
-    const f = await fixture();
-    try {
-      // The session filled its read model before the run created anything.
-      await refreshWorktrees(f.pi, f.bare.main);
-      const cwd = retainBaseWorktree(f);
-      selected.manifest = f.manifest;
-      const panel = await readPanel(f.pi, f.ctx);
-      expect(panel.run?.worktreeProblem).toBeUndefined();
-      expect(panel.run?.worktree).toBe(cwd);
-    } finally {
-      selected.manifest = undefined;
-      f.bare.cleanup();
-    }
-  }, 30000);
-});
-
 describe("readPanel outside the layout", () => {
   const pi = exec as unknown as ExtensionAPI;
   const ctxFor = (cwd: string) => ({ cwd }) as ExtensionContext;
@@ -962,7 +801,6 @@ describe("readPanel outside the layout", () => {
     const repo = createConventionalRepo();
     try {
       expect(await readPanel(pi, ctxFor(repo.root))).toEqual({
-        runs: [],
         convertible: true,
       });
     } finally {

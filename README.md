@@ -13,8 +13,8 @@ orca.pi is a Pi package that turns Pi into a worktree-first workbench. It replac
 with a modal one. Worktrees and GitHub pull requests become commands and full-screen views. A
 screen shows every subagent's transcript as it streams. And it brings **Orca**, a workflow that
 takes a feature from a one-line idea to a reviewed, committed branch. Orca discusses the idea
-with you and plans it as phases. It then builds each phase in a worktree of its own, reviews it
-independently, and repairs it until it is clean.
+with you and plans it as phases. It builds them in the objective worktree, checks the staged
+changes and gets an independent review.
 
 ```text
 /worktree init [<url> [<path>]]   # adopt the bare-repo layout (once per repository)
@@ -22,7 +22,6 @@ independently, and repairs it until it is clean.
 /obj new <idea>                   # research the idea, then discuss it with you
 /obj plan                         # propose a reviewed phase plan for you to approve
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
-/obj run [P<n>…]                  # build pending phases in parallel, each in its own worktree
 /obj status | stop | archive      # inspect, stop, or retire the loaded objective
 /pr create                        # open a pull request drafted from the objective's report
 ```
@@ -73,10 +72,9 @@ TypeScript directly.
    throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, researches the code, and starts the discussion.
-5. **Plan.** Answer the questions, then say go (or run `/obj plan`). Approve the reviewed plan
-   in the dialog.
-6. **Build.** `/obj loop` builds phase after phase in the objective worktree. `/obj run` builds
-   independent phases in parallel. Press `o` to watch.
+5. **Plan and build.** Say go or run `/obj plan`. Review the proposal and choose **Approve
+   and build** to start immediately, or **Save plan** and run `/obj loop` later.
+6. **Watch.** Press `o` for progress, open decisions and agent transcripts.
 7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
    its report. Merge it yourself, then `/obj archive`.
 
@@ -184,8 +182,8 @@ The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a 
 the session name gives way first, then the cost, then the token totals. The share stays with
 the model.
 
-While this session executes an Orca loop or run, the footer also shows a short indicator in its
-status color: `⠋ orca P3/6 review`, `⠋ orca run 2/4`, `! orca needs input`, or
+While this session executes an Orca loop, the footer also shows a short indicator in its
+status color: `⠋ orca P3/6 review`, `! orca needs input`, or
 `■ orca stopping`.
 
 ### Chat lines that say who spoke
@@ -193,7 +191,7 @@ status color: `⠋ orca P3/6 review`, `⠋ orca run 2/4`, `! orca needs input`, 
 What a mode leaves in the chat starts with a solid chip in that mode's color:
 
 - `OBJECTIVE` on an objective's context lines and its tool calls, a plan put to you or
-  installed, a phase done or blocked, a run's end, and an archive.
+  installed, a phase done or blocked, a loop's end, and an archive.
 - `ORCA` on the repository's setup: the doctor's report and what came of it, and a lock taken
   over.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
@@ -215,14 +213,11 @@ is the **objective**:
 - a worktree `orca-<slug>` beside yours
 - records that track the work as it goes: outcome, decisions, phases, report
 
-Research, the discussion and the phase plan happen once per objective. Two executors then build
-the plan, every child agent in a worktree of its own.
-
 Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
 - `/obj` creates, opens, plans, builds, inspects and archives objectives: `new`, `open`, `plan`,
-  `loop`, `run`, `stop`, `status`, `archive`.
+  `loop`, `stop`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -251,7 +246,6 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - One objective is loaded per session. Loading sets a pointer, not a claim, and `/new`,
     `/resume`, `/fork`, `/reload`, or a switch elsewhere clears it.
   - Loading never authorizes planning or execution.
-  - Given a legacy run's id, it opens that run read-only (see [Legacy runs](#legacy-runs)).
 - `/obj plan`, or saying go in the discussion, runs the planning gate.
   - The planner explores a read-only snapshot of the objective branch and writes the whole
     plan. Each phase is sized as one reviewable commit and is independent where possible.
@@ -263,137 +257,16 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - A plan that fails validation goes back to the planner once.
   - The plan review checks the plan against the objective, its decisions and the code. Critical
     or high findings get one revision, which is final.
-  - You then approve the rendered plan, with the review's findings, in a dialog. Approving
-    installs it (`plan.json`, rendered as `phases.md`). Declining keeps the proposal, and the
-    objective lists as `planning` until you plan again. Approval is never automatic.
-  - Replanning copies done and active phases unchanged. It rewrites a blocked phase as pending
-    once its decision is decided, and never drops a phase whose work may remain.
-  - It refuses while a decision is open, a phase is active, or an executor holds the objective.
-- `/obj loop [--until P<n>] [<instructions>]` builds the pending phases one after another in
-  file order, inside the objective worktree. Each phase is one commit directly on
-  `feature/<slug>`.
-  - A phase has no round cap: it is repaired and reviewed again until a review no longer
-    blocks. The stall rule is the brake. From the second review on, one that still blocks is
-    yours to rule on when
-    - a blocking finding an earlier repair was handed is back (findings match by their ID,
-      which the reviewer keeps for a finding that persists),
-    - it blocks on more findings than the review before, or
-    - it is the fifth review or a later one.
-
-    Otherwise the phase moves on to the next repair unasked: new blocking findings, no more
-    than before, are progress. Continuing is one round at a time.
-  - Checks still red after a repair that already had failing checks to fix are yours to rule
-    on too, whether or not the tree changed.
-  - Medium and low findings ride along with the blocking ones. A review that no longer blocks
-    and leaves some open earns one minor pass: a repair fixes or declines them, and no review
-    follows it. The controller runs the checks on the result and commits it, so those edits
-    go unreviewed; the report lists the findings. Checks the pass broke are repaired the same
-    way, and a commit a hook refuses is reviewed again.
-  - Where a phase stops, you rule in a pick. The choices:
-    - one more repair round
-    - decline the finding with a reason, which settles it: it never gates again, no repair is
-      handed it, and the reviews that follow are told it is closed
-    - accept a failing check as known red at the base, for the whole objective. It is offered
-      when the repair reports that the check fails the same way without the phase's change. The
-      check goes into the objective's baseline (`B1`, `B2`, …) with what in it is red and your
-      reason, no later phase is asked about it, and the deliverable stays verified.
-    - carry on with the failing checks red, for this phase only. The deliverable is unverified
-      until a final acceptance passes.
-    - commit anyway, which makes the deliverable unverified for good. It is not offered where
-      only a check fails again: carrying on commits the same reviewed tree.
-    - block: an open decision is written, the phase is `blocked`, and the loop stops
-  - A blocked phase stops the whole loop. While one is blocked, `/obj loop` starts no phase,
-    not even one independent of it, and adds no ad-hoc phase: it refuses, naming the phase and
-    the decision it waits on. Decide it in the discussion, then `/obj plan` rewrites the phase
-    as pending. Only a phase the loop left `active` still resumes.
-  - An accepted check stops gating at once: the round commits its reviewed tree when nothing
-    else blocks it. The review is told what was accepted and raises anything else the check's
-    output shows as a finding; a repair is told to leave it red.
-  - A repair may decline a medium or low finding, and that decline stands: no later review of
-    the phase raises it again. Its decline of a critical or high finding is a dispute, and
-    yours to rule on right after that repair, before the next review:
-    - decline it, which settles it as above; left without a reason of your own, the decline
-      carries the repair's
-    - fix it, with your reason: a repair gets the finding again at once with that reason, a
-      review follows, and no repair's decline of that finding counts again
-    - block
-  - Every repair is told which findings you settled, so it does not undo one, and which you
-    sent back.
-  - Every ruling is recorded as a decision with its source (`P3 round 2 (stall)`).
-  - An implementer or a repair cannot ask you anything directly, so its answer carries a
-    status:
-    - `needs_input`, with questions only you can answer, such as two readings of the phase
-      that ship different behavior. Each is put to you in a pick: answer it in a line, or
-      decide later, which writes it as an open decision, blocks the phase on it, and stops the
-      loop. Once all are answered, the same stage runs again with your answers, over the work
-      tree as it was left. Each answer is a decided decision (`P3 (implementer question)`,
-      `P3 (repair question)`): the reviews and repairs that follow in the phase are told it,
-      and later phases are built under it.
-    - `infeasible`: the phase cannot be built as planned. You are not asked: an open decision
-      is written that says why (`P3 (infeasible)`), the phase is `blocked` on it, and the loop
-      stops. Nothing unbuilt is reviewed.
-  - A commit that does not stand goes back into the rounds; the loop never bypasses a hook.
-    - A commit hook that fails reaches a repair as a failed check with its output, and a fresh
-      review follows before the next commit.
-    - A hook that rewrote files and let the commit through gets that commit undone with every
-      change kept. The rewritten tree is checked and reviewed as it stands, so a hook that only
-      reformats converges on the next commit.
-    - A second refused commit is yours to rule on: continue or block, never commit anyway.
-  - A phase that changed nothing never passes review and is never committed or marked done: a
-    phase's commit is never its base.
-    - No reviewer is asked. The controller records one critical finding itself, that the loop
-      produced no reviewable change, and a repair gets it like any other.
-    - Where the tree is still the base's after that repair, it is yours to rule on: one more
-      repair round, or block. There is nothing to decline and
-      nothing to commit, also when the phase's work was already done by an earlier one: block
-      it and decide what becomes of the phase.
-  - It stops after `--until`'s phase, when a phase blocks, when no phase is left, or when you
-    stop it. Once the last phase is done, it runs final acceptance on the committed tip; a
-    worktree with uncommitted changes is refused, and nothing runs.
-    - Regressions are the commands a done phase, the plan or the checks promise that fail at
-      the tip. The first time, the loop adds one fix phase for them without asking (marked
-      `fix, from final acceptance` in `phases.md`), runs it like any phase, and runs final
-      acceptance again.
-    - A failure after a fix phase, or one with only gaps (a requirement the verifier finds
-      unmet, or its blockers), is yours to rule on:
-      - fix it (regressions only): another fix phase, then final acceptance again
-      - discuss: an open decision is written and the loop stops
-      - accept: with regressions the deliverable becomes unverified until a later final
-        acceptance passes; with only gaps you judge the outcome delivered, and it passes
-      - stop: nothing is recorded
-    - Until a final acceptance passes or you accept one, the objective is `verify`, and the
-      next `/obj loop` runs it again. The ruling is recorded as a decision with its source
-      (`final acceptance after P4`).
-  - With instructions, the conversation first writes one ad-hoc phase (title, goal, 1–3
-    acceptance commands). The phase is validated against the plan and runs first, without the
-    planner.
-  - An interrupted phase stays `active` and resumes from its last completed step. If an
-    interrupted implementation left the tree dirty, the loop revalidates that work rather than
-    redoing it.
-- `/obj run [P<n>…]` builds in parallel, by dependency, every pending phase that can run, or
-  only the named ones. A named phase's dependencies must be done or named too. It starts after
-  one Yes/No naming the phases, the concurrency and the models.
-  - It freezes its inputs when it starts: the objective, the decisions the phases cite, the
-    plan's interfaces and final acceptance, the phases, and `.orca/checks.json` with its digest.
-    Editing any of them never changes a running run.
-  - It cuts the integration branch `feature/<slug>-R<n>` from `feature/<slug>`. Each phase is
-    built in its own worktree `orca-<slug>-P<n>` on `feature/<slug>-P<n>`. The objective
-    worktree stays idle and must be clean when the run starts.
-  - Nobody rules mid-run. A phase can't finish when its planner fails again after its replan,
-    or when its review ends where the loop would ask you. Such a phase becomes `blocked` on a
-    new open decision once independent work is done.
-  - When the run drains, `feature/<slug>` is fast-forwarded from inside the objective worktree
-    and provisioned again. Delivered phases are `done` with their merge commit, and the rest
-    are `pending` again. The run's worktrees and branches are removed. Partial success lands
-    what was delivered.
-  - A run interrupted with the session leaves its phases `active`, and the next `/obj run`
-    resumes and drains it.
-- `/obj stop` asks how to stop the loaded objective's loop or run:
-  - now
-  - at the next checkpoint: a loop's phase stays active, and the next `/obj loop` resumes it
-  - after the work in flight: the loop's current phase commits, and a run starts no new phase
-
-  A run drains either way. In chat, "stop after P4" is the loop's `--until`.
+  - **Approve and build** records approval and starts one loop against the reviewed branch
+    tip, plan, requirements, decisions and checks. **Save plan** installs the plan without
+    starting a build. **Request changes** records feedback. **Later** keeps the proposal.
+    Reopening an unchanged proposal reuses its review. Chat alone cannot approve a plan.
+  - Replanning retains completed work. Planning waits for open decisions and active phases.
+- `/obj loop [--until P<n>] [<instructions>]` builds one phase at a time in the objective
+  worktree. Give instructions to add a small ad hoc phase. Use `--until` to stop after a
+  specific phase. Run the loop again to resume it.
+- `/obj stop` offers immediate cancellation, stopping at a checkpoint or finishing the
+  current phase. A stopped loop never restarts by itself.
 - `/obj status` prints the loaded objective's digest: its state, each phase's live row, open
   decisions and the executor, without a model turn.
 - `/obj archive` lands or sets aside the loaded objective and unloads it. It first asks a
@@ -402,8 +275,7 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
-  - It refuses while a loop, run or planning pass holds the objective, while an interrupted
-    run's phases are active, and from inside the objective worktree.
+  - It refuses while a loop or planning pass holds the objective and from inside the objective worktree.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
@@ -415,12 +287,10 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - It offers the doctor's deep pass, so a repository set up through it has both `.orca/setup`
     and `.orca/checks.json`.
 
-  `/orca doctor` does the same diagnosis at any later time. It first offers to take over any
-  lock an older Orca build left. See
+  `/orca doctor` repeats the diagnosis. See
   [Worktree provisioning and checks](#worktree-provisioning-and-checks).
-- `/orca config` opens a tabbed menu; `tab` switches tabs.
-  - General sets the default worktree, whose branch new objectives start from. It is the same
-    setting as `/worktree default`.
+- `/orca config` opens the configuration menu.
+  - General sets the default worktree, the same setting as `/worktree default`.
   - Models is a grid of model and thinking level per row: `←→` pick the column and `space`
     cycles. You can also set it with
     `/orca config <row>|all|default <provider/id> [<thinking>]`, which prints the resulting
@@ -432,14 +302,12 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   |---|---|
   | `research` | objective research |
   | `spec` | the objective planner |
-  | `reconcile` | plan review, and a run's wave reconciliation |
-  | `plan` | a phase's planner |
-  | `implement`, `review`, `repair` | both executors |
+  | `reconcile` | plan review |
+  | `implement`, `review`, `repair` | phase work |
   | `verify` | final acceptance |
   | `doctor` | the setup agent |
 
-  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. A loop attempt
-  or a run pins the models it started with.
+  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. A loop attempt pins the models it started with.
 
 ### Objective states
 
@@ -458,8 +326,7 @@ holds:
 | `verify` | every phase is done and no final acceptance was settled since the last one: `/obj loop` runs it |
 | `idle` | every phase is done and its final acceptance passed or was accepted |
 
-One executor runs at a time. While a loop or run holds an objective, its phases are `active`,
-and `/obj loop`, `/obj run` and `/obj plan` are refused for it.
+Only one loop can hold an objective. Wait for it or use `/obj stop` before planning again.
 
 ### The conversation
 
@@ -473,9 +340,9 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_investigate` | runs a read-only research or audit agent at the branch tip |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | runs the planning gate (`/obj plan`) |
+| `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
 | `obj_loop` | starts or resumes the loop (`/obj loop`) |
-| `obj_run` | `start` (or resume) a run, or report its `status` (`/obj run`) |
-| `obj_stop` | stops the running loop or run (`/obj stop`) |
+| `obj_stop` | stops the running loop (`/obj stop`) |
 
 The conversation starts planning or execution only when you say go. It never approves a plan in
 chat, and never runs `/pr create` or `/obj archive`.
@@ -490,124 +357,56 @@ that ship different behavior, is put to you as the stage's question instead.
 
 ### How a phase is built
 
-Both executors run the same pipeline for each phase:
+The implementer starts from the approved goal, interfaces, files, decisions and acceptance
+commands. Orca stages the candidate before checking it. Each phase gets the repository's
+phase checks, its own acceptance commands and independent review. Repairs get the failing
+evidence. Stalled reviews and unresolved issues can require a ruling. A block records an
+open decision and stops the loop. After deciding it, resume with `/obj loop`. The implementer
+gets the answer and existing edits. Changes to the contract require `/obj plan`.
 
-1. The phase's planner plans against the code that already holds the phase's dependencies. An
-   ad-hoc phase skips this step.
-2. The implementer writes the change.
-3. The controller runs the phase's acceptance commands, plus every `phase` check of
-   `.orca/checks.json`, on the staged tree.
-4. An independent reviewer judges the diff. It checks it against the phase's requirements, the
-   plan's interfaces, and the binding outcome, constraints and direction. It sees the check
-   results only as evidence.
-5. Repair rounds follow, each reviewed again: at most two in a run, where an item that still
-   blocks then stops; as many as it takes in the loop, where the stall rule asks you instead
-   (see `/obj loop`).
-6. The commit holds exactly the reviewed tree. In the loop, a commit that a hook refuses or
-   rewrites goes back to repair and review; a run's item stops on it instead. A loop phase
-   whose tree is its base's is never reviewed clean or committed; a run's item commits it.
+An attempt has at most five review rounds. When a check fails again after a repair, the
+conversation can request a further repair within that limit or ask you for a ruling. A pending
+choice survives in the attempt journal. If the conversation was interrupted, resume the loop
+and ask the conversation to read `obj_context`. Only you can authorize an exception.
+A phase can reuse the previous objective commit if its checks and acceptance all pass.
+A commit hook that rewrites the candidate requires fresh
+review and checks. Hooks stay enabled.
 
-The controller owns the gates:
+When a check appears to be red at the base, Orca runs it in a separate checkout at the
+recorded base and compares the evidence. A baseline entry in `baseline.json` only excuses
+a matching failure. A new failure or missing proof still gates the phase. Allowing a red
+check for one phase leaves final acceptance responsible for it.
 
-- Only critical or high findings and failing checks block. A failing check reaches repair with
-  its output. In the loop, a check you accepted at a ruling no longer blocks.
-- A repair may decline a finding with its reason, which a run's next review weighs. In the
-  loop a repair's decline of a medium or low finding stands, and no later review raises it
-  again; its decline of a critical or high finding is put to you. A finding you decline at a
-  loop's ruling is settled instead.
-- The reviewer hunts for real defects and says what triggers each. A reachable but rare path
-  is at most medium unless it loses data or opens a security hole, and a review that finds
-  nothing blocking is a legitimate result: severity is never inflated to have found
-  something.
-- A blocking finding whose fix belongs in the plan or in another phase stops the phase rather
-  than spend a repair round.
-- The phase also stops rather than spend its remaining rounds on the same evidence. That
-  happens when a repair leaves the tree unchanged and the review repeats a blocking finding, or
-  when a check fails again.
-- Open medium or low findings get one repair round of their own. Whatever survives is
-  reported. A run reviews that round again; in the loop no review follows it.
+Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
+final acceptance and all completed phases, including ad hoc and fix phases. The verifier
+reviews the result against the objective and decisions. A regression can lead to a fix phase.
+Accepting gaps leaves a visible exception. Read the report in
+`.orca/pi/objectives/<key>/report.md` before delivery.
 
-In a run, phases are planned in readiness waves:
-
-- A wave is planned once everything it depends on is in the integration branch.
-- A wave of two or more phases has its plans reconciled. A conflict gets one replan, and a
-  conflict that survives travels with the phase into its review.
-- At most the run's concurrency of phases work at once.
-- Publication into the integration branch is serialized and verified. A candidate merge is
-  checked in a detached worktree, and only a clean, unoccupied target is updated.
-
-Final acceptance runs only when the executor leaves every phase done. It runs the `verify` row,
-every `final` check, and the plan's final acceptance. A failure never discards the deliverable.
-A run's failure makes it unverified. The loop's final acceptance also runs every phase check
-and every done phase's own acceptance again, since a later phase may have broken an earlier
-one, and gives the verifier the decided decisions. It passes over a red check in the
-objective's baseline or accepted for a phase, and tells the verifier which. Its failure becomes
-a fix phase or your ruling (see `/obj loop`), and makes the deliverable unverified only when
-you accept it with regressions. When it passes, it restores a deliverable that was unverified
-only for such a check or for an earlier failed final acceptance.
-
-### Report and delivery
-
-Each objective keeps `report.md`. It is rewritten when a phase is done or blocked and when a run
-drains. It gives:
-
-- the deliverable `feature/<slug>`, marked `verified` or `unverified — P3 (<sha>) <why>`. The
-  mark goes down after a commit anyway, a check carried red through a phase, or a failed final
-  acceptance (a run's, or a loop's you accepted). Only a passing loop final acceptance brings
-  it back, and never after a commit anyway; a restored mark keeps what it was unverified for.
-- once every phase is done, the final acceptance: `pending`, `passed on <sha>`, or `failed on
-  <sha>, accepted as it is`
-- the baseline, when it has entries: each check accepted as known red at the base, with what
-  in it is red, your reason and the ruling that accepted it
-- per phase: the executor (`loop` or `run R<n>`), commit, decisions, review rounds, repairs,
-  declines, unresolved findings, checks and usage
-- what is blocked, and on which decision
-- the follow-ups `F1`, `F2`, …: open medium or low findings, and findings whose fix belongs
-  outside the phase. Each is numbered once and never reused. A decision that cites `F<n>` takes
-  it off the list.
-
-`/pr create` on an objective's branch drafts from the objective's outcome, its decided decisions
-and `report.md`. It refuses while a phase is pending, active or blocked, or when no plan is
-installed. Merging and `/obj archive` stay yours.
-
-### Storage
-
-Everything lives under `<root>/.orca/pi/`. The JSON records are validated on every read. The
-Markdown is rendered from them on every write and is for reading only:
-
-```text
-.orca/pi/objectives/<YYYYMMDD-HHMMSS>-<slug>/
-├── objective.json   decisions.json   plan.json   report.json   journal.jsonl
-├── objective.md     decisions.md     phases.md   report.md
-├── plan/            proposed-<n>.json and review-<n>.json, one per planning pass
-├── research.json    investigations/<n>.json
-└── loop/            the loop's per-phase attempts (P<n>/<k>/) and final acceptance (final/<tip>-<k>/)
-.orca/pi/runs/<objective key>-R<n>/   a run's manifest, frozen snapshot, journal and report
-```
-
-The agents of a run or a loop attempt keep their transcripts and usage sidecars under its own
-`agents/`. The objective's spend in the `o` view adds all of them up.
+On an objective branch, `/pr create` and `/pr ready` preview the title, body, verdict and
+commit. Ready publication requires a pass at that tip. When verification is pending or
+stale, you can start final acceptance first. Check the preview again if the branch moves.
 
 ### The `o` view
 
 The obj mode: a screen in place of the chat. With an objective loaded, it shows the objective
 live:
 
-- a header: title, state, branch, spend, deliverable, executor, runs
-- one row per phase: `✓ done <sha>`, `● implement · review r2 · run R1`, `◌ pending`,
+- a header: title, state, branch, spend, deliverable, executor
+- one row per phase: `✓ done <sha>`, `● implement · review r2`, `◌ pending`,
   `✕ blocked on D7`
 - the open decisions
-- the agents of the running (or interrupted) loop or run
+- the agents of the running (or interrupted) loop
 
 The view never moves the session. It stays where Pi was opened, the agents run in the
 objective's worktrees, and `/worktree switch` is the way into one. With no objective loaded, the
-view lists the objectives grouped by state, with archived ones counted, then the legacy runs.
+view lists the objectives grouped by state, with archived ones counted.
 
 | Key | Action |
 |---|---|
 | `i` | Focus the phases |
 | `j` / `k` | Move the agent cursor |
-| `enter` | Open the agent's transcript; in the list, open the objective or run (`/obj open`) |
+| `enter` | Inspect phase evidence and diff, open the selected agent transcript or load the selected objective |
 | `l` / `a` / `c` | Send `/obj open`, `/obj archive`, `/orca config` |
 | `esc` | Pop back, then leave |
 
@@ -617,35 +416,27 @@ has finished shows the tail of its `.txt`. Spend is in the agents pane's `↑in 
 The footer says what an objective's executor in this session is doing:
 
 - `⠋ orca P3/6 review` for a loop
-- `⠋ orca run 2/4` for a run
 - `⠋ orca final acceptance`
 - `! orca needs input` while a ruling waits
 - `■ orca stopping` once asked to stop
 
-The chat gets an `OBJECTIVE` line for each phase done or blocked, each fast-forward of the
-objective branch by a run, and each installed plan.
-
-### Prerequisites and safety
-
-- The bare layout.
-- `/obj loop` and `/obj run` refuse without a valid `.orca/checks.json` holding at least one
-  `phase` check; run `/orca doctor` to create it. `/obj new` and the discussion work without
-  it.
-- Prefer dependency and output directories outside the tree. A check that changes tracked files
-  or leaves visible untracked files fails.
-- Do not check out `feature/<slug>-R<n>` or a phase's branch elsewhere while a run builds them.
-- Each stage runs a fresh Pi child with pinned models and a restricted tool set. That is not an
-  operating-system sandbox.
 
 ### Stopping and recovery
 
-An executor lives in the Pi session. While a loop or run executes, these are refused with a
-notice naming the objective: switching worktree or session, forking, `/new`, and `/resume`.
-Wait for the executor, or stop it with `/obj stop`.
+`/obj loop` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor` to
+derive checks. Each agent runs in its own Pi process with restricted tools. These tools do
+not provide an operating-system sandbox.
 
-Reloading or quitting cannot be refused. A loop stops at once, and a run stops without
-draining. Both leave their phases `active`, and the next `/obj loop` or `/obj run` resumes them
-from their checkpoints.
+Agent stages and phase and final checks get two attempts for execution errors. A red result
+goes to assessment. If execution fails twice, fix the outage and explicitly resume with
+`/obj loop` to grant that step two more attempts. The attempt journal tracks this allowance.
+Reopening the objective alone grants nothing. Finish interrupted attempts from an older
+contract with the build that created them before upgrading.
+
+Checks receive a separate `ORCA_OUTPUT_DIR` under the attempt's evidence directory. Keep
+reports there or use ignored caches. A changed HEAD, index, tracked file or visible untracked
+file invalidates the candidate. Inspect the named paths and preserve any work elsewhere,
+restore the checked state, then run `/obj loop`. Final acceptance also requires a clean tree.
 
 The executor holds the objective's lock and touches it every two seconds. If Pi dies abruptly:
 
@@ -655,9 +446,6 @@ The executor holds the objective's lock and touches it every two seconds. If Pi 
   next start takes the lock over.
 - A journal line the crash cut short is ignored. The next write moves its bytes to a
   `*.torn-<time>` file beside the journal.
-
-A run that stopped on an inconsistency it could not reconcile keeps its phases active. The
-reason is in its journal.
 
 ### Worktree provisioning and checks
 
@@ -678,19 +466,13 @@ approved script and one secrets tree serve both tools:
     `integrate`).
   - It must be idempotent and cheap when warm, and safe with several copies running at once.
   - It must be free of servers, watchers, fixed ports, shared-database migrations, and prompts.
-  - It must leave tracked files byte-identical and `git status` clean: no lockfile rewrites,
-    only ignored outputs.
 
-After every `worktree add`, secrets are placed first and the script runs second. That covers
-`/worktree add` and `/worktree init`, an objective's worktree, every phase worktree, and each
-integration candidate. Research, planning and investigation snapshots get the script but no
-secrets, and a phase's review runs with its secret links stripped.
+After worktree creation, provisioning places secrets and runs the script. Snapshots used
+for planning and research get setup without secrets. Provisioning warnings appear in the
+next agent's prompt.
 
-Provisioning is advisory. A failure is a warning, a `provision` event in the run's journal, and
-a `Provisioning:` line in the next agent's prompt; it never fails a phase. Research reports a
-readiness line saying whether the script and `.orca/checks.json` are current. It warns, and
-points at `/orca doctor`, when either is absent, hand-written, invalid, or drifted from the
-sources it was derived from.
+Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor`
+when setup or checks drift from their sources.
 
 `/orca doctor` is the repository's setup agent:
 
@@ -719,23 +501,6 @@ sources the checks came from fingerprinted under `provenance`.
   approve both files, or either one on its own.
 
 A phase still carries its own acceptance commands.
-
-### Legacy runs
-
-Legacy runs are the runs launched before objectives existed. They started with an interview, a
-brief and a launch dialog, which `/obj new` has replaced.
-
-- They stay under `<root>/.orca/pi/runs/` and are listed in the `o` view under "Legacy runs".
-  They can be read and archived, but are never resumed. Drain or finish an in-flight run before
-  upgrading.
-- `/obj open <run id>` (or `enter` on its row) shows one read-only: its header, work items,
-  agents and transcripts. `e` shows its recent events.
-- `/obj archive` then hides it, after a Yes/No, and keeps its reports, journals and worktrees.
-- A run whose records cannot be read is a `✕` row naming the reason. Remove its directory to
-  drop it.
-- `/pr create` on a legacy run's branch still drafts from its report.
-- Their states read as before: `⠋ running`, `! needs input`, `? unobserved`, `■ interrupted`,
-  `■ cancelling`, `✓ done`, `✕ blocked`, `✕ failed`.
 
 ## Theme
 
@@ -788,7 +553,7 @@ pick the change up. [`demo/README.md`](demo/README.md) lists the demo harnesses,
 Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, picker, menu,
-  layout, command, state, theme, workflow, execution, scheduler, integration, provision, and
+  layout, command, state, theme, workflow, execution, provision, and
   notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub

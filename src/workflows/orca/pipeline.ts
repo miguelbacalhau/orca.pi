@@ -1,21 +1,11 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { type Static, type TSchema, Type } from "typebox";
 import { ManualRecovery } from "../../core/execution/api.ts";
-import {
-  fileIntegrationStore,
-  type IntegrationCheck,
-  type IntegrationOptions,
-  type IntegrationReceipt,
-  type IntegrationRecord,
-  type IntegrationResult,
-  integrate,
-} from "../../core/integration/api.ts";
+import { commitIndex } from "../../core/worktree/api.ts";
 import {
   type AcceptedCheck,
   acceptedCheckSchema,
   type Command,
-  changeSchema,
+  type changeSchema,
   type Decline,
   declineSchema,
   type Finding,
@@ -24,8 +14,6 @@ import {
   phaseReview,
   type Review,
   recordedReviewSchema,
-  repairSchema,
-  repeatedFindings,
   reviewBlocks,
   reviewEscalations,
   reviewOpen,
@@ -35,7 +23,6 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
-import type { PlannedItem } from "./planning.ts";
 import {
   agentCheck,
   type CheckResult,
@@ -43,127 +30,11 @@ import {
   phaseReviewPrompt,
   type RepairContext,
   type ReviewContext,
-  repairPrompt,
-  reviewPrompt,
   type SettledFinding,
   type StageAnswer,
 } from "./prompts.ts";
 import type { Runtime } from "./runtime.ts";
-import { digest, event, events, readJson, writeJson } from "./store.ts";
-
-export interface Delivery {
-  item: string;
-  source: string;
-  receipt: IntegrationReceipt;
-}
-export class PublicationQueue {
-  private tail: Promise<unknown> = Promise.resolve();
-  run<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(run);
-    this.tail = next.catch(() => {});
-    return next;
-  }
-}
-
-/** Join independently owned integration children to the enclosing workflow's drain.
- * This survives first-terminal-wins cancellation, which can otherwise hide a later
- * nested drain failure behind an already-settled `aborted` workflow result. */
-async function ownedIntegration(
-  runtime: Runtime,
-  options: IntegrationOptions,
-): Promise<IntegrationResult> {
-  const controller = new AbortController();
-  let resolveDrain: () => void = () => {};
-  let rejectDrain: (error: unknown) => void = () => {};
-  const drained = new Promise<void>((resolve, reject) => {
-    resolveDrain = resolve;
-    rejectDrain = reject;
-  });
-  void drained.catch(() => {});
-  let confirmed = false;
-  try {
-    runtime.wf.scope.registerChild({
-      kill: () => controller.abort(),
-      drain: () => drained,
-    });
-    const result = await integrate({
-      ...options,
-      signal: AbortSignal.any([runtime.wf.signal, controller.signal]),
-      onDrained: () => {
-        confirmed = true;
-        resolveDrain();
-      },
-    });
-    if (!confirmed)
-      rejectDrain(
-        new ManualRecovery(
-          `Integration ${options.operationId} has unresolved ownership`,
-        ),
-      );
-    return result;
-  } catch (error) {
-    if (!confirmed) rejectDrain(error);
-    throw error;
-  }
-}
-export function integrationChecks(runtime: Runtime): IntegrationCheck[] {
-  return runtime.manifest.options.checks.map((command) => ({
-    id: command.id,
-    version: VERSION,
-    input: {
-      command,
-      environment: runtime.manifest.options.environmentPolicy,
-    },
-    async run(ctx) {
-      // A check leaves the tree clean itself (`.orca/checks.json` proves it
-      // so); integrate() additionally verifies HEAD, index, tracked bytes
-      // and untracked files.
-      const evidence = await runtime.commands(
-        { exec: ctx.exec },
-        ctx.cwd,
-        [command],
-        `integration-${path.basename(ctx.cwd)}-${command.id}`,
-      );
-      return {
-        ok: evidence.every((e) => e.ok),
-        detail: JSON.stringify(evidence),
-      };
-    },
-  }));
-}
-
-/**
- * Stages the checkout's changes and returns the staged tree. With `files`,
- * a change outside them is out of contract; without, every change is
- * staged (a loop's phases own no files exclusively).
- */
-async function stageOwned(
-  runtime: Runtime,
-  cwd: string,
-  files: readonly string[] | undefined,
-): Promise<{ tree: string; bytes: string }> {
-  const git = runtime.git;
-  const changed = (await git.run(["diff", "HEAD", "--name-only", "-z"], cwd))
-    .split("\0")
-    .filter(Boolean);
-  const untracked = (
-    await git.run(["ls-files", "--others", "--exclude-standard", "-z"], cwd)
-  )
-    .split("\0")
-    .filter(Boolean);
-  for (const file of [...changed, ...untracked])
-    if (files && !files.includes(file))
-      throw new Error(`Out-of-contract file ${file}; retained at ${cwd}`);
-  // Every change is in contract by now, so stage them all. Naming the paths
-  // would fail on a deletion staged by an earlier round: the path is then in
-  // neither the index nor the work tree, and `git add` refuses it.
-  if (changed.length || untracked.length)
-    await git.run(["add", "--all", "--", ":/"], cwd);
-  return {
-    tree: await git.run(["write-tree"], cwd),
-    bytes: await git.trackedDigest(cwd),
-  };
-}
+import { event, events } from "./store.ts";
 
 /**
  * Why a loop phase's commit did not stand, with HEAD back at the parent and
@@ -205,10 +76,9 @@ async function commitReviewed(
   tree: string,
   bytes: string,
   message: string,
-  attempt?: number,
+  attempt: number,
 ): Promise<string | Refusal> {
   const git = runtime.git;
-  const lenient = attempt !== undefined;
   const changed = async (): Promise<Refusal> => ({
     refused: "changed",
     detail: clipped(
@@ -221,8 +91,14 @@ async function commitReviewed(
     ),
   });
   /** Whether the commit at HEAD is not the reviewed tree, or left changes behind. */
-  const differs = async (actual: string): Promise<boolean> =>
-    (await git.tree(actual)) !== tree || !(await git.clean(cwd));
+  const differs = async (actual: string): Promise<boolean> => {
+    if ((await git.tree(actual)) !== tree) return true;
+    if (!(await git.clean(cwd)))
+      throw new ManualRecovery(
+        "The reviewed commit is intact but the checkout changed. Inspect git status and restore a clean tree before /obj loop.",
+      );
+    return false;
+  };
   /** Takes back a commit that is not the reviewed tree; its changes stay staged. */
   const undo = async (): Promise<Refusal> => {
     await git.run(["reset", "--soft", parent], cwd);
@@ -233,11 +109,9 @@ async function commitReviewed(
       id: attempt ? `${key}/commit/retry-${attempt}` : `${key}/commit`,
       version: VERSION,
       input: Type.Unknown(),
-      output: lenient
-        ? Type.Union([Type.String(), refusalSchema])
-        : Type.String(),
+      output: Type.Union([Type.String(), refusalSchema]),
       metadata: Type.Unknown(),
-      maxAttempts: lenient ? Number.MAX_SAFE_INTEGER : 2,
+      maxAttempts: Number.MAX_SAFE_INTEGER,
       recovery: {
         kind: "reconcile",
         reconcile: async (_p, _input, previous) => {
@@ -253,15 +127,7 @@ async function commitReviewed(
           if (actual === parent) return { action: "restart" };
           const firstParent = await git.run(["rev-parse", `${actual}^`]);
           if (firstParent !== parent || (await differs(actual))) {
-            // An interrupted loop commit a hook changed is undone like a
-            // finished one; this also frees a phase an earlier version left
-            // for manual recovery.
-            if (
-              lenient &&
-              firstParent === parent &&
-              previous.status !== "completed"
-            )
-              return { action: "completed", value: await undo() };
+            // A mismatched commit discovered after an interruption could belong to the user.
             return {
               action: "manual",
               reason: `Commit content/parent changed at ${cwd}`,
@@ -281,25 +147,27 @@ async function commitReviewed(
         (await git.run(["write-tree"], cwd)) !== tree ||
         (await git.trackedDigest(cwd)) !== bytes
       ) {
-        if (lenient) return changed();
-        throw new Error("Reviewed content changed before commit");
+        throw new ManualRecovery(
+          "Reviewed content changed before commit. Inspect the worktree and restore the reviewed candidate.",
+        );
       }
-      if (lenient && tree === (await git.tree(parent)))
+      if (tree === (await git.tree(parent)))
         return {
           refused: "empty" as const,
           detail: `The tree is that of ${parent}: the phase changed nothing.`,
         };
+      await runtime.assertCandidate(
+        cwd,
+        { head: parent, tree, bytes },
+        "Commit",
+      );
       p.intent({ cwd, parent, tree, message });
       try {
-        await git.run(
-          ["commit", ...(lenient ? [] : ["--allow-empty"]), "-m", message],
-          cwd,
-        );
+        await commitIndex(runtime.wf.exec, cwd, message, true);
       } catch (error) {
         // A refused commit leaves HEAD where it was; anything else is not
         // a hook's verdict.
         if (
-          !lenient ||
           p.signal.aborted ||
           (await git.run(["rev-parse", "HEAD"], cwd)) !== parent
         )
@@ -314,7 +182,7 @@ async function commitReviewed(
       const actual = await git.run(["rev-parse", "HEAD"], cwd);
       const firstParent = await git.run(["rev-parse", `${actual}^`]);
       if (firstParent !== parent || (await differs(actual))) {
-        if (lenient && firstParent === parent) return undo();
+        if (firstParent === parent) return undo();
         throw new ManualRecovery(
           "Commit hooks changed reviewed content; retained for inspection",
         );
@@ -331,9 +199,7 @@ async function commitReviewed(
 
 /**
  * The checks a review round runs on the staged tree: the item's acceptance,
- * then the project checks its integration must pass, each ID once (an
- * acceptance check wins a shared ID). Publication runs the project checks
- * again on the merge candidate.
+ * then the project checks. Validation ensures shared IDs name the same command.
  */
 export function reviewChecks(
   item: Item,
@@ -377,10 +243,6 @@ const summary = (f: Finding) =>
  * throws); the loop puts it to the user, whose ruling decides what follows.
  * - `amendment`: a fix belongs outside the item (plan, spec or another
  *   item), as a review escalation or a stage's blockers say;
- * - `dispute`: a repair left the reviewed tree unchanged and the review
- *   repeats a blocking finding without rebutting its decline;
- * - `check`: likewise, and a check fails again;
- * - `limit`: the repair rounds are spent and the review still blocks;
  * - `stall`: a loop phase's review rounds stopped converging (`why`), under
  *   the stall rule that replaces the three above (`ReviewPolicy.stall`);
  * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
@@ -400,15 +262,7 @@ export interface StopPoint {
   /** Unique within the item: `implement`, `round-<n>`, `repair-<n>`, a refused commit's, and a repair's decline's. */
   id: string;
   round: number;
-  kind:
-    | "amendment"
-    | "dispute"
-    | "check"
-    | "limit"
-    | "stall"
-    | "commit"
-    | "empty"
-    | "decline";
+  kind: "amendment" | "check" | "stall" | "commit" | "empty" | "decline";
   reason: string;
   /** The blocking findings it names: what a ruling can decline. */
   findings: Finding[];
@@ -418,9 +272,7 @@ export interface StopPoint {
   why?: "reappeared" | "grew" | "cap";
 }
 /**
- * The review of a loop phase from which every one that still blocks asks
- * the user, counted from 1: there is no hard cap, and each ruling continues
- * one round.
+ * Maximum reviews in one phase attempt.
  */
 export const STALL_CAP = 5;
 /**
@@ -439,8 +291,9 @@ export type Ruling =
   | { kind: "fix"; fixes: Decline[] }
   | { kind: "accept"; accepted: AcceptedCheck[] }
   | { kind: "commit" };
-/** How a caller other than the run settles the review loop's stop points. */
+/** How the workflow settles the review loop's stop points. */
 export interface ReviewPolicy {
+  deliveredByParent?: boolean;
   /**
    * Rules on a stop point; throws to end the item another way. `failing`
    * are the round's failed checks nothing accepts yet: what an `accept`
@@ -454,18 +307,8 @@ export interface ReviewPolicy {
    * round after that ruling, as the journal says, not from here.
    */
   accepted?(): AcceptedCheck[];
-  /** Stage every change of the checkout, not only the item's files. */
-  unowned?: boolean;
-  /**
-   * Brake the rounds with the stall rule instead of `repairRounds`, and end
-   * them on a minor pass no review follows (see `reviewAndCommit`).
-   */
-  stall?: boolean;
-  /**
-   * The repair stage's output schema: `repairSchema`'s fields and more. One
-   * with a status in place of `blockers` goes with `settle`.
-   */
-  repairSchema?: TSchema;
+  proven(command: Command, result: CheckResult): Promise<boolean>;
+  repairSchema: TSchema;
   /** Sees each repair's output once it is journaled (replays included). */
   repaired?(output: RepairOutput, round: number): void;
   /**
@@ -554,20 +397,6 @@ export async function settleStage<O extends StageOutput>(
   }
   return output;
 }
-/**
- * A run's item ended at a stop point no policy ruled on: a fix that belongs
- * outside the item, a repeated finding or failing check over an unchanged
- * tree, or spent repair rounds. An objective's run blocks the phase on it.
- */
-export class ItemStopped extends Error {
-  constructor(
-    message: string,
-    readonly stop: StopPoint,
-  ) {
-    // Named as a plain Error: a run's report reads the same as before.
-    super(message);
-  }
-}
 const rulingEventSchema = Type.Object({
   key: Type.String(),
   stop: Type.String(),
@@ -621,86 +450,40 @@ export const emptyChange: Finding = {
     "The staged tree equals the parent commit's tree. Make the change the phase asks for; if the code already does it, say so in a decline of this finding, and the user decides what becomes of the phase.",
   fixLocation: "local-code",
 };
+function missingCheck(id: string): never {
+  throw new ManualRecovery(`Unknown check ${id}`);
+}
 const blockingFinding = (f: Finding): boolean =>
   (f.severity === "critical" || f.severity === "high") &&
   f.disposition !== "fixed";
+
+function failedCheckStop(
+  key: string,
+  round: number,
+  failing: readonly CheckResult[],
+  prior: readonly CheckResult[],
+): (StopPoint & { error: string }) | undefined {
+  const repeat = (c: CheckResult) => prior.some((p) => p.id === c.id);
+  if (!failing.length || (round < STALL_CAP - 1 && !failing.some(repeat)))
+    return;
+  const what = failing
+    .map((c) => `check ${c.id} failed${repeat(c) ? " again" : ""}`)
+    .join("; ");
+  return {
+    id: `round-${round}`,
+    round,
+    kind: "check",
+    reason: `The checks are still red after a repair that had failing checks to fix: ${what}`,
+    findings: [],
+    error: `Unresolvable check failure on ${key}: ${what}`,
+  };
+}
 
 /**
  * Checks, reviews and repairs an item's staged work until a review accepts
  * it, then commits exactly the reviewed tree. The controller owns the gates:
  * it runs every check before each review and hands failures to repair with
  * their output; agents see results only as evidence.
- *
- * A round ends the item instead of repairing when
- * - a critical/high finding's fix belongs outside the item (plan, spec or
- *   another item): a contract amendment, which no repair round can make;
- * - a repair left the reviewed tree unchanged and the review repeats a
- *   blocking finding without rebutting the repair's decline, or a check
- *   fails again: the next round would see exactly the same evidence.
- * A decline alone never unblocks: the next fresh review weighs it, and only
- * its findings block.
- *
- * With a `policy`, each of those ends is a `StopPoint` the policy rules on
- * instead, and the rounds are bounded by its rulings rather than by
- * `repairRounds`: a ruling may continue past them.
- *
- * With a `policy` that says `stall`, the rounds have no cap and the brakes
- * are these instead of `dispute`, `check` over an unchanged tree and `limit`.
- * A review from the second on that still blocks is a `stall` stop when
- * - a blocking finding is one an earlier review raised and no repair
- *   declined (`reappeared`): its repair was handed it and it is back. A
- *   finding's ID is its identity across the rounds, so IDs are what match;
- * - it blocks on more findings than the review before, which blocked too
- *   (`grew`), both counted without what the user has settled since;
- * - it is the fifth review or a later one (`cap`, `STALL_CAP`).
- * The first that holds names the stop; otherwise the round is repaired and
- * reviewed again. "Continue" is one round: the next asks again if it stalls.
- * A round whose checks fail after a repair that already had failing checks
- * to fix is a `check` stop, whatever the tree: the failure is not going
- * away. Medium and low findings ride along with the blocking ones; a review
- * that does not block and leaves some open earns the one minor pass, a
- * repair no review follows: the controller checks its result and commits
- * it, repairing failed checks (still unreviewed) until they pass or the
- * user rules. A commit a hook refuses there is reviewed again.
- *
- * With a `policy`, a failing check gates only until it is accepted: by the
- * policy (`accepted`, an objective's baseline) or by an `accept` ruling at a
- * stop point, which the round's failing checks are offered to. An accepted
- * check is never repaired, and the reviews are told what was accepted.
- *
- * With a `policy`, a commit that does not stand goes back into the rounds
- * rather than ending the item. A hook's refusal reaches a repair as a failed
- * check with its output, and a fresh review follows before the next commit;
- * a tree that is not the reviewed one (a hook that rewrote files and let the
- * commit through, which is undone with its changes kept) is checked and
- * reviewed again as it stands, so a hook that only reformats converges on
- * the next commit. A second refusal is a `commit` stop point. Without a
- * policy the commit stands or throws, as a run's always did.
- *
- * With a `policy`, a tree that is the parent's own never passes review and
- * never commits. No reviewer is asked: the controller records the one
- * critical finding itself (`emptyChange`), since what an empty subject
- * earns is a fixed rule, not a judgment. The repair gets it like any other;
- * where the round would stop it is an `empty` stop point, which no ruling
- * declines or commits past. A run's item still commits an empty tree.
- *
- * With a `policy`, a repair's decline of a critical or high finding is a
- * dispute, never the next review's to weigh: each is a `decline` stop point,
- * ruled right after the repair and before the next review. Declined by the
- * user, the finding is settled like any other the user declined; sent back,
- * it goes to a repair of its own with the user's reason before that review,
- * and no repair's decline of it counts again. Medium and low declines, and
- * the decline of `emptyChange` (which the `empty` stop point reports), are
- * handed to the next review as before. Every phase repair is told what the
- * user settled and what the user sent back.
- *
- * With a `policy` that settles answers (`settle`), a repair whose status is
- * not `done` is the policy's: it throws to end the item (a phase judged
- * unbuildable), or returns the user's answers to the repair's questions, and
- * that repair runs again with them as a step of its own, over the tree as it
- * stands. The answers are journaled (`answered`), and every review and repair
- * of the item after them is told them. Such a repair reports no blockers,
- * so none of the stops for them is reached.
  */
 export async function reviewAndCommit(
   runtime: Runtime,
@@ -711,11 +494,9 @@ export async function reviewAndCommit(
   item: Item,
   plan: unknown,
   change: ChangeOutput,
-  policy?: ReviewPolicy,
+  policy: ReviewPolicy,
 ): Promise<string> {
   const directory = runtime.manifest.directory;
-  const repairRounds = runtime.manifest.options.repairRounds;
-  const owned = policy?.unowned ? undefined : item.files;
   // The rulings already made. The findings the user declined in them are
   // settled: they are carried into every review as closed and never judged.
   const ruled = events(directory)
@@ -750,11 +531,10 @@ export async function reviewAndCommit(
   // are judged as `phaseReview` says.
   const judgeWithout = (review: Review, settled: readonly Decline[]) => {
     const open = unsettledReview(review, settled);
-    return policy?.unowned ? phaseReview(open) : open;
+    return phaseReview(open);
   };
   const judge = (review: Review, round: number): Review =>
     judgeWithout(review, userDeclines(beforeReview(round)));
-  const stall = policy?.stall === true;
   // Under the stall rule: the next round follows the minor pass, or the
   // repair of an unreviewed round's checks, and no reviewer is asked for it.
   let unreviewed = false;
@@ -803,7 +583,7 @@ export async function reviewAndCommit(
       committed.tree,
       committed.bytes,
       committed.message,
-      policy ? refusals.length : undefined,
+      refusals.length,
     );
     // A refusal is journaled where the rounds below ask for this commit again.
     if (typeof outcome === "string") return outcome;
@@ -813,7 +593,6 @@ export async function reviewAndCommit(
     failing: readonly CheckResult[] = [],
   ): Promise<Ruling> => {
     const { error, ...point } = stop;
-    if (!policy) throw new ItemStopped(error, point);
     const ruling = await policy.rule(point, failing);
     if (!ruled.some((r) => r.stop === stop.id)) {
       const data = {
@@ -856,7 +635,7 @@ export async function reviewAndCommit(
       asked.tree,
       asked.bytes,
       asked.message,
-      policy ? attempt : undefined,
+      attempt,
     );
     if (typeof outcome === "string") return outcome;
     if (known) return known;
@@ -871,12 +650,6 @@ export async function reviewAndCommit(
     refusals.push(refusal);
     return refusal;
   };
-  /** Commits the tree as it stands, staged now: a ruling's "commit anyway". */
-  const commitAsIs = (site: string, text: string) =>
-    commit(site, async () => ({
-      ...(await stageOwned(runtime, cwd, owned)),
-      message: text,
-    }));
   const reviews: SavedReview[] = events(directory)
     .filter(
       (e) => e.type === "review" && (e.data as { key?: string }).key === key,
@@ -933,7 +706,7 @@ export async function reviewAndCommit(
         id,
         cwd,
         input,
-        policy?.repairSchema ?? repairSchema,
+        policy.repairSchema,
         { compose, mutating: true },
       )) as RepairOutput;
       policy?.repaired?.(output, round);
@@ -1042,34 +815,10 @@ export async function reviewAndCommit(
           },
         ],
       },
-      policy?.unowned ? phaseRepair() : repairPrompt,
+      phaseRepair(),
     );
     message = repair.message;
-    if (repair.blockers?.length)
-      await rule({
-        id: `hook-repair-${count}`,
-        round,
-        kind: "commit",
-        reason: `The repair of the commit hook's failure reported blockers: ${repair.blockers.join("; ")}`,
-        findings: [],
-        error: `Contract amendment required: ${repair.blockers.join("; ")}`,
-      });
   };
-  if (change.blockers?.length) {
-    const ruling = await rule({
-      id: "implement",
-      round: 0,
-      kind: "amendment",
-      reason: `The implementer reported blockers: ${change.blockers.join("; ")}`,
-      findings: [],
-      error: `Contract amendment required: ${change.blockers.join("; ")}`,
-    });
-    if (ruling.kind === "commit") {
-      const outcome = await commitAsIs("implement", message);
-      if (typeof outcome === "string") return outcome;
-      await refused(outcome, 0);
-    }
-  }
   const saved = reviews.at(-1);
   // The round before the saved one, as the deadlock check compares against it.
   let prior: Pick<SavedReview, "tree" | "bytes" | "checks"> | undefined =
@@ -1078,12 +827,12 @@ export async function reviewAndCommit(
     previous = saved.previous;
     declines = saved.declines ?? [];
     message = saved.message;
-    unreviewed = stall && saved.unreviewed === true;
+    unreviewed = saved.unreviewed === true;
   }
   // Open medium/low findings earn one repair round of their own; a fresh
   // reviewer keeps finding nits, so whatever survives it is only reported.
   // A phase's commit is never its base: its tree has to differ from this.
-  const base = policy ? await runtime.git.tree(parent) : undefined;
+  const base = await runtime.git.tree(parent);
   let polished = reviews.some(
     (r) =>
       r.round < (saved?.round ?? 0) &&
@@ -1091,11 +840,11 @@ export async function reviewAndCommit(
       reviewOpen(judge(r, r.round)).length > 0 &&
       r.checks.every((c) => c.ok || acceptedAt(r.round + 1).has(c.id)),
   );
-  for (
-    let round = saved?.round ?? 0;
-    policy !== undefined || round <= repairRounds;
-    round++
-  ) {
+  for (let round = saved?.round ?? 0; ; round++) {
+    if (round >= STALL_CAP)
+      throw new ManualRecovery(
+        "Five reviews reached. Inspect the remaining evidence before replanning.",
+      );
     if ((await runtime.git.run(["rev-parse", "HEAD"], cwd)) !== parent)
       throw new ManualRecovery("Agent changed HEAD before review");
     const checkedSchema = Type.Object({
@@ -1104,9 +853,12 @@ export async function reviewAndCommit(
       checks: checkResultsSchema,
     });
     const recorded = saved?.round === round ? saved : undefined;
+    const candidate = !recorded
+      ? await runtime.candidate(`${key}/checks/round-${round}`, cwd, parent)
+      : undefined;
     const snapshot =
       recorded ??
-      (await runtime.wf.step(
+      (await runtime.retry(
         {
           id: `${key}/checks/round-${round}`,
           version: VERSION,
@@ -1143,13 +895,19 @@ export async function reviewAndCommit(
           checks: commands,
         },
         async () => {
+          if (!candidate) throw new ManualRecovery("Missing staged candidate");
           const checks = await runtime.commands(
             runtime.wf.exec,
             cwd,
             commands,
             `${key}-checks-${round}`,
+            candidate,
           );
-          return { ...(await stageOwned(runtime, cwd, owned)), checks };
+          return {
+            tree: candidate.tree,
+            bytes: candidate.bytes,
+            checks,
+          };
         },
       ));
     const checks = snapshot.checks;
@@ -1162,14 +920,53 @@ export async function reviewAndCommit(
     // Likewise the red checks the user accepted: they gate nothing, and the
     // prompts say what was accepted.
     const waived = acceptedAt(round);
+    for (const c of checks) {
+      const accepted = waived.get(c.id);
+      if (
+        !c.ok &&
+        accepted?.scope === "objective" &&
+        !(await policy.proven(
+          commands.find((cmd) => cmd.id === c.id) ?? missingCheck(c.id),
+          c,
+        ))
+      )
+        waived.delete(c.id);
+    }
     const red = (over: ReadonlyMap<string, AcceptedCheck>) =>
       checks.filter((c) => !c.ok && !over.has(c.id));
     let failing = red(waived);
     // A phase that changed nothing has no subject to review: the finding is
     // the controller's, whatever an earlier journal recorded for the tree.
     const empty = snapshot.tree === base;
+    if (
+      empty &&
+      policy.deliveredByParent &&
+      checks.length &&
+      checks.every((c) => c.ok)
+    ) {
+      await runtime.assertCandidate(
+        cwd,
+        { head: parent, tree: snapshot.tree, bytes: snapshot.bytes },
+        "Already satisfied",
+      );
+      if (!recorded)
+        event(directory, "review", {
+          key,
+          round,
+          tree: snapshot.tree,
+          bytes: snapshot.bytes,
+          message,
+          previous,
+          findings: [],
+          checks,
+          declines,
+          unreviewed: true,
+        });
+      event(directory, "already-satisfied", { key, commit: parent });
+      return parent;
+    }
     // After the minor pass the controller's checks are the only gate.
-    const skipped = stall && unreviewed && !empty;
+    const skipped = unreviewed && !empty;
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = empty
@@ -1199,18 +996,17 @@ export async function reviewAndCommit(
                 reviewSchema,
                 {
                   compose: (context) =>
-                    policy?.unowned
-                      ? phaseReviewPrompt(
-                          context,
-                          settled,
-                          [...waived.values()],
-                          answersNow(),
-                          stall ? [...raised.keys()] : [],
-                        )
-                      : reviewPrompt(context, "owned", settled),
+                    phaseReviewPrompt(
+                      context,
+                      settled,
+                      [...waived.values()],
+                      answersNow(),
+                      [...raised.keys()],
+                    ),
                 },
               ),
             );
+    if (candidate) await runtime.assertCandidate(cwd, candidate, "Review");
     if (!recorded) {
       if (
         (await runtime.git.trackedDigest(cwd)) !== snapshot.bytes ||
@@ -1245,7 +1041,7 @@ export async function reviewAndCommit(
         findings: escalated,
         error: `Contract amendment required: review of ${key} found what its own files cannot fix: ${escalated.map(summary).join("; ")}`,
       };
-    else if (stall) {
+    else {
       const failed = failing.map((c) => `check ${c.id} failed`);
       const stalled = stalledAt(round, judged);
       // What failed before the last repair, and is not accepted since.
@@ -1263,79 +1059,25 @@ export async function reviewAndCommit(
           findings: open,
           error: `Review of ${key} stalled (${stalled.why}): ${stalled.reason}`,
         };
-      } else if (failing.length && redBefore.length) {
-        const what = failing
-          .map(
-            (c) =>
-              `check ${c.id} failed${redBefore.some((p) => p.id === c.id) ? " again" : ""}`,
-          )
-          .join("; ");
-        stop = {
-          id: `round-${round}`,
-          round,
-          kind: "check",
-          reason: `The checks are still red after a repair that had failing checks to fix: ${what}`,
-          findings: [],
-          error: `Unresolvable check failure on ${key}: ${what}`,
-        };
-      }
-    } else if (
-      prior?.tree === snapshot.tree &&
-      prior.bytes === snapshot.bytes
-    ) {
-      const repeated = repeatedFindings(previous, judged, declines);
-      const again = failing.filter((c) =>
-        prior?.checks.some((p) => p.id === c.id && !p.ok),
-      );
-      const what = [
-        ...repeated.map((f) => `the review repeated ${summary(f)}`),
-        ...again.map((c) => `check ${c.id} failed again`),
-      ].join("; ");
-      if (repeated.length || again.length)
-        stop = {
-          id: `round-${round}`,
-          round,
-          kind: repeated.length ? "dispute" : "check",
-          reason: `The repair left the reviewed tree unchanged and ${what}`,
-          findings: repeated,
-          error: `Unresolvable finding on ${key}: the repair left the reviewed tree unchanged and ${what}`,
-        };
+      } else stop = failedCheckStop(key, round, failing, redBefore);
     }
     const gate = () => {
       const blocked = reviewBlocks(judged) || failing.length > 0;
       return {
         blocked,
-        polish:
-          !blocked &&
-          !polished &&
-          reviewOpen(judged).length > 0 &&
-          (stall || round < repairRounds),
+        polish: !blocked && !polished && reviewOpen(judged).length > 0,
       };
     };
     let { blocked, polish } = gate();
-    if (!stall && !stop && blocked && round >= repairRounds) {
-      const failed = failing.map((c) => `check ${c.id}`);
-      const open = judged.findings.filter(blockingFinding);
-      stop = {
-        id: `round-${round}`,
-        round,
-        kind: "limit",
-        reason: `The repair rounds are spent and the review still blocks: ${[...open.map(summary), ...failed.map((c) => `${c} failed`)].join("; ")}`,
-        findings: open,
-        error: `Review/check repair limit exhausted: ${key}`,
-      };
-    }
     // Under the stall rule a repair that leaves the phase empty stops it
     // whether or not it declined the finding, as a repeat over an unchanged
     // tree always did.
-    if (empty && (stop || (stall && prior?.tree === snapshot.tree))) {
+    if (empty && (stop || prior?.tree === snapshot.tree)) {
       const said = declines.find((d) => d.finding === emptyChange.id)?.reason;
       const why = `${
         prior?.tree === snapshot.tree
           ? "The repair left the phase with no change"
-          : stall
-            ? "The review rounds stalled and the phase holds no change"
-            : "The repair rounds are spent and the phase holds no change"
+          : "The review rounds stalled and the phase holds no change"
       }: its tree is its base's${said ? `. The repair says: ${said}` : ""}`;
       stop = {
         id: `round-${round}`,
@@ -1354,7 +1096,9 @@ export async function reviewAndCommit(
     // Accepted checks stop gating at once: the round commits its reviewed
     // tree when nothing else blocks it.
     if (ruling?.kind === "accept") {
-      failing = red(acceptedAt(round + 1));
+      failing = failing.filter(
+        (c) => !ruling.accepted.some((a) => a.check === c.id),
+      );
       ({ blocked, polish } = gate());
     }
     if (
@@ -1402,7 +1146,7 @@ export async function reviewAndCommit(
     polished ||= polish;
     // The minor pass, or the repair of an unreviewed round's checks: no
     // review follows it.
-    unreviewed = stall && (polish || skipped);
+    unreviewed = polish || skipped;
     const last = unreviewed;
     previous = review;
     prior = snapshot;
@@ -1410,29 +1154,6 @@ export async function reviewAndCommit(
       declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
     }
-    /**
-     * A repair's blockers are the user's to rule on at `site`: the commit,
-     * when the ruling commits the tree as it stands and the commit holds.
-     */
-    const blockers = async (
-      site: string,
-      output: RepairOutput,
-    ): Promise<string | undefined> => {
-      if (!output.blockers?.length) return undefined;
-      const ruling = await rule({
-        id: site,
-        round: round + 1,
-        kind: "amendment",
-        reason: `The repair reported blockers: ${output.blockers.join("; ")}`,
-        findings: [],
-        error: `Contract amendment required: ${output.blockers.join("; ")}`,
-      });
-      if (ruling.kind !== "commit") return undefined;
-      const outcome = await commitAsIs(site, output.message);
-      if (typeof outcome === "string") return outcome;
-      await refused(outcome, round + 1);
-      return undefined;
-    };
     const repair = await repairStage(
       `${key}/repair/round-${round + 1}`,
       `repair-${round + 1}`,
@@ -1446,13 +1167,14 @@ export async function reviewAndCommit(
         commands: commands.map(agentCheck),
         checks,
       },
-      policy?.unowned
-        ? phaseRepair([...acceptedAt(round + 1).values()], last)
-        : repairPrompt,
+      phaseRepair(
+        [...acceptedAt(round + 1).values()].filter(
+          (a) => !failing.some((c) => c.id === a.check),
+        ),
+        last,
+      ),
     );
     message = repair.message;
-    const committed = await blockers(`repair-${round + 1}`, repair);
-    if (committed) return committed;
     // The repair's declines of blocking findings are disputes, the user's
     // to rule on before the next review. Not one the user already sent
     // back, which no repair declines again, and not the controller's own
@@ -1460,19 +1182,15 @@ export async function reviewAndCommit(
     const sentBack = new Set(
       userOrders(beforeRepair(round + 1)).map((d) => d.finding),
     );
-    const disputes = policy
-      ? repair.declines.flatMap((decline) => {
-          const finding = repairable.findings.find(
-            (f) => f.id === decline.finding,
-          );
-          return finding &&
-            blockingFinding(finding) &&
-            finding.id !== emptyChange.id &&
-            !sentBack.has(finding.id)
-            ? [{ decline, finding }]
-            : [];
-        })
-      : [];
+    const disputes = repair.declines.flatMap((decline) => {
+      const finding = repairable.findings.find((f) => f.id === decline.finding);
+      return finding &&
+        blockingFinding(finding) &&
+        finding.id !== emptyChange.id &&
+        !sentBack.has(finding.id)
+        ? [{ decline, finding }]
+        : [];
+    });
     const rejected: Finding[] = [];
     for (const { decline, finding } of disputes) {
       const what = `the repair declined ${summary(finding)}. Its reason: ${decline.reason}`;
@@ -1504,8 +1222,6 @@ export async function reviewAndCommit(
         phaseRepair(),
       );
       message = fix.message;
-      const committed = await blockers(`repair-${round + 1}-fix`, fix);
-      if (committed) return committed;
     }
     // What the next review weighs is the repair's own to decline: nothing
     // the user sent back, and what the user declined in the user's words.
@@ -1522,295 +1238,4 @@ export async function reviewAndCommit(
       userDeclines(),
     );
   }
-  throw new Error("Unreachable review state");
-}
-
-export async function verifyReceipt(
-  runtime: Runtime,
-  delivery: Delivery,
-): Promise<void> {
-  const { receipt } = delivery;
-  if (!/^[A-Za-z0-9-]+$/.test(receipt.operationId))
-    throw new Error("Invalid operation identity");
-  const record = fileIntegrationStore(
-    path.join(
-      runtime.manifest.directory,
-      "integration",
-      `${receipt.operationId}.jsonl`,
-    ),
-  ).read() as IntegrationRecord | undefined;
-  if (
-    record?.phase !== "published" ||
-    digest(record.receipt) !== digest(receipt)
-  )
-    throw new Error("Delivery lacks an authoritative publication receipt");
-  const identities = integrationChecks(runtime).map(
-    ({ id, version, input }) => ({ id, version, input }),
-  );
-  if (
-    digest(
-      receipt.checks.map(({ id, version, input }) => ({ id, version, input })),
-    ) !== digest(identities)
-  )
-    throw new Error("Publication check identities changed");
-  if (
-    receipt.repository !== runtime.manifest.repository ||
-    receipt.targetRef !== runtime.manifest.targetRef ||
-    receipt.source !== delivery.source ||
-    receipt.checks.length !== runtime.manifest.options.checks.length ||
-    receipt.checks.some((c) => !c.result.ok)
-  )
-    throw new Error("Invalid integration delivery evidence");
-  await runtime.git.run([
-    "merge-base",
-    "--is-ancestor",
-    receipt.acceptedCommit,
-    runtime.manifest.targetRef,
-  ]);
-  await runtime.git.run([
-    "merge-base",
-    "--is-ancestor",
-    delivery.source,
-    receipt.acceptedCommit,
-  ]);
-}
-
-export async function publish(
-  runtime: Runtime,
-  key: string,
-  source: string,
-  spec: Spec,
-  plans: unknown,
-): Promise<Delivery> {
-  let current = source;
-  for (
-    let attempt = 0;
-    attempt < runtime.manifest.options.publicationAttempts;
-    attempt++
-  ) {
-    // An objective's runs share its slug: the run's label keeps each
-    // run's operations, and their candidates, apart.
-    const scope = runtime.manifest.objective
-      ? `${runtime.manifest.options.slug}-${runtime.manifest.objective.run}`
-      : runtime.manifest.options.slug;
-    const operationId = `${scope}-${key}-${attempt}`;
-    const store = fileIntegrationStore(
-      path.join(
-        runtime.manifest.directory,
-        "integration",
-        `${operationId}.jsonl`,
-      ),
-    );
-    // Reusing an operation uses the immutable source recorded before its effects.
-    const saved = store.read() as { source: string } | undefined;
-    if (saved) current = saved.source;
-    event(runtime.manifest.directory, "integration", {
-      key,
-      operationId,
-      source: current,
-    });
-    const resultFile = path.join(
-      runtime.manifest.directory,
-      "integration",
-      `${operationId}-result.json`,
-    );
-    // A retained conflict belongs to its old candidate forever. Resume the separate
-    // repair operation rather than trying to prepare the interrupted candidate again.
-    const retainedConflict = fs.existsSync(resultFile)
-      ? readJson(
-          resultFile,
-          Type.Object(
-            { status: Type.String() },
-            { additionalProperties: true },
-          ),
-        )
-      : undefined;
-    const result =
-      retainedConflict?.status === "conflict"
-        ? readJson(
-            resultFile,
-            Type.Object({
-              status: Type.Literal("conflict"),
-              conflicts: Type.Array(Type.String()),
-              candidatePath: Type.String(),
-            }),
-          )
-        : await ownedIntegration(runtime, {
-            operationId,
-            cwd: runtime.manifest.repository,
-            candidateRoot: runtime.manifest.root,
-            source: current,
-            targetRef: runtime.manifest.targetRef,
-            targetAccess: "exclusive-unoccupied",
-            checks: integrationChecks(runtime),
-            store,
-            signal: runtime.wf.signal,
-            provision: (candidate) =>
-              runtime.provision(
-                `integration/${operationId}`,
-                candidate,
-                "integrate",
-              ),
-          });
-    if (result.status === "integrated") {
-      const delivery = { item: key, source: current, receipt: result.receipt };
-      await verifyReceipt(runtime, delivery);
-      event(runtime.manifest.directory, "delivered", delivery);
-      if (!result.cleanup.ok)
-        event(runtime.manifest.directory, "cleanup-error", {
-          operationId,
-          error: result.cleanup.error,
-        });
-      return delivery;
-    }
-    writeJson(
-      path.join(
-        runtime.manifest.directory,
-        "integration",
-        `${operationId}-result.json`,
-      ),
-      result,
-    );
-    if (result.status === "stale-target") continue;
-    if (result.status === "manual-recovery")
-      throw new ManualRecovery(result.reason);
-    if (
-      result.status !== "conflict" ||
-      attempt + 1 >= runtime.manifest.options.publicationAttempts
-    )
-      throw new Error(
-        `Integration ${result.status}: ${JSON.stringify(result)}`,
-      );
-    const repairKey = `${key}-conflict-${attempt}`;
-    const target = await runtime.captureTip(`${repairKey}/tip`);
-    const cwd = await runtime.snapshot(
-      repairKey,
-      target,
-      runtime.branch(repairKey),
-    );
-    await runtime.wf.step(
-      {
-        id: `${repairKey}/merge`,
-        version: VERSION,
-        input: Type.Unknown(),
-        output: Type.Boolean(),
-        metadata: Type.Unknown(),
-        recovery: {
-          kind: "reconcile",
-          reconcile: async (_p, _i, previous) => {
-            const mergeHead = await runtime.git
-              .run(["rev-parse", "MERGE_HEAD"], cwd)
-              .catch(() => "");
-            if (mergeHead === current || previous.status === "completed")
-              return { action: "completed", value: true };
-            return {
-              action: "manual",
-              reason: `Interrupted conflict preparation at ${cwd}`,
-            };
-          },
-        },
-      },
-      { cwd, current, target },
-      async (p) => {
-        p.intent({ cwd, current, target });
-        // Conflicts are what this step prepares; any other failure throws.
-        await runtime.git.startMerge(cwd, current);
-        return true;
-      },
-    );
-    const repairItem: Item = {
-      id: repairKey,
-      title: "Resolve integration conflict",
-      dependencies: [],
-      files: spec.items.flatMap((i) => i.files),
-      requirements: spec.requirements.map((r) => r.id),
-      acceptance: runtime.manifest.options.checks,
-      integrationChecks: runtime.manifest.options.checks.map((c) => c.id),
-    };
-    const change = await runtime.stage(
-      "repair",
-      `${repairKey}/repair`,
-      cwd,
-      {
-        spec,
-        plan: plans,
-        item: repairItem,
-        conflict: { source: current, target, files: result.conflicts },
-      } satisfies RepairContext,
-      repairSchema,
-      { compose: repairPrompt, mutating: true },
-    );
-    current = await reviewAndCommit(
-      runtime,
-      repairKey,
-      cwd,
-      target,
-      spec,
-      repairItem,
-      plans,
-      change,
-    );
-  }
-  throw new Error(`Publication attempt limit exhausted: ${key}`);
-}
-
-/**
- * Builds `item` from the plan its readiness wave made, in the worktree that
- * wave planned it in: implement, review and commit, then publish. The wave
- * planned it against the integrated tip it builds on, after its
- * dependencies were delivered, so the plan needs no second look here.
- */
-export async function executeItem(
-  runtime: Runtime,
-  item: Item,
-  spec: Spec,
-  planned: PlannedItem,
-  queue: PublicationQueue,
-): Promise<Delivery> {
-  const recorded = events(runtime.manifest.directory).findLast(
-    (e) => e.type === "delivered" && (e.data as Delivery).item === item.id,
-  )?.data as Delivery | undefined;
-  if (recorded) {
-    await verifyReceipt(runtime, recorded);
-    return recorded;
-  }
-  const { tip, cwd } = planned;
-  // Reconciliation objections that survived the replan ride on the plan into
-  // implement and review, whose bounded fix loop decides against real code.
-  const { plan, objections } = planned.plan;
-  const carried = objections?.length ? { ...plan, objections } : plan;
-  const change = await runtime.stage(
-    "implement",
-    `${item.id}/implement`,
-    cwd,
-    { spec, item, plan: carried, tip },
-    changeSchema,
-    { brief: false, mutating: true },
-  );
-  const commit = await reviewAndCommit(
-    runtime,
-    item.id,
-    cwd,
-    tip,
-    spec,
-    item,
-    carried,
-    change,
-  );
-  // A conflict repair reads the plans of the item's wave: the items planned
-  // and built alongside it.
-  const delivery = await queue.run(() =>
-    publish(runtime, item.id, commit, spec, planned.wave),
-  );
-  // Publication evidence is durable before cleanup, and cleanup never revokes success.
-  try {
-    await runtime.git.removeWorktree(cwd);
-    await runtime.refreshLayout();
-  } catch (error) {
-    event(runtime.manifest.directory, "cleanup-error", {
-      cwd,
-      error: String(error),
-    });
-  }
-  return delivery;
 }

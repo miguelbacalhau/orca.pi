@@ -16,6 +16,19 @@ const pinned = (model: string) => ({
 });
 
 describe("validateModels", () => {
+  it("can verify with an offline unused implementation row", async () => {
+    const models = {
+      ...pinned("missing/offline").options.models,
+      verify: { model: "fake/online", thinking: "high" },
+    };
+    await expect(
+      validateModels(
+        ctx([{ provider: "fake", id: "online" }]),
+        { options: { models } } as never,
+        ["verify"],
+      ),
+    ).resolves.toBeUndefined();
+  });
   it("accepts a model pinned under a renamed provider", async () => {
     await expect(
       validateModels(

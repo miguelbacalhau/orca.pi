@@ -112,3 +112,20 @@ export function objectiveSpec(
     finalAcceptance: plan.finalAcceptance.map((c) => ({ ...c })),
   };
 }
+
+/** Verification covers the complete delivery, including fixes and ad hoc work. */
+export function verificationSpec(
+  objective: Objective,
+  decisions: readonly Decision[],
+  plan: InstalledPlan,
+  checks: readonly RepoCheck[],
+): Spec {
+  return {
+    ...objectiveSpec(objective, decisions, plan, checks),
+    items: plan.phases.map((p) => ({
+      ...phaseItem(p, checks),
+      commit: p.commit ?? null,
+      source: p.source,
+    })),
+  };
+}

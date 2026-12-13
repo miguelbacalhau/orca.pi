@@ -89,6 +89,43 @@ export function integrationGit(exec: Exec, cwd: string) {
         )) === ""
       );
     },
+    /** Fingerprint a writer's partial work without touching the index. */
+    async workDigest(directory: string): Promise<string> {
+      const hash = createHash("sha256");
+      const paths = await run(
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        directory,
+      );
+      hash.update(
+        JSON.stringify([
+          await run(["rev-parse", "HEAD"], directory),
+          await run(["ls-files", "--stage", "-z"], directory),
+          await run(
+            [
+              "diff",
+              "--binary",
+              "--no-ext-diff",
+              "--no-textconv",
+              "HEAD",
+              "--",
+            ],
+            directory,
+          ),
+          paths,
+        ]),
+      );
+      for (const name of paths.split("\0").filter(Boolean)) {
+        const file = path.join(directory, name);
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() && !stat.isSymbolicLink())
+          throw new Error(`Inspect unexpected path ${name} before resuming`);
+        hash.update(JSON.stringify([name, stat.mode, stat.size]));
+        hash.update(
+          stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file),
+        );
+      }
+      return hash.digest("hex");
+    },
     async trackedDigest(directory: string): Promise<string> {
       const entries = await run(["ls-files", "--stage", "-z"], directory);
       const digest = createHash("sha256");

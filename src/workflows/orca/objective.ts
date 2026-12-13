@@ -109,10 +109,6 @@ export const decisionsSchema = Type.Object(
 
 export const executorSchema = Type.Union([
   Type.Object({ kind: Type.Literal("loop") }, { additionalProperties: false }),
-  Type.Object(
-    { kind: Type.Literal("run"), run: identifier },
-    { additionalProperties: false },
-  ),
 ]);
 export type Executor = Static<typeof executorSchema>;
 export const phaseStateSchema = Type.Union([
@@ -123,7 +119,7 @@ export const phaseStateSchema = Type.Union([
 ]);
 export type PhaseState = Static<typeof phaseStateSchema>;
 /**
- * A phase: the run's work item with a state. `executor` is set when one
+ * A phase: one unit of the objective plan. `executor` is set when one
  * starts it and kept afterwards, so a phase back to `pending` is still known
  * to have been attempted.
  */
@@ -134,7 +130,7 @@ export const phaseSchema = Type.Object(
     goal: text,
     /** Phases that must be done first; each appears earlier in the file. */
     dependencies: Type.Array(phaseId),
-    /** Expected ownership: the run's conflict signal. */
+    /** Files the planner expects this phase to touch. */
     files: strings,
     requirements: Type.Array(requirementId),
     decisions: Type.Array(decisionId),
@@ -152,6 +148,7 @@ export const phaseSchema = Type.Object(
     ]),
     commit: Type.Optional(sha),
     blockedOn: Type.Optional(decisionId),
+    retryDecision: Type.Optional(decisionId),
     executor: Type.Optional(executorSchema),
   },
   { additionalProperties: false },
@@ -296,6 +293,9 @@ export const reportPhaseSchema = Type.Object(
     executor: executorSchema,
     commit: Type.Optional(sha),
     decisions: Type.Array(decisionId),
+    outputs: Type.Optional(
+      Type.Array(Type.Object({ check: identifier, directory: text })),
+    ),
     rounds: count,
     repairs: count,
     declines: Type.Array(declineSchema),
@@ -550,7 +550,11 @@ export const journalEventSchema = Type.Object(
 );
 export type JournalEvent = Static<typeof journalEventSchema>;
 const executorStarted = Type.Object(
-  { executor: executorSchema, phases: Type.Array(phaseId) },
+  {
+    executor: executorSchema,
+    phases: Type.Array(phaseId),
+    approval: Type.Optional(text),
+  },
   { additionalProperties: false },
 );
 /** Each journal event type and its payload. An unknown type is corrupt. */
@@ -572,6 +576,14 @@ export const journalPayloads = {
     { number: Type.Integer({ minimum: 1 }), findings: count },
     { additionalProperties: false },
   ),
+  "proposal-reviewed": Type.Object({
+    number: count,
+    identity: text,
+    findings: Type.Array(Type.Unknown()),
+    revision: Type.Unknown(),
+  }),
+  "proposal-feedback": Type.Object({ number: count, feedback: text }),
+  "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),
   "plan-installed": Type.Object(
     {
       proposal: Type.Integer({ minimum: 1 }),
@@ -601,7 +613,21 @@ export const journalPayloads = {
   report: Type.Object({}, { additionalProperties: false }),
   "executor-started": executorStarted,
   "executor-stopped": Type.Object(
-    { executor: executorSchema, reason: text },
+    {
+      executor: executorSchema,
+      reason: text,
+      cause: Type.Optional(
+        Type.Union([
+          Type.Literal("completed"),
+          Type.Literal("blocked"),
+          Type.Literal("failed"),
+          Type.Literal("cancelled"),
+          Type.Literal("paused"),
+          Type.Literal("until"),
+          Type.Literal("unverified"),
+        ]),
+      ),
+    },
     { additionalProperties: false },
   ),
   /** A check accepted as red at the objective's base: `baseline.json`'s entry. */
@@ -614,12 +640,18 @@ export const journalPayloads = {
    * passed, or failed and accepted as it is. One the user stopped, or whose
    * regressions became a fix phase, records nothing and runs again.
    */
+  "check-output": Type.Object({
+    commit: sha,
+    check: identifier,
+    directory: text,
+  }),
+  "final-assessment": Type.Object({
+    commit: sha,
+    failure: text,
+    evidence: text,
+  }),
   "final-acceptance": Type.Object(
     { commit: sha, passed: Type.Boolean() },
-    { additionalProperties: false },
-  ),
-  "fast-forwarded": Type.Object(
-    { run: identifier, from: sha, to: sha },
     { additionalProperties: false },
   ),
   archived: Type.Object(
@@ -713,15 +745,19 @@ export type PhaseChange =
   | { state: "active"; executor: Executor }
   | { state: "done"; commit: string }
   | { state: "blocked"; blockedOn: string }
-  | { state: "pending" };
+  | { state: "pending"; retryDecision?: string };
 /**
  * `phase` after `change`. An executor starts a pending phase, and ends an
  * active one done, blocked, or back to pending (undelivered); the executor
- * stays recorded. A blocked phase leaves `blocked` only through replanning,
+ * stays recorded. Retrying a block requires its decision or replanning,
  * and a done phase never changes.
  */
 export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
   const allowed =
+    (phase.state === "blocked" &&
+      change.state === "pending" &&
+      !!change.retryDecision &&
+      change.retryDecision === phase.blockedOn) ||
     (phase.state === "pending" && change.state === "active") ||
     (phase.state === "active" && change.state !== "active");
   if (!allowed)
@@ -730,6 +766,8 @@ export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
     );
   const { commit: _c, blockedOn: _b, ...rest } = phase;
   const next: Phase = { ...rest, state: change.state };
+  if (change.state === "pending" && change.retryDecision)
+    next.retryDecision = change.retryDecision;
   if (change.state === "active") next.executor = change.executor;
   if (change.state === "done")
     next.commit = validate(sha, change.commit, "commit");
@@ -871,22 +909,39 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
  */
 export interface Verification {
   pending: boolean;
+  outputs?: Array<{ check: string; directory: string }>;
   last?: { commit: string; passed: boolean };
+  failure?: { commit: string; failure: string; evidence: string };
 }
 export function verificationOf(
   plan: InstalledPlan | undefined,
   history: readonly { type: string; data: unknown }[],
 ): Verification {
+  const outputs = history
+    .filter((e) => e.type === "check-output")
+    .map((e) => e.data as { check: string; directory: string });
   const lastPhase = history.findLastIndex((e) => e.type === "phase");
   const lastFinal = history.findLastIndex((e) => e.type === "final-acceptance");
+  const assessment = history.findLastIndex(
+    (e) => e.type === "final-assessment",
+  );
+  const failed = assessment > Math.max(lastPhase, lastFinal);
   const last =
     lastFinal < 0
       ? undefined
       : (history[lastFinal].data as { commit: string; passed: boolean });
   return {
+    ...(outputs.length ? { outputs } : {}),
     pending:
       (plan?.phases.every((p) => p.state === "done") ?? false) &&
-      lastFinal < lastPhase,
+      (failed || lastFinal < 0 || lastFinal < lastPhase),
+    ...(failed
+      ? {
+          failure: history[assessment].data as NonNullable<
+            Verification["failure"]
+          >,
+        }
+      : {}),
     ...(last ? { last: { commit: last.commit, passed: last.passed } } : {}),
   };
 }
@@ -895,7 +950,9 @@ export function verificationLine(
   verification: Verification,
   length = 7,
 ): string {
-  const { pending, last } = verification;
+  const { pending, last, failure } = verification;
+  if (failure)
+    return `failed on ${failure.commit.slice(0, length)} (${failure.failure}) · /obj loop retries`;
   const was = last
     ? `${last.passed ? "passed" : "failed"} on ${last.commit.slice(0, length)}`
     : undefined;
@@ -903,4 +960,24 @@ export function verificationLine(
     return `pending${was ? ` (last ${was})` : ""}; /obj loop runs it`;
   if (!last) return "not run";
   return last.passed ? (was as string) : `${was}, accepted as it is`;
+}
+
+/** A clean phase report alone says nothing about verification of the delivered tip. */
+export function verdict(
+  report: ObjectiveReport,
+  verification?: Verification,
+  tip?: string,
+  running = false,
+): string {
+  const last = verification?.last;
+  if (running) return "running";
+  if (verification?.failure)
+    return tip && tip !== verification.failure.commit ? "stale" : "failed";
+  if (last && tip && last.commit !== tip) return "stale";
+  if (last && !last.passed && !verification?.pending)
+    return "accepted with exceptions";
+  if (report.deliverable.state === "unverified")
+    return deliverableLine(report.deliverable);
+  if (!last || verification?.pending) return "pending";
+  return last.passed ? "verified" : "failed";
 }

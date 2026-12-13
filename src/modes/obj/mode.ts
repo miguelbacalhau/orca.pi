@@ -1,10 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import {
+  matchesKey,
+  truncateToWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import {
   createScreenMode,
   type ModeContext,
@@ -13,7 +18,6 @@ import {
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import type { PickItem } from "../../core/picker/api.ts";
 import {
   type AgentMetadata,
   createTranscriptView,
@@ -28,21 +32,15 @@ import {
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
 import { locateRepo } from "../../core/worktree/api.ts";
-import { refreshWorktrees } from "../../session/worktrees/api.ts";
 import {
-  activeRun,
   loadedObjective,
-  type Manifest,
   type ObjectiveListing,
   type ObjectiveView,
   objectiveListing,
   objectiveSignal,
   objectiveView,
-  progress,
+  phaseDetails,
   repository,
-  runChoices,
-  runWorktree,
-  view,
 } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
@@ -52,14 +50,12 @@ import {
   OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
-  renderEvents,
   renderOverview,
   renderTranscript,
 } from "./panel.ts";
 
 export { elapsed } from "../../session/agents/api.ts";
 export {
-  eventDetail,
   executorState,
   type Focus,
   type Liveness,
@@ -68,33 +64,16 @@ export {
   OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
-  panelStatus,
-  renderEvents,
   renderOverview,
   renderTranscript,
   runTotal,
 } from "./panel.ts";
-
-/** One run's projection, as `view()` builds it and the `progress` store carries it. */
-export type RunState = ReturnType<typeof view>;
 
 /** How much of a transcript's end is read for its tail. */
 const TAIL_BYTES = 32 * 1024;
 
 /** Lines read for a transcript tail before the first frame has said how tall it is. */
 const DEFAULT_TAIL_LINES = 40;
-
-/** The open legacy run: its frozen manifest, its projection, and its agents. */
-export interface RunPanel {
-  manifest: Manifest;
-  state: RunState;
-  /** The retained base worktree's path, once the run has one. */
-  worktree?: string;
-  /** Why the base worktree could not be resolved, when it could not. */
-  worktreeProblem?: string;
-  /** Every sidecar under the run's `agents/` directory, newest first. */
-  agents: AgentMetadata[];
-}
 
 /** The loaded objective: its view, its executor's agents, and everything it spent. */
 export interface ObjectivePanel {
@@ -109,12 +88,8 @@ export interface ObjectivePanel {
 export interface OrcaPanel {
   /** The objective loaded in this session; it takes the screen when there is one. */
   objective?: ObjectivePanel;
-  /** The legacy run `/obj open <id>` opened, read-only, while no objective is loaded. */
-  run?: RunPanel;
   /** The objectives, drawn while neither an objective nor a run is up. */
   objectives?: ObjectiveListing;
-  /** The selectable legacy runs, listed below the objectives. */
-  runs: PickItem[];
   /**
    * The session is in a conventional checkout rather than the bare layout,
    * so there is nothing to draw and `/worktree init` could convert it.
@@ -133,11 +108,10 @@ export interface OrcaPanel {
  * subscribed to per visit, never held across sessions.
  */
 export interface ObjModeHost {
+  readPhase?(ctx: ExtensionContext, key: string, id: string): Promise<string[]>;
   readPanel(ctx: ExtensionContext): Promise<OrcaPanel>;
   listAgents(dir: string): AgentMetadata[];
   readTail(file: string, lines: number): Promise<string[]>;
-  /** Observes the run states the workflow publishes; returns the unsubscribe. */
-  subscribe(listener: (states: RunState[]) => void): () => void;
   /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
   subscribeObjectives(listener: () => void): () => void;
   /** The agent's live transcript, while `core/subagents` still holds it. */
@@ -183,9 +157,10 @@ export function installObjModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, ObjModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (ctx) => readPanel(pi, ctx),
+    readPhase: async (ctx, key, id) =>
+      phaseDetails(pi, await repository(pi, ctx.cwd), key, id),
     listAgents: cachedAgents,
     readTail,
-    subscribe: (listener) => progress.subscribe(listener),
     subscribeObjectives: (listener) => objectiveSignal.subscribe(listener),
     liveAgent,
     subscribeLive: subscribeLiveAgents,
@@ -209,15 +184,7 @@ export function objModeHost(): ObjModeHost {
 
 /**
  * Reads what the mode shows through the workflow's api: the loaded
- * objective's view, its executor's agents and every agent its spend counts;
- * else the legacy run this session opened, its projection, its base worktree
- * resolved against a freshly refreshed `worktrees` snapshot (a run, possibly
- * another process's, may have created it since anything last looked), and
- * its agent sidecars; else the objectives grouped by state and the legacy
- * runs the picker offers. A conventional checkout reads as convertible
- * instead of failing, so the mode can offer the conversion; anywhere else
- * outside the layout throws the reason. Everything here already exists on
- * disk; nothing is written but the session's worktree read model.
+ * objective's view, its agents and spend, or the objectives grouped by state.
  */
 export async function readPanel(
   pi: ExtensionAPI,
@@ -225,33 +192,15 @@ export async function readPanel(
 ): Promise<OrcaPanel> {
   const location = await locateRepo(pi, ctx.cwd);
   if (location.kind === "none" && location.convertible) {
-    return { runs: [], convertible: true };
+    return { convertible: true };
   }
   const repo = await repository(pi, ctx.cwd);
   const key = loadedObjective(repo);
   if (key !== undefined)
-    return { objective: await readObjective(pi, repo, key), runs: [] };
-  const manifest = activeRun(repo);
-  if (manifest === undefined)
-    return {
-      objectives: await objectiveListing(pi, repo),
-      runs: runChoices(repo),
-    };
-  const state = view(manifest);
-  const run: RunPanel = {
-    manifest,
-    state,
-    agents: cachedAgents(state.agents),
+    return { objective: await readObjective(pi, repo, key) };
+  return {
+    objectives: await objectiveListing(pi, repo),
   };
-  const snapshot = await refreshWorktrees(pi, ctx.cwd, location);
-  if (snapshot !== undefined) {
-    try {
-      run.worktree = runWorktree(manifest, snapshot)?.path;
-    } catch (error) {
-      run.worktreeProblem = errorMessage(error);
-    }
-  }
-  return { run, runs: [] };
 }
 
 /**
@@ -308,21 +257,10 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
 
 /**
  * The `obj` mode: entered with `o` from normal mode, it fills the screen
- * with the loaded objective (header, phases, open decisions, and its
- * executor's agents), else the legacy run `/obj open` opened, read-only
- * (identity and worktree, one row per work item, the agents), else the
- * list of objectives and legacy runs. Enter on an agent pushes its
- * transcript tail; `e` pushes a legacy run's recent events; Escape pops
- * back, and from the root leaves. Enter on a listed objective or legacy run
- * sends `/obj open <key>` or `/obj open <id>`. It never moves the session:
+ * with the loaded objective or the list. Enter opens an agent transcript or an objective.
  * `i` only moves a cursor over the phases or items, and reaching a worktree
  * is `/worktree switch`'s alone.
- * The panel is read when the mode opens and on `r`; between reads it
- * follows the run states the workflow publishes and the objectives signal
- * the session's tick publishes when what an objective surface reads
- * changed, on which an objective or the list is read again. A publish that
- * omits the selected run reads the panel again too: a run that is gone or
- * broken drops back to the list. An agent `core/subagents` still holds
+ * A live agent
  * live streams its transcript with pi's chat components as its child
  * writes, and falls back to the `.txt` tail once it is dismissed or
  * evicted, or for one that never was live. In a conventional checkout it
@@ -395,31 +333,22 @@ export function createObjMode(
   };
 
   /** The rows `i` focuses: a run's items, an objective's phases. */
-  const items = (): { id: string }[] =>
-    panel?.objective?.view.phases ?? panel?.run?.state.items ?? [];
+  const items = (): { id: string }[] => panel?.objective?.view.phases ?? [];
   const agents = () =>
     panel?.objective !== undefined
       ? orderedAgents(panel.objective.agents, executorState(panel.objective))
-      : panel?.run === undefined
-        ? []
-        : orderedAgents(panel.run.agents, panel.run.state);
+      : [];
   /** The listing's selectable values, while neither an objective nor a run is up. */
   const runs = () => listValues(panel);
   /** Whether the screen is the listing rather than an objective or a run. */
-  const listing = () =>
-    panel !== undefined &&
-    panel.objective === undefined &&
-    panel.run === undefined;
+  const listing = () => panel !== undefined && panel.objective === undefined;
   const agentFile = (agent: AgentMetadata): string | undefined =>
-    agent.outputFile ??
-    (panel?.run === undefined
-      ? undefined
-      : path.join(panel.run.state.agents, `${agent.id}.txt`));
+    agent.outputFile;
   /** The streaming usage of every running agent the registry still holds. */
   const liveUsage = (): Record<string, TokenUsage> => {
     const host = getHost();
     const usage: Record<string, TokenUsage> = {};
-    for (const agent of panel?.objective?.spent ?? panel?.run?.agents ?? []) {
+    for (const agent of panel?.objective?.spent ?? []) {
       if (agent.status !== "running") continue;
       const live = host.liveAgent(agent.id);
       if (live !== undefined) usage[agent.id] = live.transcript.usage;
@@ -542,7 +471,7 @@ export function createObjMode(
         rereading = false;
         if (next.convertible) return;
         const identity = (read: OrcaPanel | undefined) =>
-          read?.objective?.view.key ?? read?.run?.manifest.id;
+          read?.objective?.view.key;
         const changed = identity(next) !== identity(panel);
         panel = next;
         if (changed) {
@@ -574,33 +503,10 @@ export function createObjMode(
     unsubscribe?.();
     const { host, isCurrent } = guard();
     const objectives = host.subscribeObjectives(() => {
-      if (!isCurrent() || panel === undefined || panel.run !== undefined)
-        return;
+      if (!isCurrent() || panel === undefined) return;
       reread(mode);
     });
-    const runs = host.subscribe((states) => {
-      if (!isCurrent() || panel === undefined) return;
-      const run = panel.run;
-      const next =
-        run === undefined
-          ? undefined
-          : states.find((state) => state.id === run.manifest.id);
-      if (run === undefined || next === undefined) {
-        reread(mode);
-        return;
-      }
-      panel = {
-        ...panel,
-        run: { ...run, state: next, agents: host.listAgents(next.agents) },
-      };
-      settle(mode);
-      syncTranscript(mode);
-      mode.requestRender();
-    });
-    unsubscribe = () => {
-      objectives();
-      runs();
-    };
+    unsubscribe = objectives;
   };
 
   /** Reads everything; the store takes over once the panel is up. */
@@ -699,6 +605,59 @@ export function createObjMode(
   const isDown = (data: string) => data === "j" || matchesKey(data, "down");
   const isUp = (data: string) => data === "k" || matchesKey(data, "up");
 
+  function phaseScreen(
+    key: string,
+    phase: ObjectiveView["phases"][number],
+  ): Screen {
+    let offset = 0;
+    let details: string[] = [];
+    return {
+      onEnter(mode) {
+        const { host, isCurrent } = guard();
+        if (!host.readPhase) return;
+        details = ["loading…"];
+        void host
+          .readPhase(mode.ctx, key, phase.id)
+          .catch((error) => [errorMessage(error)])
+          .then((lines) => {
+            if (isCurrent()) {
+              details = lines;
+              mode.requestRender();
+            }
+          });
+      },
+      handleInput(data, mode) {
+        if (isDown(data)) offset++;
+        else if (isUp(data)) offset = Math.max(0, offset - 1);
+        else if (data === "g") offset = 0;
+        else if (data === "G") offset = Number.MAX_SAFE_INTEGER;
+        mode.requestRender();
+      },
+      render(width, height, theme) {
+        const lines = details.flatMap((text) =>
+          wrapTextWithAnsi(stripVTControlCharacters(text), Math.max(1, width)),
+        );
+        const room = Math.max(0, height - 2);
+        offset = Math.min(offset, Math.max(0, lines.length - room));
+        return [
+          theme.fg(
+            "accent",
+            truncateToWidth(
+              `${phase.id} · ${phase.title} · ${phase.mark}`,
+              width,
+            ),
+          ),
+          ...lines
+            .slice(offset, offset + room)
+            .map((l) => (l.startsWith("✕") ? theme.fg("error", l) : l)),
+          theme.fg(
+            "muted",
+            truncateToWidth("j/k scroll · g/G top/end · esc back", width),
+          ),
+        ].slice(0, height);
+      },
+    };
+  }
   /** The selected agent's transcript tail, following the cursor. */
   const transcriptScreen = (): Screen => ({
     onEnter(mode) {
@@ -731,16 +690,6 @@ export function createObjMode(
         };
       }
       return renderTranscript(panel, drawn, width, height, theme);
-    },
-  });
-
-  /** The run's recent transitions; no cursor, so only `r` does anything. */
-  const eventsScreen = (): Screen => ({
-    handleInput(data, mode) {
-      if (data === "r") load(mode);
-    },
-    render(width, height, theme) {
-      return renderEvents(panel, view(), width, height, theme);
     },
   });
 
@@ -777,12 +726,6 @@ export function createObjMode(
         mode.requestRender();
         return;
       }
-      if (data === "e") {
-        if (panel?.run !== undefined) {
-          definition.screens.push(eventsScreen(), mode);
-        }
-        return;
-      }
       const act = (line: string): void => {
         getHost().dispatch(line);
         mode.switchTo("normal");
@@ -792,7 +735,6 @@ export function createObjMode(
         return;
       }
       if (data === "a") {
-        // The loaded objective, else the open legacy run: what /obj archive takes.
         if (panel !== undefined && !listing()) act("/obj archive");
         return;
       }
@@ -802,13 +744,23 @@ export function createObjMode(
       }
       if (!matchesKey(data, "enter") || panel === undefined) return;
       if (listing()) {
-        // Loading an objective, or opening a legacy run read-only, is
         // `/obj open`'s, the key or id given.
         if (focus === "runs" && selectedRun !== undefined) {
           act(
             `/obj open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
           );
         }
+        return;
+      }
+      if (focus === "items" && panel.objective) {
+        const phase = panel.objective.view.phases.find(
+          (p) => p.id === selectedItem,
+        );
+        if (phase)
+          definition.screens.push(
+            phaseScreen(panel.objective.view.key, phase),
+            mode,
+          );
         return;
       }
       if (focus === "agents" && selectedAgent !== undefined) {

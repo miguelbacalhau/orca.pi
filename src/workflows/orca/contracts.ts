@@ -84,7 +84,6 @@ export const investigationRecordSchema = Type.Union([
 export const stages = [
   "research",
   "spec",
-  "plan",
   "reconcile",
   "implement",
   "review",
@@ -103,19 +102,12 @@ export const optionsSchema = Type.Object(
       >,
       { additionalProperties: false },
     ),
-    concurrency: Type.Integer({ minimum: 1, maximum: 8 }),
-    repairRounds: Type.Integer({ minimum: 0, maximum: 2 }),
     agentAttempts: Type.Integer({ minimum: 1, maximum: 2 }),
-    publicationAttempts: Type.Integer({ minimum: 1, maximum: 3 }),
-    // The repository's checks as `.orca/checks.json` read when the run or
+    // Repository checks pinned when this attempt started.
     // loop attempt started: phase checks gate every item, final checks
     // run in final acceptance.
     checks: Type.Array(commandSchema, { minItems: 1 }),
     finalChecks: Type.Array(commandSchema),
-    // Per-run check setup and cleanup commands, recorded only by runs from
-    // before `.orca/checks.json`: a check now leaves the tree clean itself.
-    setup: Type.Optional(Type.Array(commandSchema)),
-    cleanup: Type.Optional(Type.Array(commandSchema)),
     environmentPolicy: text,
   },
   { additionalProperties: false },
@@ -123,19 +115,6 @@ export const optionsSchema = Type.Object(
 export type RunOptions = Static<typeof optionsSchema>;
 export type Command = Static<typeof commandSchema>;
 
-/**
- * The doubt rule runs recorded before ambiguity always resolved to the
- * smaller scope: read, never written.
- */
-const doubtRuleSchema = Type.Union([
-  Type.Literal("prefer-smaller-scope"),
-  Type.Literal("prefer-complete"),
-]);
-/**
- * What a run's manifest records as its brief: the objective it builds
- * (`objectiveBrief`), or for a run from before objectives, the brief its
- * interview approved, whose doubt rule and checkpoint still read.
- */
 export const contentSchema = Type.Object(
   {
     title: text,
@@ -149,13 +128,6 @@ export const contentSchema = Type.Object(
     inputs: strings,
     outputs: strings,
     constraints: strings,
-    doubtRule: Type.Optional(doubtRuleSchema),
-    checkpoint: Type.Optional(
-      Type.Union([
-        Type.Literal("straight-through"),
-        Type.Literal("review-once"),
-      ]),
-    ),
   },
   { additionalProperties: false },
 );

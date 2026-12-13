@@ -294,7 +294,7 @@ describe("objective storage", () => {
     });
     const line = (unresolved: Finding[]): ReportPhase => ({
       id: "P1",
-      executor: { kind: "run", run: `${KEY}-R2` },
+      executor: { kind: "loop" },
       commit: SHA,
       decisions: [],
       rounds: 1,
@@ -324,7 +324,7 @@ describe("objective storage", () => {
     expect(report.followUps[1].text).toBe(
       "high · src/b.ts:1 — Problem b (out of scope: another-item)",
     );
-    expect(read(r, "report.md")).toContain("### P1 (run R2) bbbbbbb");
+    expect(read(r, "report.md")).toContain("### P1 (loop) bbbbbbb");
     expect(read(r, "report.md")).toContain(
       "- F1: medium · src/a.ts:1 — Problem a (P1 finding a)",
     );
@@ -425,8 +425,9 @@ describe("objective storage", () => {
       state: "verified",
       restored: { phase: "P1", commit: SHA, why: carried.why, by: tip },
     });
+    // Restoring a phase alone cannot manufacture final acceptance.
     expect(read(r, "report.md")).toContain(
-      "Deliverable `feature/two-files`: verified (was unverified — P1 (bbbbbbb) committed with check lint red, accepted for the phase; restored by final acceptance on ccccccc)",
+      "Deliverable `feature/two-files`: pending",
     );
     // A permanent reason on top of a restorable one stays for good.
     saveReport(r, KEY, { ...loadReport(r, KEY), deliverable: carried });

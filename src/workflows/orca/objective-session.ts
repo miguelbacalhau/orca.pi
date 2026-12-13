@@ -10,7 +10,7 @@ import {
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
-import type { Objective, ObjectiveState } from "./objective.ts";
+import { type Objective, type ObjectiveState, verdict } from "./objective.ts";
 import {
   createObjective,
   journal,
@@ -236,6 +236,22 @@ export async function deriveState(
     settled && (await mergedIntoTrunk(exec, repo, records.objective)),
   );
 }
+export async function objectiveTip(
+  exec: Exec,
+  repo: Repository,
+  records: ObjectiveRecords,
+) {
+  if (!records.verification.last && !records.verification.failure)
+    return undefined;
+  try {
+    return await integrationGit(exec, repo.commonDir).resolve(
+      `refs/heads/${records.objective.branch}`,
+    );
+  } catch {
+    return "unknown";
+  }
+}
+
 /** The digest of objective `key`, with its derived state. */
 export async function objectiveDigest(
   exec: Exec,
@@ -248,7 +264,15 @@ export async function objectiveDigest(
 }> {
   const records = loadRecords(repo, key);
   const state = await deriveState(exec, repo, records);
-  return { records, state, digest: renderDigest(records, state) };
+  const tip = await objectiveTip(exec, repo, records);
+  return {
+    records,
+    state,
+    digest: [
+      renderDigest(records, state),
+      `Deliverable: ${verdict(records.report, records.verification, tip)}`,
+    ].join("\n"),
+  };
 }
 
 /** The objectives whose records read, newest first; a broken one is left out. */

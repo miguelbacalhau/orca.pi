@@ -1,11 +1,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
-import { type Exec, ManualRecovery } from "../../core/execution/api.ts";
+import {
+  type CheckEvidence,
+  type Exec,
+  executeCheck,
+  ManualRecovery,
+} from "../../core/execution/api.ts";
 import {
   type Arrival,
   placeSecrets,
@@ -13,15 +19,8 @@ import {
   provisionWorktree,
   removeSecrets,
 } from "../../core/provision/api.ts";
-import type { WorkflowContext } from "../../core/workflow/api.ts";
-import {
-  integrationGit,
-  type WorktreeSnapshot,
-} from "../../core/worktree/api.ts";
-import {
-  announceWorktreeAdded,
-  refreshWorktrees,
-} from "../../session/worktrees/api.ts";
+import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
+import { integrationGit, stageAll } from "../../core/worktree/api.ts";
 import {
   type Command,
   canonicalModel,
@@ -29,22 +28,27 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
+import { withSnapshot } from "./objective-research.ts";
 import { agentBrief, agentContext } from "./prompts.ts";
 import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
+import type { Repository } from "./store.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
 
 /** What an Orca run's body gets as `wf.host`: the session that started it, for its dialogs and spawns. */
 export interface OrcaHost {
   pi: ExtensionAPI;
   ctx: ExtensionContext;
+  resume?: boolean;
 }
 
 export async function validateModels(
   ctx: ExtensionContext,
   manifest: Pick<Manifest, "options">,
+  needed?: readonly Stage[],
 ): Promise<void> {
   const available = ctx.modelRegistry.getAvailable();
   for (const [stage, choice] of Object.entries(manifest.options.models)) {
+    if (needed && !needed.includes(stage as Stage)) continue;
     const pinned = canonicalModel(choice.model);
     const model = available.find((m) => `${m.provider}/${m.id}` === pinned);
     if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
@@ -52,14 +56,6 @@ export async function validateModels(
         `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
       );
   }
-}
-/** The directory name of a run worktree: `orca-<slug>` for the base, `orca-<slug>-<key>` otherwise. */
-export function worktreeName(
-  manifest: Pick<Manifest, "options">,
-  key: string,
-): string {
-  const slug = manifest.options.slug;
-  return key === "base" ? `orca-${slug}` : `orca-${slug}-${key}`;
 }
 /**
  * How a stage's prompt is made, stated at every call. A JSON prompt is the
@@ -72,7 +68,160 @@ export function worktreeName(
 export type StagePrompt<C> =
   | { brief: boolean; mutating?: boolean }
   | { compose: (context: C) => string; mutating?: boolean };
+interface Candidate {
+  head: string;
+  tree: string;
+  bytes: string;
+}
 export class Runtime {
+  /** Only a restart of the already exhausted step may spend a user resume. */
+  private resumed = false;
+  readonly retry: StepRunner = async (definition, input, run) => {
+    const { id, recovery } = definition;
+    if (recovery?.kind !== "reconcile")
+      throw new Error("Retry requires reconciliation");
+    const directory = this.manifest.directory;
+    const identity = digest({ input, version: definition.version });
+    let ceiling = 2;
+    for (const entry of events(directory)) {
+      if (entry.type !== "step-resume") continue;
+      const grant = entry.data as {
+        id: string;
+        input: string;
+        exhausted: number;
+      };
+      if (
+        grant.id === id &&
+        grant.input === identity &&
+        grant.exhausted === ceiling
+      )
+        ceiling += 2;
+    }
+    let invoked = 0;
+    for (;;) {
+      let attempt = 0;
+      try {
+        return await this.wf.step(
+          {
+            ...definition,
+            maxAttempts: Number.MAX_SAFE_INTEGER,
+            recovery: {
+              kind: "reconcile",
+              reconcile: async (ctx, values, previous) => {
+                const result = await recovery.reconcile(ctx, values, previous);
+                if (result.action !== "restart") return result;
+                if (
+                  previous.attempt === ceiling &&
+                  !invoked &&
+                  !this.resumed &&
+                  this.wf.host.resume
+                ) {
+                  event(directory, "step-resume", {
+                    id,
+                    input: identity,
+                    exhausted: ceiling,
+                  });
+                  ceiling += 2;
+                }
+                this.resumed = true;
+                if (previous.attempt >= ceiling)
+                  return {
+                    action: "manual",
+                    reason: `Attempt limit reached for ${id}. Run /obj loop to retry this step.`,
+                  };
+                return result;
+              },
+            },
+          },
+          input,
+          async (ctx, values) => {
+            attempt = ctx.attempt;
+            invoked++;
+            return run(ctx, values);
+          },
+        );
+      } catch (error) {
+        if (
+          !attempt ||
+          attempt >= ceiling ||
+          this.wf.signal.aborted ||
+          error instanceof ManualRecovery ||
+          (error instanceof Error && error.name === "AbortError")
+        )
+          throw error;
+        const wait = 500;
+        const at = new Date(Date.now() + wait).toISOString();
+        event(directory, "step-retry", { id, attempt, at });
+        this.wf.host.ctx.ui.setStatus?.("orca", `${id} retry at ${at}`);
+        await delay(wait, undefined, { signal: this.wf.signal });
+      }
+    }
+  };
+
+  async checkPartial(cwd: string, key: string) {
+    const previous = events(this.manifest.directory).findLast(
+      (e) =>
+        e.type === "partial-work" && (e.data as { key: string }).key === key,
+    )?.data as { identity: string } | undefined;
+    if (previous && previous.identity !== (await this.git.workDigest(cwd)))
+      throw new ManualRecovery(
+        "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj loop.",
+      );
+    return previous !== undefined;
+  }
+
+  async candidate(
+    id: string,
+    cwd: string,
+    head: string,
+    final = false,
+  ): Promise<Candidate> {
+    const directory = this.manifest.directory;
+    const prior = events(directory).find(
+      (e) => e.type === "candidate" && (e.data as { id: string }).id === id,
+    )?.data as Candidate | undefined;
+    if (prior) {
+      await this.assertCandidate(cwd, prior);
+      return prior;
+    }
+    if (
+      (await this.git.run(["rev-parse", "HEAD"], cwd)) !== head ||
+      (final && !(await this.git.clean(cwd)))
+    )
+      throw new ManualRecovery("Candidate changed before checks");
+    if (!final) await stageAll(this.wf.exec, cwd, true);
+    const candidate = {
+      id,
+      head,
+      tree: await this.git.run(["write-tree"], cwd),
+      bytes: await this.git.trackedDigest(cwd),
+    };
+    event(directory, "candidate", candidate);
+    await this.assertCandidate(cwd, candidate);
+    return candidate;
+  }
+  async assertCandidate(cwd: string, candidate: Candidate, command = "Check") {
+    const git = this.git;
+    const extra = await git.run(
+      ["ls-files", "--others", "--exclude-standard"],
+      cwd,
+    );
+    const diff = await git.run(
+      ["diff", "--name-only", candidate.tree, "--"],
+      cwd,
+    );
+    if (
+      extra ||
+      diff ||
+      (await git.run(["rev-parse", "HEAD"], cwd)) !== candidate.head ||
+      (await git.run(["write-tree"], cwd)) !== candidate.tree ||
+      (await git.trackedDigest(cwd)) !== candidate.bytes
+    )
+      throw new ManualRecovery(
+        `${command}: candidate changed (${extra || diff || "HEAD, index or tracked contents"}). Inspect and restore the checked state, then /obj loop.`,
+      );
+  }
+
   readonly git;
   readonly identity: string;
   /** Provisioning failures not yet told to a stage agent, by worktree. */
@@ -116,159 +265,105 @@ export class Runtime {
       model: m.options.models[stage],
       schema,
     };
-    let failure: unknown;
-    for (let retry = 0; retry < m.options.agentAttempts; retry++) {
-      try {
-        return await this.wf.step(
-          {
-            id: key,
-            version: VERSION,
-            input: Type.Unknown(),
-            output: schema,
-            maxAttempts: m.options.agentAttempts,
-            recovery: {
-              kind: "reconcile",
-              reconcile: async (_p, _input, previous) =>
-                previous.status === "completed"
-                  ? {
-                      action: "completed",
-                      value: validate(schema, previous.output, key),
-                    }
-                  : { action: "restart" },
+    return this.retry(
+      {
+        id: key,
+        version: VERSION,
+        input: Type.Unknown(),
+        output: schema,
+        maxAttempts: m.options.agentAttempts,
+        recovery: {
+          kind: "reconcile",
+          reconcile: async (_p, _input, previous) =>
+            previous.status === "completed"
+              ? {
+                  action: "completed",
+                  value: validate(schema, previous.output, key),
+                }
+              : { action: "restart" },
+        },
+      },
+      input,
+      async () => {
+        if ((await this.git.run(["rev-parse", "HEAD"], cwd)) !== m.baseCommit)
+          throw new ManualRecovery(
+            "The objective HEAD changed. Inspect it before resuming.",
+          );
+        if (!mutating && (stage === "review" || stage === "verify")) {
+          const checked = events(m.directory).findLast(
+            (e) => e.type === "candidate",
+          )?.data as Candidate | undefined;
+          if (checked) await this.assertCandidate(cwd, checked, stage);
+        }
+        const continuing = mutating && (await this.checkPartial(cwd, key));
+        event(m.directory, "stage", { key, stage, cwd });
+        // The first stage after a failed provisioning hears about it: it
+        // may be the agent that fixes the build.
+        const provisioning = this.provisioning.get(cwd);
+        this.provisioning.delete(cwd);
+        const value = validate(
+          schema,
+          await this.agent({
+            stage,
+            schema,
+            prompt:
+              "compose" in prompt
+                ? [
+                    prompt.compose(context),
+                    provisioning,
+                    continuing
+                      ? "Continue partial work. Inspect git status and git diff HEAD before editing. Preserve existing changes."
+                      : undefined,
+                  ]
+                    .filter((part) => part !== undefined)
+                    .join("\n\n")
+                : JSON.stringify({
+                    ...(prompt.brief
+                      ? { brief: agentBrief(m.brief.content) }
+                      : {}),
+                    context: agentContext(context),
+                    ...(provisioning ? { provisioning } : {}),
+                  }),
+            context,
+            options: {
+              prompt: "",
+              cwd,
+              storageRoot: path.join(m.directory, "agents"),
+              ...m.options.models[stage],
+              tools: mutating ? writeTools : readTools,
+              noExtensions: true,
+              approve: true,
             },
-          },
-          input,
-          async () => {
-            event(m.directory, "stage", { key, stage, cwd });
-            // The first stage after a failed provisioning hears about it: it
-            // may be the agent that fixes the build.
-            const provisioning = this.provisioning.get(cwd);
-            this.provisioning.delete(cwd);
-            const value = validate(
-              schema,
-              await this.agent({
-                stage,
-                schema,
-                prompt:
-                  "compose" in prompt
-                    ? [prompt.compose(context), provisioning]
-                        .filter((part) => part !== undefined)
-                        .join("\n\n")
-                    : JSON.stringify({
-                        ...(prompt.brief
-                          ? { brief: agentBrief(m.brief.content) }
-                          : {}),
-                        context: agentContext(context),
-                        ...(provisioning ? { provisioning } : {}),
-                      }),
-                context,
-                options: {
-                  prompt: "",
-                  cwd,
-                  storageRoot: path.join(m.directory, "agents"),
-                  ...m.options.models[stage],
-                  tools: mutating ? writeTools : readTools,
-                  noExtensions: true,
-                  approve: true,
-                },
-              }),
-              key,
-            );
-            writeJson(
-              path.join(
-                m.directory,
-                mutating
-                  ? "plans"
-                  : stage === "review"
-                    ? "reviews"
-                    : "verification",
-                `${key.replaceAll("/", "-")}.json`,
-              ),
-              value,
-            );
-            event(m.directory, "stage-completed", {
-              key,
-              digest: digest(value),
-            });
-            return value;
-          },
+          }).catch(async (error) => {
+            if (mutating) {
+              const git = integrationGit(this.wf.host.pi, cwd);
+              event(m.directory, "partial-work", {
+                key,
+                identity: await git.workDigest(cwd),
+              });
+            }
+            throw error;
+          }),
+          key,
         );
-      } catch (error) {
-        failure = error;
-        if (
-          this.wf.signal.aborted ||
-          error instanceof ManualRecovery ||
-          String(error).includes("attempt limit")
-        )
-          throw error;
-      }
-    }
-    throw failure;
-  }
-  /**
-   * Run worktrees sit beside the user's, named after the slug like the Claude
-   * plugin's: `orca-<slug>` for the base, `orca-<slug>-<key>` for everything
-   * else. Uniqueness comes from launch refusing a slug whose base is still on
-   * disk, not from an id in the name.
-   */
-  worktreePath(key: string): string {
-    return path.join(this.manifest.root, worktreeName(this.manifest, key));
-  }
-  /**
-   * Item branches use the neutral `feature/<slug>-<key>` namespace: beside
-   * the deliverable, or, in an objective's run, beside the objective's
-   * branch rather than its integration branch (`feature/<slug>-P3`).
-   */
-  branch(key: string): string {
-    const base =
-      this.manifest.objective?.branch ??
-      this.manifest.targetRef.replace(/^refs\/heads\//, "");
-    return `${base}-${key}`;
-  }
-  /**
-   * Creates (or, on resume, finds) the run worktree for `key` and
-   * provisions it: `created` when this call added it, `reused` when the
-   * durable step already had it. Provisioning happens on every call, so a
-   * resumed worktree is brought up to date before its next stage.
-   */
-  async snapshot(
-    key: string,
-    commit: string,
-    branch?: string,
-  ): Promise<string> {
-    let created = false;
-    const cwd = await this.checkout(key, commit, branch, () => {
-      created = true;
-    });
-    if (created) await this.worktreeAdded(key, cwd);
-    await this.provision(key, cwd, created ? "created" : "reused");
-    return cwd;
-  }
-  /**
-   * Rebuilds the session's worktree read model after the run changed the
-   * layout, so the git and orca panels see it without another command
-   * running first. A failure is the panels' to catch up on at their next
-   * read; it never fails the run.
-   */
-  async refreshLayout(): Promise<WorktreeSnapshot | undefined> {
-    const { pi, ctx } = this.wf.host;
-    return refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-  }
-  /**
-   * A checkout this call created, never a resumed one: the layout is
-   * refreshed, and the run's base worktree — the one a user switches into —
-   * is announced in git's voice, as `/worktree add` would. Item and
-   * verification worktrees stay quiet; the report lists the retained ones.
-   */
-  private async worktreeAdded(key: string, cwd: string): Promise<void> {
-    const snapshot = await this.refreshLayout();
-    if (key !== "base") return;
-    const entry = snapshot?.entries.find(
-      (candidate) => path.resolve(candidate.path) === path.resolve(cwd),
-    );
-    announceWorktreeAdded(
-      this.wf.host.pi,
-      entry ?? { name: path.basename(cwd), branch: undefined },
+        writeJson(
+          path.join(
+            m.directory,
+            mutating
+              ? "plans"
+              : stage === "review"
+                ? "reviews"
+                : "verification",
+            `${key.replaceAll("/", "-")}.json`,
+          ),
+          value,
+        );
+        event(m.directory, "stage-completed", {
+          key,
+          digest: digest(value),
+        });
+        return value;
+      },
     );
   }
   /**
@@ -342,196 +437,134 @@ export class Runtime {
       );
     }
   }
-  private async checkout(
-    key: string,
-    commit: string,
-    branch: string | undefined,
-    onCreated: () => void,
-  ): Promise<string> {
-    const directory = this.worktreePath(key);
-    return this.wf.step(
-      {
-        id: `${key}/worktree`,
-        version: VERSION,
-        input: Type.Unknown(),
-        output: Type.String(),
-        metadata: Type.Unknown(),
-        maxAttempts: 2,
-        recovery: {
-          kind: "reconcile",
-          reconcile: async (_p, _i, previous) => {
-            if (fs.existsSync(directory)) {
-              const actual = await this.git.run(
-                ["rev-parse", "HEAD"],
-                directory,
-              );
-              const ref = await this.git
-                .run(["symbolic-ref", "-q", "HEAD"], directory)
-                .catch(() => "");
-              if (ref !== (branch ? `refs/heads/${branch}` : ""))
-                return {
-                  action: "manual",
-                  reason: `Worktree branch changed: ${directory}`,
-                };
-              if (!branch && actual !== commit)
-                return {
-                  action: "manual",
-                  reason: `Snapshot commit changed: ${directory}`,
-                };
-              if (
-                branch &&
-                actual !== commit &&
-                previous.status !== "completed"
-              )
-                return {
-                  action: "manual",
-                  reason: `Unexpected setup commit: ${directory}`,
-                };
-              return { action: "completed", value: directory };
-            }
-            if (previous.status === "completed")
-              return {
-                action: "manual",
-                reason: `Recorded worktree missing: ${directory}`,
-              };
-            return { action: "restart" };
-          },
-        },
-      },
-      { manifest: this.identity, commit, branch: branch ?? null, directory },
-      async (p) => {
-        p.intent({ directory, commit, branch: branch ?? null });
-        // A directory deleted by hand leaves its branch and a stale registration
-        // behind: prune, then resume on the branch instead of colliding on -b.
-        const survived =
-          branch !== undefined &&
-          (await this.git.resolve(`refs/heads/${branch}`).then(
-            () => true,
-            () => false,
-          ));
-        if (survived) {
-          await this.git.pruneWorktrees();
-          await this.git.createWorktree({ path: directory, branch });
-        } else
-          await this.git.createWorktree(
-            branch
-              ? { path: directory, newBranch: branch, commit }
-              : { path: directory, detach: true, commit },
-          );
-        const head = survived
-          ? await this.git.run(["rev-parse", "HEAD"], directory)
-          : commit;
-        event(this.manifest.directory, "retained-worktree", {
-          key,
-          cwd: directory,
-          commit: head,
-          branch: branch ?? null,
-        });
-        onCreated();
-        return directory;
-      },
-    );
-  }
-  async captureTip(key: string): Promise<string> {
-    return this.wf.step(
-      {
-        id: key,
-        version: VERSION,
-        input: Type.String(),
-        output: Type.String(),
-        maxAttempts: 2,
-        recovery: {
-          kind: "reconcile",
-          reconcile: async (_p, _i, previous) => {
-            if (previous.status !== "completed") return { action: "restart" };
-            const commit = validate(Type.String(), previous.output, key);
-            await this.git.resolve(commit);
-            return { action: "completed", value: commit };
-          },
-        },
-      },
-      this.identity,
-      () => this.git.resolve(this.manifest.targetRef),
-    );
-  }
   async commands(
     exec: Exec,
     cwd: string,
     commands: readonly Command[],
     key: string,
-  ): Promise<Array<{ id: string; ok: boolean; detail: string }>> {
-    const evidence = [];
+    candidate?: Candidate,
+  ): Promise<CheckEvidence[]> {
+    const evidence: CheckEvidence[] = [];
+    const root = path.join(this.manifest.directory, "verification");
+    fs.mkdirSync(root, { recursive: true });
+    const file = path.join(root, key.replaceAll("/", "-"));
+    if (candidate) await this.assertCandidate(cwd, candidate);
     for (const command of commands) {
-      this.wf.signal.throwIfAborted();
-      const result = await exec.exec(command.command, command.args, {
-        cwd,
-        timeout: command.timeout,
-        signal: this.wf.signal,
-      });
-      evidence.push({
-        id: command.id,
-        ok: result.code === 0 && !result.killed,
-        detail: `${result.stdout}\n${result.stderr}`,
-      });
+      const output = fs.mkdtempSync(`${file}-${command.id}-`);
+      evidence.push(
+        await executeCheck(
+          exec,
+          cwd,
+          command,
+          output,
+          this.wf.signal,
+          async () => {
+            if (candidate)
+              await this.assertCandidate(cwd, candidate, command.id);
+          },
+        ),
+      );
+      if (fs.readdirSync(output).length)
+        event(this.manifest.directory, "check-output", {
+          check: command.id,
+          directory: output,
+        });
+      writeJson(`${file}.json`, evidence);
     }
-    writeJson(
-      path.join(
-        this.manifest.directory,
-        "verification",
-        `${key.replaceAll("/", "-")}.json`,
-      ),
-      evidence,
-    );
     return evidence;
   }
-  async verifySnapshot(
-    cwd: string,
-    commit: string,
-    commands: readonly Command[],
+
+  /** Compare at the objective base, never a later phase's parent. */
+  async matchesBase(
+    repo: Repository,
     key: string,
-  ) {
-    const schema = Type.Array(
-      Type.Object({
-        id: Type.String(),
-        ok: Type.Boolean(),
-        detail: Type.String(),
-      }),
+    base: string,
+    command: Command,
+    current: CheckEvidence,
+  ): Promise<boolean> {
+    if (current.ok || current.killed || [126, 127].includes(current.code))
+      return false;
+    const file = path.join(
+      this.manifest.directory,
+      "verification",
+      `comparison-${digest({ base, command, current })}.json`,
     );
-    const tree = await this.git.tree(commit);
-    const assertSnapshot = async () => {
-      if (!(await this.git.candidateMatches(cwd, commit, tree)))
-        throw new ManualRecovery(`Verification snapshot changed: ${cwd}`);
-    };
-    return this.wf.step(
-      {
-        id: `${key}/checks`,
-        version: VERSION,
-        input: Type.Unknown(),
-        output: schema,
-        maxAttempts: 2,
-        recovery: {
-          kind: "reconcile",
-          reconcile: async (_p, _i, previous) => {
-            await assertSnapshot();
-            return previous.status === "completed"
-              ? {
-                  action: "completed",
-                  value: validate(schema, previous.output, key),
-                }
-              : { action: "restart" };
+    if (fs.existsSync(file))
+      return JSON.parse(fs.readFileSync(file, "utf8")).same === true;
+    const { signal, host, exec } = this.wf;
+    for (let i = 0; i < 2; i++) {
+      signal.throwIfAborted();
+      try {
+        const proof = await withSnapshot(
+          {
+            exec,
+            repo,
+            ctx: host.ctx,
+            signal,
+            agent: this.agent,
+            scopes: new Set(),
           },
-        },
-      },
-      { manifest: this.identity, cwd, commit, commands },
-      async () => {
-        await assertSnapshot();
-        const bytes = await this.git.trackedDigest(cwd);
-        const evidence = await this.commands(this.wf.exec, cwd, commands, key);
-        await assertSnapshot();
-        if ((await this.git.trackedDigest(cwd)) !== bytes)
-          throw new ManualRecovery("Verification changed tracked contents");
-        return evidence;
-      },
-    );
+          key,
+          base,
+          "baseline",
+          async (snapshot) => {
+            if (snapshot.provisioning) throw new Error(snapshot.provisioning);
+            const [original] = await this.commands(
+              exec,
+              snapshot.cwd,
+              [command],
+              `base-${command.id}`,
+            );
+            // Output differs between runs and checkouts (timings, paths), so the
+            // reviewer compares the failures. A base that passes proves nothing.
+            if (
+              original.ok ||
+              original.killed ||
+              [126, 127].includes(original.code)
+            )
+              return {
+                original,
+                same: false,
+                reason: "The check does not fail the same way at the base",
+              };
+            const review = await snapshot.ask(
+              "review",
+              "review",
+              JSON.stringify({
+                instruction:
+                  "Compare the failing command at the objective base with its candidate failure. Ignore timings, paths, ordering and other run-to-run noise. Return same only when every failure in the candidate output is also present at the base; any additional failure means not same. Explain why.",
+                base,
+                command,
+                original,
+                current,
+              }),
+              Type.Object({
+                same: Type.Boolean(),
+                reason: Type.String({ minLength: 1 }),
+              }),
+            );
+            return { original, ...review };
+          },
+        );
+        writeJson(file, { base, command, current, ...proof });
+        return proof.same;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (i === 1) {
+          writeJson(file, {
+            base,
+            command,
+            current,
+            same: false,
+            reason: String(error),
+          });
+          host.ctx.ui.notify(
+            `Baseline unproven for ${command.id}: ${String(error)}. Check remains required.`,
+            "warning",
+          );
+        }
+      }
+    }
+    return false;
   }
 }

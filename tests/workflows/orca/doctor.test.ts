@@ -359,6 +359,7 @@ describe("/orca doctor", { timeout: 20000 }, () => {
   it("rejects a check that dirties the tree and shows the diff against the installed checks", async () => {
     const select = vi.fn(choose());
     const f = await setup({ select });
+    fs.mkdirSync(path.dirname(checksFile(f.bare.root)), { recursive: true });
     fs.writeFileSync(
       checksFile(f.bare.root),
       `${JSON.stringify({ provenance: { derivedAt: "2026-01-01T00:00:00.000Z", sources: {} }, checks: [final] })}\n`,

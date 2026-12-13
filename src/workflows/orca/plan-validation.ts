@@ -1,5 +1,5 @@
 import { Check, Errors } from "typebox/value";
-import { safeFile } from "./contracts.ts";
+import { type Command, safeFile } from "./contracts.ts";
 import {
   type Decision,
   type InstalledPlan,
@@ -22,6 +22,7 @@ export type PlanRule =
   | "schema"
   /** A phase id, acceptance check id, file, dependency or citation repeats. */
   | "duplicate"
+  | "check-collision"
   /** A phase's state fields disagree (done without a commit, …). */
   | "phase-state"
   /** A citation names a requirement, constraint or decision the objective lacks. */
@@ -34,8 +35,6 @@ export type PlanRule =
   | "empty-phase"
   /** A file path that is absolute, escapes, globs or names `.git`/`.pi`. */
   | "unsafe-path"
-  /** Two phases that could run side by side own the same file. */
-  | "overlapping-ownership"
   /** A done phase is not copied unchanged. */
   | "done-changed"
   /** An active phase is not copied unchanged. */
@@ -79,6 +78,7 @@ export interface PlanContext {
    * of a failed final acceptance) rather than the planner.
    */
   adHoc?: string;
+  checks?: readonly Command[];
 }
 export type PlanVerdict =
   | { ok: true; plan: PlanDraft }
@@ -138,6 +138,18 @@ export function validatePlan(
     where: { phase?: string; ref?: string } = {},
   ) => refusals.push({ rule, message, ...where });
   const { objective, decisions, previous } = context;
+  for (const c of [
+    ...plan.phases.flatMap((p) => p.acceptance),
+    ...plan.finalAcceptance,
+  ]) {
+    const other = context.checks?.find((check) => check.id === c.id);
+    if (other && !same([c.command, c.args], [other.command, other.args]))
+      refuse(
+        "check-collision",
+        `Check ${c.id} conflicts with the repository: ${JSON.stringify([c.command, ...c.args])} vs ${JSON.stringify([other.command, ...other.args])}`,
+        { ref: c.id },
+      );
+  }
   const decisionOf = new Map(decisions.map((d) => [d.id, d]));
   const before = new Map((previous?.phases ?? []).map((p) => [p.id, p]));
   const proposed = new Map(plan.phases.map((p) => [p.id, p]));
@@ -229,7 +241,9 @@ export function validatePlan(
     if (
       now &&
       written.has(old.id) &&
-      (now.source !== old.source || !same(now.executor, old.executor))
+      (now.source !== old.source ||
+        !same(now.executor, old.executor) ||
+        now.retryDecision !== old.retryDecision)
     )
       refuse(
         "provenance-changed",
@@ -248,7 +262,8 @@ export function validatePlan(
     if (
       phase.state !== "pending" ||
       (phase.source === "plan") === adHoc ||
-      phase.executor
+      phase.executor ||
+      phase.retryDecision
     )
       refuse(
         "state-changed",
@@ -372,25 +387,6 @@ export function validatePlan(
       refuse("uncited", `No plan entry cites constraint ${c.id}: ${c.text}`, {
         ref: c.id,
       });
-
-  // Exact ownership between phases that could run side by side.
-  const open = plan.phases.filter((p) => p.state !== "done");
-  for (const [i, a] of open.entries())
-    for (const b of open.slice(i + 1)) {
-      if (ancestors.get(b.id)?.has(a.id) || ancestors.get(a.id)?.has(b.id))
-        continue;
-      const overlap = a.files.find((x) =>
-        b.files.some(
-          (y) => x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`),
-        ),
-      );
-      if (overlap)
-        refuse(
-          "overlapping-ownership",
-          `${a.id} and ${b.id} both own ${overlap} but neither depends on the other`,
-          { phase: b.id, ref: overlap },
-        );
-    }
 
   // No decision is open, but the ones held phases wait on.
   for (const d of decisions)

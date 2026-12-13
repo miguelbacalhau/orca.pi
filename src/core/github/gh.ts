@@ -674,8 +674,11 @@ export async function pushBranch(
   exec: Exec,
   cwd: string,
   branch: string,
+  tip?: string,
 ): Promise<void> {
-  const args = ["push", "-u", "origin", branch];
+  const args = tip
+    ? ["push", "origin", `${tip}:refs/heads/${branch}`]
+    : ["push", "-u", "origin", branch];
   const result = await exec.exec("git", args, {
     cwd,
     timeout: PUSH_TIMEOUT_MS,

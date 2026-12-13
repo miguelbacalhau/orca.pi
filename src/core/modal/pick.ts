@@ -34,6 +34,7 @@ export interface PickRequest {
 interface Pending {
   request: PickRequest;
   selected: number;
+  guardUntil?: number;
   settle(choice: string | undefined): void;
 }
 
@@ -43,6 +44,7 @@ interface Pending {
  */
 export interface PickHost {
   open(): void;
+  hasFocus?(): boolean;
   close(): void;
   requestRender(): void;
 }
@@ -72,6 +74,10 @@ function state(): PickState {
 /** The pick the input shows: the oldest still waiting. */
 function current(): Pending | undefined {
   return state().queue[0];
+}
+
+export function pickPending(): boolean {
+  return current() !== undefined;
 }
 
 /** Lends the queue to `host`, opening pick mode in it if picks wait already. */
@@ -124,6 +130,7 @@ export function pick(
     const abort = () => pending.settle(undefined);
     const pending: Pending = {
       request,
+      guardUntil: host.hasFocus?.() ? Date.now() + 350 : 0,
       selected: Math.max(
         0,
         Math.min(request.initial ?? 0, request.choices.length - 1),
@@ -134,7 +141,11 @@ export function pick(
         picks.queue.splice(index, 1);
         request.signal?.removeEventListener("abort", abort);
         if (picks.queue.length === 0) picks.host?.close();
-        else picks.host?.requestRender();
+        else {
+          if (index === 0 && picks.host?.hasFocus?.())
+            picks.queue[0].guardUntil = Date.now() + 350;
+          picks.host?.requestRender();
+        }
         resolve(choice);
       },
     };
@@ -191,9 +202,11 @@ export function createPickMode(): ModeDefinition {
       }
       const count = pending.request.choices.length;
       if (matchesKey(data, Key.enter)) {
+        if (Date.now() < (pending.guardUntil ?? 0)) return;
         pending.settle(pending.request.choices[pending.selected]?.label);
         return;
       }
+      pending.guardUntil = 0;
       if (matchesKey(data, Key.ctrl("c"))) {
         pending.settle(undefined);
         return;

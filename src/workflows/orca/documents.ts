@@ -3,7 +3,6 @@ import type { Command } from "./contracts.ts";
 import {
   type BaselineEntry,
   type Decision,
-  deliverableLine,
   type Executor,
   type InstalledPlan,
   type Objective,
@@ -14,6 +13,7 @@ import {
   type ReportPhase,
   takenFollowUps,
   type Verification,
+  verdict,
   verificationLine,
 } from "./objective.ts";
 
@@ -89,13 +89,8 @@ export function renderDecisions(decisions: readonly Decision[]): string {
   ].join("\n");
 }
 
-/**
- * Who built a phase: `loop`, or `run R<n>` (a run's id is
- * `<objective key>-R<n>`; the key adds nothing beside its own objective).
- */
 export function executorLabel(executor: Executor): string {
-  if (executor.kind === "loop") return "loop";
-  return `run ${/-(R[1-9][0-9]*)$/.exec(executor.run)?.[1] ?? executor.run}`;
+  return executor.kind;
 }
 /** A phase's row mark: `✓ done <sha>`, `● active`, `◌ pending`, `✕ blocked on D7`. */
 export function phaseMark(phase: Phase): string {
@@ -176,12 +171,15 @@ function checkMark(check: ReportPhase["checks"][number]): string {
   if (check.known) return `${check.id} ✕ (known red at base: ${check.known})`;
   return `${check.id} ✕${check.accepted ? " (accepted for this phase)" : ""}`;
 }
+function outputLinks(outputs?: Array<{ check: string; directory: string }>) {
+  return (outputs ?? []).map((o) => `[${o.check} output](<${o.directory}>)`);
+}
 export function renderReport(
   report: ObjectiveReport,
   { objective, decisions, plan, baseline = [], verification }: ReportSources,
 ): string {
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
-  const deliverable = deliverableLine(report.deliverable);
+  const deliverable = verdict(report, verification);
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
     return [
@@ -189,6 +187,7 @@ export function renderReport(
       `Decisions: ${p.decisions.join(", ") || "none"}`,
       `Review rounds: ${p.rounds} · repairs: ${p.repairs}`,
       `Checks: ${p.checks.map(checkMark).join(", ") || "none recorded"}`,
+      ...outputLinks(p.outputs),
       `Declines:\n${list(
         p.declines.map((x) => `${x.finding}: ${x.reason}`),
         "None.",
@@ -222,6 +221,7 @@ export function renderReport(
     ...(verification && settled
       ? [`Final acceptance: ${verificationLine(verification)}\n`]
       : []),
+    ...outputLinks(verification?.outputs),
     section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
     section("Blocked", list(blocked)),
     ...(baseline.length

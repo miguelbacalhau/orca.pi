@@ -11,7 +11,6 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
-import { takeOverLegacy } from "../../core/execution/api.ts";
 import { openMenu, setSetting } from "../../core/menu/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
@@ -22,7 +21,6 @@ import {
   setDefault,
   worktrees,
 } from "../../session/worktrees/api.ts";
-import { approveDocument } from "./approval.ts";
 import {
   configDefinition,
   defaultBase,
@@ -42,7 +40,7 @@ import {
   notRunning,
   parseLoop,
 } from "./loop.ts";
-import { objNotice, orcaNotice } from "./notice.ts";
+import { objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   type Archived,
@@ -56,12 +54,6 @@ import {
 } from "./objective-archive.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
-  askRunStopMode,
-  interruptedRun,
-  parseRun,
-  type RunExecutor,
-} from "./objective-run.ts";
-import {
   createObjectiveWorktree,
   findObjective,
   objectiveChoices,
@@ -70,30 +62,13 @@ import {
 } from "./objective-session.ts";
 import { loadObjective, loadPlan } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
-import {
-  activeRun,
-  brokenDescription,
-  loadedObjective,
-  selectObjective,
-  selectRun,
-} from "./selection.ts";
-import { phaseName, statusText } from "./status.ts";
-import {
-  archiveRun,
-  type LegacyLock,
-  legacyLocks,
-  loadManifest,
-  type Repository,
-  runEntries,
-  type view,
-} from "./store.ts";
+import { loadedObjective, selectObjective } from "./selection.ts";
+import type { Repository } from "./store.ts";
 
 /** What the verbs need from the wiring function's locals. */
 export interface OrcaCommandDeps {
   pi: ExtensionAPI;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
-  /** Republish the legacy runs' progress for `repo`. */
-  refresh(repo: Repository): void;
   /**
    * Send the loaded objective's context message into this session, as a
    * follow-up: the conversation's instructions and the objective.
@@ -121,8 +96,6 @@ export interface OrcaCommandDeps {
   ): Promise<PlanningOutcome>;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
-  /** The objective runs this session runs, by objective key. */
-  runs: Pick<RunExecutor, "start" | "active">;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
@@ -135,87 +108,6 @@ export interface OrcaCommandDeps {
 
 export const NO_OBJECTIVE =
   "No objective loaded. Load one with /obj open, or start one with /obj new <idea>.";
-
-/** What the takeover dialog says about one legacy lock's recorded owner. */
-function legacyLine(lock: LegacyLock): string {
-  const owner =
-    lock.pid === undefined
-      ? "no owner recorded"
-      : `pid ${lock.pid}${lock.host ? ` on ${lock.host}` : ""}`;
-  const now =
-    lock.running === undefined
-      ? "cannot be checked from here"
-      : lock.running
-        ? "**running now**"
-        : "not running";
-  return `- \`${lock.directory}\` — ${owner}, ${now}`;
-}
-
-/**
- * Lists the locks older builds left and, once the user approves, takes each
- * over: it moves aside, kept as evidence, and the next acquirer is free.
- */
-async function takeOverLegacyLocks(
-  pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
-  repo: Repository,
-): Promise<void> {
-  const locks = legacyLocks(repo);
-  if (locks.length === 0) {
-    ctx.ui.notify("No locks left by an older Orca build remain", "info");
-    return;
-  }
-  requireUI(ctx);
-  const approved = await approveDocument(
-    pi,
-    ctx,
-    "Take over locks left by an older Orca build",
-    [
-      `An older Orca build left ${locks.length === 1 ? "this lock" : `these ${locks.length} locks`}. Processes that build started were not tied to Pi's lifetime, so they may still be running, and they are not stopped automatically: stop any that are before you continue.`,
-      "",
-      ...locks.map(legacyLine),
-      "",
-      "Taking a lock over moves it aside to `<lock>.legacy-<time>.lock`, where it is kept as evidence, and frees what it guarded.",
-    ].join("\n"),
-    { recordDecline: true },
-  );
-  if (!approved) return;
-  const moved: string[] = [];
-  const failed: string[] = [];
-  for (const lock of locks) {
-    try {
-      if (takeOverLegacy(lock.directory)) moved.push(lock.directory);
-    } catch (error) {
-      failed.push(`${lock.directory}: ${errorMessage(error)}`);
-    }
-  }
-  orcaNotice(
-    pi,
-    [
-      `Took over ${moved.length} lock${moved.length === 1 ? "" : "s"} left by an older Orca build`,
-      ...failed,
-    ].join("\n"),
-    failed.length ? "warning" : "success",
-  );
-}
-
-/** One line per fact the `obj_run` tool's `status` action summarizes. */
-export function runSummary(run: ReturnType<typeof view>): string {
-  const cancellation: Record<string, string> = {
-    requested: "Cancellation requested; awaiting acknowledgment and drain",
-    cancelling: "Cancelling; waiting for work to drain",
-    drained: "Work drained",
-  };
-  return [
-    `${statusText(run)} · ${phaseName(run.phase)}`,
-    run.status === "owned-or-uncertain"
-      ? `Owner unobserved: ${run.lock.reason}${run.lock.verdict === "legacy" ? "; take it over with /orca doctor" : ""}`
-      : "",
-    cancellation[run.cancellation],
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
 
 export function requireUI(ctx: ExtensionContext): void {
   if (!ctx.hasUI)
@@ -238,24 +130,10 @@ function configKeys(target: ConfigTarget): Array<{
   return [stageKeys(target)];
 }
 
-/**
- * `/obj`: the objective workflow. `new` creates an objective (branch,
- * worktree, records) and starts its research and discussion, `open` loads an
- * objective (or opens a legacy run, launched before objectives, read-only),
- * `plan` runs its planning gate up to your approval, `loop` builds its
- * pending phases in its worktree (with instructions, the session first writes
- * an ad-hoc phase), `run` builds its pending phases in parallel and
- * fast-forwards its branch when it drains, `stop` stops that loop or run now
- * or after the work in flight, `status` reports on the loaded objective, and
- * `archive` lands or sets aside the loaded objective (`--undo` restores one;
- * with none loaded it archives the open legacy run). Bare `/obj` is `status`
- * with an objective loaded and `open`'s picker without one.
- */
 export function createObjCommand(
   deps: Omit<OrcaCommandDeps, "doctor" | "availableModels">,
 ): DefinedCommand<ExtensionCommandContext> {
-  const { pi, getRepo, refresh, loadContext, provision, plan, loops, runs } =
-    deps;
+  const { pi, getRepo, loadContext, provision, plan, loops } = deps;
 
   /**
    * `/obj archive` on the loaded objective: refused while an executor runs
@@ -267,9 +145,9 @@ export function createObjCommand(
     repo: Repository,
     key: string,
   ): Promise<void> => {
-    if (loops.active.has(key) || runs.active.has(key)) {
+    if (loops.active.has(key)) {
       ctx.ui.notify(
-        "A loop or run of this objective is running here; stop it first (/obj stop).",
+        "A loop of this objective is running here; stop it first (/obj stop).",
         "warning",
       );
       return;
@@ -358,60 +236,10 @@ export function createObjCommand(
     );
   };
 
-  /**
-   * `/obj open <id>` naming no objective: the legacy run with that id, a
-   * run launched before objectives, opened read-only for the `o` view
-   * (whose listing sends it) and `/obj archive`. It unloads the objective,
-   * and is never resumed.
-   */
-  const openLegacyRun = async (
-    ctx: ExtensionCommandContext,
-    repo: Repository,
-    id: string,
-  ): Promise<void> => {
-    const entry = runEntries(repo).find(
-      (candidate) =>
-        (candidate.kind === "run" ? candidate.manifest.id : candidate.key) ===
-        id,
-    );
-    if (!entry) {
-      ctx.ui.notify(
-        `No objective named ${id}. Open /obj open to pick one.`,
-        "info",
-      );
-      return;
-    }
-    if (entry.kind === "broken") {
-      ctx.ui.notify(
-        `Legacy Orca run ${entry.title} cannot be read: ${brokenDescription(entry)}`,
-        "warning",
-      );
-      return;
-    }
-    if (entry.archived) {
-      ctx.ui.notify(`Legacy run ${entry.manifest.id} is archived.`, "info");
-      return;
-    }
-    await ctx.waitForIdle();
-    selectObjective(repo, null);
-    selectRun(repo, entry.manifest.id);
-    refresh(repo);
-    const state = entry.state;
-    ctx.ui.notify(
-      [
-        `Legacy run ${entry.manifest.brief.content.title} · read-only, never resumed`,
-        `${statusText(state)} · ${phaseName(state.phase)}`,
-        `Report: ${entry.manifest.directory}/report.md`,
-        "/obj archive archives it",
-      ].join("\n"),
-      "info",
-    );
-  };
-
   const open: Verb<ExtensionCommandContext> = {
     usage: "[slug]",
     description:
-      "pick an objective (or name its slug) and load it into this session; a legacy run's id opens it read-only",
+      "pick an objective (or name its slug) and load it into this session",
     run: async (rest, ctx) => {
       if (rest.length > 1) throw new UsageError("takes at most a slug");
       const repo = await getRepo(ctx);
@@ -434,7 +262,10 @@ export function createObjCommand(
       } else {
         const found = findObjective(repo, key);
         if (!found) {
-          await openLegacyRun(ctx, repo, key);
+          ctx.ui.notify(
+            `No objective named ${key}. Open /obj open to pick one.`,
+            "info",
+          );
           return;
         }
         if (found.archive) {
@@ -488,10 +319,9 @@ export function createObjCommand(
         // What the disk cannot say: a stop asked of, or a ruling
         // awaited by, an executor this session runs.
         const loop = loops.active.get(key);
-        const running = runs.active.get(key);
         ctx.ui.notify(
           await liveDigest(pi, repo, key, {
-            stopping: (loop?.stopping() ?? running?.stopping()) !== undefined,
+            stopping: loop?.stopping() !== undefined,
             waiting: loop?.waiting() ?? false,
           }),
           "info",
@@ -636,12 +466,10 @@ export function createObjCommand(
           }
           await ctx.waitForIdle();
           try {
-            const loop = await loops.start(
-              ctx,
-              repo,
-              key,
-              until ? { until } : {},
-            );
+            const loop = await loops.start(ctx, repo, key, {
+              resume: true,
+              ...(until ? { until } : {}),
+            });
             ctx.ui.notify(
               `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
               "info",
@@ -654,44 +482,10 @@ export function createObjCommand(
           }
         },
       },
-      run: {
-        usage: "[P<n>…]",
-        description:
-          "build the loaded objective's pending phases (or the named ones) in parallel, then fast-forward its branch",
-        run: async (rest, ctx) => {
-          let named: string[];
-          try {
-            named = parseRun(rest);
-          } catch (error) {
-            throw new UsageError(errorMessage(error));
-          }
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (!key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
-          requireUI(ctx);
-          await ctx.waitForIdle();
-          try {
-            const run = await runs.start(ctx, repo, key, { phases: named });
-            if (!run) return;
-            ctx.ui.notify(
-              `Run ${run.run} ${run.resumed ? "resumed" : "started"} · ${run.phases.join(", ") || "drain"}`,
-              "info",
-            );
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not start the run: ${errorMessage(error)}`,
-              "error",
-            );
-          }
-        },
-      },
       stop: noArgs({
         usage: "",
         description:
-          "stop the loaded objective's loop or run: now, or after the work in flight",
+          "stop the loaded objective's loop: now, or after the work in flight",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -699,30 +493,10 @@ export function createObjCommand(
             ctx.ui.notify(NO_OBJECTIVE, "info");
             return;
           }
-          const running = runs.active.get(key);
-          if (running) {
-            requireUI(ctx);
-            const mode = await askRunStopMode(ctx);
-            if (!mode) return;
-            running.stop(mode);
-            ctx.ui.notify(
-              mode === "now"
-                ? `Run ${running.run} stopping at its next checkpoint, then draining`
-                : `Run ${running.run} starts no new phase; it drains once the ones in flight finish`,
-              "info",
-            );
-            return;
-          }
           const loop = loops.active.get(key);
           if (!loop) {
             const plan = loadPlan(repo, key);
-            const interrupted = interruptedRun(plan);
-            ctx.ui.notify(
-              interrupted
-                ? `No run runs in this session; ${interrupted} was interrupted and /obj run resumes it.`
-                : notRunning(plan),
-              "info",
-            );
+            ctx.ui.notify(notRunning(plan), "info");
             return;
           }
           requireUI(ctx);
@@ -741,7 +515,7 @@ export function createObjCommand(
       archive: {
         usage: "[--undo [slug]]",
         description:
-          "archive the loaded objective (landed: remove its worktree and branch; else set it aside), --undo restores one; with no objective loaded, the open legacy run",
+          "archive the loaded objective (landed: remove its worktree and branch; else set it aside), --undo restores one",
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
           if (rest[0] === "--undo") {
@@ -757,35 +531,7 @@ export function createObjCommand(
             await archiveLoaded(ctx, repo, key);
             return;
           }
-          const run = activeRun(repo);
-          if (!run) {
-            ctx.ui.notify(
-              "No objective loaded and no legacy run open. Load an objective with /obj open.",
-              "info",
-            );
-            return;
-          }
-          requireUI(ctx);
-          if (
-            !(await confirm(
-              ctx,
-              `Archive legacy Orca run ${run.brief.content.title}?`,
-              "Reports, journals, briefs, and worktrees are retained. The run must have drained and have no unresolved owner.",
-            ))
-          )
-            return;
-          try {
-            archiveRun(loadManifest(repo, run.id));
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not archive it: ${errorMessage(error)}`,
-              "warning",
-            );
-            return;
-          }
-          selectRun(repo, null);
-          refresh(repo);
-          objNotice(pi, `Archived legacy run ${run.brief.content.title}`);
+          ctx.ui.notify(NO_OBJECTIVE, "info");
         },
         complete: (done, word) =>
           done.length === 0
@@ -827,12 +573,8 @@ export function createOrcaCommand(
       doctor: noArgs({
         usage: "",
         description:
-          "diagnose worktree provisioning and checks, offer to re-derive .orca/setup and .orca/checks.json, and take over locks an older build left",
+          "diagnose worktree provisioning and checks, offer to re-derive .orca/setup and .orca/checks.json",
         run: async (_rest, ctx) => {
-          // Locks an older build left block what they guard: offered first.
-          const repo = await getRepo(ctx);
-          if (legacyLocks(repo).length)
-            await takeOverLegacyLocks(pi, ctx, repo);
           await doctor(ctx, "doctor");
         },
       }),

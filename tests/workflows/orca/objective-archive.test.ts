@@ -239,19 +239,19 @@ describe("archiving an objective", () => {
     );
   });
 
-  it("refuses while an executor holds it, under an interrupted run, or from inside its worktree", async () => {
+  it("refuses while an executor holds it, or from inside its worktree", async () => {
     const f = await setup();
     const lock = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       inspectArchive(exec, f.repo, f.key, f.bare.main),
-    ).rejects.toThrow("A loop or run holds Ship it; stop it first");
+    ).rejects.toThrow("A loop holds Ship it; stop it first");
     // Taken between the question and the archive: refused, nothing removed.
     lock.release();
     const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
     const again = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       archiveObjectiveWorktree(exec, f.repo, inspection),
-    ).rejects.toThrow("A loop or run holds Ship it");
+    ).rejects.toThrow("A loop holds Ship it");
     again.release();
     expect(fs.existsSync(f.objective.worktree)).toBe(true);
 
@@ -269,20 +269,5 @@ describe("archiving an objective", () => {
     await expect(
       archiveObjectiveWorktree(exec, f.repo, inspection),
     ).rejects.toThrow("feature/ship-it moved since the question");
-
-    updateObjective(f.repo, f.key, { requirements: [{ id: "R1", text: "a" }] });
-    saveProposal(f.repo, f.key, {
-      ...draft([phase(1)]),
-      constraints: [],
-      direction: [],
-    });
-    installPlan(f.repo, f.key, 1);
-    updatePhase(f.repo, f.key, "P1", {
-      state: "active",
-      executor: { kind: "run", run: `${f.key}-R1` },
-    });
-    await expect(
-      inspectArchive(exec, f.repo, f.key, f.bare.main),
-    ).rejects.toThrow("P1 is active under an interrupted run");
   });
 });

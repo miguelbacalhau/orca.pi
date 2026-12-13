@@ -28,6 +28,7 @@ export {
   type PickRequest,
   pick,
   pickAvailable,
+  pickPending,
 } from "./pick.ts";
 export {
   findMode,

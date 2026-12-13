@@ -23,6 +23,7 @@ import {
   archiveObjective,
   executorLock,
   installPlan,
+  journalEvents,
   loadPlan,
   loadRecords,
   loadReview,
@@ -125,6 +126,23 @@ async function setup(agent: unknown, approved = true) {
 }
 
 describe("planObjective", () => {
+  it("reuses an unchanged review and records only explicit build approval", async () => {
+    const { agent, calls } = scripted({ plans: [draft()], findings: [] });
+    const s = await setup(agent);
+    s.approve.mockResolvedValueOnce("later").mockResolvedValueOnce("build");
+    expect((await planObjective(s.gate, s.key)).status).toBe("declined");
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
+    const built = await planObjective(s.gate, s.key);
+    expect(calls("planner")).toHaveLength(1);
+    expect(calls("reconcile")).toHaveLength(1);
+    if (built.status !== "installed") throw new Error("Missing installation");
+    expect(built.approval).toBeTruthy();
+    expect(
+      journalEvents(s.repo, s.key)
+        .filter((e) => e.type === "build-approved")
+        .map((e) => e.data),
+    ).toEqual([expect.objectContaining({ identity: built.approval })]);
+  });
   it("plans in a snapshot of the branch, reviews, and installs the approved plan", async () => {
     const { agent, calls } = scripted({
       plans: [draft()],
@@ -360,7 +378,7 @@ describe("planObjective", () => {
     const executor = acquireOwnership(executorLock(s.repo, s.key));
     try {
       await expect(planObjective(s.gate, s.key)).rejects.toThrow(
-        "An executor (loop or run) is running for this objective",
+        "An executor (loop) is running for this objective",
       );
     } finally {
       executor.release();
@@ -401,7 +419,7 @@ describe("planningRefusal", () => {
 });
 
 describe("planResidue", () => {
-  it("counts a loop's attempted phase while the worktree is dirty, a run's while its worktree exists", async () => {
+  it("counts a loop's attempted phase while the worktree is dirty", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);
     const attempted = (n: number, executor: Phase["executor"]): Phase =>
@@ -409,7 +427,7 @@ describe("planResidue", () => {
     const plan = {
       ...draft([
         attempted(1, { kind: "loop" }),
-        attempted(2, { kind: "run", run: "r1" }),
+        attempted(2, { kind: "loop" }),
         phase(3),
       ]),
       version: 1 as const,
@@ -421,7 +439,6 @@ describe("planResidue", () => {
       [...(await planResidue(exec, s.repo, s.objective, plan))].sort(),
     ).toEqual([]);
     fs.writeFileSync(path.join(s.objective.worktree, "a.txt"), "a\n");
-    fs.mkdirSync(path.join(s.repo.root, `orca-${s.objective.slug}-P2`));
     expect(
       [...(await planResidue(exec, s.repo, s.objective, plan))].sort(),
     ).toEqual(["P1", "P2"]);

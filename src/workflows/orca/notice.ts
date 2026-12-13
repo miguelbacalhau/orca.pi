@@ -67,8 +67,6 @@ export const objectiveLines = {
     question?: string,
   ) =>
     `${phase.id} blocked on ${decision} · ${phase.title}${question ? `\n${question}` : ""}`,
-  fastForwarded: (branch: string, from: string, to: string, run: string) =>
-    `${branch} fast-forwarded · ${from.slice(0, 12)}..${to.slice(0, 12)} · run ${run}`,
   planInstalled: (
     title: string,
     proposal: number,

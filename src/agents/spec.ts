@@ -21,10 +21,7 @@ translates them for this codebase and is the only thing later stages read.
 Phases, in file order; every dependency points at an earlier phase:
 - Size each phase as one reviewable commit: one coherent change that builds and
   passes the repository's checks on its own once its dependencies are done.
-- Prefer independent phases where the work allows: no dependency between them
-  and disjoint files, so they can run side by side. Add a dependency only when
-  a phase needs another's code. Two phases that could run side by side never
-  own the same file; one that needs another's file depends on it.
+- Add dependencies only when a phase needs another phase’s code. Phases may edit the same file.
 - A new or rewritten phase: title, goal, dependencies, files (the exact
   relative paths it is expected to create or change), the requirements (R*)
   and decided decisions (D*) it realizes (at least one), and acceptance: one

@@ -50,7 +50,7 @@ describe("saved reviews", () => {
       disposition: "open",
       evidence: "Only A1 was supplied",
     };
-    event(f.manifest.directory, "review", {
+    event(f.bare.main, "review", {
       key: "W1",
       round: 0,
       tree: "tree",
@@ -62,7 +62,7 @@ describe("saved reviews", () => {
     });
     const saved = validate(
       savedReviewSchema,
-      events(f.manifest.directory).findLast((e) => e.type === "review")?.data,
+      events(f.bare.main).findLast((e) => e.type === "review")?.data,
       "saved review",
     );
     expect(saved.findings).toEqual([old]);

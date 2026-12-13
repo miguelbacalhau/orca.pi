@@ -369,6 +369,7 @@ class ModalEditor extends CustomEditor {
   private pickReturn: string | undefined;
   /** How the pick queue switches this editor into pick mode and back. */
   readonly pickHost: PickHost = {
+    hasFocus: () => this.modeName !== NORMAL,
     open: () => {
       if (this.modeName === PICK) {
         this.tui.requestRender();

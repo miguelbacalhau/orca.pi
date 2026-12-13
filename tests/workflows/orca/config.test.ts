@@ -94,7 +94,7 @@ describe("configDefinition", () => {
     expect(def.properties.map((property) => property.default)).toEqual([
       "session",
       "session",
-      ...Array(18).fill("inherit"),
+      ...Array(16).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -241,10 +241,10 @@ describe("resolveModels", () => {
     });
     const def = configDefinition(wide, r);
     setSetting(wide.cwd, def, "default.model", "gone/model");
-    setSetting(wide.cwd, def, "plan.model", "inherit");
+    setSetting(wide.cwd, def, "implement.model", "inherit");
     fs.writeFileSync(
       path.join(configDirectory(r), "orca.json"),
-      JSON.stringify({ ...stored(r), "plan.thinking": "deep" }),
+      JSON.stringify({ ...stored(r), "implement.thinking": "deep" }),
     );
 
     const resolved = resolveModels(
@@ -252,8 +252,11 @@ describe("resolveModels", () => {
       r,
     );
 
-    expect(resolved.models.plan).toEqual({ model: "s/m", thinking: "low" });
-    expect(resolved.fallbacks).toEqual(["default.model", "plan.thinking"]);
+    expect(resolved.models.implement).toEqual({
+      model: "s/m",
+      thinking: "low",
+    });
+    expect(resolved.fallbacks).toEqual(["default.model", "implement.thinking"]);
   });
 
   it("yields null when the session has no model or an unsupported thinking level", () => {
@@ -286,7 +289,6 @@ describe("renderModels", () => {
     expect(text.split("\n")).toEqual([
       "research   fake/model · medium",
       "spec       fake/model · medium",
-      "plan       fake/model · medium",
       "reconcile  fake/model · medium",
       "implement  fake/model · medium",
       "review     fake/model · medium",

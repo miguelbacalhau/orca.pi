@@ -3,9 +3,7 @@ import {
   attributeObjections,
   briefCitations,
   canonicalModel,
-  contentSchema,
   type Finding,
-  optionsSchema,
   recordedReviewSchema,
   repairSchema,
   repeatedFindings,
@@ -16,7 +14,7 @@ import {
   unsettledReview,
   validate,
 } from "../../../src/workflows/orca/contracts.ts";
-import { command, content, options } from "./fixture.ts";
+import { content } from "./fixture.ts";
 
 describe("feature execution contracts", () => {
   it("numbers the brief's constraints and direction in brief order", () => {
@@ -29,16 +27,6 @@ describe("feature execution contracts", () => {
       ],
       direction: [{ id: "D1", text: "c" }],
     });
-  });
-  it("still reads a legacy run's doubt rule, checkpoint, setup and cleanup, and needs none of them", () => {
-    // What a build before objectives recorded.
-    expect(validate(contentSchema, content, "brief")).toEqual(content);
-    const legacy = { ...options(), setup: [command], cleanup: [] };
-    expect(validate(optionsSchema, legacy, "options")).toEqual(legacy);
-    // What an objective's run records.
-    const { doubtRule: _rule, checkpoint: _checkpoint, ...current } = content;
-    expect(validate(contentSchema, current, "brief")).toEqual(current);
-    expect(validate(optionsSchema, options(), "options")).toEqual(options());
   });
   it("derives blocking reviews and rejects accepted-away high severity", () => {
     const finding = {

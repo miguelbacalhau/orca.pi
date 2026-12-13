@@ -495,6 +495,72 @@ export async function prArgumentCompletions(
  * the branch has commits GitHub has not seen, and names what it resolved to
  * in the confirm rather than asking about "the current PR".
  */
+type Delivery = NonNullable<PullRequestContext["delivery"]>;
+async function deliveryFor(
+  ctx: ExtensionCommandContext,
+  branch: string,
+  ready: boolean,
+  answers: Awaited<ReturnType<typeof pullRequestContext>>,
+): Promise<Delivery | undefined> {
+  const refusal = answers.find(isRefusal);
+  if (refusal) throw new Error(refusal.refusal);
+  let delivery = answers.find(
+    (a): a is PullRequestContext => !isRefusal(a) && !!a.delivery,
+  )?.delivery;
+  if (
+    delivery?.verify &&
+    (await confirm(
+      ctx,
+      "Run final acceptance first?",
+      `${branch} · ${delivery.tip} · ${delivery.verdict}`,
+    ))
+  ) {
+    await delivery.verify();
+    answers.splice(
+      0,
+      answers.length,
+      ...(await pullRequestContext(ctx, branch, (error) => {
+        throw error;
+      })),
+    );
+    const failure = answers.find(isRefusal);
+    if (failure) throw new Error(failure.refusal);
+    delivery = answers.find(
+      (a): a is PullRequestContext => !isRefusal(a) && !!a.delivery,
+    )?.delivery;
+    if (!delivery)
+      throw new Error(
+        "Objective changed during acceptance. Review /obj status.",
+      );
+  }
+  if (ready && delivery && delivery.verdict !== "verified")
+    throw new Error(
+      `Ready publication needs a current pass. ${branch} is ${delivery.verdict}. Check /obj status.`,
+    );
+  return delivery;
+}
+async function recheck(
+  ctx: ExtensionCommandContext,
+  branch: string,
+  preview: Delivery,
+) {
+  const answers = await pullRequestContext(ctx, branch, (error) => {
+    throw error;
+  });
+  if (
+    answers.some(isRefusal) ||
+    !answers.some(
+      (a) =>
+        !isRefusal(a) &&
+        a.delivery?.tip === preview.tip &&
+        a.delivery.verdict === preview.verdict,
+    )
+  )
+    throw new Error(
+      "Objective changed since preview. Review the current tip before publishing.",
+    );
+}
+
 async function runReady(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
@@ -514,14 +580,50 @@ async function runReady(
     ctx.ui.notify(`#${pr.number} is already ready for review`, "info");
     return;
   }
-  const go = await confirm(
+  const delivery = await deliveryFor(
     ctx,
-    "Mark ready for review",
-    `Ready ${headline(pr)}?`,
+    pr.branch,
+    true,
+    await pullRequestContext(ctx, pr.branch, (error) => {
+      throw error;
+    }),
   );
+  let preview = `Ready ${headline(pr)}?`;
+  const readRemote = async () => {
+    const result = await pi.exec(
+      "gh",
+      [
+        "pr",
+        "view",
+        String(pr.number),
+        "--repo",
+        requireRepo().slug,
+        "--json",
+        "title,body,headRefOid",
+      ],
+      { cwd: ctx.cwd },
+    );
+    if (result.code !== 0) throw new Error(result.stderr);
+    const remote = JSON.parse(result.stdout);
+    if (remote.headRefOid !== delivery?.tip)
+      throw new Error("The PR does not point at the verified commit.");
+    return [
+      remote.title,
+      remote.body,
+      delivery?.verdict,
+      remote.headRefOid,
+    ].join("\n");
+  };
+  if (delivery) preview = await readRemote();
+  const go = await confirm(ctx, "Mark ready for review", preview);
   if (!go) {
     ctx.ui.notify(`#${pr.number} left as a draft`, "info");
     return;
+  }
+  if (delivery) {
+    await recheck(ctx, pr.branch, delivery);
+    if ((await readRemote()) !== preview)
+      throw new Error("PR changed since confirmation.");
   }
   await markReady(pi, requireRepo(), pr.number);
   await refreshIndex(pi, snapshot.commonDir, { force: true });
@@ -592,6 +694,7 @@ async function runCreate(
     );
     return;
   }
+  const delivery = await deliveryFor(ctx, branch, ready, answers);
   const context = answers.filter(
     (answer): answer is PullRequestContext => !isRefusal(answer),
   );
@@ -613,7 +716,12 @@ async function runCreate(
     );
   }
   const title = result.value.title.trim();
-  const body = result.value.body.trim();
+  const body = [
+    result.value.body.trim(),
+    ...(delivery
+      ? [`Verification: ${delivery.verdict} at ${delivery.tip}`]
+      : []),
+  ].join("\n\n");
 
   const go = await confirm(
     ctx,
@@ -623,6 +731,7 @@ async function runCreate(
       `${commits < 0 ? "?" : commits} commit${commits === 1 ? "" : "s"}`,
       "",
       title,
+      body,
       "",
       `This pushes ${branch} to origin and opens the pull request.`,
     ].join("\n"),
@@ -633,7 +742,8 @@ async function runCreate(
   }
 
   ctx.ui.notify(`Pushing ${branch} to origin…`, "info");
-  await pushBranch(pi, ctx.cwd, branch);
+  if (delivery) await recheck(ctx, branch, delivery);
+  await pushBranch(pi, ctx.cwd, branch, delivery?.tip);
   const url = await createPullRequest(pi, repo, {
     head: branch,
     base,

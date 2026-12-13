@@ -61,16 +61,10 @@ export function agentSpec(spec: Spec) {
 /**
  * The agent view of the run's brief, for verification, which judges the
  * delivery against it: its constraints and direction under the IDs spec
- * entries cite, and without what only runs from before objectives recorded.
+ * entries cite.
  */
 export function agentBrief(brief: BriefContent) {
-  const {
-    checkpoint: _checkpoint,
-    doubtRule: _doubtRule,
-    constraints: _constraints,
-    direction: _direction,
-    ...rest
-  } = brief;
+  const { constraints: _constraints, direction: _direction, ...rest } = brief;
   return { ...rest, ...briefCitations(brief) };
 }
 const cited = (entries: Spec["constraints"]): string[] =>
@@ -140,9 +134,6 @@ export interface RepairContext {
   review?: Review;
   commands?: AgentCheck[];
   checks?: CheckResult[];
-  conflict?: { source: string; target: string; files: string[] };
-  /** A failed whole-feature verification: the verifier's assessment, keyed by brief requirement IDs. */
-  verification?: { assessment: unknown };
   /** A loop stage's turn after it asked the user: every answer so far. */
   answers?: StageAnswer[];
   /** What the turn that asked said it had done. */
@@ -198,20 +189,11 @@ function tail(detail: string, limit: number): string {
     : trimmed;
 }
 
-/**
- * Whose files an agent may change. A run's item owns its files exactly: items
- * run side by side and merge. An objective phase runs alone in the objective's
- * worktree and owns nothing: its files are where the plan expected the change
- * to land, a guide and not a fence.
- */
-export type Scope = "owned" | "phase";
-function owned(item: Item, scope: Scope): string {
+function owned(item: Item): string {
   // An objective's ad-hoc phase names no files: it owns what its task needs.
   if (!item.files.length)
     return "No files are owned exclusively: change what the task needs and nothing more.";
-  if (scope === "phase")
-    return `No files are owned exclusively. The plan expected the change to land in ${item.files.join(", ")}: a guide, not a fence. Change whatever the phase needs, including tests and callers elsewhere that the change breaks, and nothing the phase does not ask for.`;
-  return `Owned files: ${item.files.join(", ")}. Changing any other file is out of contract.`;
+  return `No files are owned exclusively. The plan expected the change to land in ${item.files.join(", ")}: a guide, not a fence. Change whatever the phase needs, including tests and callers elsewhere that the change breaks, and nothing the phase does not ask for.`;
 }
 /** Where a phase reviewer places a fix: the change's own, or a follow-up. */
 const phaseFixLocation = [
@@ -228,24 +210,11 @@ function goal(item: Item): string[] {
  * constraints, direction and the smaller-scope rule, its interfaces and
  * non-goals, and the plan's intent.
  */
-function yardstick(
-  spec: Spec,
-  item: Item,
-  plan: unknown,
-  scope: Scope,
-): string {
+function yardstick(spec: Spec, item: Item, plan: unknown): string {
   const requirements = item.requirements.map((id) => {
     const requirement = spec.requirements.find((r) => r.id === id);
     return requirement ? `${id}: ${requirement.text}` : id;
   });
-  // A phase owns nothing, so no other phase's files fence it in.
-  const others = (scope === "phase" ? [] : spec.items)
-    .filter(
-      (other) =>
-        other.id !== item.id &&
-        !other.files.every((file) => item.files.includes(file)),
-    )
-    .map((other) => `${other.id} (${other.title}): ${other.files.join(", ")}`);
   return [
     "## Yardstick",
     contractViewNote,
@@ -256,13 +225,10 @@ function yardstick(
     `Spec interfaces (a hard contract):\n${list(spec.interfaces, "None declared.")}`,
     `Spec non-goals:\n${list(spec.nonGoals)}`,
     planIntent(plan),
-    ...(others.length
-      ? [`Other work items, which own their files:\n${list(others)}`]
-      : []),
   ].join("\n\n");
 }
 /**
- * A plan's steps, interfaces and carried objections. Its own validation
+ * A phase goal and its interfaces. Its own validation
  * list is left out: checks are the controller's to run, not a reviewer's
  * to demand.
  */
@@ -271,33 +237,11 @@ function planIntent(plan: unknown): string {
     Array.isArray(value)
       ? value.filter((v): v is string => typeof v === "string")
       : [];
-  const one = (value: unknown): string[] => {
-    if (!isRecord(value)) return [];
-    const objections = strings(value.objections);
-    return [
-      `Steps:\n${list(strings(value.steps))}`,
-      `Interfaces:\n${list(strings(value.interfaces))}`,
-      ...(objections.length
-        ? [
-            `Reconciliation objections carried on the plan; check each against the diff:\n${list(objections)}`,
-          ]
-        : []),
-    ];
-  };
-  if (!Array.isArray(plan)) return ["Plan intent:", ...one(plan)].join("\n\n");
+  if (!isRecord(plan)) return "";
   return [
-    "Plans of the items involved:",
-    ...plan.flatMap((entry) =>
-      isRecord(entry)
-        ? [
-            `### ${String(entry.id)}`,
-            ...one({
-              ...(isRecord(entry.plan) ? entry.plan : {}),
-              objections: entry.objections,
-            }),
-          ]
-        : [],
-    ),
+    "Plan intent:",
+    `Steps:\n${list(strings(plan.steps))}`,
+    `Interfaces:\n${list(strings(plan.interfaces))}`,
   ].join("\n\n");
 }
 function checkLines(
@@ -317,7 +261,7 @@ function checkLines(
 }
 function findingLine(f: Finding): string {
   const where = fixLocation(f);
-  return `${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in ${where}`}) at ${f.location}: ${f.rationale} Evidence: ${f.evidence}${f.rebuttal ? ` Rebuttal of the decline: ${f.rebuttal}` : ""}`;
+  return `${f.id} (${f.severity}, ${f.disposition}${where === "local-code" ? "" : `, fix in `}) at ${f.location}: ${f.rationale} Evidence: ${f.evidence}${f.rebuttal ? ` Rebuttal of the decline: ${f.rebuttal}` : ""}`;
 }
 
 /** An accepted red check, as a prompt names it. */
@@ -368,9 +312,8 @@ function settledLine({ decline, finding }: SettledFinding): string {
  * constraints, direction and the smaller-scope rule included, and the item
  * is judged against its own share of it.
  */
-export function reviewPrompt(
+export function phaseReviewPrompt(
   context: ReviewContext,
-  scope: Scope = "owned",
   settled: readonly SettledFinding[] = [],
   accepted: readonly AcceptedCheck[] = [],
   answered: readonly StageAnswer[] = [],
@@ -390,11 +333,11 @@ export function reviewPrompt(
     `# Review work item ${item.id}: ${item.title}`,
     [
       "## Subject",
-      `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item, scope)} Read surrounding code as you need; judge this diff and its tests.`,
+      `The staged changes of work item ${item.id} against parent commit ${context.parent} (tree ${context.tree}). ${owned(item)} Read surrounding code as you need; judge this diff and its tests.`,
       context.diff.trim() ? fenced(context.diff, "diff") : "The diff is empty.",
     ].join("\n\n"),
-    ...(scope === "phase" ? [phaseFixLocation] : []),
-    yardstick(context.spec, item, context.plan, scope),
+    phaseFixLocation,
+    yardstick(context.spec, item, context.plan),
     ...(answered.length
       ? [
           [
@@ -443,9 +386,7 @@ export function reviewPrompt(
       ? [
           [
             "## Declined by the repair stage",
-            scope === "phase"
-              ? "The repair stage left these medium or low findings deliberately, with its reasons. Its declines stand: never raise one of them again, in any wording, under any ID, at any severity, and set no rebuttal. A critical or high finding is never declined this way: the user rules on it."
-              : "The repair stage rejected these findings, with its reasons. Re-raise a declined finding only if its reason is wrong: keep its ID and say why in its rebuttal. Otherwise drop it, or mark a medium or low one accepted.",
+            "The repair stage left these medium or low findings deliberately, with its reasons. Its declines stand: never raise one of them again, in any wording, under any ID, at any severity, and set no rebuttal. A critical or high finding is never declined this way: the user rules on it.",
             list(declines.map((d) => `${d.finding}: ${d.reason}`)),
           ].join("\n\n"),
         ]
@@ -478,14 +419,12 @@ export interface RepairRulings {
  * decline of a critical or high one is a dispute the user rules on. It is
  * told which of its findings the user sent back, and what the user settled.
  */
-export function repairPrompt(
+export function phaseRepairPrompt(
   context: RepairContext,
-  scope: Scope = "owned",
   accepted: readonly AcceptedCheck[] = [],
   rulings: RepairRulings = {},
 ): string {
   const { item } = context;
-  const where = scope === "phase" ? "" : " in the owned files";
   // A critical or high finding cannot be accepted away: it blocks until
   // fixed, so the repair must see it whatever the reviewer marked it.
   const findings = (context.review?.findings ?? []).filter(
@@ -507,23 +446,17 @@ export function repairPrompt(
   const red = (context.checks ?? []).filter((c) => !c.ok);
   const failed = red.filter((c) => !accepted.some((a) => a.check === c.id));
   const waived = accepted.filter((a) => red.some((c) => c.id === a.check));
-  const task = context.conflict
-    ? `Resolve the merge in progress in this worktree: ${context.conflict.source} merged into ${context.conflict.target}. Conflicted files:\n${list(context.conflict.files)}`
-    : context.verification
-      ? "Repair the whole-feature verification failures below."
-      : `Resolve the review findings and failed checks below. The item's changes are staged against parent commit ${context.parent ?? "HEAD"}; \`git diff HEAD\` shows them.`;
+  const task = `Resolve the review findings and failed checks below. The item's changes are staged against parent commit ${context.parent ?? "HEAD"}; \`git diff HEAD\` shows them.`;
   return [
     `# Repair work item ${item.id}: ${item.title}`,
-    ["## Task", task, owned(item, scope)].join("\n\n"),
+    ["## Task", task, owned(item)].join("\n\n"),
     ...(rulings.last ? [lastPass] : []),
-    yardstick(context.spec, item, context.plan, scope),
+    yardstick(context.spec, item, context.plan),
     ...(findings.length
       ? [
           [
             "## Findings to resolve",
-            scope === "phase"
-              ? "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason: your decline stands, and no later review raises the finding again. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed."
-              : `Fix each${where}, adding the tests a finding says are missing, or decline it with a concrete reason.`,
+            "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason: your decline stands, and no later review raises the finding again. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed.",
             list(findings.map(findingLine)),
           ].join("\n\n"),
         ]
@@ -550,12 +483,8 @@ export function repairPrompt(
       ? [
           [
             "## Failed checks",
-            `The controller ran these on the staged tree and they failed. Fix the cause${where}; the controller runs every check again on your result.`,
-            ...(scope === "phase"
-              ? [
-                  `A check that fails the same way without this phase's change, at parent commit ${context.parent ?? "HEAD"} too, predates it and is not this phase's to fix. Leave it red, and say so in your summary on a line of its own: \`${RED_AT_BASE} <check id> — <what in it is red, in stable terms: the failing rule and the items it names>\`. The user decides whether to accept it for the whole objective.`,
-                ]
-              : []),
+            `The controller ran these on the staged tree and they failed. Fix the cause; the controller runs every check again on your result.`,
+            `A check that fails the same way without this phase's change, at parent commit ${context.parent ?? "HEAD"} too, predates it and is not this phase's to fix. Leave it red, and say so in your summary on a line of its own: \`${RED_AT_BASE} <check id> — <what in it is red, in stable terms: the failing rule and the items it names>\`. The user decides whether to accept it for the whole objective.`,
             checkLines(context.commands ?? [], failed, 600, 8000),
           ].join("\n\n"),
         ]
@@ -580,36 +509,9 @@ export function repairPrompt(
         ]
       : []),
     ...(rulings.asks ? [`## Reaching the user\n\n${stageStatus}`] : []),
-    ...(context.verification
-      ? [
-          [
-            "## Verification",
-            `The assessment names brief requirement IDs; these spec requirements carry them:\n${list(context.spec.requirements.map((r) => `${r.briefIds.join(", ")} → ${r.id}: ${r.text}`))}`,
-            `Assessment of the assembled feature:\n\n${fenced(JSON.stringify(context.verification.assessment, null, 2), "json")}`,
-          ].join("\n\n"),
-        ]
-      : []),
   ].join("\n\n");
 }
 
-/** An objective phase's review request: `reviewPrompt` in the phase's scope. */
-export function phaseReviewPrompt(
-  context: ReviewContext,
-  settled: readonly SettledFinding[] = [],
-  accepted: readonly AcceptedCheck[] = [],
-  answered: readonly StageAnswer[] = [],
-  used: readonly string[] = [],
-): string {
-  return reviewPrompt(context, "phase", settled, accepted, answered, used);
-}
-/** An objective phase's repair request: `repairPrompt` in the phase's scope. */
-export function phaseRepairPrompt(
-  context: RepairContext,
-  accepted: readonly AcceptedCheck[] = [],
-  rulings: RepairRulings = {},
-): string {
-  return repairPrompt(context, "phase", accepted, rulings);
-}
 /**
  * An objective phase's implement request: the phase's scope, then the agent
  * view of its context, as a run's implementer gets it.
@@ -622,7 +524,7 @@ export function phaseImplementPrompt(context: {
   const { answers, progress, ...rest } = context;
   return [
     `# Implement phase ${context.item.id}: ${context.item.title}`,
-    `## Scope\n\n${owned(context.item, "phase")}`,
+    `## Scope\n\n${owned(context.item)}`,
     ...(answers?.length ? [answeredSection(answers, { progress })] : []),
     JSON.stringify({ context: agentContext(rest) }),
   ].join("\n\n");

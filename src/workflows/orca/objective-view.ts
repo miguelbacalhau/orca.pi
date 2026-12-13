@@ -3,17 +3,25 @@ import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
 import { probeOwnership } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
-import { executorLabel, phaseMark, renderDigest } from "./documents.ts";
+import {
+  commandLine,
+  executorLabel,
+  phaseMark,
+  renderDigest,
+} from "./documents.ts";
 import { latestAttempt, loopDir } from "./loop.ts";
 import {
-  deliverableLine,
   type Executor,
   type InstalledPlan,
   type ObjectiveState,
   type Phase,
+  verdict,
 } from "./objective.ts";
-import { loadRunManifest, objectiveRunIds as runIds } from "./objective-run.ts";
-import { deriveState, listedObjectives } from "./objective-session.ts";
+import {
+  deriveState,
+  listedObjectives,
+  objectiveTip,
+} from "./objective-session.ts";
 import {
   executorLock,
   journalEvents,
@@ -24,20 +32,12 @@ import {
   objectiveKeys,
   objectivesRoot,
 } from "./objective-store.ts";
-import { statusText } from "./status.ts";
-import {
-  digest,
-  events,
-  type Manifest,
-  type Repository,
-  type RunView,
-  view,
-} from "./store.ts";
+import { digest, events, type Repository } from "./store.ts";
 
 /**
  * An objective as the `o` view and `/obj status` show it while it lives:
  * each phase's row with what its executor is doing now, the executor itself
- * and whose agents it runs, the objective's runs, and the directories its
+ * and whose agents it runs, and the directories its
  * spend is read from. Read from disk only, so another session's executor
  * reads the same as this one's.
  */
@@ -76,15 +76,11 @@ export function phaseActivity(
 }
 
 /** A run item's stage as a phase row says it. */
-const RUN_STAGES: Record<string, string> = {
-  pending: "queued",
-  succeeded: "delivered",
-};
 
 /**
  * A phase's row mark: `✓ done <sha>`, `◌ pending`, `✕ blocked on D7`, and
  * for an active phase what it is doing and who runs it, `● implement ·
- * review r2 · run R1`. An active phase whose executor is not running reads
+ * review r2 · loop`. An active phase whose executor is not running reads
  * `● interrupted`, with the round it reached.
  */
 export function phaseRowMark(
@@ -120,21 +116,12 @@ export interface PhaseRow {
 /** The executor an objective has now: running, or interrupted with phases active. */
 export interface ExecutorView {
   kind: Executor["kind"];
-  /** `loop` or `run R<n>`. */
+  /** Current executor. */
   label: string;
   /** Its lock is held and beating: a session is running it now. */
   running: boolean;
   /** The directory of the agents it runs (or ran, when interrupted). */
   agents?: string;
-}
-
-/** One of the objective's runs and where it stands. */
-export interface ObjectiveRun {
-  /** `R<n>`. */
-  run: string;
-  id: string;
-  /** `drained`, or the run's status text while it has not drained. */
-  status: string;
 }
 
 export interface ObjectiveView {
@@ -150,7 +137,6 @@ export interface ObjectiveView {
   planned: boolean;
   phases: PhaseRow[];
   open: { id: string; question: string }[];
-  runs: ObjectiveRun[];
   executor?: ExecutorView;
   /** Every directory of agents the objective ran, for its spend. */
   spend: string[];
@@ -186,9 +172,6 @@ export function spendDirs(repo: Repository, key: string): string[] {
     path.join(objectiveDir(repo, key), "agents"),
     ...phases.flatMap((phase) => agentDirs(path.join(loop, phase))),
     ...agentDirs(path.join(loop, "final")),
-    ...runIds(repo, key).map((id) =>
-      path.join(repo.storage, "runs", id, "agents"),
-    ),
   ].filter((dir) => fs.existsSync(dir));
 }
 
@@ -228,28 +211,17 @@ function currentExecutor(
     )?.executor;
   if (executor === undefined) return undefined;
   let agents: string | undefined;
-  if (executor.kind === "run")
-    agents = path.join(repo.storage, "runs", executor.run, "agents");
-  else {
-    const attempt =
-      active === undefined
-        ? latestFinal(repo, key)
-        : latestAttempt(repo, key, active.id);
-    if (attempt !== undefined) agents = path.join(attempt, "agents");
-  }
+  const attempt =
+    active === undefined
+      ? latestFinal(repo, key)
+      : latestAttempt(repo, key, active.id);
+  if (attempt !== undefined) agents = path.join(attempt, "agents");
   return {
     kind: executor.kind,
     label: executorLabel(executor),
     running,
     ...(agents === undefined ? {} : { agents }),
   };
-}
-
-/** The run's status, `drained` once its drain finished. */
-function runStatusText(manifest: Manifest, state: RunView): string {
-  return events(manifest.directory).some((e) => e.type === "objective-drained")
-    ? "drained"
-    : statusText(state);
 }
 
 /** The objective's view, from its records and the journals its executors write. */
@@ -259,7 +231,13 @@ export async function objectiveView(
   key: string,
 ): Promise<ObjectiveView> {
   const records = loadRecords(repo, key);
-  return buildView(repo, key, records, await deriveState(exec, repo, records));
+  return buildView(
+    repo,
+    key,
+    records,
+    await deriveState(exec, repo, records),
+    await objectiveTip(exec, repo, records),
+  );
 }
 
 function buildView(
@@ -267,40 +245,14 @@ function buildView(
   key: string,
   records: ObjectiveRecords,
   state: ObjectiveState,
+  tip?: string,
 ): ObjectiveView {
   const { objective, plan, report, decisions } = records;
   const executor = currentExecutor(repo, key, plan);
-  const runs: ObjectiveRun[] = [];
-  const views = new Map<string, RunView>();
-  for (const id of runIds(repo, key)) {
-    try {
-      const manifest = loadRunManifest(repo, key, id);
-      const state = view(manifest);
-      views.set(id, state);
-      runs.push({
-        run: manifest.objective?.run ?? id,
-        id,
-        status: runStatusText(manifest, state),
-      });
-    } catch {
-      // A run whose records do not read is left out of the list.
-    }
-  }
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
-    let worktree = objective.worktree;
-    if (phase.state === "active" && phase.executor?.kind === "run") {
-      const state = views.get(phase.executor.run);
-      const item = state?.items.find((entry) => entry.id === phase.id);
-      if (state && item) {
-        activity = {
-          ...phaseActivity(state.recent, phase.id),
-          stage: RUN_STAGES[item.stage] ?? item.stage,
-        };
-        if (item.worktree !== "" && fs.existsSync(item.worktree))
-          worktree = item.worktree;
-      }
-    } else if (phase.state === "active") {
+    const worktree = objective.worktree;
+    if (phase.state === "active") {
       const attempt = latestAttempt(repo, key, phase.id);
       if (attempt) {
         try {
@@ -327,13 +279,12 @@ function buildView(
     branch: objective.branch,
     base: `${objective.base.ref} (${objective.base.commit.slice(0, 7)})`,
     worktree: objective.worktree,
-    deliverable: deliverableLine(report.deliverable, 12),
+    deliverable: verdict(report, records.verification, tip, executor?.running),
     planned: plan !== undefined,
     phases,
     open: decisions
       .filter((d) => d.state === "open")
       .map((d) => ({ id: d.id, question: d.question })),
-    runs,
     ...(executor ? { executor } : {}),
     spend: spendDirs(repo, key),
   };
@@ -357,7 +308,13 @@ export async function liveDigest(
 ): Promise<string> {
   const records = loadRecords(repo, key);
   const state = await deriveState(exec, repo, records);
-  const shown = buildView(repo, key, records, state);
+  const shown = buildView(
+    repo,
+    key,
+    records,
+    state,
+    await objectiveTip(exec, repo, records),
+  );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
   const executor = shown.executor;
   const words = executor
@@ -370,10 +327,8 @@ export async function liveDigest(
     : [];
   return [
     renderDigest(records, state, marks),
+    `Deliverable: ${shown.deliverable}`,
     ...(executor ? [`Executor: ${words.join(" · ")}`] : []),
-    ...(shown.runs.length
-      ? [`Runs: ${shown.runs.map((r) => `${r.run} ${r.status}`).join(" · ")}`]
-      : []),
   ].join("\n");
 }
 
@@ -475,12 +430,8 @@ export function objectiveSignature(repo: Repository, loaded?: string): string {
     const watched = new Set<string>();
     for (const phase of plan?.phases ?? []) {
       if (phase.state !== "active") continue;
-      if (phase.executor?.kind === "run")
-        watched.add(path.join(repo.storage, "runs", phase.executor.run));
-      else {
-        const attempt = latestAttempt(repo, loaded, phase.id);
-        if (attempt) watched.add(attempt);
-      }
+      const attempt = latestAttempt(repo, loaded, phase.id);
+      if (attempt) watched.add(attempt);
     }
     const final = latestFinal(repo, loaded);
     if (final) watched.add(final);
@@ -503,4 +454,69 @@ export function refreshObjectives(repo: Repository, loaded?: string): void {
 /** Forgets the signature: a new session publishes from scratch. */
 export function resetObjectives(): void {
   signal.set("");
+}
+
+/** Read large evidence only when the user opens a phase. */
+export async function phaseDetails(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+  id: string,
+): Promise<string[]> {
+  const records = loadRecords(repo, key);
+  const phase = records.plan?.phases.find((p) => p.id === id);
+  if (!phase) throw new Error(`Unknown phase ${id}`);
+  const attempt = latestAttempt(repo, key, id);
+  const history = attempt ? events(attempt) : [];
+  const review = history.findLast((e) => e.type === "review")?.data as
+    | { checks: { id: string; ok: boolean; detail: string }[] }
+    | undefined;
+  const stage = history.findLast((e) => e.type === "stage")?.data as
+    | { key: string }
+    | undefined;
+  const row = records.report.phases.find((p) => p.id === id);
+  const lines = [
+    phase.goal,
+    ...(stage ? [`Agent step · ${stage.key}`] : []),
+    ...records.decisions
+      .filter(
+        (d) =>
+          phase.decisions.includes(d.id) ||
+          d.id === phase.blockedOn ||
+          d.source.startsWith(`${id} `),
+      )
+      .map((d) => `${d.id} · ${d.question} ${d.decision ?? "Open"}`),
+    ...phase.acceptance.map((c) => `${c.id} · ${commandLine(c)}`),
+    ...(review?.checks ?? [])
+      .filter((c) => !c.ok)
+      .map((c) => `✕ ${c.id}\n${c.detail.slice(-4000)}`),
+    ...(row?.unresolved ?? []).map(
+      (f) => `${f.id} · ${f.location} · ${f.rationale}`,
+    ),
+    ...(row?.outputs ?? []).map((o) => `${o.check} · ${o.directory}`),
+  ];
+  if (phase.commit || phase.state === "active" || phase.state === "blocked") {
+    const diff = await exec.exec(
+      "git",
+      phase.commit
+        ? [
+            "show",
+            "--format=short",
+            "--no-ext-diff",
+            "--no-color",
+            phase.commit,
+            "--",
+          ]
+        : ["diff", "--no-ext-diff", "--no-color", "HEAD", "--"],
+      { cwd: records.objective.worktree },
+    );
+    if (diff.code !== 0) lines.push(diff.stderr);
+    else if (diff.stdout)
+      lines.push(
+        diff.stdout.length > 32000
+          ? `${diff.stdout.slice(0, 32000)}\n…`
+          : diff.stdout,
+      );
+  }
+  return lines;
 }

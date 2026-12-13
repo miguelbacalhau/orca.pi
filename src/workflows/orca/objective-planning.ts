@@ -7,6 +7,7 @@ import {
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
+import { projectCommands, readChecks } from "./checks.ts";
 import { type Finding, identifier } from "./contracts.ts";
 import { renderPhases } from "./documents.ts";
 import {
@@ -24,6 +25,8 @@ import {
 import {
   executorLock,
   installPlan,
+  journal,
+  journalEvents,
   loadProposal,
   loadRecords,
   type ObjectiveRecords,
@@ -38,7 +41,7 @@ import {
   type PlanRefusal,
   validatePlan,
 } from "./plan-validation.ts";
-import { lockPresent, type Repository } from "./store.ts";
+import { digest, lockPresent, type Repository } from "./store.ts";
 
 /**
  * The planning gate: the run's spec stage and spec review moved up to the
@@ -111,12 +114,11 @@ export function planningRefusal(
 /**
  * The attempted, unfinished phases whose work may remain in a worktree,
  * for `validatePlan`'s `residue`: a loop's phase while the objective
- * worktree is dirty, a run's phase while its `orca-<slug>-P<n>` worktree
- * exists. A worktree whose status cannot be read counts as dirty.
+ * worktree is dirty. A worktree whose status cannot be read counts as dirty.
  */
 export async function planResidue(
   exec: Exec,
-  repo: Repository,
+  _repo: Repository,
   objective: Objective,
   plan: InstalledPlan | undefined,
 ): Promise<Set<string>> {
@@ -124,15 +126,6 @@ export async function planResidue(
   let dirty: boolean | undefined;
   for (const phase of plan?.phases ?? []) {
     if (phase.state === "done" || !attempted(phase)) continue;
-    if (phase.executor?.kind === "run") {
-      if (
-        fs.existsSync(
-          path.join(repo.root, `orca-${objective.slug}-${phase.id}`),
-        )
-      )
-        residue.add(phase.id);
-      continue;
-    }
     dirty ??= await worktreeDirty(exec, objective.worktree);
     if (dirty) residue.add(phase.id);
   }
@@ -152,7 +145,10 @@ async function worktreeDirty(exec: Exec, worktree: string): Promise<boolean> {
 
 export interface PlanningGate extends SnapshotAgent {
   /** Puts the proposal to the user; true installs it. */
-  approve(title: string, document: string): Promise<boolean>;
+  approve(
+    title: string,
+    document: string,
+  ): Promise<boolean | "build" | "save" | "later" | { feedback: string }>;
 }
 type Findings = Static<typeof planFindingsSchema>["findings"];
 /** How the review's critical/high findings were answered. */
@@ -169,6 +165,7 @@ export type PlanningOutcome =
       findings: Finding[];
       revision: Revision;
       plan?: InstalledPlan;
+      approval?: string;
     }
   /** No plan validated after one round of refusals; nothing was saved. */
   | { status: "invalid"; refusals: PlanRefusal[] };
@@ -199,7 +196,7 @@ export async function planObjective(
     // acceptance or a run's drain holds the lock with no phase active.
     if (lockPresent(executorLock(repo, key)))
       throw new Error(
-        "An executor (loop or run) is running for this objective. Plan again once it has stopped.",
+        "An executor (loop) is running for this objective. Plan again once it has stopped.",
       );
     return records;
   };
@@ -226,33 +223,119 @@ export async function planObjective(
         );
       });
     const residue = await planResidue(exec, repo, objective, previous);
-    const context: PlanContext = { objective, decisions, previous, residue };
+    const context: PlanContext = {
+      checks: projectCommands(repo.root),
+      objective,
+      decisions,
+      previous,
+      residue,
+    };
     const declined =
       records.proposal !== undefined
         ? loadProposal(repo, key, records.proposal)
         : undefined;
-    const drafted = await withSnapshot(gate, key, commit, "plan", (snapshot) =>
-      draftAndReview(snapshot, repo, key, context, declined),
+    const frozenChecks = readChecks(repo.root);
+    const identity = digest({
+      commit,
+      objective,
+      decisions,
+      previous,
+      checks: frozenChecks,
+    });
+    const history = journalEvents(repo, key);
+    const cached = history.findLast(
+      (e) => e.type === "proposal-reviewed" || e.type === "proposal-feedback",
     );
+    const prior = cached?.data as
+      | {
+          identity: string;
+          number: number;
+          findings: Finding[];
+          revision: Revision;
+          feedback: string;
+        }
+      | undefined;
+    const reuse =
+      declined &&
+      cached?.type === "proposal-reviewed" &&
+      prior?.number === declined.number &&
+      prior.identity === identity;
+    const drafted: Drafted = reuse
+      ? {
+          proposal: declined,
+          findings: prior.findings,
+          revision: prior.revision,
+        }
+      : await withSnapshot(gate, key, commit, "plan", (snapshot) =>
+          draftAndReview(
+            snapshot,
+            repo,
+            key,
+            context,
+            declined,
+            cached?.type === "proposal-feedback" ? prior?.feedback : undefined,
+          ),
+        );
     if ("refusals" in drafted)
       return { status: "invalid", refusals: drafted.refusals };
     const { proposal, findings, revision } = drafted;
+    if (!reuse)
+      journal(repo, key, "proposal-reviewed", {
+        number: proposal.number,
+        identity,
+        findings,
+        revision,
+      });
     gate.signal?.throwIfAborted();
     const approved = await gate.approve(
       `Plan for ${objective.title}`,
       approvalDocument(proposal, findings, revision),
     );
     gate.signal?.throwIfAborted();
-    if (!approved)
+    if (!approved || typeof approved === "object")
+      journal(repo, key, "proposal-feedback", {
+        number: proposal.number,
+        feedback: approved ? approved.feedback : "Revise the declined plan.",
+      });
+    if (!approved || approved === "later" || typeof approved === "object")
       return {
         status: "declined",
         proposal: proposal.number,
         findings,
         revision,
       };
+    const current = loadRecords(repo, key);
+    const tip = await integrationGit(exec, repo.commonDir).resolve(
+      `refs/heads/${objective.branch}`,
+    );
+    if (
+      identity !==
+        digest({
+          commit: tip,
+          objective: current.objective,
+          decisions: current.decisions,
+          previous: current.plan,
+          checks: readChecks(repo.root),
+        }) ||
+      current.proposal !== proposal.number
+    )
+      throw new Error(
+        "The tip or objective changed during approval. Review /obj plan again.",
+      );
     const plan = installPlan(repo, key, proposal.number, { residue });
+    const approval =
+      approved === "build"
+        ? digest({ tip, plan, objective, decisions, checks: frozenChecks })
+        : undefined;
+    if (approval)
+      journal(repo, key, "build-approved", {
+        proposal: proposal.number,
+        identity: approval,
+        tip,
+      });
     return {
       status: "installed",
+      ...(approval ? { approval } : {}),
       proposal: proposal.number,
       findings,
       revision,
@@ -272,6 +355,7 @@ async function draftAndReview(
   key: string,
   context: PlanContext,
   declined: Proposal | undefined,
+  feedback?: string,
 ): Promise<Drafted> {
   const { objective, decisions, previous } = context;
   const subject = {
@@ -316,7 +400,9 @@ async function draftAndReview(
       context,
     );
   };
-  const instructions = declined ? `${PLAN} ${DECLINED}` : PLAN;
+  const instructions = declined
+    ? `${PLAN} ${DECLINED} User feedback: ${JSON.stringify(feedback ?? "")}`
+    : PLAN;
   const planned = await attempt({ instructions });
   if (!planned.ok) return { refusals: planned.refusals };
   const reviewed = saveProposal(repo, key, planned.plan);

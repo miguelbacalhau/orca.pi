@@ -40,6 +40,17 @@ const open = decision({
 });
 
 describe("a first plan", () => {
+  it("reports both commands for a repository id collision", () => {
+    const plan = draft();
+    const accepted = plan.phases[0].acceptance[0];
+    const other = { ...accepted, command: "different", args: [] };
+    const result = validatePlan(plan, context({ checks: [other] }));
+    if (result.ok) throw new Error("accepted a collision");
+    const refusal = result.refusals.find((r) => r.rule === "check-collision");
+    expect(refusal?.message).toContain(accepted.command);
+    expect(refusal?.message).toContain(other.command);
+    expect(validatePlan(plan, context({ checks: [accepted] })).ok).toBe(true);
+  });
   it("accepts phases citing every requirement and constraint", () => {
     const verdict = validatePlan(draft(), context());
     expect(verdict).toEqual({ ok: true, plan: draft() });
@@ -110,12 +121,12 @@ describe("a first plan", () => {
       ["unsafe-path"],
     );
   });
-  it("refuses overlapping ownership only between independent phases", () => {
+  it("allows overlapping files in sequential work", () => {
     const shared = draft([
       phase(1, { files: ["src"] }),
       phase(2, { files: ["src/b.ts"] }),
     ]);
-    expect(rules(shared)).toEqual(["overlapping-ownership"]);
+    expect(rules(shared)).toEqual([]);
     const chained = draft([
       phase(1, { files: ["src"] }),
       phase(2, { files: ["src/b.ts"], dependencies: ["P1"] }),
@@ -199,7 +210,7 @@ describe("replanning", () => {
   it("copies active phases unchanged", () => {
     const active = phase(2, {
       state: "active",
-      executor: { kind: "run", run: "run-1" },
+      executor: { kind: "loop" },
     });
     expect(replan([done, active], [done, active])).toEqual([]);
     expect(

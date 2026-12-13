@@ -5,6 +5,7 @@ import {
   durableDirectory,
   readDurableLines,
 } from "../../core/execution/api.ts";
+import { projectCommands } from "./checks.ts";
 import { VERSION, validate } from "./contracts.ts";
 import {
   renderDecisions,
@@ -90,7 +91,7 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
   file(repo, key, path.join("plan", `review-${n}.json`));
 
 /** Every objective's key, oldest first (keys start with their creation time). */
-/** The lock one executor (loop or run) holds over an objective, heartbeat included. */
+/** The lock the loop holds over an objective, heartbeat included. */
 export function executorLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "executor");
 }
@@ -511,6 +512,7 @@ export function installPlan(
       `Proposal ${n} was validated against another plan: replan from the installed one`,
     );
   const verdict = validatePlan(proposal.plan, {
+    checks: projectCommands(repo.root),
     objective: loadObjective(repo, key),
     decisions: loadDecisions(repo, key),
     previous,
@@ -566,6 +568,14 @@ export function updatePhase(
   const at = plan.phases.findIndex((p) => p.id === id);
   if (at < 0) throw new Error(`Unknown phase ${id}`);
   const before = plan.phases[at];
+  if (
+    change.state === "pending" &&
+    change.retryDecision &&
+    !loadDecisions(repo, key).some(
+      (d) => d.id === change.retryDecision && d.state === "decided",
+    )
+  )
+    throw new Error("Cannot retry an unanswered decision");
   const phase = transitionPhase(before, change);
   const phases = [...plan.phases];
   phases[at] = phase;
@@ -575,7 +585,11 @@ export function updatePhase(
     from: before.state,
     to: phase.state,
     ...(phase.commit ? { commit: phase.commit } : {}),
-    ...(phase.blockedOn ? { blockedOn: phase.blockedOn } : {}),
+    ...(phase.blockedOn
+      ? { blockedOn: phase.blockedOn }
+      : change.state === "pending" && change.retryDecision
+        ? { blockedOn: change.retryDecision }
+        : {}),
     ...(change.state === "active" ? { executor: change.executor } : {}),
   });
   renderDocuments(repo, key);
@@ -657,6 +671,24 @@ export function restoreDeliverable(
  * Records a final acceptance settled on `commit`: passed, or failed and
  * accepted as it is. Until a phase changes, none runs again.
  */
+export function recordFinalFailure(
+  repo: Repository,
+  key: string,
+  commit: string,
+  failure: string,
+  evidence: string,
+): void {
+  const prior = journalEvents(repo, key).findLast(
+    (e) => e.type === "final-assessment" || e.type === "final-acceptance",
+  );
+  if (
+    prior?.type === "final-assessment" &&
+    (prior.data as { evidence: string }).evidence === evidence
+  )
+    return;
+  journal(repo, key, "final-assessment", { commit, failure, evidence });
+  renderDocuments(repo, key);
+}
 export function settleFinalAcceptance(
   repo: Repository,
   key: string,

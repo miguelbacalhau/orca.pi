@@ -76,18 +76,16 @@ describe("objective documents", () => {
       "✓ done bbbbbbb",
     );
     expect(
-      phaseMark(
-        phase(1, { state: "active", executor: { kind: "run", run: "r-1" } }),
-      ),
-    ).toBe("● active · run r-1");
+      phaseMark(phase(1, { state: "active", executor: { kind: "loop" } })),
+    ).toBe("● active · loop");
     expect(
       phaseMark(
         phase(1, {
           state: "active",
-          executor: { kind: "run", run: "20261106-120000-two-files-R3" },
+          executor: { kind: "loop" },
         }),
       ),
-    ).toBe("● active · run R3");
+    ).toBe("● active · loop");
     expect(phaseMark(phase(1))).toBe("◌ pending");
     expect(phaseMark(phase(1, { state: "blocked", blockedOn: "D7" }))).toBe(
       "✕ blocked on D7",
@@ -199,7 +197,7 @@ describe("objective documents", () => {
       objective: objective(),
       decisions: [],
     });
-    expect(empty).toContain("Deliverable `feature/two-files`: verified");
+    expect(empty).toContain("Deliverable `feature/two-files`: pending");
     expect(empty).toContain("## Phases\n\nNone built yet.");
     expect(empty).toContain("## Blocked\n\nNone.");
   });

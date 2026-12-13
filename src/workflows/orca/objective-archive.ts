@@ -88,7 +88,7 @@ async function porcelain(exec: Exec, worktree: string): Promise<string[]> {
 
 /**
  * Why objective `key` cannot be archived now, or what archiving it does.
- * Refused: already archived, an executor (loop or run) or a planning pass
+ * Refused: already archived, an executor (loop) or a planning pass
  * holding it, an interrupted run (its phase worktrees and branches belong
  * to the run's drain), the session standing in the objective worktree, and
  * a worktree whose branch is gone.
@@ -106,18 +106,11 @@ export async function inspectArchive(
     );
   if (lockPresent(executorLock(repo, key)))
     throw new Error(
-      `A loop or run holds ${objective.title}; stop it first (/obj stop)`,
+      `A loop holds ${objective.title}; stop it first (/obj stop)`,
     );
   if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
     throw new Error(`A planning pass for ${objective.title} is running`);
   const phases = loadPlan(repo, key)?.phases ?? [];
-  const run = phases.find(
-    (p) => p.state === "active" && p.executor?.kind === "run",
-  );
-  if (run?.executor?.kind === "run")
-    throw new Error(
-      `${run.id} is active under an interrupted run; /obj run resumes and drains it first`,
-    );
   const worktree = fs.existsSync(objective.worktree);
   if (worktree && contains(objective.worktree, cwd))
     throw new Error(
@@ -194,7 +187,7 @@ export interface Archived {
 
 /**
  * Archives objective `key` as `inspection` found it. Holds the executor lock
- * throughout, so no loop or run starts meanwhile, and re-checks that the
+ * throughout, so no loop starts meanwhile, and re-checks that the
  * branch has not moved since the question. Git first, the record last: an
  * interrupted archive leaves the objective listed, and archiving again
  * finishes it.
@@ -212,7 +205,7 @@ export async function archiveObjectiveWorktree(
   } catch (error) {
     if (error instanceof OwnershipUnavailable)
       throw new Error(
-        `A loop or run holds ${objective.title}; stop it first (/obj stop)`,
+        `A loop holds ${objective.title}; stop it first (/obj stop)`,
       );
     throw error;
   }

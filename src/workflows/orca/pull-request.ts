@@ -1,23 +1,17 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type {
-  PullRequestAnswer,
-  PullRequestContextProvider,
-} from "../../session/github/api.ts";
-import { type Report, renderRunReport, reportSchema } from "./controller.ts";
+import type { PullRequestContextProvider } from "../../session/github/api.ts";
 import { renderReport } from "./documents.ts";
-import type { Objective } from "./objective.ts";
+import { type Objective, verdict } from "./objective.ts";
 import {
   loadObjective,
   loadRecords,
   type ObjectiveRecords,
   objectiveKeys,
 } from "./objective-store.ts";
-import { type Repository, readJson, repository, runEntries } from "./store.ts";
+import { type Repository, repository } from "./store.ts";
 
 /**
  * What `/pr create` learns from Orca about the branch being published.
@@ -29,19 +23,57 @@ import { type Repository, readJson, repository, runEntries } from "./store.ts";
  * objective yet. The branch is a durable key — `/obj new` refuses a slug
  * whose branch exists — so it is found by branch, not by the session's
  * pointer, which a worktree switch clears.
- *
- * Any other branch is looked up among runs of the older flow: the newest
- * non-archived run targeting it that has a `report.json`, rendered the way
- * Orca renders `report.md`; a run whose records or report do not read is
- * skipped for the next candidate. A branch neither produced drafts from git
- * alone.
  */
 export function orcaPullRequestContext(
   pi: ExtensionAPI,
+  verify?: (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+  ) => Promise<void>,
 ): PullRequestContextProvider {
   return async (ctx: ExtensionContext, branch: string) => {
     const repo = await repository(pi, ctx.cwd);
-    return objectiveContext(repo, branch) ?? runContext(repo, branch);
+    const key = objectiveOn(repo, branch);
+    if (!key) return;
+    try {
+      const records = loadRecords(repo, key);
+      const refusal = pullRequestRefusal(records);
+      if (refusal) return { refusal };
+      const cwd = records.objective.worktree;
+      const result = await pi.exec(
+        "git",
+        ["rev-parse", "--verify", `refs/heads/${branch}`],
+        { cwd },
+      );
+      if (result.code !== 0)
+        return { refusal: "Cannot read the objective tip" };
+      const tip = result.stdout.trim();
+      const state = verdict(records.report, records.verification, tip);
+      const clean = await pi.exec(
+        "git",
+        ["status", "--porcelain", "--untracked-files=all"],
+        { cwd },
+      );
+      const canVerify =
+        verify &&
+        clean.code === 0 &&
+        !clean.stdout &&
+        ["stale", "pending"].includes(state);
+      return {
+        label: `Orca objective ${records.objective.title}`,
+        markdown: objectiveDocument(records),
+        delivery: {
+          tip,
+          verdict: state,
+          ...(canVerify ? { verify: () => verify(ctx, repo, key) } : {}),
+        },
+      };
+    } catch (error) {
+      return {
+        refusal: `Cannot establish objective delivery: ${String(error)}`,
+      };
+    }
   };
 }
 
@@ -73,7 +105,7 @@ export function pullRequestRefusal(
       (p) =>
         `${p.id} ${p.state}${p.state === "blocked" ? ` on ${p.blockedOn}` : ""}`,
     )
-    .join(", ")}. Build or replan it first (/obj loop, /obj run, /obj plan).`;
+    .join(", ")}. Build or replan it first (/obj loop, /obj plan).`;
 }
 
 /** The drafting document of a finished objective: outcome, decisions, report. */
@@ -95,48 +127,4 @@ export function objectiveDocument(records: ObjectiveRecords): string {
     `## Decided decisions\n\n${list(decided)}\n`,
     renderReport(records.report, records).replace(/^# /, "## "),
   ].join("\n");
-}
-
-function objectiveContext(
-  repo: Repository,
-  branch: string,
-): PullRequestAnswer | undefined {
-  const key = objectiveOn(repo, branch);
-  if (key === undefined) return undefined;
-  const records = loadRecords(repo, key);
-  const refusal = pullRequestRefusal(records);
-  if (refusal !== undefined) return { refusal };
-  return {
-    label: `Orca objective ${records.objective.title}`,
-    markdown: objectiveDocument(records),
-  };
-}
-
-function runContext(
-  repo: Repository,
-  branch: string,
-): PullRequestAnswer | undefined {
-  const candidates = runEntries(repo)
-    .flatMap((entry) =>
-      entry.kind === "run" &&
-      !entry.archived &&
-      entry.manifest.targetRef === `refs/heads/${branch}`
-        ? [entry.manifest]
-        : [],
-    )
-    .filter((m) => fs.existsSync(path.join(m.directory, "report.json")))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  for (const run of candidates) {
-    let report: Report;
-    try {
-      report = readJson(path.join(run.directory, "report.json"), reportSchema);
-    } catch {
-      continue;
-    }
-    return {
-      label: `Orca run report for ${run.brief.content.title}`,
-      markdown: renderRunReport(run, report),
-    };
-  }
-  return undefined;
 }

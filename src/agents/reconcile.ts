@@ -30,15 +30,6 @@ requirement, constraint or decision, or a plan that cannot be built as
 written; medium or low for the rest worth knowing. The narrower reading is not
 a defect: ${smallerScope} Leave wording, test naming and style out.
 
-Plan reconciliation: report ONLY a conflict between the plans, or between a plan
-and a contract the spec defines: an undeclared dependency between items, two plans
-assuming different shapes for one shared contract, heavy overlap in the files both
-edit, or a plan contradicting the spec's interfaces or constraints. Everything
-else is out of scope however right you are about it: plan quality, step ordering,
-acceptance wording, claims about the codebase, file bookkeeping. Report clean
-unless plans genuinely collide or a plan breaks a defined contract; name the
-affected item IDs in each issue.
-
 ${autonomousInstructions}
 `.trim(),
 };

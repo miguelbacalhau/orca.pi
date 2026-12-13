@@ -37,7 +37,6 @@ import {
   type Decline,
   declineSchema,
   type Finding,
-  planSchema,
   type RunOptions,
   repairSchema,
   type Spec,
@@ -46,6 +45,7 @@ import {
   validate,
   verificationSchema,
 } from "./contracts.ts";
+import { type CheckDecisions, DecisionUnavailable } from "./decisions.ts";
 import { commandLine } from "./documents.ts";
 import { objectiveLines, objNotice } from "./notice.ts";
 import {
@@ -60,9 +60,16 @@ import {
   type Phase,
   type ReportPhase,
   recordPhase,
+  transitionPhase,
+  verdict,
   verificationOf,
 } from "./objective.ts";
-import { objectiveBrief, objectiveSpec, phaseItem } from "./objective-spec.ts";
+import {
+  objectiveBrief,
+  objectiveSpec,
+  phaseItem,
+  verificationSpec,
+} from "./objective-spec.ts";
 import {
   addAdHocPhase,
   addBaseline,
@@ -75,6 +82,7 @@ import {
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
+  recordFinalFailure,
   restoreDeliverable,
   saveDecision,
   saveReport,
@@ -115,8 +123,8 @@ import {
 /**
  * The loop executor: an objective's pending phases, one after another in
  * file order, inside the objective worktree, one commit per phase on
- * `feature/<slug>`. Each phase is the run's per-item pipeline (plan →
- * implement → checks and review → repair → commit of the reviewed tree)
+ * `feature/<slug>`. The phase starts directly at implementation
+ * and advances through checks, review, repair and commit,
  * with the user settling its stop points, and each attempt is a checkpointed
  * workflow under `loop/P<n>/<attempt>/`, so an interrupted phase resumes from
  * its last completed step.
@@ -124,14 +132,6 @@ import {
 
 /** The loop's executor record on a phase. */
 export const LOOP: Executor = { kind: "loop" };
-/**
- * The limits the loop starts each phase with, and the run each item:
- * `/orca config` has no rows for them. `repairRounds` bounds a run's item,
- * and a loop phase whose attempt began before the stall rule
- * (`contract.json` without `stall`), where rulings may go past it; a loop
- * phase since has no cap, and the stall rule is its brake.
- */
-export const LOOP_LIMITS = { repairRounds: 2, agentAttempts: 2 } as const;
 
 const text = Type.String({ minLength: 1 });
 const readingsSchema = Type.Array(
@@ -185,29 +185,12 @@ export const loopRepairSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-/**
- * The answers of an attempt begun before a loop's stages had a status: the
- * run's, blockers included, plus readings. Such an attempt replays and
- * finishes under them, and its blockers are still a stop point.
- */
-export const legacyChangeSchema = Type.Object(
-  { ...changeSchema.properties, readings: readingsSchema },
-  { additionalProperties: false },
-);
-export const legacyRepairSchema = Type.Object(
-  { ...repairSchema.properties, readings: readingsSchema },
-  { additionalProperties: false },
-);
 type Reading = Static<typeof readingsSchema>[number];
 type LoopChange = Omit<
   Static<typeof loopChangeSchema>,
   "status" | "questions"
 > &
-  Partial<Pick<Static<typeof loopChangeSchema>, "status" | "questions">> & {
-    blockers?: string[];
-  };
-const LEGACY_SMALLER_SCOPE =
-  "Ambiguity resolves to the narrower reading that still meets every requirement; never drop a requirement, and never report an ambiguity as a blocker. List in `readings` each such reading that changes behavior a user could notice: it is recorded as a decision the user can overturn.";
+  Partial<Pick<Static<typeof loopChangeSchema>, "status" | "questions">>;
 const SMALLER_SCOPE =
   "Ambiguity the code does not settle resolves to the narrower reading that still meets every requirement; never drop a requirement. List in `readings` each such reading that changes behavior a user could notice: it is recorded as a decision the user can overturn.";
 /** Thrown inside a phase when a ruling blocked it on open decision `decision`. */
@@ -286,6 +269,12 @@ export function blockedStop(
     `${first.id} is blocked on ${first.blockedOn}`,
     ...rest.map((p) => `${p.id} on ${p.blockedOn}`),
   ].join(", ");
+  if (
+    blocked.length === 1 &&
+    first.executor?.kind === "loop" &&
+    undecided.length
+  )
+    return `${names}: no phase starts while one is blocked. Decide ${undecided[0]} in the discussion, then /obj loop retries the unchanged phase`;
   return `${names}: no phase starts while one is blocked. ${
     undecided.length
       ? `Decide ${undecided.join(", ")} in the discussion, then /obj plan rewrites ${ids} as pending`
@@ -322,19 +311,20 @@ export function loopRefusal(
   if (objective.archive) return `Objective ${objective.title} is archived`;
   if (!plan)
     return "No plan is installed: plan the objective first with /obj plan";
-  const held = plan.phases.filter(
-    (p) => p.state === "active" && p.executor?.kind === "run",
-  );
-  if (held.length)
-    return `${held.map((p) => p.id).join(", ")} ${held.length === 1 ? "is" : "are"} active under a run: one executor at a time`;
   const blockedOn = new Set(
     plan.phases.flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
     ),
   );
-  const open = decisions.filter(
-    (d) => d.state === "open" && !blockedOn.has(d.id),
-  );
+  const open = decisions.filter((d) => {
+    if (d.state !== "open" || blockedOn.has(d.id)) return false;
+    const scope = /^P[0-9]+(?= |$)/.exec(d.source)?.[0];
+    return (
+      !scope ||
+      !plan.phases.some((p) => p.id === scope && p.state === "done") ||
+      plan.phases.some((p) => p.state !== "done" && p.decisions.includes(d.id))
+    );
+  });
   if (open.length)
     return `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before building`;
   const stop = blockedStop(plan, decisions);
@@ -436,22 +426,13 @@ export interface CheckOffer {
 const NO_CHECKS: CheckOffer = { failing: [], atBase: [] };
 const KINDS: Record<StopPoint["kind"], string> = {
   amendment: "the fix belongs in the plan",
-  dispute: "a disputed finding",
   check: "a check fails again",
-  limit: "repair rounds spent",
   stall: "the review rounds stalled",
   commit: "the commit was refused again",
   empty: "the phase changed nothing",
   decline: "the repair declined a blocking finding",
 };
-/**
- * What "continue" means at `stop`: past the planner's blockers, a commit
- * whose tree was not the reviewed one, or the blockers of an implementer or
- * repair in an attempt begun before those stages answered with a status
- * (`legacyChangeSchema`), or one more repair round.
- */
 function continueLabel(stop: StopPoint): string {
-  if (stop.id === "plan") return "Continue: implement anyway";
   return stop.id === "implement" ||
     stop.id.startsWith("repair-") ||
     stop.id.startsWith("hook-repair-") ||
@@ -478,7 +459,7 @@ export function rulingChoices(
   if (stop.kind === "decline")
     return [{ label: RULE.agree }, { label: RULE.fix }, { label: RULE.block }];
   return [
-    { label: continueLabel(stop) },
+    ...(stop.round >= 4 ? [] : [{ label: continueLabel(stop) }]),
     ...(stop.findings.length ? [{ label: RULE.decline }] : []),
     ...(offer.atBase.length
       ? [
@@ -493,10 +474,7 @@ export function rulingChoices(
     ...(offer.failing.length
       ? [{ label: RULE.carry, description: offer.failing.join(", ") }]
       : []),
-    ...(stop.id === "plan" ||
-    stop.kind === "commit" ||
-    stop.kind === "empty" ||
-    stop.kind === "check"
+    ...(stop.kind === "commit" || stop.kind === "empty" || stop.kind === "check"
       ? []
       : [{ label: RULE.commit }]),
     { label: RULE.block },
@@ -553,7 +531,8 @@ async function askRuling(
       throw new Error(
         `The ruling on ${phase.id} was put off; /obj loop asks again`,
       );
-    if (choice === continueLabel(stop)) return { kind: "continue" };
+    if (stop.round < 4 && choice === continueLabel(stop))
+      return { kind: "continue" };
     if (choice === RULE.commit) return { kind: "commit" };
     if (choice === RULE.block) return { kind: "block" };
     if (choice === RULE.agree || choice === RULE.fix) {
@@ -877,11 +856,13 @@ export function loopOptions(
   slug: string,
   base: string,
   checks: readonly RepoCheck[],
+  needed: readonly (typeof stages)[number][] = stages,
 ): RunOptions {
   const resolved = resolveModels(ctx, repo).models;
   const models = Object.fromEntries(
     stages.map((stage) => {
-      const { model, thinking } = resolved[stage];
+      const { model, thinking } =
+        resolved[needed.includes(stage) ? stage : needed[0]];
       if (model === null || thinking === null)
         throw new Error(
           `No ${stage} model or thinking level: choose one with /orca config`,
@@ -893,13 +874,9 @@ export function loopOptions(
     baseRef: base,
     slug,
     models,
-    concurrency: 1,
-    ...LOOP_LIMITS,
-    publicationAttempts: 1,
+    agentAttempts: 2,
     checks: checks.filter((c) => c.gate === "phase").map(toCommand),
     finalChecks: checks.filter((c) => c.gate === "final").map(toCommand),
-    setup: [],
-    cleanup: [],
     environmentPolicy:
       "The objective worktree as provisioned; checks keep it clean",
   };
@@ -944,7 +921,18 @@ function createAttempt(
 }
 function readManifest(directory: string): Manifest | undefined {
   const file = path.join(directory, "manifest.json");
-  return fs.existsSync(file) ? readJson(file, manifestSchema) : undefined;
+  if (!fs.existsSync(file)) return;
+  const contract = path.join(directory, "contract.json");
+  const generation = fs.existsSync(contract)
+    ? JSON.parse(fs.readFileSync(contract, "utf8")).generation
+    : undefined;
+  if (generation !== GENERATION)
+    throw new Error(
+      generation > GENERATION
+        ? `Newer attempt generation ${generation}. Resume with the build that created it.`
+        : "Older attempt generation. Finish it on the previous build (3f08e63).",
+    );
+  return readJson(file, manifestSchema);
 }
 
 const nullArgs = Type.Null();
@@ -953,24 +941,30 @@ function runAttempt(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   manifest: Manifest,
+  resume: boolean,
   definition: WorkflowDefinition<typeof nullArgs, TSchema, OrcaHost>,
 ): WorkflowHandle<unknown> {
   const directory = manifest.directory;
-  const prior = events(directory).findLast((e) => e.type === "workflow")
-    ?.data as { journalFile: string } | undefined;
-  const previousJournal =
-    prior &&
-    fs.existsSync(prior.journalFile) &&
-    readJournal(prior.journalFile).some((e) => e.type === "run_start")
-      ? prior.journalFile
-      : undefined;
-  return runWorkflow({ cwd: ctx.cwd, host: { pi, ctx } }, definition, null, {
-    cwd: manifest.repository,
-    storageRoot: path.join(directory, "workflow"),
-    previousJournal,
-    onAllocated: (paths) => event(directory, "workflow", paths),
-    onLineage: (lineage) => event(directory, "workflow-lineage", lineage),
-  });
+  const previousJournal = events(directory)
+    .filter((e) => e.type === "workflow")
+    .map((e) => (e.data as { journalFile: string }).journalFile)
+    .findLast(
+      (file) =>
+        fs.existsSync(file) &&
+        readJournal(file).some((e) => e.type === "run_start"),
+    );
+  return runWorkflow(
+    { cwd: ctx.cwd, host: { pi, ctx, resume } },
+    definition,
+    null,
+    {
+      cwd: manifest.repository,
+      storageRoot: path.join(directory, "workflow"),
+      previousJournal,
+      onAllocated: (paths) => event(directory, "workflow", paths),
+      onLineage: (lineage) => event(directory, "workflow-lineage", lineage),
+    },
+  );
 }
 
 const phaseResultSchema = Type.Union([
@@ -1004,16 +998,14 @@ interface PhaseRun {
   manifest: Manifest;
   agent: StageRunner;
   checks: readonly RepoCheck[];
+  decisions?: CheckDecisions;
+  live(): boolean;
   /** Says when a ruling waits on the user. */
   asking(waiting: boolean): void;
 }
 /**
- * One attempt of one phase as a checkpointed workflow: the item planner
- * (not for an ad-hoc phase), the implementer — or, when an interrupted
- * implementation left the tree dirty, revalidation of the tree as it is —
- * then the run's review loop, its stop points ruled by the user. An
- * implementer or repair that needs the user's decision is run again with
- * the answers, and one that judges the phase unbuildable blocks it.
+ * Build one phase under a checkpointed attempt. Preserve the staged candidate
+ * across checks, review, user decisions and commit recovery.
  */
 function phaseWorkflow(run: PhaseRun) {
   return defineWorkflow({
@@ -1034,12 +1026,22 @@ function phaseWorkflow(run: PhaseRun) {
       const parent = manifest.baseCommit;
       // The contract this attempt started with: a resume replays its steps
       // against exactly the inputs they were journaled with.
-      const { spec, item, asks, stall } = attemptContract(
+      const { spec, item } = attemptContract(
         records,
         phase,
         run.checks,
         manifest,
       );
+      const proven = (command: Command, result: CheckResult) =>
+        runtime.matchesBase(
+          repo,
+          key,
+          records.objective.base.commit,
+          command,
+          result as import("../../core/execution/api.ts").CheckEvidence,
+        );
+      if (!runtime.stageFinished(`${id}/implement`))
+        await runtime.provision(id, cwd, "reused");
       const rule = async (
         stop: StopPoint,
         failing: readonly CheckResult[] = [],
@@ -1071,6 +1073,14 @@ function phaseWorkflow(run: PhaseRun) {
             run.asking(true);
             try {
               const said = saidAtBase(manifest.directory, id, stop.round);
+              for (const c of failing) {
+                const command = [
+                  ...item.acceptance,
+                  ...manifest.options.checks,
+                ].find((cmd) => cmd.id === c.id);
+                if (said.has(c.id) && (!command || !(await proven(command, c))))
+                  said.delete(c.id);
+              }
               const offer: CheckOffer = {
                 failing: failing.map((c) => c.id),
                 atBase: failing.flatMap((c) =>
@@ -1079,6 +1089,54 @@ function phaseWorkflow(run: PhaseRun) {
                     : [],
                 ),
               };
+              if (stop.kind === "check" && run.decisions && stop.round < 4) {
+                const step = `${id}/checks/round-${stop.round}`;
+                const candidate = await runtime.candidate(step, cwd, parent);
+                const reply = await run.decisions
+                  .choose({
+                    question: {
+                      objective: key,
+                      phase: id,
+                      step,
+                      remaining: 4 - stop.round,
+                      failures: failing,
+                      candidate,
+                    },
+                    directory: manifest.directory,
+                    ctx: wf.host.ctx,
+                    signal: wf.signal,
+                    live: run.live,
+                    validate: () =>
+                      runtime.assertCandidate(cwd, candidate, "Decision"),
+                  })
+                  // A busy conversation, an open picker or no answer in time:
+                  // the user rules instead, as on any other stop.
+                  .catch((error) => {
+                    if (
+                      !(error instanceof DecisionUnavailable) ||
+                      wf.signal.aborted ||
+                      !run.live()
+                    )
+                      throw error;
+                    return undefined;
+                  });
+                if (reply) {
+                  wf.signal.throwIfAborted();
+                  if (!run.live())
+                    throw new Error("Stopped before the decision took effect");
+                  await runtime.assertCandidate(cwd, candidate, "Decision");
+                  const decision = raise(repo, key, {
+                    source: rulingSource(id, stop),
+                    question: clip(stop.reason),
+                    state: "decided",
+                    options: ["repair", "ask"],
+                    decision: reply.action,
+                    why: clip(reply.reason),
+                  });
+                  if (reply.action === "repair")
+                    return { kind: "continue" as const, decision: decision.id };
+                }
+              }
               const asked = await askRuling(
                 wf.host.ctx,
                 wf.signal,
@@ -1213,11 +1271,13 @@ function phaseWorkflow(run: PhaseRun) {
         }));
       };
       const policy: ReviewPolicy = {
+        deliveredByParent: plan.phases.some(
+          (p) => p.state === "done" && p.commit === parent,
+        ),
+        proven,
         rule,
         accepted: () => baselineChecks(loadBaseline(repo, key)),
-        unowned: true,
-        stall,
-        repairSchema: asks ? loopRepairSchema : legacyRepairSchema,
+        repairSchema: loopRepairSchema,
         repaired: (output) =>
           recordReadings(
             repo,
@@ -1225,38 +1285,22 @@ function phaseWorkflow(run: PhaseRun) {
             id,
             (output as { readings?: Reading[] }).readings ?? [],
           ),
-        ...(asks ? { settle } : {}),
+        settle,
       };
       try {
-        const itemPlan =
-          phase.source !== "plan"
-            ? {
-                steps: [phase.goal],
-                interfaces: [],
-                checks: phase.acceptance.map((c) => c.id),
-                blockers: [],
-              }
-            : await runtime.stage(
-                "plan",
-                `${id}/plan`,
-                cwd,
-                { spec, item, tip: parent, feedback: null },
-                planSchema,
-                { brief: false },
-              );
-        if (itemPlan.blockers.length)
-          await rule({
-            id: "plan",
-            round: 0,
-            kind: "amendment",
-            reason: `The planner reported blockers: ${itemPlan.blockers.join("; ")}`,
-            findings: [],
-          });
+        const itemPlan = {
+          steps: [phase.goal],
+          interfaces: spec.interfaces,
+          checks: phase.acceptance.map((c) => c.id),
+          blockers: [],
+        };
         let change: LoopChange;
         if (
+          !phase.retryDecision &&
           !runtime.stageFinished(`${id}/implement`) &&
           (await dirty(wf.exec, cwd))
         ) {
+          await runtime.checkPartial(cwd, `${id}/implement`);
           // An interrupted implementation left work behind: check and
           // review the tree as it is rather than implement over it.
           if (
@@ -1274,13 +1318,21 @@ function phaseWorkflow(run: PhaseRun) {
           };
         } else {
           const context = {
+            ...(phase.retryDecision
+              ? {
+                  retry: {
+                    decision: phase.retryDecision,
+                    instruction:
+                      "Inspect git diff HEAD and git status. Continue from the existing edits and apply the settled decision.",
+                  },
+                }
+              : {}),
             spec,
             item,
             plan: itemPlan,
             tip: parent,
-            ...(asks
-              ? { smallerScope: SMALLER_SCOPE, asking: stageStatus }
-              : { smallerScope: LEGACY_SMALLER_SCOPE }),
+            smallerScope: SMALLER_SCOPE,
+            asking: stageStatus,
           };
           const implement = async (
             step: string,
@@ -1291,7 +1343,7 @@ function phaseWorkflow(run: PhaseRun) {
               step,
               cwd,
               { ...context, ...asked },
-              asks ? loopChangeSchema : legacyChangeSchema,
+              loopChangeSchema,
               { compose: phaseImplementPrompt, mutating: true },
             );
             recordReadings(repo, key, id, output.readings);
@@ -1328,22 +1380,11 @@ function phaseWorkflow(run: PhaseRun) {
     },
   });
 }
+const GENERATION = 1;
 const contractSchema = Type.Object({
+  generation: Type.Integer(),
   spec: Type.Unknown(),
   item: Type.Unknown(),
-  /**
-   * The attempt's implement and repair stages answer with a status
-   * (`loopChangeSchema`). Absent on an attempt begun before they did: its
-   * journaled steps replay under the answers they were asked for.
-   */
-  asks: Type.Optional(Type.Boolean()),
-  /**
-   * The attempt's rounds are braked by the stall rule and end on a minor
-   * pass no review follows (`ReviewPolicy.stall`). Absent on an attempt
-   * begun under the repair-round limit: its journaled rulings replay as the
-   * stops they were asked at.
-   */
-  stall: Type.Optional(Type.Boolean()),
 });
 /**
  * The spec and item of `phase` as its attempt froze them in `contract.json`,
@@ -1357,8 +1398,6 @@ function attemptContract(
 ): {
   spec: Spec;
   item: ReturnType<typeof phaseItem>;
-  asks: boolean;
-  stall: boolean;
 } {
   const file = path.join(manifest.directory, "contract.json");
   if (fs.existsSync(file)) {
@@ -1366,16 +1405,15 @@ function attemptContract(
     return {
       spec: saved.spec as Spec,
       item: saved.item as ReturnType<typeof phaseItem>,
-      asks: saved.asks === true,
-      stall: saved.stall === true,
     };
   }
   const contract = {
-    asks: true,
-    stall: true,
+    generation: GENERATION,
     spec: objectiveSpec(
       records.objective,
-      records.decisions.filter((d) => !isRulingSource(d.source)),
+      records.decisions.filter(
+        (d) => d.id === phase.retryDecision || !isRulingSource(d.source),
+      ),
       records.plan as InstalledPlan,
       checks,
     ),
@@ -1389,7 +1427,7 @@ function finalSpec(directory: string, build: () => Spec): Spec {
   const file = path.join(directory, "contract.json");
   if (fs.existsSync(file)) return readJson(file, contractSchema).spec as Spec;
   const spec = build();
-  writeJson(file, { spec, item: null });
+  writeJson(file, { generation: GENERATION, spec, item: null });
   return spec;
 }
 /**
@@ -1414,9 +1452,7 @@ function acceptedFinally(
   records: Pick<ObjectiveRecords, "baseline" | "report">,
 ): Map<string, string> {
   const accepted = new Map<string, string>();
-  for (const p of records.report.phases)
-    for (const c of p.checks)
-      if (c.accepted) accepted.set(c.id, `accepted by the user during ${p.id}`);
+
   for (const b of records.baseline)
     accepted.set(
       b.check,
@@ -1653,6 +1689,7 @@ export function recordVerifyRuling(
 }
 
 const finalResultSchema = Type.Object({
+  waived: Type.Array(Type.String()),
   checks: checkResultsSchema,
   assessment: verificationSchema,
   ruling: Type.Optional(verifyRulingSchema),
@@ -1691,8 +1728,23 @@ function finalWorkflow(run: FinalRun) {
       const after = plan?.phases.find((p) => p.id === run.after);
       if (!plan || !after) throw new Error("No plan installed");
       const cwd = records.objective.worktree;
+      await runtime.provision("final", cwd, "reused");
       const commands = finalCommands(manifest.options, plan);
-      const results = await wf.step(
+      const spec = finalSpec(manifest.directory, () =>
+        verificationSpec(
+          records.objective,
+          records.decisions,
+          plan,
+          run.checks,
+        ),
+      );
+      const candidate = await runtime.candidate(
+        "final/checks",
+        cwd,
+        manifest.baseCommit,
+        true,
+      );
+      const results = await runtime.retry(
         {
           id: "final/checks",
           version: VERSION,
@@ -1715,9 +1767,28 @@ function finalWorkflow(run: FinalRun) {
           },
         },
         { manifest: runtime.identity, cwd, commands },
-        () => runtime.commands(wf.exec, cwd, commands, "final"),
+        async () => {
+          await runtime.assertCandidate(cwd, candidate);
+          return runtime.commands(wf.exec, cwd, commands, "final", candidate);
+        },
       );
       const accepted = acceptedFinally(records);
+      for (const check of results) {
+        const command = commands.find((c) => c.id === check.id);
+        if (!command) throw new Error(`Missing check command ${check.id}`);
+        if (
+          !check.ok &&
+          accepted.has(check.id) &&
+          !(await runtime.matchesBase(
+            repo,
+            key,
+            records.objective.base.commit,
+            command,
+            check as import("../../core/execution/api.ts").CheckEvidence,
+          ))
+        )
+          accepted.delete(check.id);
+      }
       const waived = results.flatMap((c) =>
         !c.ok && accepted.has(c.id)
           ? [{ check: c.id, why: accepted.get(c.id) as string }]
@@ -1728,14 +1799,7 @@ function finalWorkflow(run: FinalRun) {
         "final/assessment",
         cwd,
         {
-          spec: finalSpec(manifest.directory, () =>
-            objectiveSpec(
-              records.objective,
-              records.decisions.filter((d) => !isRulingSource(d.source)),
-              plan,
-              run.checks,
-            ),
-          ),
+          spec,
           checks: results,
           commit: manifest.baseCommit,
           // Only when a red check is an accepted one.
@@ -1744,6 +1808,9 @@ function finalWorkflow(run: FinalRun) {
         verificationSchema,
         { brief: true },
       );
+      await runtime.assertCandidate(cwd, candidate);
+      if (!results.length || !assessment.coverage.length)
+        throw new Error("Final acceptance returned no evidence");
       const failure = verifyFailure(
         results,
         assessment,
@@ -1754,7 +1821,7 @@ function finalWorkflow(run: FinalRun) {
         !failureLine(failure) ||
         (failure.regressions.length && after.source !== "verify")
       )
-        return { checks: results, assessment };
+        return { waived: [...accepted.keys()], checks: results, assessment };
       const ruling = await wf.step(
         {
           id: "final/ruling",
@@ -1800,7 +1867,12 @@ function finalWorkflow(run: FinalRun) {
           }
         },
       );
-      return { checks: results, assessment, ruling };
+      return {
+        waived: [...accepted.keys()],
+        checks: results,
+        assessment,
+        ruling,
+      };
     },
   });
 }
@@ -1837,6 +1909,15 @@ function finalAttempt(repo: Repository, key: string, tip: string): string {
  * events, keyed by phase id: it passes its executor and which of its
  * agents worked on the phase.
  */
+function checkOutputs(directory: string, root: string) {
+  return events(directory).flatMap((e) => {
+    if (e.type !== "check-output") return [];
+    const output = e.data as { check: string; directory: string };
+    return [
+      { check: output.check, directory: path.relative(root, output.directory) },
+    ];
+  });
+}
 export function phaseReport(
   phase: Phase,
   decisions: readonly Decision[],
@@ -1894,6 +1975,7 @@ export function phaseReport(
       ...(!c.ok && !known && carried.has(c.id) ? { accepted: true } : {}),
     };
   };
+  const outputs = checkOutputs(directory, path.resolve(directory, "../../.."));
   const last = reviews.at(-1);
   const prefix = `${phase.id} `;
   const own = decisions
@@ -1904,6 +1986,7 @@ export function phaseReport(
   ).total;
   return {
     id: phase.id,
+    ...(outputs.length ? { outputs } : {}),
     executor,
     ...(phase.commit ? { commit: phase.commit } : {}),
     decisions: [...new Set([...phase.decisions, ...own])],
@@ -1936,6 +2019,9 @@ function committedAnyway(
 
 export type StopMode = "now" | "after";
 export interface LoopStartOptions {
+  resume?: boolean;
+  approval?: string;
+  finalOnly?: boolean;
   /** Stop once this phase is done. */
   until?: string;
   /** Add this ad-hoc phase first and run it without the planner. */
@@ -1965,7 +2051,10 @@ export interface ActiveLoop {
   done: Promise<LoopOutcome>;
 }
 export interface LoopDeps {
+  decisions?: CheckDecisions;
   agent?: StageRunner;
+  prepared?(key: string): Promise<void>;
+  live?(repo: Repository, key: string): boolean;
   preflight?: (
     ctx: ExtensionContext,
     manifest: Pick<Manifest, "options">,
@@ -2006,13 +2095,53 @@ export class LoopExecutor {
     const { pi } = this;
     if (this.active.has(key))
       throw new Error("A loop is already running for this objective here");
+    await this.deps.prepared?.(key);
     let records = loadRecords(repo, key);
-    const finalPending = () => records.verification.pending;
+    const finalPending = () =>
+      options.finalOnly || records.verification.pending;
+
     // `until` may name the ad-hoc phase about to be added.
     const adHocId =
       options.adHoc && records.plan ? nextPhaseId(records.plan) : undefined;
+    function retryable() {
+      if (options.adHoc || !records.plan) return;
+      const blocked = records.plan.phases.filter((p) => p.state === "blocked");
+      const phase = blocked[0];
+      if (
+        blocked.length !== 1 ||
+        phase.executor?.kind !== "loop" ||
+        !phase.blockedOn ||
+        !records.decisions.some(
+          (d) => d.id === phase.blockedOn && d.state === "decided",
+        )
+      )
+        return;
+      return transitionPhase(phase, {
+        state: "pending",
+        retryDecision: phase.blockedOn,
+      });
+    }
     const refuse = () => {
-      const refusal = loopRefusal(records, {
+      if (
+        options.finalOnly &&
+        !records.plan?.phases.every((p) => p.state === "done")
+      )
+        throw new Error("Finish the remaining phases before final acceptance.");
+
+      const retry = retryable();
+      const projected =
+        retry && records.plan
+          ? {
+              ...records,
+              plan: {
+                ...records.plan,
+                phases: records.plan.phases.map((p) =>
+                  p.id === retry.id ? retry : p,
+                ),
+              },
+            }
+          : records;
+      const refusal = loopRefusal(projected, {
         ...(options.until && options.until !== adHocId
           ? { until: options.until }
           : {}),
@@ -2032,6 +2161,21 @@ export class LoopExecutor {
         `.orca/checks.json is invalid (${read.reason}). Run /orca doctor.`,
       );
     const checks = read.file.checks;
+    for (const command of [
+      ...(records.plan?.phases.flatMap((p) => p.acceptance) ?? []),
+      ...(records.plan?.finalAcceptance ?? []),
+      ...(options.adHoc?.acceptance ?? []),
+    ]) {
+      const project = checks.find((c) => c.id === command.id);
+      if (
+        project &&
+        (command.command !== "bash" ||
+          JSON.stringify(command.args) !== JSON.stringify(["-c", project.run]))
+      )
+        throw new Error(
+          `Check ${command.id} conflicts with ${project.run}: ${commandLine(command)}. Replan this acceptance.`,
+        );
+    }
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
         ".orca/checks.json has no phase check to gate phases on. Run /orca doctor.",
@@ -2065,12 +2209,29 @@ export class LoopExecutor {
       if (refusal)
         throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
     }
+    const endsBeforeFinal =
+      options.until !== undefined &&
+      (options.adHoc
+        ? options.until !== adHocId
+        : records.plan?.phases.findLast((p) => p.state !== "done")?.id !==
+          options.until);
+    const needed: (typeof stages)[number][] =
+      options.finalOnly ||
+      (!options.adHoc && records.plan?.phases.every((p) => p.state === "done"))
+        ? ["verify"]
+        : [
+            "implement",
+            "review",
+            "repair",
+            ...(endsBeforeFinal ? [] : ["verify" as const]),
+          ];
     const runOptions = loopOptions(
       ctx,
       repo,
       objective.slug,
       objective.branch,
       checks,
+      needed,
     );
     let lock: Ownership;
     try {
@@ -2086,9 +2247,119 @@ export class LoopExecutor {
     try {
       records = loadRecords(repo, key);
       refuse();
-      await (this.deps.preflight ?? validateModels)(ctx, {
-        options: runOptions,
-      });
+      const currentChecks = readChecks(repo.root);
+      if (
+        currentChecks.state !== "valid" ||
+        digest(currentChecks.file.checks) !== digest(checks)
+      )
+        throw new Error(
+          "Checks changed while starting. Review the current checks and retry.",
+        );
+      if (options.approval) {
+        const history = journalEvents(repo, key);
+        const tip = (
+          await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
+        ).stdout.trim();
+        const identity = digest({
+          tip,
+          plan: records.plan,
+          objective: records.objective,
+          decisions: records.decisions,
+          checks: currentChecks,
+        });
+        if (
+          options.approval !== identity ||
+          !history.some(
+            (e) =>
+              e.type === "build-approved" &&
+              (e.data as { identity: string }).identity === identity,
+          ) ||
+          history.some(
+            (e) =>
+              e.type === "executor-started" &&
+              (e.data as { approval?: string }).approval === identity,
+          )
+        )
+          throw new Error(
+            "Build approval is stale or already used. Check /obj status.",
+          );
+      }
+      const retry = retryable();
+      if (retry && records.plan) {
+        const directory = latestAttempt(repo, key, retry.id);
+        const changed = new Error(
+          "The blocked phase contract changed or cannot be proven. Use /obj plan before retrying.",
+        );
+        if (!directory) throw changed;
+        // A blocked attempt has ended. Compare its scope without replaying any old step.
+        const old = JSON.parse(
+          fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
+        );
+        const prior = JSON.parse(
+          fs.readFileSync(path.join(directory, "manifest.json"), "utf8"),
+        );
+        const head = await pi.exec("git", ["rev-parse", "HEAD"], { cwd });
+        const expected = objectiveSpec(
+          records.objective,
+          [],
+          records.plan,
+          checks,
+        );
+        const directions = objectiveSpec(
+          records.objective,
+          records.decisions,
+          records.plan,
+          checks,
+        ).direction;
+        const { direction, ...scope } = old.spec;
+        const { direction: instructions, ...current } = expected;
+        if (
+          head.code !== 0 ||
+          head.stdout.trim() !== prior.baseCommit ||
+          digest(old.item) !== digest(phaseItem(retry, checks)) ||
+          digest(scope) !== digest(current) ||
+          digest(direction.slice(0, instructions.length)) !==
+            digest(instructions) ||
+          direction
+            .slice(instructions.length)
+            .some(
+              (entry: Spec["direction"][number]) =>
+                !directions.some(
+                  (current) => digest(current) === digest(entry),
+                ),
+            ) ||
+          digest(prior.options.checks) !== digest(runOptions.checks) ||
+          digest(prior.options.finalChecks) !== digest(runOptions.finalChecks)
+        )
+          throw changed;
+      }
+      const active = records.plan?.phases.find((p) => p.state === "active");
+      const prior = active
+        ? latestAttempt(repo, key, active.id)
+        : records.verification.pending
+          ? finalAttempt(
+              repo,
+              key,
+              (
+                await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
+              ).stdout.trim(),
+            )
+          : undefined;
+      const pinned = prior && readManifest(prior);
+      await (this.deps.preflight ?? validateModels)(
+        ctx,
+        {
+          options: pinned ? pinned.options : runOptions,
+        },
+        needed,
+      );
+      if (retry?.retryDecision) {
+        updatePhase(repo, key, retry.id, {
+          state: "pending",
+          retryDecision: retry.retryDecision,
+        });
+        records = loadRecords(repo, key);
+      }
       const next = records.plan ? nextPhase(records.plan) : undefined;
       if (
         !options.adHoc &&
@@ -2119,7 +2390,11 @@ export class LoopExecutor {
       ? order.findIndex((p) => p.id === options.until)
       : -1;
     const phases = (cut < 0 ? order : order.slice(0, cut + 1)).map((p) => p.id);
-    journal(repo, key, "executor-started", { executor: LOOP, phases });
+    journal(repo, key, "executor-started", {
+      executor: LOOP,
+      phases,
+      ...(options.approval ? { approval: options.approval } : {}),
+    });
 
     let until = options.until;
     let stopping: StopMode | undefined;
@@ -2127,6 +2402,8 @@ export class LoopExecutor {
     let handle: WorkflowHandle<unknown> | undefined;
     let asking = false;
     let frame = 0;
+    const started = Date.now();
+    const atStart = new Set(records.decisions.map((d) => d.id));
     const status = (value: string | undefined) => {
       try {
         ctx.ui.setStatus("orca", value);
@@ -2135,21 +2412,20 @@ export class LoopExecutor {
       }
     };
     const indicator = setInterval(() => {
-      const latest = current ? latestAttempt(repo, key, current) : undefined;
-      let stage: string | undefined;
+      let activity: { stage: string; key?: string } | undefined;
       try {
-        stage = latest
-          ? (
-              events(latest).findLast((e) => e.type === "stage")?.data as
-                | { stage: string }
-                | undefined
-            )?.stage
-          : undefined;
+        const latest = current ? latestAttempt(repo, key, current) : undefined;
+        if (latest)
+          activity = events(latest).findLast((e) => e.type === "stage")
+            ?.data as typeof activity;
       } catch {
         /* observer only */
       }
+      const elapsed = Math.floor((Date.now() - started) / 1000);
+      const stage = activity?.stage;
+      const round = activity?.key?.match(/round-(\d+)/)?.[1];
       status(
-        executorIndicator(
+        `${executorIndicator(
           {
             kind: "loop",
             waiting: asking,
@@ -2159,7 +2435,7 @@ export class LoopExecutor {
             ...(stage ? { stage } : {}),
           },
           frame++,
-        ),
+        )}${round ? ` r${Number(round) + 1}` : ""} · ${elapsed}s`,
       );
     }, 250);
     indicator.unref?.();
@@ -2198,6 +2474,7 @@ export class LoopExecutor {
         pi,
         ctx,
         manifest,
+        options.resume === true && done.length === 0,
         finalWorkflow({
           repo,
           key,
@@ -2225,14 +2502,30 @@ export class LoopExecutor {
           reason: `Final acceptance stopped: ${result.error}. Nothing is recorded; the next /obj loop resumes it`,
           level: "error",
         };
+      if (
+        (await dirty(pi, cwd)) ||
+        (await pi.exec("git", ["rev-parse", "HEAD"], { cwd })).stdout.trim() !==
+          tip
+      )
+        throw new Error(
+          "Final candidate changed. Inspect the worktree and retry /obj loop.",
+        );
       // Concluded last: an attempt interrupted before this is settled again.
       const conclude = (outcome: string) =>
         event(directory, "final-concluded", { outcome });
       const { checks: results, assessment, ruling } = result.value;
+      for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
+        if (
+          !latest.verification.outputs?.some(
+            (o) => o.directory === output.directory,
+          )
+        )
+          journal(repo, key, "check-output", { commit: tip, ...output });
+      }
       const failure = verifyFailure(
         results,
         assessment,
-        acceptedFinally(latest),
+        new Map(result.value.waived.map((id) => [id, "proven"])),
         latest.objective.requirements,
       );
       const why = failureLine(failure);
@@ -2241,15 +2534,14 @@ export class LoopExecutor {
         // Passing restores a deliverable lowered only by what it re-checks.
         const state = restoreDeliverable(repo, key, tip).deliverable.state;
         conclude("passed");
-        objNotice(
-          pi,
-          `Final acceptance passed · ${objective.branch} is ${state}`,
-          "success",
-        );
-        return { reason };
+        return {
+          reason,
+          ...(state === "unverified" ? { level: "warning" as const } : {}),
+        };
       };
       if (!why)
         return passed("Every phase is done and final acceptance passed");
+      recordFinalFailure(repo, key, tip, clip(why), directory);
       const kind = ruling?.kind ?? "fix";
       if (kind === "fix") {
         const fields = fixPhase(
@@ -2295,15 +2587,10 @@ export class LoopExecutor {
       if (kind === "stop") {
         conclude("stopped");
         return {
-          reason: `Final acceptance failed: ${why}. Nothing is recorded; the next /obj loop runs it again`,
+          reason: `Final acceptance failed: ${why}. The next /obj loop runs it again`,
           level: "warning",
         };
       }
-      // Accepted with only gaps left, the user judges the outcome delivered.
-      if (!failure.regressions.length)
-        return passed(
-          `Every phase is done; final acceptance was accepted as delivered with ${why}`,
-        );
       const report = loadReport(repo, key);
       saveReport(repo, key, {
         ...report,
@@ -2312,8 +2599,7 @@ export class LoopExecutor {
           phase: after.id,
           commit: tip,
           why: `final acceptance failed: ${why}`,
-          // A later final acceptance checks all of it again.
-          restorable: true,
+          // Explicit acceptance of a defect survives an unrelated later pass.
         }),
       });
       settleFinalAcceptance(repo, key, tip, false);
@@ -2341,14 +2627,14 @@ export class LoopExecutor {
           const plan = records.plan as InstalledPlan;
           const phase = nextPhase(plan);
           if (!phase) {
-            if (!records.verification.pending) {
+            if (!finalPending()) {
               reason =
                 blockedStop(plan, records.decisions) ?? "Every phase is done";
               break;
             }
             const final = await finalAcceptance();
             // Its fix phase runs in this pass, and acceptance again after it.
-            if (final.added && !stopping) {
+            if (final.added && !stopping && !options.finalOnly) {
               phases.push(final.added.id);
               continue;
             }
@@ -2389,7 +2675,13 @@ export class LoopExecutor {
             pi,
             ctx,
             manifest,
+            options.resume === true && done.length === 0,
             phaseWorkflow({
+              decisions: this.deps.decisions,
+              live: () =>
+                !stopping &&
+                this.active.has(key) &&
+                this.deps.live?.(repo, key) !== false,
               repo,
               key,
               phase: phase.id,
@@ -2423,7 +2715,7 @@ export class LoopExecutor {
             const question = loadDecisions(repo, key).find(
               (d) => d.id === value.decision,
             )?.question;
-            reason = `${phase.id} is blocked on ${value.decision}; discuss it, then /obj plan and /obj loop`;
+            reason = `${phase.id} is blocked on ${value.decision}; settle it, then /obj loop (replan if the scope changed)`;
             level = "warning";
             objNotice(
               pi,
@@ -2465,6 +2757,23 @@ export class LoopExecutor {
           journal(repo, key, "executor-stopped", {
             executor: LOOP,
             reason: clip(reason || "Stopped"),
+            cause:
+              stopping === "now"
+                ? "cancelled"
+                : stopping
+                  ? "paused"
+                  : level === "error"
+                    ? "failed"
+                    : reason.includes("blocked on")
+                      ? "blocked"
+                      : reason.includes("--until")
+                        ? "until"
+                        : level === "warning"
+                          ? "paused"
+                          : loadReport(repo, key).deliverable.state ===
+                              "unverified"
+                            ? "unverified"
+                            : "completed",
           });
         } finally {
           lock.release();
@@ -2473,7 +2782,30 @@ export class LoopExecutor {
       }
       const outcome = { reason, done, level };
       try {
-        objNotice(pi, `Loop stopped · ${objective.title}\n${reason}`, level);
+        const currentRecords = loadRecords(repo, key);
+        const tip = (
+          await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
+        ).stdout.trim();
+        const decisions = currentRecords.decisions
+          .filter((d) => !atStart.has(d.id))
+          .map(
+            (d) =>
+              `${d.id} ${d.decision ?? d.question}${d.why ? ` · ${d.why}` : ""}`,
+          );
+        const summary = [
+          `Loop stopped · ${objective.title}`,
+          `${objective.branch} ${tip.slice(0, 12)} · ${verdict(currentRecords.report, currentRecords.verification, tip)}`,
+          done.length ? `Completed ${done.join(", ")}` : "",
+          ...decisions,
+          reason,
+          currentRecords.verification.pending
+            ? "Final acceptance pending · /obj loop"
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        if (this.deps.live?.(repo, key) !== false)
+          objNotice(pi, summary, level);
         this.deps.onEnd?.(ctx, repo, key, outcome);
       } catch {
         /* observer only */
@@ -2494,6 +2826,7 @@ export class LoopExecutor {
           return;
         }
         stopping = mode === "now" ? "now" : (stopping ?? "after");
+        if (this.deps.decisions?.pending(key)) this.deps.decisions.cancel();
         if (mode === "now") handle?.kill();
       },
       done: Promise.resolve().then(body),

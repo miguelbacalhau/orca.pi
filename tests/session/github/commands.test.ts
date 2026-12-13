@@ -536,6 +536,60 @@ describe("runPrCommand", () => {
       return undefined;
     });
 
+  it("refuses a moved objective tip after the ready create preview", async () => {
+    let tip = "a".repeat(40);
+    unregisters.push(
+      registerPullRequestContext(async () => ({
+        label: "Objective",
+        markdown: "Reviewed",
+        delivery: { tip, verdict: "verified" },
+      })),
+    );
+    const exec = creatable();
+    const { ctx, confirm } = fakeCtx();
+    confirm.mockImplementation(async () => {
+      tip = "b".repeat(40);
+      return true;
+    });
+    await expect(runPrCommand(exec, ctx, "create --ready")).rejects.toThrow(
+      /changed since preview/,
+    );
+    expect(String(confirm.mock.calls[0]?.[1])).toContain("a".repeat(40));
+    expect(exec.calls.some((c) => c.args[0] === "push")).toBe(false);
+  });
+
+  it.each(["ready", "create --ready"])(
+    "blocks %s without a current objective pass",
+    async (action) => {
+      unregisters.push(
+        registerPullRequestContext(async () => ({
+          label: "Objective",
+          markdown: "Reviewed",
+          delivery: {
+            tip: "a".repeat(40),
+            verdict: "accepted with exceptions",
+          },
+        })),
+      );
+      const exec =
+        action === "ready"
+          ? pi((command, args) =>
+              command === "gh" && args[1] === "list"
+                ? { stdout: JSON.stringify([prRow({ isDraft: true })]) }
+                : undefined,
+            )
+          : creatable();
+      const { ctx, confirm } = fakeCtx();
+      await expect(runPrCommand(exec, ctx, action)).rejects.toThrow(
+        /current pass/,
+      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(
+        exec.calls.some((c) => c.args[0] === "push" || c.args[1] === "ready"),
+      ).toBe(false);
+    },
+  );
+
   it("hands the drafter every provider's context and says where it came from", async () => {
     const asked: string[] = [];
     unregisters.push(

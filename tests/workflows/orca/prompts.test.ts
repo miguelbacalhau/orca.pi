@@ -8,11 +8,10 @@ import {
   agentContext,
   agentSpec,
   contractViewNote,
+  phaseRepairPrompt,
   phaseReviewPrompt,
   type ReviewContext,
   redAtBase,
-  repairPrompt,
-  reviewPrompt,
 } from "../../../src/workflows/orca/prompts.ts";
 import { command, content, contract, options } from "./fixture.ts";
 
@@ -125,13 +124,13 @@ describe("agent view of the contract", () => {
 
 describe("review prompt", () => {
   it("judges the diff against the item's yardstick with the controller's evidence", () => {
-    const prompt = reviewPrompt(reviewContext());
+    const prompt = phaseReviewPrompt(reviewContext());
     expect(prompt).toContain("# Review work item W1: Create a");
     expect(prompt).toContain("+a.txt");
     expect(prompt).toContain("S1: Deliver a.txt");
     expect(prompt).toContain("- a.txt holds its own name");
     expect(prompt).toContain("- Write a.txt");
-    expect(prompt).toContain("W2 (Create b): b.txt");
+    expect(prompt).toContain("No files are owned exclusively.");
     expect(prompt).toContain("evidence, not requests");
     expect(prompt).toContain("### A1 (`test -f a.txt`): passed");
     expect(prompt).toContain("### project (`git diff --check`): FAILED");
@@ -153,16 +152,13 @@ describe("review prompt", () => {
     expect(prompt).not.toContain("integrationChecks");
     expect(prompt).not.toContain("integration-ci");
   });
-  it("carries the previous findings and the repair's declines with the re-raise rule", () => {
-    const prompt = reviewPrompt(reviewContext());
+  it("carries the previous findings and the repair's declines to the next review", () => {
+    const prompt = phaseReviewPrompt(reviewContext());
     expect(prompt).toContain(
       "- F1 (high, open) at a.txt:1: Writes the wrong text.",
     );
     expect(prompt).toContain("- F1: R1 asks for exactly this text.");
-    expect(prompt).toContain(
-      "Re-raise a declined finding only if its reason is wrong",
-    );
-    const first = reviewPrompt({
+    const first = phaseReviewPrompt({
       ...reviewContext(),
       previous: { findings: [] },
       declines: [],
@@ -191,7 +187,7 @@ describe("review prompt", () => {
     expect(prompt).not.toContain("failure mode");
   });
   it("fences a diff that contains a fence", () => {
-    const prompt = reviewPrompt({
+    const prompt = phaseReviewPrompt({
       ...reviewContext(),
       diff: "+```\n+code\n+```\n",
     });
@@ -222,7 +218,7 @@ describe("red at base", () => {
 describe("repair prompt", () => {
   it("asks for the open local findings and the failed checks, with their output", () => {
     const context = reviewContext();
-    const prompt = repairPrompt({
+    const prompt = phaseRepairPrompt({
       ...context,
       review: {
         findings: [
@@ -239,7 +235,7 @@ describe("repair prompt", () => {
     expect(prompt).not.toContain("F5 (");
     expect(prompt).toContain("# Repair work item W1: Create a");
     expect(prompt).toContain("staged against parent commit parent-commit");
-    expect(prompt).toContain("Owned files: a.txt.");
+    expect(prompt).toContain("No files are owned exclusively.");
     expect(prompt).toContain("- F1 (high, open) at a.txt:1");
     expect(prompt).toContain("- F3 (medium, open) at a.txt:1");
     expect(prompt).not.toContain("F2 (");
@@ -251,44 +247,5 @@ describe("repair prompt", () => {
     expect(prompt.split(contractViewNote)).toHaveLength(2);
     expect(prompt).not.toContain(content.title);
     expect(prompt).not.toContain(content.constraints[0]);
-  });
-  it("maps a failed verification to spec requirements without the brief", () => {
-    const spec = contract();
-    const prompt = repairPrompt({
-      spec,
-      item: { ...spec.items[0], id: "final-repair-0" },
-      plan: [],
-      verification: {
-        assessment: {
-          coverage: [{ briefId: "R2", met: false, evidence: "b.txt empty" }],
-          blockers: [],
-        },
-      },
-    });
-    expect(prompt).toContain("Repair the whole-feature verification failures");
-    expect(prompt).toContain("- R2 → S2: Deliver b.txt");
-    expect(prompt).toContain('"evidence": "b.txt empty"');
-    expect(prompt).not.toContain("Approved brief requirements");
-    expect(prompt).not.toContain(content.title);
-  });
-  it("describes an integration conflict", () => {
-    const spec = contract();
-    const prompt = repairPrompt({
-      spec,
-      item: {
-        ...spec.items[0],
-        id: "W1-conflict-0",
-        files: ["a.txt", "b.txt"],
-      },
-      plan: [
-        { id: "W1", plan: { steps: ["Write a.txt"], interfaces: [] } },
-        { id: "W2", failure: "planner failed" },
-      ],
-      conflict: { source: "src", target: "tgt", files: ["a.txt"] },
-    });
-    expect(prompt).toContain("src merged into tgt");
-    expect(prompt).toContain("Conflicted files:\n- a.txt");
-    expect(prompt).toContain("### W1");
-    expect(prompt).not.toContain("Other work items");
   });
 });

@@ -22,6 +22,7 @@ export {
   autoSwitchEnabled,
   clearDefaultWorktree,
   commit,
+  commitIndex,
   deleteBranch,
   isDirty,
   locateRepo,
@@ -29,6 +30,7 @@ export {
   readSnapshot,
   removeWorktree,
   setDefaultWorktree,
+  stageAll,
   stagedFiles,
 } from "./git.ts";
 export type {

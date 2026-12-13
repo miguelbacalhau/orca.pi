@@ -73,7 +73,10 @@ describe("obj mode wiring", () => {
       expect(modeByName("obj")).toBe(mode);
       const readPanel = vi.fn(async () => panel());
       const subscribe = vi.fn(() => () => {});
-      Object.assign(objModeHost(), { readPanel, subscribe });
+      Object.assign(objModeHost(), {
+        readPanel,
+        subscribeObjectives: subscribe,
+      });
       mode?.onEnter?.(ctx);
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(readPanel).toHaveBeenCalledOnce();
@@ -200,7 +203,7 @@ describe("obj mode wiring", () => {
         new Promise((_resolve, fail) => {
           reject = fail;
         }),
-      subscribe: () => unsubscribe,
+      subscribeObjectives: () => unsubscribe,
     });
     const notify = vi.fn();
     const switchTo = vi.fn();
@@ -220,7 +223,7 @@ describe("obj mode wiring", () => {
     // A subscription made in the old session would be to a dead store.
     Object.assign(objModeHost(), {
       readPanel: async () => panel(),
-      subscribe: () => unsubscribe,
+      subscribeObjectives: () => unsubscribe,
     });
     def?.onEnter?.(mode);
     await new Promise((resolve) => setTimeout(resolve, 0));

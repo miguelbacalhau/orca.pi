@@ -217,3 +217,8 @@ export function describeChecks(status: ChecksStatus): string {
       return `.orca/checks.json: drifted — changed since it was derived: ${status.changed.join(", ")}`;
   }
 }
+
+export function projectCommands(root: string): Command[] {
+  const current = readChecks(root);
+  return current.state === "valid" ? current.file.checks.map(toCommand) : [];
+}

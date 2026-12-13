@@ -473,6 +473,23 @@ export async function merge(
   throw new GitError(args, result);
 }
 
+/** These operate on the caller's index, with hooks enabled. */
+export async function stageAll(
+  exec: Exec,
+  cwd: string,
+  durable = false,
+): Promise<void> {
+  await (durable ? durableGit : git)(exec, cwd, ["add", "-A"]);
+}
+export async function commitIndex(
+  exec: Exec,
+  cwd: string,
+  message: string,
+  durable = false,
+): Promise<void> {
+  await (durable ? durableGit : git)(exec, cwd, ["commit", "-m", message]);
+}
+
 /** Stages everything when `all`, then commits with `message`. */
 export async function commit(
   exec: Exec,
@@ -480,10 +497,8 @@ export async function commit(
   message: string,
   opts: CommitOptions = {},
 ): Promise<CommitResult> {
-  if (opts.all) {
-    await git(exec, cwd, ["add", "-A"]);
-  }
-  await git(exec, cwd, ["commit", "-m", message]);
+  if (opts.all) await stageAll(exec, cwd);
+  await commitIndex(exec, cwd, message);
   const sha = await git(exec, cwd, ["rev-parse", "HEAD"]);
   return { sha };
 }

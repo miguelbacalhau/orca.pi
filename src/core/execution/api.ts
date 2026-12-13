@@ -29,8 +29,7 @@
  * installs first, after the reclaim). A live owner on this host
  * is never taken over, whatever its beat says, and nothing is killed on the
  * strength of a recorded PID. A held lock, or one an older build left without
- * `owner.json`, throws `OwnershipUnavailable`; `takeOverLegacy` moves the
- * latter aside on the user's confirmation. Release only after drain succeeds;
+ * `owner.json`, throws `OwnershipUnavailable`. Release only after drain succeeds;
  * a failed drain retains ownership until its process exits. These locks
  * coordinate cooperative Orca callers on one host and are not OS-level
  * exclusion, a distributed lease, or a network-filesystem protocol.
@@ -55,6 +54,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export type Exec = Pick<ExtensionAPI, "exec">;
 
 export { currentExecutionScope, withExecutionScope } from "./ambient.ts";
+export { type CheckEvidence, executeCheck } from "./checks.ts";
 export {
   durableAppend,
   durableDirectory,
@@ -62,7 +62,6 @@ export {
   syncDirectory,
 } from "./durable.ts";
 export type {
-  LegacyOwner,
   OwnerRecord,
   Ownership,
   Probe,
@@ -71,12 +70,10 @@ export type {
 export {
   acquireOwnership,
   BEAT_MS,
-  describeLegacy,
   lockArtifact,
   OwnershipUnavailable,
   probeOwnership,
   STALE_MS,
-  takeOverLegacy,
 } from "./ownership.ts";
 export {
   assertProcessGroupStopped,

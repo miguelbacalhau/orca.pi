@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
@@ -31,10 +30,8 @@ import {
   type ObjectiveState,
   type PhaseRow,
   phaseName,
-  type RunStatus,
-  runStatus,
 } from "../../workflows/orca/api.ts";
-import type { ObjectivePanel, OrcaPanel, RunPanel, RunState } from "./mode.ts";
+import type { ObjectivePanel, OrcaPanel } from "./mode.ts";
 
 /**
  * The objective chip's color, shared with every objective line in the chat,
@@ -48,9 +45,7 @@ function accent(theme: Theme): Ink {
 }
 
 /**
- * Which list the cursor is in: a run's work items or an objective's phases,
- * the agents, or the list of objectives and runs shown while neither is
- * loaded.
+ * The phases, agents or objective list.
  */
 export type Focus = "items" | "agents" | "runs";
 
@@ -82,7 +77,7 @@ export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
  */
 export function liveness(
   agent: AgentMetadata,
-  state: Pick<RunState, "status">,
+  state: { status: string },
 ): Liveness {
   if (agent.status !== "running") return agent.status;
   return state.status === "running-recently-observed" ? "running" : "stale";
@@ -91,34 +86,12 @@ export function liveness(
 /** Running agents first, then the rest newest first, as `listAgents` orders them. */
 export function orderedAgents(
   agents: readonly AgentMetadata[],
-  state: Pick<RunState, "status">,
+  state: { status: string },
 ): AgentMetadata[] {
   return [
     ...agents.filter((agent) => liveness(agent, state) === "running"),
     ...agents.filter((agent) => liveness(agent, state) !== "running"),
   ];
-}
-
-/** `state`'s row of Orca's status table, its spinner turning with the clock. */
-export function panelStatus(state: RunState, view: PanelView): RunStatus {
-  return runStatus(state, Math.floor(view.now / 250));
-}
-
-function stageColor(stage: string, theme: Theme): Ink {
-  switch (stage) {
-    case "succeeded":
-      return "success";
-    case "failed":
-    case "blocked":
-    case "aborted":
-      return "error";
-    case "needs input":
-      return "warning";
-    case "pending":
-      return "dim";
-    default:
-      return accent(theme);
-  }
 }
 
 /** One agent's spend: live while it streams, else its sidecar's; absent when unreported. */
@@ -149,123 +122,6 @@ function usageCell(usage: TokenUsage | undefined): string {
   return usage === undefined ? "" : formatUsage(usage);
 }
 
-/** Stages grouped by the model that runs them: one row per distinct model. */
-function modelRows(run: RunPanel, theme: Theme): string[] {
-  const models = run.manifest.options.models as Record<
-    string,
-    { model: string; thinking?: string }
-  >;
-  const byModel = new Map<string, string[]>();
-  for (const [stage, choice] of Object.entries(models)) {
-    const label =
-      choice.thinking === undefined || choice.thinking === "off"
-        ? choice.model
-        : `${choice.model} (${choice.thinking})`;
-    byModel.set(label, [...(byModel.get(label) ?? []), stage]);
-  }
-  const total = Object.keys(models).length;
-  return [...byModel].map(
-    ([model, stages]) =>
-      `${paint(theme, accent(theme), model)}  ${theme.fg("muted", stages.length === total ? "all stages" : stages.join(", "))}`,
-  );
-}
-
-/** Identity, status, target, worktree, spend, and the launch options. */
-function headerRows(run: RunPanel, view: PanelView, theme: Theme): string[] {
-  const { manifest, state } = run;
-  const status = panelStatus(state, view);
-  const dot = theme.fg("dim", "  ·  ");
-  const rows = [
-    [
-      theme.fg("text", manifest.brief.content.title),
-      theme.fg("muted", manifest.id.slice(-8)),
-      theme.fg(status.color, `${status.symbol} ${status.word}`),
-      paint(theme, accent(theme), phaseName(state.phase)),
-    ].join(dot),
-  ];
-  const cancellation: Record<string, string> = {
-    requested: "cancellation requested",
-    cancelling: "cancelling",
-    drained: "drained",
-  };
-  // The status already says a cancellation the run is still draining.
-  if (status.kind !== "cancelling" && state.cancellation in cancellation) {
-    rows.push(theme.fg("warning", cancellation[state.cancellation]));
-  }
-  for (const resolution of state.resolutions) {
-    rows.push(
-      `${theme.fg("warning", `awaiting ${resolution.id}`)}  ${resolution.reason}`,
-    );
-  }
-  rows.push(
-    [
-      `${theme.fg("muted", "target")} ${paint(theme, themeColor(theme, GIT_COLOR), manifest.targetRef.replace(/^refs\/heads\//, ""))}`,
-      `${theme.fg("muted", "base")} ${manifest.baseCommit.slice(0, 7)}`,
-    ].join(dot),
-  );
-  rows.push(
-    run.worktree !== undefined
-      ? `${theme.fg("muted", "worktree")} ${run.worktree}`
-      : theme.fg("muted", `worktree ${run.worktreeProblem ?? "none yet"}`),
-  );
-  const spent = runTotal(run.agents, view);
-  rows.push(
-    `${theme.fg("muted", "usage")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
-  );
-  const options = manifest.options;
-  rows.push(
-    theme.fg(
-      "muted",
-      [
-        `concurrency ${options.concurrency}`,
-        `repair ${options.repairRounds}`,
-        `attempts ${options.agentAttempts}`,
-        `publication ${options.publicationAttempts}`,
-        `checks ${options.checks.length}${options.finalChecks.length ? ` + ${options.finalChecks.length} final` : ""}`,
-      ].join(" · "),
-    ),
-  );
-  rows.push(...modelRows(run, theme));
-  return rows;
-}
-
-/** One row per work item: id, stage, title, dependencies, worktree, findings, blocker. */
-function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
-  if (state.items.length === 0) {
-    return [theme.fg("dim", "(no work items yet)")];
-  }
-  const focused = view.focus === "items";
-  return grid(
-    state.items.map((item) => {
-      const cursor =
-        focused && item.id === view.selectedItem
-          ? paint(theme, accent(theme), "›")
-          : " ";
-      // The item's branch, or its worktree when detached on a conflict.
-      const where =
-        item.branch !== ""
-          ? paint(theme, themeColor(theme, GIT_COLOR), item.branch)
-          : theme.fg("muted", path.basename(item.worktree));
-      return [
-        `${cursor} ${theme.fg("text", item.id)}`,
-        paint(theme, stageColor(item.stage, theme), item.stage),
-        theme.fg("text", item.title),
-        item.dependencies.length > 0
-          ? theme.fg("muted", `← ${item.dependencies.join(",")}`)
-          : "",
-        where,
-        item.findings > 0
-          ? theme.fg(
-              "warning",
-              `${item.findings} finding${item.findings === 1 ? "" : "s"}`,
-            )
-          : "",
-        item.blocker !== "" ? theme.fg("error", item.blocker) : "",
-      ];
-    }),
-  );
-}
-
 /**
  * One row per agent, running first, with how long each has been at it. The
  * list is windowed to `depth` rows around the cursor, and what is elided on
@@ -273,7 +129,7 @@ function itemRows(state: RunState, view: PanelView, theme: Theme): string[] {
  */
 function agentRows(
   listed: readonly AgentMetadata[],
-  state: Pick<RunState, "status">,
+  state: { status: string },
   view: PanelView,
   depth: number,
   theme: Theme,
@@ -323,72 +179,6 @@ function agentRows(
   return windowed(all, cursor, depth, (count) =>
     theme.fg("dim", `… ${count} more`),
   );
-}
-
-/** What one business event says beyond its type, in a few words. */
-export function eventDetail(event: RunState["recent"][number]): string {
-  const data = event.data as Record<string, unknown>;
-  const text = (key: string) => String(data[key] ?? "");
-  switch (event.type) {
-    case "phase":
-      return text("phase");
-    case "stage":
-      return `${text("key")} in ${path.basename(text("cwd"))}`;
-    case "retained-worktree":
-      return `${text("key")} → ${text("cwd")}`;
-    case "item":
-      return `${text("id")} ${data.status === undefined ? text("type") : text("status")}${data.detail === undefined || data.detail === "" ? "" : `: ${text("detail")}`}`;
-    case "review":
-      return `${text("key")} round ${text("round")}: ${(data.findings as unknown[]).length} findings`;
-    case "delivered":
-      return text("item");
-    case "terminal":
-    case "interrupted":
-      return text("status");
-    case "resolution-required":
-      return `${text("id")}: ${text("reason")}`;
-    case "resolution-provided":
-    case "resolution-investigation-started":
-    case "resolution-investigated":
-      return text("id");
-    case "cleanup-error":
-    case "control-error":
-      return text("error");
-    case "recovery-required":
-      return text("reason");
-    case "drained":
-      return text("result");
-    case "reclaimed": {
-      const previous = data.previous as { pid?: unknown } | undefined;
-      return `from crashed pid ${String(previous?.pid ?? "?")}`;
-    }
-    case "owner":
-    case "heartbeat":
-    case "workflow":
-    case "workflow-lineage":
-    case "spec-intent":
-    case "contract":
-    case "cancelling":
-    case "cancel-acknowledged":
-    case "report-ready":
-    case "resolution-reopened":
-    case "plan-amendment":
-    case "research-intent":
-      return "";
-    default:
-      return typeof data.key === "string" ? data.key : "";
-  }
-}
-
-/** The last `depth` business transitions, oldest first, so it reads like a log. */
-function eventRows(state: RunState, depth: number, theme: Theme): string[] {
-  if (state.recent.length === 0) {
-    return [theme.fg("dim", "(no events yet)")];
-  }
-  return state.recent.slice(-Math.max(0, depth)).map((event) => {
-    const detail = eventDetail(event);
-    return `${theme.fg("muted", event.at.slice(11, 19))}  ${paint(theme, accent(theme), event.type)}${detail === "" ? "" : `  ${detail}`}`;
-  });
 }
 
 /** The selected agent's transcript tail, wrapped to the screen's last `depth` rows. */
@@ -444,7 +234,6 @@ export function listValues(panel: OrcaPanel | undefined): string[] {
     ...(panel?.objectives?.groups ?? []).flatMap((group) =>
       group.objectives.map((entry) => `${OBJECTIVE_ROW}${entry.key}`),
     ),
-    ...(panel?.runs ?? []).map((run) => run.value),
   ];
 }
 
@@ -454,11 +243,7 @@ interface ListingRow {
   value?: string;
 }
 
-/**
- * The listing shown while no objective is loaded and no legacy run open:
- * objectives under their state's heading, the archived ones counted, then
- * the legacy runs launched before objectives, each a row the cursor can
- * select.
+/** Objectives grouped by state, with archived objectives counted.
  */
 function listingRows(
   panel: OrcaPanel,
@@ -499,11 +284,6 @@ function listingRows(
     rows.push({
       text: theme.fg("dim", "(no objectives · /obj new <idea> starts one)"),
     });
-  if (panel.runs.length > 0) {
-    rows.push({ text: "" }, { text: theme.fg("muted", "Legacy runs") });
-    for (const run of panel.runs)
-      rows.push(row(run.value, run.label, run.description));
-  }
   return rows;
 }
 
@@ -538,10 +318,6 @@ function objectiveHeader(
   if (executor !== undefined)
     rows.push(
       `${theme.fg("muted", "executor")} ${paint(theme, executor.running ? accent(theme) : "warning", `${executor.label} ${executor.running ? "running" : "interrupted"}`)}`,
-    );
-  if (shown.runs.length > 0)
-    rows.push(
-      `${theme.fg("muted", "runs")} ${shown.runs.map((run) => `${run.run} ${run.status}`).join(theme.fg("dim", " · "))}`,
     );
   return rows;
 }
@@ -589,9 +365,7 @@ function phaseRows(
 }
 
 /** Whether `objective`'s executor is running, in the shape agent liveness reads. */
-export function executorState(
-  objective: ObjectivePanel,
-): Pick<RunState, "status"> {
+export function executorState(objective: ObjectivePanel): { status: string } {
   return {
     status: objective.view.executor?.running
       ? "running-recently-observed"
@@ -624,8 +398,8 @@ function renderObjective(
   const floor = 3;
   const phasesFloor = Math.min(phases.length + 2, floor);
   let headerHeight = Math.min(
-    header.length + 2,
-    Math.max(0, height - phasesFloor - floor),
+    height < 20 ? floor : header.length + 2,
+    Math.max(0, height - phasesFloor - floor - (decisions.length ? floor : 0)),
   );
   if (headerHeight < floor) headerHeight = 0;
   let decisionsHeight =
@@ -641,10 +415,15 @@ function renderObjective(
     phases.length + 2,
     Math.max(phasesFloor, height - headerHeight - decisionsHeight - floor),
   );
+  const activePhase = objective.view.phases.findIndex(
+    (p) => p.state === "active",
+  );
   const selectedPhase =
     view.focus === "items"
       ? objective.view.phases.findIndex((p) => p.id === view.selectedItem)
-      : -1;
+      : activePhase >= 0
+        ? activePhase
+        : objective.view.phases.findIndex((p) => p.state === "blocked");
   const shownPhases = windowed(phases, selectedPhase, phasesHeight - 2, more);
   const shownDecisions = windowed(decisions, -1, decisionsHeight - 2, more);
   const agentsHeight = Math.max(
@@ -694,13 +473,6 @@ function renderObjective(
   );
 }
 
-/**
- * The root screen: the run header and the work items table, then the agents
- * taking every row that is left, windowed around the cursor. Without a
- * selected run the screen is the run list instead, and before the read
- * lands it says so. Exactly `height` rows of `width` columns, always. Pure,
- * so it is unit-tested on fixed panels.
- */
 export function renderOverview(
   panel: OrcaPanel | undefined,
   view: PanelView,
@@ -713,80 +485,26 @@ export function renderOverview(
   const more = (count: number) => theme.fg("dim", `… ${count} more`);
   if (panel.objective !== undefined)
     return renderObjective(panel.objective, view, width, height, theme);
-  const run = panel.run;
-  if (run === undefined) {
-    const listed = listingRows(panel, view, theme);
-    const selected =
-      view.focus === "runs"
-        ? listed.findIndex((row) => row.value === view.selectedRun)
-        : -1;
-    const shown = windowed(
-      listed.map((row) => row.text),
-      selected,
-      height - 2,
-      more,
-    );
-    return fill(
-      // The list is the screen's only box, so it always wears the accent;
-      // focus still decides the cursor and the selected row.
-      section("Orca objectives", shown.rows, width, theme, {
-        accent: accent(theme),
-        focused: true,
-        selected: shown.selected,
-        height,
-      }),
-      width,
-      height,
-    );
-  }
-  const items = run.state.items;
-  const selectedItem =
-    view.focus === "items"
-      ? items.findIndex((item) => item.id === view.selectedItem)
+  const listed = listingRows(panel, view, theme);
+  const selected =
+    view.focus === "runs"
+      ? listed.findIndex((row) => row.value === view.selectedRun)
       : -1;
-  const header = headerRows(run, view, theme);
-  const itemList = itemRows(run.state, view, theme);
-  // Heights are settled before anything is drawn: the agents box keeps one
-  // row of agents and the work items one row of items, then the header
-  // takes what it needs of the rest, and the items what is left after it.
-  const floor = 3;
-  const itemsFloor = Math.min(itemList.length + 2, floor);
-  let headerHeight = Math.min(
-    header.length + 2,
-    Math.max(0, height - itemsFloor - floor),
-  );
-  if (headerHeight < floor) headerHeight = 0;
-  const itemsHeight = Math.min(
-    itemList.length + 2,
-    Math.max(itemsFloor, height - headerHeight - floor),
-  );
-  const shownItems = windowed(itemList, selectedItem, itemsHeight - 2, more);
-  const agentsHeight = Math.max(floor, height - headerHeight - itemsHeight);
-  const { rows, selected } = agentRows(
-    run.agents,
-    run.state,
-    view,
-    agentsHeight - 2,
-    theme,
+  const shown = windowed(
+    listed.map((row) => row.text),
+    selected,
+    height - 2,
+    more,
   );
   return fill(
-    [
-      ...(headerHeight === 0
-        ? []
-        : section("Run", header, width, theme, { height: headerHeight })),
-      ...section("Work items", shownItems.rows, width, theme, {
-        accent: accent(theme),
-        focused: view.focus === "items",
-        selected: shownItems.selected,
-        height: itemsHeight,
-      }),
-      ...section("Agents", rows, width, theme, {
-        accent: accent(theme),
-        focused: view.focus === "agents",
-        selected,
-        height: agentsHeight,
-      }),
-    ],
+    // The list is the screen's only box, so it always wears the accent;
+    // focus still decides the cursor and the selected row.
+    section("Orca objectives", shown.rows, width, theme, {
+      accent: accent(theme),
+      focused: true,
+      selected: shown.selected,
+      height,
+    }),
     width,
     height,
   );
@@ -804,7 +522,7 @@ export function renderTranscript(
   theme: Theme,
 ): string[] {
   [width, height] = shape(width, height);
-  const listed = panel?.objective?.agents ?? panel?.run?.agents;
+  const listed = panel?.objective?.agents;
   if (listed === undefined) return fill(["loading…"], width, height);
   const agent = listed.find((entry) => entry.id === view.selectedAgent);
   const live = agent !== undefined && view.live?.agent === agent.id;
@@ -824,26 +542,6 @@ export function renderTranscript(
       theme,
       { height },
     ),
-    width,
-    height,
-  );
-}
-
-/** The events detail: the run's recent transitions, oldest first, as many as fit. */
-export function renderEvents(
-  panel: OrcaPanel | undefined,
-  _view: PanelView,
-  width: number,
-  height: number,
-  theme: Theme,
-): string[] {
-  [width, height] = shape(width, height);
-  const run = panel?.run;
-  if (run === undefined) return fill(["loading…"], width, height);
-  return fill(
-    section("Events", eventRows(run.state, height - 2, theme), width, theme, {
-      height,
-    }),
     width,
     height,
   );

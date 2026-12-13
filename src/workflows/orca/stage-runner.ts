@@ -2,7 +2,6 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { doctorAgent } from "../../agents/doctor.ts";
 import { implementAgent } from "../../agents/implement.ts";
-import { planAgent } from "../../agents/plan.ts";
 import { reconcileAgent } from "../../agents/reconcile.ts";
 import { repairAgent } from "../../agents/repair.ts";
 import { researchAgent } from "../../agents/research.ts";
@@ -26,7 +25,6 @@ export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
-  plan: planAgent,
   reconcile: reconcileAgent,
   implement: implementAgent,
   review: reviewAgent,
@@ -57,6 +55,8 @@ export function stageRunner(ctx: ExtensionContext): StageRunner {
       outputSchema: request.schema,
     });
     const result = await handle.wait();
+    if (result.status === "aborted")
+      throw new DOMException("Agent cancelled", "AbortError");
     if (result.status !== "completed")
       throw new Error(
         `${request.stage} agent ${result.status}: ${result.errorMessage ?? result.output}`,

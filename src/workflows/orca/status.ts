@@ -1,5 +1,4 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import type { RunView } from "./store.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -41,36 +40,6 @@ const TABLE: Record<
   failed: { symbol: "✕", word: "failed", color: "error" },
 };
 
-function kindOf(
-  state: Pick<RunView, "status" | "cancellation" | "outcome">,
-): RunStatusKind {
-  const outcome = (state.outcome as { status?: string } | undefined)?.status;
-  switch (state.status) {
-    case "finished":
-      return outcome === "complete" ||
-        outcome === "completed" ||
-        outcome === "succeeded"
-        ? "done"
-        : outcome === "blocked"
-          ? "blocked"
-          : "failed";
-    case "awaiting-resolution":
-      return "needs-input";
-    case "running-recently-observed":
-    case "owned-or-uncertain":
-      // A cancellation speaks for an owned run until it drains; a run
-      // nobody owns is interrupted, whatever was asked of it.
-      if (
-        state.cancellation === "cancelling" ||
-        state.cancellation === "requested"
-      )
-        return "cancelling";
-      return state.status === "owned-or-uncertain" ? "unobserved" : "running";
-    default:
-      return "interrupted";
-  }
-}
-
 /** The table's row for `kind`; `frame` turns the running spinner. */
 export function statusRow(kind: RunStatusKind, frame = 0): RunStatus {
   if (kind === "running")
@@ -81,23 +50,6 @@ export function statusRow(kind: RunStatusKind, frame = 0): RunStatus {
       color: "accent",
     };
   return { kind, ...TABLE[kind] };
-}
-
-/** `state`'s row of the table. */
-export function runStatus(
-  state: Pick<RunView, "status" | "cancellation" | "outcome">,
-  frame = 0,
-): RunStatus {
-  return statusRow(kindOf(state), frame);
-}
-
-/** `✓ done`, `! needs input`, `⠋ running`. */
-export function statusText(
-  state: Pick<RunView, "status" | "cancellation" | "outcome">,
-  frame = 0,
-): string {
-  const { symbol, word } = runStatus(state, frame);
-  return `${symbol} ${word}`;
 }
 
 /**
@@ -129,26 +81,18 @@ export function phaseName(phase: string): string {
 }
 
 /** What the footer says about an objective's executor running in this session. */
-export type ExecutorIndicator =
-  | {
-      kind: "loop";
-      /** A ruling waits on the user. */
-      waiting?: boolean;
-      stopping?: boolean;
-      /** The phase it works on; none while final acceptance runs. */
-      phase?: string;
-      /** How many phases the plan holds. */
-      total: number;
-      /** The stage the phase is in, as its last stage event named it. */
-      stage?: string;
-    }
-  | {
-      kind: "run";
-      stopping?: boolean;
-      /** Phases delivered so far, of `total` the run builds. */
-      done: number;
-      total: number;
-    };
+export type ExecutorIndicator = {
+  kind: "loop";
+  /** A ruling waits on the user. */
+  waiting?: boolean;
+  stopping?: boolean;
+  /** The phase it works on; none while final acceptance runs. */
+  phase?: string;
+  /** How many phases the plan holds. */
+  total: number;
+  /** The stage the phase is in, as its last stage event named it. */
+  stage?: string;
+};
 
 /**
  * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
@@ -166,8 +110,6 @@ export function executorIndicator(
   if (indicator.stopping)
     return `${statusRow("cancelling").symbol} orca stopping`;
   const spinner = statusRow("running", frame).symbol;
-  if (indicator.kind === "run")
-    return `${spinner} orca run ${indicator.done}/${indicator.total}`;
   if (indicator.phase === undefined) return `${spinner} orca final acceptance`;
   return `${spinner} orca ${indicator.phase}/${indicator.total}${indicator.stage ? ` ${indicator.stage}` : ""}`;
 }
