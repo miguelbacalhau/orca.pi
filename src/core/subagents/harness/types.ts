@@ -72,6 +72,22 @@ export type Availability = { ok: true } | { ok: false; reason: string };
 
 export interface HarnessAdapter {
   /**
+   * The models a configuration may pin on this harness. Absent when the
+   * spawning session's own model registry lists them, as pi's does.
+   */
+  models?: readonly string[];
+  /**
+   * The model a row that pins none runs on. Absent when only the session
+   * can say (pi) or the harness has no default a contract could name: such
+   * a row then needs an explicit model.
+   */
+  defaultModel?: string;
+  /**
+   * The thinking levels the harness accepts. A child inherits the spawning
+   * session's level only when it is one of these.
+   */
+  thinking: readonly ThinkingLevel[];
+  /**
    * Whether the harness can be launched at all: its executable, version and
    * packages. Never a login or credential check: the harness owns those.
    */

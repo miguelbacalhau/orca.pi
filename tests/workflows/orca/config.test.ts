@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { setSetting } from "../../../src/core/menu/api.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
+  concreteChoice,
   configDefinition,
   configDirectory,
   defaultBase,
@@ -68,6 +69,30 @@ function stored(r: Repository): Record<string, string> {
 }
 
 describe("configDefinition", () => {
+  it("offers only pi as a harness: the one registered adapter", () => {
+    const r = repo();
+    const def = configDefinition(ctx(r.worktree), r);
+    const values = (key: string) =>
+      def.properties
+        .find((property) => property.key === key)
+        ?.options.map((option) => option.value);
+    expect(values("default.harness")).toEqual(["pi"]);
+    expect(values("implement.harness")).toEqual(["inherit", "pi"]);
+    expect(def.tabs?.at(-1)).toMatchObject({
+      columns: ["Harness", "Model", "Thinking"],
+      rows: expect.arrayContaining([
+        {
+          label: "Default",
+          keys: ["default.harness", "default.model", "default.thinking"],
+        },
+        {
+          label: "Doctor",
+          keys: ["doctor.harness", "doctor.model", "doctor.thinking"],
+        },
+      ]),
+    });
+  });
+
   it("offers session then the registry's models to the default row, inherit to stage rows", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
@@ -92,9 +117,10 @@ describe("configDefinition", () => {
       ...thinkingLevels,
     ]);
     expect(def.properties.map((property) => property.default)).toEqual([
+      "pi",
       "session",
       "session",
-      ...Array(16).fill("inherit"),
+      ...Array(24).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -113,7 +139,7 @@ describe("configDefinition", () => {
       r,
     );
 
-    expect(def.properties[0].options.map((option) => option.value)).toEqual([
+    expect(def.properties[1].options.map((option) => option.value)).toEqual([
       "session",
       "fake/model",
     ]);
@@ -128,10 +154,16 @@ describe("resolveModels", () => {
 
     for (const stage of stages) {
       expect(resolved.models[stage]).toEqual({
+        harness: "pi",
         model: "fake/model",
         thinking: "medium",
       });
     }
+    expect(resolved.defaults).toEqual({
+      harness: "pi",
+      model: "fake/model",
+      thinking: "medium",
+    });
     expect(resolved.fallbacks).toEqual([]);
   });
 
@@ -150,14 +182,17 @@ describe("resolveModels", () => {
     const resolved = resolveModels(b, r);
 
     expect(resolved.models.review).toEqual({
+      harness: "pi",
       model: "fake/model",
       thinking: "high",
     });
     expect(resolved.models.verify).toEqual({
+      harness: "pi",
       model: "fake/other",
       thinking: "low",
     });
     expect(resolved.models.implement).toEqual({
+      harness: "pi",
       model: "fake/other",
       thinking: "high",
     });
@@ -173,6 +208,7 @@ describe("resolveModels", () => {
 
     const inherited = resolveModels(a, r);
     expect(inherited.tools.doctor).toEqual({
+      harness: "pi",
       model: "fake/other",
       thinking: "medium",
     });
@@ -182,6 +218,7 @@ describe("resolveModels", () => {
     setSetting(a.cwd, def, "doctor.model", "fake/model");
     setSetting(a.cwd, def, "doctor.thinking", "high");
     expect(resolveModels(a, r).tools.doctor).toEqual({
+      harness: "pi",
       model: "fake/model",
       thinking: "high",
     });
@@ -253,6 +290,7 @@ describe("resolveModels", () => {
     );
 
     expect(resolved.models.implement).toEqual({
+      harness: "pi",
       model: "s/m",
       thinking: "low",
     });
@@ -271,10 +309,28 @@ describe("resolveModels", () => {
 
     const resolved = resolveModels(bare, r);
 
-    expect(resolved.models.spec).toEqual({ model: null, thinking: null });
+    expect(resolved.models.spec).toEqual({
+      harness: "pi",
+      model: null,
+      thinking: null,
+    });
     expect(renderModels(resolved)).toContain(
-      "spec       (no session model) · (no session thinking)",
+      "spec       pi · (no session model) · (no session thinking)",
     );
+    // Nothing concrete to freeze: an attempt cannot start on this row.
+    expect(() => concreteChoice("spec", resolved.models.spec)).toThrow(
+      "No spec model on pi: choose one with /orca config",
+    );
+    expect(() =>
+      concreteChoice("spec", { ...resolved.models.spec, model: "fake/model" }),
+    ).toThrow("No spec thinking level on pi");
+    expect(
+      concreteChoice("spec", {
+        harness: "pi",
+        model: "fake/model",
+        thinking: "low",
+      }),
+    ).toEqual({ harness: "pi", model: "fake/model", thinking: "low" });
   });
 });
 
@@ -287,14 +343,14 @@ describe("renderModels", () => {
     });
 
     expect(text.split("\n")).toEqual([
-      "research   fake/model · medium",
-      "spec       fake/model · medium",
-      "reconcile  fake/model · medium",
-      "implement  fake/model · medium",
-      "review     fake/model · medium",
-      "repair     fake/model · medium",
-      "verify     fake/model · medium",
-      "doctor     fake/model · medium",
+      "research   pi · fake/model · medium",
+      "spec       pi · fake/model · medium",
+      "reconcile  pi · fake/model · medium",
+      "implement  pi · fake/model · medium",
+      "review     pi · fake/model · medium",
+      "repair     pi · fake/model · medium",
+      "verify     pi · fake/model · medium",
+      "doctor     pi · fake/model · medium",
       "Ignored stored values no longer offered: review.model",
     ]);
   });

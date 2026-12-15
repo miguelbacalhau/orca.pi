@@ -1,4 +1,4 @@
-import type { MenuDefinition, MenuProperty } from "./types.ts";
+import type { MenuChoices, MenuDefinition, MenuProperty } from "./types.ts";
 
 /**
  * One page as the component draws it: rows of resolved properties, with a
@@ -82,7 +82,39 @@ export function pagesFor(def: MenuDefinition): MenuPage[] {
   );
 }
 
-function validateProperty(prop: MenuProperty): void {
+/**
+ * What `prop` offers when the other properties hold what `read` returns: its
+ * own `options` and `default`, or its `dynamic` ones, checked like a
+ * declaration.
+ */
+export function choicesOf(
+  prop: MenuProperty,
+  read: (key: string) => string,
+): MenuChoices {
+  if (prop.dynamic === undefined) return prop;
+  const choices = prop.dynamic(read);
+  validateProperty({ key: prop.key, ...choices });
+  return choices;
+}
+
+/**
+ * A reader of the effective values `stored` gives `properties`, for
+ * `choicesOf`. It refuses a key that is undeclared or itself dynamic.
+ */
+export function readerOf(
+  properties: readonly MenuProperty[],
+  stored: Record<string, string>,
+): (key: string) => string {
+  return (key) => {
+    const prop = properties.find((candidate) => candidate.key === key);
+    if (prop === undefined) throw new Error(`unknown setting key "${key}"`);
+    if (prop.dynamic !== undefined)
+      throw new Error(`setting "${key}" is dynamic and cannot be depended on`);
+    return effectiveValue(prop, stored);
+  };
+}
+
+function validateProperty(prop: { key: string } & MenuChoices): void {
   if (prop.options.length === 0) {
     throw new Error(`property "${prop.key}" has no options`);
   }
@@ -106,16 +138,20 @@ function validateProperty(prop: MenuProperty): void {
 
 /**
  * The value to show and return for `prop`: the stored one (or an external
- * property's own) when it is still a declared option, else the default. An unset key and a stale value that the
- * declaration dropped are treated alike.
+ * property's own) when it is still one of its options, else the default. An
+ * unset key and a stale value that the declaration dropped are treated alike.
+ * A dynamic property's options are the ones `stored` gives it, which takes
+ * the `properties` it may depend on.
  */
 export function effectiveValue(
   prop: MenuProperty,
   stored: Record<string, string>,
+  properties: readonly MenuProperty[] = [],
 ): string {
   const value = prop.external ? prop.external.value : stored[prop.key];
-  const isDeclared = prop.options.some((option) => option.value === value);
-  return isDeclared ? value : prop.default;
+  const choices = choicesOf(prop, readerOf(properties, stored));
+  const isOffered = choices.options.some((option) => option.value === value);
+  return isOffered ? value : choices.default;
 }
 
 /**
@@ -132,7 +168,7 @@ export function effectiveValues(
   return Object.fromEntries(
     properties.map((prop): [string, string] => [
       prop.key,
-      effectiveValue(prop, stored),
+      effectiveValue(prop, stored, properties),
     ]),
   );
 }
@@ -141,7 +177,7 @@ export function effectiveValues(
  * The next declared option after `current`, wrapping past the last one. A
  * `current` that is not a declared option yields the first option.
  */
-export function nextOption(prop: MenuProperty, current: string): string {
+export function nextOption(prop: MenuChoices, current: string): string {
   const index = prop.options.findIndex((option) => option.value === current);
   const next = prop.options[(index + 1) % prop.options.length];
   return next.value;

@@ -25,7 +25,7 @@ import {
 } from "../../core/workflow/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
-import { resolveModels } from "./config.ts";
+import { concreteChoice, resolveModels, type StageChoices } from "./config.ts";
 import {
   type AcceptedCheck,
   acceptedCheckSchema,
@@ -37,6 +37,7 @@ import {
   type RunOptions,
   repairSchema,
   type Spec,
+  type Stage,
   stages,
   VERSION,
   validate,
@@ -847,26 +848,36 @@ export function latestAttempt(
     : path.join(loopDir(repo, key), phase, String(last));
 }
 
-/** The run options a loop attempt freezes: the repository's checks and the session's models. */
+/** The rows a phase's attempt can use: its implementer, its repair and its reviewer. */
+export const PHASE_ROWS: readonly Stage[] = ["implement", "review", "repair"];
+/** The rows final acceptance can use: its verifier, and the reviewer of its baseline comparisons. */
+export const FINAL_ROWS: readonly Stage[] = ["verify", "review"];
+
+/**
+ * The run options one attempt freezes: the repository's checks and, for
+ * each of `rows`, the harness, model and thinking level `/orca config`
+ * resolves to now, made concrete. Only those rows are frozen: an attempt
+ * holds no choice for a stage it never runs, so a row it does not need can
+ * neither stop it nor stand in for another.
+ */
 export function loopOptions(
   ctx: ExtensionContext,
   repo: Repository,
   slug: string,
   base: string,
   checks: readonly RepoCheck[],
-  needed: readonly (typeof stages)[number][] = stages,
+  rows: readonly Stage[],
 ): RunOptions {
-  const resolved = resolveModels(ctx, repo).models;
+  // With no row to freeze the settings are not read at all: the checks an
+  // attempt would freeze never depend on a settings file being readable.
+  const resolved = rows.length ? resolveModels(ctx, repo).models : undefined;
   const models = Object.fromEntries(
-    stages.map((stage) => {
-      const { model, thinking } =
-        resolved[needed.includes(stage) ? stage : needed[0]];
-      if (model === null || thinking === null)
-        throw new Error(
-          `No ${stage} model or thinking level: choose one with /orca config`,
-        );
-      return [stage, { model, thinking }];
-    }),
+    stages
+      .filter((stage) => rows.includes(stage))
+      .map((stage) => [
+        stage,
+        concreteChoice(stage, (resolved as StageChoices)[stage]),
+      ]),
   ) as RunOptions["models"];
   return {
     baseRef: base,
@@ -914,23 +925,44 @@ function createAttempt(
     } satisfies Manifest,
     "loop manifest",
   );
+  // The generation is durable before the manifest it speaks for: an attempt
+  // interrupted before its first step wrote the rest of the contract is
+  // still read as this build's.
+  writeJson(path.join(directory, "contract.json"), { generation: GENERATION });
   writeJson(path.join(directory, "manifest.json"), manifest);
   return manifest;
 }
-function readManifest(directory: string): Manifest | undefined {
+/**
+ * The manifest saved in `directory`, for an attempt that must have frozen
+ * exactly `rows`: a manifest holding other rows is refused here, before a
+ * preflight that would skip the missing one and before any step runs.
+ */
+function readManifest(
+  directory: string,
+  rows: readonly Stage[],
+): Manifest | undefined {
   const file = path.join(directory, "manifest.json");
   if (!fs.existsSync(file)) return;
   const contract = path.join(directory, "contract.json");
   const generation = fs.existsSync(contract)
     ? JSON.parse(fs.readFileSync(contract, "utf8")).generation
     : undefined;
+  // Refused before the manifest meets this build's schema: an older one
+  // would only read as corrupt.
   if (generation !== GENERATION)
     throw new Error(
       generation > GENERATION
         ? `Newer attempt generation ${generation}. Resume with the build that created it.`
-        : "Older attempt generation. Finish it on the previous build (3f08e63).",
+        : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation] ?? LAST_BUILD[0]}).`,
     );
-  return readJson(file, manifestSchema);
+  const manifest = readJson(file, manifestSchema);
+  const saved = stages.filter((stage) => manifest.options.models[stage]);
+  const expected = stages.filter((stage) => rows.includes(stage));
+  if (saved.join() !== expected.join())
+    throw new Error(
+      `Corrupt attempt ${manifest.id}: it froze the rows ${saved.join(", ") || "(none)"}, not ${expected.join(", ")}. Inspect ${file}.`,
+    );
+  return manifest;
 }
 
 const nullArgs = Type.Null();
@@ -1379,11 +1411,25 @@ function phaseWorkflow(run: PhaseRun) {
     },
   });
 }
-const GENERATION = 1;
+/**
+ * 2: an attempt freezes a harness beside each row's model and thinking
+ * level, and only the rows it can use.
+ */
+const GENERATION = 2;
+/**
+ * The last commit whose build resumes an attempt of each retired
+ * generation; an attempt written before generations has none and counts as
+ * 0. `2d7f11c` is the last commit that writes and reads generation 1.
+ */
+const LAST_BUILD: Readonly<Record<number, string>> = {
+  0: "3f08e63",
+  1: "2d7f11c",
+};
+// `spec` and `item` are absent until the attempt's first run writes them.
 const contractSchema = Type.Object({
   generation: Type.Integer(),
-  spec: Type.Unknown(),
-  item: Type.Unknown(),
+  spec: Type.Optional(Type.Unknown()),
+  item: Type.Optional(Type.Unknown()),
 });
 /**
  * The spec and item of `phase` as its attempt froze them in `contract.json`,
@@ -1399,13 +1445,14 @@ function attemptContract(
   item: ReturnType<typeof phaseItem>;
 } {
   const file = path.join(manifest.directory, "contract.json");
-  if (fs.existsSync(file)) {
-    const saved = readJson(file, contractSchema);
+  const saved = fs.existsSync(file)
+    ? readJson(file, contractSchema)
+    : undefined;
+  if (saved?.spec !== undefined)
     return {
       spec: saved.spec as Spec,
       item: saved.item as ReturnType<typeof phaseItem>,
     };
-  }
   const contract = {
     generation: GENERATION,
     spec: objectiveSpec(
@@ -1424,7 +1471,10 @@ function attemptContract(
 /** The spec final acceptance judges against, frozen on its first run. */
 function finalSpec(directory: string, build: () => Spec): Spec {
   const file = path.join(directory, "contract.json");
-  if (fs.existsSync(file)) return readJson(file, contractSchema).spec as Spec;
+  const saved = fs.existsSync(file)
+    ? readJson(file, contractSchema).spec
+    : undefined;
+  if (saved !== undefined) return saved as Spec;
   const spec = build();
   writeJson(file, { generation: GENERATION, spec, item: null });
   return spec;
@@ -2217,23 +2267,41 @@ export class LoopExecutor {
         ? options.until !== adHocId
         : records.plan?.phases.findLast((p) => p.state !== "done")?.id !==
           options.until);
-    const needed: (typeof stages)[number][] =
+    // What the loop is about to run, for the preflight below: a loop with
+    // nothing saved to resume fails here, before anything is written, when a
+    // row it will need cannot run.
+    const needed: Stage[] =
       options.finalOnly ||
       (!options.adHoc && records.plan?.phases.every((p) => p.state === "done"))
-        ? ["verify"]
-        : [
-            "implement",
-            "review",
-            "repair",
-            ...(endsBeforeFinal ? [] : ["verify" as const]),
-          ];
+        ? [...FINAL_ROWS]
+        : [...PHASE_ROWS, ...(endsBeforeFinal ? [] : FINAL_ROWS)];
+    const preflight = this.deps.preflight ?? validateModels;
+    /**
+     * The options a fresh attempt freezes: the settings as they are now,
+     * resolved and checked for `rows`. Every new attempt calls this, so a
+     * change to `/orca config` reaches the next phase, a retry, a fix phase
+     * and the next final acceptance, and never an attempt already started.
+     */
+    const freshOptions = async (rows: readonly Stage[]) => {
+      const fresh = loopOptions(
+        ctx,
+        repo,
+        objective.slug,
+        objective.branch,
+        checks,
+        rows,
+      );
+      await preflight(ctx, { options: fresh });
+      return fresh;
+    };
+    // The checks an attempt would freeze now, which hold no row.
     const runOptions = loopOptions(
       ctx,
       repo,
       objective.slug,
       objective.branch,
       checks,
-      needed,
+      [],
     );
     let lock: Ownership;
     try {
@@ -2336,9 +2404,11 @@ export class LoopExecutor {
           throw changed;
       }
       const active = records.plan?.phases.find((p) => p.state === "active");
+      // `finalPending`, not the record alone: a verification asked for
+      // outright resumes its interrupted attempt too.
       const prior = active
         ? latestAttempt(repo, key, active.id)
-        : records.verification.pending
+        : finalPending()
           ? finalAttempt(
               repo,
               key,
@@ -2347,14 +2417,12 @@ export class LoopExecutor {
               ).stdout.trim(),
             )
           : undefined;
-      const pinned = prior && readManifest(prior);
-      await (this.deps.preflight ?? validateModels)(
-        ctx,
-        {
-          options: pinned ? pinned.options : runOptions,
-        },
-        needed,
-      );
+      // An attempt to resume runs on the rows it saved, whatever the
+      // settings say since; only those are checked for it.
+      const pinned =
+        prior && readManifest(prior, active ? PHASE_ROWS : FINAL_ROWS);
+      if (pinned) await preflight(ctx, { options: pinned.options });
+      else await freshOptions(needed);
       if (retry?.retryDecision) {
         updatePhase(repo, key, retry.id, {
           state: "pending",
@@ -2469,9 +2537,26 @@ export class LoopExecutor {
       ).stdout.trim();
       const after = lastDone(plan, journalEvents(repo, key));
       const directory = finalAttempt(repo, key, tip);
-      const manifest =
-        readManifest(directory) ??
-        createAttempt(latest, repo, directory, runOptions, tip);
+      let manifest = readManifest(directory, FINAL_ROWS);
+      if (!manifest) {
+        let fresh: RunOptions;
+        try {
+          fresh = await freshOptions(FINAL_ROWS);
+        } catch (error) {
+          return {
+            reason: `Final acceptance did not start: ${errorMessage(error)}. The next /obj loop runs it`,
+            level: "error",
+          };
+        }
+        // A stop that arrived while the rows were being checked had no
+        // workflow to kill: nothing is created or launched after it.
+        if (stopping)
+          return {
+            reason:
+              "Stopped before final acceptance; the next /obj loop runs it",
+          };
+        manifest = createAttempt(latest, repo, directory, fresh, tip);
+      }
       handle = runAttempt(
         pi,
         ctx,
@@ -2645,6 +2730,29 @@ export class LoopExecutor {
             break;
           }
           current = phase.id;
+          const latest = latestAttempt(repo, key, phase.id);
+          const saved =
+            phase.state === "active" && latest
+              ? readManifest(latest, PHASE_ROWS)
+              : undefined;
+          // Resolved and checked before the phase becomes active, so a row
+          // that cannot run leaves it pending.
+          let fresh: RunOptions | undefined;
+          if (!saved) {
+            try {
+              fresh = await freshOptions(PHASE_ROWS);
+            } catch (error) {
+              reason = `${phase.id} did not start: ${errorMessage(error)}`;
+              level = "error";
+              break;
+            }
+            // A stop that arrived while the rows were being checked had no
+            // workflow to kill: the phase is not activated after it.
+            if (stopping) {
+              reason = `Stopped before ${phase.id} started`;
+              break;
+            }
+          }
           if (phase.state === "pending") {
             if (phase.executor?.kind !== "loop" && (await dirty(pi, cwd))) {
               reason = `The objective worktree has uncommitted changes; ${phase.id} did not start`;
@@ -2656,23 +2764,28 @@ export class LoopExecutor {
               executor: LOOP,
             });
           }
-          const latest = latestAttempt(repo, key, phase.id);
+          const head = (
+            await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
+          ).stdout.trim();
+          // The last await before the launch: a stop from here on finds a
+          // workflow to kill.
+          if (stopping) {
+            reason = `Stopped; ${phase.id} stays active and the next /obj loop resumes it`;
+            break;
+          }
           const manifest =
-            phase.state === "active" && latest && readManifest(latest)
-              ? (readManifest(latest) as Manifest)
-              : createAttempt(
-                  records,
-                  repo,
-                  path.join(
-                    loopDir(repo, key),
-                    phase.id,
-                    String((attemptsOf(repo, key, phase.id).at(-1) ?? 0) + 1),
-                  ),
-                  runOptions,
-                  (
-                    await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
-                  ).stdout.trim(),
-                );
+            saved ??
+            createAttempt(
+              records,
+              repo,
+              path.join(
+                loopDir(repo, key),
+                phase.id,
+                String((attemptsOf(repo, key, phase.id).at(-1) ?? 0) + 1),
+              ),
+              fresh as RunOptions,
+              head,
+            );
           handle = runAttempt(
             pi,
             ctx,

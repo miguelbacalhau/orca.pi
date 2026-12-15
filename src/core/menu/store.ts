@@ -95,11 +95,19 @@ export function writeSetting(
   key: string,
   value: string,
 ): void {
-  // Appending the entry rather than assigning keeps "__proto__" writable; the
-  // later entry wins, so an existing value for `key` is replaced.
-  const entries: [string, string][] = [
+  writeSettings(filePath, [[key, value]]);
+}
+
+/** `writeSetting` for several keys in one rewrite: all of them land, or none. */
+export function writeSettings(
+  filePath: string,
+  changes: ReadonlyArray<readonly [string, string]>,
+): void {
+  // Appending the entries rather than assigning keeps "__proto__" writable; the
+  // later entry wins, so an existing value for a key is replaced.
+  const entries: (readonly [string, string])[] = [
     ...Object.entries(readSettings(filePath)),
-    [key, value],
+    ...changes,
   ];
   const settings = Object.fromEntries(entries);
 

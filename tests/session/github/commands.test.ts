@@ -26,11 +26,15 @@ import { resetGithubStore } from "./fixture.ts";
  * `pi`. The drafting is not what these tests are about, and no test may
  * spawn anything, so the one boundary is replaced with a fixed answer.
  */
-const drafts = vi.hoisted(() => ({ prompts: [] as string[] }));
+const drafts = vi.hoisted(() => ({
+  prompts: [] as string[],
+  options: [] as Array<Record<string, unknown>>,
+}));
 vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   spawnAgent: (_parent: unknown, _agent: unknown, opts: { prompt: string }) => {
     drafts.prompts.push(opts.prompt);
+    drafts.options.push(opts);
     return {
       wait: async () => ({
         status: "completed",
@@ -215,6 +219,7 @@ beforeEach(async () => {
   );
   layout = snapshot;
   drafts.prompts.length = 0;
+  drafts.options.length = 0;
 });
 
 afterEach(() => {
@@ -619,6 +624,11 @@ describe("runPrCommand", () => {
     await runPrCommand(creatable(), ctx, "create");
     expect(asked).toEqual(["feature/x"]);
     const prompt = drafts.prompts[0] ?? "";
+    // The drafter runs on the default row: with nothing stored, pi, and
+    // the session's own model and thinking level, which this one lacks.
+    expect(drafts.options[0]).toMatchObject({ harness: "pi" });
+    expect(drafts.options[0]).not.toHaveProperty("model");
+    expect(drafts.options[0]).not.toHaveProperty("thinking");
     expect(prompt).toContain("git log main..HEAD");
     expect(prompt).toContain("## Orca run report");
     expect(prompt).toContain("# Orca complete");

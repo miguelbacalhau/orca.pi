@@ -48,8 +48,10 @@ import {
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
 import {
+  defaultChoice,
   ensureLogRoot,
   refreshLogRoot,
+  spawnChoice,
   spawnOptions,
   TRANSCRIPT_HINT,
 } from "../agents/api.ts";
@@ -657,6 +659,8 @@ export async function runCommitCommand(
     // when this module is loaded without it.
     await ensureLogRoot(pi, ctx.cwd);
     const handle = spawnAgent(spawnOptions(ctx), commitDrafter, {
+      // The drafter belongs to no stage: it runs on the default row.
+      ...spawnChoice(await defaultChoice(pi, ctx)),
       prompt: commitDraftPrompt(staged),
       reportsFailure: true,
       outputSchema: commitMessageSchema,

@@ -129,6 +129,13 @@ objective and are named `obj_*`. Where things live:
   and commit cycle in `pipeline.ts`. Keep checkpoints bound to their inputs and the staged tree.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
+- A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
+  stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
+  read the default row as `config.ts` does. The harness options, `Harness` and the manifest
+  schema all derive from `core/subagents`' adapter registry. An attempt's manifest freezes
+  only the rows it can use, resolved and checked (`validateModels`) when the attempt is
+  created, before its phase becomes active. A resumed attempt and its baseline comparisons
+  run on the frozen rows, never on the settings as they are since.
 - Planning can install a plan alone or launch one approved build. Bind approval to the plan,
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The

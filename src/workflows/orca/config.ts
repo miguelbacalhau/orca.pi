@@ -1,53 +1,62 @@
-import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  getSetting,
+  type MenuChoices,
   type MenuDefinition,
   type MenuOption,
   type MenuProperty,
-  storedSetting,
+  storedSettings,
 } from "../../core/menu/api.ts";
+import {
+  DEFAULT_HARNESS,
+  type Harness,
+  harnesses,
+  isHarness,
+} from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
-import { canonicalModel, type Stage, stages } from "./contracts.ts";
+import {
+  type CellChoices,
+  DEFAULT_ROW,
+  defaultKeys,
+  HARNESS_DEFAULT,
+  harnessChoices,
+  harnessModels,
+  INHERIT,
+  modelChoices,
+  type RowChoice,
+  type RowKeys,
+  resolveRow,
+  rowKeys,
+  SESSION,
+  SETTINGS_FILE,
+  settingsDirectory,
+  thinkingChoices,
+} from "../../session/agents/api.ts";
+import { type Stage, type StageConfig, stages } from "./contracts.ts";
 import type { Repository } from "./store.ts";
 
-/** The thinking levels a run contract accepts: `modelSchema.thinking`'s literals. */
-export const thinkingLevels = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-] as const;
-export type Thinking = (typeof thinkingLevels)[number];
-
-/** A stage row's default: take the default row's value. */
-export const INHERIT = "inherit";
-/** The default row's default: take the parent session's value. */
-export const SESSION = "session";
+export {
+  defaultKeys,
+  HARNESS_DEFAULT,
+  INHERIT,
+  isThinking,
+  SESSION,
+  type Thinking,
+  thinkingLevels,
+} from "../../session/agents/api.ts";
 
 /**
- * Agents outside the run contract that still take a configured model: a
- * row each in `/orca config`, after the stages. Never part of `stages`,
- * which is the run contract itself (the frozen options, model probes, the
+ * Agents outside the run contract that still take a configured row: one
+ * each in `/orca config`, after the stages. Never part of `stages`, which
+ * is the run contract itself (the frozen options, the preflight, the
  * stage-agent map).
  */
 export const toolRows = ["doctor"] as const;
 export type ToolRow = (typeof toolRows)[number];
 
-/** The two settings keys of one stage or tool row. */
-export function stageKeys(stage: Stage | ToolRow): {
-  model: string;
-  thinking: string;
-} {
-  return { model: `${stage}.model`, thinking: `${stage}.thinking` };
+/** The three settings keys of one stage or tool row. */
+export function stageKeys(stage: Stage | ToolRow): RowKeys {
+  return rowKeys(stage);
 }
-/** The two settings keys every stage inherits from. */
-export const defaultKeys = {
-  model: "default.model",
-  thinking: "default.thinking",
-} as const;
 
 /**
  * Where the repository's orca settings live: beside `.orca/pi/`, under the
@@ -55,28 +64,20 @@ export const defaultKeys = {
  * the repository reads and writes the same file.
  */
 export function configDirectory(repo: Repository): string {
-  return path.join(repo.root, ".orca", "configs");
+  return settingsDirectory(repo.root);
 }
 
-/** Every available model as the exact `provider/id` a run contract pins. */
-export function availableModels(ctx: ExtensionContext): string[] {
-  return [
-    ...new Set(
-      ctx.modelRegistry
-        .getAvailable()
-        .map((model) => `${model.provider}/${model.id}`),
-    ),
-  ];
+/** Every model a row on `harness` may pin: pi's as the exact `provider/id`. */
+export function availableModels(
+  ctx: ExtensionContext,
+  harness: Harness = DEFAULT_HARNESS,
+): string[] {
+  return harnessModels(ctx, harness);
 }
 
 function capitalize(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
-
-const thinkingOptions: MenuOption[] = thinkingLevels.map((level) => ({
-  value: level,
-  label: level,
-}));
 
 /** The General tab's row: the repository's default worktree. */
 export const defaultWorktreeKey = "worktree.default";
@@ -127,66 +128,91 @@ function defaultWorktreeProperty(source: WorktreeSource): MenuProperty {
   };
 }
 
+const descriptions: Readonly<Record<string, string>> = {
+  [INHERIT]: "the default row's value",
+  [SESSION]: "the session's current value",
+  [HARNESS_DEFAULT]: "the harness's own default model",
+};
+function menuChoices(choices: CellChoices): MenuChoices {
+  return {
+    options: choices.options.map((value): MenuOption => {
+      const description = descriptions[value];
+      return { value, label: value, ...(description ? { description } : {}) };
+    }),
+    default: choices.default,
+  };
+}
+/** Every option any of `variants` offers, once each, with the first's default. */
+function union(variants: CellChoices[]): MenuChoices {
+  return menuChoices({
+    options: [...new Set(variants.flatMap((variant) => variant.options))],
+    default: variants[0].default,
+  });
+}
+
 /**
  * The `Orca config` menu. A General tab holding the default worktree, when
- * `worktree` is given, and a Models tab: a grid with a model and a thinking
- * cell for the default row and each stage. Built per call because the
- * registry decides the model option lists at open time. Stage cells default
- * to `inherit`; default cells default to `session`.
+ * `worktree` is given, and a Models tab: a grid with a harness, a model and
+ * a thinking cell for the default row and each stage. Built per call
+ * because the registries decide the option lists at open time: the harness
+ * cells offer the registered adapters and nothing else, and a row's model
+ * and thinking cells offer what its harness cell resolves to (the default
+ * row's, when it inherits). Stage cells default to `inherit`; the default
+ * row is pi on the session's model and thinking level.
  */
 export function configDefinition(
   ctx: ExtensionContext,
   repo: Repository,
   worktree?: WorktreeSource,
 ): MenuDefinition {
-  const modelOptions: MenuOption[] = availableModels(ctx).map((model) => ({
-    value: model,
-    label: model,
-  }));
   const cells = (
     label: string,
-    keys: { model: string; thinking: string },
-    fallback: MenuOption,
-  ): MenuProperty[] => [
-    {
-      key: keys.model,
-      label: `${label} model`,
-      options: [fallback, ...modelOptions],
-      default: fallback.value,
-    },
-    {
-      key: keys.thinking,
-      label: `${label} thinking`,
-      options: [fallback, ...thinkingOptions],
-      default: fallback.value,
-    },
-  ];
-  const session: MenuOption = {
-    value: SESSION,
-    label: SESSION,
-    description: "the session's current value",
-  };
-  const inherit: MenuOption = {
-    value: INHERIT,
-    label: INHERIT,
-    description: "the default row's value",
+    keys: RowKeys,
+    inherits: boolean,
+  ): MenuProperty[] => {
+    const harnessOf = (value: (key: string) => string): Harness => {
+      const own = value(keys.harness);
+      const cell = own === INHERIT ? value(defaultKeys.harness) : own;
+      return isHarness(cell) ? cell : DEFAULT_HARNESS;
+    };
+    return [
+      {
+        key: keys.harness,
+        label: `${label} harness`,
+        ...menuChoices(harnessChoices(inherits)),
+      },
+      {
+        key: keys.model,
+        label: `${label} model`,
+        ...union(harnesses.map((h) => modelChoices(ctx, h, inherits))),
+        dynamic: (value) =>
+          menuChoices(modelChoices(ctx, harnessOf(value), inherits)),
+      },
+      {
+        key: keys.thinking,
+        label: `${label} thinking`,
+        ...union(harnesses.map((h) => thinkingChoices(h, inherits))),
+        dynamic: (value) =>
+          menuChoices(thinkingChoices(harnessOf(value), inherits)),
+      },
+    ];
   };
   const rows = [
-    { label: "Default", keys: defaultKeys, fallback: session },
+    { label: "Default", keys: defaultKeys, inherits: false },
     ...[...stages, ...toolRows].map((stage) => ({
       label: capitalize(stage),
       keys: stageKeys(stage),
-      fallback: inherit,
+      inherits: true,
     })),
   ];
   const general = worktree ? [defaultWorktreeProperty(worktree)] : [];
   return {
     title: "Orca config",
-    file: "orca",
+    file: SETTINGS_FILE,
     directory: configDirectory(repo),
     properties: [
       ...general,
-      ...rows.flatMap((row) => cells(row.label, row.keys, row.fallback)),
+      ...rows.flatMap((row) => cells(row.label, row.keys, row.inherits)),
     ],
     tabs: [
       ...(general.length
@@ -194,10 +220,10 @@ export function configDefinition(
         : []),
       {
         title: "Models",
-        columns: ["Model", "Thinking"],
+        columns: ["Harness", "Model", "Thinking"],
         rows: rows.map((row) => ({
           label: row.label,
-          keys: [row.keys.model, row.keys.thinking],
+          keys: [row.keys.harness, row.keys.model, row.keys.thinking],
         })),
       },
     ],
@@ -218,114 +244,144 @@ export function defaultBase(
 }
 
 /**
- * One stage's resolved choice. `null` means the session supplies nothing
- * usable: no model is selected, or its thinking level is one the run
- * contract does not accept.
+ * One row's resolved choice. A `null` model or thinking level means nothing
+ * supplies one: no session model is selected, the session's thinking level
+ * is one a run contract does not accept, or the row's harness names no
+ * default model.
  */
-export interface StageModel {
-  model: string | null;
-  thinking: Thinking | null;
-}
-export type StageModels = Record<Stage, StageModel>;
+export type StageChoice = RowChoice;
+export type StageChoices = Record<Stage, StageChoice>;
 
 export interface ResolvedModels {
-  /** One choice per run stage: exactly the shape a run contract pins. */
-  models: StageModels;
+  /** The default row itself, which every other row inherits from. */
+  defaults: StageChoice;
+  /** One choice per run stage. */
+  models: StageChoices;
   /** One choice per tool row, kept apart so it never leaks into a run contract. */
-  tools: Record<ToolRow, StageModel>;
-  /** Rows whose stored value was no longer an option and so fell back. */
+  tools: Record<ToolRow, StageChoice>;
+  /** Keys whose stored value is not offered and so fell back. */
   fallbacks: string[];
 }
 
 /**
- * The per-stage defaults research, planning and the executors start from,
- * read fresh from the settings file. A stage row set to `inherit`, unset,
- * or holding a value that is no longer an option takes the default row; a
+ * The rows research, planning and the executors start from, read fresh
+ * from the settings file through the session layer's `resolveRow`, which
+ * the commit and pull request drafters share for the default row. Each
+ * row's harness resolves first. A stage row set to `inherit`, unset, or
+ * holding a value its harness does not offer takes the default row; a
  * default row set to `session`, unset, or stale takes the parent session's
- * model and thinking level. Every row that held a value and lost it is
- * named in `fallbacks`, so the silent read stays visible in output.
+ * model and thinking level. Settings written before rows had a harness
+ * hold no harness key, which reads as pi on the default row and `inherit`
+ * elsewhere. Every key that held a value and lost it is named in
+ * `fallbacks`, so the silent read stays visible in output.
  */
 export function resolveModels(
   ctx: ExtensionContext,
   repo: Repository,
 ): ResolvedModels {
-  const def = configDefinition(ctx, repo);
-  const fallbacks: string[] = [];
-  const read = (key: string): string => {
-    const stored = storedSetting(ctx.cwd, def, key);
-    const effective = getSetting(ctx.cwd, def, key);
-    if (stored === undefined || stored === effective) return effective;
-    // A model saved under a provider's old name is still that model.
-    const renamed = canonicalModel(stored);
-    if (
-      renamed !== stored &&
-      def.properties
-        .find((property) => property.key === key)
-        ?.options.some((option) => option.value === renamed)
-    )
-      return renamed;
-    fallbacks.push(key);
-    return effective;
-  };
-  const sessionThinking = ctx.thinkingLevel;
-  const defaults: StageModel = {
-    model: fromSession(
-      read(defaultKeys.model),
-      ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
-    ),
-    thinking: fromSession(
-      read(defaultKeys.thinking),
-      isThinking(sessionThinking) ? sessionThinking : null,
-    ) as Thinking | null,
-  };
-  const row = (stage: Stage | ToolRow): StageModel => {
-    const keys = stageKeys(stage);
-    const model = read(keys.model);
-    const thinking = read(keys.thinking);
-    return {
-      model: model === INHERIT ? defaults.model : model,
-      thinking:
-        thinking === INHERIT ? defaults.thinking : (thinking as Thinking),
-    };
+  const stored = storedSettings(ctx.cwd, {
+    file: SETTINGS_FILE,
+    directory: configDirectory(repo),
+  });
+  const defaults = resolveRow(ctx, stored, DEFAULT_ROW);
+  const fallbacks = [...defaults.fallbacks];
+  const row = (stage: Stage | ToolRow): StageChoice => {
+    const resolved = resolveRow(ctx, stored, stage, defaults.choice);
+    fallbacks.push(...resolved.fallbacks);
+    return resolved.choice;
   };
   const models = Object.fromEntries(
-    stages.map((stage): [Stage, StageModel] => [stage, row(stage)]),
-  ) as StageModels;
+    stages.map((stage): [Stage, StageChoice] => [stage, row(stage)]),
+  ) as StageChoices;
   const tools = Object.fromEntries(
-    toolRows.map((tool): [ToolRow, StageModel] => [tool, row(tool)]),
-  ) as Record<ToolRow, StageModel>;
-  return { models, tools, fallbacks };
+    toolRows.map((tool): [ToolRow, StageChoice] => [tool, row(tool)]),
+  ) as Record<ToolRow, StageChoice>;
+  return { defaults: defaults.choice, models, tools, fallbacks };
 }
 
-function fromSession<T extends string>(
-  value: string,
-  session: T | null,
-): T | null {
-  return value === SESSION ? session : (value as T);
+/** A row `/orca config` can name: the default row, a stage or a tool. */
+export type ConfigRow = Stage | ToolRow | typeof DEFAULT_ROW;
+
+/** The harness `row` resolved to. */
+export function rowHarness(resolved: ResolvedModels, row: ConfigRow): Harness {
+  if (row === DEFAULT_ROW) return resolved.defaults.harness;
+  return (
+    (toolRows as readonly string[]).includes(row)
+      ? resolved.tools[row as ToolRow]
+      : resolved.models[row as Stage]
+  ).harness;
 }
 
-export function isThinking(value: unknown): value is Thinking {
-  return (thinkingLevels as readonly unknown[]).includes(value);
+/**
+ * The model and thinking values every one of `rows` accepts, each row
+ * judged on `harness` when one is given and on the harness it is stored on
+ * otherwise: what an edit of all of them at once can set. With `repo`
+ * unknown, or its settings unreadable, each row counts as on pi.
+ */
+export function rowChoices(
+  ctx: ExtensionContext,
+  repo: Repository | undefined,
+  rows: readonly ConfigRow[],
+  harness?: Harness,
+): { models: string[]; thinking: string[] } {
+  let resolved: ResolvedModels | undefined;
+  if (harness === undefined && repo !== undefined)
+    try {
+      resolved = resolveModels(ctx, repo);
+    } catch {
+      // Completion only: an unreadable file is the command's to report.
+    }
+  const common = (lists: string[][]): string[] =>
+    (lists[0] ?? []).filter((value) =>
+      lists.every((list) => list.includes(value)),
+    );
+  const per = rows.map((row) => {
+    const on =
+      harness ?? (resolved ? rowHarness(resolved, row) : DEFAULT_HARNESS);
+    const inherits = row !== DEFAULT_ROW;
+    return {
+      models: modelChoices(ctx, on, inherits).options,
+      thinking: thinkingChoices(on, inherits).options,
+    };
+  });
+  return {
+    models: common(per.map((row) => row.models)),
+    thinking: common(per.map((row) => row.thinking)),
+  };
+}
+
+/**
+ * `choice` as an attempt freezes it: all three fields concrete. A row with
+ * no model or thinking level to run on cannot start an attempt.
+ */
+export function concreteChoice(row: string, choice: StageChoice): StageConfig {
+  const { harness, model, thinking } = choice;
+  if (model === null || thinking === null)
+    throw new Error(
+      `No ${row} ${model === null ? "model" : "thinking level"} on ${harness}: choose one with /orca config`,
+    );
+  return { harness, model, thinking };
 }
 
 /**
  * The resolved table as `/orca config` prints it: one line per stage and
- * tool row, then the rows that fell back, if any.
+ * tool row, then the keys that fell back, if any.
  */
 export function renderModels(resolved: ResolvedModels): string {
-  const rows: Array<[string, StageModel]> = [
-    ...stages.map((stage): [string, StageModel] => [
+  const rows: Array<[string, StageChoice]> = [
+    ...stages.map((stage): [string, StageChoice] => [
       stage,
       resolved.models[stage],
     ]),
-    ...toolRows.map((tool): [string, StageModel] => [
+    ...toolRows.map((tool): [string, StageChoice] => [
       tool,
       resolved.tools[tool],
     ]),
   ];
   const width = Math.max(...rows.map(([name]) => name.length));
-  const lines = rows.map(([name, { model, thinking }]) => {
-    return `${name.padEnd(width)}  ${model ?? "(no session model)"} · ${thinking ?? "(no session thinking)"}`;
+  const lines = rows.map(([name, { harness, model, thinking }]) => {
+    const none = harness === "pi" ? "session" : "default";
+    return `${name.padEnd(width)}  ${harness} · ${model ?? `(no ${none} model)`} · ${thinking ?? "(no session thinking)"}`;
   });
   if (resolved.fallbacks.length)
     lines.push(

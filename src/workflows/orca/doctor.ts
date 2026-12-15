@@ -29,6 +29,7 @@ import {
   verifySetup,
 } from "../../core/provision/api.ts";
 import { locateRepo, readSnapshot } from "../../core/worktree/api.ts";
+import { spawnChoice } from "../../session/agents/api.ts";
 import { decideDocument } from "./approval.ts";
 import {
   type ChecksFile,
@@ -223,7 +224,8 @@ export async function deriveSetup(
     const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
     const status = await setupStatus(options.exec, repo.root);
     const installed = readChecks(repo.root);
-    const model = resolveModels(ctx, repo).tools.doctor;
+    // Resolved once: every revision of this derivation runs on the same row.
+    const row = spawnChoice(resolveModels(ctx, repo).tools.doctor);
     const task = {
       repositoryRoot: repo.root,
       trunk: trunk ?? null,
@@ -257,10 +259,7 @@ export async function deriveSetup(
               options: {
                 prompt,
                 cwd,
-                ...(model.model === null ? {} : { model: model.model }),
-                ...(model.thinking === null
-                  ? {}
-                  : { thinking: model.thinking }),
+                ...row,
                 tools: readTools,
                 noExtensions: true,
                 approve: true,

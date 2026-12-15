@@ -54,4 +54,25 @@ describe("stageRunner", () => {
     // The child inherits the session's log root.
     expect(spawnAgent.mock.calls[0][0].logRoot).toMatch(/\.orca\/logs\//);
   });
+
+  it("hands the whole choice to the spawn, and leaves another harness's model as written", async () => {
+    await stageRunner(ctx)({
+      stage: "review",
+      prompt: "go",
+      schema: Type.Object({}),
+      options: {
+        prompt: "",
+        harness: "scripted" as never,
+        // Only a pi pin names a provider that may have been renamed.
+        model: "azure-openai-responses/gpt-5",
+        thinking: "low",
+      },
+    });
+
+    expect(spawnAgent.mock.calls[0][2]).toMatchObject({
+      harness: "scripted",
+      model: "azure-openai-responses/gpt-5",
+      thinking: "low",
+    });
+  });
 });

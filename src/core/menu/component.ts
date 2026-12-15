@@ -10,8 +10,8 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { padTo } from "../layout/api.ts";
-import type { MenuProperty } from "./types.ts";
-import { type MenuPage, nextOption } from "./values.ts";
+import type { MenuChoices, MenuProperty } from "./types.ts";
+import { choicesOf, type MenuPage, nextOption } from "./values.ts";
 
 export type MenuOutcome =
   | { kind: "closed" }
@@ -34,6 +34,11 @@ const DRILL_HELP = "↑↓ navigate · enter choose · esc back";
  * a tab bar is drawn and tab / shift+tab switch pages, each keeping its own
  * cursor. On a list page ←→ cycle the value; on a grid page they move
  * between columns and only space cycles.
+ *
+ * A property with `dynamic` choices offers what the values on display give
+ * it. Once a change is persisted, every such property left holding a value
+ * it no longer offers is reset to its new default, through `onChange` like
+ * the change itself.
  *
  * `initialValues` is trusted to be complete — one entry per declared property,
  * each a declared option value — and is rendered as-is; the caller computes it.
@@ -96,6 +101,28 @@ export function createMenuComponent(params: {
     return pages[page]?.rows[row]?.cells[column] ?? null;
   };
 
+  /** What `prop` offers beside the values on display. */
+  const choices = (prop: MenuProperty): MenuChoices =>
+    choicesOf(prop, (key) => values.get(key) ?? "");
+
+  /**
+   * Resets the first dynamic property whose value its choices dropped, and
+   * goes on from there once that write landed: one write at a time, like
+   * every other change.
+   */
+  const revalidate = (): void => {
+    for (const prop of pages.flatMap((entry) =>
+      entry.rows.flatMap((row) => row.cells),
+    )) {
+      if (prop.dynamic === undefined) continue;
+      const offered = choices(prop);
+      const value = values.get(prop.key);
+      if (offered.options.some((option) => option.value === value)) continue;
+      applyChange(prop, offered.default);
+      return;
+    }
+  };
+
   /**
    * The write-failure contract: `onChange` persists first and the display only
    * follows once it returns normally or its promise resolves, so a failed
@@ -116,6 +143,12 @@ export function createMenuComponent(params: {
     const commit = () => {
       values.set(prop.key, value);
       after();
+      // A reset is itself a change, so this runs until nothing is stale.
+      try {
+        revalidate();
+      } catch (error) {
+        finish({ kind: "error", error });
+      }
     };
     if (!(result instanceof Promise)) {
       commit();
@@ -145,7 +178,7 @@ export function createMenuComponent(params: {
     // A missing entry only happens when the caller breaks the completeness
     // contract; `nextOption` already defines an unknown current as "yield the
     // first option", so cycling delegates that case to it.
-    applyChange(prop, nextOption(prop, values.get(prop.key) ?? ""));
+    applyChange(prop, nextOption(choices(prop), values.get(prop.key) ?? ""));
   };
 
   const enterDrill = (): void => {
@@ -154,7 +187,8 @@ export function createMenuComponent(params: {
       return;
     }
     const value = values.get(prop.key);
-    const items = prop.options.map((option) => ({
+    const { options } = choices(prop);
+    const items = options.map((option) => ({
       value: option.value,
       label: `${option.value === value ? MARK_ON : MARK_OFF} ${option.label}`,
       description: option.description,
@@ -163,7 +197,7 @@ export function createMenuComponent(params: {
     list.setSelectedIndex(
       Math.max(
         0,
-        prop.options.findIndex((option) => option.value === value),
+        options.findIndex((option) => option.value === value),
       ),
     );
     drillProp = prop;

@@ -17,18 +17,33 @@ export interface MenuExternal {
   write: (value: string) => void | Promise<void>;
 }
 
+/** What a property offers at one moment: its options and the default among them. */
+export interface MenuChoices {
+  options: MenuOption[];
+  default: string;
+}
+
 /**
  * A single setting: a fixed, non-empty set of options with unique values and a
  * `default` that is one of them. All values are strings — a boolean is a
  * two-option property.
  */
-export interface MenuProperty {
+export interface MenuProperty extends MenuChoices {
   key: string;
   label: string;
-  options: MenuOption[];
-  default: string;
   description?: string;
   external?: MenuExternal;
+  /**
+   * Makes what the property offers depend on other properties: called with
+   * a reader of their current values, it returns the choices that apply
+   * then, in place of `options` and `default`. Those two stay the
+   * declaration: `options` lists every option any state can offer, which
+   * sizes a grid column. The reader serves properties without a `dynamic`
+   * of their own, so a dependency never chains. When a change elsewhere
+   * leaves this property's value outside its new choices, the value is
+   * reset to the new default and persisted like any other change.
+   */
+  dynamic?: (value: (key: string) => string) => MenuChoices;
 }
 
 /** One grid row: its label and one property key per column. */

@@ -172,7 +172,7 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
         expect.stringContaining(
-          "/orca config [<stage>|all|default <provider/id> [<thinking>]]",
+          "/orca config [<stage>|all|default [<harness>] [<model> [<thinking>]]",
         ),
         "info",
       );
@@ -301,8 +301,9 @@ describe("Orca commands and conversation tools", () => {
         "config",
         "help",
       ]);
-      // config completes stages, then models (once a session has started),
-      // then thinking levels; each value is the rebuilt argument string.
+      // config completes stages, then harnesses and models (the models once
+      // a session has started), then thinking levels; each value is the
+      // rebuilt argument string.
       expect((await complete("config re"))?.map((item) => item.value)).toEqual([
         "config research",
         "config reconcile",
@@ -316,7 +317,16 @@ describe("Orca commands and conversation tools", () => {
       ).toEqual(["config research fake/model", "config research fake/other"]);
       expect(
         (await complete("config default "))?.map((item) => item.label),
+      ).toEqual(["pi", "session", "fake/model", "fake/other"]);
+      // After a harness word come that harness's models, and no harness.
+      expect(
+        (await complete("config default pi "))?.map((item) => item.label),
       ).toEqual(["session", "fake/model", "fake/other"]);
+      expect(
+        (await complete("config review pi fake/model hi"))?.map(
+          (item) => item.value,
+        ),
+      ).toEqual(["config review pi fake/model high"]);
       expect(
         (await complete("config all fake/model hi"))?.map((item) => item.value),
       ).toEqual(["config all fake/model high"]);
@@ -400,11 +410,11 @@ describe("Orca commands and conversation tools", () => {
         "research.model": "fake/other",
         "research.thinking": "high",
       });
-      expect(said()).toContain("research   fake/other · high");
-      expect(said()).toContain("spec       fake/model · off");
+      expect(said()).toContain("research   pi · fake/other · high");
+      expect(said()).toContain("spec       pi · fake/model · off");
       await h.orca("config", "default fake/other");
       expect(stored()["default.model"]).toBe("fake/other");
-      expect(said()).toContain("spec       fake/other · off");
+      expect(said()).toContain("spec       pi · fake/other · off");
       await h.orca("config", "all inherit inherit");
       const everyStageInherits = {
         "default.model": "fake/other",
@@ -416,13 +426,24 @@ describe("Orca commands and conversation tools", () => {
         ),
       };
       expect(stored()).toEqual(everyStageInherits);
-      expect(said()).toContain("research   fake/other · off");
+      expect(said()).toContain("research   pi · fake/other · off");
       for (const [args, message] of [
         ["bogus fake/model", 'config: unknown stage "bogus"'],
-        ["research", "config: needs a provider/id model"],
-        ["research nope/model", 'config: unknown model "nope/model"'],
-        ["research fake/model deep", 'config: unknown thinking level "deep"'],
-        ["research fake/model high extra", "config: takes at most three words"],
+        ["research", "config: needs a harness (pi), a model, or both"],
+        [
+          "research nope/model",
+          'config: research: unknown model "nope/model" on pi',
+        ],
+        [
+          "research fake/model deep",
+          'config: research: unknown thinking level "deep" on pi',
+        ],
+        // `session` is the default row's word: no stage row offers it.
+        ["all session", 'config: research: unknown model "session" on pi'],
+        [
+          "research pi fake/model high extra",
+          "config: takes at most four words",
+        ],
       ]) {
         await h.orca("config", args);
         expect(said()).toMatch(
@@ -430,6 +451,25 @@ describe("Orca commands and conversation tools", () => {
         );
       }
       expect(stored()).toEqual(everyStageInherits);
+      // A bulk edit names every row that refuses it, and saves none of them.
+      await h.orca("config", "all nope/model high");
+      for (const row of [...stages, "doctor"])
+        expect(said()).toContain(`${row}: unknown model "nope/model" on pi`);
+      expect(said()).toContain("Nothing was saved.");
+      expect(stored()).toEqual(everyStageInherits);
+      // A harness word sets the row's harness, alone or before a model.
+      await h.orca("config", "review pi");
+      expect(stored()).toEqual({
+        ...everyStageInherits,
+        "review.harness": "pi",
+      });
+      await h.orca("config", "default pi fake/model low");
+      expect(stored()).toMatchObject({
+        "default.harness": "pi",
+        "default.model": "fake/model",
+        "default.thinking": "low",
+      });
+      expect(said()).toContain("review     pi · fake/model · low");
       expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
       expect(h.sendMessage).not.toHaveBeenCalled();
     } finally {
@@ -444,10 +484,12 @@ describe("Orca commands and conversation tools", () => {
       await h.orca("config", "research fake/model high");
       const context = data(await h.call("obj_context", {}));
       expect(context.defaults.models.research).toEqual({
+        harness: "pi",
         model: "fake/model",
         thinking: "high",
       });
       expect(context.defaults.models.implement).toEqual({
+        harness: "pi",
         model: "fake/other",
         thinking: "low",
       });
@@ -458,6 +500,7 @@ describe("Orca commands and conversation tools", () => {
       await h.call("obj_research", { objective: key });
       expect(agent).toHaveBeenCalledOnce();
       expect(agent.mock.calls[0][0].options).toMatchObject({
+        harness: "pi",
         model: "fake/model",
         thinking: "high",
       });
@@ -505,9 +548,10 @@ describe("Orca commands and conversation tools", () => {
     const h = await harness();
     try {
       h.ctx.ui.custom = approvalUI((component) => {
-        // Tab to Models; space cycles its first cell, Default model, to the
-        // first model.
+        // Tab to Models; its first cell is the default row's harness. One
+        // column right, space cycles Default model to the first model.
         component.handleInput?.("\t");
+        component.handleInput?.("\x1b[C");
         component.handleInput?.(" ");
         component.handleInput?.("\x1b");
       });
@@ -522,7 +566,7 @@ describe("Orca commands and conversation tools", () => {
       ).toEqual({ "default.model": "fake/model" });
       // The menu showed the table; nothing reprints it.
       expect(h.ctx.ui.notify).not.toHaveBeenCalledWith(
-        expect.stringContaining("verify     fake/model · off"),
+        expect.stringContaining("verify     pi · fake/model · off"),
         "info",
       );
       Object.assign(h.ctx, { mode: "print" });
@@ -699,7 +743,11 @@ describe("Orca commands and conversation tools", () => {
   });
   it("refuses unavailable pinned reviewers without substitution", async () => {
     const selected = options();
-    selected.models.review = { model: "missing/reviewer", thinking: "high" };
+    selected.models.review = {
+      harness: "pi",
+      model: "missing/reviewer",
+      thinking: "high",
+    };
     const ctx = {
       modelRegistry: {
         getAvailable: () => [{ provider: "fake", id: "model" }],

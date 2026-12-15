@@ -13,6 +13,7 @@ import { LaunchCancelled } from "../../../src/core/subagents/harness/host.ts";
 import type {
   HarnessAdapter,
   HarnessContext,
+  HarnessRequest,
 } from "../../../src/core/subagents/harness/types.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
@@ -599,6 +600,7 @@ describe("runSubagent lifecycle", () => {
     const totals = { input: 900, output: 80, cacheRead: 7, cacheWrite: 6 };
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       run: async (_request, context) => {
         context.emit({
           type: "message",
@@ -1335,6 +1337,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     const seen: { context?: HarnessContext; refused?: unknown } = {};
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       async run(_request, context) {
         seen.context = context;
         await loading;
@@ -1353,6 +1356,43 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     };
     return { adapter, release, seen };
   }
+
+  it("inherits the session's thinking level only when the harness accepts it, and its model only on pi", async () => {
+    const requests: HarnessRequest[] = [];
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      thinking: ["off", "low", "high"],
+      async run(request) {
+        requests.push(request);
+        return { ok: true, output: "", exitCode: 0 };
+      },
+    };
+    const spawn = (
+      parentThinking: "medium" | "high",
+      opts: { thinking?: "xhigh" } = {},
+    ) =>
+      runSubagent(
+        {
+          definition: definition(),
+          opts: { prompt: "go", harness: "scripted" as never, ...opts },
+          parentCwd: makeTempDir(),
+          logRoot: makeTempDir(),
+          parentModel: "fake/model",
+          parentThinking,
+        },
+        { adapter },
+      ).wait();
+    await spawn("medium");
+    await spawn("high");
+    // What the caller names is the caller's to get right.
+    await spawn("medium", { thinking: "xhigh" });
+    expect(requests.map((request) => request.thinking)).toEqual([
+      undefined,
+      "high",
+      "xhigh",
+    ]);
+    expect(requests.every((request) => request.model === undefined)).toBe(true);
+  });
 
   function launchNow(adapter: HarnessAdapter) {
     const parentCwd = makeTempDir();
@@ -1379,6 +1419,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     const seen: { ran: boolean; refused?: unknown } = { ran: false };
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       async run(_request, context) {
         seen.ran = true;
         const child = context.host.spawn({
@@ -1419,6 +1460,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     const seen: { refused?: unknown } = {};
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       run: (_request, context) =>
         new Promise((_resolve, reject) => {
           context.signal.addEventListener("abort", () => {
@@ -1525,6 +1567,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     // The harness answers, then lingers with a TERM-ignoring grandchild.
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       async run(_request, context) {
         const child = context.host.spawn({
           command: "/bin/sh",
@@ -1561,6 +1604,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     const pids: { group?: number } = {};
     const adapter: HarnessAdapter = {
       available: async () => ({ ok: true }),
+      thinking: [],
       async run(_request, context) {
         const child = context.host.spawn({
           command: "/bin/sh",

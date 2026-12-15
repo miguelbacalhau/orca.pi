@@ -12,14 +12,16 @@ function ctx(available: Array<{ provider: string; id: string }>) {
 }
 
 const pinned = (model: string) => ({
-  options: { models: { implement: { model, thinking: "high" } } },
+  options: {
+    models: { implement: { harness: "pi", model, thinking: "high" } },
+  },
 });
 
 describe("validateModels", () => {
   it("can verify with an offline unused implementation row", async () => {
     const models = {
       ...pinned("missing/offline").options.models,
-      verify: { model: "fake/online", thinking: "high" },
+      verify: { harness: "pi", model: "fake/online", thinking: "high" },
     };
     await expect(
       validateModels(

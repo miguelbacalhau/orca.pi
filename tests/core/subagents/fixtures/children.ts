@@ -74,6 +74,7 @@ export function spawnScripted(
   const deps = {
     adapter: {
       available: async () => ({ ok: true }) as const,
+      thinking: [],
       run: async () => {
         await script.until;
         return {

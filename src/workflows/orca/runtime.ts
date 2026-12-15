@@ -19,12 +19,19 @@ import {
   provisionWorktree,
   removeSecrets,
 } from "../../core/provision/api.ts";
+import {
+  type Availability,
+  type Harness,
+  harnessAdapter,
+} from "../../core/subagents/api.ts";
 import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
 import { integrationGit, stageAll } from "../../core/worktree/api.ts";
 import {
   type Command,
   canonicalModel,
   type Stage,
+  type StageConfig,
+  stages,
   VERSION,
   validate,
 } from "./contracts.ts";
@@ -41,21 +48,51 @@ export interface OrcaHost {
   resume?: boolean;
 }
 
+/**
+ * The preflight of the rows an attempt froze, or of those among them that
+ * `needed` names. A pi row's model must be one the session's registry has
+ * and can authenticate. A row on any other harness is checked only for
+ * what its adapter needs to launch at all (its executable, version floor
+ * and packages): that harness owns its login, so none is inspected here.
+ */
 export async function validateModels(
   ctx: ExtensionContext,
-  manifest: Pick<Manifest, "options">,
+  manifest: { options: Pick<Manifest["options"], "models"> },
   needed?: readonly Stage[],
 ): Promise<void> {
-  const available = ctx.modelRegistry.getAvailable();
-  for (const [stage, choice] of Object.entries(manifest.options.models)) {
-    if (needed && !needed.includes(stage as Stage)) continue;
-    const pinned = canonicalModel(choice.model);
-    const model = available.find((m) => `${m.provider}/${m.id}` === pinned);
-    if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
+  const checked = new Map<Harness, Availability>();
+  for (const stage of stages) {
+    const choice = manifest.options.models[stage];
+    if (!choice || (needed && !needed.includes(stage))) continue;
+    if (choice.harness === "pi") {
+      const pinned = canonicalModel(choice.model);
+      const model = ctx.modelRegistry
+        .getAvailable()
+        .find((m) => `${m.provider}/${m.id}` === pinned);
+      if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
+        throw new Error(
+          `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
+        );
+      continue;
+    }
+    const availability =
+      checked.get(choice.harness) ??
+      (await harnessAdapter(choice.harness).available(process.env));
+    checked.set(choice.harness, availability);
+    if (!availability.ok)
       throw new Error(
-        `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
+        `Unavailable ${stage} harness ${choice.harness}: ${availability.reason}`,
       );
   }
+}
+/** The row `manifest` froze for `stage`; an attempt runs no stage it froze no row for. */
+export function frozenRow(manifest: Manifest, stage: Stage): StageConfig {
+  const row = manifest.options.models[stage];
+  if (!row)
+    throw new Error(
+      `Attempt ${manifest.id} froze no ${stage} row, so it cannot run that stage`,
+    );
+  return row;
 }
 /**
  * How a stage's prompt is made, stated at every call. A JSON prompt is the
@@ -260,11 +297,12 @@ export class Runtime {
   ): Promise<Static<T>> {
     const m = this.manifest;
     const mutating = prompt.mutating ?? false;
+    const row = frozenRow(m, stage);
     const input = {
       manifest: this.identity,
       cwd,
       context,
-      model: m.options.models[stage],
+      model: row,
       schema,
     };
     return this.retry(
@@ -337,7 +375,8 @@ export class Runtime {
                 attempt: m.id,
                 phase: key.split("/")[0] ?? key,
               },
-              ...m.options.models[stage],
+              // The whole frozen choice: harness, model and thinking level.
+              ...row,
               tools: mutating ? writeTools : readTools,
               noExtensions: true,
               approve: true,
@@ -516,6 +555,8 @@ export class Runtime {
             agent: this.agent,
             scopes: new Set(),
             attempt: { id: this.manifest.id, phase },
+            // The reviewer this attempt froze, not the one configured now.
+            rows: this.manifest.options.models,
           },
           key,
           base,

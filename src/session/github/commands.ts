@@ -28,7 +28,13 @@ import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
-import { ensureLogRoot, spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
+import {
+  defaultChoice,
+  ensureLogRoot,
+  spawnChoice,
+  spawnOptions,
+  TRANSCRIPT_HINT,
+} from "../agents/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
 import {
   isRefusal,
@@ -708,6 +714,8 @@ async function runCreate(
   // when this module is loaded without it.
   await ensureLogRoot(pi, ctx.cwd);
   const handle = spawnAgent(spawnOptions(ctx), prDrafterAgent, {
+    // The drafter belongs to no stage: it runs on the default row.
+    ...spawnChoice(await defaultChoice(pi, ctx)),
     prompt: prDraftPrompt(base, branch, context),
     reportsFailure: true,
     outputSchema: pullRequestDraftSchema,

@@ -14,7 +14,8 @@ import {
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
-import { resolveModels } from "./config.ts";
+import { spawnChoice } from "../../session/agents/api.ts";
+import { resolveModels, type StageChoice } from "./config.ts";
 import { investigationSchema, type Stage, validate } from "./contracts.ts";
 import type { ObjectiveInvestigation, Research } from "./objective.ts";
 import {
@@ -61,6 +62,13 @@ export interface SnapshotAgent {
    * records each spawn. Otherwise every spawn is journaled to the objective.
    */
   attempt?: { id: string; phase: string };
+  /**
+   * The rows the snapshot's agents run on, when the caller froze them: an
+   * attempt hands over its manifest's, so a comparison made while resuming
+   * runs on the saved choice whatever the settings say since. Otherwise the
+   * rows are resolved from `/orca config`, once per snapshot.
+   */
+  rows?: Partial<Record<Stage, StageChoice>>;
 }
 
 /** A detached read-only checkout of one commit, and the agents run in it. */
@@ -68,7 +76,7 @@ export interface Snapshot {
   cwd: string;
   /** The snapshot's provisioning warning; undefined when it provisioned cleanly. */
   provisioning: string | undefined;
-  /** Runs `kind`'s agent here, read-only, on `row`'s model from `/orca config`. */
+  /** Runs `kind`'s agent here, read-only, on `row`'s harness, model and thinking level. */
   ask<T extends TSchema>(
     kind: AgentKind,
     row: Stage,
@@ -94,7 +102,8 @@ export async function withSnapshot<R>(
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
   const cwd = path.join(repo.root, `orca-${name}-${id("snapshot")}`);
-  const models = resolveModels(ctx, repo).models;
+  // One resolution serves every agent of the operation.
+  const rows = run.rows ?? resolveModels(ctx, repo).models;
   try {
     await git.createWorktree({ path: cwd, detach: true, commit });
     const provisioning = provisionWarning(
@@ -120,7 +129,9 @@ export async function withSnapshot<R>(
       prompt: string,
       schema: T,
     ): Promise<Static<T>> => {
-      const model = models[row];
+      const choice = rows[row];
+      if (!choice)
+        throw new Error(`No ${row} row was frozen for this snapshot's agents`);
       const spawn = () =>
         agent({
           stage: kind,
@@ -135,8 +146,7 @@ export async function withSnapshot<R>(
                 ? {}
                 : { attempt: run.attempt.id, phase: run.attempt.phase }),
             },
-            ...(model.model === null ? {} : { model: model.model }),
-            ...(model.thinking === null ? {} : { thinking: model.thinking }),
+            ...spawnChoice(choice),
             tools: readTools,
             noExtensions: true,
             approve: true,

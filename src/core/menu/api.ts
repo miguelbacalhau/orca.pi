@@ -1,15 +1,23 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createMenuComponent, type MenuOutcome } from "./component.ts";
-import { readSettings, settingsFilePath, writeSetting } from "./store.ts";
+import {
+  readSettings,
+  settingsFilePath,
+  writeSetting,
+  writeSettings,
+} from "./store.ts";
 import type { MenuDefinition, MenuProperty } from "./types.ts";
 import {
+  choicesOf,
   effectiveValue,
   effectiveValues,
   pagesFor,
+  readerOf,
   validateDefinition,
 } from "./values.ts";
 
 export type {
+  MenuChoices,
   MenuDefinition,
   MenuExternal,
   MenuOption,
@@ -72,7 +80,10 @@ export async function openMenu(
 }
 
 /** Where `def`'s settings live for `cwd`: its own directory or the cwd's. */
-function settingsFile(cwd: string, def: MenuDefinition): string {
+function settingsFile(
+  cwd: string,
+  def: Pick<MenuDefinition, "file" | "directory">,
+): string {
   return settingsFilePath(cwd, def.file, def.directory);
 }
 
@@ -108,7 +119,23 @@ export function getSetting(
   key: string,
 ): string {
   const prop = fileProperty(def, key);
-  return effectiveValue(prop, readSettings(settingsFile(cwd, def)));
+  return effectiveValue(
+    prop,
+    readSettings(settingsFile(cwd, def)),
+    def.properties,
+  );
+}
+
+/**
+ * Every string the settings file holds, as written: no declaration is
+ * consulted, so a caller that resolves the values by rules of its own reads
+ * the file once. `{}` when the file is missing. Works in every mode.
+ */
+export function storedSettings(
+  cwd: string,
+  def: Pick<MenuDefinition, "file" | "directory">,
+): Record<string, string> {
+  return readSettings(settingsFile(cwd, def));
 }
 
 /**
@@ -138,9 +165,52 @@ export function setSetting(
   key: string,
   value: string,
 ): void {
-  const prop = fileProperty(def, key);
-  if (!prop.options.some((option) => option.value === value)) {
-    throw new Error(`value "${value}" is not a declared option of "${key}"`);
-  }
-  writeSetting(settingsFile(cwd, def), key, value);
+  setSettings(cwd, def, [[key, value]]);
+}
+
+/**
+ * Persists several values at once, as one rewrite of the file. Every value
+ * is checked against what its property offers once all of them are in
+ * place, so a dynamic property is judged by the values it will sit beside,
+ * and nothing is written unless all of them pass. A dynamic property whose
+ * stored value the changes themselves invalidate (offered before them, not
+ * after) is reset to its default in the same write, as the menu does; the
+ * keys reset are returned. A value that was already outside its choices is
+ * not this edit's to touch: it stays as written, for its reader to resolve
+ * or report.
+ */
+export function setSettings(
+  cwd: string,
+  def: MenuDefinition,
+  changes: ReadonlyArray<readonly [string, string]>,
+): string[] {
+  const file = settingsFile(cwd, def);
+  const previous = readSettings(file);
+  const next: Record<string, string> = Object.fromEntries([
+    ...Object.entries(previous),
+    ...changes,
+  ]);
+  const read = readerOf(def.properties, next);
+  const offers = (
+    prop: MenuProperty,
+    value: string | undefined,
+    reader = read,
+  ) => choicesOf(prop, reader).options.some((option) => option.value === value);
+  const before = readerOf(def.properties, previous);
+  for (const [key, value] of changes)
+    if (!offers(fileProperty(def, key), value))
+      throw new Error(`value "${value}" is not a declared option of "${key}"`);
+  const resets = def.properties
+    .filter(
+      (prop) =>
+        prop.dynamic !== undefined &&
+        prop.external === undefined &&
+        Object.hasOwn(previous, prop.key) &&
+        !changes.some(([key]) => key === prop.key) &&
+        offers(prop, previous[prop.key], before) &&
+        !offers(prop, next[prop.key]),
+    )
+    .map((prop): [string, string] => [prop.key, choicesOf(prop, read).default]);
+  writeSettings(file, [...changes, ...resets]);
+  return resets.map(([key]) => key);
 }

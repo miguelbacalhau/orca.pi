@@ -102,7 +102,10 @@ export function options(): RunOptions {
     baseRef: "main",
     slug: "two-files",
     models: Object.fromEntries(
-      stages.map((stage) => [stage, { model: "fake/model", thinking: "off" }]),
+      stages.map((stage) => [
+        stage,
+        { harness: "pi", model: "fake/model", thinking: "off" },
+      ]),
     ) as RunOptions["models"],
     agentAttempts: 2,
     checks: [command],

@@ -2,8 +2,35 @@
  * The session's side of subagents: what a spawn from this session inherits
  * (`spawnOptions`), the session's id as spawns record it, the log root every
  * recording of the repository goes to (`logs`, `logRoot`, `refreshLogRoot`),
- * where its live agents are read from, and the agents voice in the chat.
+ * where its live agents are read from, the agents voice in the chat, and
+ * the configured harness, model and thinking level of a row (`defaults.ts`).
  */
+export {
+  type CellChoices,
+  canonicalModel,
+  DEFAULT_ROW,
+  defaultChoice,
+  defaultKeys,
+  HARNESS_DEFAULT,
+  harnessChoices,
+  harnessModels,
+  harnessThinking,
+  INHERIT,
+  isThinking,
+  modelChoices,
+  type ResolvedRow,
+  type RowChoice,
+  type RowKeys,
+  resolveRow,
+  rowKeys,
+  SESSION,
+  SETTINGS_FILE,
+  settingsDirectory,
+  spawnChoice,
+  type Thinking,
+  thinkingChoices,
+  thinkingLevels,
+} from "./defaults.ts";
 export {
   ensureLogRoot,
   logRoot,

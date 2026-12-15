@@ -20,7 +20,7 @@ import { registerPullRequestContext } from "../../session/github/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { decideDocument, registerDocuments } from "./approval.ts";
 import { createObjCommand, createOrcaCommand, requireUI } from "./commands.ts";
-import { availableModels, defaultBase, resolveModels } from "./config.ts";
+import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { CheckDecisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
@@ -478,7 +478,13 @@ export default function orcaExtension(
         },
         mode,
       ),
-    availableModels: () => (currentCtx ? availableModels(currentCtx) : []),
+    rowChoices: async (rows, harness) => {
+      const ctx = currentCtx;
+      if (!ctx) return { models: [], thinking: [] };
+      // The rows' stored harnesses, when the repository can be located.
+      const repo = currentRepo ?? (await getRepo(ctx).catch(() => undefined));
+      return rowChoices(ctx, repo, rows, harness);
+    },
   });
   const obj = createObjCommand({
     pi,

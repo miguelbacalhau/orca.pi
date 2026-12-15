@@ -1,6 +1,7 @@
 import * as path from "node:path";
-import { type Static, type TSchema, Type } from "typebox";
+import { type Static, type TOptional, type TSchema, Type } from "typebox";
 import { Check } from "typebox/value";
+import { type Harness, harnesses } from "../../core/subagents/api.ts";
 
 export const VERSION = 1;
 const text = Type.String({ minLength: 1 });
@@ -18,8 +19,15 @@ export const commandSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-export const modelSchema = Type.Object(
+/**
+ * One row as an attempt freezes it: the harness, one of the registered
+ * adapters, and the concrete model and thinking level it runs on.
+ */
+export const stageConfigSchema = Type.Object(
   {
+    harness: Type.Unsafe<Harness>(
+      Type.Union(harnesses.map((harness) => Type.Literal(harness))),
+    ),
     model: text,
     thinking: Type.Union([
       Type.Literal("off"),
@@ -32,23 +40,10 @@ export const modelSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export type StageConfig = Static<typeof stageConfigSchema>;
 
-/** Providers Pi renamed, old name to new: a pin saved before the rename still names the old one. */
-const renamedProviders: Readonly<Record<string, string>> = {
-  "azure-openai-responses": "azure",
-};
+export { canonicalModel } from "../../session/agents/api.ts";
 
-/**
- * A pinned `provider/id` under the provider's current name. Pins stay as
- * written in configs and manifests; every reader resolves them through this.
- */
-export function canonicalModel(model: string): string {
-  const slash = model.indexOf("/");
-  const renamed = renamedProviders[model.slice(0, slash)];
-  return slash > 0 && renamed !== undefined
-    ? `${renamed}${model.slice(slash)}`
-    : model;
-}
 export const investigationSchema = Type.Object({
   explanation: Type.String(),
   evidence: Type.Array(Type.String()),
@@ -66,7 +61,7 @@ export const investigationIdentitySchema = Type.Object({
   question: text,
   commit: text,
   cwd: text,
-  model: modelSchema,
+  model: stageConfigSchema,
 });
 export const investigationRecordSchema = Type.Union([
   Type.Object({
@@ -95,11 +90,13 @@ export const optionsSchema = Type.Object(
   {
     baseRef: text,
     slug: Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }),
+    // The rows this attempt can use, frozen when it started, and no other:
+    // a phase its implementer, repair and reviewer, final acceptance its
+    // verifier and the reviewer of its baseline comparisons.
     models: Type.Object(
-      Object.fromEntries(stages.map((stage) => [stage, modelSchema])) as Record<
-        Stage,
-        typeof modelSchema
-      >,
+      Object.fromEntries(
+        stages.map((stage) => [stage, Type.Optional(stageConfigSchema)]),
+      ) as Record<Stage, TOptional<typeof stageConfigSchema>>,
       { additionalProperties: false },
     ),
     agentAttempts: Type.Integer({ minimum: 1, maximum: 2 }),

@@ -122,8 +122,15 @@ export function runSubagent(
     opts.model ??
     definition.model ??
     (harness === "pi" ? config.parentModel : undefined);
+  // The session's thinking level is inherited only where the harness
+  // accepts it; elsewhere the child runs on the harness's own default.
   const thinking =
-    opts.thinking ?? definition.thinking ?? config.parentThinking;
+    opts.thinking ??
+    definition.thinking ??
+    (config.parentThinking !== undefined &&
+    adapter.thinking.includes(config.parentThinking)
+      ? config.parentThinking
+      : undefined);
   const tools = opts.tools ?? definition.tools;
   // A relative target is relative to the spawning session, never to wherever
   // this process happens to stand.

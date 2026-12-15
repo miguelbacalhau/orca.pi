@@ -11,10 +11,20 @@ import {
   UsageError,
   type Verb,
 } from "../../core/command/api.ts";
-import { openMenu, setSetting } from "../../core/menu/api.ts";
+import { openMenu, setSettings } from "../../core/menu/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick } from "../../core/picker/api.ts";
+import {
+  type Harness,
+  harnesses,
+  isHarness,
+} from "../../core/subagents/api.ts";
+import {
+  modelChoices,
+  type RowKeys,
+  thinkingChoices,
+} from "../../session/agents/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -22,15 +32,14 @@ import {
   worktrees,
 } from "../../session/worktrees/api.ts";
 import {
+  type ConfigRow,
   configDefinition,
   defaultBase,
   defaultKeys,
-  INHERIT,
   renderModels,
   resolveModels,
-  SESSION,
+  rowHarness,
   stageKeys,
-  thinkingLevels,
   toolRows,
 } from "./config.ts";
 import { canonicalModel, stages } from "./contracts.ts";
@@ -99,11 +108,14 @@ export interface OrcaCommandDeps {
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
-   * The models the current session can pin, as `provider/id`, for argument
-   * completion, which gets no context of its own. Empty before a session
-   * starts.
+   * The model and thinking values all of `rows` accept, each on `harness`
+   * or else the harness it is stored on, for argument completion, which
+   * gets no context of its own. Empty before a session starts.
    */
-  availableModels(): string[];
+  rowChoices(
+    rows: readonly ConfigRow[],
+    harness?: Harness,
+  ): Promise<{ models: string[]; thinking: string[] }>;
 }
 
 export const NO_OBJECTIVE =
@@ -120,18 +132,18 @@ type ConfigTarget = (typeof configTargets)[number];
 function isConfigTarget(word: string): word is ConfigTarget {
   return (configTargets as readonly string[]).includes(word);
 }
-/** The settings keys `/orca config <target>` writes. */
-function configKeys(target: ConfigTarget): Array<{
-  model: string;
-  thinking: string;
+/** The rows `/orca config <target>` writes: `all` is every row but the default. */
+function configRows(target: ConfigTarget): Array<{
+  name: ConfigRow;
+  keys: RowKeys;
 }> {
-  if (target === "default") return [defaultKeys];
-  if (target === "all") return [...stages, ...toolRows].map(stageKeys);
-  return [stageKeys(target)];
+  if (target === "default") return [{ name: "default", keys: defaultKeys }];
+  const names = target === "all" ? [...stages, ...toolRows] : [target];
+  return names.map((name) => ({ name, keys: stageKeys(name) }));
 }
 
 export function createObjCommand(
-  deps: Omit<OrcaCommandDeps, "doctor" | "availableModels">,
+  deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices">,
 ): DefinedCommand<ExtensionCommandContext> {
   const { pi, getRepo, loadContext, provision, plan, loops } = deps;
 
@@ -549,13 +561,13 @@ export function createObjCommand(
  * `/orca`: what Orca keeps per repository. `init` and `doctor` set up and
  * diagnose worktree provisioning and the repository's checks (`doctor` also
  * takes over locks an older build left), and `config` chooses the default
- * worktree and the per-stage model and thinking defaults. Everything about
+ * worktree and the per-stage harness, model and thinking defaults. Everything about
  * one objective is `/obj`'s.
  */
 export function createOrcaCommand(
-  deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "availableModels">,
+  deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "rowChoices">,
 ): DefinedCommand<ExtensionCommandContext> {
-  const { pi, getRepo, doctor, availableModels } = deps;
+  const { pi, getRepo, doctor, rowChoices } = deps;
   return defineCommand<ExtensionCommandContext>({
     name: "orca",
     description:
@@ -579,9 +591,9 @@ export function createOrcaCommand(
         },
       }),
       config: {
-        usage: "[<stage>|all|default <provider/id> [<thinking>]]",
+        usage: "[<stage>|all|default [<harness>] [<model> [<thinking>]]]",
         description:
-          "choose the default worktree and per-stage model and thinking defaults (bare: open the menu)",
+          "choose the default worktree and per-stage harness, model and thinking defaults (bare: open the menu)",
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
           const def = configDefinition(ctx, repo);
@@ -603,54 +615,93 @@ export function createOrcaCommand(
               ),
             );
           } else {
-            const [target, typed, thinking, ...extra] = rest;
-            const model =
-              typed === undefined ? undefined : canonicalModel(typed);
+            const [target, ...words] = rest;
             if (!isConfigTarget(target))
               throw new UsageError(
                 `unknown stage "${target}"; expected one of ${configTargets.join(", ")}`,
               );
-            if (model === undefined)
-              throw new UsageError("needs a provider/id model");
-            if (extra.length) throw new UsageError("takes at most three words");
-            const keys = configKeys(target);
-            const option = (key: string, value: string) =>
-              def.properties
-                .find((property) => property.key === key)
-                ?.options.some((candidate) => candidate.value === value);
-            // Every row of the target accepts the same options, so the first
-            // row's check covers the write to all of them.
-            if (!option(keys[0].model, model))
+            // A registered harness's name first, when the row's harness
+            // changes; the model and thinking level are then that harness's.
+            const harness = isHarness(words[0]) ? words[0] : undefined;
+            const [typed, thinking, ...extra] =
+              harness === undefined ? words : words.slice(1);
+            if (harness === undefined && typed === undefined)
               throw new UsageError(
-                `unknown model "${model}"; expected ${target === "default" ? SESSION : INHERIT} or an available provider/id`,
+                `needs a harness (${harnesses.join(", ")}), a model, or both`,
               );
-            if (thinking !== undefined && !option(keys[0].thinking, thinking))
-              throw new UsageError(
-                `unknown thinking level "${thinking}"; expected ${target === "default" ? SESSION : INHERIT} or one of ${thinkingLevels.join(", ")}`,
-              );
-            for (const row of keys) {
-              setSetting(ctx.cwd, def, row.model, model);
-              if (thinking !== undefined)
-                setSetting(ctx.cwd, def, row.thinking, thinking);
+            if (extra.length) throw new UsageError("takes at most four words");
+            const current = resolveModels(ctx, repo);
+            // Every row of the target is checked, each against what its own
+            // harness offers, before any of them is written.
+            const changes: Array<[string, string]> = [];
+            const refusals: string[] = [];
+            for (const { name, keys } of configRows(target)) {
+              const inherits = name !== "default";
+              const on = harness ?? rowHarness(current, name);
+              if (harness !== undefined) changes.push([keys.harness, harness]);
+              if (typed !== undefined) {
+                const offered = modelChoices(ctx, on, inherits);
+                const model = on === "pi" ? canonicalModel(typed) : typed;
+                if (offered.options.includes(model))
+                  changes.push([keys.model, model]);
+                else
+                  refusals.push(
+                    `${name}: unknown model "${typed}" on ${on}; expected ${offered.default} or one of its models`,
+                  );
+              }
+              if (thinking !== undefined) {
+                const offered = thinkingChoices(on, inherits);
+                if (offered.options.includes(thinking))
+                  changes.push([keys.thinking, thinking]);
+                else
+                  refusals.push(
+                    `${name}: unknown thinking level "${thinking}" on ${on}; expected one of ${offered.options.join(", ")}`,
+                  );
+              }
             }
-            ctx.ui.notify(renderModels(resolveModels(ctx, repo)), "info");
+            if (refusals.length)
+              throw new UsageError(
+                `${refusals.join("\n")}\nNothing was saved.`,
+              );
+            // One write. A row whose stored model or thinking level its
+            // new harness does not offer is reset in it.
+            const resets = setSettings(ctx.cwd, def, changes);
+            ctx.ui.notify(
+              [
+                renderModels(resolveModels(ctx, repo)),
+                ...(resets.length
+                  ? [
+                      `Reset to their defaults, not offered by the row's harness: ${resets.join(", ")}`,
+                    ]
+                  : []),
+              ].join("\n"),
+              "info",
+            );
           }
         },
-        complete: (done, word) => {
-          const target = done[0];
+        complete: async (done, word) => {
+          const [target, ...words] = done;
+          const harness = isHarness(words[0]) ? words[0] : undefined;
+          const position = words.length - (harness === undefined ? 0 : 1);
+          // What every row of the target accepts, each on the harness named
+          // here or else the one it is stored on.
+          const offered =
+            target !== undefined && isConfigTarget(target) && position < 2
+              ? await rowChoices(
+                  configRows(target).map((row) => row.name),
+                  harness,
+                )
+              : { models: [], thinking: [] };
           const candidates: readonly string[] =
             done.length === 0
               ? configTargets
-              : done.length === 1
+              : position === 0
                 ? [
-                    target === "default" ? SESSION : INHERIT,
-                    ...availableModels(),
+                    ...(harness === undefined ? harnesses : []),
+                    ...offered.models,
                   ]
-                : done.length === 2
-                  ? [
-                      target === "default" ? SESSION : INHERIT,
-                      ...thinkingLevels,
-                    ]
+                : position === 1
+                  ? offered.thinking
                   : [];
           return candidates
             .filter((candidate) => candidate.startsWith(word))

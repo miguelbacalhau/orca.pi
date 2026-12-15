@@ -10,6 +10,7 @@ import { plannerAgent } from "../../agents/spec.ts";
 import { verifyAgent } from "../../agents/verify.ts";
 import {
   type AgentDefinition,
+  DEFAULT_HARNESS,
   type SpawnOptions,
   spawnAgent,
 } from "../../core/subagents/api.ts";
@@ -47,10 +48,13 @@ export type StageRunner = <T extends TSchema>(
 ) => Promise<Static<T>>;
 export function stageRunner(ctx: ExtensionContext): StageRunner {
   return async (request) => {
-    const { model } = request.options;
+    const { model, harness = DEFAULT_HARNESS } = request.options;
     const handle = spawnAgent(spawnOptions(ctx), agents[request.stage], {
       ...request.options,
-      ...(model === undefined ? {} : { model: canonicalModel(model) }),
+      // Only pi's pins name a provider that may have been renamed.
+      ...(model === undefined || harness !== "pi"
+        ? {}
+        : { model: canonicalModel(model) }),
       prompt: request.prompt,
       outputSchema: request.schema,
     });

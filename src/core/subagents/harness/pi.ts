@@ -161,6 +161,9 @@ function onPath(name: string, env: NodeJS.ProcessEnv): boolean {
 }
 
 export const piAdapter: HarnessAdapter = {
+  // Pi's models are the session's registry's, so none are listed here.
+  thinking: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+
   async available(env): Promise<Availability> {
     return onPath(PI_BINARY, env)
       ? { ok: true }

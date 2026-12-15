@@ -63,6 +63,13 @@ import {
   phase,
 } from "./objective-fixture.ts";
 
+// Two test harnesses beside pi, for the rows a loop freezes.
+vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) =>
+  (
+    await import("../../core/subagents/fixtures/harnesses.ts")
+  ).withTestHarnesses(await importOriginal()),
+);
+
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -1266,9 +1273,21 @@ describe("LoopExecutor", () => {
     expect(calls("review", "P1")).toHaveLength(4);
   });
 
-  it.each([undefined, 999])(
+  it.each([
+    // Written before attempts had a generation.
+    [
+      undefined,
+      /Older attempt generation\. Finish it on the last build that ran it \(3f08e63\)/,
+    ],
+    // The generation before rows froze a harness.
+    [
+      1,
+      /Older attempt generation\. Finish it on the last build that ran it \(2d7f11c\)/,
+    ],
+    [999, /Newer attempt generation 999/],
+  ])(
     "refuses incompatible generation %s before touching an active attempt",
-    async (generation) => {
+    async (generation, message) => {
       const { agent } = scripted({
         hook(request) {
           if (request.stage === "review") throw new Error("offline");
@@ -1280,11 +1299,33 @@ describe("LoopExecutor", () => {
       const file = path.join(dir, "contract.json");
       const value = JSON.parse(fs.readFileSync(file, "utf8"));
       fs.writeFileSync(file, JSON.stringify({ ...value, generation }));
-      const before = events(dir).length;
-      await expect(run(s, { resume: true })).rejects.toThrow(
-        /attempt generation/,
+      // The manifest as that generation wrote it: every row, none with a
+      // harness. It is refused by its generation, never read as corrupt.
+      const manifestFile = path.join(dir, "manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+      manifest.options.models = Object.fromEntries(
+        [
+          "research",
+          "spec",
+          "reconcile",
+          "implement",
+          "review",
+          "repair",
+          "verify",
+        ].map((stage) => [stage, { model: "fake/model", thinking: "off" }]),
       );
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+      const before = events(dir).length;
+      const journaled = journalEvents(s.repo, s.key).length;
+      const files = fs.readdirSync(dir).sort();
+      await expect(run(s, { resume: true })).rejects.toThrow(message);
+      // Nothing was written: not the attempt, not the objective's journal.
       expect(events(dir)).toHaveLength(before);
+      expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+      expect(fs.readdirSync(dir).sort()).toEqual(files);
+      expect(JSON.parse(fs.readFileSync(manifestFile, "utf8"))).toEqual(
+        manifest,
+      );
       expect(s.state("P1")?.state).toBe("active");
     },
   );
@@ -3433,5 +3474,668 @@ describe("a phase report's usage", () => {
     expect(
       phaseReport(phase(1), [], directory, undefined, undefined),
     ).not.toHaveProperty("usage");
+  });
+});
+
+describe("the rows an attempt freezes", () => {
+  /** Writes the repository's `/orca config` settings, as the menu stores them. */
+  const configure = (s: Setup, values: Record<string, string>) => {
+    const directory = path.join(s.repo.root, ".orca", "configs");
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, "orca.json"), JSON.stringify(values));
+  };
+  /** The rows the latest attempt of `phase` froze. */
+  const frozen = (s: Setup, phase: string) =>
+    JSON.parse(
+      fs.readFileSync(
+        path.join(latestAttempt(s.repo, s.key, phase) ?? "", "manifest.json"),
+        "utf8",
+      ),
+    ).options.models;
+  /** The harness, model and thinking level each request of `stage` ran on. */
+  const ranOn = (requests: AgentRequest[]) =>
+    requests.map(({ options: { harness, model, thinking } }) => ({
+      harness,
+      model,
+      thinking,
+    }));
+  const MIXED = {
+    "implement.model": "fake/other",
+    "implement.thinking": "high",
+    "review.harness": "scripted",
+    "review.model": "large",
+    "review.thinking": "low",
+  };
+  const CHANGED = {
+    "implement.thinking": "low",
+    "review.harness": "pi",
+    "review.model": "fake/other",
+    "review.thinking": "xhigh",
+    "verify.harness": "scripted",
+  };
+  const pi = (model: string, thinking: string) => ({
+    harness: "pi",
+    model,
+    thinking,
+  });
+  const scriptedLarge = {
+    harness: "scripted",
+    model: "large",
+    thinking: "low",
+  };
+
+  it("resumes an interrupted phase on the rows it saved, and starts the next on the settings as they are then", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "review" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    configure(s, MIXED);
+    const checked: unknown[] = [];
+    const executor = new LoopExecutor(s.pi, {
+      agent,
+      preflight: async (_ctx, manifest) => {
+        checked.push(manifest.options.models);
+      },
+    });
+    loop = await executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    // Exactly the rows a phase can use, each with its harness, and concrete:
+    // the repair row inherits the session's model and thinking level.
+    const saved = {
+      implement: pi("fake/other", "high"),
+      review: scriptedLarge,
+      repair: pi("fake/model", "off"),
+    };
+    expect(frozen(s, "P1")).toEqual(saved);
+
+    configure(s, CHANGED);
+    checked.length = 0;
+    const resumed = await executor.start(s.ctx, s.repo, s.key, {
+      resume: true,
+    });
+    expect((await resumed.done).done).toEqual(["P1", "P2"]);
+    // The preflight of the resumed attempt checked what it saved, not the
+    // settings; P2 and final acceptance were checked as they started.
+    expect(checked[0]).toEqual(saved);
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
+    expect(frozen(s, "P1")).toEqual(saved);
+    expect(ranOn(calls("review", "P1"))).toEqual([
+      scriptedLarge,
+      scriptedLarge,
+    ]);
+    // A fresh attempt picks the change up.
+    const changed = {
+      implement: pi("fake/model", "low"),
+      review: pi("fake/other", "xhigh"),
+      repair: pi("fake/model", "off"),
+    };
+    expect(frozen(s, "P2")).toEqual(changed);
+    expect(ranOn(calls("implement", "P2"))).toEqual([changed.implement]);
+    expect(ranOn(calls("review", "P2"))).toEqual([changed.review]);
+    // Final acceptance froze its verifier and the baseline reviewer only.
+    expect(checked.at(-1)).toEqual({
+      review: changed.review,
+      verify: { harness: "scripted", model: "small", thinking: "off" },
+    });
+    expect(ranOn(calls("verify"))).toEqual([
+      { harness: "scripted", model: "small", thinking: "off" },
+    ]);
+  });
+
+  it("compares a baseline on the reviewer the attempt saved, whatever the settings say since", async () => {
+    const { agent } = scripted({
+      hook: (request, context) => {
+        // The settings change while P2's attempt is running.
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string }).id === "P2"
+        )
+          configure(s, CHANGED);
+        return request.stage === "repair"
+          ? {
+              message: "feat: unchanged",
+              summary:
+                "Nothing to repair.\nRed at base: lint — exits 1 on every tree, this one's parent included",
+              status: "done",
+              questions: [],
+              declines: [],
+              readings: [],
+            }
+          : undefined;
+      },
+    });
+    const s = await setup(agent, {
+      lint: 'echo old; echo "time $RANDOM$RANDOM$RANDOM"; exit 1',
+    });
+    configure(s, MIXED);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Accept it as known red")),
+    );
+    s.ctx.ui.input = vi.fn(async () => "The existing failure");
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    const comparisons = vi
+      .mocked(agent)
+      .mock.calls.map(([request]) => request)
+      .filter((request) =>
+        request.prompt.includes("Compare the failing command"),
+      );
+    const of = (phase: string) =>
+      ranOn(
+        comparisons.filter(
+          (request) => request.options.subject?.phase === phase,
+        ),
+      );
+    // P2's attempt started before the change: its comparison ran on the
+    // reviewer it froze, though the snapshot was made after the change.
+    expect(of("P1")).toEqual([scriptedLarge]);
+    expect(of("P2")).toEqual([scriptedLarge]);
+    // Final acceptance started after it, and froze the new reviewer.
+    expect(of("final")).toEqual([pi("fake/other", "xhigh")]);
+    expect(comparisons).toHaveLength(3);
+  });
+
+  it("builds the fix phase of a loop that starts at final acceptance on the implement row", async () => {
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement") return undefined;
+        const item = context.item as { id: string; title: string };
+        const cwd = request.options.cwd as string;
+        if (item.id === "P1") return undefined;
+        // P2 breaks what P1 delivered; the fix phase restores it.
+        if (item.id === "P2") {
+          fs.rmSync(path.join(cwd, "a.txt"));
+          fs.writeFileSync(path.join(cwd, "b.txt"), "P2\n");
+          // And meanwhile the verify row moves to a harness with no
+          // default model.
+          configure(s, { ...MIXED, "verify.harness": "bare" });
+        } else fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n");
+        return {
+          message: `feat: ${item.title}`,
+          summary: "Wrote it",
+          status: "done",
+          questions: [],
+          readings: [],
+        };
+      },
+    });
+    const s = await setup(agent);
+    configure(s, MIXED);
+    // Both phases build; by then the verify row cannot run, and final
+    // acceptance does not start.
+    const first = await run(s);
+    expect(first.outcome).toMatchObject({
+      done: ["P1", "P2"],
+      reason:
+        "Final acceptance did not start: No verify model on bare: choose one with /orca config. The next /obj loop runs it",
+      level: "error",
+    });
+    expect(calls("verify")).toHaveLength(0);
+    expect(loadRecords(s.repo, s.key).verification.pending).toBe(true);
+
+    configure(s, {
+      ...MIXED,
+      "verify.harness": "scripted",
+      "verify.model": "large",
+    });
+    // This loop starts at final acceptance: it needs no implement row until
+    // the acceptance fails and adds a fix phase.
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({
+      done: ["P3"],
+      reason: "Every phase is done and final acceptance passed",
+    });
+    expect(s.state("P3")).toMatchObject({ state: "done", source: "verify" });
+    // The fix phase runs on the implement row, not the verifier's.
+    expect(frozen(s, "P3")).toEqual({
+      implement: pi("fake/other", "high"),
+      review: scriptedLarge,
+      repair: pi("fake/model", "off"),
+    });
+    expect(ranOn(calls("implement", "P3"))).toEqual([pi("fake/other", "high")]);
+    expect(ranOn(calls("verify"))).toEqual([
+      { harness: "scripted", model: "large", thinking: "off" },
+      { harness: "scripted", model: "large", thinking: "off" },
+    ]);
+  });
+
+  it("resolves and checks a new attempt's rows before its phase becomes active", async () => {
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        // While P1 builds, the implement row moves to a harness with no
+        // default model.
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string }).id === "P1"
+        )
+          configure(s, { "implement.harness": "bare" });
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({
+      done: ["P1"],
+      reason:
+        "P2 did not start: No implement model on bare: choose one with /orca config",
+      level: "error",
+    });
+    // P2 never became active and has no attempt.
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P2")).toBeUndefined();
+    expect(calls("implement", "P2")).toHaveLength(0);
+
+    // The preflight stops it the same way, with the harness's own reason.
+    configure(s, {});
+    const executor = new LoopExecutor(s.pi, {
+      agent,
+      preflight: async () => {
+        throw new Error("Unavailable review harness scripted: not on PATH");
+      },
+    });
+    await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "Unavailable review harness scripted: not on PATH",
+    );
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P2")).toBeUndefined();
+  });
+
+  it("refuses to start on a row with nothing to run on, before anything is written", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent);
+    configure(s, { "review.harness": "bare" });
+    const journaled = journalEvents(s.repo, s.key).length;
+    await expect(run(s)).rejects.toThrow(
+      "No review model on bare: choose one with /orca config",
+    );
+    expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+    expect(s.state("P1")?.state).toBe("pending");
+    // A row no attempt of this loop uses does not stop it.
+    configure(s, { "research.harness": "bare", "spec.harness": "bare" });
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+  });
+
+  it("retries a blocked phase of the generation before in a fresh attempt on the current settings", async () => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Block")),
+    );
+    await run(s, { until: "P1" });
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    if (!open) throw new Error("missing block");
+    // The blocked attempt as generation 1 left it: every row frozen, none
+    // with a harness.
+    const blocked = latestAttempt(s.repo, s.key, "P1") ?? "";
+    const rewrite = (name: string, change: (value: never) => unknown) => {
+      const file = path.join(blocked, name);
+      fs.writeFileSync(
+        file,
+        JSON.stringify(
+          change(JSON.parse(fs.readFileSync(file, "utf8")) as never),
+        ),
+      );
+    };
+    rewrite("contract.json", (value: object) => ({ ...value, generation: 1 }));
+    rewrite("manifest.json", (value: { options: object }) => ({
+      ...value,
+      options: {
+        ...value.options,
+        models: Object.fromEntries(
+          [
+            "research",
+            "spec",
+            "reconcile",
+            "implement",
+            "review",
+            "repair",
+            "verify",
+          ].map((stage) => [stage, { model: "fake/model", thinking: "off" }]),
+        ),
+      },
+    }));
+    saveDecision(s.repo, s.key, {
+      ...open,
+      state: "decided",
+      decision: "Keep the uppercase token",
+    });
+    configure(s, MIXED);
+    const retried = await run(s, { until: "P1" });
+    expect(retried.outcome.done).toEqual(["P1"]);
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/2$/);
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(latestAttempt(s.repo, s.key, "P1") ?? "", "contract.json"),
+          "utf8",
+        ),
+      ).generation,
+    ).toBe(2);
+    expect(frozen(s, "P1")).toEqual({
+      implement: pi("fake/other", "high"),
+      review: scriptedLarge,
+      repair: pi("fake/model", "off"),
+    });
+    expect(ranOn(calls("implement", "P1")).at(-1)).toEqual(
+      pi("fake/other", "high"),
+    );
+  });
+
+  /** A preflight that can be held open, by the rows it is asked about. */
+  const held = (hold: (rows: Record<string, unknown>) => boolean) => {
+    let release: () => void = () => {};
+    let waiting: () => void = () => {};
+    const reached = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const preflight = async (
+      _ctx: unknown,
+      manifest: { options: { models: Record<string, unknown> } },
+    ) => {
+      calls += 1;
+      // The first call is the loop's own, before it returns its handle.
+      if (calls === 1 || !hold(manifest.options.models)) return;
+      waiting();
+      await gate;
+    };
+    return { preflight, reached, release };
+  };
+
+  it("starts no phase after a stop that arrived while its rows were being checked", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const { preflight, reached, release } = held((rows) => "implement" in rows);
+    const executor = new LoopExecutor(s.pi, { agent, preflight });
+    const loop = await executor.start(s.ctx, s.repo, s.key);
+    await reached;
+    // No workflow runs yet, so there is nothing for the stop to kill.
+    loop.stop("now");
+    release();
+    const outcome = await loop.done;
+    expect(outcome).toMatchObject({
+      done: [],
+      reason: "Stopped before P1 started",
+    });
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P1")).toBeUndefined();
+    expect(calls("implement")).toHaveLength(0);
+  });
+
+  it("starts no final acceptance after a stop that arrived while its rows were being checked", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const { preflight, reached, release } = held(
+      (rows) => "verify" in rows && !("implement" in rows),
+    );
+    const executor = new LoopExecutor(s.pi, { agent, preflight });
+    const loop = await executor.start(s.ctx, s.repo, s.key);
+    await reached;
+    loop.stop("now");
+    release();
+    const outcome = await loop.done;
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2"],
+      reason: "Stopped before final acceptance; the next /obj loop runs it",
+    });
+    expect(calls("verify")).toHaveLength(0);
+    expect(fs.existsSync(path.join(loopDir(s.repo, s.key), "final"))).toBe(
+      false,
+    );
+    expect(loadRecords(s.repo, s.key).verification.pending).toBe(true);
+  });
+
+  /**
+   * A branch verified once, advanced by a commit, and verified again on
+   * request (`finalOnly`, as `/pr create` asks), with that verification
+   * interrupted at its verifier: nothing in the records says one is pending.
+   */
+  const interruptedReverification = async () => {
+    let loop: ActiveLoop | undefined;
+    let interrupt = false;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "verify" && interrupt) {
+          interrupt = false;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    configure(s, MIXED);
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    fs.writeFileSync(path.join(s.worktree, "notes.txt"), "later\n");
+    git(s.worktree, "add", "notes.txt");
+    git(s.worktree, "commit", "-m", "docs: notes");
+    expect(loadRecords(s.repo, s.key).verification.pending).toBe(false);
+    interrupt = true;
+    loop = await s.executor.start(s.ctx, s.repo, s.key, {
+      finalOnly: true,
+      resume: true,
+    });
+    expect((await loop.done).reason).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    const directory = path.join(
+      loopDir(s.repo, s.key),
+      "final",
+      fs
+        .readdirSync(path.join(loopDir(s.repo, s.key), "final"))
+        .find((name) =>
+          name.startsWith(git(s.worktree, "rev-parse", "HEAD").slice(0, 12)),
+        ) ?? "",
+    );
+    return { s, agent, calls, directory };
+  };
+  const finalRows = {
+    review: scriptedLarge,
+    verify: pi("fake/model", "off"),
+  };
+
+  it("resumes a requested verification on the rows it saved, though no verification is recorded as pending", async () => {
+    const { s, agent, calls, directory } = await interruptedReverification();
+    expect(fs.existsSync(path.join(directory, "manifest.json"))).toBe(true);
+    // The settings can no longer start a verification at all.
+    configure(s, { "verify.harness": "bare", "review.harness": "bare" });
+    const checked: unknown[] = [];
+    const executor = new LoopExecutor(s.pi, {
+      agent,
+      preflight: async (_ctx, manifest) => {
+        checked.push(manifest.options.models);
+      },
+    });
+    const resumed = await executor.start(s.ctx, s.repo, s.key, {
+      finalOnly: true,
+      resume: true,
+    });
+    expect((await resumed.done).reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(checked).toEqual([finalRows]);
+    expect(ranOn(calls("verify")).at(-1)).toEqual(finalRows.verify);
+  });
+
+  it("refuses a requested verification's older attempt before anything is written", async () => {
+    const { s, directory } = await interruptedReverification();
+    const file = path.join(directory, "contract.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(file, "utf8")),
+        generation: 1,
+      }),
+    );
+    const journaled = journalEvents(s.repo, s.key).length;
+    await expect(
+      s.executor.start(s.ctx, s.repo, s.key, { finalOnly: true, resume: true }),
+    ).rejects.toThrow(/Older attempt generation.*2d7f11c/);
+    expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+  });
+
+  it("reads an attempt interrupted before its first step as this build's, and resumes it", async () => {
+    // `.orca/setup` hangs while a flag file exists, which P2 raises: final
+    // acceptance is stopped inside its provisioning, before its contract's
+    // spec is written.
+    const flags = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
+    cleanups.push(() => fs.rmSync(flags, { recursive: true, force: true }));
+    const block = path.join(flags, "block");
+    const started = path.join(flags, "started");
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string }).id === "P2"
+        )
+          fs.writeFileSync(block, "");
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    fs.mkdirSync(path.join(s.repo.root, ".orca"), { recursive: true });
+    fs.writeFileSync(
+      path.join(s.repo.root, ".orca", "setup"),
+      `#!/bin/sh\nif [ -f "${block}" ]; then : > "${started}"; while [ -f "${block}" ]; do sleep 0.05; done; fi\n`,
+      { mode: 0o755 },
+    );
+    const loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
+      timeout: 20000,
+      interval: 50,
+    });
+    loop.stop("now");
+    expect((await loop.done).reason).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    const final = path.join(loopDir(s.repo, s.key), "final");
+    const directory = path.join(final, fs.readdirSync(final)[0] ?? "");
+    // The generation was durable before the manifest; the spec is not yet.
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
+      ),
+    ).toEqual({ generation: 2 });
+    expect(fs.existsSync(path.join(directory, "manifest.json"))).toBe(true);
+    expect(calls("verify")).toHaveLength(0);
+
+    fs.rmSync(block);
+    const resumed = await run(s, { resume: true });
+    expect(resumed.outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
+      ),
+    ).toMatchObject({ generation: 2, spec: expect.anything() });
+  }, 30000);
+
+  it.each(["phase", "final"] as const)(
+    "refuses a saved %s attempt that did not freeze its rows, before its preflight and any write",
+    async (kind) => {
+      let loop: ActiveLoop | undefined;
+      let stopped = false;
+      const { agent, calls } = scripted({
+        hook: (request) => {
+          if (
+            request.stage === (kind === "phase" ? "review" : "verify") &&
+            !stopped
+          ) {
+            stopped = true;
+            loop?.stop("now");
+            throw new Error("killed");
+          }
+          return undefined;
+        },
+      });
+      const s = await setup(agent);
+      loop = await s.executor.start(s.ctx, s.repo, s.key);
+      await loop.done;
+      const final = path.join(loopDir(s.repo, s.key), "final");
+      const directory =
+        kind === "phase"
+          ? (latestAttempt(s.repo, s.key, "P1") ?? "")
+          : path.join(final, fs.readdirSync(final)[0] ?? "");
+      // The reviewer's row is gone from the manifest, which still parses.
+      const file = path.join(directory, "manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+      delete manifest.options.models.review;
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      const preflight = vi.fn(async () => {});
+      const executor = new LoopExecutor(s.pi, { agent, preflight });
+      const before = events(directory).length;
+      const journaled = journalEvents(s.repo, s.key).length;
+      const asked = calls(kind === "phase" ? "implement" : "verify").length;
+      await expect(
+        executor.start(s.ctx, s.repo, s.key, { resume: true }),
+      ).rejects.toThrow(
+        kind === "phase"
+          ? /Corrupt attempt .*: it froze the rows implement, repair, not implement, review, repair/
+          : /Corrupt attempt .*: it froze the rows verify, not review, verify/,
+      );
+      expect(preflight).not.toHaveBeenCalled();
+      expect(events(directory)).toHaveLength(before);
+      expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+      expect(calls(kind === "phase" ? "implement" : "verify")).toHaveLength(
+        asked,
+      );
+    },
+  );
+
+  it("resumes a saved attempt, and still refuses an older one, when the settings file cannot be read", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage === "review" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    configure(s, MIXED);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    // A directory where the settings file was: every read of it throws.
+    const settings = path.join(s.repo.root, ".orca", "configs", "orca.json");
+    fs.rmSync(settings);
+    fs.mkdirSync(settings);
+    const contract = path.join(
+      latestAttempt(s.repo, s.key, "P1") ?? "",
+      "contract.json",
+    );
+    const saved = fs.readFileSync(contract, "utf8");
+    fs.writeFileSync(
+      contract,
+      JSON.stringify({ ...JSON.parse(saved), generation: 1 }),
+    );
+    await expect(run(s, { resume: true, until: "P1" })).rejects.toThrow(
+      /Older attempt generation.*2d7f11c/,
+    );
+    fs.writeFileSync(contract, saved);
+    const resumed = await run(s, { resume: true, until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(frozen(s, "P1").review).toEqual(scriptedLarge);
   });
 });

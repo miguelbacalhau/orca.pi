@@ -300,10 +300,15 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   [Worktree provisioning and checks](#worktree-provisioning-and-checks).
 - `/orca config` opens the configuration menu.
   - General sets the default worktree, the same setting as `/worktree default`.
-  - Models is a grid of model and thinking level per row: `←→` pick the column and `space`
-    cycles. You can also set it with
-    `/orca config <row>|all|default <provider/id> [<thinking>]`, which prints the resulting
-    table.
+  - Models is a grid of harness, model and thinking level per row: `←→` pick the column and
+    `space` cycles. The harness column offers the registered subagent harnesses, which is pi
+    alone for now. A row's model and thinking cells offer what its harness does, and a cell
+    its new harness does not offer is reset when the harness changes. You can also set a row
+    with `/orca config <row>|all|default [<harness>] [<model> [<thinking>]]`, which checks
+    every row it would write before saving any and prints the resulting table.
+  - The default row is pi on the session's model and thinking level until you set it. Every
+    other row inherits the default row cell by cell. Only pi can run on the session's model:
+    a row on another harness that pins no model runs on that harness's own default.
 
   The rows:
 
@@ -316,7 +321,14 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   | `verify` | final acceptance |
   | `doctor` | the setup agent |
 
-  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. A loop attempt pins the models it started with.
+  The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/commit` and
+  `/pr create` draft on the default row.
+
+  Each loop attempt freezes the rows it can use when it starts: a phase its `implement`,
+  `review` and `repair` rows, final acceptance its `verify` and `review` rows. An interrupted
+  attempt resumes on what it froze. Every new attempt, a retry and a fix phase included,
+  reads the table as it is then, and is checked before its phase becomes active: a pi row
+  needs its model and key, a row on another harness only that the harness can be launched.
 
 ### Objective states
 
