@@ -1,11 +1,18 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ExtensionAPI,
+  ExtensionCommandContext,
   ExtensionContext,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { modeByName } from "../src/core/modal/api.ts";
+import { readRecordings } from "../src/core/subagents/api.ts";
 import orcaExtension from "../src/index.ts";
+import { spawnOptions } from "../src/session/agents/api.ts";
+import { spawnScripted } from "./core/subagents/fixtures/children.ts";
+import { createConventionalRepo, exec, git } from "./core/worktree/fixture.ts";
 
 describe("orca.pi extension root entry", () => {
   it("wires footer, header, mentions, rules, then worktrees, github, agents, orca, git, obj mode, agents mode, and modal last", () => {
@@ -60,6 +67,10 @@ describe("orca.pi extension root entry", () => {
       ["registerEntryRenderer", "github:notice"],
       ["registerEntryRenderer", "agents:notice"],
       ["on", "session_start"],
+      ["on", "message_end"],
+      ["on", "tool_execution_end"],
+      ["on", "session_compact"],
+      ["on", "session_compact_failed"],
       ["on", "session_shutdown"],
       ["registerMessageRenderer", "orca:context"],
       ["registerEntryRenderer", "orca:notice"],
@@ -99,5 +110,145 @@ describe("orca.pi extension root entry", () => {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
+  });
+
+  it("keeps the session's children recording when /worktree init moves the log root and the switch is declined", async () => {
+    type Handler = (event: object, ctx: ExtensionContext) => unknown;
+    const handlers: Array<[string, Handler]> = [];
+    const commands = new Map<
+      string,
+      (args: string, ctx: ExtensionCommandContext) => Promise<void>
+    >();
+    const pi = {
+      exec: exec.exec,
+      appendEntry: () => {},
+      sendUserMessage: () => {},
+      getFlag: () => undefined,
+      registerCommand: (
+        name: string,
+        command: {
+          handler: (
+            args: string,
+            ctx: ExtensionCommandContext,
+          ) => Promise<void>;
+        },
+      ) => {
+        commands.set(name, command.handler);
+      },
+      registerMessageRenderer: () => {},
+      registerEntryRenderer: () => {},
+      registerTool: () => {},
+      registerFlag: () => {},
+      on: (event: string, handler: Handler) => {
+        handlers.push([event, handler]);
+      },
+    } as unknown as ExtensionAPI;
+    orcaExtension(pi);
+    // The two session modules this is about, in the entry's wiring order:
+    // worktrees fills its read model, then agents resolves the log root and
+    // opens the session's own recording.
+    const starts = handlers.filter(([event]) => event === "session_start");
+    const shutdowns = handlers.filter(
+      ([event]) => event === "session_shutdown",
+    );
+
+    const repo = createConventionalRepo();
+    try {
+      // Convert, keep the old files, and stay where the session is.
+      const answers = [true, false, false];
+      const switchSession = vi.fn();
+      const ctx = {
+        cwd: repo.root,
+        mode: "tui",
+        hasUI: true,
+        ui: {
+          notify: () => {},
+          confirm: async () => answers.shift() ?? false,
+          setWidget: () => {},
+        },
+        sessionManager: {
+          getSessionId: () => "pi-1",
+          getSessionFile: () => undefined,
+        },
+        waitForIdle: async () => {},
+        switchSession,
+      } as unknown as ExtensionCommandContext;
+      const start = { type: "session_start", reason: "reload" };
+      await starts[3]?.[1](start, ctx);
+      await starts[4]?.[1](start, ctx);
+
+      const before = spawnOptions(ctx);
+      expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));
+      expect(before.recording).toBeDefined();
+      const definition = { name: "worker", description: "", systemPrompt: "" };
+      // A child that is still running while the layout is converted.
+      let finish: () => void = () => {};
+      const running = spawnScripted(
+        before,
+        definition,
+        { prompt: "before the conversion" },
+        {
+          output: "done",
+          until: new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        },
+      );
+      expect(running.sessionFile.startsWith(before.logRoot)).toBe(true);
+
+      await commands.get("worktree")?.("init", ctx);
+      expect(answers).toEqual([]);
+      expect(switchSession).not.toHaveBeenCalled();
+
+      // The session stayed where it was; its spawns follow the rename and
+      // still name the session's recording as their parent.
+      const after = path.join(repo.root, ".bare", "orca", "logs");
+      expect(spawnOptions(ctx)).toMatchObject({
+        cwd: repo.root,
+        logRoot: after,
+        recording: before.recording,
+      });
+      const fresh = spawnScripted(
+        spawnOptions(ctx),
+        definition,
+        { prompt: "after the conversion" },
+        { output: "done" },
+      );
+      expect(path.dirname(fresh.sessionFile)).toBe(after);
+      expect((await fresh.wait()).status).toBe("completed");
+      // The one that was running writes through its open file and settles.
+      finish();
+      expect((await running.wait()).status).toBe("completed");
+      // The agents module's shutdown ends the session's own recording.
+      shutdowns[0]?.[1]({ type: "session_shutdown" }, ctx);
+
+      const ids = [running.id, fresh.id, before.recording ?? ""];
+      expect(fs.readdirSync(after).sort()).toEqual(
+        ids.map((id) => `${id}.jsonl`).sort(),
+      );
+      const recorded = new Map(
+        readRecordings(after, ids).map((summary) => [summary.id, summary]),
+      );
+      expect(recorded.get(running.id)).toMatchObject({
+        status: "completed",
+        parent: before.recording,
+      });
+      expect(recorded.get(fresh.id)).toMatchObject({
+        status: "completed",
+        parent: before.recording,
+      });
+      expect(recorded.get(before.recording ?? "")).toMatchObject({
+        status: "completed",
+        main: true,
+      });
+      // The pointer file took `.git`'s place: nothing was recreated there,
+      // and no checkout holds a log.
+      expect(fs.statSync(path.join(repo.root, ".git")).isFile()).toBe(true);
+      expect(
+        git(path.join(repo.root, "main"), "status", "--porcelain", "--ignored"),
+      ).not.toMatch(/orca|jsonl/);
+    } finally {
+      repo.cleanup();
+    }
   });
 });

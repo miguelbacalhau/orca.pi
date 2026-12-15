@@ -8,6 +8,7 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
   spawnAgent: (...args: unknown[]) => spawnAgent(...args),
 }));
 
+const { refreshLogRoot } = await import("../../../src/session/agents/api.ts");
 const { stageRunner } = await import(
   "../../../src/workflows/orca/stage-runner.ts"
 );
@@ -19,7 +20,21 @@ const ctx = {
   sessionManager: { getSessionId: () => "session" },
 } as unknown as ExtensionContext;
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The session resolves its log root in `session_start`; outside git it is
+  // under the home directory, and the mocked spawn creates nothing there.
+  await refreshLogRoot(
+    {
+      exec: async () => ({
+        stdout: "",
+        stderr: "",
+        code: 128,
+        killed: false,
+        truncated: false,
+      }),
+    },
+    "/repo",
+  );
   spawnAgent.mockReset();
   spawnAgent.mockReturnValue({
     wait: async () => ({ status: "completed", value: {} }),
@@ -36,5 +51,7 @@ describe("stageRunner", () => {
     });
 
     expect(spawnAgent.mock.calls[0][2].model).toBe("azure/gpt-5");
+    // The child inherits the session's log root.
+    expect(spawnAgent.mock.calls[0][0].logRoot).toMatch(/\.orca\/logs\//);
   });
 });

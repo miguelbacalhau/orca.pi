@@ -28,7 +28,7 @@ import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { spawnAgent } from "../../core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
-import { spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
+import { ensureLogRoot, spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
 import {
   isRefusal,
@@ -704,6 +704,9 @@ async function runCreate(
       : `Drafting the pull request from ${context.map((c) => c.label).join(", ")}…`,
     "info",
   );
+  // Filled by the agents wiring's `session_start`, or here on first use
+  // when this module is loaded without it.
+  await ensureLogRoot(pi, ctx.cwd);
   const handle = spawnAgent(spawnOptions(ctx), prDrafterAgent, {
     prompt: prDraftPrompt(base, branch, context),
     reportsFailure: true,

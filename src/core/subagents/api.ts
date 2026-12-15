@@ -9,6 +9,7 @@ import type {
 } from "./types.ts";
 
 export type {
+  MainSession,
   SessionEvent,
   SessionRecord,
   TokenUsage,
@@ -34,11 +35,19 @@ export {
   retainLiveAgent,
   subscribeLiveAgents,
 } from "./live.ts";
+export { type LogRootInput, resolveLogRoot } from "./log-root.ts";
+export {
+  type MainRecording,
+  type MainRecordingStart,
+  openMainRecording,
+} from "./main.ts";
 export {
   listRecordings,
   type RecordingSummary,
   type ReplayedSession,
   readRecording,
+  readRecordings,
+  recordingFile,
   recordingsSignature,
   replayRecording,
 } from "./recording.ts";
@@ -50,6 +59,7 @@ export type {
   SpawnOptions,
   SpawnParent,
   SpawnScope,
+  SpawnSubject,
   StructuredSubagentHandle,
   StructuredSubagentResult,
   SubagentHandle,
@@ -85,10 +95,11 @@ export {
  * omitted entirely (letting the child use its own defaults) when no source
  * supplies them. Only a pi child inherits the parent's model. The child runs
  * in `opts.cwd`, but its recording, one `<id>.jsonl` of normalized events,
- * defaults to `<parent.cwd>/.pi/subagents/`. `storageRoot` supplies an
- * independent recording directory. `parent` is plain data — a session hands
- * over its own with `session/agents`' `spawnOptions(ctx)` — so this works in
- * every mode and needs no UI.
+ * goes to `parent.logRoot`, the one directory every session of the
+ * repository records into, and names `parent.recording` as its parent. A
+ * journal refers to it by the handle's `id`. `parent` is plain data — a
+ * session hands over its own with `session/agents`' `spawnOptions(ctx)` — so
+ * this works in every mode and needs no UI.
  *
  * Every spawn is also a `LiveAgent` of the spawning session, with a live
  * transcript of the child's stream, for as long as `live.ts` retains it.
@@ -118,6 +129,8 @@ export function spawnAgent(
     definition,
     opts,
     parentCwd: parent.cwd,
+    logRoot: parent.logRoot,
+    parentRecording: parent.recording,
     parentModel: parent.model,
     parentThinking: parent.thinking,
     sessionId: parent.sessionId,

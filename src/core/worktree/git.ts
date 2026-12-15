@@ -265,6 +265,74 @@ export async function locateRepo(
   return { kind: "worktree", commonDir, root, toplevel };
 }
 
+function samePath(a: string, b: string): boolean {
+  const real = (target: string) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  return real(a) === real(b);
+}
+
+/** A repository as its recordings need it located, whatever its layout. */
+export interface GitDirectories {
+  /** The absolute Git common directory, shared by every worktree. */
+  commonDir: string;
+  /** The top level of every worktree, the one `cwd` is in included. */
+  worktrees: string[];
+  /**
+   * Git could not say where the main checkout is: `git worktree list` names
+   * a `--separate-git-dir` checkout by its git directory, and nothing in
+   * that directory points back at the checkout. `worktrees` is then
+   * incomplete from every worktree but that one.
+   */
+  unlocated: boolean;
+}
+
+/**
+ * The common directory and the worktrees of the repository `cwd` is in, or
+ * undefined outside one. Any layout: an ordinary clone, a linked worktree,
+ * the bare layout, a `--separate-git-dir` checkout. `git worktree list`
+ * names such a checkout by its git directory, so the top level of `cwd` is
+ * asked for as well, and the result says the main checkout is `unlocated`:
+ * a linked worktree of it cannot find it at all.
+ */
+export async function gitDirectories(
+  exec: Exec,
+  cwd: string,
+): Promise<GitDirectories | undefined> {
+  const probe = await exec.exec("git", ["rev-parse", "--git-common-dir"], {
+    cwd,
+  });
+  const line = probe.stdout.trim().split("\n")[0];
+  if (probe.code !== 0 || line === undefined || line === "") return undefined;
+  const commonDir = path.resolve(cwd, line);
+  const worktrees = new Set<string>();
+  const top = await exec.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
+  // Fails at a bare root, which is no checkout.
+  if (top.code === 0 && top.stdout.trim() !== "")
+    worktrees.add(path.resolve(cwd, top.stdout.trim()));
+  const listed = await exec.exec("git", ["worktree", "list", "--porcelain"], {
+    cwd,
+  });
+  // A list that cannot be read locates nothing.
+  let unlocated = listed.code !== 0;
+  if (listed.code === 0)
+    for (const entry of parseWorktreeList(listed.stdout)) {
+      // The git directory of a `--separate-git-dir` checkout, listed in
+      // its place: no checkout is its own common directory.
+      // (A bare repository's own entry never gets here: the parser drops it.)
+      if (samePath(entry.path, commonDir)) {
+        unlocated = true;
+        continue;
+      }
+      worktrees.add(entry.path);
+    }
+  return { commonDir, worktrees: [...worktrees], unlocated };
+}
+
 /** Every registered checkout of the repository, bare entry excluded. */
 export async function listWorktrees(
   exec: Exec,

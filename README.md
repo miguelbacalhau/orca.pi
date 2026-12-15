@@ -165,9 +165,17 @@ tool calls with their results, and tokens as they stream. A roster on the left l
 
 A finished agent leaves the screen unless it has focus. A failed one stays, marked `✕`, until
 dismissed. A pane's title ends with the agent's tokens, `↑12.3k ↓4.5k`: fresh input (cache
-reads and writes left out) and output. Each spawn also leaves `<id>.jsonl` under
-`.pi/subagents/`: one line per event of the session, from its `session.start` to its
-`session.end`. Tokens are recorded, never a cost.
+reads and writes left out) and output. Each spawn also leaves an `<id>.jsonl` recording: one
+line per event of the session, from its `session.start` to its `session.end`. Tokens are
+recorded, never a cost. The interactive session records itself the same way, one recording per
+session instance, holding only what happens while that instance runs.
+
+Every recording of a repository goes to one directory, `<git-common-dir>/orca/logs/`: `.git`
+in an ordinary clone, `.bare` in the bare layout. Linked worktrees share it, and no checkout
+ever holds a log, so `/commit` cannot pick one up. Outside Git, and for a checkout whose git
+directory is kept apart from `.git` (`git init --separate-git-dir`, where Git cannot tell a
+linked worktree where the main checkout is), the directory is `~/.orca/logs/<hash>/` instead. Directories are private to you (`0700`), files `0600`.
+Objectives and workflow journals refer to a recording by its session id.
 
 ### A status footer
 

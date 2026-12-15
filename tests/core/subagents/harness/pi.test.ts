@@ -105,7 +105,14 @@ describe("the pi adapter", () => {
     expect(spawns).toEqual([
       {
         command: "pi",
-        args: ["--mode", "json", "-p", "--no-session", "do it"],
+        args: [
+          "--mode",
+          "json",
+          "-p",
+          "--no-session",
+          "--no-extensions",
+          "do it",
+        ],
       },
     ]);
     // Normalized events, never pi's own.

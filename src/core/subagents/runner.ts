@@ -31,11 +31,7 @@ import {
   settleLiveAgent,
   touchLiveAgent,
 } from "./live.ts";
-import {
-  createRecording,
-  type RecordedEvent,
-  subagentsDir,
-} from "./recording.ts";
+import { createRecording, type RecordedEvent } from "./recording.ts";
 import { currentSpawnScope } from "./scope.ts";
 import { checkStructuredOutput } from "./structured.ts";
 import { createTranscript } from "./transcript.ts";
@@ -60,8 +56,12 @@ export type {
 export interface RunSubagentConfig {
   definition: AgentDefinition;
   opts: SpawnOptions;
-  /** The spawning session's ctx.cwd — anchors the recording regardless of opts.cwd. */
+  /** The spawning session's ctx.cwd, which a relative `opts.cwd` is resolved against. */
   parentCwd: string;
+  /** The log root the recording is created in, whatever the child's cwd. */
+  logRoot: string;
+  /** The spawning session's own recording. */
+  parentRecording?: string;
   /** Parent session model as "provider/id", when it has one. */
   parentModel?: string;
   parentThinking?: ThinkingLevel;
@@ -88,9 +88,9 @@ type SettledResult = SubagentResult & { value?: unknown };
 
 /**
  * Launches a child for `definition` on its harness, recording the session's
- * normalized events in `<parentCwd>/.pi/subagents/<id>.jsonl` (or under
- * `opts.storageRoot`). The recording exists, with its `session.start`, before
- * this returns.
+ * normalized events in `<logRoot>/<id>.jsonl`. The recording exists, with its
+ * `session.start`, before this returns; a log root that cannot be written
+ * throws here, and nothing is ever recorded anywhere else.
  *
  * The returned handle's `wait()` never rejects: a child that fails to spawn, a
  * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
@@ -154,18 +154,26 @@ export function runSubagent(
   // The recording owns ids and file naming end to end. The file exists and
   // holds its `session.start` once this returns, before anything can
   // reference it.
-  const recording = createRecording(
-    opts.storageRoot ?? subagentsDir(parentCwd),
-    {
-      harness,
-      ...(model === undefined ? {} : { model }),
-      ...(thinking === undefined ? {} : { thinking }),
-      agent: definition.name,
-      description: definition.description,
-      cwd: childCwd,
-      ...(workflow === undefined ? {} : { workflow }),
-    },
-  );
+  if (!path.isAbsolute(config.logRoot))
+    throw new Error(
+      `subagent log root must be absolute, got ${config.logRoot}`,
+    );
+  const { objective, attempt, phase } = opts.subject ?? {};
+  const recording = createRecording(config.logRoot, {
+    ...(config.parentRecording === undefined
+      ? {}
+      : { parent: config.parentRecording }),
+    harness,
+    ...(model === undefined ? {} : { model }),
+    ...(thinking === undefined ? {} : { thinking }),
+    agent: definition.name,
+    description: definition.description,
+    cwd: childCwd,
+    ...(workflow === undefined ? {} : { workflow }),
+    ...(objective === undefined ? {} : { objective }),
+    ...(attempt === undefined ? {} : { attempt }),
+    ...(phase === undefined ? {} : { phase }),
+  });
   const { id, file: sessionFile } = recording;
 
   // A recording that cannot be written must not take the run down with it:

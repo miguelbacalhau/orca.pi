@@ -16,6 +16,11 @@ import {
   it,
   vi,
 } from "vitest";
+import { openMainRecording } from "../../../src/core/subagents/api.ts";
+import {
+  refreshLogRoot,
+  spawnOptions,
+} from "../../../src/session/agents/api.ts";
 import {
   runCommitCommand,
   runWorktreeCommand,
@@ -396,6 +401,135 @@ describe("runWorktreeCommand", () => {
     );
   });
 
+  describe("/commit beside the session's recordings", () => {
+    const cleanups: Array<() => void> = [];
+    const previousHome = process.env.HOME;
+
+    afterEach(() => {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    });
+
+    function tempDir(): string {
+      const dir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), "orca-commit-")),
+      );
+      cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+      return dir;
+    }
+
+    /** A checkout with one commit and no ignore rules of any kind. */
+    function checkout(...init: string[]): string {
+      const root = tempDir();
+      git(root, "init", "-q", "-b", "main", ...init);
+      commitFile(root, "README.md", "# plain\n", "initial");
+      expect(fs.existsSync(path.join(root, ".gitignore"))).toBe(false);
+      return root;
+    }
+
+    /** Records a session and a turn of it where this session's logs go. */
+    async function record(root: string): Promise<string> {
+      const ctx = fakeCtx(root).ctx;
+      await refreshLogRoot(pi, root);
+      const { logRoot } = spawnOptions(ctx);
+      const recording = openMainRecording(logRoot, {
+        cwd: root,
+        session: { id: "pi-1", reason: "startup" },
+      });
+      recording.event({
+        type: "message_end",
+        message: { role: "user", content: "commit this" },
+      });
+      // Still open while the commit runs, as a session's own recording is.
+      cleanups.push(() => recording.close());
+      expect(fs.existsSync(recording.file)).toBe(true);
+      return recording.file;
+    }
+
+    const committed = (root: string): string[] =>
+      git(root, "show", "--name-only", "--format=", "HEAD").split("\n");
+
+    it("commits no log with nothing staged in an ordinary clone", async () => {
+      const root = checkout();
+      const file = await record(root);
+      expect(file.startsWith(path.join(root, ".git", "orca", "logs"))).toBe(
+        true,
+      );
+      fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
+      await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
+      expect(committed(root)).toEqual(["edit.txt"]);
+      expect(git(root, "status", "--porcelain", "--ignored")).toBe("");
+    });
+
+    it("commits no log with nothing staged when the git directory is inside the checkout", async () => {
+      process.env.HOME = tempDir();
+      const root = tempDir();
+      git(
+        root,
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--separate-git-dir",
+        path.join(root, "gitdir"),
+      );
+      commitFile(root, "README.md", "# plain\n", "initial");
+      const file = await record(root);
+      // `git add -A` stages what it finds under the checkout, that git
+      // directory included, so the logs are kept out of it altogether.
+      expect(file.startsWith(root)).toBe(false);
+      expect(
+        file.startsWith(path.join(process.env.HOME, ".orca", "logs")),
+      ).toBe(true);
+      fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
+      await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
+      const names = committed(root);
+      expect(names).toContain("edit.txt");
+      expect(names.filter((name) => /orca|\.jsonl$/.test(name))).toEqual([]);
+      const everything = fs.readdirSync(root, { recursive: true });
+      expect(
+        everything.filter((name) => String(name).endsWith(".jsonl")),
+      ).toEqual([]);
+    });
+
+    it("commits no log when that git directory's name starts with two dots", async () => {
+      process.env.HOME = tempDir();
+      const root = tempDir();
+      const gitDir = path.join(root, "..metadata");
+      git(root, "init", "-q", "-b", "main", "--separate-git-dir", gitDir);
+      commitFile(root, "README.md", "# plain\n", "initial");
+      const file = await record(root);
+      expect(file.startsWith(root)).toBe(false);
+      expect(fs.existsSync(path.join(gitDir, "orca"))).toBe(false);
+      fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
+      await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
+      const names = committed(root);
+      expect(names).toContain("edit.txt");
+      expect(names.filter((name) => /orca|\.jsonl$/.test(name))).toEqual([]);
+    });
+
+    it("commits no log from the main checkout when a linked worktree's session recorded", async () => {
+      process.env.HOME = tempDir();
+      const root = tempDir();
+      const gitDir = path.join(root, "gitdir");
+      git(root, "init", "-q", "-b", "main", "--separate-git-dir", gitDir);
+      commitFile(root, "README.md", "# plain\n", "initial");
+      const linked = path.join(tempDir(), "linked");
+      git(root, "worktree", "add", "-q", "-b", "topic", linked);
+      // Git names the main checkout by its git directory, so the linked
+      // worktree cannot see that the checkout holds it.
+      const file = await record(linked);
+      expect(file.startsWith(root)).toBe(false);
+      expect(await refreshLogRoot(pi, root)).toBe(path.dirname(file));
+      fs.writeFileSync(path.join(root, "edit.txt"), "x\n");
+      await runCommitCommand(pi, fakeCtx(root).ctx, "chore: edit");
+      const names = committed(root);
+      expect(names).toContain("edit.txt");
+      expect(names.filter((name) => /orca|\.jsonl$/.test(name))).toEqual([]);
+    });
+  });
+
   it("refuses to remove the default worktree", async () => {
     const { ctx } = fakeCtx(repo.feature);
     await expect(runWorktreeCommand(pi, ctx, "remove main")).rejects.toThrow(
@@ -580,6 +714,24 @@ describe("runWorktreeCommand", () => {
       ]);
       expect(switchSession).not.toHaveBeenCalled();
       expect(worktrees.get()?.default).toBe(path.join(plainRepo.root, "main"));
+    });
+
+    it("moves the session's log root with the conversion when the switch is declined", async () => {
+      // The children that record across it run in the entry's suite, where
+      // the agents module is wired beside this one.
+      const plainRepo = plain();
+      const { ctx } = fakeCtx(plainRepo.root, [true, false, false]);
+      expect(await refreshLogRoot(pi, plainRepo.root)).toBe(
+        path.join(plainRepo.root, ".git", "orca", "logs"),
+      );
+      await runWorktreeCommand(pi, ctx, "init");
+      expect(spawnOptions(ctx).logRoot).toBe(
+        path.join(plainRepo.root, ".bare", "orca", "logs"),
+      );
+      // The pointer file took `.git`'s place: nothing was recreated there.
+      expect(fs.statSync(path.join(plainRepo.root, ".git")).isFile()).toBe(
+        true,
+      );
     });
 
     it("converts, cleans up, and switches when everything is accepted", async () => {

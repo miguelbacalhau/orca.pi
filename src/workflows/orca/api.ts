@@ -12,6 +12,7 @@ export {
   phaseDetails,
 } from "./objective-view.ts";
 export { loadedObjective } from "./selection.ts";
+export { recordedAgents } from "./sessions.ts";
 export { phaseName } from "./status.ts";
 export type { Repository } from "./store.ts";
 export { repository } from "./store.ts";

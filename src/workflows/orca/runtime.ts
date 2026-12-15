@@ -237,6 +237,8 @@ export class Runtime {
     readonly wf: WorkflowContext<OrcaHost>,
     readonly manifest: Manifest,
     readonly agent: StageRunner,
+    /** The objective the attempt belongs to, named on its agents' recordings. */
+    readonly objective?: string,
   ) {
     this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
@@ -328,7 +330,13 @@ export class Runtime {
             options: {
               prompt: "",
               cwd,
-              storageRoot: path.join(m.directory, "agents"),
+              subject: {
+                ...(this.objective === undefined
+                  ? {}
+                  : { objective: this.objective }),
+                attempt: m.id,
+                phase: key.split("/")[0] ?? key,
+              },
               ...m.options.models[stage],
               tools: mutating ? writeTools : readTools,
               noExtensions: true,
@@ -474,13 +482,17 @@ export class Runtime {
     return evidence;
   }
 
-  /** Compare at the objective base, never a later phase's parent. */
+  /**
+   * Compare at the objective base, never a later phase's parent. `phase` is
+   * what the comparison is made for, named on its reviewer's recording.
+   */
   async matchesBase(
     repo: Repository,
     key: string,
     base: string,
     command: Command,
     current: CheckEvidence,
+    phase: string,
   ): Promise<boolean> {
     if (current.ok || current.killed || [126, 127].includes(current.code))
       return false;
@@ -503,6 +515,7 @@ export class Runtime {
             signal,
             agent: this.agent,
             scopes: new Set(),
+            attempt: { id: this.manifest.id, phase },
           },
           key,
           base,

@@ -13,8 +13,14 @@ import {
   journalEvents,
   loadInvestigations,
   loadResearch,
+  objectiveDir,
 } from "../../../src/workflows/orca/objective-store.ts";
+import {
+  objectiveSessions,
+  recordedAgents,
+} from "../../../src/workflows/orca/sessions.ts";
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
+import { spawnScripted } from "../../core/subagents/fixtures/children.ts";
 import { commitFile, exec } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 
@@ -112,6 +118,107 @@ describe("researchObjective", () => {
     expect(agent.mock.calls[0][0].prompt).toMatch(
       /^Add retry backoff\n\nProvisioning: FAILED \(rc 4\)/,
     );
+  });
+});
+
+describe("an objective's agents outside a workflow", () => {
+  /** A stage runner that really spawns, on an adapter that answers at once. */
+  function spawning(logRoot: string, value: unknown) {
+    const spawned: string[] = [];
+    const agent: StageRunner = async (request) => {
+      const handle = spawnScripted(
+        {
+          cwd: request.options.cwd ?? "/",
+          logRoot,
+          recording: "main-1",
+        },
+        { name: request.stage, description: "", systemPrompt: "" },
+        {
+          ...request.options,
+          prompt: request.prompt,
+          outputSchema: request.schema,
+        },
+        { value },
+      );
+      spawned.push(handle.id);
+      const result = await handle.wait();
+      if (result.status !== "completed") throw new Error(result.errorMessage);
+      return result.value as never;
+    };
+    return { agent, spawned };
+  }
+
+  it("journals each spawn to the objective as a reference to its session", async () => {
+    const s = await setup(async () => answer as never);
+    const logRoot = path.join(s.repo.commonDir, "orca", "logs");
+    const research = spawning(logRoot, answer);
+    await researchObjective(
+      { ...s.run, agent: research.agent },
+      s.objective.key,
+    );
+    const audit = spawning(logRoot, findings);
+    await investigateObjective(
+      { ...s.run, agent: audit.agent },
+      s.objective.key,
+      { kind: "audit", question: "Is the plan sound?" },
+    );
+    expect(
+      journalEvents(s.repo, s.objective.key)
+        .filter((e) => e.type === "agent")
+        .map((e) => e.data),
+    ).toEqual([
+      { sessionId: research.spawned[0], name: "research", stage: "research" },
+      { sessionId: audit.spawned[0], name: "reconcile", stage: "reconcile" },
+    ]);
+    expect(objectiveSessions(s.repo, s.objective.key)).toEqual([
+      research.spawned[0],
+      audit.spawned[0],
+    ]);
+    // The recordings are in the log root and nowhere under the objective,
+    // and say whose child they are and what they worked for.
+    expect(
+      fs.existsSync(path.join(objectiveDir(s.repo, s.objective.key), "agents")),
+    ).toBe(false);
+    expect(
+      recordedAgents(logRoot, objectiveSessions(s.repo, s.objective.key)),
+    ).toMatchObject([
+      {
+        id: audit.spawned[0],
+        status: "completed",
+        parent: "main-1",
+        objective: s.objective.key,
+      },
+      {
+        id: research.spawned[0],
+        status: "completed",
+        parent: "main-1",
+        objective: s.objective.key,
+        workflow: { runId: s.objective.key, phase: "research" },
+      },
+    ]);
+  });
+
+  it("names the caller's attempt and phase, and leaves the reference to its workflow's journal", async () => {
+    const s = await setup(async () => answer as never);
+    const logRoot = path.join(s.repo.commonDir, "orca", "logs");
+    const research = spawning(logRoot, answer);
+    await researchObjective(
+      {
+        ...s.run,
+        agent: research.agent,
+        attempt: { id: "attempt-1", phase: "P1" },
+      },
+      s.objective.key,
+    );
+    expect(research.spawned).toHaveLength(1);
+    // The recording names what the caller works for; the loop's suite runs
+    // one inside a real workflow, whose journal then refers to it.
+    expect(recordedAgents(logRoot, research.spawned)).toMatchObject([
+      { objective: s.objective.key, attempt: "attempt-1", phase: "P1" },
+    ]);
+    expect(
+      journalEvents(s.repo, s.objective.key).filter((e) => e.type === "agent"),
+    ).toEqual([]);
   });
 });
 

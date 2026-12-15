@@ -38,7 +38,7 @@ export function describeEvent(event: JournalEvent): string {
         ? `phase ${event.title} failed: ${event.error}`
         : `phase ${event.title} ${event.status}`;
     case "agent":
-      return `  [${event.phase}] spawned ${event.name} as ${event.id}`;
+      return `  [${event.phase}] spawned ${event.name} as ${event.sessionId}`;
     case "gate":
       return event.ok
         ? `gate ${event.name} ok`

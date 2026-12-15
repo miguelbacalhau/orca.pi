@@ -21,6 +21,7 @@ import {
   createTranscriptView,
   type LiveAgent,
   type LiveListener,
+  openMainRecording,
   type ReplayedSession,
 } from "../../../src/core/subagents/api.ts";
 import {
@@ -29,7 +30,15 @@ import {
   type OrcaPanel,
   readPanel,
 } from "../../../src/modes/obj/mode.ts";
-import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
+import { runTotal } from "../../../src/modes/obj/panel.ts";
+import { refreshLogRoot } from "../../../src/session/agents/api.ts";
+import { recordChild } from "../../core/subagents/fixtures/children.ts";
+import {
+  createBareRepo,
+  createConventionalRepo,
+  exec,
+} from "../../core/worktree/fixture.ts";
+import { loadedObjectiveBuilding } from "../../workflows/orca/objective-fixture.ts";
 import { transcriptOf } from "../agents/fixture.ts";
 import {
   agent,
@@ -234,8 +243,9 @@ function setup(initial: OrcaPanel = panel()) {
     },
   };
 }
-const implementFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.jsonl`;
-const planFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-095000-plan-def456.jsonl`;
+const implementFile =
+  "/r/.bare/orca/logs/20260901-100000-implement-abc123.jsonl";
+const planFile = "/r/.bare/orca/logs/20260901-095000-plan-def456.jsonl";
 
 beforeEach(() => {
   delete (globalThis as Record<symbol, unknown>)[
@@ -818,6 +828,87 @@ describe("readPanel outside the layout", () => {
       );
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("readPanel with a loaded objective", () => {
+  const pi = exec as unknown as ExtensionAPI;
+  const tokens = (input: number) => ({
+    input,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+
+  let unload: () => void = () => {};
+  afterEach(() => {
+    unload();
+  });
+
+  it("resolves the journals' session references under the shared log root, counts each child once, and refreshes as one writes", async () => {
+    const bare = createBareRepo();
+    try {
+      const ctx = { cwd: bare.main } as ExtensionContext;
+      const objective = await loadedObjectiveBuilding(exec, bare.main);
+      unload = objective.unload;
+
+      // The session in the `main` worktree and one in `feature` share the logs.
+      const logs = await refreshLogRoot(pi, bare.main);
+      expect(logs).toBe(path.join(bare.commonDir, "orca", "logs"));
+      expect(await refreshLogRoot(pi, bare.feature)).toBe(logs);
+      const child = (name: string) =>
+        recordChild(logs, { agent: name, cwd: bare.main });
+      const main = openMainRecording(logs, {
+        cwd: bare.main,
+        session: { id: "pi-1", reason: "startup" },
+      });
+      const research = child("research");
+      research.end({ status: "completed", exitCode: 0, tokens: tokens(7) });
+      const implement = child("implement");
+      const review = child("review");
+      review.end({ status: "failed", exitCode: 1, tokens: tokens(30) });
+      const earlier = child("implement");
+      earlier.end({ status: "completed", exitCode: 0, tokens: tokens(100) });
+
+      objective.discussed(research.id, "research");
+      const journalOf = objective.attemptJournal;
+      journalOf("1", "20261106-120000-loop-aaaaaa", [earlier.id]);
+      journalOf("2", "20261106-120100-loop-bbbbbb", [implement.id, review.id]);
+      // The run was resumed: its second journal names the implementer again.
+      journalOf("2", "20261106-120200-loop-cccccc", [implement.id, main.id]);
+
+      const read = await readPanel(pi, ctx);
+      // The executor's agents are the latest attempt's, each once; the
+      // session's own recording is nobody's agent.
+      expect(read.objective?.agents.map((a) => a.id).sort()).toEqual(
+        [implement.id, review.id].sort(),
+      );
+      expect(read.objective?.spent.map((a) => a.id).sort()).toEqual(
+        [research.id, implement.id, review.id, earlier.id].sort(),
+      );
+      const total = (shown: OrcaPanel) =>
+        runTotal(shown.objective?.spent ?? [], { now: NOW });
+      // The implementer is still running: unreported, not zero.
+      expect(total(read)).toEqual({ total: tokens(137), unreported: 1 });
+
+      // The running child writes and ends: the surfaces' signature moves
+      // each time, and the next read counts it, still once.
+      const before = objective.signature();
+      implement.write({ type: "notice", level: "stderr", lines: ["busy"] });
+      const grown = objective.signature();
+      expect(grown).not.toBe(before);
+      implement.end({ status: "completed", exitCode: 0, tokens: tokens(50) });
+      expect(objective.signature()).not.toBe(grown);
+      const settled = await readPanel(pi, ctx);
+      expect(total(settled)).toEqual({ total: tokens(187), unreported: 0 });
+      expect(
+        settled.objective?.agents.find((a) => a.id === implement.id)?.status,
+      ).toBe("completed");
+      main.close();
+      expect(total(await readPanel(pi, ctx)).total).toEqual(tokens(187));
+    } finally {
+      bare.cleanup();
     }
   });
 });

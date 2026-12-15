@@ -96,9 +96,14 @@ describe("/orca doctor", { timeout: 20000 }, () => {
       cwd: f.bare.main,
       tools: ["read", "grep", "find", "ls"],
       noExtensions: true,
-      storageRoot: path.join(f.repo.storage, "doctor", "agents"),
       model: "fake/model",
     });
+    // No directory of its own for the agent's transcript: it is recorded
+    // in the session's log root like every other child.
+    expect(requests[0].options).not.toHaveProperty("storageRoot");
+    expect(fs.existsSync(path.join(f.repo.storage, "doctor", "agents"))).toBe(
+      false,
+    );
     const task = JSON.parse(requests[0].prompt);
     expect(task).toMatchObject({
       repositoryRoot: f.bare.root,

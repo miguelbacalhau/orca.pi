@@ -257,7 +257,6 @@ export async function deriveSetup(
               options: {
                 prompt,
                 cwd,
-                storageRoot: path.join(directory, "agents"),
                 ...(model.model === null ? {} : { model: model.model }),
                 ...(model.thinking === null
                   ? {}

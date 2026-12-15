@@ -6,6 +6,7 @@ import {
   acquireOwnership,
   type Exec,
 } from "../../../src/core/execution/api.ts";
+import { openMainRecording } from "../../../src/core/subagents/api.ts";
 import { loopDir } from "../../../src/workflows/orca/loop.ts";
 import {
   archiveObjective,
@@ -29,9 +30,15 @@ import {
   phaseRowMark,
   refreshObjectives,
   resetObjectives,
-  spendDirs,
 } from "../../../src/workflows/orca/objective-view.ts";
+import {
+  attemptSessions,
+  objectiveSessions,
+  objectiveSpawns,
+  recordedAgents,
+} from "../../../src/workflows/orca/sessions.ts";
 import { event, type Repository } from "../../../src/workflows/orca/store.ts";
+import { recordChild } from "../../core/subagents/fixtures/children.ts";
 import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
 
 /** Git is asked only once every phase is done; none of these get there. */
@@ -88,6 +95,40 @@ function objective(repo: Repository, slug = "two-files", plan = true) {
   );
   return created.key;
 }
+/** The log root of `repo`, as the session would resolve it. */
+const logsOf = (repo: Repository) => path.join(repo.commonDir, "orca", "logs");
+let journalCount = 0;
+/**
+ * A workflow journal of the attempt at `directory` that names `sessions`,
+ * as the runner writes one `agent` line per spawn.
+ */
+function workflowJournal(directory: string, sessions: string[]): string {
+  const dir = path.join(directory, "workflow");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(
+    dir,
+    `20261106-12000${journalCount++}-objective-loop-abc123.jsonl`,
+  );
+  fs.writeFileSync(file, "");
+  for (const sessionId of sessions) refer(file, sessionId);
+  return file;
+}
+function refer(journalFile: string, sessionId: string): void {
+  fs.appendFileSync(
+    journalFile,
+    `${JSON.stringify({ type: "agent", at: "2026-11-06T12:00:00.000Z", phase: "workflow", name: "implement", sessionId })}\n`,
+  );
+}
+/** A child's recording under `repo`'s log root. */
+function recording(repo: Repository, agent = "implement") {
+  return recordChild(logsOf(repo), { agent, cwd: "/w" });
+}
+const tokens = (input: number) => ({
+  input,
+  output: 1,
+  cacheRead: 0,
+  cacheWrite: 0,
+});
 const stage = (key: string, name: string) => ({
   type: "stage",
   data: { key, stage: name, cwd: "/w" },
@@ -161,6 +202,10 @@ describe("objective view", () => {
       stage: "review",
       cwd: "/w",
     });
+    // The attempt's agents are what its workflow journals refer to; a
+    // journal that resumed the first names its session again.
+    workflowJournal(attempt, ["session-a", "session-b"]);
+    workflowJournal(attempt, ["session-a", "session-c"]);
     const lock = acquireOwnership(executorLock(repo, key));
     try {
       const shown = await objectiveView(exec, repo, key);
@@ -176,8 +221,9 @@ describe("objective view", () => {
           kind: "loop",
           label: "loop",
           running: true,
-          agents: path.join(attempt, "agents"),
+          agents: ["session-a", "session-b", "session-c"],
         },
+        sessions: ["session-a", "session-b", "session-c"],
       });
       expect(shown.phases).toEqual([
         {
@@ -220,7 +266,7 @@ describe("objective view", () => {
       phases: [],
     });
     const final = path.join(loopDir(repo, key), "final", "abc");
-    fs.mkdirSync(path.join(final, "agents"), { recursive: true });
+    workflowJournal(final, ["session-verify"]);
     saveDecision(repo, key, {
       question: "Cap the delay?",
       state: "open",
@@ -235,7 +281,7 @@ describe("objective view", () => {
         kind: "loop",
         label: "loop",
         running: true,
-        agents: path.join(final, "agents"),
+        agents: ["session-verify"],
       });
       expect(shown.open).toEqual([{ id: "D2", question: "Cap the delay?" }]);
     } finally {
@@ -243,17 +289,73 @@ describe("objective view", () => {
     }
   });
 
-  it("collects every directory the objective's agents wrote to, for its spend", () => {
+  it("collects every session the objective ran, each once, for its spend", async () => {
     const repo = repository();
     const key = objective(repo);
-    const dirs = [
-      path.join(objectiveDir(repo, key), "agents"),
-      path.join(loopDir(repo, key), "P1", "1", "agents"),
-      path.join(loopDir(repo, key), "P1", "2", "agents"),
-      path.join(loopDir(repo, key), "final", "abc", "agents"),
-    ];
-    for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
-    expect(spendDirs(repo, key).sort()).toEqual([...dirs].sort());
+    // Research and planning run outside a workflow: the objective's own
+    // journal holds their references, written from the spawn scope.
+    const research = recording(repo, "research");
+    objectiveSpawns(repo, key, "research").onSpawn(
+      { id: research.id, sessionFile: research.file } as never,
+      { name: "research", description: "", systemPrompt: "" },
+    );
+    const first = path.join(loopDir(repo, key), "P1", "1");
+    const second = path.join(loopDir(repo, key), "P1", "2");
+    const final = path.join(loopDir(repo, key), "final", "abc-1");
+    workflowJournal(first, ["p1-a", "p1-b"]);
+    workflowJournal(first, ["p1-a"]);
+    workflowJournal(second, ["p1-c"]);
+    workflowJournal(final, ["verify-a"]);
+    // The directories the format before this one recorded into are nothing.
+    for (const dir of [objectiveDir(repo, key), first, final]) {
+      fs.mkdirSync(path.join(dir, "agents"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "agents", "old.json"), '{"id":"old"}');
+      fs.writeFileSync(path.join(dir, "agents", "old.txt"), "an old trace");
+    }
+    expect(attemptSessions(first)).toEqual(["p1-a", "p1-b"]);
+    expect(objectiveSessions(repo, key)).toEqual([
+      research.id,
+      "p1-a",
+      "p1-b",
+      "p1-c",
+      "verify-a",
+    ]);
+    expect((await objectiveView(exec, repo, key)).sessions).toEqual(
+      objectiveSessions(repo, key),
+    );
+  });
+
+  it("resolves references under the log root: each child once, the main recording never", () => {
+    const repo = repository();
+    const main = openMainRecording(logsOf(repo), {
+      cwd: "/w",
+      session: { id: "pi-1", reason: "startup" },
+    });
+    main.event({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [],
+        stopReason: "stop",
+        usage: tokens(1000),
+      },
+    });
+    main.close();
+    const done = recording(repo);
+    done.end({ status: "completed", exitCode: 0, tokens: tokens(10) });
+    const failed = recording(repo, "review");
+    failed.end({ status: "failed", exitCode: 1, tokens: tokens(5) });
+    const agents = recordedAgents(logsOf(repo), [
+      done.id,
+      failed.id,
+      done.id,
+      main.id,
+      "never-recorded",
+    ]);
+    expect(agents.map((agent) => agent.id).sort()).toEqual(
+      [done.id, failed.id].sort(),
+    );
+    expect(recordedAgents(undefined, [done.id])).toEqual([]);
   });
 });
 
@@ -326,42 +428,42 @@ describe("objective signal", () => {
       expect(objectiveSignature(repo, key)).not.toBe(active);
       refreshObjectives(repo, key);
       expect(seen).toHaveLength(2);
-      // So are its agents' recordings: a new one, and each append to one
-      // that has not ended, which moves no directory's mtime.
-      const agents = path.join(loopDir(repo, key), "P1", "1", "agents");
-      fs.mkdirSync(agents, { recursive: true });
-      const recording = path.join(
-        agents,
-        "20261106-120000-implement-abc123.jsonl",
-      );
-      const record = (type: string, more: object = {}) =>
-        `${JSON.stringify({ seq: 0, at: "2026-11-06T12:00:00.000Z", type, ...more })}\n`;
-      const idle = objectiveSignature(repo, key);
-      fs.writeFileSync(
-        recording,
-        record("session.start", {
-          id: "20261106-120000-implement-abc123",
-          harness: "pi",
-          agent: "implement",
-          description: "",
-          cwd: "/w",
-        }),
-      );
-      const started = objectiveSignature(repo, key);
+      // So are the references its workflow journals hold, and the
+      // recordings they name under the log root: each append to one that
+      // has not ended, which moves no journal.
+      const logs = logsOf(repo);
+      const attempt = path.join(loopDir(repo, key), "P1", "1");
+      const idle = objectiveSignature(repo, key, logs);
+      const journalFile = workflowJournal(attempt, []);
+      const child = recording(repo);
+      // Recorded but not yet referred to: nothing the surfaces show.
+      const unreferenced = objectiveSignature(repo, key, logs);
+      refer(journalFile, child.id);
+      const started = objectiveSignature(repo, key, logs);
+      expect(started).not.toBe(unreferenced);
       expect(started).not.toBe(idle);
-      fs.appendFileSync(
-        recording,
-        record("notice", { level: "stderr", lines: ["working"] }),
-      );
-      const grown = objectiveSignature(repo, key);
+      child.write({ type: "notice", level: "stderr", lines: ["working"] });
+      const grown = objectiveSignature(repo, key, logs);
       expect(grown).not.toBe(started);
-      fs.appendFileSync(
-        recording,
-        record("session.end", { status: "completed", exitCode: 0 }),
-      );
-      const ended = objectiveSignature(repo, key);
+      child.end({ status: "completed", exitCode: 0 });
+      const ended = objectiveSignature(repo, key, logs);
       expect(ended).not.toBe(grown);
-      expect(objectiveSignature(repo, key)).toBe(ended);
+      expect(objectiveSignature(repo, key, logs)).toBe(ended);
+      // A discussion agent's recording is watched through the objective's journal.
+      const research = recording(repo, "research");
+      objectiveSpawns(repo, key, "research").onSpawn(
+        { id: research.id, sessionFile: research.file } as never,
+        { name: "research", description: "", systemPrompt: "" },
+      );
+      const researching = objectiveSignature(repo, key, logs);
+      expect(researching).not.toBe(ended);
+      research.write({ type: "notice", level: "stderr", lines: ["reading"] });
+      expect(objectiveSignature(repo, key, logs)).not.toBe(researching);
+      research.end({ status: "completed", exitCode: 0 });
+      // The log root moved (`/worktree init`): the surfaces read again.
+      expect(objectiveSignature(repo, key, `${logs}-moved`)).not.toBe(
+        objectiveSignature(repo, key, logs),
+      );
       // Without a loaded objective, every objective's records count.
       expect(objectiveSignature(repo)).not.toBe(objectiveSignature(repo, key));
     } finally {

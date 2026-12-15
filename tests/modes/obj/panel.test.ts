@@ -203,7 +203,7 @@ describe("objective screens", () => {
           kind: "loop",
           label: "loop",
           running: false,
-          agents: "/a",
+          agents: [],
         },
         deliverable: "unverified — P2 (bbbbbbbbbbbb) committed anyway",
       }),

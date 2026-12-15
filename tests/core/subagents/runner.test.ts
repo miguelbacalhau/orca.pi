@@ -18,6 +18,8 @@ import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
   type RecordingSummary,
   readRecording,
+  readRecordings,
+  recordingFile,
   replayRecording,
 } from "../../../src/core/subagents/recording.ts";
 import {
@@ -194,6 +196,10 @@ async function run(
       definition: config.definition ?? definition(),
       opts: { prompt: "do the thing", ...config.opts },
       parentCwd,
+      logRoot: config.logRoot ?? makeTempDir(),
+      ...(config.parentRecording !== undefined
+        ? { parentRecording: config.parentRecording }
+        : {}),
       ...(config.parentModel !== undefined
         ? { parentModel: config.parentModel }
         : {}),
@@ -237,6 +243,7 @@ async function runStructured<T extends TSchema>(
       definition: config.definition ?? definition(),
       opts: { prompt: "do the thing", ...config.opts },
       parentCwd,
+      logRoot: config.logRoot ?? makeTempDir(),
       outputSchema: schema,
     },
     {
@@ -405,13 +412,22 @@ describe("runSubagent argument resolution", () => {
     expect(blank.call.args).not.toContain("--append-system-prompt");
   });
 
-  it("runs the child in opts.cwd, else the parent cwd, while its trace files stay under the parent cwd", async () => {
+  it("runs the child in opts.cwd, else the parent cwd, while its recording goes to the log root", async () => {
     const childCwd = makeTempDir();
-    const { call, handle, parentCwd } = await run({ opts: { cwd: childCwd } });
+    const logRoot = path.join(makeTempDir(), "orca", "logs");
+    const { call, handle, parentCwd } = await run({
+      opts: { cwd: childCwd },
+      logRoot,
+    });
 
-    const traceDir = path.join(parentCwd, ".pi", "subagents");
     expect(call.options.cwd).toBe(childCwd);
-    expect(handle.sessionFile).toBe(path.join(traceDir, `${handle.id}.jsonl`));
+    expect(handle.sessionFile).toBe(path.join(logRoot, `${handle.id}.jsonl`));
+    // Private to its owner, and in neither directory the child or its parent work in.
+    expect(fs.statSync(logRoot).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.dirname(logRoot)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(handle.sessionFile).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(childCwd)).toEqual([]);
+    expect(fs.readdirSync(parentCwd)).toEqual([]);
     expect(readSidecar(handle).cwd).toBe(childCwd);
     expect(call.options.shell).toBe(false);
     // Fd 0 is the gate's permit and lifeline; one-shot pi itself reads /dev/null.
@@ -499,6 +515,7 @@ describe("runSubagent lifecycle", () => {
         definition: definition(),
         opts: { prompt: "do the thing", tools: ["read"], thinking: "low" },
         parentCwd,
+        logRoot: makeTempDir(),
         outputSchema: schema,
       },
       { spawn: () => new FakeChild() },
@@ -599,6 +616,7 @@ describe("runSubagent lifecycle", () => {
         definition: definition(),
         opts: { prompt: "go" },
         parentCwd: makeTempDir(),
+        logRoot: makeTempDir(),
       },
       { adapter, spawn: () => new FakeChild() },
     );
@@ -679,10 +697,22 @@ describe("runSubagent lifecycle", () => {
           definition: definition(),
           opts: { prompt: "go" },
           parentCwd: "relative/session",
+          logRoot: makeTempDir(),
         },
         { spawn: () => new FakeChild() },
       ),
-    ).toThrow(/must be absolute/);
+    ).toThrow(/parent cwd must be absolute/);
+    expect(() =>
+      runSubagent(
+        {
+          definition: definition(),
+          opts: { prompt: "go" },
+          parentCwd: makeTempDir(),
+          logRoot: "relative/logs",
+        },
+        { spawn: () => new FakeChild() },
+      ),
+    ).toThrow(/log root must be absolute/);
   });
 
   it.skipIf(process.getuid?.() === 0)(
@@ -911,6 +941,7 @@ describe("runSubagent lifecycle", () => {
         definition: definition(),
         opts: { prompt: "go" },
         parentCwd,
+        logRoot: makeTempDir(),
         sessionId: "session-1",
       },
       {
@@ -1081,6 +1112,7 @@ describe("runSubagent structured output", () => {
       "--no-session",
       "--append-system-prompt",
       String(promptFile),
+      "--no-extensions",
       "do the thing",
     ]);
 
@@ -1096,20 +1128,63 @@ describe("runSubagent structured output", () => {
   });
 });
 
-describe("explicit stage storage and child capabilities", () => {
-  it("keeps transcripts outside child/session worktrees and restricts argv", async () => {
-    const storageRoot = makeTempDir();
+describe("a log root that moves", () => {
+  it("settles a running child through its open file after the root is renamed", async () => {
+    const base = makeTempDir();
+    const before = path.join(base, ".git", "orca", "logs");
+    const { handle, child } = await run({ logRoot: before });
+    child.emitStdout(`${assistantEvent("half way")}\n`);
+
+    // `/worktree init` renames `.git` to `.bare` under the running child.
+    fs.renameSync(path.join(base, ".git"), path.join(base, ".bare"));
+    const after = path.join(base, ".bare", "orca", "logs");
+
+    child.emitStdout(`${assistantEvent("done")}\n`);
+    child.emitClose(0);
+    expect((await handle.wait()).status).toBe("completed");
+    // Nothing was reopened by path: the old place was not created again.
+    expect(fs.existsSync(path.join(base, ".git"))).toBe(false);
+    // The reference still resolves, under the root as it is now.
+    expect(readRecordings(after, [handle.id])).toMatchObject([
+      { id: handle.id, status: "completed" },
+    ]);
+    const written = fs.readFileSync(recordingFile(after, handle.id), "utf8");
+    expect(written).toContain("half way");
+    expect(written).toContain("done");
+    expect(written.trimEnd().split("\n").at(-1)).toContain("session.end");
+  });
+});
+
+describe("the log root and child capabilities", () => {
+  it("keeps transcripts outside child/session worktrees, names its parent and subject, and restricts argv", async () => {
+    const logRoot = makeTempDir();
     const childCwd = makeTempDir();
     const f = await run({
+      logRoot,
+      parentRecording: "20261215-000000-session-abc123",
       opts: {
         cwd: childCwd,
-        storageRoot,
+        subject: { objective: "obj-1", attempt: "attempt-1", phase: "P1" },
         tools: ["read", "grep"],
         noExtensions: true,
         approve: true,
       },
     });
-    expect(path.dirname(f.handle.sessionFile)).toBe(storageRoot);
+    expect(path.dirname(f.handle.sessionFile)).toBe(logRoot);
+    expect(readRecords(f.handle)[0]).toMatchObject({
+      type: "session.start",
+      id: f.handle.id,
+      parent: "20261215-000000-session-abc123",
+      objective: "obj-1",
+      attempt: "attempt-1",
+      phase: "P1",
+    });
+    expect(readSidecar(f.handle)).toMatchObject({
+      parent: "20261215-000000-session-abc123",
+      objective: "obj-1",
+      attempt: "attempt-1",
+      phase: "P1",
+    });
     expect(f.call.options.cwd).toBe(childCwd);
     expect(f.call.args).toEqual(
       expect.arrayContaining([
@@ -1144,9 +1219,29 @@ describe("explicit stage storage and child capabilities", () => {
       opts: { tools: ["read"] },
     });
     expect(argAfter(narrowed.call.args, "--tools")).toBe("read");
-    expect(narrowed.call.args).not.toContain("--no-extensions");
+    // An ordinary launch asks for no isolation and still loads no
+    // discovered extension: one would open a main recording of its own.
+    expect(narrowed.call.args).toContain("--no-extensions");
+    expect(narrowed.call.args).not.toContain("-e");
     narrowed.child.emitClose(0);
     await narrowed.handle.wait();
+
+    const ordinary = await run({ opts: { model: "llama.cpp/qwen3-8b" } });
+    expect(ordinary.call.args.slice(0, 9)).toEqual([
+      "--mode",
+      "json",
+      "-p",
+      "--no-session",
+      "--model",
+      "llama.cpp/qwen3-8b",
+      "--append-system-prompt",
+      expect.any(String),
+      "--no-extensions",
+    ]);
+    expect(argAfter(ordinary.call.args, "--no-extensions")).toBe("-e");
+    expect(argAfter(ordinary.call.args, "-e")).toBe("builtin:llama.cpp");
+    ordinary.child.emitClose(0);
+    await ordinary.handle.wait();
   });
 
   it("loads back the built-in extension that supplies an isolated child's model", async () => {
@@ -1262,7 +1357,12 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
   function launchNow(adapter: HarnessAdapter) {
     const parentCwd = makeTempDir();
     return runSubagent(
-      { definition: definition(), opts: { prompt: "go" }, parentCwd },
+      {
+        definition: definition(),
+        opts: { prompt: "go" },
+        parentCwd,
+        logRoot: makeTempDir(),
+      },
       { adapter },
     );
   }

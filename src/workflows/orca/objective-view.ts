@@ -4,6 +4,7 @@ import type { Exec } from "../../core/execution/api.ts";
 import { probeOwnership } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
 import { recordingsSignature } from "../../core/subagents/api.ts";
+import { logRoot } from "../../session/agents/api.ts";
 import {
   commandLine,
   executorLabel,
@@ -33,14 +34,21 @@ import {
   objectiveKeys,
   objectivesRoot,
 } from "./objective-store.ts";
+import {
+  attemptJournals,
+  attemptSessions,
+  discussionSessions,
+  objectiveSessions,
+} from "./sessions.ts";
 import { digest, events, type Repository } from "./store.ts";
 
 /**
  * An objective as the `o` view and `/obj status` show it while it lives:
  * each phase's row with what its executor is doing now, the executor itself
- * and whose agents it runs, and the directories its
- * spend is read from. Read from disk only, so another session's executor
- * reads the same as this one's.
+ * and the sessions of the agents it runs, and every session the objective
+ * ran, for its spend. Sessions are ids, as the journals refer to them; their
+ * recordings are under the log root. Read from disk only, so another
+ * session's executor reads the same as this one's.
  */
 
 /** What an active phase is doing now, read off its stage events. */
@@ -121,8 +129,8 @@ export interface ExecutorView {
   label: string;
   /** Its lock is held and beating: a session is running it now. */
   running: boolean;
-  /** The directory of the agents it runs (or ran, when interrupted). */
-  agents?: string;
+  /** The sessions of the agents it runs (or ran, when interrupted), by id. */
+  agents: string[];
 }
 
 export interface ObjectiveView {
@@ -139,41 +147,8 @@ export interface ObjectiveView {
   phases: PhaseRow[];
   open: { id: string; question: string }[];
   executor?: ExecutorView;
-  /** Every directory of agents the objective ran, for its spend. */
-  spend: string[];
-}
-
-/** The directories under `root` that hold an `agents/` directory, one level down. */
-function agentDirs(root: string): string[] {
-  try {
-    return fs
-      .readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(root, entry.name, "agents"))
-      .filter((dir) => fs.existsSync(dir));
-  } catch {
-    return [];
-  }
-}
-/**
- * Every directory an objective's agents record into: research,
- * investigations and planning; each loop attempt and final acceptance;
- * each of its runs.
- */
-export function spendDirs(repo: Repository, key: string): string[] {
-  const loop = loopDir(repo, key);
-  const phases = (() => {
-    try {
-      return fs.readdirSync(loop).filter((name) => name !== "final");
-    } catch {
-      return [];
-    }
-  })();
-  return [
-    path.join(objectiveDir(repo, key), "agents"),
-    ...phases.flatMap((phase) => agentDirs(path.join(loop, phase))),
-    ...agentDirs(path.join(loop, "final")),
-  ].filter((dir) => fs.existsSync(dir));
+  /** Every session the objective ran, by id and each once, for its spend. */
+  sessions: string[];
 }
 
 /** The newest final-acceptance directory of the loop, if any. */
@@ -211,17 +186,15 @@ function currentExecutor(
         ?.data as { executor?: Executor } | undefined
     )?.executor;
   if (executor === undefined) return undefined;
-  let agents: string | undefined;
   const attempt =
     active === undefined
       ? latestFinal(repo, key)
       : latestAttempt(repo, key, active.id);
-  if (attempt !== undefined) agents = path.join(attempt, "agents");
   return {
     kind: executor.kind,
     label: executorLabel(executor),
     running,
-    ...(agents === undefined ? {} : { agents }),
+    agents: attempt === undefined ? [] : attemptSessions(attempt),
   };
 }
 
@@ -287,7 +260,7 @@ function buildView(
       .filter((d) => d.state === "open")
       .map((d) => ({ id: d.id, question: d.question })),
     ...(executor ? { executor } : {}),
-    spend: spendDirs(repo, key),
+    sessions: objectiveSessions(repo, key),
   };
 }
 
@@ -401,11 +374,17 @@ function mtime(file: string): number | null {
 
 /**
  * A digest of what the objective surfaces read: the loaded objective's
- * records, its executor lock, and the journals and agents of its active
- * phases; without one, every objective's records. Cheap: stats only, and
- * the records of the loaded objective.
+ * records, its executor lock, the journals of its active phases, which
+ * hold the references to their agents' sessions, and each referenced
+ * recording under the log root `logs` that has not ended; without a loaded
+ * objective, every objective's records. Cheap: stats only, the records of
+ * the loaded objective, and a journal only when it moved.
  */
-export function objectiveSignature(repo: Repository, loaded?: string): string {
+export function objectiveSignature(
+  repo: Repository,
+  loaded?: string,
+  logs: string | undefined = logRoot(),
+): string {
   const files = [
     "objective.json",
     "decisions.json",
@@ -436,21 +415,36 @@ export function objectiveSignature(repo: Repository, loaded?: string): string {
     }
     const final = latestFinal(repo, loaded);
     if (final) watched.add(final);
-    for (const dir of watched)
+    // The discussion's agents are referenced by the objective's journal,
+    // watched above.
+    const sessions = new Set(discussionSessions(repo, loaded));
+    for (const dir of watched) {
+      const journals = attemptJournals(dir);
       parts.push(
         dir,
         mtime(path.join(dir, "events.jsonl")),
-        // Which recordings there are, and the size and mtime of each that
-        // has not ended: a directory's mtime does not move on an append.
-        recordingsSignature(path.join(dir, "agents")),
+        // A new reference is a line appended to a workflow journal.
+        journals.map((file) => [path.basename(file), mtime(file)]),
       );
+      for (const session of attemptSessions(dir)) sessions.add(session);
+    }
+    // The size and mtime of each referenced recording that has not ended:
+    // nothing else moves when a running agent writes.
+    parts.push(
+      logs ?? null,
+      logs === undefined ? [] : recordingsSignature(logs, sessions),
+    );
   }
   return digest(parts);
 }
 
 /** Publishes the objective surfaces' signature when it changed. */
-export function refreshObjectives(repo: Repository, loaded?: string): void {
-  const next = objectiveSignature(repo, loaded);
+export function refreshObjectives(
+  repo: Repository,
+  loaded?: string,
+  logs: string | undefined = logRoot(),
+): void {
+  const next = objectiveSignature(repo, loaded, logs);
   if (next !== signal.get()) signal.set(next);
 }
 

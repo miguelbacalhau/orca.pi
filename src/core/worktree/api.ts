@@ -24,6 +24,8 @@ export {
   commit,
   commitIndex,
   deleteBranch,
+  type GitDirectories,
+  gitDirectories,
   isDirty,
   locateRepo,
   merge,

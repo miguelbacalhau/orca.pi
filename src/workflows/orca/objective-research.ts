@@ -12,6 +12,7 @@ import {
   provisionWarning,
   provisionWorktree,
 } from "../../core/provision/api.ts";
+import { withSpawnScope } from "../../core/subagents/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { resolveModels } from "./config.ts";
 import { investigationSchema, type Stage, validate } from "./contracts.ts";
@@ -27,6 +28,7 @@ import {
   saveInvestigation,
   saveResearch,
 } from "./objective-store.ts";
+import { objectiveSpawns } from "./sessions.ts";
 import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
 import { id, type Repository } from "./store.ts";
 
@@ -53,6 +55,12 @@ export interface SnapshotAgent {
   /** Scopes the session cancels and drains when it ends. */
   scopes: Set<ExecutionScope>;
   signal?: AbortSignal;
+  /**
+   * The attempt and phase the caller works for, when it runs inside a
+   * workflow: they are named on each recording, and the workflow's journal
+   * records each spawn. Otherwise every spawn is journaled to the objective.
+   */
+  attempt?: { id: string; phase: string };
 }
 
 /** A detached read-only checkout of one commit, and the agents run in it. */
@@ -113,7 +121,7 @@ export async function withSnapshot<R>(
       schema: T,
     ): Promise<Static<T>> => {
       const model = models[row];
-      return withExecutionScope(scope, () =>
+      const spawn = () =>
         agent({
           stage: kind,
           schema,
@@ -121,14 +129,25 @@ export async function withSnapshot<R>(
           options: {
             prompt,
             cwd,
-            storageRoot: path.join(objectiveDir(repo, key), "agents"),
+            subject: {
+              objective: key,
+              ...(run.attempt === undefined
+                ? {}
+                : { attempt: run.attempt.id, phase: run.attempt.phase }),
+            },
             ...(model.model === null ? {} : { model: model.model }),
             ...(model.thinking === null ? {} : { thinking: model.thinking }),
             tools: readTools,
             noExtensions: true,
             approve: true,
           },
-        }),
+        });
+      // Inside a workflow its journal already names the session; outside
+      // one the objective's journal does.
+      return withExecutionScope(scope, () =>
+        run.attempt !== undefined
+          ? spawn()
+          : withSpawnScope(objectiveSpawns(repo, key, kind), spawn),
       );
     };
     let output: R;

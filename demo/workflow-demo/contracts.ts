@@ -32,10 +32,13 @@ export const scope = declarePhase(
   Type.Object({ files: Type.Array(Type.String()) }),
 );
 
-/** Review: from that list to every finding, one child per file. */
+/**
+ * Review: from that list to every finding, one child per file. `logRoot` is
+ * where the children are recorded: a phase gets everything it reads as input.
+ */
 export const review = declarePhase(
   "Review",
-  Type.Object({ files: Type.Array(Type.String()) }),
+  Type.Object({ files: Type.Array(Type.String()), logRoot: Type.String() }),
   Type.Object({ findings: Type.Array(findingSchema) }),
 );
 

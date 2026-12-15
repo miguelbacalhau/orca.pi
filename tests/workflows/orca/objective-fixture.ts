@@ -1,4 +1,8 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Exec } from "../../../src/core/execution/api.ts";
 import { VERSION } from "../../../src/workflows/orca/contracts.ts";
+import { loopDir } from "../../../src/workflows/orca/loop.ts";
 import type {
   Decision,
   InstalledPlan,
@@ -6,6 +10,21 @@ import type {
   Phase,
   PlanDraft,
 } from "../../../src/workflows/orca/objective.ts";
+import {
+  createObjective,
+  installPlan,
+  saveDecision,
+  saveProposal,
+  updateObjective,
+  updatePhase,
+} from "../../../src/workflows/orca/objective-store.ts";
+import { objectiveSignature } from "../../../src/workflows/orca/objective-view.ts";
+import {
+  clearSelection,
+  selectObjective,
+} from "../../../src/workflows/orca/selection.ts";
+import { objectiveSpawns } from "../../../src/workflows/orca/sessions.ts";
+import { repository } from "../../../src/workflows/orca/store.ts";
 
 export const BASE = "a".repeat(40);
 export const SHA = "b".repeat(40);
@@ -93,5 +112,68 @@ export function installed(
     sequence: Math.max(...phases.map((p) => Number(p.id.slice(1)))),
     ...draft(phases),
     ...overrides,
+  };
+}
+
+/**
+ * The two-files objective, in the repository `cwd` is in, loaded by this
+ * session with a loop building P1: what a suite above the workflow needs to
+ * read the objective through `api.ts`, written by the workflow's own stores.
+ * `unload` forgets the selection.
+ */
+export async function loadedObjectiveBuilding(exec: Exec, cwd: string) {
+  const repo = await repository(exec, cwd);
+  const { key } = createObjective(repo, {
+    slug: "two-files",
+    title: "Two files",
+    base: { ref: "main", commit: BASE },
+    worktree: cwd,
+    now: new Date("2026-11-06T12:00:00.000Z"),
+  });
+  updateObjective(repo, key, {
+    requirements: [
+      { id: "R1", text: "Deliver a.txt" },
+      { id: "R2", text: "Deliver b.txt" },
+    ],
+    constraints: [{ id: "C1", text: "Write nothing else" }],
+  });
+  saveDecision(repo, key, {
+    question: "Which line ending?",
+    state: "decided",
+    source: "discussion",
+    options: [],
+    decision: "LF",
+  });
+  installPlan(repo, key, saveProposal(repo, key, draft()).number);
+  updatePhase(repo, key, "P1", { state: "active", executor: { kind: "loop" } });
+  selectObjective(repo, key);
+  return {
+    repo,
+    key,
+    /** The discussion spawned the session `sessionId`. */
+    discussed(sessionId: string, name: string): void {
+      objectiveSpawns(repo, key, name).onSpawn({ id: sessionId } as never, {
+        name,
+        description: "",
+        systemPrompt: "",
+      });
+    },
+    /** A workflow journal of P1's attempt `attempt`, referring to `sessions`. */
+    attemptJournal(attempt: string, name: string, sessions: string[]): void {
+      const dir = path.join(loopDir(repo, key), "P1", attempt, "workflow");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${name}.jsonl`),
+        sessions
+          .map(
+            (sessionId) =>
+              `${JSON.stringify({ type: "agent", at: "2026-11-06T12:00:00.000Z", phase: "workflow", name: "x", sessionId })}\n`,
+          )
+          .join(""),
+      );
+    },
+    /** What the surfaces watch to know the objective changed. */
+    signature: () => objectiveSignature(repo, key),
+    unload: clearSelection,
   };
 }

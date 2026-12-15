@@ -37,7 +37,8 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
 
 /**
  * Sums every session's tokens, grouped by the agent definition's name and
- * split by outcome. Each recording counts once by id, whatever its outcome.
+ * split by outcome. Each recording counts once by id, whatever its outcome
+ * and however often it is listed; a main session's own recording never counts.
  * One still `running`, or whose usage is missing or malformed, counts as an
  * attempt and as unreported.
  */
@@ -50,6 +51,8 @@ export function sumUsage(agents: readonly RecordingSummary[]): UsageSummary {
   };
   const seen = new Set<string>();
   for (const agent of agents) {
+    // An interactive session's own recording is no child's spend.
+    if (agent.main) continue;
     if (seen.has(agent.id)) continue;
     seen.add(agent.id);
     const group = summary.byAgent[agent.name] ?? {

@@ -164,6 +164,15 @@ objective and are named `obj_*`. Where things live:
   stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
   for an answer, and a session that ends declines them; a mode host holds the current instance's
   `pi`, which each `session_start` replaces.
+- Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
+  (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, and
+  when git cannot locate every checkout, as with `--separate-git-dir`), and never into a
+  worktree. `session/agents` owns it: it resolves it in `session_start`, opens the session's own
+  recording there, and hands both to every spawn through `spawnOptions(ctx)`. Whoever moves the
+  Git common directory calls `refreshLogRoot` afterwards. A journal stores a session's id, never
+  a path; readers resolve it under the log root, count a repeated reference once, and leave the
+  session's own recording out of an objective's agents. A pi child loads no discovered
+  extension, so it never opens a recording of its own.
 - Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
   directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
   there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,

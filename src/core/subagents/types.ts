@@ -25,13 +25,14 @@ export interface AgentDefinition {
 export interface SpawnOptions {
   prompt: string;
   cwd?: string;
-  /** Explicit recording directory, independent of the child's working directory. */
-  storageRoot?: string;
+  /** What the child works for, written on its recording's `session.start`. */
+  subject?: SpawnSubject;
   /** Built-in tool allowlist; an empty list disables tools. */
   tools?: readonly string[];
   /**
-   * Disable discovered extensions in isolated stage agents, except the
-   * built-in one that supplies the child's model's provider.
+   * Run the child without the user's own setup. A pi child never loads
+   * discovered extensions either way, except the built-in one that supplies
+   * its model's provider: one would open a main recording of its own.
    */
   noExtensions?: boolean;
   /** Trust the selected snapshot for this child only. */
@@ -45,6 +46,13 @@ export interface SpawnOptions {
    * failure watch leaves this one to it.
    */
   reportsFailure?: boolean;
+}
+
+/** The objective a child works for, with the attempt and phase when it has them. */
+export interface SpawnSubject {
+  objective?: string;
+  attempt?: string;
+  phase?: string;
 }
 
 /** Outcome of a spawn, as resolved by `SubagentHandle.wait()`. */
@@ -61,6 +69,7 @@ export interface SubagentResult {
 
 /** Caller handle returned by `spawnAgent`. */
 export interface SubagentHandle {
+  /** The session's id: what a journal stores to refer to its recording. */
   id: string;
   /** The session's JSONL recording. */
   sessionFile: string;
@@ -95,6 +104,7 @@ export type StructuredSubagentResult<V> =
 
 /** Caller handle returned by a schema'd `spawnAgent`. */
 export interface StructuredSubagentHandle<V> {
+  /** The session's id: what a journal stores to refer to its recording. */
   id: string;
   /** The session's JSONL recording. */
   sessionFile: string;
@@ -114,8 +124,16 @@ export interface SpawnAttribution {
  * a pi context.
  */
 export interface SpawnParent {
-  /** The child's default cwd, and where its recording is stored. */
+  /** The child's default cwd. */
   cwd: string;
+  /**
+   * The directory every recording of the repository goes to, resolved by the
+   * session layer: never inside a checkout. The child's `<id>.jsonl` is
+   * created there.
+   */
+  logRoot: string;
+  /** The spawning session's own recording, which the child names as its parent. */
+  recording?: string;
   /** `provider/id`, used when neither the call nor the definition names one. */
   model?: string;
   /** Used when neither the call nor the definition sets one. */

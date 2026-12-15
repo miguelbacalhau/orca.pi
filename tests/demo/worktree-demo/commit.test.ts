@@ -1,0 +1,113 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readRecordings } from "../../../src/core/subagents/api.ts";
+import worktreeExtension from "../../../src/session/worktrees/index.ts";
+import { createBareRepo, exec, git } from "../../core/worktree/fixture.ts";
+
+/**
+ * The drafter is a real child `pi` and no test may spawn one, so its process
+ * alone is stood in for: the spawn, its parent and its recording are real.
+ */
+const spawns = vi.hoisted(() => ({
+  parents: [] as unknown[],
+  ids: [] as string[],
+}));
+vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => {
+  const { spawnScripted } = await import(
+    "../../core/subagents/fixtures/children.ts"
+  );
+  return {
+    ...(await importOriginal<object>()),
+    spawnAgent: (...args: Parameters<typeof spawnScripted>) => {
+      spawns.parents.push(args[0]);
+      const handle = spawnScripted(args[0], args[1], args[2], {
+        value: { message: "chore: drafted by the demo" },
+      });
+      spawns.ids.push(handle.id);
+      return handle;
+    },
+  };
+});
+
+type CommandHandler = (
+  args: string,
+  ctx: ExtensionCommandContext,
+) => Promise<void>;
+
+const launcher = fs.readFileSync(
+  path.join(import.meta.dirname, "../../../demo/worktree-demo/launch.ts"),
+  "utf8",
+);
+
+describe("the worktree demo's load graph", () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
+    for (const key of ["worktree", "wt"])
+      delete (globalThis as Record<symbol, unknown>)[
+        Symbol.for(`orca.pi/alias/${key}`)
+      ];
+    delete (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orca.pi/modal-registry")
+    ];
+  });
+
+  it("drafts a message-less /commit without the agents wiring, which the launcher does not load", async () => {
+    // What this test stands on: the walk-through loads the worktree module
+    // and never `session/agents`, whose `session_start` resolves the log root.
+    expect(launcher).toContain('extension("src/session/worktrees/index.ts")');
+    expect(launcher).not.toContain("src/session/agents/index.ts");
+    expect(launcher).toContain('"--no-extensions"');
+
+    const repo = createBareRepo();
+    cleanups.push(repo.cleanup);
+    const commands = new Map<string, CommandHandler>();
+    const pi = {
+      exec: exec.exec,
+      appendEntry: () => {},
+      registerCommand: (name: string, command: { handler: CommandHandler }) => {
+        commands.set(name, command.handler);
+      },
+      registerFlag: () => {},
+      registerEntryRenderer: () => {},
+      getFlag: () => undefined,
+      on: () => {},
+    } as unknown as ExtensionAPI;
+    // The module on its own, as `-e src/session/worktrees/index.ts` loads it:
+    // no `session_start` of the agents module has run in this graph.
+    worktreeExtension(pi);
+
+    const confirm = vi.fn(async () => true);
+    const ctx = {
+      cwd: repo.main,
+      mode: "tui",
+      hasUI: true,
+      ui: { notify: () => {}, confirm, setWidget: () => {} },
+      sessionManager: {
+        getSessionId: () => "demo-1",
+        getSessionFile: () => undefined,
+      },
+    } as unknown as ExtensionCommandContext;
+    fs.writeFileSync(path.join(repo.main, "demo.txt"), "demo\n");
+    await commands.get("commit")?.("", ctx);
+
+    expect(git(repo.main, "log", "-1", "--format=%s")).toBe(
+      "chore: drafted by the demo",
+    );
+    // The drafter was recorded where a wired session would have put it,
+    // and the commit holds the edit alone.
+    const logRoot = path.join(repo.commonDir, "orca", "logs");
+    expect(spawns.parents).toMatchObject([{ cwd: repo.main, logRoot }]);
+    expect(readRecordings(logRoot, spawns.ids)).toMatchObject([
+      { name: "commit-drafter", status: "completed" },
+    ]);
+    expect(
+      git(repo.main, "show", "--name-only", "--format=", "HEAD").split("\n"),
+    ).toEqual(["demo.txt"]);
+  });
+});

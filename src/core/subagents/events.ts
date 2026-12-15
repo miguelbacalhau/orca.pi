@@ -178,6 +178,24 @@ export interface SessionStart {
   cwd: string;
   /** The orchestrating run and phase, when a spawn scope claimed the spawn. */
   workflow?: SpawnAttribution;
+  /** The objective the session worked for, its attempt and its phase. */
+  objective?: string;
+  attempt?: string;
+  phase?: string;
+  /**
+   * Set on an interactive session's own recording: the pi session it is an
+   * instance of, that session's file, and why the instance started. Several
+   * recordings can name one pi session: each reload opens another.
+   */
+  session?: MainSession;
+}
+
+/** The pi session an interactive session's recording belongs to. */
+export interface MainSession {
+  id: string;
+  file?: string;
+  /** `startup`, `reload`, `new`, `resume` or `fork`. */
+  reason: string;
 }
 
 /** What one turn was given. */

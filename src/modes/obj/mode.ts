@@ -20,7 +20,6 @@ import {
   createTranscriptView,
   type LiveAgent,
   type LiveListener,
-  listRecordings,
   liveAgent,
   type RecordingSummary,
   type ReplayedSession,
@@ -33,6 +32,7 @@ import {
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
 import { locateRepo } from "../../core/worktree/api.ts";
+import { logRoot } from "../../session/agents/api.ts";
 import {
   loadedObjective,
   type ObjectiveListing,
@@ -41,6 +41,7 @@ import {
   objectiveSignal,
   objectiveView,
   phaseDetails,
+  recordedAgents,
   repository,
 } from "../../workflows/orca/api.ts";
 import {
@@ -176,8 +177,9 @@ export async function readPanel(
 
 /**
  * The loaded objective's view, with its executor's agents and every agent
- * its tokens count. A listing reads each recording's first and last record,
- * and only when its size or mtime moved.
+ * its tokens count: the sessions its journals refer to, each resolved once
+ * under the session's log root. A recording's first and last record are
+ * read, and only when its size or mtime moved.
  */
 async function readObjective(
   pi: ExtensionAPI,
@@ -185,11 +187,11 @@ async function readObjective(
   key: string,
 ): Promise<ObjectivePanel> {
   const shown = await objectiveView(pi, repo, key);
-  const dir = shown.executor?.agents;
+  const logs = logRoot();
   return {
     view: shown,
-    agents: dir === undefined ? [] : listRecordings(dir),
-    spent: shown.spend.flatMap((spend) => listRecordings(spend)),
+    agents: recordedAgents(logs, shown.executor?.agents ?? []),
+    spent: recordedAgents(logs, shown.sessions),
   };
 }
 

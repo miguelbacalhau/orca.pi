@@ -14,12 +14,12 @@ const CONCURRENCY = 2;
  * A child that fails or answers in the wrong shape contributes no findings
  * and is logged; it never fails the phase.
  */
-export default implementPhase(review, async (p, { files }) => {
+export default implementPhase(review, async (p, { files, logRoot }) => {
   const settled = await batch(
     files,
     { concurrency: CONCURRENCY, signal: p.signal },
     async (file) => {
-      const result = await spawnAgent({ cwd: p.cwd }, fileReviewer, {
+      const result = await spawnAgent({ cwd: p.cwd, logRoot }, fileReviewer, {
         prompt: `Review the file ${file} and report your findings.`,
         cwd: p.cwd,
         outputSchema: reviewOutputSchema,

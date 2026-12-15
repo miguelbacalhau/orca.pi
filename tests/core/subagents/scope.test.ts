@@ -114,7 +114,7 @@ describe("runSubagent inside a spawn scope", () => {
 
     const handle = withSpawnScope(scope(seen), () =>
       runSubagent(
-        { definition, opts: { prompt: "go" }, parentCwd },
+        { definition, opts: { prompt: "go" }, parentCwd, logRoot: parentCwd },
         { spawn: () => child },
       ),
     );
@@ -130,7 +130,7 @@ describe("runSubagent inside a spawn scope", () => {
 
     const outsideChild = new IdleChild();
     const outside = runSubagent(
-      { definition, opts: { prompt: "go" }, parentCwd },
+      { definition, opts: { prompt: "go" }, parentCwd, logRoot: parentCwd },
       { spawn: () => outsideChild },
     );
     expect(readSidecar(outside)).not.toHaveProperty("workflow");
@@ -150,7 +150,12 @@ describe("runSubagent inside a spawn scope", () => {
           const child = new IdleChild();
           children.push(child);
           runSubagent(
-            { definition, opts: { prompt: item }, parentCwd },
+            {
+              definition,
+              opts: { prompt: item },
+              parentCwd,
+              logRoot: parentCwd,
+            },
             { spawn: () => child },
           );
         }),
@@ -173,7 +178,7 @@ describe("runSubagent inside a spawn scope", () => {
 
     const handle = withSpawnScope(scope(seen), () =>
       runSubagent(
-        { definition, opts: { prompt: "go" }, parentCwd },
+        { definition, opts: { prompt: "go" }, parentCwd, logRoot: parentCwd },
         {
           spawn: () => {
             throw new Error("ENOENT");

@@ -62,11 +62,13 @@ export function piArgs(
   if (request.model !== undefined) args.push("--model", request.model);
   if (request.thinking !== undefined) args.push("--thinking", request.thinking);
   if (promptFile !== undefined) args.push("--append-system-prompt", promptFile);
-  if (request.isolated) {
-    args.push("--no-extensions");
-    const builtin = builtinProviders[request.model?.split("/")[0] ?? ""];
-    if (builtin !== undefined) args.push("-e", builtin);
-  }
+  // Every child, isolated or not: a discovered extension is a second copy of
+  // this one (the repository's `.pi/extensions` leads back to it), whose
+  // `session_start` would open a main recording for a session that is a
+  // child's. Only the built-in that supplies the child's model comes back.
+  args.push("--no-extensions");
+  const builtin = builtinProviders[request.model?.split("/")[0] ?? ""];
+  if (builtin !== undefined) args.push("-e", builtin);
   if (request.approve) args.push("--approve");
   if (request.tools !== undefined)
     args.push(

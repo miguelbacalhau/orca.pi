@@ -40,7 +40,8 @@ export const agents = (): RecordingSummary[] => [
 ];
 
 export const OBJECTIVE_KEY = "20261106-120000-two-files";
-const OBJECTIVE_AGENTS = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents`;
+/** The log root every recording of the repository is under. */
+const OBJECTIVE_AGENTS = "/r/.bare/orca/logs";
 
 /** One phase in each row form: done, active (loop), pending, blocked. */
 export const objectiveView = (
@@ -94,9 +95,9 @@ export const objectiveView = (
     kind: "loop",
     label: "loop",
     running: true,
-    agents: OBJECTIVE_AGENTS,
+    agents: ["20260901-100000-implement-abc123"],
   },
-  spend: [OBJECTIVE_AGENTS],
+  sessions: ["20260901-100000-implement-abc123"],
   ...over,
 });
 

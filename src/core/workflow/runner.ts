@@ -55,8 +55,9 @@ interface Killable {
  * transition wins.
  *
  * Phases run one at a time and must be declared in `definition.phases`. Each
- * phase body runs inside a spawn scope, so every `spawnAgent` made inside it
- * is journaled as an `agent` line and killed by `kill()`.
+ * phase body runs inside a spawn scope, and so does the body outside any
+ * phase (as phase `workflow`), so every `spawnAgent` made inside the run is
+ * journaled as an `agent` line naming its session id and killed by `kill()`.
  *
  * Never touches a UI: the journal and the sidecar are the only output, and
  * the caller owns whatever surface shows the run to the user. `env.host` is
@@ -230,10 +231,9 @@ export function runWorkflow<
         record({
           type: "agent",
           at: now(),
-          id: handle.id,
           phase: title,
           name: agent.name,
-          sessionFile: handle.sessionFile,
+          sessionId: handle.id,
         });
       },
     };
@@ -368,9 +368,16 @@ export function runWorkflow<
             {
               runId: id,
               phase: "workflow",
-              onSpawn: (handle) => {
+              onSpawn: (handle, agent) => {
                 handles.push(handle);
                 if (signal.aborted || settled) handle.kill();
+                record({
+                  type: "agent",
+                  at: now(),
+                  phase: "workflow",
+                  name: agent.name,
+                  sessionId: handle.id,
+                });
               },
             },
             () => definition.run(wf, args),

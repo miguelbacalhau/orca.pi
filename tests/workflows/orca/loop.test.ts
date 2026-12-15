@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
@@ -13,6 +14,7 @@ import {
   executorLock,
   LoopExecutor,
   latestAttempt,
+  loopDir,
   loopRefusal,
   nextPhase,
   parseLoop,
@@ -39,11 +41,18 @@ import {
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { Runtime } from "../../../src/workflows/orca/runtime.ts";
+import {
+  attemptJournals,
+  attemptSessions,
+  objectiveSessions,
+  recordedAgents,
+} from "../../../src/workflows/orca/sessions.ts";
 import type {
   AgentRequest,
   StageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { events } from "../../../src/workflows/orca/store.ts";
+import { spawnScripted } from "../../core/subagents/fixtures/children.ts";
 import { exec, git } from "../../core/worktree/fixture.ts";
 import { answer, contextOf, fixture } from "./fixture.ts";
 import {
@@ -3133,6 +3142,164 @@ describe("LoopExecutor", () => {
   });
 });
 
+describe("a loop's agents and the shared log root", () => {
+  const spent = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 };
+  /**
+   * A stage runner that really spawns, as the session's does, each child
+   * answering what `script` answers; `logs.root` is set once the repository
+   * exists.
+   */
+  function spawning(script: StageRunner) {
+    const requests: AgentRequest[] = [];
+    const spawned: string[] = [];
+    const logs = { root: "" };
+    const agent: StageRunner = async (request) => {
+      requests.push(request);
+      const value = await script(request);
+      const handle = spawnScripted(
+        { cwd: request.options.cwd ?? "/", logRoot: logs.root },
+        { name: request.stage, description: "", systemPrompt: "" },
+        {
+          ...request.options,
+          prompt: request.prompt,
+          outputSchema: request.schema,
+        },
+        { value, tokens: spent },
+      );
+      spawned.push(handle.id);
+      const result = await handle.wait();
+      if (result.status !== "completed") throw new Error(result.errorMessage);
+      return result.value as never;
+    };
+    return { agent, requests, spawned, logs };
+  }
+
+  it("refers to each stage's session from the attempt's workflow journal, and reports each phase's tokens once", async () => {
+    const { agent, requests, spawned, logs: at } = spawning(scripted().agent);
+    const s = await setup(agent);
+    const logs = await refreshLogRoot(exec, s.worktree);
+    at.root = logs;
+    expect(logs).toBe(path.join(s.repo.commonDir, "orca", "logs"));
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({ done: ["P1", "P2"] });
+
+    // implement and review for each phase, then the final verify.
+    expect(spawned).toHaveLength(5);
+    const attempt = (phase: string) =>
+      path.join(loopDir(s.repo, s.key), phase, "1");
+    expect(attemptSessions(attempt("P1"))).toEqual(spawned.slice(0, 2));
+    expect(attemptSessions(attempt("P2"))).toEqual(spawned.slice(2, 4));
+    expect(objectiveSessions(s.repo, s.key)).toEqual(spawned);
+    // The journals hold references, never a path.
+    for (const journalFile of attemptJournals(attempt("P1")))
+      expect(fs.readFileSync(journalFile, "utf8")).not.toContain(logs);
+
+    // Each child says what it worked for, and no directory of the attempt
+    // or of the objective worktree holds a transcript.
+    expect(requests.map((request) => request.options.subject)).toEqual([
+      { objective: s.key, attempt: expect.any(String), phase: "P1" },
+      { objective: s.key, attempt: expect.any(String), phase: "P1" },
+      { objective: s.key, attempt: expect.any(String), phase: "P2" },
+      { objective: s.key, attempt: expect.any(String), phase: "P2" },
+      { objective: s.key, attempt: expect.any(String), phase: "final" },
+    ]);
+    for (const request of requests)
+      expect(request.options).not.toHaveProperty("storageRoot");
+    expect(fs.existsSync(path.join(attempt("P1"), "agents"))).toBe(false);
+    expect(git(s.worktree, "status", "--porcelain", "--ignored")).toBe("");
+    expect(
+      recordedAgents(logs, spawned).map((recorded) => recorded.status),
+    ).toEqual(Array(5).fill("completed"));
+
+    // Two agents a phase, each counted once.
+    const twice = { ...spent, input: 20, output: 4 };
+    expect(
+      loadReport(s.repo, s.key).phases.map((row) => [row.id, row.usage]),
+    ).toEqual([
+      ["P1", twice],
+      ["P2", twice],
+    ]);
+  });
+
+  it("names the attempt and phase on a baseline comparison's reviewer, which the attempt's journal refers to", async () => {
+    // A repair that changes nothing and says the check is red at the base.
+    const {
+      agent,
+      requests,
+      spawned,
+      logs: at,
+    } = spawning(
+      scripted({
+        hook: (request) =>
+          request.stage === "repair"
+            ? {
+                message: "feat: unchanged",
+                summary:
+                  "Nothing to repair.\nRed at base: lint — exits 1 on every tree, this one's parent included",
+                status: "done",
+                questions: [],
+                declines: [],
+                readings: [],
+              }
+            : undefined,
+      }).agent,
+    );
+    const s = await setup(agent, {
+      lint: 'echo old; echo "time $RANDOM$RANDOM$RANDOM"; exit 1',
+    });
+    at.root = await refreshLogRoot(exec, s.worktree);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Accept it as known red")),
+    );
+    s.ctx.ui.input = vi.fn(async () => "The existing failure");
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+
+    // The comparisons: a reviewer at the objective base, asked from inside
+    // P2's attempt and from final acceptance.
+    const comparisons = requests.filter((request) =>
+      request.prompt.includes("Compare the failing command"),
+    );
+    const phases = comparisons.map((request) => request.options.subject?.phase);
+    expect([...new Set(phases)]).toEqual(["P1", "P2", "final"]);
+    for (const request of comparisons)
+      expect(request.options.subject).toEqual({
+        objective: s.key,
+        attempt: expect.any(String),
+        phase: expect.any(String),
+      });
+    const recorded = recordedAgents(at.root, spawned);
+    // A comparison runs in its own snapshot of the base, so its recording
+    // is the one made there.
+    const compared = ["P1", "P2", "final"].map((phase) => {
+      const cwd = comparisons[phases.indexOf(phase)]?.options.cwd;
+      return recorded.find((agent) => agent.cwd === cwd);
+    });
+    expect(compared).toMatchObject([
+      { name: "review", objective: s.key, phase: "P1", status: "completed" },
+      { name: "review", objective: s.key, phase: "P2", status: "completed" },
+      { name: "review", objective: s.key, phase: "final", status: "completed" },
+    ]);
+    // Each is its attempt's own: the same attempt as that phase's stages.
+    const p2 = recorded.find(
+      (agent) => agent.phase === "P2" && agent.name === "implement",
+    );
+    expect(compared[1]?.attempt).toBe(p2?.attempt);
+    expect(new Set(compared.map((agent) => agent?.attempt)).size).toBe(3);
+    // The attempt's workflow journal refers to it, and the objective's
+    // journal, which holds the discussion's agents, to none of these.
+    expect(
+      attemptSessions(path.join(loopDir(s.repo, s.key), "P2", "1")),
+    ).toContain(compared[1]?.id);
+    expect(objectiveSessions(s.repo, s.key).sort()).toEqual(
+      [...spawned].sort(),
+    );
+    expect(
+      journalEvents(s.repo, s.key).filter((e) => e.type === "agent"),
+    ).toEqual([]);
+  });
+});
+
 describe("a phase report's usage", () => {
   const tokens = (input: number) => ({
     input,
@@ -3140,41 +3307,74 @@ describe("a phase report's usage", () => {
     cacheRead: 0,
     cacheWrite: 0,
   });
-  /** An attempt directory whose agents ended with these totals, or none. */
+  const logsOf = (directory: string) => path.join(directory, "logs");
+  /** A settled child's recording under the attempt's log root. */
+  const record = (
+    directory: string,
+    index: number,
+    usage: ReturnType<typeof tokens> | undefined,
+    start: object = {},
+  ): string => {
+    const id = `20260901-10000${index}-implement-abc12${index}`;
+    const lines = [
+      {
+        seq: 0,
+        at: "2026-09-01T10:00:00.000Z",
+        type: "session.start",
+        id,
+        agent: "implement",
+        description: "",
+        harness: "pi",
+        model: null,
+        cwd: directory,
+        ...start,
+      },
+      {
+        seq: 1,
+        at: "2026-09-01T10:01:00.000Z",
+        type: "session.end",
+        status: usage === undefined ? "failed" : "completed",
+        exitCode: usage === undefined ? 1 : 0,
+        ...(usage === undefined ? {} : { tokens: usage }),
+      },
+    ];
+    fs.mkdirSync(logsOf(directory), { recursive: true });
+    fs.writeFileSync(
+      path.join(logsOf(directory), `${id}.jsonl`),
+      lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+    );
+    return id;
+  };
+  /** A workflow journal of the attempt that refers to `sessions`. */
+  const refer = (directory: string, name: string, sessions: string[]) => {
+    fs.mkdirSync(path.join(directory, "workflow"), { recursive: true });
+    fs.writeFileSync(
+      path.join(directory, "workflow", `${name}.jsonl`),
+      sessions
+        .map(
+          (sessionId) =>
+            `${JSON.stringify({ type: "agent", at: "2026-09-01T10:00:00.000Z", phase: "workflow", name: "implement", sessionId })}\n`,
+        )
+        .join(""),
+    );
+  };
+  /**
+   * An attempt directory whose workflow journal refers to agents that ended
+   * with these totals, or none; their recordings are under its log root.
+   */
   const attempt = (usages: Array<ReturnType<typeof tokens> | undefined>) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-usage-"));
     cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
-    fs.mkdirSync(path.join(directory, "agents"));
-    usages.forEach((usage, index) => {
-      const id = `20260901-10000${index}-implement-abc12${index}`;
-      const lines = [
-        {
-          seq: 0,
-          at: "2026-09-01T10:00:00.000Z",
-          type: "session.start",
-          id,
-          agent: "implement",
-          description: "",
-          harness: "pi",
-          model: null,
-          cwd: directory,
-        },
-        {
-          seq: 1,
-          at: "2026-09-01T10:01:00.000Z",
-          type: "session.end",
-          status: usage === undefined ? "failed" : "completed",
-          exitCode: usage === undefined ? 1 : 0,
-          ...(usage === undefined ? {} : { tokens: usage }),
-        },
-      ];
-      fs.writeFileSync(
-        path.join(directory, "agents", `${id}.jsonl`),
-        lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
-      );
-    });
+    refer(
+      directory,
+      "20260901-100000-objective-loop-aaaaaa",
+      usages.map((usage, index) => record(directory, index, usage)),
+    );
     return directory;
   };
+  /** `phaseReport` over the attempt's own log root. */
+  const report = (directory: string) =>
+    phaseReport(phase(1), [], directory, undefined, logsOf(directory));
   const markdown = (entry: ReturnType<typeof phaseReport>) =>
     renderReport(recordPhase(emptyReport(), entry), {
       objective: objective(),
@@ -3182,25 +3382,56 @@ describe("a phase report's usage", () => {
     });
 
   it("is absent when no agent reported any: a failure before the first reply used no known amount", () => {
-    const entry = phaseReport(phase(1), [], attempt([undefined, undefined]));
+    const entry = report(attempt([undefined, undefined]));
     expect(entry).not.toHaveProperty("usage");
     expect(markdown(entry)).not.toContain("Usage:");
-    expect(phaseReport(phase(1), [], attempt([]))).not.toHaveProperty("usage");
+    expect(report(attempt([]))).not.toHaveProperty("usage");
   });
 
   it("is zero when an agent reported zero", () => {
-    const entry = phaseReport(phase(1), [], attempt([tokens(0)]));
+    const entry = report(attempt([tokens(0)]));
     expect(entry.usage).toEqual(tokens(0));
     expect(markdown(entry)).toContain("Usage: ↑0 ↓0");
   });
 
   it("sums the agents that reported, beside ones that did not", () => {
-    const entry = phaseReport(
-      phase(1),
-      [],
-      attempt([tokens(40), undefined, tokens(2)]),
-    );
+    const entry = report(attempt([tokens(40), undefined, tokens(2)]));
     expect(entry.usage).toEqual(tokens(42));
     expect(markdown(entry)).toContain("Usage: ↑42 ↓0");
+  });
+
+  it("counts a session once however often the journals refer to it, and only what they refer to", () => {
+    const directory = attempt([tokens(40), tokens(2)]);
+    const [first] = fs
+      .readdirSync(logsOf(directory))
+      .map((name) => name.replace(/\.jsonl$/, ""))
+      .sort();
+    // A resumed run's journal names the first session again.
+    refer(directory, "20260901-100500-objective-loop-bbbbbb", [
+      first ?? "",
+      "20260901-100009-implement-missing",
+    ]);
+    // Another attempt's child, and the session's own recording, share the
+    // log root; neither is this attempt's spend.
+    record(directory, 7, tokens(1000));
+    const main = record(directory, 8, tokens(5000), {
+      agent: "session",
+      session: { id: "pi-1", reason: "startup" },
+    });
+    expect(report(directory).usage).toEqual(tokens(42));
+    // Even a journal that named the main recording would not count it.
+    refer(directory, "20260901-100900-objective-loop-cccccc", [main]);
+    expect(report(directory).usage).toEqual(tokens(42));
+    // The directory the format before this one recorded into is never read.
+    fs.mkdirSync(path.join(directory, "agents"));
+    fs.writeFileSync(
+      path.join(directory, "agents", "old.json"),
+      JSON.stringify({ id: "old", usage: { ...tokens(9), cost: 1 } }),
+    );
+    expect(report(directory).usage).toEqual(tokens(42));
+    // Without a log root nothing is known, which is not zero.
+    expect(
+      phaseReport(phase(1), [], directory, undefined, undefined),
+    ).not.toHaveProperty("usage");
   });
 });

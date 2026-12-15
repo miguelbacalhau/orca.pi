@@ -4,6 +4,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
+import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import {
   createOptions,
   leadingNumber,
@@ -196,8 +197,22 @@ const said = (notify: ReturnType<typeof vi.fn>) =>
 
 const unregisters: Array<() => void> = [];
 
-beforeEach(() => {
+beforeEach(async () => {
   resetGithubStore();
+  // The session resolves its log root in `session_start`; the drafter's
+  // spawn is mocked, so nothing is created where this one points.
+  await refreshLogRoot(
+    {
+      exec: async () => ({
+        stdout: "",
+        stderr: "",
+        code: 128,
+        killed: false,
+        truncated: false,
+      }),
+    },
+    "/r/feature",
+  );
   layout = snapshot;
   drafts.prompts.length = 0;
 });

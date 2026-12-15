@@ -663,6 +663,15 @@ export const journalPayloads = {
     { warning: Type.Union([text, Type.Null()]) },
     { additionalProperties: false },
   ),
+  /**
+   * An agent spawned for the objective outside any workflow (research, an
+   * investigation, planning): a reference to its session, whose recording
+   * is under the log root.
+   */
+  agent: Type.Object(
+    { sessionId: text, name: text, stage: text },
+    { additionalProperties: false },
+  ),
   researched: Type.Object(
     { status: researchSchema.properties.status },
     { additionalProperties: false },

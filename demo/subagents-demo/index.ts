@@ -3,7 +3,7 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import { spawnAgent } from "../../src/core/subagents/api.ts";
-import { spawnOptions } from "../../src/session/agents/api.ts";
+import { refreshLogRoot, spawnOptions } from "../../src/session/agents/api.ts";
 import { repoReporter, repoReportSchema, repoScout } from "./agent.ts";
 
 const PROMPT =
@@ -61,6 +61,12 @@ function describeResult(result: {
 }
 
 export default function subagentsDemoExtension(pi: ExtensionAPI): void {
+  // The demo loads without the session module that resolves the log root, so
+  // it fills that read model itself: `spawnOptions` reads where the
+  // repository's recordings go from it.
+  pi.on("session_start", async (_event, ctx) => {
+    await refreshLogRoot(pi, ctx.cwd);
+  });
   pi.registerCommand("subagents-demo", {
     description:
       "Spawn a demo subagent via spawnAgent() and watch it with the a mode",

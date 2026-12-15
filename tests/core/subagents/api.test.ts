@@ -78,6 +78,8 @@ describe("spawnAgent types", () => {
 describe("spawnAgent schema forwarding", () => {
   const runtimeParent: SpawnParent = {
     cwd: "/tmp/not-used-by-the-mocked-runner",
+    logRoot: "/tmp/not-used-by-the-mocked-runner/logs",
+    recording: "main-recording",
   };
   const runtimeAgent: AgentDefinition = {
     name: "forwarder",
@@ -108,6 +110,11 @@ describe("spawnAgent schema forwarding", () => {
     expect(reads).toBe(1);
     expect(runnerCalls).toHaveLength(1);
     expect(runnerCalls[0]?.outputSchema).toBe(schema);
+    // The child is recorded in its parent's log root and names its recording.
+    expect(runnerCalls[0]).toMatchObject({
+      logRoot: "/tmp/not-used-by-the-mocked-runner/logs",
+      parentRecording: "main-recording",
+    });
   });
 });
 

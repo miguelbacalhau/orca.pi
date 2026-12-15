@@ -11,9 +11,10 @@ import {
   RECORD_CAP,
   type RecordingWriter,
   readRecording,
+  readRecordings,
+  recordingFile,
   recordingsSignature,
   replayRecording,
-  subagentsDir,
 } from "../../../src/core/subagents/recording.ts";
 
 /** Suffixes the mocked randomBytes hands out, in order, before going random. */
@@ -203,13 +204,29 @@ describe("createRecording", () => {
     );
   });
 
-  it("falls back to a generic name, and defaults to the project's .pi/subagents", () => {
+  it("falls back to a generic name", () => {
     const recording = createRecording(makeTempDir(), {
       ...start,
       agent: "!!!",
     });
     expect(recording.id).toMatch(/^\d{8}-\d{6}-agent-[0-9a-f]{6}$/);
-    expect(subagentsDir("/work")).toBe(path.join("/work", ".pi", "subagents"));
+  });
+
+  it("makes the log root private, tightening one that was left wider", () => {
+    const root = path.join(makeTempDir(), "orca", "logs");
+    const recording = createRecording(root, start);
+    expect(fs.statSync(root).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.dirname(root)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(recording.file).mode & 0o777).toBe(0o600);
+    expect(recordingFile(root, recording.id)).toBe(recording.file);
+    // An id is one file name under the root, whatever it is made to say.
+    expect(recordingFile(root, "../../etc/passwd")).toBe(
+      path.join(root, "passwd.jsonl"),
+    );
+
+    fs.chmodSync(root, 0o755);
+    createRecording(root, start);
+    expect(fs.statSync(root).mode & 0o777).toBe(0o700);
   });
 });
 
@@ -517,25 +534,63 @@ describe("refresh", () => {
     });
   });
 
-  it("signs the recordings a directory holds, and each unended one's size and mtime", () => {
+  it("signs the referenced recordings: each unended one's size and mtime", () => {
     const dir = makeTempDir();
-    expect(recordingsSignature(dir)).toEqual([]);
+    expect(recordingsSignature(dir, [])).toEqual([]);
     const recording = createRecording(dir, start);
-    const fresh = JSON.stringify(recordingsSignature(dir));
-    expect(fresh).toContain(path.basename(recording.file));
+    const unreferenced = createRecording(dir, start);
+    const ids = [recording.id, recording.id, "never-recorded"];
+    const fresh = JSON.stringify(recordingsSignature(dir, ids));
+    expect(fresh).toContain(recording.id);
+    // A repeated reference is signed once, and a missing recording by name.
+    expect(recordingsSignature(dir, ids)).toHaveLength(2);
 
     recording.write({ type: "notice", level: "stderr", lines: ["grew"] });
-    const grown = JSON.stringify(recordingsSignature(dir));
+    const grown = JSON.stringify(recordingsSignature(dir, ids));
     expect(grown).not.toBe(fresh);
 
+    // What no journal refers to is not watched.
+    unreferenced.write({ type: "notice", level: "stderr", lines: ["grew"] });
+    expect(JSON.stringify(recordingsSignature(dir, ids))).toBe(grown);
+
     recording.end({ status: "completed", exitCode: 0 });
-    const ended = JSON.stringify(recordingsSignature(dir));
+    const ended = JSON.stringify(recordingsSignature(dir, ids));
     expect(ended).not.toBe(grown);
     // Ended: named and no more, so nothing about it can move again.
-    expect(JSON.parse(ended)).toEqual([path.basename(recording.file)]);
+    expect(JSON.parse(ended)).toEqual([recording.id, ["never-recorded"]]);
+  });
 
+  it("resolves references under the log root, each once, and nothing they do not name", () => {
+    const dir = makeTempDir();
+    const older = createRecording(
+      dir,
+      start,
+      () => new Date("2026-08-30T14:00:00.000Z"),
+    );
+    const newer = createRecording(
+      dir,
+      { ...start, parent: "main-1", objective: "obj", phase: "P1" },
+      () => new Date("2026-08-30T15:00:00.000Z"),
+    );
     createRecording(dir, start);
-    expect(recordingsSignature(dir)).toHaveLength(2);
+    // The files of the format before this one, which nothing lists or opens.
+    fs.writeFileSync(path.join(dir, "old.json"), '{"id":"old","usage":{}}');
+    fs.writeFileSync(path.join(dir, "old.txt"), "an old trace\n");
+
+    const read = readRecordings(dir, [
+      older.id,
+      newer.id,
+      older.id,
+      "old",
+      "missing",
+    ]);
+    expect(read.map((agent) => agent.id)).toEqual([newer.id, older.id]);
+    expect(read[0]).toMatchObject({
+      parent: "main-1",
+      objective: "obj",
+      phase: "P1",
+    });
+    expect(read[1]?.main).toBeUndefined();
   });
 });
 

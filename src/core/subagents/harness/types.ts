@@ -21,7 +21,10 @@ export interface HarnessRequest {
   thinking?: ThinkingLevel;
   /** Built-in tool grants; an empty list means none, absent means unrestricted. */
   tools?: readonly string[];
-  /** Run without the user's own setup (pi: no discovered extensions). */
+  /**
+   * Run without the user's own setup. A pi child never loads discovered
+   * extensions, whatever this says.
+   */
   isolated: boolean;
   /** Trust the target worktree for this launch only. */
   approve: boolean;

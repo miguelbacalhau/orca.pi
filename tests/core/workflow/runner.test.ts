@@ -8,7 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readRecording, spawnAgent } from "../../../src/core/subagents/api.ts";
+import { readRecordings, spawnAgent } from "../../../src/core/subagents/api.ts";
 import { batch } from "../../../src/core/workflow/batch.ts";
 import {
   declarePhase,
@@ -645,12 +645,13 @@ describe("runWorkflow", () => {
       description: "Reviews one file",
       systemPrompt: "",
     };
+    const logRoot = path.join(h.ctx.cwd, "logs");
     const spawning = implementPhase(review, async (p, { files }) => {
       const settled = await batch(
         files,
         { concurrency: 2, signal: p.signal },
         async (file) => {
-          const result = await spawnAgent({ cwd: p.cwd }, agent, {
+          const result = await spawnAgent({ cwd: p.cwd, logRoot }, agent, {
             prompt: `review ${file}`,
             cwd: p.cwd,
           }).wait();
@@ -670,38 +671,70 @@ describe("runWorkflow", () => {
       result: review.output,
       phases: [review],
       async run(wf) {
+        // A spawn outside any phase is the run's own, and journaled as
+        // such, from inside a checkpointed step as a stage agent's is.
+        await wf.step(
+          {
+            id: "outside",
+            version: 1,
+            input: Type.Null(),
+            output: Type.Null(),
+            metadata: Type.Object({}),
+            recovery: { kind: "reuse" as const },
+          },
+          null,
+          async () => {
+            spawnAgent({ cwd: wf.cwd, logRoot }, agent, {
+              prompt: "outside any phase",
+            });
+            return null;
+          },
+        );
         return wf.phase(spawning, { files: ["a.ts", "b.ts", "c.ts"] });
       },
     });
 
     const run = runWorkflow({ cwd: h.ctx.cwd }, definition, {});
-    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(2));
-
-    // Two in flight (the batch's concurrency), attributed and journaled.
-    expect(spawnedChildren).toHaveLength(2);
-    const agentEvents = readJournal(run.journalFile).filter(
-      (event) => event.type === "agent",
-    );
-    expect(agentEvents).toHaveLength(2);
-    expect(agentEvents[0]).toMatchObject({
-      phase: "Review",
-      name: "reviewer",
-      id: expect.stringMatching(/-reviewer-/),
-      sessionFile: expect.stringContaining(path.join(".pi", "subagents")),
-    });
-    const recording = readRecording(
-      (agentEvents[0] as { sessionFile: string }).sessionFile,
-    );
-    expect(recording?.workflow).toEqual({ runId: run.id, phase: "Review" });
-
-    // Let the first child finish: the batch starts the third.
+    // The step owns its child and waits for it.
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(1));
     spawnedChildren[0]?.finish("done");
     await vi.waitFor(() => expect(spawnedChildren).toHaveLength(3));
+
+    // The run's own, then two in flight (the batch's concurrency): each
+    // attributed and journaled as a reference to its session, no path.
+    expect(spawnedChildren).toHaveLength(3);
+    const agentEvents = readJournal(run.journalFile).flatMap((event) =>
+      event.type === "agent" ? [event] : [],
+    );
+    expect(agentEvents).toHaveLength(3);
+    expect(agentEvents[0]).toEqual({
+      type: "agent",
+      at: expect.any(String),
+      phase: "workflow",
+      name: "reviewer",
+      sessionId: expect.stringMatching(/-reviewer-/),
+    });
+    expect(agentEvents[1]).toEqual({
+      type: "agent",
+      at: expect.any(String),
+      phase: "Review",
+      name: "reviewer",
+      sessionId: expect.stringMatching(/-reviewer-/),
+    });
+    const [recording] = readRecordings(logRoot, [
+      agentEvents[1]?.sessionId ?? "",
+    ]);
+    expect(recording?.workflow).toEqual({ runId: run.id, phase: "Review" });
+
+    // Let the first phase child finish: the batch starts the third.
+    spawnedChildren[1]?.finish("done");
+    await vi.waitFor(() => expect(spawnedChildren).toHaveLength(4));
 
     run.kill();
 
     expect(await run.wait()).toEqual({ status: "aborted", phase: "Review" });
     expect(spawnedChildren.map((child) => child.signals)).toEqual([
+      [],
       [],
       ["SIGTERM"],
       ["SIGTERM"],
@@ -713,9 +746,13 @@ describe("runWorkflow", () => {
     const h = harness();
     const agent = { name: "worker", description: "", systemPrompt: "" };
     const spawning = implementPhase(review, async (p, { files }) => {
-      const handle = spawnAgent({ cwd: p.cwd }, agent, {
-        prompt: files.join(" "),
-      });
+      const handle = spawnAgent(
+        { cwd: p.cwd, logRoot: path.join(p.cwd, "logs") },
+        agent,
+        {
+          prompt: files.join(" "),
+        },
+      );
       const result = await handle.wait();
       return { findings: [result.output] };
     });

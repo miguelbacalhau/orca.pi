@@ -166,11 +166,11 @@ export type JournalEvent =
   | {
       type: "agent";
       at: string;
-      id: string;
+      /** The phase it was spawned in; `workflow` outside any. */
       phase: string;
       name: string;
-      /** The agent's JSONL recording. */
-      sessionFile: string;
+      /** The session's id, which names its recording under the log root. */
+      sessionId: string;
     }
   | { type: "gate"; at: string; name: string; ok: boolean; detail?: string }
   | { type: "log"; at: string; phase?: string; message: string }

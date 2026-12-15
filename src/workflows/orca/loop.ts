@@ -13,11 +13,7 @@ import {
 } from "../../core/execution/api.ts";
 import { type PickChoice, pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
-import {
-  listRecordings,
-  type RecordingSummary,
-  sumUsage,
-} from "../../core/subagents/api.ts";
+import { sumUsage } from "../../core/subagents/api.ts";
 import {
   defineWorkflow,
   readJournal,
@@ -27,6 +23,7 @@ import {
   type WorkflowHandle,
   type WorkflowResult,
 } from "../../core/workflow/api.ts";
+import { logRoot } from "../../session/agents/api.ts";
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
 import { resolveModels } from "./config.ts";
 import {
@@ -106,6 +103,7 @@ import {
   stageStatus,
 } from "./prompts.ts";
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
+import { attemptSessions, recordedAgents } from "./sessions.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import { executorIndicator } from "./status.ts";
 import {
@@ -1016,7 +1014,7 @@ function phaseWorkflow(run: PhaseRun) {
     phases: [],
     async run(wf: WorkflowContext<OrcaHost>): Promise<PhaseResult> {
       const { repo, key, manifest } = run;
-      const runtime = new Runtime(wf, manifest, run.agent);
+      const runtime = new Runtime(wf, manifest, run.agent, key);
       const records = loadRecords(repo, key);
       const plan = records.plan;
       const phase = plan?.phases.find((p) => p.id === run.phase);
@@ -1039,6 +1037,7 @@ function phaseWorkflow(run: PhaseRun) {
           records.objective.base.commit,
           command,
           result as import("../../core/execution/api.ts").CheckEvidence,
+          id,
         );
       if (!runtime.stageFinished(`${id}/implement`))
         await runtime.provision(id, cwd, "reused");
@@ -1722,7 +1721,7 @@ function finalWorkflow(run: FinalRun) {
     phases: [],
     async run(wf: WorkflowContext<OrcaHost>) {
       const { repo, key, manifest } = run;
-      const runtime = new Runtime(wf, manifest, run.agent);
+      const runtime = new Runtime(wf, manifest, run.agent, key);
       const records = loadRecords(repo, key);
       const plan = records.plan;
       const after = plan?.phases.find((p) => p.id === run.after);
@@ -1785,6 +1784,7 @@ function finalWorkflow(run: FinalRun) {
             records.objective.base.commit,
             command,
             check as import("../../core/execution/api.ts").CheckEvidence,
+            "final",
           ))
         )
           accepted.delete(check.id);
@@ -1905,9 +1905,8 @@ function finalAttempt(repo: Repository, key: string, tip: string): string {
  * (the repair's and the user's), the last review's unresolved findings (none
  * the user settled) and checks (a red one marked with the `baseline` entry
  * or the phase ruling that accepted it), the decisions it realizes and those its rulings and readings
- * recorded, and the attempt's usage. A run's journal holds every phase's
- * events, keyed by phase id: it passes its executor and which of its
- * agents worked on the phase.
+ * recorded, and the attempt's usage: the tokens of the sessions its workflow
+ * journals refer to, read from their recordings under the log root `logs`.
  */
 function checkOutputs(directory: string, root: string) {
   return events(directory).flatMap((e) => {
@@ -1923,7 +1922,7 @@ export function phaseReport(
   decisions: readonly Decision[],
   directory: string,
   executor: Executor = LOOP,
-  agents: (agent: RecordingSummary) => boolean = () => true,
+  logs: string | undefined = logRoot(),
   baseline: readonly BaselineEntry[] = [],
 ): ReportPhase {
   const history = events(directory);
@@ -1983,9 +1982,9 @@ export function phaseReport(
     .map((d) => d.id);
   // No usage line unless some agent reported its tokens: an attempt whose
   // agents all failed before reporting did not use zero.
-  const spent = sumUsage(
-    listRecordings(path.join(directory, "agents")).filter(agents),
-  );
+  // The attempt's agents are the sessions its workflow journals name, each
+  // counted once however often a resumed journal repeats it.
+  const spent = sumUsage(recordedAgents(logs, attemptSessions(directory)));
   const usage = spent.reported > 0 ? { usage: spent.total } : {};
   return {
     id: phase.id,
@@ -2855,7 +2854,7 @@ export class LoopExecutor {
       loadDecisions(repo, key),
       directory,
       LOOP,
-      undefined,
+      logRoot(),
       loadBaseline(repo, key),
     );
     const anyway = phase.commit

@@ -28,9 +28,19 @@ import type { SpawnAttribution } from "./types.ts";
  */
 export const RECORD_CAP = 4096;
 
-/** The project-local directory a spawn records into when none is given. */
-export function subagentsDir(parentCwd: string): string {
-  return path.join(parentCwd, ".pi", "subagents");
+/** Where the recording of session `id` is under the log root `root`. */
+export function recordingFile(root: string, id: string): string {
+  // An id is a file name of the writer's own making; one that is not names nothing.
+  return path.join(root, `${path.basename(id)}.jsonl`);
+}
+
+/**
+ * Makes the log root, private to its owner: a directory this creates is
+ * 0700, and so is the root itself even when something made it wider.
+ */
+function privateDirectory(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
 }
 
 function sanitizeName(name: string): string {
@@ -137,8 +147,9 @@ export interface RecordingWriter {
 }
 
 /**
- * Allocates a recording in `dir`: draws its id, creates `<id>.jsonl` and
- * writes `session.start`, all before returning. The exclusive create makes
+ * Allocates a recording in the log root `dir` (made 0700 when missing):
+ * draws its id, creates `<id>.jsonl` (0600) and writes `session.start`, all
+ * before returning. The exclusive create makes
  * the claim one filesystem operation, so two spawns of the same name in the
  * same second cannot share a file, and a file that exists always has its
  * header: a failed header write removes the file again.
@@ -148,7 +159,7 @@ export function createRecording(
   start: Omit<SessionStart, "type" | "id">,
   now: () => Date = () => new Date(),
 ): RecordingWriter {
-  fs.mkdirSync(dir, { recursive: true });
+  privateDirectory(dir);
   const prefix = `${timestampSlug(now())}-${sanitizeName(start.agent)}`;
   let seq = 0;
   const stamp = (event: object) => ({
@@ -220,6 +231,12 @@ export interface RecordingSummary {
   cwd: string;
   /** The recording of the session that spawned it. */
   parent?: string;
+  /** An interactive session's own recording, which is nobody's child. */
+  main?: true;
+  /** The objective, attempt and phase the session worked for, when it had one. */
+  objective?: string;
+  attempt?: string;
+  phase?: string;
   /**
    * `running` until `session.end` is written: whether it really still runs
    * is its owner's to say, and without a living owner it is unreported.
@@ -281,6 +298,12 @@ function summarize(
     model: typeof start.model === "string" ? start.model : null,
     cwd,
     ...(typeof start.parent === "string" ? { parent: start.parent } : {}),
+    ...(isObject(start.session) ? { main: true as const } : {}),
+    ...(typeof start.objective === "string"
+      ? { objective: start.objective }
+      : {}),
+    ...(typeof start.attempt === "string" ? { attempt: start.attempt } : {}),
+    ...(typeof start.phase === "string" ? { phase: start.phase } : {}),
     status: "running",
     startedAt: at,
     ...(isObject(workflow) &&
@@ -419,17 +442,37 @@ export function listRecordings(dir: string): RecordingSummary[] {
 }
 
 /**
- * What a watcher of `dir` compares between looks: which recordings it
- * holds, and the size and mtime of each that has not ended. One that ended
- * never changes again, so it is named and no more.
+ * The recordings `ids` name under the log root `root`, newest first, each
+ * once however often its id is repeated. An id without a readable recording
+ * there is left out: nothing else is looked for anywhere.
  */
-export function recordingsSignature(dir: string): unknown[] {
-  return recordingFiles(dir).map((file) => {
-    const entry = cached(file);
-    const name = path.basename(file);
-    return entry === undefined || entry.summary?.status !== "running"
-      ? name
-      : [name, entry.size, entry.mtimeMs];
+export function readRecordings(
+  root: string,
+  ids: Iterable<string>,
+): RecordingSummary[] {
+  const found = [...new Set(ids)].flatMap((id) => {
+    const summary = readRecording(recordingFile(root, id));
+    return summary === undefined ? [] : [summary];
+  });
+  found.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  return found;
+}
+
+/**
+ * What a watcher of the recordings `ids` name compares between looks: the
+ * size and mtime of each that has not ended. One that ended never changes
+ * again, so it is named and no more; so is one that is not there.
+ */
+export function recordingsSignature(
+  root: string,
+  ids: Iterable<string>,
+): unknown[] {
+  return [...new Set(ids)].map((id) => {
+    const entry = cached(recordingFile(root, id));
+    if (entry === undefined) return [id];
+    return entry.summary?.status !== "running"
+      ? id
+      : [id, entry.size, entry.mtimeMs];
   });
 }
 

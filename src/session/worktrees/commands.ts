@@ -47,7 +47,12 @@ import {
   type WorktreeEntry,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
-import { spawnOptions, TRANSCRIPT_HINT } from "../agents/api.ts";
+import {
+  ensureLogRoot,
+  refreshLogRoot,
+  spawnOptions,
+  TRANSCRIPT_HINT,
+} from "../agents/api.ts";
 import { announceWorktreeAdded, worktreeNotice } from "./notice.ts";
 import { removeSessionDir } from "./session.ts";
 import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
@@ -257,7 +262,15 @@ async function convertCheckout(
     ctx.ui.notify("Conversion cancelled; nothing changed", "info");
     return;
   }
-  const result = await convertToBare(pi, report);
+  let result: Awaited<ReturnType<typeof convertToBare>>;
+  try {
+    result = await convertToBare(pi, report);
+  } finally {
+    // The conversion renames `.git`, and the log root with it: a child
+    // spawned from here on records at the new place, whether or not the
+    // session switches. One already running keeps its open file.
+    await refreshLogRoot(pi, root);
+  }
   const problems = [
     ...(result.clean ? [] : [`${slug} has changes against ${branch}`]),
     ...result.missing.map((entry) => `${entry} did not arrive in ${slug}`),
@@ -640,6 +653,9 @@ export async function runCommitCommand(
   let message = args.trim();
   if (message === "") {
     ctx.ui.notify("Drafting a commit message…", "info");
+    // Filled by the agents wiring's `session_start`, or here on first use
+    // when this module is loaded without it.
+    await ensureLogRoot(pi, ctx.cwd);
     const handle = spawnAgent(spawnOptions(ctx), commitDrafter, {
       prompt: commitDraftPrompt(staged),
       reportsFailure: true,
