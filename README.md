@@ -49,6 +49,7 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
 | **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
+| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, plus the Agent SDK, lets a row run on Claude Code. See [Harnesses](#harnesses). |
 
 ## Install
 
@@ -301,8 +302,9 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 - `/orca config` opens the configuration menu.
   - General sets the default worktree, the same setting as `/worktree default`.
   - Models is a grid of harness, model and thinking level per row: `←→` pick the column and
-    `space` cycles. The harness column offers the registered subagent harnesses, which is pi
-    alone for now. A row's model and thinking cells offer what its harness does, and a cell
+    `space` cycles. The harness column offers the registered subagent harnesses, `pi` and
+    `claude` (see [Harnesses](#harnesses)). A row's model and thinking cells offer what its
+    harness does, and a cell
     its new harness does not offer is reset when the harness changes. You can also set a row
     with `/orca config <row>|all|default [<harness>] [<model> [<thinking>]]`, which checks
     every row it would write before saving any and prints the resulting table.
@@ -329,6 +331,50 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   attempt resumes on what it froze. Every new attempt, a retry and a fix phase included,
   reads the table as it is then, and is checked before its phase becomes active: a pi row
   needs its model and key, a row on another harness only that the harness can be launched.
+
+### Harnesses
+
+A row runs on pi or on Claude Code. Pi stays the interactive session either way; the harness
+only decides what runs a stage's subagent.
+
+A `claude` row needs three things, and Orca checks them before an attempt starts and names the
+one that is missing:
+
+- `claude` on `PATH`, version 2.1.327 or later.
+- The Agent SDK where this package is installed. It is an optional peer, so install it
+  yourself: `@anthropic-ai/claude-agent-sdk@0.3.347` with its own peers `zod`,
+  `@anthropic-ai/sdk` and `@modelcontextprotocol/sdk`.
+- A signed-in Claude Code. Orca never inspects or selects credentials: the environment passes
+  through, and a login problem comes back as the stage's error.
+
+What a Claude Code stage sees:
+
+- **The repository's setup, not yours.** It loads the worktree's `.claude/settings.json`,
+  `.claude/skills` and project commands, and none of your user settings, user skills, user MCP
+  servers, synced claude.ai skills or auto memory.
+- **Project instructions, always.** Orca hands the stage each `CLAUDE.md` from the worktree's
+  top level down to its directory, or the `AGENTS.md` where a directory has no `CLAUDE.md`,
+  and keeps Claude Code from loading its own copy. A stage reads the same instructions
+  whether or not you ever trusted the workspace in Claude Code, and reads them once. Orca
+  never reads or writes that trust. In a workspace you have not trusted, Claude Code ignores
+  the project's `permissions.allow` and says so in the transcript; the project's hooks still
+  run.
+- **Only the tools its stage grants.** Reading stages get Read, Grep and Glob. Stages that
+  write also get Bash, Edit and Write. Every other call is denied, and a stage whose Claude
+  Code reports a different tool set fails instead of running.
+- **MCP servers only where it may write.** A writing stage gets the servers of the worktree's
+  `.mcp.json`, with `${VAR}` references expanded from the environment. A reading stage gets
+  none, whatever the project's settings allow.
+
+Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
+map by name. `off` was run once against each offered model (Opus 5.5, Sonnet 5.5, Haiku 5.5
+and Fable 5.2, on Claude Code 2.1.347): each accepted it, answered, and returned no thinking.
+What a model does without showing it cannot be seen from outside. The implementer's fix turns
+continue its one Claude Code session.
+
+A stage whose `CLAUDE.md`, `AGENTS.md` or `.mcp.json` is not a regular file inside its
+worktree, such as a link that leads out of it, is not read: the instructions fail the launch,
+and the servers are left out with a notice.
 
 ### Objective states
 

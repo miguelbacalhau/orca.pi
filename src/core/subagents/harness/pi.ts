@@ -14,6 +14,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { createJsonlReader } from "./jsonl.ts";
+import { findOnPath } from "./path.ts";
 import { createPiNormalizer } from "./pi-events.ts";
 import type {
   Availability,
@@ -158,25 +159,6 @@ export function createPiReply(): PiReply {
     output: () => text,
     error: () => failure,
   };
-}
-
-/** Whether `name` is an executable file in one of `env.PATH`'s directories. */
-function onPath(name: string, env: NodeJS.ProcessEnv): boolean {
-  const names =
-    process.platform === "win32"
-      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").map((ext) => name + ext)
-      : [name];
-  for (const dir of (env.PATH ?? "").split(path.delimiter)) {
-    if (dir === "") continue;
-    for (const candidate of names) {
-      try {
-        const file = path.join(dir, candidate);
-        fs.accessSync(file, fs.constants.X_OK);
-        if (fs.statSync(file).isFile()) return true;
-      } catch {}
-    }
-  }
-  return false;
 }
 
 /** A command pi could not be started for, as the gate's shell reports it. */
@@ -397,7 +379,7 @@ export const piAdapter: HarnessAdapter = {
   thinking: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 
   async available(env): Promise<Availability> {
-    return onPath(PI_BINARY, env)
+    return findOnPath(PI_BINARY, env) !== undefined
       ? { ok: true }
       : { ok: false, reason: `"${PI_BINARY}" is not on PATH` };
   },

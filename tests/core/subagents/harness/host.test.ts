@@ -128,6 +128,29 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
     await host.drain();
   });
 
+  it("terminates one process and its group on request, leaving the launch open", async () => {
+    const cwd = temp();
+    const ready = path.join(cwd, "ready");
+    const host = createProcessHost({ cwd, system: hostSystem() });
+    const child = host.spawn({
+      command: "/bin/sh",
+      args: ["-c", 'sleep 30 & echo $! > "$1"; wait', "sh", ready],
+      duplex: true,
+    });
+    if (child.pid) leftovers.push(child.pid);
+    const grandchild = await pidFrom(ready);
+    leftovers.push(grandchild);
+    child.terminate();
+    // Twice is once: the escalation is armed a single time.
+    child.terminate();
+    expect((await child.closed).code).toBe(143);
+    await host.drain();
+    expect(alive(grandchild)).toBe(false);
+    // Only that process was ended: the host still launches.
+    const next = host.spawn({ command: "/bin/sh", args: ["-c", "exit 0"] });
+    expect(await next.closed).toEqual({ code: 0 });
+  });
+
   it("never opens the gate when the owner refuses at the last check", async () => {
     const cwd = temp();
     const marker = path.join(cwd, "started");

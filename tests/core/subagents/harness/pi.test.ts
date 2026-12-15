@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { claudeAdapter } from "../../../../src/core/subagents/harness/claude.ts";
 import type {
   HostedProcess,
   HostSpawnOptions,
@@ -67,6 +68,7 @@ async function runPi(
     pid: 1,
     stdin: null,
     stdout: out,
+    terminate: () => {},
     closed: new Promise((resolve) => {
       close = resolve;
     }),
@@ -102,11 +104,13 @@ const reply = (text: string, extra: object = {}) =>
 
 describe("the registry", () => {
   it("offers exactly the registered adapters, pi by default", () => {
-    expect(harnesses).toEqual(["pi"]);
+    expect(harnesses).toEqual(["pi", "claude"]);
     expect(DEFAULT_HARNESS).toBe("pi");
     expect(harnessAdapter("pi")).toBe(piAdapter);
     expect(isHarness("pi")).toBe(true);
-    expect(isHarness("claude")).toBe(false);
+    expect(harnessAdapter("claude")).toBe(claudeAdapter);
+    expect(isHarness("claude")).toBe(true);
+    expect(isHarness("antigravity")).toBe(false);
     expect(isHarness("toString")).toBe(false);
   });
 });
@@ -254,6 +258,7 @@ async function launchPi(overrides: Partial<HarnessLaunch> = {}) {
     pid: 1,
     stdin,
     stdout: out,
+    terminate: () => {},
     closed: new Promise((resolve) => {
       exit = resolve;
     }),

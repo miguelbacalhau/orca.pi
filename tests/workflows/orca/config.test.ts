@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { setSetting } from "../../../src/core/menu/api.ts";
+import { harnessAdapter } from "../../../src/core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
   concreteChoice,
@@ -68,16 +69,18 @@ function stored(r: Repository): Record<string, string> {
   );
 }
 
+const claudeModels = harnessAdapter("claude").models ?? [];
+
 describe("configDefinition", () => {
-  it("offers only pi as a harness: the one registered adapter", () => {
+  it("offers every registered harness, and nothing else", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
     const values = (key: string) =>
       def.properties
         .find((property) => property.key === key)
         ?.options.map((option) => option.value);
-    expect(values("default.harness")).toEqual(["pi"]);
-    expect(values("implement.harness")).toEqual(["inherit", "pi"]);
+    expect(values("default.harness")).toEqual(["pi", "claude"]);
+    expect(values("implement.harness")).toEqual(["inherit", "pi", "claude"]);
     expect(def.tabs?.at(-1)).toMatchObject({
       columns: ["Harness", "Model", "Thinking"],
       rows: expect.arrayContaining([
@@ -101,16 +104,20 @@ describe("configDefinition", () => {
         .find((property) => property.key === key)
         ?.options.map((option) => option.value);
 
+    // The static list is every harness's; the row's harness narrows it.
     expect(values("default.model")).toEqual([
       "session",
       "fake/model",
       "fake/other",
+      "default",
+      ...claudeModels,
     ]);
     expect(values("default.thinking")).toEqual(["session", ...thinkingLevels]);
     expect(values("implement.model")).toEqual([
       "inherit",
       "fake/model",
       "fake/other",
+      ...claudeModels,
     ]);
     expect(values("implement.thinking")).toEqual([
       "inherit",
@@ -142,6 +149,8 @@ describe("configDefinition", () => {
     expect(def.properties[1].options.map((option) => option.value)).toEqual([
       "session",
       "fake/model",
+      "default",
+      ...claudeModels,
     ]);
   });
 });

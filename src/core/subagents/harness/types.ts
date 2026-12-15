@@ -32,6 +32,22 @@ export interface HarnessRequest {
   approve: boolean;
   /** When set, the answer must be a value conforming to it. */
   schema?: TSchema;
+  /**
+   * What the adapter's own `projectInstructions` found for `cwd`, read once
+   * by the runner so that what the recording names is what the harness got.
+   */
+  projectInstructions?: ProjectInstructions;
+}
+
+/**
+ * The repository's instruction files a harness is handed by the adapter
+ * rather than left to load on its own.
+ */
+export interface ProjectInstructions {
+  /** Each file's real path, in the order `text` holds them. */
+  files: readonly string[];
+  /** What is appended to the harness's instructions; `""` with no file. */
+  text: string;
 }
 
 /**
@@ -132,6 +148,13 @@ export interface HarnessAdapter {
    * packages. Never a login or credential check: the harness owns those.
    */
   available(env: NodeJS.ProcessEnv): Promise<Availability>;
+  /**
+   * The project instructions the adapter supplies to a launch in `cwd`
+   * itself. Absent on a harness that loads its own, as pi does. The runner
+   * calls it once per launch, records the files on the first
+   * `session.input` and hands the result back on the request.
+   */
+  projectInstructions?(cwd: string): ProjectInstructions;
   run(
     request: HarnessRequest,
     context: HarnessContext,

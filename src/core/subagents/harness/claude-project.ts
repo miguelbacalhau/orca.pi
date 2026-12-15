@@ -1,0 +1,240 @@
+/**
+ * What the Claude adapter reads from the target worktree itself, so that a
+ * stage gets the repository's setup whether or not the user ever trusted
+ * the workspace in Claude Code: the project instructions, the project
+ * skills' names and the `.mcp.json` servers. Nothing here reads the user's
+ * own Claude files.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { ProjectInstructions } from "./types.ts";
+
+/**
+ * The directories from the worktree's top level down to `cwd`. The top is
+ * the nearest ancestor holding a `.git` entry (a linked worktree's is a
+ * file); without one, `cwd` stands alone.
+ */
+export function worktreeDirectories(cwd: string): string[] {
+  const start = path.resolve(cwd);
+  const chain: string[] = [];
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    chain.unshift(dir);
+    if (fs.existsSync(path.join(dir, ".git"))) return chain;
+    if (path.dirname(dir) === dir) return [start];
+  }
+}
+
+/** `dir` as the filesystem resolves it, or as given when it cannot. */
+function canonical(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
+/**
+ * A project file's real path, or undefined when there is no such file.
+ * Checked before a byte is read: a checkout is not trusted to say what its
+ * files are. One that resolves outside the worktree (a link to the user's
+ * own configuration, say) would put text that is not the project's in front
+ * of the model, and one that is no regular file (a FIFO) would block this
+ * process for good. Both throw; a link to another file of the worktree is
+ * that file.
+ */
+export function projectFile(file: string, top: string): string | undefined {
+  try {
+    fs.lstatSync(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw new Error(`${file} could not be read: ${errorText(error)}`);
+  }
+  let real: string;
+  let regular: boolean;
+  try {
+    real = fs.realpathSync(file);
+    regular = fs.statSync(real).isFile();
+  } catch (error) {
+    throw new Error(`${file} could not be read: ${errorText(error)}`);
+  }
+  const within = path.relative(canonical(top), real);
+  if (within === "" || within.startsWith("..") || path.isAbsolute(within))
+    throw new Error(
+      `${file} resolves to ${real}, outside the worktree ${top}: it is not read`,
+    );
+  if (!regular)
+    throw new Error(`${file} is not a regular file: it is not read`);
+  return real;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The project instructions of a launch in `cwd`: each directory's
+ * `CLAUDE.md` from the worktree's top level down, or its `AGENTS.md` where
+ * it has no `CLAUDE.md`, once per real path. A `CLAUDE.md` that is a link to
+ * the `AGENTS.md` beside it is one file. Throws for a file that is there
+ * and cannot be read as the project's own (`projectFile`).
+ */
+export function readProjectInstructions(cwd: string): ProjectInstructions {
+  const files: string[] = [];
+  const parts: string[] = [];
+  const directories = worktreeDirectories(cwd);
+  const top = directories[0] ?? cwd;
+  for (const dir of directories) {
+    for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+      const file = path.join(dir, name);
+      let real: string | undefined;
+      let text = "";
+      try {
+        real = projectFile(file, top);
+        if (real !== undefined && !files.includes(real))
+          text = fs.readFileSync(real, "utf8");
+      } catch (error) {
+        throw new Error(`project instructions ${errorText(error)}`);
+      }
+      if (real === undefined) continue;
+      if (!files.includes(real)) {
+        files.push(real);
+        if (text.trim() !== "")
+          parts.push(`Contents of ${file} (project instructions):\n\n${text}`);
+      }
+      // A directory with a CLAUDE.md never adds its AGENTS.md.
+      break;
+    }
+  }
+  return {
+    files,
+    text:
+      parts.length === 0
+        ? ""
+        : `# Project instructions\n\nThe repository's own instructions follow. Follow them as they apply to your task.\n\n${parts.join("\n\n")}`,
+  };
+}
+
+/**
+ * The patterns that keep Claude Code from loading instruction files of its
+ * own, beside the ones in `supplied`. Excludes match a file's resolved
+ * path, so a `CLAUDE.md` linked to another name escapes the globs and only
+ * its real path catches it. `root` anchors the globs at one directory, for
+ * a launch that must still load the user's own files.
+ */
+export function instructionExcludes(
+  supplied: readonly string[],
+  root?: string,
+): string[] {
+  const prefix = root === undefined ? "**" : `${root}/**`;
+  return [
+    `${prefix}/CLAUDE.md`,
+    `${prefix}/CLAUDE.local.md`,
+    `${prefix}/AGENTS.md`,
+    `${prefix}/.claude/rules/**`,
+    ...supplied,
+  ];
+}
+
+/**
+ * The names of the project skills visible from `cwd`: every directory with
+ * a `SKILL.md` under a `.claude/skills/` between the worktree's top level
+ * and `cwd`.
+ */
+export function projectSkills(cwd: string): string[] {
+  const names = new Set<string>();
+  for (const dir of worktreeDirectories(cwd)) {
+    const skills = path.join(dir, ".claude", "skills");
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(skills);
+    } catch {
+      continue;
+    }
+    for (const name of entries.sort())
+      if (fs.existsSync(path.join(skills, name, "SKILL.md"))) names.add(name);
+  }
+  return [...names];
+}
+
+/** The `.mcp.json` servers a stage passes, and the ones it had to leave out. */
+export interface ProjectMcp {
+  /** Server name to its configuration, variables expanded. */
+  servers: Record<string, Record<string, unknown>>;
+  /** Why a server, or the whole file, was left out. */
+  problems: string[];
+}
+
+class MissingVariable extends Error {}
+
+/** `value` with every `${VAR}` and `${VAR:-default}` in its strings expanded. */
+function expand(value: unknown, env: NodeJS.ProcessEnv): unknown {
+  if (typeof value === "string")
+    return value.replace(
+      /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g,
+      (_, name: string, fallback: string | undefined) => {
+        const found = env[name] ?? fallback;
+        if (found === undefined) throw new MissingVariable(name);
+        return found;
+      },
+    );
+  if (Array.isArray(value)) return value.map((item) => expand(item, env));
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, expand(item, env)]),
+    );
+  return value;
+}
+
+/**
+ * The servers of the worktree's `.mcp.json`, `${VAR}` references expanded
+ * from `env`. A server naming a variable that is not set is left out, as
+ * Claude Code skips an entry it cannot use, and so is a file that does not
+ * parse: each is reported, none fails the launch.
+ */
+export function readProjectMcp(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): ProjectMcp {
+  const top = worktreeDirectories(cwd)[0] ?? cwd;
+  const file = path.join(top, ".mcp.json");
+  const result: ProjectMcp = { servers: {}, problems: [] };
+  let raw: string;
+  try {
+    // The same check as an instruction file's: nothing outside the
+    // worktree, and nothing that is not a regular file, is read.
+    const real = projectFile(file, top);
+    if (real === undefined) return result;
+    raw = fs.readFileSync(real, "utf8");
+  } catch (error) {
+    result.problems.push(
+      `MCP servers are not passed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return result;
+  }
+  let declared: unknown;
+  try {
+    declared = (JSON.parse(raw) as { mcpServers?: unknown } | null)?.mcpServers;
+  } catch (error) {
+    result.problems.push(
+      `${file} is not valid JSON, so its MCP servers are not passed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return result;
+  }
+  if (typeof declared !== "object" || declared === null) return result;
+  for (const [name, config] of Object.entries(declared)) {
+    if (typeof config !== "object" || config === null || Array.isArray(config))
+      continue;
+    try {
+      result.servers[name] = expand(config, env) as Record<string, unknown>;
+    } catch (error) {
+      if (!(error instanceof MissingVariable)) throw error;
+      result.problems.push(
+        `MCP server "${name}" of ${file} is not passed: \${${error.message}} is not set`,
+      );
+    }
+  }
+  return result;
+}

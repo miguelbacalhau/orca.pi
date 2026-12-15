@@ -145,6 +145,12 @@ export interface HostedProcess {
   readonly stdout: NodeJS.EventEmitter | null;
   /** Resolves after the process exited and its streams ended. Never rejects. */
   readonly closed: Promise<ProcessExit>;
+  /**
+   * Ends this process alone, as `stop` ends them all: TERM to its group,
+   * KILL five seconds later. For a harness whose own client decides when
+   * its process must go, as an SDK does once its graceful close ran out.
+   */
+  terminate(): void;
 }
 
 export interface HostSpawnOptions {
@@ -412,6 +418,7 @@ export function createProcessHost(options: HostOptions): OwnedHost {
       stdin: protocol,
       stdout: child.stdout,
       closed: entry.done,
+      terminate: () => terminate(entry),
     };
   }
 

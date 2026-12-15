@@ -318,7 +318,7 @@ describe("Orca commands and conversation tools", () => {
       ).toEqual(["config research fake/model", "config research fake/other"]);
       expect(
         (await complete("config default "))?.map((item) => item.label),
-      ).toEqual(["pi", "session", "fake/model", "fake/other"]);
+      ).toEqual(["pi", "claude", "session", "fake/model", "fake/other"]);
       // After a harness word come that harness's models, and no harness.
       expect(
         (await complete("config default pi "))?.map((item) => item.label),
@@ -430,7 +430,7 @@ describe("Orca commands and conversation tools", () => {
       expect(said()).toContain("research   pi · fake/other · off");
       for (const [args, message] of [
         ["bogus fake/model", 'config: unknown stage "bogus"'],
-        ["research", "config: needs a harness (pi), a model, or both"],
+        ["research", "config: needs a harness (pi, claude), a model, or both"],
         [
           "research nope/model",
           'config: research: unknown model "nope/model" on pi',

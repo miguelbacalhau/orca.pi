@@ -10,6 +10,7 @@ import {
   withExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { SessionRecord } from "../../../src/core/subagents/events.ts";
+import { createClaudeAdapter } from "../../../src/core/subagents/harness/claude.ts";
 import {
   injectedSystem,
   LaunchCancelled,
@@ -1406,6 +1407,125 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     expect(requests.every((request) => request.model === undefined)).toBe(true);
   });
 
+  it("reads an adapter's project instructions once, records their files and hands them to the launch", async () => {
+    const requests: HarnessRequest[] = [];
+    let reads = 0;
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      thinking: [],
+      projectInstructions(cwd) {
+        reads += 1;
+        return { files: [path.join(cwd, "AGENTS.md")], text: "the rules" };
+      },
+      async run(request) {
+        requests.push(request);
+        return { ok: true, output: "", exitCode: 0 };
+      },
+    };
+    const parentCwd = makeTempDir();
+    const handle = runSubagent(
+      {
+        definition: definition(),
+        opts: { prompt: "go", harness: "scripted" as never },
+        parentCwd,
+        logRoot: makeTempDir(),
+      },
+      { adapter },
+    );
+    await handle.wait();
+    expect(reads).toBe(1);
+    expect(requests[0]?.projectInstructions).toEqual({
+      files: [path.join(parentCwd, "AGENTS.md")],
+      text: "the rules",
+    });
+    expect(
+      readRecords(handle).find((record) => record.type === "session.input"),
+    ).toMatchObject({ instructionFiles: [path.join(parentCwd, "AGENTS.md")] });
+  });
+
+  it("fails the launch, as a result, when the project instructions cannot be read", async () => {
+    let ran = false;
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      thinking: [],
+      projectInstructions() {
+        throw new Error("project instructions /x/CLAUDE.md could not be read");
+      },
+      async run() {
+        ran = true;
+        return { ok: true, output: "", exitCode: 0 };
+      },
+    };
+    const result = await launchNow(adapter).wait();
+    expect(result).toMatchObject({
+      status: "failed",
+      errorMessage: "project instructions /x/CLAUDE.md could not be read",
+    });
+    expect(ran).toBe(false);
+  });
+
+  it("hands a claude launch's errors to the caller: an unavailable harness, then a harness error", async () => {
+    const bin = makeTempDir();
+    fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+    const cwd = makeTempDir();
+    const launchClaude = (adapter: HarnessAdapter) =>
+      runSubagent(
+        {
+          definition: definition(),
+          opts: { prompt: "go", harness: "claude", tools: ["read"] },
+          parentCwd: cwd,
+          logRoot: makeTempDir(),
+        },
+        { adapter },
+      );
+    const missing = createClaudeAdapter({
+      loadSdk: async () => {
+        throw new Error("Cannot find package '@anthropic-ai/claude-agent-sdk'");
+      },
+      version: async () => "2.1.347 (Claude Code)",
+      env: { PATH: bin },
+    });
+    const unavailable = launchClaude(missing);
+    expect(await unavailable.wait()).toMatchObject({
+      status: "failed",
+      errorMessage: expect.stringMatching(
+        /claude harness is unavailable: the Claude Agent SDK could not be imported/,
+      ),
+    });
+    expect(readRecords(unavailable)[0]).toMatchObject({
+      type: "session.start",
+      harness: "claude",
+    });
+
+    const failing = createClaudeAdapter({
+      loadSdk: async () => ({
+        query: ({ prompt }) => ({
+          async *[Symbol.asyncIterator]() {
+            await prompt[Symbol.asyncIterator]().next();
+            yield { type: "system", subtype: "init", tools: ["Read"] };
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: true,
+              result: "Invalid API key · Please run /login",
+              total_cost_usd: 0.01,
+            };
+          },
+          interrupt: async () => {},
+          initializationResult: async () => ({}),
+        }),
+      }),
+      version: async () => "2.1.347 (Claude Code)",
+      env: { PATH: bin },
+    });
+    const failed = launchClaude(failing);
+    expect(await failed.wait()).toMatchObject({
+      status: "failed",
+      errorMessage: "Invalid API key · Please run /login",
+    });
+    expect(fs.readFileSync(failed.sessionFile, "utf8")).not.toMatch(/cost/i);
+  });
+
   function launchNow(adapter: HarnessAdapter) {
     const parentCwd = makeTempDir();
     return runSubagent(
@@ -2417,4 +2537,183 @@ describe("a multi-turn session", () => {
     ).toThrow("runs no multi-turn session");
     expect(fs.readdirSync(logRoot)).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "runs a claude implementer's implement and fix turns as one hosted session that writes only in its target",
+    async () => {
+      const bin = makeTempDir();
+      fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", {
+        mode: 0o755,
+      });
+      // Two checkouts: the session's own, and the worktree the stage runs in.
+      const parentCwd = fs.realpathSync(makeTempDir());
+      const target = fs.realpathSync(makeTempDir());
+      for (const dir of [parentCwd, target])
+        fs.mkdirSync(path.join(dir, ".git"));
+      fs.writeFileSync(path.join(target, "AGENTS.md"), "target rules");
+      // What stands in for Claude Code: a real process on the launch's host,
+      // which writes the file each line of its input names, where it runs.
+      const writer = path.join(makeTempDir(), "writer.mjs");
+      fs.writeFileSync(
+        writer,
+        [
+          'import * as fs from "node:fs";',
+          'import * as readline from "node:readline";',
+          "const lines = readline.createInterface({ input: process.stdin });",
+          'lines.on("line", (name) => {',
+          '  fs.writeFileSync(name, "written");',
+          '  process.stdout.write(process.cwd() + "\\n");',
+          "});",
+        ].join("\n"),
+      );
+      type Piped = {
+        stdin: { write(text: string): void; end(): void };
+        stdout: NodeJS.EventEmitter;
+        once(event: "exit", listener: () => void): void;
+      };
+      const seen: { options?: Record<string, unknown>; ran: string[] } = {
+        ran: [],
+      };
+      const adapter = createClaudeAdapter({
+        loadSdk: async () => ({
+          query: ({ prompt, options }) => {
+            seen.options = options;
+            const start = options.spawnClaudeCodeProcess as (spawn: {
+              command: string;
+              args: string[];
+              cwd?: string;
+              env: NodeJS.ProcessEnv;
+              signal: AbortSignal;
+            }) => Piped;
+            const child = start({
+              command: process.execPath,
+              args: [writer],
+              cwd: options.cwd as string,
+              env: process.env,
+              signal: new AbortController().signal,
+            });
+            const left = new Promise<void>((resolve) => {
+              child.once("exit", () => resolve());
+            });
+            return {
+              async *[Symbol.asyncIterator]() {
+                let turn = 0;
+                for await (const message of prompt) {
+                  turn += 1;
+                  const text = (message as { message: { content: string } })
+                    .message.content;
+                  const wrote = new Promise<string>((resolve) => {
+                    child.stdout.once("data", (chunk) =>
+                      resolve(String(chunk).trim()),
+                    );
+                  });
+                  child.stdin.write(`turn-${turn}.txt\n`);
+                  seen.ran.push(await wrote);
+                  yield {
+                    type: "system",
+                    subtype: "init",
+                    model: "claude-opus-5-5",
+                    claude_code_version: "2.1.347",
+                    tools: [
+                      "Bash",
+                      "Edit",
+                      "Glob",
+                      "Grep",
+                      "Read",
+                      "Write",
+                      "StructuredOutput",
+                    ],
+                  };
+                  yield {
+                    type: "result",
+                    subtype: "success",
+                    is_error: false,
+                    result: `did: ${text}`,
+                    structured_output: {
+                      done: true,
+                      declines: turn === 2 ? ["F2"] : [],
+                    },
+                    modelUsage: {
+                      "claude-opus-5-5": {
+                        inputTokens: 10 * turn,
+                        outputTokens: 5 * turn,
+                      },
+                    },
+                  };
+                }
+                // The input ended: Claude Code leaves, and the stream with it.
+                child.stdin.end();
+                await left;
+              },
+              interrupt: async () => {},
+              initializationResult: async () => ({}),
+            };
+          },
+        }),
+        version: async () => "2.1.347 (Claude Code)",
+        env: { PATH: bin },
+        sdkLocation: () => undefined,
+      });
+      const session = openSubagentSession(
+        {
+          definition: definition(),
+          opts: {
+            harness: "claude",
+            cwd: target,
+            tools: ["read", "grep", "find", "bash", "edit", "write"],
+          },
+          parentCwd,
+          logRoot: makeTempDir(),
+          sessionId: "claude-session",
+          outputSchema: answerSchema,
+        },
+        { adapter },
+      );
+
+      const first = await session.send("implement the phase");
+      expect(first).toMatchObject({
+        status: "completed",
+        output: "did: implement the phase",
+        value: { done: true, declines: [] },
+      });
+      const second = await session.send("fix F1 and F2");
+      expect(second).toMatchObject({
+        status: "completed",
+        value: { done: true, declines: ["F2"] },
+      });
+      // The session's totals so far, never the turn's alone.
+      expect(second.usage).toMatchObject({ input: 20, output: 10 });
+      await session.close();
+      // One process took both turns, in the target and nowhere else.
+      expect(seen.ran).toEqual([target, target]);
+      expect(seen.options).toMatchObject({ cwd: target });
+      expect(fs.readdirSync(target).sort()).toEqual([
+        ".git",
+        "AGENTS.md",
+        "turn-1.txt",
+        "turn-2.txt",
+      ]);
+      expect(fs.readdirSync(parentCwd)).toEqual([".git"]);
+      // And one recording, with the target's instructions on its first input.
+      const records = readRecords(session);
+      expect(records.map((r) => r.type)).toEqual([
+        "session.start",
+        "session.input",
+        "session.init",
+        "session.input",
+        "session.end",
+      ]);
+      expect(records[0]).toMatchObject({ harness: "claude", cwd: target });
+      expect(records[1]).toMatchObject({
+        instructionFiles: [path.join(target, "AGENTS.md")],
+      });
+      expect(records[3]).not.toHaveProperty("instructionFiles");
+      expect(records.at(-1)).toMatchObject({
+        status: "completed",
+        exitCode: 0,
+        turns: 2,
+        tokens: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0 },
+      });
+    },
+  );
 });

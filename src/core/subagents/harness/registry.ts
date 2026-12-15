@@ -2,11 +2,13 @@
  * The harness registry. What is registered here is what exists: `Harness`,
  * and every list of harnesses offered anywhere, derive from this object.
  */
+import { claudeAdapter } from "./claude.ts";
 import { piAdapter } from "./pi.ts";
 import type { HarnessAdapter } from "./types.ts";
 
 const adapters = {
   pi: piAdapter,
+  claude: claudeAdapter,
 } satisfies Record<string, HarnessAdapter>;
 
 /** A registered harness's key. */

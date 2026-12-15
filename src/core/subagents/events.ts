@@ -208,6 +208,11 @@ export interface SessionInput {
   prompt: string;
   /** The instructions supplied on top of the harness's own. */
   instructions?: string;
+  /**
+   * The repository's instruction files the adapter supplied itself, by real
+   * path, where the harness was kept from loading its own.
+   */
+  instructionFiles?: readonly string[];
   /** The JSON Schema every answer must conform to. */
   schema?: unknown;
   cwd: string;

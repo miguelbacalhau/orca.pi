@@ -185,6 +185,24 @@ objective and are named `obj_*`. Where things live:
   a path; readers resolve it under the log root, count a repeated reference once, and leave the
   session's own recording out of an objective's agents. A pi child loads no discovered
   extension, so it never opens a recording of its own.
+- A harness is an adapter under `src/core/subagents/harness/`, registered in `registry.ts`:
+  `pi` and `claude`. Every process of a launch, a version probe included, starts on the
+  `ProcessHost` the runner hands the adapter, never through a spawn of the adapter's own; it
+  starts the absolute executable `findOnPath` returned, the one it checked. An adapter emits
+  only normalized events (`events.ts`), copying named fields, so no harness's price field
+  reaches a recording. It never inspects a login, selects credentials, or falls back to
+  another harness.
+- The Claude adapter (`claude.ts`, `claude-events.ts`, `claude-project.ts`) imports
+  `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`: it is an optional peer, pinned
+  as a dev dependency to the version that matches the supported `claude`. Bump the pin and the
+  peer range together; `CLAUDE_VERSION_FLOOR` moves only when an option the adapter uses
+  needs a newer `claude`. Tests drive it through an injected query
+  (`createClaudeAdapter`'s `loadSdk`) and never start a real `claude`. Its stages load the
+  repository's Claude setup and none of the user's, pass MCP servers to writing stages only,
+  and get their project instructions from Orca (`readProjectInstructions`), which the runner
+  reads once per launch and records on the first `session.input`. A project file is read
+  only through `projectFile`: a regular file that resolves inside the worktree. Never write
+  or read workspace trust in `~/.claude.json`.
 - Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
   directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
   there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,

@@ -1,0 +1,1446 @@
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type ClaudeSdk,
+  type ClaudeSpawnOptions,
+  claudeTools,
+  createClaudeAdapter,
+  missingPeers,
+  parseVersion,
+  thinkingOptions,
+  toolMismatch,
+} from "../../../../src/core/subagents/harness/claude.ts";
+import {
+  type HostedProcess,
+  type HostSpawnOptions,
+  LaunchCancelled,
+  type ProcessExit,
+} from "../../../../src/core/subagents/harness/host.ts";
+import type {
+  HarnessEvent,
+  HarnessLaunch,
+} from "../../../../src/core/subagents/harness/types.ts";
+
+const directories: string[] = [];
+afterEach(() => {
+  for (const dir of directories.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function temp(): string {
+  const dir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "orca-claude-")),
+  );
+  directories.push(dir);
+  return dir;
+}
+
+function write(file: string, text: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+/** A directory holding an executable `claude`, as `PATH`. */
+function binDir(): string {
+  const dir = temp();
+  write(path.join(dir, "claude"), "#!/bin/sh\n");
+  fs.chmodSync(path.join(dir, "claude"), 0o755);
+  return dir;
+}
+
+/** A worktree: a `.git` entry at its top, and whatever `files` adds. */
+function worktree(files: Record<string, string> = {}): string {
+  const dir = temp();
+  fs.mkdirSync(path.join(dir, ".git"));
+  for (const [name, text] of Object.entries(files))
+    write(path.join(dir, name), text);
+  return dir;
+}
+
+/** A `.mcp.json` variable reference. */
+const ref = (name: string): string => `\${${name}}`;
+
+/** Whether the adapter aborted the controller it handed the SDK. */
+function sdkAborted(options: Record<string, unknown> | undefined): boolean {
+  return (
+    (options?.abortController as AbortController | undefined)?.signal
+      .aborted === true
+  );
+}
+
+const READ = ["read", "grep", "find", "ls"];
+const WRITE = [...READ, "bash", "edit", "write"];
+
+const init = (tools: string[], extra: Record<string, unknown> = {}) => ({
+  type: "system",
+  subtype: "init",
+  model: "claude-haiku-5-5",
+  claude_code_version: "2.1.347",
+  tools,
+  ...extra,
+});
+
+const usage = (input: number, output: number) => ({
+  "claude-haiku-5-5": {
+    inputTokens: input,
+    outputTokens: output,
+    cacheReadInputTokens: 3,
+    cacheCreationInputTokens: 4,
+    costUSD: 0.5,
+  },
+});
+
+const success = (extra: Record<string, unknown> = {}) => ({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result: "done",
+  total_cost_usd: 1.25,
+  modelUsage: usage(10, 20),
+  ...extra,
+});
+
+/** An initialization that never answers, as when nothing ever started. */
+const never = new Promise<unknown>(() => {});
+
+interface Script {
+  /** The messages one turn yields, given its prompt and its number from 1. */
+  turn?(prompt: string, n: number): unknown[] | Promise<unknown[]>;
+  initialization?: unknown;
+  /** Have the query start a process through the adapter's spawn. */
+  spawn?: Partial<ClaudeSpawnOptions> | true;
+  /** The stream outlives its input, as a Claude Code that ignores EOF. */
+  ignoreEof?: boolean;
+  /** Thrown by the iterator after a turn that ended in a success result. */
+  throwAfterSuccess?: string;
+  /** The query keeps a failed spawn to itself, as an SDK might. */
+  swallowSpawnFailure?: boolean;
+  /** Thrown by the iterator after a turn whose last message is an error result. */
+  throwAfterErrorResult?: boolean;
+}
+
+/** A stand-in for the Agent SDK: one scripted streaming-input query. */
+function fakeSdk(script: Script = {}) {
+  const seen = {
+    queries: 0,
+    options: undefined as Record<string, unknown> | undefined,
+    prompts: [] as string[],
+    interrupts: 0,
+    inputEnded: false,
+    process: undefined as ReturnType<typeof Object> | undefined,
+    forwarded: new AbortController(),
+  };
+  const sdk: ClaudeSdk = {
+    query({ prompt, options }) {
+      seen.queries += 1;
+      seen.options = options;
+      const controller = options.abortController as AbortController;
+      const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () =>
+          reject(new Error("Operation aborted")),
+        );
+      });
+      aborted.catch(() => {});
+      if (script.spawn !== undefined) {
+        const start = options.spawnClaudeCodeProcess as (
+          spawn: ClaudeSpawnOptions,
+        ) => unknown;
+        const starting = script.swallowSpawnFailure
+          ? (spawn: ClaudeSpawnOptions) => {
+              try {
+                return start(spawn);
+              } catch {
+                return undefined;
+              }
+            }
+          : start;
+        seen.process = starting({
+          command: "/opt/claude",
+          args: ["--input-format", "stream-json"],
+          cwd: options.cwd as string,
+          env: { ANTHROPIC_API_KEY: "passed-through" },
+          signal: seen.forwarded.signal,
+          ...(script.spawn === true ? {} : script.spawn),
+        }) as object;
+      }
+      const iterator = prompt[Symbol.asyncIterator]();
+      async function* messages() {
+        for (let n = 1; ; n += 1) {
+          const next = await Promise.race([iterator.next(), aborted]);
+          if (next.done) {
+            seen.inputEnded = true;
+            // The real iterator ends only once the process has.
+            if (script.ignoreEof) await aborted;
+            return;
+          }
+          const text = (next.value as { message: { content: string } }).message
+            .content;
+          seen.prompts.push(text);
+          const out = await Promise.race([
+            Promise.resolve(script.turn?.(text, n) ?? [success()]),
+            aborted,
+          ]);
+          for (const message of out) yield message;
+          const last = out.at(-1) as { subtype?: string } | undefined;
+          if (script.throwAfterErrorResult && last?.subtype !== "success")
+            throw new Error("Claude Code returned an error result");
+          if (script.throwAfterSuccess && last?.subtype === "success")
+            throw new Error(script.throwAfterSuccess);
+        }
+      }
+      const stream = messages();
+      return {
+        [Symbol.asyncIterator]: () => stream,
+        interrupt: async () => {
+          seen.interrupts += 1;
+        },
+        initializationResult: () =>
+          Promise.resolve(
+            script.initialization ?? { mcp_servers_applied: true },
+          ),
+      };
+    },
+  };
+  return { sdk, seen };
+}
+
+/** A process host whose one child the test ends. */
+function fakeHost(cwd: string, refuse?: Error) {
+  const spawns: HostSpawnOptions[] = [];
+  let close: (exit: ProcessExit) => void = () => {};
+  const closed = new Promise<ProcessExit>((resolve) => {
+    close = resolve;
+  });
+  const terminate = vi.fn(() => close({ code: 143 }));
+  const child: HostedProcess = {
+    pid: 4242,
+    stdin: {
+      write: () => true,
+      end: () => {},
+      destroy: () => {},
+      on: () => {},
+    },
+    stdout: new EventEmitter(),
+    closed,
+    terminate,
+  };
+  return {
+    host: {
+      cwd,
+      spawn(options: HostSpawnOptions) {
+        if (refuse) throw refuse;
+        spawns.push(options);
+        return child;
+      },
+    },
+    spawns,
+    close,
+    terminate,
+  };
+}
+
+function harness(
+  script: Script = {},
+  overrides: {
+    version?: string;
+    loadSdk?: () => Promise<ClaudeSdk>;
+    env?: NodeJS.ProcessEnv;
+    sdkLocation?: () => string | undefined;
+    exitGraceMs?: number;
+  } = {},
+) {
+  const fake = fakeSdk(script);
+  const env = { PATH: binDir(), ...overrides.env };
+  const adapter = createClaudeAdapter({
+    loadSdk: overrides.loadSdk ?? (async () => fake.sdk),
+    version: async () => overrides.version ?? "2.1.347 (Claude Code)",
+    env,
+    // Where the peers are installed is each test's to say.
+    sdkLocation: overrides.sdkLocation ?? (() => undefined),
+    ...(overrides.exitGraceMs === undefined
+      ? {}
+      : { exitGraceMs: overrides.exitGraceMs }),
+  });
+  return { adapter, env, ...fake };
+}
+
+function context(cwd: string, host = fakeHost(cwd)) {
+  const events: HarnessEvent[] = [];
+  const abort = new AbortController();
+  return {
+    context: {
+      host: host.host,
+      signal: abort.signal,
+      emit: (event: HarnessEvent) => events.push(event),
+    },
+    events,
+    abort,
+    host,
+  };
+}
+
+function launchOf(
+  cwd: string,
+  overrides: Partial<HarnessLaunch> = {},
+): HarnessLaunch {
+  return {
+    systemPrompt: "Review the change.",
+    cwd,
+    tools: READ,
+    isolated: true,
+    approve: false,
+    ...overrides,
+  };
+}
+
+describe("the claude adapter's availability", () => {
+  it("is available with the executable at the floor or above and the SDK importable", async () => {
+    const { adapter, env } = harness({}, { version: "2.1.327 (Claude Code)" });
+    await expect(adapter.available(env)).resolves.toEqual({ ok: true });
+  });
+
+  it("reads an executable that is missing, too old, or says no version as unavailable, with the reason", async () => {
+    const { adapter } = harness();
+    await expect(adapter.available({ PATH: temp() })).resolves.toEqual({
+      ok: false,
+      reason: '"claude" is not on PATH',
+    });
+    const old = harness({}, { version: "2.1.326 (Claude Code)" });
+    await expect(old.adapter.available(old.env)).resolves.toEqual({
+      ok: false,
+      reason:
+        "Claude Code 2.1.326 is older than 2.1.327, the oldest this harness can drive",
+    });
+    const odd = harness({}, { version: "claude: command changed" });
+    const said = await odd.adapter.available(odd.env);
+    expect(said).toMatchObject({ ok: false });
+    expect(said.ok ? "" : said.reason).toContain("2.1.327");
+  });
+
+  it("reads a missing SDK or peer as unavailable, naming the package, its peers and the missing module", async () => {
+    const { adapter, env } = harness(
+      {},
+      {
+        loadSdk: async () => {
+          throw new Error(
+            "Cannot find package 'zod' imported from /x/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
+          );
+        },
+      },
+    );
+    const said = await adapter.available(env);
+    expect(said.ok).toBe(false);
+    const reason = said.ok ? "" : said.reason;
+    expect(reason).toContain("module zod was not found");
+    for (const name of [
+      "@anthropic-ai/claude-agent-sdk",
+      "zod",
+      "@anthropic-ai/sdk",
+      "@modelcontextprotocol/sdk",
+    ])
+      expect(reason).toContain(name);
+  });
+
+  it("reads each missing peer as unavailable, whatever the import loaded", async () => {
+    // An installed SDK, as its entry file, and the peers beside it. It sits
+    // two directories down, so a hoisted peer stays inside the temp one.
+    const install = (
+      peers: readonly string[],
+      hoisted: readonly string[] = [],
+    ) => {
+      const outer = temp();
+      const root = path.join(outer, "packages", "app");
+      const entry = path.join(
+        root,
+        "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs",
+      );
+      write(entry, "");
+      for (const peer of peers)
+        write(path.join(root, "node_modules", peer, "package.json"), "{}");
+      for (const peer of hoisted)
+        write(path.join(outer, "node_modules", peer, "package.json"), "{}");
+      return entry;
+    };
+    const peers = ["zod", "@anthropic-ai/sdk", "@modelcontextprotocol/sdk"];
+    expect(missingPeers(install(peers))).toEqual([]);
+    // A peer hoisted to a node_modules further up is found too.
+    expect(missingPeers(install(["zod"], peers.slice(1)))).toEqual([]);
+    for (const absent of peers) {
+      const entry = install(peers.filter((peer) => peer !== absent));
+      expect(missingPeers(entry)).toEqual([absent]);
+      // The import itself succeeds: the SDK does not load every peer.
+      const { adapter, env } = harness({}, { sdkLocation: () => entry });
+      const said = await adapter.available(env);
+      expect(said).toEqual({
+        ok: false,
+        reason: expect.stringContaining(
+          `the Claude Agent SDK's peer ${absent} is not installed`,
+        ),
+      });
+    }
+  });
+
+  it("checks and launches one absolute executable, whatever a relative PATH entry would mean in the worktree", async () => {
+    const bin = binDir();
+    const relative = path.relative(process.cwd(), bin);
+    // A worktree deep enough that the same relative entry, read from it,
+    // names another executable inside the temp directory.
+    const top = worktree();
+    const ups = relative.split(path.sep).filter((part) => part === "..").length;
+    const cwd = path.join(top, ...Array<string>(ups).fill("d"));
+    fs.mkdirSync(cwd, { recursive: true });
+    const decoy = path.resolve(cwd, relative, "claude");
+    expect(decoy.startsWith(top + path.sep)).toBe(true);
+    write(decoy, "#!/bin/sh\n");
+    fs.chmodSync(decoy, 0o755);
+    const probed: string[] = [];
+    const fake = fakeSdk();
+    const adapter = createClaudeAdapter({
+      loadSdk: async () => fake.sdk,
+      version: async (file) => {
+        probed.push(file);
+        return "2.1.347";
+      },
+      env: { PATH: relative },
+      sdkLocation: () => undefined,
+    });
+    const session = await adapter.launch?.(launchOf(cwd), context(cwd).context);
+    expect(probed).toEqual([path.join(bin, "claude")]);
+    expect(fake.seen.options?.pathToClaudeCodeExecutable).toBe(
+      path.join(bin, "claude"),
+    );
+    await session?.close();
+  });
+
+  it("fails a launch on an unavailable harness with the same reason, starting nothing", async () => {
+    const { adapter, seen } = harness({}, { version: "2.0.9" });
+    const cwd = worktree();
+    await expect(
+      adapter.launch?.(launchOf(cwd), context(cwd).context),
+    ).rejects.toThrow(
+      /unavailable: Claude Code 2\.0\.9 is older than 2\.1\.327/,
+    );
+    expect(seen.queries).toBe(0);
+  });
+
+  it("offers concrete models, a default among them, and every thinking level", () => {
+    const { adapter } = harness();
+    expect(adapter.models).toContain("claude-haiku-5-5");
+    expect(adapter.models).toContain(adapter.defaultModel);
+    expect(adapter.thinking).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+  });
+});
+
+describe("the claude adapter's launch options", () => {
+  it("gives a read stage the mapped tools, the repository's setup and none of the user's", async () => {
+    const cwd = worktree({
+      "CLAUDE.md": "Project rule one.",
+      ".mcp.json": JSON.stringify({ mcpServers: { db: { command: "db" } } }),
+      ".claude/settings.json": JSON.stringify({
+        permissions: { allow: ["mcp__db__*", "Bash"] },
+      }),
+    });
+    const { adapter, seen, env } = harness();
+    const schema = Type.Object({ ok: Type.Boolean() });
+    const session = await adapter.launch?.(
+      launchOf(cwd, { schema, model: "claude-haiku-5-5", thinking: "off" }),
+      context(cwd).context,
+    );
+    const options = seen.options ?? {};
+    expect(options).toMatchObject({
+      cwd,
+      pathToClaudeCodeExecutable: path.join(env.PATH, "claude"),
+      persistSession: false,
+      permissionMode: "dontAsk",
+      settingsDelivery: "initialize",
+      // find and ls are one tool; no Skill without a project skill.
+      tools: ["Read", "Grep", "Glob"],
+      allowedTools: ["Read", "Grep", "Glob"],
+      settingSources: ["project"],
+      strictMcpConfig: true,
+      skills: [],
+      model: "claude-haiku-5-5",
+      thinking: { type: "disabled" },
+      outputFormat: { type: "json_schema", schema },
+      settings: {
+        syncClaudeAiSkills: false,
+        syncClaudeAiPlugins: false,
+        autoMemoryEnabled: false,
+        claudeMdExcludes: [
+          "**/CLAUDE.md",
+          "**/CLAUDE.local.md",
+          "**/AGENTS.md",
+          "**/.claude/rules/**",
+          path.join(cwd, "CLAUDE.md"),
+        ],
+      },
+    });
+    // A read stage passes no server, whatever the project's settings allow.
+    expect(options).not.toHaveProperty("mcpServers");
+    // The environment is the SDK's to hand over: credentials pass through.
+    expect(options).not.toHaveProperty("env");
+    expect(options).not.toHaveProperty("effort");
+    expect(options.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: expect.stringMatching(
+        /^Review the change\.\n\n# Project instructions[\s\S]*Project rule one\.$/,
+      ),
+    });
+    await session?.close();
+  });
+
+  it("gives a write stage the .mcp.json servers, allowed by name, and the project's skills", async () => {
+    const cwd = worktree({
+      ".mcp.json": JSON.stringify({
+        mcpServers: {
+          "my db": {
+            command: "db",
+            env: { TOKEN: ref("DB_TOKEN"), MODE: ref("DB_MODE:-fast") },
+          },
+          lost: { command: "x", args: [ref("NOT_SET")] },
+        },
+      }),
+      ".claude/skills/release/SKILL.md": "---\nname: release\n---\n",
+      ".claude/skills/notes.txt": "not a skill",
+    });
+    const { adapter, seen } = harness({}, { env: { DB_TOKEN: "s3" } });
+    const { context: ctx, events } = context(cwd);
+    const session = await adapter.launch?.(
+      launchOf(cwd, { tools: WRITE }),
+      ctx,
+    );
+    expect(seen.options).toMatchObject({
+      tools: ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "Skill"],
+      // Skill needs no allow rule; the server is allowed as a whole.
+      allowedTools: [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Edit",
+        "Write",
+        "mcp__my_db",
+      ],
+      strictMcpConfig: true,
+      skills: ["release"],
+      mcpServers: {
+        "my db": { command: "db", env: { TOKEN: "s3", MODE: "fast" } },
+      },
+    });
+    // A server naming an unset variable is left out, and said so.
+    expect(events).toEqual([
+      {
+        type: "notice",
+        level: "error",
+        lines: [expect.stringContaining('MCP server "lost"')],
+      },
+    ]);
+    await session?.close();
+  });
+
+  it("fails the launch when Claude Code did not take the servers a stage passed", async () => {
+    const cwd = worktree({
+      ".mcp.json": JSON.stringify({ mcpServers: { db: { command: "db" } } }),
+    });
+    const { adapter } = harness({
+      initialization: { mcp_servers_applied: false },
+    });
+    await expect(
+      adapter.launch?.(launchOf(cwd, { tools: WRITE }), context(cwd).context),
+    ).rejects.toThrow(/did not take the stage's MCP servers \(db\)/);
+    // A read stage passed none, so there is nothing to have applied.
+    const read = harness({ initialization: {} });
+    const session = await read.adapter.launch?.(
+      launchOf(cwd),
+      context(cwd).context,
+    );
+    await session?.close();
+  });
+
+  it("loads the user's setup too when the launch is not isolated, still excluding the worktree's instructions", async () => {
+    const cwd = worktree({ "AGENTS.md": "Rule." });
+    const { adapter, seen } = harness();
+    const session = await adapter.launch?.(
+      launchOf(cwd, { isolated: false, systemPrompt: "" }),
+      context(cwd).context,
+    );
+    const options = seen.options ?? {};
+    expect(options).toMatchObject({
+      settingSources: ["user", "project", "local"],
+      strictMcpConfig: true,
+      tools: ["Read", "Grep", "Glob", "Skill"],
+      settings: {
+        claudeMdExcludes: [
+          `${cwd}/**/CLAUDE.md`,
+          `${cwd}/**/CLAUDE.local.md`,
+          `${cwd}/**/AGENTS.md`,
+          `${cwd}/**/.claude/rules/**`,
+          path.join(cwd, "AGENTS.md"),
+        ],
+      },
+    });
+    expect(options).not.toHaveProperty("skills");
+    expect(options.settings).not.toHaveProperty("autoMemoryEnabled");
+    await session?.close();
+  });
+
+  it("refuses what it cannot run exactly: no tool list, an unknown grant, a schema too large for one argument", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness();
+    const { context: ctx } = context(cwd);
+    const { tools: _tools, ...unrestricted } = launchOf(cwd);
+    await expect(adapter.launch?.(unrestricted, ctx)).rejects.toThrow(
+      /explicit list of tool grants/,
+    );
+    await expect(
+      adapter.launch?.(launchOf(cwd, { tools: ["read", "browse"] }), ctx),
+    ).rejects.toThrow(/no tool for the grant "browse"/);
+    const huge = Type.Object({
+      note: Type.String({ description: "x".repeat(128 * 1024) }),
+    });
+    await expect(
+      adapter.launch?.(launchOf(cwd, { schema: huge }), ctx),
+    ).rejects.toThrow(/under 128 KiB/);
+    expect(seen.queries).toBe(0);
+  });
+
+  it("maps grants and thinking levels", () => {
+    expect(claudeTools(["read", "ls", "find", "read"])).toEqual([
+      "Read",
+      "Glob",
+    ]);
+    expect(thinkingOptions(undefined)).toEqual({});
+    expect(thinkingOptions("off")).toEqual({ thinking: { type: "disabled" } });
+    expect(thinkingOptions("minimal")).toEqual({ effort: "low" });
+    expect(thinkingOptions("low")).toEqual({ effort: "low" });
+    expect(thinkingOptions("xhigh")).toEqual({ effort: "xhigh" });
+    expect(parseVersion("2.1.347 (Claude Code)")).toEqual([2, 1, 347]);
+  });
+});
+
+describe("the tools Claude Code reports", () => {
+  const expected = {
+    granted: ["Read", "Grep", "Glob"],
+    skill: false,
+    structured: true,
+    servers: [] as string[],
+    open: false,
+  };
+
+  it("must be the stage's grants and nothing else", () => {
+    expect(
+      toolMismatch(["Glob", "Grep", "Read", "StructuredOutput"], expected),
+    ).toBeUndefined();
+    expect(toolMismatch(["Glob", "Grep", "Read", "Bash"], expected)).toMatch(
+      /not granted Bash/,
+    );
+    // A native build can omit Grep and Glob; nothing stands in for them.
+    expect(toolMismatch(["Read"], expected)).toMatch(/missing Grep, Glob/);
+    expect(toolMismatch(["Glob", "Grep", "Read", "Skill"], expected)).toMatch(
+      /not granted Skill/,
+    );
+    expect(
+      toolMismatch(["Glob", "Grep", "Read", "mcp__db__query"], expected),
+    ).toMatch(/not granted mcp__db__query/);
+    expect(
+      toolMismatch(["Glob", "Grep", "Read", "Skill", "mcp__db__query"], {
+        ...expected,
+        skill: true,
+        servers: ["db"],
+      }),
+    ).toBeUndefined();
+    expect(
+      toolMismatch(["Glob", "Grep", "Read", "mcp__other__x"], {
+        ...expected,
+        servers: ["db"],
+      }),
+    ).toMatch(/not granted mcp__other__x/);
+  });
+
+  it("holds a launch that loads the user's setup to its grants all the same", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => [
+        init(["Glob", "Grep", "Read", "Skill", "Bash", "mcp__mine__x"]),
+      ],
+    });
+    const session = await adapter.launch?.(
+      launchOf(cwd, { isolated: false }),
+      context(cwd).context,
+    );
+    await expect(session?.send("review")).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/not granted Bash, mcp__mine__x/),
+    });
+    await session?.exited;
+  });
+
+  it("fails the turn of a read stage that was given Bash or an MCP tool, and ends the session", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({
+      turn: () => [init(["Glob", "Grep", "Read", "Bash", "mcp__db__q"])],
+    });
+    const session = await adapter.launch?.(launchOf(cwd), context(cwd).context);
+    const outcome = await session?.send("review");
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/not granted Bash, mcp__db__q/),
+    });
+    expect(sdkAborted(seen.options)).toBe(true);
+    // No later turn can paper over it.
+    await expect(session?.send("again")).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/not granted Bash/),
+    });
+    await session?.exited;
+  });
+});
+
+describe("a claude turn", () => {
+  it("answers with the result's text and structured output, and the session's token totals", async () => {
+    const cwd = worktree();
+    const schema = Type.Object({ ok: Type.Boolean() });
+    const { adapter } = harness({
+      turn: () => [
+        init(["Glob", "Grep", "Read", "StructuredOutput"]),
+        success({
+          result: '{"ok":true}',
+          structured_output: { ok: true },
+          modelUsage: {
+            ...usage(10, 20),
+            "claude-opus-5-5": {
+              inputTokens: 1,
+              outputTokens: 2,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+              costUSD: 9,
+            },
+          },
+          // Per turn and without side calls: never the totals.
+          usage: { input_tokens: 999, output_tokens: 999 },
+        }),
+      ],
+    });
+    const { context: ctx, events } = context(cwd);
+    const outcome = await adapter.run(
+      { ...launchOf(cwd, { schema }), prompt: "go" },
+      ctx,
+    );
+    expect(outcome).toEqual({
+      ok: true,
+      output: '{"ok":true}',
+      exitCode: null,
+      tokens: { input: 11, output: 22, cacheRead: 3, cacheWrite: 4 },
+      structured: { value: { ok: true } },
+    });
+    // Nothing a harness says of money reaches an event.
+    expect(JSON.stringify(events)).not.toMatch(/cost/i);
+    expect(events).toContainEqual({
+      type: "session.init",
+      executable: expect.stringMatching(/claude$/),
+      model: "claude-haiku-5-5",
+      version: "2.1.347",
+      capabilities: ["Glob", "Grep", "Read", "StructuredOutput"],
+    });
+  });
+
+  it("reports a schema request that ended without structured output", async () => {
+    const cwd = worktree();
+    const { adapter } = harness();
+    const outcome = await adapter.run(
+      { ...launchOf(cwd, { schema: Type.Object({}) }), prompt: "go" },
+      context(cwd).context,
+    );
+    expect(outcome.structured).toEqual({
+      error: "Claude Code returned no structured output",
+    });
+  });
+
+  it("settles on an error result, the iterator's throw after it being part of it", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      throwAfterErrorResult: true,
+      turn: () => [
+        {
+          type: "result",
+          subtype: "error_max_structured_output_retries",
+          is_error: true,
+          errors: [
+            "Failed to provide valid structured output after 5 attempts",
+          ],
+          modelUsage: usage(7, 8),
+        },
+      ],
+    });
+    const outcome = await adapter.run(
+      { ...launchOf(cwd, { schema: Type.Object({}) }), prompt: "go" },
+      context(cwd).context,
+    );
+    expect(outcome).toEqual({
+      ok: false,
+      output: "",
+      exitCode: null,
+      error:
+        "Claude Code ended the turn with error_max_structured_output_retries: Failed to provide valid structured output after 5 attempts",
+      tokens: { input: 7, output: 8, cacheRead: 3, cacheWrite: 4 },
+    });
+  });
+
+  it("fails a run whose answer was fine when the stream then fails or Claude Code exits unsuccessfully", async () => {
+    const cwd = worktree();
+    const schema = Type.Object({ ok: Type.Boolean() });
+    const answered = () => [
+      init(["Glob", "Grep", "Read", "StructuredOutput"]),
+      success({ structured_output: { ok: true } }),
+    ];
+    // A transport failure after the result, then exit 1.
+    const broken = harness({
+      spawn: true,
+      turn: answered,
+      throwAfterSuccess: "Claude Code process exited with code 1",
+    });
+    const first = context(cwd);
+    const failing = broken.adapter.run(
+      { ...launchOf(cwd, { schema }), prompt: "go" },
+      first.context,
+    );
+    await vi.waitFor(() => expect(broken.seen.prompts).toEqual(["go"]));
+    first.host.close({ code: 1 });
+    await expect(failing).resolves.toMatchObject({
+      ok: false,
+      exitCode: 1,
+      error: "Claude Code process exited with code 1",
+    });
+
+    // No throw, only an unsuccessful exit: not ok, the runner says how.
+    const exiting = harness({ spawn: true, turn: answered });
+    const second = context(cwd);
+    const leaving = exiting.adapter.run(
+      { ...launchOf(cwd, { schema }), prompt: "go" },
+      second.context,
+    );
+    await vi.waitFor(() => expect(exiting.seen.inputEnded).toBe(true));
+    second.host.close({ code: 2 });
+    const left = await leaving;
+    expect(left).toMatchObject({ ok: false, exitCode: 2 });
+    expect(left).not.toHaveProperty("error");
+
+    // The documented sequence keeps the result's own error: an error
+    // result, the iterator's throw, a non-zero exit.
+    const refused = harness({
+      spawn: true,
+      throwAfterErrorResult: true,
+      turn: () => [
+        {
+          type: "result",
+          subtype: "error_max_structured_output_retries",
+          is_error: true,
+          errors: ["five rejected calls"],
+        },
+      ],
+    });
+    const third = context(cwd);
+    const refusing = refused.adapter.run(
+      { ...launchOf(cwd, { schema }), prompt: "go" },
+      third.context,
+    );
+    await vi.waitFor(() => expect(refused.seen.prompts).toEqual(["go"]));
+    third.host.close({ code: 1 });
+    await expect(refusing).resolves.toMatchObject({
+      ok: false,
+      exitCode: 1,
+      error:
+        "Claude Code ended the turn with error_max_structured_output_retries: five rejected calls",
+    });
+  });
+
+  it("ends a Claude Code that answered and then ignores its closed input, instead of waiting for it", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness(
+      { spawn: true, ignoreEof: true },
+      { exitGraceMs: 20 },
+    );
+    const { context: ctx, host } = context(cwd);
+    const outcome = await adapter.run({ ...launchOf(cwd), prompt: "go" }, ctx);
+    expect(seen.inputEnded).toBe(true);
+    expect(host.terminate).toHaveBeenCalledTimes(1);
+    // The answer came, but the process had to be ended.
+    expect(outcome).toMatchObject({ ok: false, output: "done", exitCode: 143 });
+  });
+
+  it("streams each block as its own live reply, and reports every completed message once", async () => {
+    const cwd = worktree();
+    const stream = (event: Record<string, unknown>) => ({
+      type: "stream_event",
+      parent_tool_use_id: null,
+      event,
+    });
+    const block = (content: unknown) => ({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: { id: "msg_s", model: "claude-haiku-5-5", content: [content] },
+    });
+    const { adapter } = harness({
+      turn: () => [
+        init(["Glob", "Grep", "Read"]),
+        stream({ type: "message_start" }),
+        // Thinking with nothing shown: never opened, never closed.
+        stream({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "thinking", thinking: "" },
+        }),
+        stream({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "signature_delta", signature: "s" },
+        }),
+        block({ type: "thinking", thinking: "", signature: "s" }),
+        stream({
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "text", text: "" },
+        }),
+        stream({
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "Look" },
+        }),
+        stream({
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "ing." },
+        }),
+        block({ type: "text", text: "Looking." }),
+        stream({ type: "content_block_stop", index: 1 }),
+        stream({
+          type: "content_block_start",
+          index: 2,
+          content_block: {
+            type: "tool_use",
+            id: "t9",
+            name: "Read",
+            input: {},
+          },
+        }),
+        stream({
+          type: "content_block_delta",
+          index: 2,
+          delta: { type: "input_json_delta", partial_json: '{"file_path": "a' },
+        }),
+        block({
+          type: "tool_use",
+          id: "t9",
+          name: "Read",
+          input: { file_path: "a.ts" },
+        }),
+        // A subagent's stream is not this reply's.
+        {
+          type: "stream_event",
+          parent_tool_use_id: "t9",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          },
+        },
+        success(),
+      ],
+    });
+    const { context: ctx, events } = context(cwd);
+    await adapter.run({ ...launchOf(cwd), prompt: "go" }, ctx);
+    expect(events.slice(1).map((event) => event.type)).toEqual([
+      "message.start",
+      "message.delta",
+      "message",
+      "message.start",
+      "message.delta",
+      "message",
+      "tool.start",
+    ]);
+    expect(events[1]).toEqual({
+      type: "message.start",
+      content: [{ type: "text", text: "Look" }],
+    });
+    expect(events[2]).toEqual({
+      type: "message.delta",
+      index: 0,
+      block: { type: "text", text: "Looking." },
+    });
+    expect(events[4]).toEqual({
+      type: "message.start",
+      content: [{ type: "toolCall", id: "t9", name: "Read", arguments: {} }],
+    });
+    expect(events[5]).toMatchObject({
+      block: { type: "toolCall", arguments: { file_path: "a" } },
+    });
+    // What a recording keeps: each completed block, once.
+    expect(events.filter((event) => event.type === "message")).toEqual([
+      expect.objectContaining({
+        content: [{ type: "text", text: "Looking." }],
+      }),
+      expect.objectContaining({
+        content: [
+          {
+            type: "toolCall",
+            id: "t9",
+            name: "Read",
+            arguments: { file_path: "a.ts" },
+          },
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a success result that is an error, such as a failed login, as the harness's error", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => [
+        success({
+          is_error: true,
+          result: "Invalid API key · Please run /login",
+          modelUsage: {},
+        }),
+      ],
+    });
+    const outcome = await adapter.run(
+      { ...launchOf(cwd), prompt: "go" },
+      context(cwd).context,
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: "Invalid API key · Please run /login",
+    });
+    expect(outcome).not.toHaveProperty("tokens");
+  });
+
+  it("fails a turn whose stream ended without a result, with what the SDK threw", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      turn: () => {
+        throw new Error("Claude Code process exited with code 1");
+      },
+    });
+    const outcome = await adapter.run(
+      { ...launchOf(cwd), prompt: "go" },
+      context(cwd).context,
+    );
+    expect(outcome).toEqual({
+      ok: false,
+      output: "",
+      exitCode: null,
+      error: "Claude Code process exited with code 1",
+    });
+  });
+
+  it("normalizes replies, tool calls and results, and a compaction, counting a reply's tokens once", async () => {
+    const cwd = worktree();
+    const reply = (content: unknown[]) => ({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg_1",
+        model: "claude-haiku-5-5",
+        stop_reason: null,
+        content,
+        usage: {
+          input_tokens: 2,
+          output_tokens: 5,
+          cache_read_input_tokens: 7,
+          cache_creation_input_tokens: 11,
+        },
+      },
+    });
+    const { adapter } = harness({
+      turn: () => [
+        init(["Glob", "Grep", "Read"]),
+        init(["Glob", "Grep", "Read"]),
+        reply([{ type: "thinking", thinking: "", signature: "s" }]),
+        reply([{ type: "text", text: "Looking." }]),
+        reply([
+          {
+            type: "tool_use",
+            id: "t1",
+            name: "Read",
+            input: { file_path: "a" },
+          },
+        ]),
+        {
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "t1",
+                content: [{ type: "text", text: "contents" }],
+                is_error: false,
+              },
+            ],
+          },
+        },
+        {
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: {
+            trigger: "auto",
+            pre_tokens: 900,
+            post_tokens: 100,
+          },
+        },
+        success(),
+      ],
+    });
+    const { context: ctx, events } = context(cwd);
+    await adapter.run({ ...launchOf(cwd), prompt: "go" }, ctx);
+    expect(events).toEqual([
+      expect.objectContaining({ type: "session.init" }),
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "Looking." }],
+        stopReason: "stop",
+        model: "claude-haiku-5-5",
+        tokens: { input: 2, output: 5, cacheRead: 7, cacheWrite: 11 },
+      },
+      {
+        type: "message",
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id: "t1",
+            name: "Read",
+            arguments: { file_path: "a" },
+          },
+        ],
+        stopReason: "toolUse",
+        model: "claude-haiku-5-5",
+      },
+      {
+        type: "tool.start",
+        callId: "t1",
+        name: "Read",
+        args: { file_path: "a" },
+      },
+      {
+        type: "tool.result",
+        callId: "t1",
+        name: "Read",
+        content: [{ type: "text", text: "contents" }],
+        isError: false,
+      },
+      {
+        type: "notice",
+        level: "info",
+        lines: ["context compacted (auto): 900 → 100 tokens"],
+        compaction: { trigger: "auto", tokensBefore: 900, tokensAfter: 100 },
+      },
+    ]);
+  });
+});
+
+describe("a claude session", () => {
+  it("runs every turn on one query, each answered by its own result, with cumulative totals", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({
+      turn: (prompt, n) => [
+        init(["Glob", "Grep", "Read"]),
+        success({
+          result: `answer to ${prompt}`,
+          modelUsage: usage(10 * n, 20 * n),
+        }),
+      ],
+    });
+    const { context: ctx, events } = context(cwd);
+    const session = await adapter.launch?.(launchOf(cwd), ctx);
+    if (!session) throw new Error("no session");
+    const one = await session.send("implement");
+    const two = await session.send("fix F1");
+    expect(one).toMatchObject({
+      ok: true,
+      output: "answer to implement",
+      tokens: { input: 10, output: 20 },
+    });
+    // The second result's totals include the first: never added to it.
+    expect(two).toMatchObject({
+      ok: true,
+      output: "answer to fix F1",
+      tokens: { input: 20, output: 40 },
+    });
+    expect(seen.queries).toBe(1);
+    expect(seen.prompts).toEqual(["implement", "fix F1"]);
+    // Every turn opens with an init; the session reports one.
+    expect(
+      events.filter((event) => event.type === "session.init"),
+    ).toHaveLength(1);
+    // The input stays open until the session is closed.
+    expect(seen.inputEnded).toBe(false);
+    await session.close();
+    expect(seen.inputEnded).toBe(true);
+    await expect(session.exited).resolves.toEqual({ exitCode: null });
+    await expect(session.send("late")).resolves.toMatchObject({ ok: false });
+  });
+
+  it("refuses a turn while another runs", async () => {
+    const cwd = worktree();
+    let release: (messages: unknown[]) => void = () => {};
+    const { adapter, seen } = harness({
+      turn: () =>
+        new Promise<unknown[]>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const session = await adapter.launch?.(launchOf(cwd), context(cwd).context);
+    if (!session) throw new Error("no session");
+    const running = session.send("one");
+    await expect(session.send("two")).rejects.toThrow(/already running/);
+    await vi.waitFor(() => expect(seen.prompts).toEqual(["one"]));
+    release([success()]);
+    await expect(running).resolves.toMatchObject({ ok: true });
+    await session.close();
+  });
+
+  it("interrupts the running turn and aborts the SDK when the owner cancels", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({ turn: () => new Promise(() => {}) });
+    const { context: ctx, abort } = context(cwd);
+    const session = await adapter.launch?.(launchOf(cwd), ctx);
+    if (!session) throw new Error("no session");
+    const running = session.send("long");
+    await vi.waitFor(() => expect(seen.prompts).toEqual(["long"]));
+    abort.abort();
+    await expect(running).resolves.toMatchObject({
+      ok: false,
+      error: "Operation aborted",
+    });
+    expect(seen.interrupts).toBe(1);
+    expect(sdkAborted(seen.options)).toBe(true);
+    await session.exited;
+  });
+
+  it("starts nothing when the launch was cancelled during the SDK's import", async () => {
+    const cwd = worktree();
+    const { context: ctx, abort } = context(cwd);
+    const fake = fakeSdk();
+    const adapter = createClaudeAdapter({
+      loadSdk: async () => {
+        abort.abort();
+        return fake.sdk;
+      },
+      version: async () => "2.1.347",
+      env: { PATH: binDir() },
+    });
+    await expect(adapter.launch?.(launchOf(cwd), ctx)).rejects.toThrow(
+      LaunchCancelled,
+    );
+    expect(fake.seen.queries).toBe(0);
+  });
+});
+
+describe("a claude launch that never initializes", () => {
+  it("fails with the host's refusal even when the SDK keeps it to itself", async () => {
+    const cwd = worktree();
+    const { adapter } = harness({
+      spawn: true,
+      swallowSpawnFailure: true,
+      initialization: never,
+    });
+    const host = fakeHost(cwd, new LaunchCancelled());
+    await expect(
+      adapter.launch?.(launchOf(cwd), context(cwd, host).context),
+    ).rejects.toThrow(LaunchCancelled);
+  });
+
+  it("is cancelled by the owner, and fails when the process dies first", async () => {
+    const cwd = worktree();
+    const waiting = harness({ initialization: never });
+    const cancelled = context(cwd);
+    const launching = waiting.adapter.launch?.(
+      launchOf(cwd),
+      cancelled.context,
+    );
+    await vi.waitFor(() => expect(waiting.seen.queries).toBe(1));
+    cancelled.abort.abort();
+    await expect(launching).rejects.toThrow(LaunchCancelled);
+
+    const dying = harness({ spawn: true, initialization: never });
+    const died = context(cwd);
+    const failing = dying.adapter.launch?.(launchOf(cwd), died.context);
+    await vi.waitFor(() => expect(died.host.spawns).toHaveLength(1));
+    died.host.close({ code: 1 });
+    await expect(failing).rejects.toThrow(
+      "Claude Code exited with status 1 before it initialized",
+    );
+  });
+});
+
+describe("the launch's version probe", () => {
+  /** A host whose every child the test answers and ends itself. */
+  function probingHost(cwd: string) {
+    const children: Array<{
+      options: HostSpawnOptions;
+      stdout: EventEmitter;
+      close(exit: ProcessExit): void;
+      terminate(): void;
+    }> = [];
+    return {
+      children,
+      host: {
+        cwd,
+        spawn(options: HostSpawnOptions): HostedProcess {
+          let close: (exit: ProcessExit) => void = () => {};
+          const closed = new Promise<ProcessExit>((resolve) => {
+            close = resolve;
+          });
+          const stdout = new EventEmitter();
+          const terminate = () => close({ code: 143 });
+          children.push({ options, stdout, close, terminate });
+          return { pid: 7, stdin: null, stdout, closed, terminate };
+        },
+      },
+    };
+  }
+
+  function probing(cwd: string) {
+    const fake = fakeSdk();
+    const bin = binDir();
+    const adapter = createClaudeAdapter({
+      loadSdk: async () => fake.sdk,
+      env: { PATH: bin },
+      sdkLocation: () => undefined,
+    });
+    const host = probingHost(cwd);
+    const abort = new AbortController();
+    const launching = adapter.launch?.(launchOf(cwd), {
+      host: host.host,
+      signal: abort.signal,
+      emit: () => {},
+    });
+    return { fake, bin, host, abort, launching };
+  }
+
+  it("runs on the launch's host, and its answer decides the launch", async () => {
+    const cwd = worktree();
+    const { fake, bin, host, launching } = probing(cwd);
+    await vi.waitFor(() => expect(host.children).toHaveLength(1));
+    expect(host.children[0]?.options).toEqual({
+      command: path.join(bin, "claude"),
+      args: ["--version"],
+    });
+    host.children[0]?.stdout.emit(
+      "data",
+      Buffer.from("2.1.200 (Claude Code)\n"),
+    );
+    host.children[0]?.close({ code: 0 });
+    await expect(launching).rejects.toThrow(/Claude Code 2\.1\.200 is older/);
+    expect(fake.seen.queries).toBe(0);
+  });
+
+  it("is ended with the launch when the owner cancels during it", async () => {
+    const cwd = worktree();
+    const { fake, host, abort, launching } = probing(cwd);
+    await vi.waitFor(() => expect(host.children).toHaveLength(1));
+    abort.abort();
+    await expect(launching).rejects.toThrow(LaunchCancelled);
+    expect(fake.seen.queries).toBe(0);
+  });
+
+  it("fails the launch when the executable will not say its version", async () => {
+    const cwd = worktree();
+    const { host, launching } = probing(cwd);
+    await vi.waitFor(() => expect(host.children).toHaveLength(1));
+    host.children[0]?.close({ code: 3 });
+    await expect(launching).rejects.toThrow(
+      /"claude --version" failed: it exited with status 3/,
+    );
+  });
+});
+
+describe("Claude Code's process", () => {
+  it("starts on the host's duplex gate with the SDK's command, cwd and environment", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({ spawn: true });
+    const { context: ctx, host } = context(cwd);
+    const session = await adapter.launch?.(launchOf(cwd), ctx);
+    if (!session) throw new Error("no session");
+    expect(host.spawns).toEqual([
+      {
+        command: "/opt/claude",
+        args: ["--input-format", "stream-json"],
+        cwd,
+        env: { ANTHROPIC_API_KEY: "passed-through" },
+        duplex: true,
+      },
+    ]);
+    const child = seen.process as {
+      exitCode: number | null;
+      killed: boolean;
+      once(event: string, listener: (code: number | null) => void): void;
+    };
+    const exit = new Promise<number | null>((resolve) =>
+      child.once("exit", resolve),
+    );
+    expect(child.exitCode).toBeNull();
+    // The session's exit is the process's, however the stream ended.
+    const closing = session.close();
+    host.close({ code: 0 });
+    await closing;
+    await expect(session.exited).resolves.toEqual({ exitCode: 0 });
+    await expect(exit).resolves.toBe(0);
+    expect(child.exitCode).toBe(0);
+    expect(host.terminate).not.toHaveBeenCalled();
+  });
+
+  it("ends the group when the SDK's forwarded signal fires, and when the SDK kills", async () => {
+    for (const how of ["signal", "kill"] as const) {
+      const cwd = worktree();
+      const { adapter, seen } = harness({ spawn: true });
+      const { context: ctx, host } = context(cwd);
+      const session = await adapter.launch?.(launchOf(cwd), ctx);
+      const child = seen.process as {
+        killed: boolean;
+        kill(signal: string): boolean;
+      };
+      if (how === "signal") seen.forwarded.abort();
+      else expect(child.kill("SIGTERM")).toBe(true);
+      expect(host.terminate).toHaveBeenCalledTimes(1);
+      expect(child.killed).toBe(true);
+      // Gone already: a second kill has nothing to signal.
+      await session?.close();
+      expect(child.kill("SIGKILL")).toBe(false);
+      await expect(session?.exited).resolves.toEqual({ exitCode: 143 });
+    }
+  });
+
+  it("fails the launch with the host's own refusal, and when the SDK names no cwd", async () => {
+    const cwd = worktree();
+    const refused = harness({ spawn: true });
+    const host = fakeHost(cwd, new LaunchCancelled());
+    const fakeQueryThrows = refused.adapter.launch?.(
+      launchOf(cwd),
+      context(cwd, host).context,
+    );
+    await expect(fakeQueryThrows).rejects.toThrow(LaunchCancelled);
+
+    const noCwd = harness({ spawn: { cwd: undefined } });
+    const plain = context(cwd);
+    await expect(
+      noCwd.adapter.launch?.(launchOf(cwd), plain.context),
+    ).rejects.toThrow(/named no cwd/);
+    expect(plain.host.spawns).toEqual([]);
+  });
+});

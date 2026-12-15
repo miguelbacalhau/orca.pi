@@ -390,6 +390,17 @@ function createLaunch(
     return said === "" ? `${harness} ${how}` : `${harness} ${how}: ${said}`;
   }
 
+  // Read once, here: the recording's first `session.input` names the very
+  // files the adapter is handed. A file that cannot be read fails the
+  // launch when it starts, as a result, never this call.
+  let projectInstructions: HarnessLaunch["projectInstructions"];
+  let prepareFailure: { error: unknown } | undefined;
+  try {
+    projectInstructions = adapter.projectInstructions?.(childCwd);
+  } catch (error) {
+    prepareFailure = { error };
+  }
+
   const request: HarnessLaunch = {
     systemPrompt: definition.systemPrompt,
     cwd: childCwd,
@@ -399,7 +410,14 @@ function createLaunch(
     isolated: opts.noExtensions || definition.noExtensions === true,
     approve: opts.approve === true,
     ...(outputSchema === undefined ? {} : { schema: outputSchema }),
+    ...(projectInstructions === undefined ? {} : { projectInstructions }),
   };
+
+  /** Throws what keeps the launch from starting: a kill, or a failed read. */
+  function assertStartable(): void {
+    if (killRequested) throw new LaunchCancelled();
+    if (prepareFailure !== undefined) throw prepareFailure.error;
+  }
 
   function kill(): void {
     if (settled || killRequested) return;
@@ -421,6 +439,9 @@ function createLaunch(
         ? { instructions: request.systemPrompt }
         : {}),
       ...(first && outputSchema !== undefined ? { schema: outputSchema } : {}),
+      ...(first && projectInstructions && projectInstructions.files.length > 0
+        ? { instructionFiles: projectInstructions.files }
+        : {}),
       cwd: childCwd,
       ...(first && tools !== undefined ? { tools } : {}),
     };
@@ -473,6 +494,7 @@ function createLaunch(
     judge,
     kill,
     register,
+    assertStartable,
     get settled() {
       return settled;
     },
@@ -531,7 +553,7 @@ export function runSubagent(
     let outcome: HarnessOutcome | undefined;
     let thrown: unknown;
     try {
-      if (launch.killRequested) throw new LaunchCancelled();
+      launch.assertStartable();
       outcome = await launch.adapter.run(
         { ...launch.request, prompt },
         { host, signal: launch.signal, emit: launch.emit },
@@ -859,7 +881,7 @@ export function openSubagentSession<T extends TSchema>(
   // the session, so a kill() made right away still comes before any process.
   launched = Promise.resolve().then(async () => {
     try {
-      if (launch.killRequested) throw new LaunchCancelled();
+      launch.assertStartable();
       const session = await startSession(launch.request, {
         host,
         signal: launch.signal,
