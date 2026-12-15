@@ -14,7 +14,9 @@
  * the gate (including an owner crash mid-registration) executes nothing.
  * After that, the gate's stdin is the owner's lifeline: when the owner dies,
  * its watchdog sends TERM to the group and KILL 5 s later, so every owned
- * child dies within 5 s of its owner. When the command exits, the owner kills
+ * child dies within 5 s of its owner. The command reads /dev/null, or with
+ * `gatedCommand(…, { duplex: true })` a protocol pipe on fd 4, while fd 0
+ * stays the permit and lifeline. When the command exits, the owner kills
  * whatever it left in its group. Cancellation terminates the group and drain
  * checks that it is gone. Children must not daemonize, escape their group, or
  * start remote work without a separate recovery contract.
@@ -77,6 +79,8 @@ export {
 } from "./ownership.ts";
 export {
   assertProcessGroupStopped,
+  DUPLEX_STDIO,
+  GATED_STDIO,
   gatedCommand,
   scopedExec,
   signalGroup,

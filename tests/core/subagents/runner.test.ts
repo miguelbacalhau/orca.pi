@@ -9,6 +9,11 @@ import {
   withExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import { createTranscriber } from "../../../src/core/subagents/events.ts";
+import { LaunchCancelled } from "../../../src/core/subagents/harness/host.ts";
+import type {
+  HarnessAdapter,
+  HarnessContext,
+} from "../../../src/core/subagents/harness/types.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
   type RunSubagentConfig,
@@ -22,10 +27,30 @@ import type {
   SpawnOptions,
 } from "../../../src/core/subagents/types.ts";
 
+/** The lifeline a gated child reads: every write, and whether it was ended. */
+class FakeStdin extends EventEmitter {
+  writes: string[] = [];
+  ended = false;
+  destroyed = false;
+  write(data: string): boolean {
+    this.writes.push(data);
+    return true;
+  }
+  end(data?: string): void {
+    if (data) this.writes.push(data);
+    this.ended = true;
+  }
+  destroy(): this {
+    this.destroyed = true;
+    return this;
+  }
+}
+
 /** A child process stand-in the tests drive by hand; no real pi is ever spawned. */
 class FakeChild implements SpawnedChild {
   pid: number | undefined = 4321;
   killed = false;
+  stdin = new FakeStdin();
   stdout = new EventEmitter();
   stderr = new EventEmitter();
   /** Every signal `kill()` was called with, in order. */
@@ -77,9 +102,23 @@ class FakeChild implements SpawnedChild {
 }
 
 interface SpawnCall {
+  /** The command behind the gate, and its own arguments. */
   command: string;
   args: string[];
+  /** What was actually spawned: the shell running the gate. */
+  shell: string;
   options: SpawnChildOptions;
+}
+
+/** Reads the gated command out of the `/bin/sh -c <gate> orca-child …` argv. */
+function gatedCall(
+  shell: string,
+  args: string[],
+  options: SpawnChildOptions,
+): SpawnCall {
+  expect(args[0]).toBe("-c");
+  expect(args[2]).toBe("orca-child");
+  return { command: String(args[3]), args: args.slice(4), shell, options };
 }
 
 /** What a run whose messages report no usage spent. */
@@ -123,12 +162,12 @@ interface RunFixture {
 }
 
 /** Runs a subagent against a fake child and returns everything the tests assert on. */
-function run(
+async function run(
   config: Partial<Omit<RunSubagentConfig, "opts">> & {
     opts?: Partial<SpawnOptions>;
   } = {},
   child = new FakeChild(),
-): RunFixture {
+): Promise<RunFixture> {
   const parentCwd = config.parentCwd ?? makeTempDir();
   const calls: SpawnCall[] = [];
   const handle = runSubagent(
@@ -148,11 +187,13 @@ function run(
     },
     {
       spawn: (command, args, options) => {
-        calls.push({ command, args, options });
+        calls.push(gatedCall(command, args, options));
         return child;
       },
     },
   );
+  // The launch starts a microtask after the handle is returned.
+  await Promise.resolve();
   const call = calls[0];
   if (!call) throw new Error("spawn was never called");
   return { handle, child, call, parentCwd };
@@ -163,7 +204,7 @@ function run(
  * purpose: only its inferred type resolves the schema overload, so `handle`
  * comes back as the structured handle the callers actually get.
  */
-function runStructured<T extends TSchema>(
+async function runStructured<T extends TSchema>(
   schema: T,
   config: Partial<Omit<RunSubagentConfig, "opts" | "outputSchema">> & {
     opts?: Partial<SpawnOptions>;
@@ -181,11 +222,13 @@ function runStructured<T extends TSchema>(
     },
     {
       spawn: (command, args, options) => {
-        calls.push({ command, args, options });
+        calls.push(gatedCall(command, args, options));
         return child;
       },
     },
   );
+  // The launch starts a microtask after the handle is returned.
+  await Promise.resolve();
   const call = calls[0];
   if (!call) throw new Error("spawn was never called");
   return { handle, child, call, parentCwd };
@@ -268,8 +311,8 @@ describe("runSubagent argument resolution", () => {
       model: undefined,
       thinking: undefined,
     },
-  ])("resolves model and thinking from $source", (row) => {
-    const { call, handle } = run({
+  ])("resolves model and thinking from $source", async (row) => {
+    const { call, handle } = await run({
       definition: definition(row.definition),
       opts: row.opts,
       ...(row.parent
@@ -294,8 +337,8 @@ describe("runSubagent argument resolution", () => {
     expect(readSidecar(handle).model).toBe(row.model ?? null);
   });
 
-  it("passes the system prompt through a temp file that exists while the child runs, and omits a blank one", () => {
-    const { call, child } = run({
+  it("passes the system prompt through a temp file that exists while the child runs, and omits a blank one", async () => {
+    const { call, child, handle } = await run({
       definition: definition({ systemPrompt: "you are terse" }),
     });
 
@@ -304,15 +347,18 @@ describe("runSubagent argument resolution", () => {
     expect(fs.readFileSync(String(promptFile), "utf8")).toBe("you are terse");
 
     child.emitClose(0);
+    await handle.wait();
     expect(fs.existsSync(String(promptFile))).toBe(false);
 
-    const blank = run({ definition: definition({ systemPrompt: "   " }) });
+    const blank = await run({
+      definition: definition({ systemPrompt: "   " }),
+    });
     expect(blank.call.args).not.toContain("--append-system-prompt");
   });
 
-  it("runs the child in opts.cwd, else the parent cwd, while its trace files stay under the parent cwd", () => {
+  it("runs the child in opts.cwd, else the parent cwd, while its trace files stay under the parent cwd", async () => {
     const childCwd = makeTempDir();
-    const { call, handle, parentCwd } = run({ opts: { cwd: childCwd } });
+    const { call, handle, parentCwd } = await run({ opts: { cwd: childCwd } });
 
     const traceDir = path.join(parentCwd, ".pi", "subagents");
     expect(call.options.cwd).toBe(childCwd);
@@ -320,16 +366,19 @@ describe("runSubagent argument resolution", () => {
     expect(path.dirname(handle.metadataFile)).toBe(traceDir);
     expect(readSidecar(handle).cwd).toBe(childCwd);
     expect(call.options.shell).toBe(false);
-    expect(call.options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    // Fd 0 is the gate's permit and lifeline; one-shot pi itself reads /dev/null.
+    expect(call.shell).toBe("/bin/sh");
+    expect(call.options.stdio).toEqual(["pipe", "pipe", "pipe"]);
+    expect(call.options.detached).toBe(true);
 
-    const noOverride = run();
+    const noOverride = await run();
     expect(noOverride.call.options.cwd).toBe(noOverride.parentCwd);
   });
 });
 
 describe("runSubagent output tee", () => {
-  it("transcribes stdout chunks split mid-JSON and flushes a trailing partial line", () => {
-    const { handle, child } = run();
+  it("transcribes stdout chunks split mid-JSON and flushes a trailing partial line", async () => {
+    const { handle, child } = await run();
     const first = assistantEvent("hello");
 
     child.emitStdout(first.slice(0, 20));
@@ -339,11 +388,12 @@ describe("runSubagent output tee", () => {
     expect(readOutput(handle)).toBe("hello\n");
 
     child.emitClose(0);
+    await handle.wait();
     expect(readOutput(handle)).toBe("hello\ndone\n");
   });
 
   it("decodes multibyte characters split across stdout and stderr chunks", async () => {
-    const { handle, child } = run();
+    const { handle, child } = await run();
     const bytes = Buffer.from(`${assistantEvent("olá — ✓ 🎉")}\n`, "utf8");
     // Cut inside the four-byte emoji and inside the three-byte check mark.
     const emoji = bytes.indexOf(Buffer.from("🎉", "utf8"));
@@ -363,8 +413,8 @@ describe("runSubagent output tee", () => {
     });
   });
 
-  it("marks stderr lines and flushes an unterminated trailing fragment", () => {
-    const { handle, child } = run();
+  it("marks stderr lines and flushes an unterminated trailing fragment", async () => {
+    const { handle, child } = await run();
 
     child.emitStderr("boom\n");
     child.emitStderr("\n");
@@ -377,8 +427,8 @@ describe("runSubagent output tee", () => {
 });
 
 describe("runSubagent lifecycle", () => {
-  it("writes a running sidecar before the child finishes", () => {
-    const { handle } = run({ parentModel: "parent/model" });
+  it("writes a running sidecar before the child finishes", async () => {
+    const { handle } = await run({ parentModel: "parent/model" });
 
     const meta = readSidecar(handle);
     expect(meta).toMatchObject({
@@ -414,7 +464,7 @@ describe("runSubagent lifecycle", () => {
       ["failed", (c: FakeChild) => c.emitClose(1)],
     ] as const;
     for (const [status, finish] of outcomes) {
-      const { handle, child } = run();
+      const { handle, child } = await run();
       child.emitStdout(`${spent("one", 10, 0.5)}\n${spent("two", 5, 0.25)}\n`);
       finish(child);
       const usage = {
@@ -427,7 +477,7 @@ describe("runSubagent lifecycle", () => {
       await expect(handle.wait()).resolves.toMatchObject({ status, usage });
       expect(readSidecar(handle)).toMatchObject({ status, usage });
     }
-    const { handle, child } = run();
+    const { handle, child } = await run();
     child.emitStdout(`${spent("one", 10, 0.5)}\n`);
     handle.kill();
     child.emitClose(null);
@@ -446,7 +496,7 @@ describe("runSubagent lifecycle", () => {
   });
 
   it("resolves completed with the final assistant text on a zero exit", async () => {
-    const { handle, child } = run({ parentModel: "parent/model" });
+    const { handle, child } = await run({ parentModel: "parent/model" });
 
     child.emitStdout(`${assistantEvent("first")}\n${assistantEvent("last")}\n`);
     child.emitClose(0);
@@ -464,8 +514,8 @@ describe("runSubagent lifecycle", () => {
     expect(Date.parse(String(meta.endedAt))).not.toBeNaN();
   });
 
-  it("resolves failed on a non-zero exit, without an error message", async () => {
-    const { handle, child } = run();
+  it("resolves failed on a non-zero exit, naming the status and what stderr last said", async () => {
+    const { handle, child } = await run();
 
     child.emitClose(1);
 
@@ -474,12 +524,82 @@ describe("runSubagent lifecycle", () => {
       status: "failed",
       output: "",
       exitCode: 1,
+      errorMessage: "pi exited with status 1",
     });
     expect(readSidecar(handle).status).toBe("failed");
+
+    const spoke = await run();
+    spoke.child.emitStderr("error: unknown option '--bogus'\n");
+    spoke.child.emitStderr(`${"x".repeat(5000)}\nsee --help\n`);
+    spoke.child.emitClose(2);
+    const result = await spoke.handle.wait();
+    expect(result).toMatchObject({ status: "failed", exitCode: 2 });
+    expect(result.errorMessage).toMatch(
+      /^pi exited with status 2: …x+\nsee --help$/,
+    );
+    expect(result.errorMessage?.length).toBeLessThan(1100);
+
+    const signalled = await run();
+    signalled.child.emitClose(null);
+    await expect(signalled.handle.wait()).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "pi exited abnormally",
+    });
   });
 
+  it("resolves a relative target against the spawning session's cwd, not the process's", async () => {
+    const { call, handle, parentCwd } = await run({ opts: { cwd: "nested" } });
+    const target = path.join(parentCwd, "nested");
+    expect(target).not.toBe(path.resolve("nested"));
+    expect(call.options.cwd).toBe(target);
+    expect(readSidecar(handle).cwd).toBe(target);
+    expect(() =>
+      runSubagent(
+        {
+          definition: definition(),
+          opts: { prompt: "go" },
+          parentCwd: "relative/session",
+        },
+        { spawn: () => new FakeChild() },
+      ),
+    ).toThrow(/must be absolute/);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "settles, live and waiting, when the recording cannot be written",
+    async () => {
+      const { handle, child } = await run();
+      const dir = path.dirname(handle.outputFile);
+      fs.chmodSync(handle.outputFile, 0o444);
+      fs.chmodSync(dir, 0o555);
+      try {
+        // Streaming fails to append, settlement fails to replace the sidecar.
+        child.emitStdout(`${assistantEvent("done")}\n`);
+        child.emitStderr("a warning\n");
+        child.emitClose(0);
+        await expect(handle.wait()).resolves.toMatchObject({
+          status: "completed",
+          output: "done",
+        });
+      } finally {
+        fs.chmodSync(dir, 0o755);
+        fs.chmodSync(handle.outputFile, 0o644);
+      }
+      const agent = live(handle.id);
+      expect(agent.status).toBe("completed");
+      expect(agent.endedAt).toBeTypeOf("number");
+      const failures = agent.transcript.entries.filter(
+        (entry) =>
+          entry.kind === "notice" && entry.text.startsWith("recording failed"),
+      );
+      expect(failures).toHaveLength(1);
+      expect(readOutput(handle)).toBe("");
+      expect(readSidecar(handle).status).toBe("running");
+    },
+  );
+
   it("kills with SIGTERM, resolves aborted, and is idempotent", async () => {
-    const { handle, child } = run();
+    const { handle, child } = await run();
 
     handle.kill();
     handle.kill();
@@ -518,7 +638,7 @@ describe("runSubagent lifecycle", () => {
   ])(
     "fails a zero exit whose final reply stopped with $stop, and notes it in the live transcript",
     async (row) => {
-      const { handle, child } = run();
+      const { handle, child } = await run();
 
       child.emitStdout(`${assistantEvent("partial answer")}\n`);
       child.emitStdout(`${failedAssistantEvent(row.stop, row.given)}\n`);
@@ -542,7 +662,7 @@ describe("runSubagent lifecycle", () => {
   );
 
   it("completes when a retry supersedes an errored reply", async () => {
-    const { handle, child } = run();
+    const { handle, child } = await run();
 
     child.emitStdout(`${failedAssistantEvent("error", "overloaded")}\n`);
     child.emitStdout(
@@ -562,8 +682,8 @@ describe("runSubagent lifecycle", () => {
   it("escalates to SIGKILL only when the child outlives the grace period", async () => {
     vi.useFakeTimers();
     try {
-      const stubborn = run();
-      const prompt = run();
+      const stubborn = await run();
+      const prompt = await run();
 
       stubborn.handle.kill();
       prompt.handle.kill();
@@ -591,7 +711,7 @@ describe("runSubagent lifecycle", () => {
   it("resolves failed naming the pi binary when the child cannot be spawned", async () => {
     const child = new FakeChild();
     child.pid = undefined;
-    const { handle } = run({}, child);
+    const { handle } = await run({}, child);
 
     // No `spawn` event ever fires for a child that never started.
     child.emitError(new Error("spawn pi ENOENT"));
@@ -610,7 +730,7 @@ describe("runSubagent lifecycle", () => {
   });
 
   it("records an error from a live child, in the trace and live transcript, without settling the run", async () => {
-    const { handle, child } = run();
+    const { handle, child } = await run();
     child.emitSpawn();
 
     child.emitError(new Error("kill EPERM"));
@@ -630,7 +750,7 @@ describe("runSubagent lifecycle", () => {
   it("escalates to SIGKILL at once when SIGTERM cannot be delivered", async () => {
     const child = new FakeChild();
     child.undeliverableSignals.add("SIGTERM");
-    const { handle } = run({}, child);
+    const { handle } = await run({}, child);
     child.emitSpawn();
 
     handle.kill();
@@ -649,7 +769,7 @@ describe("runSubagent lifecycle", () => {
     const child = new FakeChild();
     child.undeliverableSignals.add("SIGTERM");
     child.undeliverableSignals.add("SIGKILL");
-    const { handle } = run({}, child);
+    const { handle } = await run({}, child);
     child.emitSpawn();
 
     handle.kill();
@@ -711,7 +831,7 @@ describe("runSubagent structured output", () => {
   const schema = Type.Object({ answer: Type.Number() });
 
   it("resolves completed with the parsed value when the final message conforms", async () => {
-    const { handle, child } = runStructured(schema);
+    const { handle, child } = await runStructured(schema);
 
     child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     child.emitClose(0);
@@ -732,7 +852,7 @@ describe("runSubagent structured output", () => {
   ])(
     "fails validation for %j, keeping the raw text and noting the failure live",
     async (text, error) => {
-      const { handle, child } = runStructured(schema);
+      const { handle, child } = await runStructured(schema);
 
       child.emitStdout(`${assistantEvent(text)}\n`);
       child.emitClose(0);
@@ -757,8 +877,37 @@ describe("runSubagent structured output", () => {
     },
   );
 
+  it("never validates an earlier turn's JSON when the final reply has no text", async () => {
+    const { handle, child } = await runStructured(schema);
+    child.emitStdout(
+      `${JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: '{"answer":42}' },
+            { type: "toolCall", name: "read", arguments: {} },
+          ],
+        },
+      })}\n`,
+    );
+    child.emitStdout(
+      `${JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "hm" }],
+        },
+      })}\n`,
+    );
+    child.emitClose(0);
+    const result = await handle.wait();
+    expect(result).toMatchObject({ status: "failed", output: "" });
+    expect(result.errorMessage).toMatch(/not valid JSON/);
+  });
+
   it("skips validation on a non-zero exit or a killed child, leaving the outcome as it found it", async () => {
-    const failed = runStructured(schema);
+    const failed = await runStructured(schema);
     failed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     failed.child.emitClose(1);
     await expect(failed.handle.wait()).resolves.toEqual({
@@ -766,10 +915,11 @@ describe("runSubagent structured output", () => {
       status: "failed",
       output: '{"answer":42}',
       exitCode: 1,
+      errorMessage: "pi exited with status 1",
     });
     expect(readSidecar(failed.handle).status).toBe("failed");
 
-    const killed = runStructured(schema);
+    const killed = await runStructured(schema);
     killed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     killed.handle.kill();
     killed.child.emitClose(null);
@@ -784,7 +934,7 @@ describe("runSubagent structured output", () => {
   });
 
   it("fails an errored final reply before validating it", async () => {
-    const { handle, child } = runStructured(schema);
+    const { handle, child } = await runStructured(schema);
 
     child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     child.emitStdout(`${failedAssistantEvent("error", "rate limited")}\n`);
@@ -798,8 +948,8 @@ describe("runSubagent structured output", () => {
     expect("value" in result).toBe(false);
   });
 
-  it("appends the schema instruction after the system prompt, keeping a prompt file and the argv order even when it is blank", () => {
-    const { call } = runStructured(schema, {
+  it("appends the schema instruction after the system prompt, keeping a prompt file and the argv order even when it is blank", async () => {
+    const { call } = await runStructured(schema, {
       definition: definition({ systemPrompt: "" }),
     });
 
@@ -818,7 +968,7 @@ describe("runSubagent structured output", () => {
       "do the thing",
     ]);
 
-    const withPrompt = runStructured(schema);
+    const withPrompt = await runStructured(schema);
     const text = fs.readFileSync(
       String(argAfter(withPrompt.call.args, "--append-system-prompt")),
       "utf8",
@@ -834,7 +984,7 @@ describe("explicit stage storage and child capabilities", () => {
   it("keeps transcripts outside child/session worktrees and restricts argv", async () => {
     const storageRoot = makeTempDir();
     const childCwd = makeTempDir();
-    const f = run({
+    const f = await run({
       opts: {
         cwd: childCwd,
         storageRoot,
@@ -860,7 +1010,7 @@ describe("explicit stage storage and child capabilities", () => {
   });
 
   it("restricts a child to its definition's tools, and never lets a spawn re-enable extensions", async () => {
-    const f = run({
+    const f = await run({
       definition: {
         ...definition(),
         tools: ["read", "bash"],
@@ -873,7 +1023,7 @@ describe("explicit stage storage and child capabilities", () => {
     f.child.emitClose(0);
     await f.handle.wait();
 
-    const narrowed = run({
+    const narrowed = await run({
       definition: { ...definition(), tools: ["read", "bash"] },
       opts: { tools: ["read"] },
     });
@@ -884,7 +1034,7 @@ describe("explicit stage storage and child capabilities", () => {
   });
 
   it("loads back the built-in extension that supplies an isolated child's model", async () => {
-    const f = run({
+    const f = await run({
       opts: { noExtensions: true, model: "llama.cpp/qwen3-8b" },
     });
     expect(argAfter(f.call.args, "--no-extensions")).toBe("-e");
@@ -894,40 +1044,21 @@ describe("explicit stage storage and child capabilities", () => {
   });
 });
 
-/** The lifeline a gated child reads: every write, and whether it was ended. */
-class FakeStdin extends EventEmitter {
-  writes: string[] = [];
-  ended = false;
-  destroyed = false;
-  write(data: string): boolean {
-    this.writes.push(data);
-    return true;
-  }
-  end(data: string): void {
-    if (data) this.writes.push(data);
-    this.ended = true;
-  }
-  destroy(): this {
-    this.destroyed = true;
-    return this;
-  }
-}
-
 describe("gated children", () => {
   /** A child behind the gate, with no pid so no real group is ever signalled. */
-  function gated() {
+  async function gated() {
     const child = new FakeChild();
     child.pid = undefined;
     const stdin = new FakeStdin();
     Object.assign(child, { stdin });
     const scope = new ExecutionScope();
-    const f = withExecutionScope(scope, () => run({}, child));
+    const f = await withExecutionScope(scope, () => run({}, child));
     return { ...f, stdin, scope };
   }
 
   it("spawns through the gate and completes while its stdin stays open", async () => {
-    const f = gated();
-    expect(f.call.command).toBe("/bin/sh");
+    const f = await gated();
+    expect(f.call.shell).toBe("/bin/sh");
     expect(f.call.options.detached).toBe(true);
     expect(f.stdin.writes).toEqual(["go\n"]);
     expect(f.stdin.ended).toBe(false);
@@ -941,13 +1072,293 @@ describe("gated children", () => {
   });
 
   it("reports a signalled child as aborted", async () => {
-    const f = gated();
+    const f = await gated();
     f.child.emitSpawn();
     f.handle.kill();
     expect(f.child.signals).toEqual(["SIGTERM"]);
     // The gate reports its command's signal as 128+N.
     f.child.emitClose(143);
     expect((await f.handle.wait()).status).toBe("aborted");
+  });
+});
+
+/** Whether process `pid` still exists. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether group `pid` still exists; a group of zombies (EPERM) counts as gone. */
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ESRCH" && code !== "EPERM";
+  }
+}
+
+describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
+  const leftovers: number[] = [];
+  afterEach(() => {
+    for (const pid of leftovers.splice(0)) {
+      for (const target of [-pid, pid]) {
+        try {
+          process.kill(target, "SIGKILL");
+        } catch {}
+      }
+    }
+  });
+
+  /** An adapter that loads lazily, then runs a real command that leaves `marker`. */
+  function lazyAdapter(marker: string) {
+    let release: () => void = () => {};
+    const loading = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const seen: { context?: HarnessContext; refused?: unknown } = {};
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      async run(_request, context) {
+        seen.context = context;
+        await loading;
+        try {
+          const child = context.host.spawn({
+            command: "/bin/sh",
+            args: ["-c", ': > "$1"', "sh", marker],
+          });
+          const exit = await child.closed;
+          return { ok: exit.code === 0, output: "ran", exitCode: exit.code };
+        } catch (error) {
+          seen.refused = error;
+          throw error;
+        }
+      },
+    };
+    return { adapter, release, seen };
+  }
+
+  function launchNow(adapter: HarnessAdapter) {
+    const parentCwd = makeTempDir();
+    return runSubagent(
+      { definition: definition(), opts: { prompt: "go" }, parentCwd },
+      { adapter },
+    );
+  }
+
+  /** Launches and lets the adapter run its synchronous prefix. */
+  async function launch(adapter: HarnessAdapter) {
+    const handle = launchNow(adapter);
+    await Promise.resolve();
+    return handle;
+  }
+
+  /** An adapter with nothing to load: it spawns in its synchronous prefix, as pi's does. */
+  function eagerAdapter(marker: string) {
+    const seen: { ran: boolean; refused?: unknown } = { ran: false };
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      async run(_request, context) {
+        seen.ran = true;
+        const child = context.host.spawn({
+          command: "/bin/sh",
+          args: ["-c", ': > "$1"', "sh", marker],
+        });
+        const exit = await child.closed;
+        return { ok: exit.code === 0, output: "ran", exitCode: exit.code };
+      },
+    };
+    return { adapter, seen };
+  }
+
+  it("never starts a launch killed as soon as its handle is returned", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const { adapter, seen } = eagerAdapter(marker);
+
+    const handle = launchNow(adapter);
+    handle.kill();
+
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+    });
+    expect(seen.ran).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // The same adapter, left alone, does run its command.
+    const other = path.join(makeTempDir(), "started");
+    const ran = launchNow(eagerAdapter(other).adapter);
+    expect((await ran.wait()).status).toBe("completed");
+    expect(fs.existsSync(other)).toBe(true);
+  });
+
+  it("refuses a spawn an adapter attempts from its abort listener", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const seen: { refused?: unknown } = {};
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      run: (_request, context) =>
+        new Promise((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => {
+            try {
+              context.host.spawn({
+                command: "/bin/sh",
+                args: ["-c", ': > "$1"', "sh", marker],
+              });
+            } catch (error) {
+              seen.refused = error;
+            }
+            reject(new Error("aborted"));
+          });
+        }),
+    };
+    const handle = await launch(adapter);
+    handle.kill();
+    expect(seen.refused).toBeInstanceOf(LaunchCancelled);
+    expect((await handle.wait()).status).toBe("aborted");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("runs the adapter's command once it has loaded", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const { adapter, release } = lazyAdapter(marker);
+    const handle = await launch(adapter);
+    release();
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "completed",
+      output: "ran",
+      exitCode: 0,
+    });
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
+  it("never starts a launch its owner killed while the adapter was still loading", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const { adapter, release, seen } = lazyAdapter(marker);
+    const handle = await launch(adapter);
+
+    handle.kill();
+    expect(seen.context?.signal.aborted).toBe(true);
+    // The run is not settled by the kill alone: the adapter is still out.
+    await expect(raceSettled(handle.wait())).resolves.toBe("pending");
+    release();
+
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+      exitCode: null,
+    });
+    expect(seen.refused).toBeInstanceOf(LaunchCancelled);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(readSidecar(handle)).toMatchObject({ status: "aborted", pid: null });
+  });
+
+  it("never starts a launch whose execution scope was cancelled while the adapter was still loading", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const { adapter, release, seen } = lazyAdapter(marker);
+    const scope = new ExecutionScope();
+    const handle = await withExecutionScope(scope, () => launch(adapter));
+
+    scope.cancel();
+    release();
+    scope.close();
+    await scope.drain();
+
+    expect((await handle.wait()).status).toBe("aborted");
+    expect(seen.refused).toBeInstanceOf(LaunchCancelled);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a launch whose execution scope closed while the adapter was still loading", async () => {
+    const marker = path.join(makeTempDir(), "started");
+    const { adapter, release } = lazyAdapter(marker);
+    const scope = new ExecutionScope();
+    const handle = await withExecutionScope(scope, () => launch(adapter));
+
+    scope.close();
+    release();
+    await scope.drain();
+
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "execution scope is closed",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("leaves no process behind when the result arrives before the exit", async () => {
+    const dir = makeTempDir();
+    const pidFile = path.join(dir, "grandchild.pid");
+    const pids: { group?: number } = {};
+    // The harness answers, then lingers with a TERM-ignoring grandchild.
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      async run(_request, context) {
+        const child = context.host.spawn({
+          command: "/bin/sh",
+          args: [
+            "-c",
+            `(trap '' TERM; exec sleep 30) & echo $! > "$1"; echo answered; sleep 30`,
+            "sh",
+            pidFile,
+          ],
+        });
+        pids.group = child.pid;
+        if (child.pid) leftovers.push(child.pid);
+        await new Promise<void>((resolve) => {
+          child.stdout?.on("data", () => resolve());
+        });
+        return { ok: true, output: "early", exitCode: null };
+      },
+    };
+    const scope = new ExecutionScope();
+    const handle = await withExecutionScope(scope, () => launch(adapter));
+
+    const result = await handle.wait();
+    expect(result).toMatchObject({ status: "completed", output: "early" });
+    // Settled means stopped: the group and its stubborn grandchild are gone.
+    const grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+    leftovers.push(grandchild);
+    expect(groupAlive(pids.group as number)).toBe(false);
+    expect(alive(grandchild)).toBe(false);
+    scope.close();
+    await scope.drain();
+  });
+
+  it("fails a launch whose adapter throws, and ends what it had started", async () => {
+    const pids: { group?: number } = {};
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      async run(_request, context) {
+        const child = context.host.spawn({
+          command: "/bin/sh",
+          args: ["-c", "echo up; sleep 30"],
+        });
+        pids.group = child.pid;
+        if (child.pid) leftovers.push(child.pid);
+        await new Promise<void>((resolve) => {
+          child.stdout?.on("data", () => resolve());
+        });
+        throw new Error("protocol broke");
+      },
+    };
+    const handle = await launch(adapter);
+    await expect(handle.wait()).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "protocol broke",
+    });
+    expect(groupAlive(pids.group as number)).toBe(false);
+    expect(readOutput(handle)).toContain("[error] protocol broke");
   });
 });
 
@@ -966,8 +1377,11 @@ function live(id: string) {
 }
 
 describe("runSubagent live transcript", () => {
-  it("registers the agent under its session as it spawns", () => {
-    const { handle } = run({ sessionId: "session-1", parentModel: "p/m" });
+  it("registers the agent under its session as it spawns", async () => {
+    const { handle } = await run({
+      sessionId: "session-1",
+      parentModel: "p/m",
+    });
     expect(live(handle.id)).toMatchObject({
       id: handle.id,
       name: "My Agent",
@@ -978,14 +1392,14 @@ describe("runSubagent live transcript", () => {
     expect(live(handle.id).reportsFailure).toBeUndefined();
   });
 
-  it("marks an agent whose spawner reports its failure itself", () => {
-    const { handle } = run({ opts: { reportsFailure: true } });
+  it("marks an agent whose spawner reports its failure itself", async () => {
+    const { handle } = await run({ opts: { reportsFailure: true } });
     expect(live(handle.id).reportsFailure).toBe(true);
   });
 
   it("writes the same .txt trace as the transcriber alone, and keeps the live one", async () => {
     const stream = recorded("tools");
-    const { handle, child } = run();
+    const { handle, child } = await run();
     // Uneven chunks, cut through lines and multibyte characters alike.
     const bytes = Buffer.from(stream, "utf8");
     for (let at = 0; at < bytes.length; at += 97) {
@@ -1011,7 +1425,7 @@ describe("runSubagent live transcript", () => {
   });
 
   it("finalizes a transcript whose child was killed mid-tool", async () => {
-    const { handle, child } = run();
+    const { handle, child } = await run();
     child.emitStdout(recorded("killed"));
     handle.kill();
     child.emitClose(null);
@@ -1030,7 +1444,7 @@ describe("runSubagent live transcript", () => {
 
   it("finalizes a transcript cut off mid-text with the exit's failure", async () => {
     const stream = recorded("tools");
-    const { handle, child } = run();
+    const { handle, child } = await run();
     child.emitStdout(stream.slice(0, stream.indexOf("text_delta") + 200));
     child.emitStderr("fatal: provider went away\n");
     child.emitClose(1);
@@ -1040,10 +1454,13 @@ describe("runSubagent live transcript", () => {
     expect(agent.status).toBe("failed");
     const reply = agent.transcript.entries.find((e) => e.kind === "assistant");
     expect(reply).toMatchObject({ streaming: false });
-    expect(agent.transcript.entries.at(-1)).toMatchObject({
-      kind: "notice",
-      level: "stderr",
-      text: "fatal: provider went away",
-    });
+    expect(agent.transcript.entries.slice(-2)).toMatchObject([
+      { kind: "notice", level: "stderr", text: "fatal: provider went away" },
+      {
+        kind: "notice",
+        level: "error",
+        text: "pi exited with status 1: fatal: provider went away",
+      },
+    ]);
   });
 });

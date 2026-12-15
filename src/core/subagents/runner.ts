@@ -1,16 +1,31 @@
-import { spawn } from "node:child_process";
+/**
+ * The runner: the lifecycle every subagent launch goes through, whatever its
+ * harness. It captures the caller's scopes, allocates the recording,
+ * registers cancellation and drain with the owning execution scope, journals
+ * the spawn and returns the handle; only then does the adapter launch, on a
+ * `ProcessHost` bound to the target worktree. It settles exactly once, after
+ * the adapter returned and every process the host started is gone.
+ */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import type { Static, TSchema } from "typebox";
+import { currentExecutionScope } from "../execution/api.ts";
+import { createTranscriber } from "./events.ts";
 import {
-  assertProcessGroupStopped,
-  currentExecutionScope,
-  gatedCommand,
-  signalGroup,
-} from "../execution/api.ts";
-import { createJsonlReader, createTranscriber } from "./events.ts";
+  createProcessHost,
+  type HostSystem,
+  hostSystem,
+  injectedSystem,
+  LaunchCancelled,
+  type SpawnFn,
+} from "./harness/host.ts";
+import { DEFAULT_HARNESS, harnessAdapter } from "./harness/registry.ts";
+import type {
+  HarnessAdapter,
+  HarnessEvent,
+  HarnessOutcome,
+  HarnessRequest,
+} from "./harness/types.ts";
 import {
   addLiveAgent,
   type LiveAgent,
@@ -19,10 +34,7 @@ import {
 } from "./live.ts";
 import { currentSpawnScope } from "./scope.ts";
 import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
-import {
-  parseStructuredOutput,
-  renderSchemaInstruction,
-} from "./structured.ts";
+import { checkStructuredOutput } from "./structured.ts";
 import { createTranscript } from "./transcript.ts";
 import type {
   AgentDefinition,
@@ -36,40 +48,11 @@ import type {
   ThinkingLevel,
 } from "./types.ts";
 
-/** The child command, resolved through PATH (which `bun run` extends). */
-const PI_BINARY = "pi";
-
-/** How long a SIGTERM'd child gets to exit before it is SIGKILL'd. */
-const SIGKILL_GRACE_MS = 5000;
-
-/** Minimal structural view of a spawned child, satisfiable by a test fake. */
-export interface SpawnedChild {
-  pid?: number | undefined;
-  killed: boolean;
-  stdin?: {
-    write(data: string): unknown;
-    end(data: string): void;
-    destroy(): unknown;
-    on(event: string, listener: () => void): unknown;
-  } | null;
-  stdout: NodeJS.EventEmitter | null;
-  stderr: NodeJS.EventEmitter | null;
-  on(event: string, listener: (...args: never[]) => void): unknown;
-  kill(signal?: NodeJS.Signals): boolean;
-}
-
-export interface SpawnChildOptions {
-  cwd: string;
-  shell: false;
-  stdio: ["ignore" | "pipe", "pipe", "pipe"];
-  detached?: boolean;
-}
-
-export type SpawnFn = (
-  command: string,
-  args: string[],
-  options: SpawnChildOptions,
-) => SpawnedChild;
+export type {
+  SpawnChildOptions,
+  SpawnedChild,
+  SpawnFn,
+} from "./harness/host.ts";
 
 export interface RunSubagentConfig {
   definition: AgentDefinition;
@@ -82,73 +65,19 @@ export interface RunSubagentConfig {
   /** The spawning pi session's id, which owns the live agent. */
   sessionId?: string;
   /**
-   * When set, the child is instructed to emit only JSON conforming to it, and
-   * its final output is validated against it before the run settles.
+   * When set, the child is told to answer with a value conforming to it, and
+   * its answer is validated against it before the run settles.
    */
   outputSchema?: TSchema;
 }
 
 export interface RunnerDeps {
+  /** Stands in for the process spawn; no real process or group is touched. */
   spawn?: SpawnFn;
-}
-
-// node's ChildProcess has overloaded `on` signatures that do not line up with
-// the structural `SpawnedChild` a test fake can implement; the mismatch is
-// confined to this one adapter.
-const defaultSpawn: SpawnFn = (command, args, options) =>
-  spawn(command, args, options) as unknown as SpawnedChild;
-
-/** Writes the system prompt where `--append-system-prompt` can read it. */
-function writePromptFile(
-  systemPrompt: string,
-): { dir: string; file: string } | undefined {
-  if (systemPrompt.trim() === "") return undefined;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-"));
-  const file = path.join(dir, "prompt.md");
-  fs.writeFileSync(file, systemPrompt, { encoding: "utf8", mode: 0o600 });
-  return { dir, file };
-}
-
-/**
- * The full text the child's `--append-system-prompt` file carries: the
- * definition's system prompt, followed by the schema instruction when the spawn
- * is schema'd. A blank system prompt leaves the instruction standing alone, so a
- * schema always reaches the child even without a prompt of its own.
- */
-function composePromptText(
-  systemPrompt: string,
-  outputSchema: TSchema | undefined,
-): string {
-  if (outputSchema === undefined) return systemPrompt;
-  const instruction = renderSchemaInstruction(outputSchema);
-  if (systemPrompt.trim() === "") return instruction;
-  return `${systemPrompt}\n\n${instruction}`;
-}
-
-/**
- * Providers that pi's own built-in extensions register, by provider id.
- * `--no-extensions` turns those off too, so a child pinned to one of their
- * models loads just that extension back.
- */
-const builtinProviders: Readonly<Record<string, string>> = {
-  "llama.cpp": "builtin:llama.cpp",
-};
-
-/** Child argv, in a fixed order so it is deterministic to assert against. */
-function buildChildArgs(params: {
-  prompt: string;
-  model: string | undefined;
-  thinking: ThinkingLevel | undefined;
-  promptFile: string | undefined;
-}): string[] {
-  const args = ["--mode", "json", "-p", "--no-session"];
-  if (params.model !== undefined) args.push("--model", params.model);
-  if (params.thinking !== undefined) args.push("--thinking", params.thinking);
-  if (params.promptFile !== undefined) {
-    args.push("--append-system-prompt", params.promptFile);
-  }
-  args.push(params.prompt);
-  return args;
+  /** Stands in for the whole operating-system side of the host. */
+  system?: HostSystem;
+  /** Stands in for the registered adapter of the launch's harness. */
+  adapter?: HarnessAdapter;
 }
 
 /** Internal settle shape: `value` is set exactly when a schema'd run validated. */
@@ -181,12 +110,24 @@ export function runSubagent(
   deps: RunnerDeps = {},
 ): StructuredSubagentHandle<unknown> {
   const { definition, opts, parentCwd, outputSchema } = config;
-  const model = opts.model ?? definition.model ?? config.parentModel;
+  const harness = opts.harness ?? DEFAULT_HARNESS;
+  const adapter = deps.adapter ?? harnessAdapter(harness);
+  // Only pi can inherit the interactive session's model: it names a model of
+  // pi's own registry.
+  const model =
+    opts.model ??
+    definition.model ??
+    (harness === "pi" ? config.parentModel : undefined);
   const thinking =
     opts.thinking ?? definition.thinking ?? config.parentThinking;
   const tools = opts.tools ?? definition.tools;
-  const noExtensions = opts.noExtensions || definition.noExtensions === true;
-  const childCwd = opts.cwd ?? parentCwd;
+  // A relative target is relative to the spawning session, never to wherever
+  // this process happens to stand.
+  if (!path.isAbsolute(parentCwd))
+    throw new Error(`subagent parent cwd must be absolute, got ${parentCwd}`);
+  const childCwd = path.resolve(parentCwd, opts.cwd ?? ".");
+  const system =
+    deps.system ?? (deps.spawn ? injectedSystem(deps.spawn) : hostSystem());
   // Read once, synchronously: the scopes are whatever async context the
   // caller spawned from, and they must not drift while the handle is built.
   // An owned step outside any spawn scope still attributes its spawns, to
@@ -198,7 +139,7 @@ export function runSubagent(
       ? { runId: execution.id, phase: "step", onSpawn: () => {} }
       : undefined);
   execution?.assertOpen();
-  if (execution && process.platform === "win32")
+  if (execution && !system.gated)
     throw new Error("owned subagents require POSIX");
 
   // The store owns ids and file naming end to end; outputFile is already
@@ -208,9 +149,28 @@ export function runSubagent(
     definition.name,
   );
 
+  // A recording that cannot be written must not take the run down with it:
+  // the first failure is noted on the live transcript and the run goes on to
+  // its own outcome.
+  let recordingFailed = false;
+  function record(write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      if (recordingFailed) return;
+      recordingFailed = true;
+      try {
+        live.notice("error", [`recording failed: ${errorText(error)}`]);
+        touchLiveAgent(id);
+      } catch {}
+    }
+  }
+
   function appendLines(lines: string[]): void {
     if (lines.length === 0) return;
-    fs.appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8");
+    record(() =>
+      fs.appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8"),
+    );
   }
 
   let resolveWait: ((result: SettledResult) => void) | undefined;
@@ -238,8 +198,7 @@ export function runSubagent(
       : { workflow: { runId: scope.runId, phase: scope.phase } }),
   };
 
-  // The live view of this run, registered once the child is up (or, for a
-  // spawn that never started, directly as failed).
+  // The live view of this run, registered before anything launches.
   const live = createTranscript({ id });
   const liveAgent: LiveAgent = {
     id,
@@ -255,347 +214,249 @@ export function runSubagent(
     transcript: live.transcript,
   };
 
-  const promptFile = writePromptFile(
-    composePromptText(definition.systemPrompt, outputSchema),
-  );
-  const args = buildChildArgs({
-    prompt: opts.prompt,
-    model,
-    thinking,
-    promptFile: promptFile?.file,
-  });
-  const flags: string[] = [];
-  if (noExtensions) {
-    flags.push("--no-extensions");
-    const builtin = builtinProviders[model?.split("/")[0] ?? ""];
-    if (builtin !== undefined) flags.push("-e", builtin);
-  }
-  if (opts.approve) flags.push("--approve");
-  if (tools !== undefined)
-    flags.push(
-      ...(tools.length ? ["--tools", tools.join(",")] : ["--no-tools"]),
-    );
-  args.splice(args.length - 1, 0, ...flags);
-
-  function cleanUpPromptFile(): void {
-    if (promptFile) fs.rmSync(promptFile.dir, { recursive: true, force: true });
-  }
-
-  let child: SpawnedChild;
-  try {
-    child = (deps.spawn ?? defaultSpawn)(
-      execution ? "/bin/sh" : PI_BINARY,
-      execution ? gatedCommand(PI_BINARY, args) : args,
-      {
-        cwd: childCwd,
-        shell: false,
-        stdio: [execution ? "pipe" : "ignore", "pipe", "pipe"],
-        ...(execution ? { detached: true } : {}),
-      },
-    );
-  } catch (error) {
-    // A synchronous throw (bad arguments, unusable cwd) leaves no child to
-    // signal, so the handle is terminal from birth.
-    const errorMessage = spawnFailureMessage(error);
-    appendLines([`[error] ${errorMessage}`]);
-    cleanUpPromptFile();
-    writeMetadata(metadataFile, {
-      ...meta,
-      status: "failed",
-      endedAt: new Date().toISOString(),
-      usage: live.transcript.usage,
-    });
-    live.finalize({ status: "failed", errorMessage });
-    liveAgent.status = "failed";
-    liveAgent.endedAt = Date.now();
-    addLiveAgent(liveAgent);
-    resolveWait?.({
-      status: "failed",
-      output: "",
-      exitCode: null,
-      errorMessage,
-      usage: live.transcript.usage,
-    });
-    const stillborn = { id, outputFile, metadataFile, wait, kill: () => {} };
-    // Even a spawn that never started is the scope's to journal.
-    scope?.onSpawn(stillborn, definition);
-    return stillborn;
-  }
-
-  meta.pid = child.pid ?? null;
-  const closed = new Promise<void>((resolve) => {
-    child.on("close", () => resolve());
-  });
-  child.stdin?.on("error", () => {});
-
-  // One decoder per stream: a multibyte character split across two chunks
-  // is held back until its last byte arrives instead of becoming U+FFFD.
-  const stdoutDecoder = new StringDecoder("utf8");
-  const stderrDecoder = new StringDecoder("utf8");
-  const decode = (decoder: StringDecoder, chunk: unknown): string =>
-    Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
-
-  // Each stdout line is parsed once and feeds both the `.txt` trace and the
-  // live transcript.
-  const reader = createJsonlReader();
-  const transcriber = createTranscriber();
-  function consume(events: unknown[]): void {
-    const lines: string[] = [];
-    let changed = false;
-    for (const event of events) {
-      lines.push(...transcriber.event(event));
-      if (live.apply(event)) changed = true;
-    }
-    appendLines(lines);
-    if (changed) touchLiveAgent(id);
-  }
-  child.stdout?.on("data", (chunk: unknown) => {
-    consume(reader.feed(decode(stdoutDecoder, chunk)));
-  });
-
-  /** An error the run survives: the trace and the live transcript both say so. */
-  function recordError(message: string): void {
-    appendLines([`[error] ${message}`]);
-    live.notice("error", [message]);
-    touchLiveAgent(id);
-  }
-
-  // stderr is not JSONL, so it gets its own line buffer and a marker prefix.
-  let stderrBuffer = "";
-  function feedStderr(chunk: string): string[] {
-    stderrBuffer += chunk;
-    const parts = stderrBuffer.split("\n");
-    stderrBuffer = parts.pop() ?? "";
-    return parts.filter((part) => part.trim() !== "");
-  }
-  function recordStderr(lines: string[]): void {
-    if (lines.length === 0) return;
-    appendLines(lines.map((line) => `[stderr] ${line}`));
-    live.notice("stderr", lines);
-    touchLiveAgent(id);
-  }
-  child.stderr?.on("data", (chunk: unknown) => {
-    recordStderr(feedStderr(decode(stderrDecoder, chunk)));
-  });
-
   let settled = false;
-  let spawned = false;
   let killRequested = false;
-  let permitted = !execution;
-  let killEscalated = false;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Node emits `spawn` once the child is actually running. It is the only way
-  // to tell the two kinds of `error` apart: before it, an error means the
-  // process never started (the missing-binary path); after it, the child is
-  // alive and the error is about something else, most often a signal that
-  // could not be delivered.
-  child.on("spawn", () => {
-    spawned = true;
+  // Each stream event feeds both the `.txt` trace and the live transcript.
+  const transcriber = createTranscriber();
+  function emit(event: HarnessEvent): void {
+    if (settled) return;
+    if (event.type === "stream") {
+      appendLines(transcriber.event(event.event));
+      if (live.apply(event.event)) touchLiveAgent(id);
+      return;
+    }
+    if (event.lines.length === 0) return;
+    appendLines(event.lines.map((line) => `[${event.level}] ${line}`));
+    live.notice(event.level, event.lines);
+    touchLiveAgent(id);
+  }
+
+  // The last stderr lines: all a harness that died without a reply said.
+  const stderrTail: string[] = [];
+  const abort = new AbortController();
+  const host = createProcessHost({
+    cwd: childCwd,
+    system,
+    check: () => execution?.assertOpen(),
+    onSpawn: (pid) => {
+      if (settled || pid === undefined || meta.pid !== null) return;
+      meta.pid = pid;
+      record(() => writeMetadata(metadataFile, meta));
+    },
+    onStderr: (lines) => {
+      stderrTail.push(...lines);
+      stderrTail.splice(0, stderrTail.length - STDERR_TAIL_LINES);
+      emit({ type: "notice", level: "stderr", lines });
+    },
+    onError: (message) =>
+      emit({ type: "notice", level: "error", lines: [message] }),
   });
 
-  // `error` and `close` can both fire for one child: the first terminal
-  // transition wins and every later one is ignored, so the sidecar and the
-  // result agree.
+  /** The one terminal transition: the sidecar, the live agent and the result agree. */
   function settle(
     status: SubagentResult["status"],
+    output: string,
     exitCode: number | null,
     errorMessage?: string,
+    validated?: { value: unknown },
   ): void {
     if (settled) return;
     settled = true;
-    if (killTimer !== undefined) clearTimeout(killTimer);
-    consume([...reader.feed(stdoutDecoder.end()), ...reader.flush()]);
-    stderrBuffer += stderrDecoder.end();
-    if (stderrBuffer.trim() !== "") recordStderr([stderrBuffer]);
-    stderrBuffer = "";
-    cleanUpPromptFile();
-
-    // Only a run that would otherwise be `completed` has an answer worth
-    // validating; failed, aborted, and never-spawned runs pass straight through.
-    // A clean exit whose final reply errored is a failure first: pi's JSON
-    // mode does not turn that reply into an exit code.
-    const output = transcriber.finalOutput();
-    let finalStatus = status;
-    let finalError = errorMessage;
-    let validated: { value: unknown } | undefined;
-    const replyError =
-      status === "completed" ? transcriber.finalError() : undefined;
-    if (replyError !== undefined) {
-      finalStatus = "failed";
-      finalError = replyError;
-    } else if (status === "completed" && outputSchema !== undefined) {
-      const parsed = parseStructuredOutput(outputSchema, output);
-      if (parsed.ok) {
-        validated = { value: parsed.value };
-      } else {
-        finalStatus = "failed";
-        finalError = parsed.error;
-      }
-    }
-
     // Only the owner's kill() ever produces `aborted`; saying so lets a
     // reader tell a cancellation from a failure without guessing.
     const reason =
-      finalStatus === "aborted" ? { abortReason: "owner" as const } : {};
+      status === "aborted" ? { abortReason: "owner" as const } : {};
     // The live transcript is the one that counts usage, on every outcome.
     const usage = live.transcript.usage;
-    writeMetadata(metadataFile, {
-      ...meta,
-      status: finalStatus,
-      ...reason,
-      endedAt: new Date().toISOString(),
-      usage,
-    });
-    live.finalize({
-      status: finalStatus,
-      ...(finalError !== undefined ? { errorMessage: finalError } : {}),
-    });
-    settleLiveAgent(id, finalStatus, reason.abortReason);
+    record(() =>
+      writeMetadata(metadataFile, {
+        ...meta,
+        status,
+        ...reason,
+        endedAt: new Date().toISOString(),
+        usage,
+      }),
+    );
+    // Whatever else fails, the live agent ends and the waiter gets its result.
+    try {
+      live.finalize({
+        status,
+        ...(errorMessage !== undefined ? { errorMessage } : {}),
+      });
+    } catch {}
+    try {
+      settleLiveAgent(id, status, reason.abortReason);
+    } catch {}
     resolveWait?.({
-      status: finalStatus,
+      status,
       output,
       exitCode,
-      ...(finalError !== undefined ? { errorMessage: finalError } : {}),
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
       ...reason,
       usage,
       ...(validated ?? {}),
     });
   }
 
-  // Nothing the gated command started may outlive it, a TERM-ignoring
-  // grandchild included, and a leftover holding the pipes open would hold
-  // `close` back. Once the group is gone the lifeline closes without waking
-  // the gate's watchdog.
-  child.on("exit", () => {
-    if (execution && child.pid) signalGroup(child.pid, "SIGKILL");
-  });
-  child.on("close", (code: number | null) => {
-    if (execution && child.pid) {
-      signalGroup(child.pid, "SIGKILL");
-      child.stdin?.destroy();
-    }
-    if (killRequested) {
-      settle("aborted", code);
-      return;
-    }
-    settle(code === 0 ? "completed" : "failed", code);
-  });
-
-  /** Signals the child, recording an undeliverable signal in the trace. */
-  function sendSignal(signal: NodeJS.Signals): boolean {
-    let delivered: boolean;
-    if (execution && child.pid && child.stdin) {
-      try {
-        process.kill(-child.pid, signal);
-        delivered = true;
-      } catch {
-        // During startup the detached group may not exist yet. If signalling
-        // also fails through the handle, retain ownership until a real close.
-        delivered = child.kill(signal);
-      }
-    } else delivered = child.kill(signal);
-    if (!delivered && !settled) {
-      recordError(signalFailureMessage(signal, meta.pid));
-    }
-    return delivered;
+  /** Reads the adapter's answer into the run's outcome. */
+  function conclude(
+    outcome: HarnessOutcome | undefined,
+    thrown: unknown,
+    stopFailure: unknown,
+  ): void {
+    const output = outcome?.output ?? "";
+    const exitCode = outcome ? outcome.exitCode : host.exitCode;
+    const verdict = judge(outcome, thrown, stopFailure);
+    if (verdict.trace && verdict.error !== undefined)
+      appendLines([`[error] ${verdict.error}`]);
+    settle(verdict.status, output, exitCode, verdict.error, verdict.validated);
   }
 
-  /** SIGKILLs a child that survived SIGTERM; once per run. */
-  function escalateKill(): boolean {
-    if (killTimer !== undefined) {
-      clearTimeout(killTimer);
-      killTimer = undefined;
-    }
-    if (killEscalated) return false;
-    killEscalated = true;
-    return sendSignal("SIGKILL");
+  interface Verdict {
+    status: SubagentResult["status"];
+    error?: string;
+    /** The error is the runner's own, so the trace has not seen it yet. */
+    trace?: boolean;
+    validated?: { value: unknown };
   }
 
-  child.on("error", (error: Error) => {
-    const detail = error instanceof Error ? error.message : String(error);
-    if (!spawned) {
-      // The child never started; ENOENT arrives here, never as a throw.
-      // The final error reaches the live transcript through settle().
-      const errorMessage = spawnFailureMessage(error);
-      appendLines([`[error] ${errorMessage}`]);
-      settle("failed", null, errorMessage);
-      return;
-    }
-    // Past `spawn`, the child is alive and will still emit `close` when it
-    // exits, so the error is recorded but never settles the run on its own.
-    recordError(detail);
-    if (!killRequested) return;
-    // The termination signal did not reach the child. Escalate immediately
-    // rather than waiting out the grace period, and only when even SIGKILL
-    // cannot be delivered report the truth: the child is beyond reach and may
-    // still be running.
-    if (escalateKill()) return;
-    settle(
-      "failed",
-      null,
-      `${signalFailureMessage("SIGKILL", meta.pid)}: ${detail}`,
+  function judge(
+    outcome: HarnessOutcome | undefined,
+    thrown: unknown,
+    stopFailure: unknown,
+  ): Verdict {
+    // A process beyond reach, or a group that would not go, is the truth
+    // about the run whatever else happened to it.
+    if (host.lost !== undefined)
+      return { status: "failed", error: host.lost, trace: true };
+    if (stopFailure !== undefined)
+      return { status: "failed", error: errorText(stopFailure), trace: true };
+    if (killRequested) return { status: "aborted" };
+    if (outcome === undefined)
+      return { status: "failed", error: errorText(thrown), trace: true };
+    // A clean exit whose final reply errored is a failure first.
+    if (outcome.error !== undefined)
+      return { status: "failed", error: outcome.error };
+    if (!outcome.ok)
+      return { status: "failed", error: exitFailure(outcome.exitCode) };
+    if (outputSchema === undefined) return { status: "completed" };
+    if (outcome.structured === undefined)
+      return { status: "failed", error: "structured output is missing" };
+    if ("error" in outcome.structured)
+      return { status: "failed", error: outcome.structured.error };
+    // The adapter parsed; the original schema decides.
+    const checked = checkStructuredOutput(
+      outputSchema,
+      outcome.structured.value,
     );
-  });
+    return checked.ok
+      ? { status: "completed", validated: { value: checked.value } }
+      : { status: "failed", error: checked.error };
+  }
+
+  /** Why a harness that ended badly without saying so failed, as far as it shows. */
+  function exitFailure(code: number | null): string {
+    const how =
+      code === null ? "exited abnormally" : `exited with status ${code}`;
+    const said = capTail(stderrTail.join("\n").trim());
+    return said === "" ? `${harness} ${how}` : `${harness} ${how}: ${said}`;
+  }
+
+  const request: HarnessRequest = {
+    prompt: opts.prompt,
+    systemPrompt: definition.systemPrompt,
+    cwd: childCwd,
+    ...(model === undefined ? {} : { model }),
+    ...(thinking === undefined ? {} : { thinking }),
+    ...(tools === undefined ? {} : { tools }),
+    isolated: opts.noExtensions || definition.noExtensions === true,
+    approve: opts.approve === true,
+    ...(outputSchema === undefined ? {} : { schema: outputSchema }),
+  };
+
+  /**
+   * Runs the adapter to its end, then ends whatever it left running: a
+   * result that arrives before its process exits still waits for the
+   * streams to drain, the process to close and its group to be gone.
+   */
+  async function launch(): Promise<void> {
+    let outcome: HarnessOutcome | undefined;
+    let thrown: unknown;
+    try {
+      if (killRequested) throw new LaunchCancelled();
+      outcome = await adapter.run(request, {
+        host,
+        signal: abort.signal,
+        emit,
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    host.stop();
+    let stopFailure: unknown;
+    try {
+      await host.drain();
+    } catch (error) {
+      stopFailure = error;
+    }
+    try {
+      conclude(outcome, thrown, stopFailure);
+    } catch (error) {
+      // Nothing may leave the waiter pending or the live agent running.
+      settle("failed", outcome?.output ?? "", host.exitCode, errorText(error));
+    }
+    if (stopFailure !== undefined) throw stopFailure;
+  }
+
+  // Resolves once the run settled; rejects when a group would not go.
+  let finished: Promise<void> = Promise.resolve();
 
   function kill(): void {
     if (settled || killRequested) return;
     killRequested = true;
-    if (!permitted && child.stdin) {
-      child.stdin.end("");
-      return;
-    }
-    sendSignal("SIGTERM");
-    killTimer = setTimeout(() => {
-      // `child.killed` only reports that a signal was delivered, not that the
-      // process exited, so escalation keys off the settle gate: still unsettled
-      // means the child outlived SIGTERM.
-      if (!settled) escalateKill();
-    }, SIGKILL_GRACE_MS);
-    // The escalation timer must never hold the parent process (or a test run)
-    // open; `settle` clears it as soon as the child is gone.
-    killTimer.unref?.();
+    // No spawn starts from here on, not even one an abort listener tries.
+    // Then graceful first: the adapter asks its harness to stop, and what is
+    // running is terminated.
+    host.refuse();
+    abort.abort();
+    host.stop();
   }
 
   const handle = { id, outputFile, metadataFile, wait, kill };
   try {
-    execution?.registerChild({
-      kill,
-      drain: async () => {
-        await closed;
-        await assertProcessGroupStopped(execution ? child.pid : undefined);
-      },
-    });
+    execution?.registerChild({ kill, drain: () => finished });
     writeMetadata(metadataFile, meta);
     addLiveAgent(liveAgent);
     scope?.onSpawn(handle, definition);
-    if (execution) {
-      execution.assertOpen();
-      if (!child.stdin) throw new Error("registration gate has no stdin");
-      permitted = true;
-      // Never end stdin while the child lives: EOF would start the gate's
-      // escalation.
-      child.stdin.write("go\n");
-    }
+    execution?.assertOpen();
   } catch (error) {
+    // Nothing launched, and now nothing will.
     kill();
+    settle("aborted", "", null);
     throw error;
   }
+  // The launch starts only after the caller holds the handle, so a kill()
+  // made right away still comes before any process: the adapter's
+  // synchronous prefix, which may open a gate, is not run from here.
+  finished = Promise.resolve().then(launch);
+  // A scope's drain reports a group that would not go; outside one the
+  // failed result already says it.
+  finished.catch(() => {});
   return handle;
 }
 
-/** The failure message shown to callers, always naming the binary. */
-function spawnFailureMessage(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  return `failed to spawn "${PI_BINARY}": ${detail}`;
+/** How many trailing stderr lines an exit failure may quote. */
+const STDERR_TAIL_LINES = 8;
+/** And how many characters of them. */
+const STDERR_TAIL_CHARS = 1024;
+
+function capTail(text: string): string {
+  return text.length <= STDERR_TAIL_CHARS
+    ? text
+    : `…${text.slice(text.length - STDERR_TAIL_CHARS)}`;
 }
 
-/** The message for a signal the running child could not be sent. */
-function signalFailureMessage(
-  signal: NodeJS.Signals,
-  pid: number | null,
-): string {
-  const target =
-    pid === null ? `"${PI_BINARY}" child` : `"${PI_BINARY}" child (pid ${pid})`;
-  return `failed to send ${signal} to ${target}, it may still be running`;
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

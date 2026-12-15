@@ -8,29 +8,70 @@ import type { ExecutionScope } from "./scope.ts";
  * parent died before registration: execute nothing (status 125). After `go`,
  * stdin stays open as the parent's lifeline: a watchdog reads it, and on EOF
  * (the parent died) sends TERM to the whole group, then KILL five seconds
- * later, from a subshell the gate cannot cancel. The command itself reads
- * EOF from /dev/null at once. The TERM trap keeps a group TERM from killing
- * the gate before its command; the wait re-runs only after a trap, so it
- * never waits on a reused pid.
+ * later, from a subshell the gate cannot cancel. The TERM trap keeps a group
+ * TERM from killing the gate before its command; the wait re-runs only after
+ * a trap, so it never waits on a reused pid.
+ *
+ * The watchdog outlives the gate. The command may have left processes in
+ * the group, and the owner that kills them when it sees the gate exit may
+ * die first, or never see it; the watchdog still holds the lifeline then,
+ * and ends the group as it would have ended the command. Node closes its end
+ * of the lifeline as the gate exits, so the watchdog usually starts that
+ * escalation on an ordinary exit too, racing the owner's own KILL of the
+ * group. A fork caught mid-flight can survive one KILL, which is why
+ * `assertProcessGroupStopped` kills until the group is gone; unverified, a
+ * gate's group is empty at the latest five seconds after its lifeline closed.
+ *
+ * `stdin` is the redirection the command starts with. The plain gate gives it
+ * /dev/null, so it reads EOF at once. The duplex gate gives it fd 4, a pipe
+ * the parent writes a protocol on; the gate and its watchdog close their own
+ * copies, so the command alone holds the read end, and the parent closing
+ * its end is the command's EOF. Fd 0 stays the permit and lifeline in both.
  */
-const GATE = `trap 'term=1' TERM
+function gate(stdin: string, close: string): string {
+  return `trap 'term=1' TERM
 IFS= read -r permit && [ "$permit" = go ] || exit 125
 exec 3<&0
-"$@" </dev/null 3<&- &
+"$@" ${stdin} 3<&-${close} &
 child=$!
 ( trap '' TERM
   while IFS= read -r _ <&3; do :; done
-  ( kill -TERM 0; sleep 5; kill -KILL 0 ) & ) </dev/null >/dev/null 2>&1 &
-watch=$!
-exec 3<&-
+  ( kill -TERM 0; sleep 5; kill -KILL 0 ) & ) </dev/null >/dev/null 2>&1${close} &
+exec 3<&-${close}
 while :; do term=; wait "$child"; rc=$?; [ -z "$term" ] && break; done
-kill -KILL "$watch" 2>/dev/null
-wait "$watch" 2>/dev/null
 exit "$rc"`;
+}
 
-/** `/bin/sh` arguments that run `command args` behind the gate. */
-export function gatedCommand(command: string, args: string[]): string[] {
-  return ["-c", GATE, "orca-child", command, ...args];
+const GATE = gate("</dev/null", "");
+const DUPLEX_GATE = gate("<&4", " 4<&-");
+
+/** The stdio a gated child is spawned with: fd 0 is the permit and lifeline. */
+export const GATED_STDIO = ["pipe", "pipe", "pipe"] as const;
+
+/**
+ * The stdio of a duplex gated child: fd 0 is still the permit and lifeline,
+ * fd 3 is unused (the gate takes that number for itself), and fd 4 is the
+ * pipe that becomes the command's stdin.
+ */
+export const DUPLEX_STDIO = ["pipe", "pipe", "pipe", "ignore", "pipe"] as const;
+
+/**
+ * `/bin/sh` arguments that run `command args` behind the gate. With
+ * `duplex`, the command reads fd 4 as its stdin (spawn with `DUPLEX_STDIO`);
+ * without, it reads /dev/null.
+ */
+export function gatedCommand(
+  command: string,
+  args: string[],
+  options: { duplex?: boolean } = {},
+): string[] {
+  return [
+    "-c",
+    options.duplex ? DUPLEX_GATE : GATE,
+    "orca-child",
+    command,
+    ...args,
+  ];
 }
 
 /**

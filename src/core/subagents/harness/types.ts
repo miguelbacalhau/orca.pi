@@ -1,0 +1,82 @@
+/**
+ * The contract between the runner and a harness adapter. The runner owns the
+ * lifecycle (recording, registration, cancellation, settlement); an adapter
+ * only translates one request into a launch on the `ProcessHost` it is
+ * handed, reports what the harness streams, and returns what it answered.
+ */
+import type { TSchema } from "typebox";
+import type { ThinkingLevel } from "../types.ts";
+import type { ProcessHost } from "./host.ts";
+
+/** One launch, with every choice already resolved by the runner. */
+export interface HarnessRequest {
+  prompt: string;
+  /** The agent definition's instructions; may be blank. */
+  systemPrompt: string;
+  /** The absolute target worktree, the same one the host is bound to. */
+  cwd: string;
+  /** Omitted when no source names one: the harness uses its own default. */
+  model?: string;
+  thinking?: ThinkingLevel;
+  /** Built-in tool grants; an empty list means none, absent means unrestricted. */
+  tools?: readonly string[];
+  /** Run without the user's own setup (pi: no discovered extensions). */
+  isolated: boolean;
+  /** Trust the target worktree for this launch only. */
+  approve: boolean;
+  /** When set, the answer must be a value conforming to it. */
+  schema?: TSchema;
+}
+
+/**
+ * What an adapter reports while it runs. `stream` carries one event of the
+ * child's stream in the shape the live transcript reducer applies (pi's
+ * `--mode json` events today).
+ */
+export type HarnessEvent =
+  | { type: "stream"; event: unknown }
+  | { type: "notice"; level: "stderr" | "error"; lines: readonly string[] };
+
+export interface HarnessContext {
+  /** Every process of the launch starts here, never through a spawn of the adapter's own. */
+  host: ProcessHost;
+  /**
+   * Aborts when the owner cancels: the adapter asks its harness to stop
+   * gracefully. The runner terminates the process group regardless.
+   */
+  signal: AbortSignal;
+  emit(event: HarnessEvent): void;
+}
+
+/** A schema request's answer before validation: the value, or why none parsed. */
+export type StructuredAnswer = { value: unknown } | { error: string };
+
+/** What the harness answered. A thrown error is a launch that failed instead. */
+export interface HarnessOutcome {
+  /** Whether the harness itself ended cleanly, by its exit status or protocol. */
+  ok: boolean;
+  /** The final assistant text, or `""`. */
+  output: string;
+  /**
+   * The harness's own report of a failed run, most often its final reply's
+   * error. A failure whatever `ok` says.
+   */
+  error?: string;
+  exitCode: number | null;
+  /** Set for a schema request that ended cleanly; the runner validates it. */
+  structured?: StructuredAnswer;
+}
+
+export type Availability = { ok: true } | { ok: false; reason: string };
+
+export interface HarnessAdapter {
+  /**
+   * Whether the harness can be launched at all: its executable, version and
+   * packages. Never a login or credential check: the harness owns those.
+   */
+  available(env: NodeJS.ProcessEnv): Promise<Availability>;
+  run(
+    request: HarnessRequest,
+    context: HarnessContext,
+  ): Promise<HarnessOutcome>;
+}

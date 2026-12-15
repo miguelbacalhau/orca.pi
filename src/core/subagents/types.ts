@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Harness } from "./harness/registry.ts";
 import type { TokenUsage } from "./transcript.ts";
 
 /**
@@ -35,6 +36,8 @@ export interface SpawnOptions {
   noExtensions?: boolean;
   /** Trust the selected snapshot for this child only. */
   approve?: boolean;
+  /** The harness the child runs on; pi when unset. */
+  harness?: Harness;
   model?: string;
   thinking?: ThinkingLevel;
   /**

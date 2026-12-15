@@ -5,7 +5,9 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertProcessGroupStopped,
+  DUPLEX_STDIO,
   ExecutionScope,
+  GATED_STDIO,
   gatedCommand,
   scopedExec,
 } from "../../../src/core/execution/api.ts";
@@ -64,11 +66,17 @@ interface Gated {
 }
 
 /** Spawns `command args` behind the gate the way owners do, without a permit yet. */
-function gate(shell: string, command: string, args: string[]): Gated {
-  const child = spawn(shell, gatedCommand(command, args), {
+function gate(
+  shell: string,
+  command: string,
+  args: string[],
+  duplex = false,
+): Gated {
+  const child = spawn(shell, gatedCommand(command, args, { duplex }), {
     detached: true,
-    stdio: ["pipe", "pipe", "pipe"],
+    stdio: [...(duplex ? DUPLEX_STDIO : GATED_STDIO)],
   });
+  child.stdio[4]?.on("error", () => {});
   child.stdin?.on("error", () => {});
   if (child.pid) leftovers.push(child.pid);
   const closed = new Promise<{ code: number | null; at: number }>((resolve) =>
@@ -102,7 +110,7 @@ for (const shell of shells) {
       expect(fs.existsSync(file)).toBe(false);
     });
 
-    it("closes promptly after the command exits, with the group gone", async () => {
+    it("closes promptly after the command exits, and its group goes once the owner clears it", async () => {
       const marker = path.join(temp(), "exited");
       const ran = gate(shell, "/bin/sh", [
         "-c",
@@ -114,11 +122,11 @@ for (const shell of shells) {
       const { code, at } = await ran.closed;
       expect(code).toBe(0);
       expect(at - fs.statSync(marker).mtimeMs).toBeLessThan(200);
+      // The watchdog outlives the gate until the owner clears the group,
+      // as every owner does on exit.
       const pid = ran.child.pid as number;
-      await vi.waitFor(() => expect(groupAlive(pid)).toBe(false), {
-        timeout: 200,
-        interval: 10,
-      });
+      await assertProcessGroupStopped(pid);
+      expect(groupAlive(pid)).toBe(false);
       ran.child.stdin?.destroy();
     });
 
@@ -127,6 +135,44 @@ for (const shell of shells) {
       ran.child.stdin?.write("go\n");
       expect((await ran.closed).code).toBe(3);
       ran.child.stdin?.destroy();
+    });
+
+    it("connects fd 4 to a duplex command's stdin, and fd 0 stays the lifeline", async () => {
+      const ran = gate(
+        shell,
+        "/bin/sh",
+        ["-c", 'IFS= read -r line; echo "got $line"; cat >/dev/null; exit 5'],
+        true,
+      );
+      const protocol = ran.child.stdio[4] as NodeJS.WritableStream;
+      let out = "";
+      ran.child.stdout?.on("data", (data) => {
+        out += data;
+      });
+      ran.child.stdin?.write("go\n");
+      protocol.write("hello\n");
+      await vi.waitFor(() => expect(out).toBe("got hello\n"), {
+        timeout: 5000,
+        interval: 10,
+      });
+      // The command still reads: only the protocol's EOF ends it.
+      expect(ran.child.exitCode).toBeNull();
+      protocol.end();
+      expect((await ran.closed).code).toBe(5);
+      ran.child.stdin?.destroy();
+    });
+
+    it("runs nothing behind a refused duplex gate", async () => {
+      const file = path.join(temp(), "effect");
+      const refused = gate(
+        shell,
+        "/bin/sh",
+        ["-c", 'echo effect > "$1"', "sh", file],
+        true,
+      );
+      refused.child.stdin?.end();
+      expect((await refused.closed).code).toBe(125);
+      expect(fs.existsSync(file)).toBe(false);
     });
 
     it("reports a TERM-trapping command's own status", async () => {

@@ -1,0 +1,360 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createProcessHost,
+  hostSystem,
+  injectedSystem,
+  LaunchCancelled,
+} from "../../../../src/core/subagents/harness/host.ts";
+
+const directories: string[] = [];
+function temp() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-host-"));
+  directories.push(dir);
+  // The host compares resolved paths; macOS's tmpdir is itself a symlink.
+  return fs.realpathSync(dir);
+}
+const leftovers: number[] = [];
+afterEach(() => {
+  for (const pid of leftovers.splice(0)) {
+    for (const target of [-pid, pid]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {}
+    }
+  }
+  for (const dir of directories.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Whether group `pid` still exists; a group of zombies (EPERM) counts as gone. */
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ESRCH" && code !== "EPERM";
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pidFrom(file: string): Promise<number> {
+  await vi.waitFor(
+    () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
+    { timeout: 5000, interval: 10 },
+  );
+  return Number(fs.readFileSync(file, "utf8"));
+}
+
+describe("createProcessHost", () => {
+  it("is bound to an absolute cwd and refuses a spawn handed another", () => {
+    const never = injectedSystem(() => {
+      throw new Error("spawned");
+    });
+    expect(() => createProcessHost({ cwd: "relative", system: never })).toThrow(
+      /absolute cwd/,
+    );
+    const host = createProcessHost({ cwd: "/target/worktree", system: never });
+    expect(host.cwd).toBe("/target/worktree");
+    expect(() =>
+      host.spawn({ command: "pi", args: [], cwd: "/somewhere/else" }),
+    ).toThrow(/differs from the target worktree/);
+  });
+
+  it("refuses every spawn once stopped, without spawning", () => {
+    let spawned = 0;
+    const host = createProcessHost({
+      cwd: "/target",
+      system: injectedSystem(() => {
+        spawned += 1;
+        throw new Error("spawned");
+      }),
+    });
+    host.stop();
+    expect(() => host.spawn({ command: "pi", args: [] })).toThrow(
+      LaunchCancelled,
+    );
+    expect(spawned).toBe(0);
+  });
+
+  it("names the command when the spawn itself throws", () => {
+    const host = createProcessHost({
+      cwd: "/target",
+      system: injectedSystem(() => {
+        throw new Error("EACCES");
+      }),
+    });
+    expect(() => host.spawn({ command: "pi", args: [] })).toThrow(
+      'failed to spawn "pi": EACCES',
+    );
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a hosted process", () => {
+  it("runs in the host's cwd with stdin at EOF, and reports stderr lines", async () => {
+    const cwd = temp();
+    const stderr: string[] = [];
+    const host = createProcessHost({
+      cwd,
+      system: hostSystem(),
+      onStderr: (lines) => stderr.push(...lines),
+    });
+    const child = host.spawn({
+      command: "/bin/sh",
+      args: ["-c", "cat; pwd -P; echo warned >&2; exit 3"],
+      cwd,
+    });
+    expect(child.stdin).toBeNull();
+    let out = "";
+    child.stdout?.on("data", (data) => {
+      out += data;
+    });
+    expect(await child.closed).toEqual({ code: 3 });
+    expect(out.trim()).toBe(cwd);
+    expect(stderr).toEqual(["warned"]);
+    expect(host.exitCode).toBe(3);
+    await host.drain();
+  });
+
+  it("never opens the gate when the owner refuses at the last check", async () => {
+    const cwd = temp();
+    const marker = path.join(cwd, "started");
+    let checks = 0;
+    const pids: (number | undefined)[] = [];
+    const host = createProcessHost({
+      cwd,
+      system: hostSystem(),
+      check: () => {
+        checks += 1;
+        // Accepted before the spawn, refused once the child is registered.
+        if (checks > 1) throw new Error("owner is gone");
+      },
+      onSpawn: (pid) => pids.push(pid),
+    });
+    expect(() =>
+      host.spawn({
+        command: "/bin/sh",
+        args: ["-c", ': > "$1"', "sh", marker],
+      }),
+    ).toThrow("owner is gone");
+    await host.drain();
+    expect(host.exitCode).toBe(125);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(groupAlive(pids[0] as number)).toBe(false);
+  });
+
+  it("refuses the permit when the launch is stopped between the spawn and the gate", async () => {
+    const cwd = temp();
+    const marker = path.join(cwd, "started");
+    const host = createProcessHost({
+      cwd,
+      system: hostSystem(),
+      // Cancellation that lands in a callback of the spawn itself.
+      onSpawn: () => host.refuse(),
+    });
+    expect(() =>
+      host.spawn({
+        command: "/bin/sh",
+        args: ["-c", ': > "$1"', "sh", marker],
+      }),
+    ).toThrow(LaunchCancelled);
+    await host.drain();
+    expect(host.exitCode).toBe(125);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("carries a protocol to a duplex command's stdin until it is ended", async () => {
+    const host = createProcessHost({ cwd: temp(), system: hostSystem() });
+    const child = host.spawn({
+      command: "/bin/sh",
+      args: ["-c", 'while IFS= read -r line; do echo "<$line>"; done; exit 4'],
+      duplex: true,
+    });
+    if (child.pid) leftovers.push(child.pid);
+    let out = "";
+    child.stdout?.on("data", (data) => {
+      out += data;
+    });
+    child.stdin?.write("one\n");
+    await vi.waitFor(() => expect(out).toBe("<one>\n"), { interval: 10 });
+    child.stdin?.write("two\n");
+    await vi.waitFor(() => expect(out).toBe("<one>\n<two>\n"), {
+      interval: 10,
+    });
+    child.stdin?.end();
+    expect(await child.closed).toEqual({ code: 4 });
+    await host.drain();
+  });
+
+  it("stops a running group, a TERM-ignoring grandchild included", async () => {
+    const cwd = temp();
+    const pidFile = path.join(cwd, "grandchild.pid");
+    const host = createProcessHost({ cwd, system: hostSystem() });
+    const child = host.spawn({
+      command: "/bin/sh",
+      args: [
+        "-c",
+        `(trap '' TERM; exec sleep 30) & echo $! > "$1"; cat`,
+        "sh",
+        pidFile,
+      ],
+      duplex: true,
+    });
+    if (child.pid) leftovers.push(child.pid);
+    const grandchild = await pidFrom(pidFile);
+    leftovers.push(grandchild);
+    host.stop();
+    await host.drain();
+    expect(groupAlive(child.pid as number)).toBe(false);
+    expect(alive(grandchild)).toBe(false);
+    expect(() => host.spawn({ command: "/bin/true", args: [] })).toThrow(
+      LaunchCancelled,
+    );
+  });
+});
+
+it.skipIf(process.platform === "win32")(
+  "an owner's SIGKILL stops every hosted group within 6 s, plain and duplex",
+  async () => {
+    const dir = temp();
+    const module = path.resolve("src/core/subagents/harness/host.ts");
+    const pids = path.join(dir, "pids");
+    const script = `import * as fs from "node:fs";
+    import { createProcessHost, hostSystem } from ${JSON.stringify(module)};
+    const host = createProcessHost({ cwd: ${JSON.stringify(dir)}, system: hostSystem() });
+    const lines = [];
+    for (const duplex of [false, true]) {
+      const ready = ${JSON.stringify(dir)} + "/ready-" + duplex;
+      const child = host.spawn({
+        command: "/bin/sh",
+        args: ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; " + (duplex ? "cat; " : "") + "wait", "sh", ready],
+        duplex,
+      });
+      lines.push(child.pid + " " + ready);
+    }
+    fs.writeFileSync(${JSON.stringify(pids)}, lines.join("\\n") + "\\n");
+    setInterval(() => {}, 1000);`;
+    const owner = spawn("bun", ["-e", script], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const closed = new Promise<void>((resolve) =>
+      owner.on("close", () => resolve()),
+    );
+    try {
+      // Starting bun and importing the module can take seconds on a loaded machine.
+      await vi.waitFor(
+        () =>
+          expect(
+            fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
+          ).toBe(true),
+        { timeout: 15_000, interval: 50 },
+      );
+      const gates: number[] = [];
+      const grandchildren: number[] = [];
+      for (const line of fs.readFileSync(pids, "utf8").trim().split("\n")) {
+        const [pid, ready] = line.split(" ");
+        gates.push(Number(pid));
+        leftovers.push(Number(pid));
+        const grandchild = await pidFrom(String(ready));
+        leftovers.push(grandchild);
+        grandchildren.push(grandchild);
+      }
+      expect(gates).toHaveLength(2);
+      for (const pid of gates) expect(groupAlive(pid)).toBe(true);
+      owner.kill("SIGKILL");
+      await closed;
+      await vi.waitFor(
+        () => {
+          for (const pid of gates) expect(groupAlive(pid)).toBe(false);
+          for (const pid of grandchildren) expect(alive(pid)).toBe(false);
+        },
+        { timeout: 6000, interval: 50 },
+      );
+    } finally {
+      owner.kill("SIGKILL");
+      await closed;
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.platform === "win32")(
+  "an owner that dies without reaping an exited command leaves no grandchild of it",
+  async () => {
+    const dir = temp();
+    const module = path.resolve("src/core/subagents/harness/host.ts");
+    const pids = path.join(dir, "pids");
+    const trigger = path.join(dir, "trigger");
+    const script = `import * as fs from "node:fs";
+    import { createProcessHost, hostSystem } from ${JSON.stringify(module)};
+    const host = createProcessHost({ cwd: ${JSON.stringify(dir)}, system: hostSystem() });
+    const lines = [];
+    for (const duplex of [false, true]) {
+      const ready = ${JSON.stringify(dir)} + "/ready-" + duplex;
+      const child = host.spawn({
+        command: "/bin/sh",
+        args: ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; while [ ! -e \\"$2\\" ]; do sleep 0.05; done", "sh", ready, ${JSON.stringify(trigger)}],
+        duplex,
+      });
+      lines.push(child.pid + " " + ready);
+    }
+    fs.writeFileSync(${JSON.stringify(pids)}, lines.join("\\n") + "\\n");
+    setInterval(() => {}, 1000);`;
+    const owner = spawn("bun", ["-e", script], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const closed = new Promise<void>((resolve) =>
+      owner.on("close", () => resolve()),
+    );
+    try {
+      await vi.waitFor(
+        () =>
+          expect(
+            fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
+          ).toBe(true),
+        { timeout: 15_000, interval: 50 },
+      );
+      const gates: number[] = [];
+      const grandchildren: number[] = [];
+      for (const line of fs.readFileSync(pids, "utf8").trim().split("\n")) {
+        const [pid, ready] = line.split(" ");
+        gates.push(Number(pid));
+        leftovers.push(Number(pid));
+        const grandchild = await pidFrom(String(ready));
+        leftovers.push(grandchild);
+        grandchildren.push(grandchild);
+      }
+      // Suspended, the owner cannot see its commands exit, so it never kills
+      // what they left behind.
+      owner.kill("SIGSTOP");
+      fs.writeFileSync(trigger, "");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      owner.kill("SIGKILL");
+      await closed;
+      await vi.waitFor(
+        () => {
+          for (const pid of grandchildren) expect(alive(pid)).toBe(false);
+          for (const pid of gates) expect(groupAlive(pid)).toBe(false);
+        },
+        // The watchdog's TERM, then its KILL five seconds later.
+        { timeout: 8000, interval: 50 },
+      );
+    } finally {
+      owner.kill("SIGKILL");
+      await closed;
+    }
+  },
+  30_000,
+);

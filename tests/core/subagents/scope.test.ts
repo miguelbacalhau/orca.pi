@@ -22,6 +22,8 @@ import type {
 class IdleChild implements SpawnedChild {
   pid: number | undefined = 99;
   killed = false;
+  /** The gate's lifeline: the runner writes its permit here. */
+  stdin = { write: () => true, end: () => {}, destroy: () => {}, on: () => {} };
   stdout = new EventEmitter();
   stderr = new EventEmitter();
   private readonly events = new EventEmitter();

@@ -9,6 +9,17 @@ import type {
 } from "./types.ts";
 
 export {
+  DEFAULT_HARNESS,
+  type Harness,
+  harnessAdapter,
+  harnesses,
+  isHarness,
+} from "./harness/registry.ts";
+export type {
+  Availability,
+  HarnessAdapter,
+} from "./harness/types.ts";
+export {
   dismissLiveAgent,
   type LiveAgent,
   type LiveListener,
@@ -54,12 +65,17 @@ export {
 } from "./view.ts";
 
 /**
- * Spawns a child pi process running `definition` on `opts.prompt` and returns a
- * handle to it.
+ * Spawns a child running `definition` on `opts.prompt` and returns a handle
+ * to it. The child runs on `opts.harness`, one of the adapters registered
+ * under `harness/` (`harnesses`), and on pi when none is named. Every
+ * harness goes through the same runner and process host: the handle is
+ * returned before the child starts, a `kill()` before that keeps it from
+ * ever starting, and the result settles only once the child's whole process
+ * group is gone.
  *
  * Model and thinking level resolve `opts` → `definition` → `parent`, and are
  * omitted entirely (letting the child use its own defaults) when no source
- * supplies them. The child runs in `opts.cwd`, but its output file and
+ * supplies them. Only a pi child inherits the parent's model. The child runs in `opts.cwd`, but its output file and
  * sidecar default to `<parent.cwd>/.pi/subagents/`. `storageRoot` supplies an
  * independent transcript directory. `parent` is plain data — a session hands
  * over its own with `session/agents`' `spawnOptions(ctx)` — so this works in

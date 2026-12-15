@@ -8,6 +8,10 @@
  * agent lifecycle events, malformed lines — is skipped, so schema drift degrades
  * the trace instead of breaking the spawn.
  */
+import { createJsonlReader } from "./harness/jsonl.ts";
+
+export { createJsonlReader, type JsonlReader } from "./harness/jsonl.ts";
+
 export interface Transcriber {
   /** Feed a raw stdout chunk; returns rendered lines for the complete JSONL lines it contained. */
   feed(chunk: string): string[];
@@ -28,48 +32,6 @@ export interface Transcriber {
 
 /** Tool-call arguments are summarized, not transcribed; longer JSON is elided. */
 const MAX_TOOL_ARGS_LENGTH = 160;
-
-/**
- * Splits a JSONL stream into parsed events. Blank and malformed lines are
- * skipped, so schema drift degrades the trace instead of breaking the spawn.
- */
-export interface JsonlReader {
-  /** Feed a raw chunk; returns the events of the complete lines it finished. */
-  feed(chunk: string): unknown[];
-  /** Drain a trailing unterminated line at stream end. Idempotent. */
-  flush(): unknown[];
-}
-
-/** The event on one JSONL line, or undefined for a blank or malformed one. */
-function parseLine(rawLine: string): unknown {
-  const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-  if (line.trim() === "") return undefined;
-  try {
-    return JSON.parse(line);
-  } catch {
-    return undefined;
-  }
-}
-
-export function createJsonlReader(): JsonlReader {
-  let buffer = "";
-  const parsed = (lines: string[]): unknown[] =>
-    lines.map(parseLine).filter((event) => event !== undefined);
-  return {
-    feed(chunk) {
-      buffer += chunk;
-      const parts = buffer.split("\n");
-      buffer = parts.pop() ?? "";
-      return parsed(parts);
-    },
-    flush() {
-      if (buffer === "") return [];
-      const line = buffer;
-      buffer = "";
-      return parsed([line]);
-    },
-  };
-}
 
 export function createTranscriber(): Transcriber {
   const reader = createJsonlReader();

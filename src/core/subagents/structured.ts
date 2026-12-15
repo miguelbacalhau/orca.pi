@@ -27,23 +27,40 @@ export function renderSchemaInstruction(schema: TSchema): string {
   ].join("\n");
 }
 
+/**
+ * `text` parsed as JSON and nothing else: nothing is stripped first, so a
+ * fenced or prose-wrapped reply is a reported failure.
+ */
+export function parseStrictJson(
+  text: string,
+): { value: unknown } | { error: string } {
+  try {
+    return { value: JSON.parse(text) };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      error: `structured output is not valid JSON: ${singleLine(detail)}`,
+    };
+  }
+}
+
+/** Validates an already parsed `value` against `schema`. */
+export function checkStructuredOutput<T extends TSchema>(
+  schema: T,
+  value: unknown,
+): { ok: true; value: Static<T> } | { ok: false; error: string } {
+  if (Check(schema, value)) return { ok: true, value };
+  return { ok: false, error: describeValidationFailure(schema, value) };
+}
+
 /** Strictly parses `text` as JSON and validates it against `schema`. */
 export function parseStructuredOutput<T extends TSchema>(
   schema: T,
   text: string,
 ): { ok: true; value: Static<T> } | { ok: false; error: string } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      error: `structured output is not valid JSON: ${singleLine(detail)}`,
-    };
-  }
-  if (Check(schema, parsed)) return { ok: true, value: parsed };
-  return { ok: false, error: describeValidationFailure(schema, parsed) };
+  const parsed = parseStrictJson(text);
+  if ("error" in parsed) return { ok: false, error: parsed.error };
+  return checkStructuredOutput(schema, parsed.value);
 }
 
 /** Folds the first few validation errors into one human-readable line. */
