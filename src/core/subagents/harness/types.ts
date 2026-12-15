@@ -3,6 +3,8 @@
  * lifecycle (recording, registration, cancellation, settlement); an adapter
  * only translates one request into a launch on the `ProcessHost` it is
  * handed, reports what the harness streams, and returns what it answered.
+ * A launch is one-shot (`run`) or a session that takes its prompts one turn
+ * at a time (`launch`).
  */
 import type { TSchema } from "typebox";
 import type { HarnessEvent, TokenUsage } from "../events.ts";
@@ -31,6 +33,12 @@ export interface HarnessRequest {
   /** When set, the answer must be a value conforming to it. */
   schema?: TSchema;
 }
+
+/**
+ * A session's launch: a request without its prompt. Its `schema` is fixed
+ * here for every turn, since a harness may only take one when it starts.
+ */
+export type HarnessLaunch = Omit<HarnessRequest, "prompt">;
 
 export interface HarnessContext {
   /** Every process of the launch starts here, never through a spawn of the adapter's own. */
@@ -61,11 +69,43 @@ export interface HarnessOutcome {
   exitCode: number | null;
   /**
    * The harness's own final totals, when it reports them: they replace the
-   * counts summed off the stream.
+   * counts summed off the stream. A session's turn reports the session's
+   * totals so far, never the turn's alone.
    */
   tokens?: TokenUsage;
   /** Set for a schema request that ended cleanly; the runner validates it. */
   structured?: StructuredAnswer;
+}
+
+/**
+ * A launched session. Turns never overlap: the runner sends one only after
+ * the one before settled.
+ */
+export interface HarnessSession {
+  /**
+   * Sends one turn and resolves with what the harness answered it, as `run`
+   * does for a one-shot launch: once the harness will do no more for the
+   * turn on its own. A harness that ended meanwhile answers `ok: false`.
+   */
+  send(prompt: string): Promise<HarnessOutcome>;
+  /**
+   * Asks the harness to end in order, no turn running, and resolves once
+   * its process is gone. The runner terminates one that will not go.
+   */
+  close(): Promise<void>;
+  /**
+   * Resolves, never rejects, once the harness's process is gone, however
+   * it went: closed, terminated, or dead on its own between two turns,
+   * which is how the runner learns that an idle session is over. `error`
+   * also carries what the adapter could not clean up after it.
+   */
+  exited: Promise<HarnessExit>;
+}
+
+/** How a session's harness process ended. */
+export interface HarnessExit {
+  exitCode: number | null;
+  error?: string;
 }
 
 export type Availability = { ok: true } | { ok: false; reason: string };
@@ -96,6 +136,16 @@ export interface HarnessAdapter {
     request: HarnessRequest,
     context: HarnessContext,
   ): Promise<HarnessOutcome>;
+  /**
+   * Opens a session that takes its prompts one turn at a time, each turn
+   * answered like a one-shot run against the launch's schema. Absent on a
+   * harness that only runs one-shot. `context.signal` aborts the turn that
+   * is running.
+   */
+  launch?(
+    request: HarnessLaunch,
+    context: HarnessContext,
+  ): Promise<HarnessSession>;
 }
 
 export type { HarnessEvent } from "../events.ts";

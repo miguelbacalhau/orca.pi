@@ -1,8 +1,11 @@
 /**
- * The pi adapter: one `pi --mode json -p --no-session` child per request,
- * with stdin closed. It builds the argv, restricts tools and extensions,
- * parses the JSONL event stream into normalized events (`pi-events.ts`), and
- * reads the answer off the final reply.
+ * The pi adapter. A one-shot request is one `pi --mode json -p --no-session`
+ * child with stdin closed. A session is one `pi --mode rpc --no-session`
+ * child behind the duplex gate: each turn is a `prompt` command written to
+ * its stdin, and it ends when that stdin does. Both build the same argv,
+ * restrict tools and extensions alike, parse the same JSONL event stream
+ * into normalized events (`pi-events.ts`), and read the answer off the final
+ * reply.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -12,7 +15,15 @@ import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { createJsonlReader } from "./jsonl.ts";
 import { createPiNormalizer } from "./pi-events.ts";
-import type { Availability, HarnessAdapter, HarnessRequest } from "./types.ts";
+import type {
+  Availability,
+  HarnessAdapter,
+  HarnessExit,
+  HarnessLaunch,
+  HarnessOutcome,
+  HarnessRequest,
+  HarnessSession,
+} from "./types.ts";
 
 /** The child command, resolved through PATH (which `bun run` extends). */
 export const PI_BINARY = "pi";
@@ -53,12 +64,20 @@ function writePromptFile(
   return { dir, file };
 }
 
-/** Child argv, in a fixed order so it is deterministic to assert against. */
+/**
+ * Child argv, in a fixed order so it is deterministic to assert against. A
+ * request with a prompt is a one-shot run that ends with it; one without is
+ * a session, which reads its prompts as RPC commands.
+ */
 export function piArgs(
-  request: HarnessRequest,
+  request: HarnessRequest | HarnessLaunch,
   promptFile: string | undefined,
 ): string[] {
-  const args = ["--mode", "json", "-p", "--no-session"];
+  const prompt = "prompt" in request ? request.prompt : undefined;
+  const args =
+    prompt === undefined
+      ? ["--mode", "rpc", "--no-session"]
+      : ["--mode", "json", "-p", "--no-session"];
   if (request.model !== undefined) args.push("--model", request.model);
   if (request.thinking !== undefined) args.push("--thinking", request.thinking);
   if (promptFile !== undefined) args.push("--append-system-prompt", promptFile);
@@ -76,7 +95,7 @@ export function piArgs(
         ? ["--tools", request.tools.join(",")]
         : ["--no-tools"]),
     );
-  args.push(request.prompt);
+  if (prompt !== undefined) args.push(prompt);
   return args;
 }
 
@@ -160,6 +179,219 @@ function onPath(name: string, env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
+/** A command pi could not be started for, as the gate's shell reports it. */
+const notFound = `failed to spawn "${PI_BINARY}": command not found (exit 127)`;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** The turn a session is answering. */
+interface Turn {
+  id: string;
+  reply: PiReply;
+  settle(outcome: HarnessOutcome): void;
+}
+
+/**
+ * One `pi --mode rpc` child. A turn is a `prompt` command with an id. A
+ * `response` that refuses it fails the turn; once accepted, the turn's
+ * failures arrive in the event stream, and it settles on `agent_settled`:
+ * `agent_end` only closes one low-level run, and a retry or a compaction's
+ * recovery may still follow it. Stdout is split on LF alone (`jsonl.ts`):
+ * U+2028 and U+2029 are legal inside a JSON string, and a line reader that
+ * splits on them would cut a record in two.
+ */
+async function launchPi(
+  request: HarnessLaunch,
+  context: Parameters<NonNullable<HarnessAdapter["launch"]>>[1],
+): Promise<HarnessSession> {
+  const promptFile = writePromptFile(
+    composePromptText(request.systemPrompt, request.schema),
+  );
+  const cleanup = (): void => {
+    if (promptFile) fs.rmSync(promptFile.dir, { recursive: true, force: true });
+  };
+  let child: ReturnType<typeof context.host.spawn>;
+  try {
+    child = context.host.spawn({
+      command: PI_BINARY,
+      args: piArgs(request, promptFile?.file),
+      duplex: true,
+    });
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  const stdin = child.stdin;
+  const reader = createJsonlReader();
+  const normalizer = createPiNormalizer();
+  const decoder = new StringDecoder("utf8");
+  let events = 0;
+  let turns = 0;
+  let turn: Turn | undefined;
+  /** Set once the process is gone: how it went. */
+  let exit: { code: number | null; error?: string } | undefined;
+  let ended = false;
+
+  function settle(outcome: HarnessOutcome): void {
+    const current = turn;
+    turn = undefined;
+    current?.settle(outcome);
+  }
+
+  /** What the running turn's replies amount to, the harness still up. */
+  function answered(current: Turn, aborted: boolean): HarnessOutcome {
+    const output = current.reply.output();
+    const error =
+      current.reply.error() ?? (aborted ? "Request aborted" : undefined);
+    return {
+      ok: true,
+      output,
+      exitCode: null,
+      ...(error === undefined ? {} : { error }),
+      ...(error === undefined && request.schema !== undefined
+        ? { structured: parseStrictJson(output) }
+        : {}),
+    };
+  }
+
+  function response(record: Record<string, unknown>): void {
+    // Only the running turn's own prompt is waited on: an `abort` answers
+    // too, and so does a line pi could not parse.
+    if (turn === undefined || record.id !== turn.id) return;
+    if (record.success === false) {
+      settle({
+        ok: true,
+        output: "",
+        exitCode: null,
+        error: `pi refused the prompt: ${
+          typeof record.error === "string" ? record.error : "no reason given"
+        }`,
+      });
+      return;
+    }
+    // A prompt something handled starts no run, so nothing would settle it.
+    const data = isRecord(record.data) ? record.data : {};
+    if (data.disposition === "handled")
+      settle({
+        ok: true,
+        output: "",
+        exitCode: null,
+        error: "pi handled the prompt without running it",
+      });
+  }
+
+  function consume(parsed: unknown[]): void {
+    for (const event of parsed) {
+      events += 1;
+      if (isRecord(event) && event.type === "response") {
+        response(event);
+        continue;
+      }
+      turn?.reply.event(event);
+      for (const normalized of normalizer.event(event))
+        context.emit(normalized);
+      if (isRecord(event) && event.type === "agent_settled" && turn)
+        settle(answered(turn, event.aborted === true));
+    }
+  }
+
+  child.stdout?.on("data", (chunk: unknown) => {
+    consume(
+      reader.feed(
+        Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk),
+      ),
+    );
+  });
+
+  /** What a turn amounts to when the process is gone before it settled. */
+  function gone(reply?: PiReply): HarnessOutcome {
+    const code = exit?.code ?? null;
+    const error =
+      exit?.error ??
+      (code === 127 && events === 0 ? notFound : undefined) ??
+      reply?.error();
+    return {
+      ok: false,
+      output: reply?.output() ?? "",
+      exitCode: code,
+      ...(error === undefined ? {} : { error }),
+    };
+  }
+
+  // Whatever fails on the way out, the running turn is answered and the
+  // exit is reported: a turn nobody settles would hang its owner for good.
+  const exited = child.closed.then((result): HarnessExit => {
+    let failure = result.error;
+    const failed = (what: string, error: unknown): void => {
+      failure ??= `${what}: ${error instanceof Error ? error.message : String(error)}`;
+    };
+    try {
+      consume([...reader.feed(decoder.end()), ...reader.flush()]);
+    } catch (error) {
+      failed("pi's last output could not be read", error);
+    }
+    try {
+      cleanup();
+    } catch (error) {
+      failed("pi's prompt file could not be removed", error);
+    }
+    exit = {
+      code: result.code,
+      ...(failure === undefined ? {} : { error: failure }),
+    };
+    if (turn) settle(gone(turn.reply));
+    return {
+      exitCode: result.code,
+      ...(failure === undefined ? {} : { error: failure }),
+    };
+  });
+
+  function write(command: object): boolean {
+    if (stdin === null || ended || exit !== undefined) return false;
+    stdin.write(`${JSON.stringify(command)}\n`);
+    return true;
+  }
+
+  // Graceful first: pi stops the run and settles it. The runner terminates
+  // the group whatever comes of this.
+  context.signal.addEventListener("abort", () => write({ type: "abort" }), {
+    once: true,
+  });
+
+  return {
+    send(prompt) {
+      if (turn !== undefined)
+        return Promise.reject(new Error("a turn is already running"));
+      if (exit !== undefined) return Promise.resolve(gone());
+      if (stdin === null || ended)
+        return Promise.resolve({
+          ok: false,
+          output: "",
+          exitCode: null,
+          error: "the pi session's stdin is closed",
+        });
+      turns += 1;
+      const id = `turn-${turns}`;
+      return new Promise<HarnessOutcome>((resolve) => {
+        // A reply per turn: an earlier turn's text never answers this one.
+        turn = { id, reply: createPiReply(), settle: resolve };
+        write({ id, type: "prompt", message: prompt });
+      });
+    },
+    close() {
+      // EOF on stdin is pi's orderly shutdown.
+      if (!ended) {
+        ended = true;
+        stdin?.end();
+      }
+      return exited.then(() => {});
+    },
+    exited,
+  };
+}
+
 export const piAdapter: HarnessAdapter = {
   // Pi's models are the session's registry's, so none are listed here.
   thinking: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
@@ -206,10 +438,7 @@ export const piAdapter: HarnessAdapter = {
       consume([...reader.feed(decoder.end()), ...reader.flush()]);
       if (exit.error !== undefined) throw new Error(exit.error);
       // The gate's shell reports a command it could not find as 127.
-      if (exit.code === 127 && events === 0)
-        throw new Error(
-          `failed to spawn "${PI_BINARY}": command not found (exit 127)`,
-        );
+      if (exit.code === 127 && events === 0) throw new Error(notFound);
       const ok = exit.code === 0;
       const error = reply.error();
       const output = reply.output();
@@ -227,4 +456,6 @@ export const piAdapter: HarnessAdapter = {
         fs.rmSync(promptFile.dir, { recursive: true, force: true });
     }
   },
+
+  launch: launchPi,
 };

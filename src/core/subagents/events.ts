@@ -198,13 +198,17 @@ export interface MainSession {
   reason: string;
 }
 
-/** What one turn was given. */
+/**
+ * What one turn was given. A session of several turns has one of these per
+ * turn: the first carries what holds for all of them (instructions, schema,
+ * tools), the later ones their prompt.
+ */
 export interface SessionInput {
   type: "session.input";
   prompt: string;
   /** The instructions supplied on top of the harness's own. */
   instructions?: string;
-  /** The JSON Schema the answer must conform to. */
+  /** The JSON Schema every answer must conform to. */
   schema?: unknown;
   cwd: string;
   /** Built-in tool grants; absent means unrestricted. */
@@ -220,6 +224,8 @@ export interface SessionEnd {
   abortReason?: "owner";
   /** Final totals; absent when the harness reported none. */
   tokens?: TokenUsage;
+  /** How many turns a multi-turn session took; absent on a one-shot run. */
+  turns?: number;
   /** Clipped; the whole error is the `notice` before this record. */
   error?: string;
 }

@@ -125,7 +125,7 @@ export interface ReviewContext {
   checks: CheckResult[];
   diff: string;
 }
-/** The context a repair is composed from: review findings, a conflict, or a failed verification. */
+/** The context a findings turn is composed from: review findings, failed checks, a refused commit. */
 export interface RepairContext {
   spec: Spec;
   item: Item;
@@ -412,17 +412,66 @@ export interface RepairRulings {
   answered?: readonly StageAnswer[];
   /** No review follows this repair: the controller checks and commits it. */
   last?: boolean;
+  /**
+   * The turn follows a fix turn of the same round, whose decline the user
+   * rejected: it is handed what that turn was, and that turn's declines
+   * that stand.
+   */
+  followUp?: { declines: readonly Decline[] };
 }
 /**
- * The repair request: what to resolve, in which files, against which
- * yardstick. A phase's repair may decline only a medium or low finding; its
- * decline of a critical or high one is a dispute the user rules on. It is
- * told which of its findings the user sent back, and what the user settled.
+ * The rules of a findings turn, which the controller puts at the head of
+ * each one: the phase's implementer is the agent that fixes what its review
+ * rounds find, in the session that built the change.
+ */
+export const findingsTurnRules = [
+  "## Rules for this turn",
+  `Fix the phase's change in the objective worktree, on top of what the earlier turns built. Preserve unrelated work. Use the findings, failed checks and their recorded output to guide the fix. The spec's constraints and direction bind every fix: never resolve a finding by violating a constraint. When a finding or failure is ambiguous: ${smallerScope}`,
+  "Fix each finding within that scope, adding the tests it says are missing rather than trusting the existing suite. Fix the cause of each failed check. The controller runs every check again on your result: rerunning a check without changing code resolves nothing, and never claim a finding resolved without changing what it names.",
+  "A finding you judge incorrect you may decline: list it in `declines` with its ID and a concrete reason. What becomes of a decline is said with the findings below. A fix that needs the plan or the spec changed, or files outside that scope, is never made: a contract amendment must block, as the status `infeasible`, or as `needs_input` with the question when a decision of the user's would settle it.",
+  "This turn is complete in itself: it lists everything still open, never a change against an earlier turn. A finding or failed check an earlier turn named and this one does not is closed.",
+  "Do not commit, move refs, change files outside that scope or drop requirements. Return the commit message for the whole change as it now stands, a summary of this turn, and its declines.",
+].join("\n\n");
+/**
+ * What opens a findings turn in a session that does not hold the phase: a
+ * new one, opened after a crash, a reload or a failed turn, or one whose
+ * context the harness compacted. The contract follows it in the turn.
+ */
+const resumeNote = [
+  "## Resuming this phase",
+  "This session does not hold the phase's earlier turns: it was opened after an interruption, or its context was compacted since. This turn carries all it needs: the phase's contract, every open finding and every failed check. The work so far is in the worktree and nowhere else: read `git status` and `git diff HEAD` before editing, keep that work, and build on it.",
+].join("\n\n");
+/**
+ * What opens the turn that follows a fix turn of the same round. It is
+ * handed all that turn was, so that it stays complete in itself: a session
+ * that lost that turn still has every finding and failed check of the round.
+ */
+const followUpNote = [
+  "## Following the fix turn before this one",
+  "The user rejected a decline of the fix turn before this one: the findings under “Sent back by the user” are to be fixed now. Everything else below is what that turn was handed, repeated so that this turn is complete: the controller has not run the checks or a review since. What that turn already resolved in the worktree needs nothing more; verify it there rather than assume it, and finish what it left open.",
+].join("\n\n");
+/** What a findings turn is composed for, besides its context. */
+export interface FindingsTurn {
+  /**
+   * The turn is the resume brief: its session lacks the phase, so it
+   * carries the phase's contract and says where the work so far is.
+   */
+  resume?: boolean;
+}
+/**
+ * A findings turn of a phase's implementer session: the rules of such a
+ * turn, then what to resolve. A turn in a session that built the phase
+ * leaves the contract out, which that session already holds; the resume
+ * brief (`turn.resume`) carries it. The implementer may decline only a
+ * medium or low finding; its decline of a critical or high one is a dispute
+ * the user rules on. It is told which of its findings the user sent back,
+ * and what the user settled.
  */
 export function phaseRepairPrompt(
   context: RepairContext,
   accepted: readonly AcceptedCheck[] = [],
   rulings: RepairRulings = {},
+  turn: FindingsTurn = {},
 ): string {
   const { item } = context;
   // A critical or high finding cannot be accepted away: it blocks until
@@ -449,9 +498,12 @@ export function phaseRepairPrompt(
   const task = `Resolve the review findings and failed checks below. The item's changes are staged against parent commit ${context.parent ?? "HEAD"}; \`git diff HEAD\` shows them.`;
   return [
     `# Repair work item ${item.id}: ${item.title}`,
+    findingsTurnRules,
+    ...(turn.resume ? [resumeNote] : []),
+    ...(rulings.followUp ? [followUpNote] : []),
     ["## Task", task, owned(item)].join("\n\n"),
     ...(rulings.last ? [lastPass] : []),
-    yardstick(context.spec, item, context.plan),
+    ...(turn.resume ? [yardstick(context.spec, item, context.plan)] : []),
     ...(findings.length
       ? [
           [
@@ -465,8 +517,30 @@ export function phaseRepairPrompt(
       ? [
           [
             "## Sent back by the user",
-            "A repair declined these findings and the user ruled that each is to be fixed, for the reason given. Fix them: none can be declined again.",
+            "An earlier turn declined these findings and the user ruled that each is to be fixed, for the reason given. Fix them: none can be declined again.",
             list(ordered.map((d) => `${d.finding}: ${d.reason}`)),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(rulings.followUp?.declines.length
+      ? [
+          [
+            "## Declined by the fix turn before this one",
+            "That turn declined these findings, and its declines stand as they are: change nothing for them here.",
+            list(
+              rulings.followUp.declines.map((d) => `${d.finding}: ${d.reason}`),
+            ),
+          ].join("\n\n"),
+        ]
+      : []),
+    ...(rulings.followUp?.declines.length
+      ? [
+          [
+            "## Declined by the fix turn before this one",
+            "That turn declined these findings, and its declines stand as they are: change nothing for them here.",
+            list(
+              rulings.followUp.declines.map((d) => `${d.finding}: ${d.reason}`),
+            ),
           ].join("\n\n"),
         ]
       : []),

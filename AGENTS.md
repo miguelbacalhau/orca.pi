@@ -127,6 +127,11 @@ objective and are named `obj_*`. Where things live:
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review
   and commit cycle in `pipeline.ts`. Keep checkpoints bound to their inputs and the staged tree.
+  A phase has one implementer (`Runtime.implementer`): a session on the `implement` row that
+  takes the implement turn and every fix turn after it, each a journaled step under one
+  schema, and that the run's scope owns, not a step's. A fix turn is complete in itself; a
+  session that lacks the phase (a new one, or one whose context was compacted) gets the resume
+  brief. Reviews and every other stage stay one-shot.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a

@@ -1,11 +1,12 @@
 import type { Static, TSchema } from "typebox";
-import { runSubagent } from "./runner.ts";
+import { openSubagentSession, runSubagent } from "./runner.ts";
 import type {
   AgentDefinition,
   SpawnOptions,
   SpawnParent,
   StructuredSubagentHandle,
   SubagentHandle,
+  SubagentSession,
 } from "./types.ts";
 
 export type {
@@ -55,6 +56,7 @@ export { withSpawnScope } from "./scope.ts";
 export type { Transcript, TranscriptEntry } from "./transcript.ts";
 export type {
   AgentDefinition,
+  SessionTurnResult,
   SpawnAttribution,
   SpawnOptions,
   SpawnParent,
@@ -64,6 +66,7 @@ export type {
   StructuredSubagentResult,
   SubagentHandle,
   SubagentResult,
+  SubagentSession,
   ThinkingLevel,
 } from "./types.ts";
 export {
@@ -144,4 +147,40 @@ export function spawnAgent(
   return outputSchema !== undefined
     ? runSubagent({ ...base, outputSchema })
     : runSubagent(base);
+}
+
+/**
+ * Opens a child running `definition` that takes its prompts one turn at a
+ * time: `send(prompt)` runs a turn and resolves with its answer, validated
+ * against `opts.outputSchema`, the one schema the session has for all its
+ * turns; `close()` ends it. Everything else is `spawnAgent`'s: the harness,
+ * model and thinking level resolve the same way, the session is one
+ * `LiveAgent`, and it is journaled once, through the spawn scope, when it
+ * opens.
+ *
+ * One recording holds the whole session: a `session.input` per turn, and
+ * `session.end` only once the session is closed or killed, or a turn failed.
+ * A turn that fails ends the session; whoever wants to go on opens another.
+ *
+ * The session belongs to the execution scope it is opened in, which kills it
+ * when cancelled and closes it when drained. Open it in the scope that lives
+ * as long as the session should: a step's scope ends with the step.
+ */
+export function openAgentSession<T extends TSchema>(
+  parent: SpawnParent,
+  definition: AgentDefinition,
+  opts: Omit<SpawnOptions, "prompt"> & { outputSchema: T },
+): SubagentSession<Static<T>> {
+  const { outputSchema, ...rest } = opts;
+  return openSubagentSession({
+    definition,
+    opts: rest,
+    parentCwd: parent.cwd,
+    logRoot: parent.logRoot,
+    parentRecording: parent.recording,
+    parentModel: parent.model,
+    parentThinking: parent.thinking,
+    sessionId: parent.sessionId,
+    outputSchema,
+  });
 }

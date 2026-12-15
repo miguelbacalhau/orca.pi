@@ -26,6 +26,7 @@ import {
 import {
   agentCheck,
   type CheckResult,
+  type FindingsTurn,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type RepairContext,
@@ -33,7 +34,7 @@ import {
   type SettledFinding,
   type StageAnswer,
 } from "./prompts.ts";
-import type { Runtime } from "./runtime.ts";
+import type { PhaseSession, Runtime } from "./runtime.ts";
 import { event, events } from "./store.ts";
 
 /**
@@ -308,8 +309,7 @@ export interface ReviewPolicy {
    */
   accepted?(): AcceptedCheck[];
   proven(command: Command, result: CheckResult): Promise<boolean>;
-  repairSchema: TSchema;
-  /** Sees each repair's output once it is journaled (replays included). */
+  /** Sees each fix turn's output once it is journaled (replays included). */
   repaired?(output: RepairOutput, round: number): void;
   /**
    * Settles a stage's answer whose status is not `done`: the user's answers
@@ -484,8 +484,13 @@ function failedCheckStop(
  * it, then commits exactly the reviewed tree. The controller owns the gates:
  * it runs every check before each review and hands failures to repair with
  * their output; agents see results only as evidence.
+ *
+ * A repair is a turn of `session`, the phase's implementer, whose answers
+ * conform to `schema`: findings, failed checks, the user's rulings and
+ * answers and a commit hook's refusal all reach the agent that built the
+ * change. Each review is a fresh agent of its own.
  */
-export async function reviewAndCommit(
+export async function reviewAndCommit<T extends TSchema>(
   runtime: Runtime,
   key: string,
   cwd: string,
@@ -495,6 +500,8 @@ export async function reviewAndCommit(
   plan: unknown,
   change: ChangeOutput,
   policy: ReviewPolicy,
+  session: PhaseSession<T>,
+  schema: T,
 ): Promise<string> {
   const directory = runtime.manifest.directory;
   // The rulings already made. The findings the user declined in them are
@@ -679,35 +686,47 @@ export async function reviewAndCommit(
    * answered, and whether a review follows the repair.
    */
   const phaseRepair =
-    (accepted: readonly AcceptedCheck[] = [], last = false) =>
-    (context: RepairContext) =>
-      phaseRepairPrompt(context, accepted, {
-        settled: settledNow(),
-        ordered: userOrders(),
-        asks: policy?.settle !== undefined,
-        answered: answersNow(),
-        last,
-      });
+    (
+      accepted: readonly AcceptedCheck[] = [],
+      last = false,
+      followUp?: { declines: readonly Decline[] },
+    ) =>
+    (context: RepairContext, turn: FindingsTurn) =>
+      phaseRepairPrompt(
+        context,
+        accepted,
+        {
+          settled: settledNow(),
+          ordered: userOrders(),
+          asks: policy?.settle !== undefined,
+          answered: answersNow(),
+          last,
+          ...(followUp ? { followUp } : {}),
+        },
+        turn,
+      );
   /**
-   * Runs a repair as step `step`, and under a policy that settles answers
-   * runs it again for as long as it asks the user: each later turn is a
-   * step of its own (`<step>/answer-<turn>`) that is given the answers.
+   * Sends the implementer a repair turn as step `step`, and under a policy
+   * that settles answers sends another for as long as it asks the user:
+   * each later turn is a step of its own (`<step>/answer-<turn>`) that is
+   * given the answers.
    */
   const repairStage = async (
     step: string,
     site: string,
     round: number,
     context: RepairContext,
-    compose: (context: RepairContext) => string,
+    compose: (context: RepairContext, turn: FindingsTurn) => string,
   ): Promise<RepairOutput> => {
     const turn = async (id: string, input: RepairContext) => {
-      const output = (await runtime.stage(
+      const output = (await runtime.turn(
+        session,
         "repair",
         id,
         cwd,
         input,
-        policy.repairSchema,
-        { compose, mutating: true },
+        schema,
+        compose,
       )) as RepairOutput;
       policy?.repaired?.(output, round);
       return output;
@@ -1154,25 +1173,26 @@ export async function reviewAndCommit(
       declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
     }
+    // What the round's fix turns are handed: the turn that follows a
+    // rejected dispute gets all of it again.
+    const handed: RepairContext = {
+      spec,
+      item,
+      plan,
+      parent,
+      review: repairable,
+      commands: commands.map(agentCheck),
+      checks,
+    };
+    const acceptedRed = [...acceptedAt(round + 1).values()].filter(
+      (a) => !failing.some((c) => c.id === a.check),
+    );
     const repair = await repairStage(
       `${key}/repair/round-${round + 1}`,
       `repair-${round + 1}`,
       round + 1,
-      {
-        spec,
-        item,
-        plan,
-        parent,
-        review: repairable,
-        commands: commands.map(agentCheck),
-        checks,
-      },
-      phaseRepair(
-        [...acceptedAt(round + 1).values()].filter(
-          (a) => !failing.some((c) => c.id === a.check),
-        ),
-        last,
-      ),
+      handed,
+      phaseRepair(acceptedRed, last),
     );
     message = repair.message;
     // The repair's declines of blocking findings are disputes, the user's
@@ -1212,14 +1232,16 @@ export async function reviewAndCommit(
         `${key}/repair/round-${round + 1}-fix`,
         `repair-${round + 1}-fix`,
         round + 1,
-        {
-          spec,
-          item,
-          plan,
-          parent,
-          review: { findings: rejected },
-        },
-        phaseRepair(),
+        // The whole round again, not the rejected findings alone: the turn
+        // is complete in itself, so what it left out would read as closed,
+        // and a session that lost the turn before (compacted, or new after
+        // a crash) has the failed checks and their output from here only.
+        handed,
+        phaseRepair(acceptedRed, last, {
+          declines: repair.declines.filter(
+            (d) => !rejected.some((f) => f.id === d.finding),
+          ),
+        }),
       );
       message = fix.message;
     }

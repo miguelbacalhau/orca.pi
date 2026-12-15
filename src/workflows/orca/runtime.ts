@@ -11,6 +11,7 @@ import {
   type Exec,
   executeCheck,
   ManualRecovery,
+  withExecutionScope,
 } from "../../core/execution/api.ts";
 import {
   type Arrival,
@@ -23,6 +24,7 @@ import {
   type Availability,
   type Harness,
   harnessAdapter,
+  type SpawnOptions,
 } from "../../core/subagents/api.ts";
 import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
 import { integrationGit, stageAll } from "../../core/worktree/api.ts";
@@ -37,7 +39,13 @@ import {
 } from "./contracts.ts";
 import { withSnapshot } from "./objective-research.ts";
 import { agentBrief, agentContext } from "./prompts.ts";
-import { readTools, type StageRunner, writeTools } from "./stage-runner.ts";
+import {
+  readTools,
+  type StageRunner,
+  type StageSession,
+  type TurnKind,
+  writeTools,
+} from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
 import { digest, event, events, type Manifest, writeJson } from "./store.ts";
 
@@ -110,6 +118,79 @@ interface Candidate {
   tree: string;
   bytes: string;
 }
+/** What a turn's prompt is composed for, besides its context. */
+export interface TurnBrief {
+  /**
+   * The session about to take the turn does not hold the phase: it is new,
+   * or its context was compacted. A findings turn is then the resume brief.
+   */
+  resume: boolean;
+}
+/**
+ * A phase's implementer: the one agent that builds the phase and then fixes
+ * what its review rounds find, each as a turn of the same session. The
+ * session opens with the first turn there is to send, which after an
+ * interruption is no longer the implement turn. A session cannot outlive
+ * its process, and a turn that fails ends it, so the next turn opens
+ * another: whatever it is, that session starts without the phase.
+ */
+export class PhaseSession<T extends TSchema = TSchema> {
+  private session: StageSession<T> | undefined;
+  /** The last turn compacted the session's context. */
+  private compacted = false;
+  /** Every session opened for the phase, in order. */
+  readonly opened: string[] = [];
+  constructor(private readonly open: () => StageSession<T>) {}
+  /**
+   * Sends one turn, in the open session or a new one. `prompt` is told
+   * whether that session holds the phase's earlier turns.
+   */
+  async send(
+    kind: TurnKind,
+    context: unknown,
+    prompt: (brief: TurnBrief) => string,
+  ): Promise<Static<T>> {
+    // A session that ended since its last turn, its harness dead while a
+    // review ran, takes no turn: a new one does, from the resume brief.
+    // Closing it rejects when its processes are still there, and then
+    // nothing is opened beside them.
+    if (this.session?.ended) {
+      const dead = this.session;
+      this.session = undefined;
+      this.compacted = false;
+      await dead.close();
+    }
+    const resume = this.session === undefined || this.compacted;
+    const text = prompt({ resume });
+    if (this.session === undefined) {
+      this.session = this.open();
+      this.opened.push(this.session.id);
+    }
+    const session = this.session;
+    try {
+      const answer = await session.send({ kind, prompt: text, context });
+      this.compacted = answer.compacted;
+      return answer.value;
+    } catch (error) {
+      // The session is over; what follows is a new session's.
+      this.session = undefined;
+      this.compacted = false;
+      await session.close();
+      throw error;
+    }
+  }
+  /**
+   * Ends the phase's session, if one is open. Rejects only when its
+   * processes could not be ended.
+   */
+  async close(): Promise<void> {
+    const session = this.session;
+    this.session = undefined;
+    await session?.close();
+  }
+}
+const CONTINUE_PARTIAL =
+  "Continue partial work. Inspect git status and git diff HEAD before editing. Preserve existing changes.";
 export class Runtime {
   /** Only a restart of the already exhausted step may spend a user resume. */
   private resumed = false;
@@ -280,6 +361,27 @@ export class Runtime {
     this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
   }
+  /** What a spawn of `stage`'s row is given besides its prompt. */
+  private spawnOptions(
+    row: StageConfig,
+    cwd: string,
+    phase: string,
+    mutating: boolean,
+  ): Omit<SpawnOptions, "prompt"> {
+    return {
+      cwd,
+      subject: {
+        ...(this.objective === undefined ? {} : { objective: this.objective }),
+        attempt: this.manifest.id,
+        phase,
+      },
+      // The whole frozen choice: harness, model and thinking level.
+      ...row,
+      tools: mutating ? writeTools : readTools,
+      noExtensions: true,
+      approve: true,
+    };
+  }
   /**
    * Runs a stage agent as a journaled step whose input is `context`, with
    * the prompt `prompt` describes. Only the context is journaled, so a
@@ -295,14 +397,130 @@ export class Runtime {
     schema: T,
     prompt: StagePrompt<C>,
   ): Promise<Static<T>> {
-    const m = this.manifest;
     const mutating = prompt.mutating ?? false;
-    const row = frozenRow(m, stage);
+    const row = frozenRow(this.manifest, stage);
+    return this.agentStep(
+      stage,
+      stage,
+      key,
+      cwd,
+      context,
+      schema,
+      mutating,
+      ({ provisioning, continuing }) =>
+        this.agent({
+          stage,
+          schema,
+          prompt:
+            "compose" in prompt
+              ? [
+                  prompt.compose(context),
+                  provisioning,
+                  continuing ? CONTINUE_PARTIAL : undefined,
+                ]
+                  .filter((part) => part !== undefined)
+                  .join("\n\n")
+              : JSON.stringify({
+                  ...(prompt.brief
+                    ? { brief: agentBrief(this.manifest.brief.content) }
+                    : {}),
+                  context: agentContext(context),
+                  ...(provisioning ? { provisioning } : {}),
+                }),
+          context,
+          options: {
+            prompt: "",
+            ...this.spawnOptions(row, cwd, key.split("/")[0] ?? key, mutating),
+          },
+        }),
+    );
+  }
+  /**
+   * The implementer of `phase`, on the `implement` row this attempt froze:
+   * one session for all the phase's turns, its answers conforming to
+   * `schema`, the only one it has. Nothing opens until the first turn is
+   * sent. The session belongs to the run, not to the step that happens to
+   * send its first turn: a step's scope ends with the step.
+   */
+  implementer<T extends TSchema>(
+    phase: string,
+    cwd: string,
+    schema: T,
+  ): PhaseSession<T> {
+    const row = frozenRow(this.manifest, "implement");
+    return new PhaseSession<T>(() => {
+      const open = this.agent.open;
+      if (!open) throw new Error("The stage runner opens no agent session");
+      return withExecutionScope(this.wf.scope, () =>
+        open({
+          stage: "implement",
+          schema,
+          options: this.spawnOptions(row, cwd, phase, true),
+        }),
+      );
+    });
+  }
+  /**
+   * Sends `session` one turn as the journaled step `key`, whose input is
+   * `context`: a phase's implement turn, or one that fixes what a review
+   * round, a failed check or a refused commit found. Each turn is a step of
+   * its own, so a resume replays the turns that completed and sends the
+   * first that did not, to a session opened for it. `compose` writes the
+   * prompt from the context, and is told when the session lacks the phase.
+   */
+  async turn<T extends TSchema, C = unknown>(
+    session: PhaseSession<T>,
+    kind: TurnKind,
+    key: string,
+    cwd: string,
+    context: C,
+    schema: T,
+    compose: (context: C, brief: TurnBrief) => string,
+  ): Promise<Static<T>> {
+    return this.agentStep(
+      "implement",
+      kind,
+      key,
+      cwd,
+      context,
+      schema,
+      true,
+      ({ provisioning, continuing }) =>
+        session.send(kind, context, (brief) =>
+          [
+            compose(context, brief),
+            provisioning,
+            continuing ? CONTINUE_PARTIAL : undefined,
+          ]
+            .filter((part) => part !== undefined)
+            .join("\n\n"),
+        ),
+    );
+  }
+  /**
+   * The journaled step around one agent answer, a one-shot stage's or a
+   * session turn's: `row` is the frozen row it runs on, `label` what the
+   * journal calls it, and `ask` gets the answer.
+   */
+  private async agentStep<T extends TSchema, C>(
+    row: Exclude<Stage, "spec">,
+    label: string,
+    key: string,
+    cwd: string,
+    context: C,
+    schema: T,
+    mutating: boolean,
+    ask: (said: {
+      provisioning: string | undefined;
+      continuing: boolean;
+    }) => Promise<unknown>,
+  ): Promise<Static<T>> {
+    const m = this.manifest;
     const input = {
       manifest: this.identity,
       cwd,
       context,
-      model: row,
+      model: frozenRow(m, row),
       schema,
     };
     return this.retry(
@@ -329,59 +547,21 @@ export class Runtime {
           throw new ManualRecovery(
             "The objective HEAD changed. Inspect it before resuming.",
           );
-        if (!mutating && (stage === "review" || stage === "verify")) {
+        if (!mutating && (label === "review" || label === "verify")) {
           const checked = events(m.directory).findLast(
             (e) => e.type === "candidate",
           )?.data as Candidate | undefined;
-          if (checked) await this.assertCandidate(cwd, checked, stage);
+          if (checked) await this.assertCandidate(cwd, checked, label);
         }
         const continuing = mutating && (await this.checkPartial(cwd, key));
-        event(m.directory, "stage", { key, stage, cwd });
+        event(m.directory, "stage", { key, stage: label, cwd });
         // The first stage after a failed provisioning hears about it: it
         // may be the agent that fixes the build.
         const provisioning = this.provisioning.get(cwd);
         this.provisioning.delete(cwd);
         const value = validate(
           schema,
-          await this.agent({
-            stage,
-            schema,
-            prompt:
-              "compose" in prompt
-                ? [
-                    prompt.compose(context),
-                    provisioning,
-                    continuing
-                      ? "Continue partial work. Inspect git status and git diff HEAD before editing. Preserve existing changes."
-                      : undefined,
-                  ]
-                    .filter((part) => part !== undefined)
-                    .join("\n\n")
-                : JSON.stringify({
-                    ...(prompt.brief
-                      ? { brief: agentBrief(m.brief.content) }
-                      : {}),
-                    context: agentContext(context),
-                    ...(provisioning ? { provisioning } : {}),
-                  }),
-            context,
-            options: {
-              prompt: "",
-              cwd,
-              subject: {
-                ...(this.objective === undefined
-                  ? {}
-                  : { objective: this.objective }),
-                attempt: m.id,
-                phase: key.split("/")[0] ?? key,
-              },
-              // The whole frozen choice: harness, model and thinking level.
-              ...row,
-              tools: mutating ? writeTools : readTools,
-              noExtensions: true,
-              approve: true,
-            },
-          }).catch(async (error) => {
+          await ask({ provisioning, continuing }).catch(async (error) => {
             if (mutating) {
               const git = integrationGit(this.wf.host.pi, cwd);
               event(m.directory, "partial-work", {
@@ -398,7 +578,7 @@ export class Runtime {
             m.directory,
             mutating
               ? "plans"
-              : stage === "review"
+              : label === "review"
                 ? "reviews"
                 : "verification",
             `${key.replaceAll("/", "-")}.json`,

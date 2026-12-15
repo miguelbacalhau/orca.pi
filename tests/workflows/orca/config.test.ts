@@ -120,7 +120,7 @@ describe("configDefinition", () => {
       "pi",
       "session",
       "session",
-      ...Array(24).fill("inherit"),
+      ...Array(21).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -348,7 +348,6 @@ describe("renderModels", () => {
       "reconcile  pi · fake/model · medium",
       "implement  pi · fake/model · medium",
       "review     pi · fake/model · medium",
-      "repair     pi · fake/model · medium",
       "verify     pi · fake/model · medium",
       "doctor     pi · fake/model · medium",
       "Ignored stored values no longer offered: review.model",

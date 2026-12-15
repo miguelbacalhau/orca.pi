@@ -112,6 +112,50 @@ export interface StructuredSubagentHandle<V> {
   kill(): void;
 }
 
+/**
+ * How one turn of a session ended. `usage` is the session's so far, never
+ * the turn's alone. A turn that did not complete ended its session.
+ */
+export type SessionTurnResult<V> = StructuredSubagentResult<V> & {
+  /**
+   * The harness compacted its context during the turn: what the session
+   * was told before may now be a summary of it.
+   */
+  compacted: boolean;
+};
+
+/**
+ * Caller handle returned by `openAgentSession`: one child that takes its
+ * prompts one turn at a time, every answer checked against the one schema
+ * the session was opened with.
+ */
+export interface SubagentSession<V> {
+  /** The session's id: what a journal stores to refer to its recording. */
+  id: string;
+  /** The session's JSONL recording, which holds every turn. */
+  sessionFile: string;
+  /**
+   * The session is over: closed, killed, ended by a turn that failed, or
+   * its harness died between two turns. No turn can follow; whoever goes
+   * on opens another session.
+   */
+  readonly ended: boolean;
+  /**
+   * Runs one turn. Turns do not overlap: one sent while another runs, or
+   * after the session ended, comes back `failed`. A turn that fails or is
+   * aborted ends the session. Rejects only when the session's process
+   * group could not be ended (`ManualRecovery`): something may still be
+   * writing, and nothing may be launched beside it.
+   */
+  send(prompt: string): Promise<SessionTurnResult<V>>;
+  /**
+   * Ends the session in order and resolves once its processes are gone.
+   * A turn still running is aborted. Rejects only as `send` does.
+   */
+  close(): Promise<void>;
+  kill(): void;
+}
+
 /** What a spawn scope stamps onto a recording: which run and phase it belongs to. */
 export interface SpawnAttribution {
   runId: string;

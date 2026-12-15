@@ -8,6 +8,7 @@ import {
 } from "../../../src/modes/obj/panel.ts";
 import { styleThrough } from "../../core/theme/stub.ts";
 import {
+  agent,
   NOW,
   OBJECTIVE_KEY,
   objectiveList,
@@ -179,6 +180,23 @@ describe("objective screens", () => {
     expect(text).not.toContain("›");
   });
 
+  it("shows an implementer session as one agent, with the turns it took", () => {
+    const panel = objectivePanel();
+    const closed = agent({
+      status: "completed",
+      endedAt: "2026-09-01T10:03:00.000Z",
+      turns: 3,
+    });
+    if (!panel.objective) throw new Error("no objective");
+    panel.objective.agents = [closed];
+    const text = draw({}, panel);
+    expect(text).toMatch(/implement +completed .*3 turns/);
+    expect(text.match(/implement +completed/g)).toHaveLength(1);
+    // A single turn reads as one; an open session's count is not known yet.
+    panel.objective.agents = [{ ...closed, turns: 1 }];
+    expect(draw({}, panel)).toMatch(/1 turn(?!s)/);
+    expect(draw({}, objectivePanel())).not.toMatch(/\d turn/);
+  });
   it("colors each phase by its state and the state by its own color", () => {
     const { theme, fg } = themeWithSpies();
     renderOverview(objectivePanel(), overview, 100, HEIGHT, theme);

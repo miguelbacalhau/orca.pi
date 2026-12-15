@@ -251,6 +251,8 @@ export interface RecordingSummary {
   error?: string;
   /** Final token totals. Absent means unreported. */
   usage?: TokenUsage;
+  /** The turns a multi-turn session took, once it ended; absent on a one-shot run. */
+  turns?: number;
   /** The orchestrating run and phase, when the spawn happened inside a spawn scope. */
   workflow?: SpawnAttribution;
 }
@@ -325,6 +327,11 @@ function summarize(
       : {}),
     ...(typeof last.error === "string" ? { error: last.error } : {}),
     ...(usage === undefined ? {} : { usage }),
+    ...(typeof last.turns === "number" &&
+    Number.isInteger(last.turns) &&
+    last.turns >= 0
+      ? { turns: last.turns }
+      : {}),
   };
 }
 

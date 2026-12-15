@@ -1,6 +1,7 @@
 /**
  * The runner: the lifecycle every subagent launch goes through, whatever its
- * harness. It captures the caller's scopes, allocates the recording,
+ * harness, one-shot (`runSubagent`) or a session of several turns
+ * (`openSubagentSession`). It captures the caller's scopes, allocates the recording,
  * registers cancellation and drain with the owning execution scope, journals
  * the spawn and returns the handle; only then does the adapter launch, on a
  * `ProcessHost` bound to the target worktree. It settles exactly once, after
@@ -22,8 +23,10 @@ import {
 import { DEFAULT_HARNESS, harnessAdapter } from "./harness/registry.ts";
 import type {
   HarnessAdapter,
+  HarnessExit,
+  HarnessLaunch,
   HarnessOutcome,
-  HarnessRequest,
+  HarnessSession,
 } from "./harness/types.ts";
 import {
   addLiveAgent,
@@ -37,6 +40,7 @@ import { checkStructuredOutput } from "./structured.ts";
 import { createTranscript } from "./transcript.ts";
 import type {
   AgentDefinition,
+  SessionTurnResult,
   SpawnAttribution,
   SpawnOptions,
   SpawnScope,
@@ -44,6 +48,7 @@ import type {
   StructuredSubagentResult,
   SubagentHandle,
   SubagentResult,
+  SubagentSession,
   ThinkingLevel,
 } from "./types.ts";
 
@@ -74,6 +79,16 @@ export interface RunSubagentConfig {
   outputSchema?: TSchema;
 }
 
+/** A session's launch: a run's, without a prompt, and always with a schema. */
+export type OpenSessionConfig<T extends TSchema = TSchema> = Omit<
+  RunSubagentConfig,
+  "opts" | "outputSchema"
+> & {
+  opts: Omit<SpawnOptions, "prompt">;
+  /** The one schema every turn's answer is validated against. */
+  outputSchema: T;
+};
+
 export interface RunnerDeps {
   /** Stands in for the process spawn; no real process or group is touched. */
   spawn?: SpawnFn;
@@ -81,41 +96,49 @@ export interface RunnerDeps {
   system?: HostSystem;
   /** Stands in for the registered adapter of the launch's harness. */
   adapter?: HarnessAdapter;
+  /** How long a closed session's harness gets to leave on its own. */
+  closeGraceMs?: number;
 }
 
 /** Internal settle shape: `value` is set exactly when a schema'd run validated. */
 type SettledResult = SubagentResult & { value?: unknown };
 
+interface Verdict {
+  status: SubagentResult["status"];
+  error?: string;
+  validated?: { value: unknown };
+}
+
+/** How a launch ends, as `Launch.settle` records it. */
+interface Ending {
+  status: SubagentResult["status"];
+  output: string;
+  exitCode: number | null;
+  error?: string;
+  validated?: { value: unknown };
+  /** The harness's own totals, which win over the stream's counts. */
+  totals?: TokenUsage;
+  /** A multi-turn session's turn count. */
+  turns?: number;
+}
+
 /**
- * Launches a child for `definition` on its harness, recording the session's
- * normalized events in `<logRoot>/<id>.jsonl`. The recording exists, with its
- * `session.start`, before this returns; a log root that cannot be written
- * throws here, and nothing is ever recorded anywhere else.
- *
- * The returned handle's `wait()` never rejects: a child that fails to spawn, a
- * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
- * tests can drive a fake child instead of a real pi process.
- *
- * With `config.outputSchema`, the child is told to answer in JSON conforming to
- * that schema and its final output is validated on the completed path: a
- * conforming run resolves `completed` carrying the parsed `value`, and a
- * non-conforming one resolves (and records) `failed` with the validation detail.
+ * What every launch shares, one-shot or session: the resolved choices, the
+ * recording with its `session.start`, the live agent, the process host, and
+ * the one terminal transition. Nothing has started when this returns.
  */
-export function runSubagent<T extends TSchema>(
-  config: RunSubagentConfig & { outputSchema: T },
-  deps?: RunnerDeps,
-): StructuredSubagentHandle<Static<T>>;
-export function runSubagent(
-  config: RunSubagentConfig & { outputSchema?: undefined },
-  deps?: RunnerDeps,
-): SubagentHandle;
-export function runSubagent(
-  config: RunSubagentConfig,
-  deps: RunnerDeps = {},
-): StructuredSubagentHandle<unknown> {
+function createLaunch(
+  config: Omit<RunSubagentConfig, "opts"> & {
+    opts: Omit<SpawnOptions, "prompt">;
+  },
+  deps: RunnerDeps,
+  multiTurn: boolean,
+) {
   const { definition, opts, parentCwd, outputSchema } = config;
   const harness = opts.harness ?? DEFAULT_HARNESS;
   const adapter = deps.adapter ?? harnessAdapter(harness);
+  if (multiTurn && adapter.launch === undefined)
+    throw new Error(`the ${harness} harness runs no multi-turn session`);
   // Only pi can inherit the interactive session's model: it names a model of
   // pi's own registry.
   const model =
@@ -203,16 +226,10 @@ export function runSubagent(
   const persist = (event: RecordedEvent): void =>
     record(() => recording.write(event));
 
-  let resolveWait: ((result: SettledResult) => void) | undefined;
-  const waitPromise = new Promise<SettledResult>((resolve) => {
-    resolveWait = resolve;
+  let resolveEnded: ((result: SettledResult) => void) | undefined;
+  const ended = new Promise<SettledResult>((resolve) => {
+    resolveEnded = resolve;
   });
-
-  // The runtime union (optional `value`) meets the static promise (`value`
-  // required on "completed") here and only here; the overload signatures above
-  // encode which callers may rely on it. api.ts contains no casts.
-  const wait = (): Promise<StructuredSubagentResult<unknown>> =>
-    waitPromise as Promise<StructuredSubagentResult<unknown>>;
 
   // The live view of this run, registered before anything launches.
   const live = createTranscript({ id });
@@ -232,6 +249,8 @@ export function runSubagent(
 
   let settled = false;
   let killRequested = false;
+  /** Sees every event the harness reports, before it is applied. */
+  let observe: ((event: HarnessEvent) => void) | undefined;
 
   // Each event feeds the live transcript, and the recording when it is
   // one a recording keeps: deltas and partial results are live only.
@@ -243,6 +262,7 @@ export function runSubagent(
       event.tokens === undefined
     )
       return;
+    observe?.(event);
     if (isPersisted(event)) persist(event);
     if (live.apply(event)) touchLiveAgent(id);
   }
@@ -263,28 +283,29 @@ export function runSubagent(
       emit({ type: "notice", level: "error", lines: [message] }),
   });
 
+  /**
+   * The tokens used so far. The harness's own totals win; without them the
+   * live transcript counted what the stream reported, on every outcome. A
+   * run that reported nothing stays unreported rather than reading as zero.
+   * Only the four counts of them: a harness's usage object may carry more.
+   */
+  function usageOf(totals: TokenUsage | undefined): TokenUsage | undefined {
+    return (
+      tokensOf(totals) ??
+      (live.transcript.usageReported ? live.transcript.usage : undefined)
+    );
+  }
+
   /** The one terminal transition: the recording, the live agent and the result agree. */
-  function settle(
-    status: SubagentResult["status"],
-    output: string,
-    exitCode: number | null,
-    errorMessage?: string,
-    validated?: { value: unknown },
-    totals?: TokenUsage,
-  ): void {
+  function settle(ending: Ending): void {
     if (settled) return;
     settled = true;
+    const { status, output, exitCode, error: errorMessage } = ending;
     // Only the owner's kill() ever produces `aborted`; saying so lets a
     // reader tell a cancellation from a failure without guessing.
     const reason =
       status === "aborted" ? { abortReason: "owner" as const } : {};
-    // The harness's own final totals win; without them the live transcript
-    // counted what the stream reported, on every outcome. A run that
-    // reported nothing stays unreported rather than reading as zero.
-    // Only the four counts of them: a harness's usage object may carry more.
-    const usage =
-      tokensOf(totals) ??
-      (live.transcript.usageReported ? live.transcript.usage : undefined);
+    const usage = usageOf(ending.totals);
     const tokens = usage === undefined ? {} : { tokens: usage };
     // The whole error goes in a notice: `session.end` is clipped to fit the
     // line a listing reads.
@@ -301,6 +322,7 @@ export function runSubagent(
         exitCode,
         ...reason,
         ...tokens,
+        ...(ending.turns === undefined ? {} : { turns: ending.turns }),
         ...(errorMessage === undefined ? {} : { error: errorMessage }),
       }),
     );
@@ -315,42 +337,18 @@ export function runSubagent(
     try {
       settleLiveAgent(id, status, reason.abortReason);
     } catch {}
-    resolveWait?.({
+    resolveEnded?.({
       status,
       output,
       exitCode,
       ...(errorMessage !== undefined ? { errorMessage } : {}),
       ...reason,
       ...(usage === undefined ? {} : { usage }),
-      ...(validated ?? {}),
+      ...(ending.validated ?? {}),
     });
   }
 
-  /** Reads the adapter's answer into the run's outcome. */
-  function conclude(
-    outcome: HarnessOutcome | undefined,
-    thrown: unknown,
-    stopFailure: unknown,
-  ): void {
-    const output = outcome?.output ?? "";
-    const exitCode = outcome ? outcome.exitCode : host.exitCode;
-    const verdict = judge(outcome, thrown, stopFailure);
-    settle(
-      verdict.status,
-      output,
-      exitCode,
-      verdict.error,
-      verdict.validated,
-      outcome?.tokens,
-    );
-  }
-
-  interface Verdict {
-    status: SubagentResult["status"];
-    error?: string;
-    validated?: { value: unknown };
-  }
-
+  /** Reads what the adapter answered, or failed with, into an outcome. */
   function judge(
     outcome: HarnessOutcome | undefined,
     thrown: unknown,
@@ -392,8 +390,7 @@ export function runSubagent(
     return said === "" ? `${harness} ${how}` : `${harness} ${how}: ${said}`;
   }
 
-  const request: HarnessRequest = {
-    prompt: opts.prompt,
+  const request: HarnessLaunch = {
     systemPrompt: definition.systemPrompt,
     cwd: childCwd,
     ...(model === undefined ? {} : { model }),
@@ -403,43 +400,6 @@ export function runSubagent(
     approve: opts.approve === true,
     ...(outputSchema === undefined ? {} : { schema: outputSchema }),
   };
-
-  /**
-   * Runs the adapter to its end, then ends whatever it left running: a
-   * result that arrives before its process exits still waits for the
-   * streams to drain, the process to close and its group to be gone.
-   */
-  async function launch(): Promise<void> {
-    let outcome: HarnessOutcome | undefined;
-    let thrown: unknown;
-    try {
-      if (killRequested) throw new LaunchCancelled();
-      outcome = await adapter.run(request, {
-        host,
-        signal: abort.signal,
-        emit,
-      });
-    } catch (error) {
-      thrown = error;
-    }
-    host.stop();
-    let stopFailure: unknown;
-    try {
-      await host.drain();
-    } catch (error) {
-      stopFailure = error;
-    }
-    try {
-      conclude(outcome, thrown, stopFailure);
-    } catch (error) {
-      // Nothing may leave the waiter pending or the live agent running.
-      settle("failed", outcome?.output ?? "", host.exitCode, errorText(error));
-    }
-    if (stopFailure !== undefined) throw stopFailure;
-  }
-
-  // Resolves once the run settled; rejects when a group would not go.
-  let finished: Promise<void> = Promise.resolve();
 
   function kill(): void {
     if (settled || killRequested) return;
@@ -452,40 +412,476 @@ export function runSubagent(
     host.stop();
   }
 
-  const input: SessionInput = {
-    type: "session.input",
-    prompt: request.prompt,
-    ...(request.systemPrompt.trim() === ""
-      ? {}
-      : { instructions: request.systemPrompt }),
-    ...(outputSchema === undefined ? {} : { schema: outputSchema }),
-    cwd: childCwd,
-    ...(tools === undefined ? {} : { tools }),
-  };
-
-  const handle = { id, sessionFile, wait, kill };
-  try {
-    execution?.registerChild({ kill, drain: () => finished });
-    // The prompt opens the transcript, live and on replay alike.
-    persist(input);
-    live.apply(input);
-    addLiveAgent(liveAgent);
-    scope?.onSpawn(handle, definition);
-    execution?.assertOpen();
-  } catch (error) {
-    // Nothing launched, and now nothing will.
-    kill();
-    settle("aborted", "", null);
-    throw error;
+  /** A turn's `session.input`: the first of a launch says what holds for all. */
+  function inputOf(prompt: string, first: boolean): SessionInput {
+    return {
+      type: "session.input",
+      prompt,
+      ...(first && request.systemPrompt.trim() !== ""
+        ? { instructions: request.systemPrompt }
+        : {}),
+      ...(first && outputSchema !== undefined ? { schema: outputSchema } : {}),
+      cwd: childCwd,
+      ...(first && tools !== undefined ? { tools } : {}),
+    };
   }
+
+  /** Records a turn's prompt: it opens the turn, live and on replay alike. */
+  function input(prompt: string, first: boolean): void {
+    const event = inputOf(prompt, first);
+    persist(event);
+    if (live.apply(event)) touchLiveAgent(id);
+  }
+
+  /**
+   * Hands the launch to its owners, before anything starts: the execution
+   * scope gets its cancellation and drain, the live registry the agent, and
+   * the spawn scope the handle, which is how a run journals the session.
+   * `prompt` is a one-shot run's, recorded first.
+   */
+  function register(
+    handle: SubagentHandle | StructuredSubagentHandle<unknown>,
+    drain: () => Promise<void>,
+    prompt?: string,
+  ): void {
+    try {
+      execution?.registerChild({ kill: handle.kill, drain });
+      if (prompt !== undefined) input(prompt, true);
+      addLiveAgent(liveAgent);
+      scope?.onSpawn(handle, definition);
+      execution?.assertOpen();
+    } catch (error) {
+      // Nothing launched, and now nothing will.
+      kill();
+      settle({ status: "aborted", output: "", exitCode: null });
+      throw error;
+    }
+  }
+
+  return {
+    id,
+    sessionFile,
+    adapter,
+    request,
+    host,
+    signal: abort.signal,
+    ended,
+    emit,
+    input,
+    usageOf,
+    settle,
+    judge,
+    kill,
+    register,
+    get settled() {
+      return settled;
+    },
+    get killRequested() {
+      return killRequested;
+    },
+    set observe(listener: ((event: HarnessEvent) => void) | undefined) {
+      observe = listener;
+    },
+  };
+}
+
+/**
+ * Launches a child for `definition` on its harness, recording the session's
+ * normalized events in `<logRoot>/<id>.jsonl`. The recording exists, with its
+ * `session.start`, before this returns; a log root that cannot be written
+ * throws here, and nothing is ever recorded anywhere else.
+ *
+ * The returned handle's `wait()` never rejects: a child that fails to spawn, a
+ * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
+ * tests can drive a fake child instead of a real pi process.
+ *
+ * With `config.outputSchema`, the child is told to answer in JSON conforming to
+ * that schema and its final output is validated on the completed path: a
+ * conforming run resolves `completed` carrying the parsed `value`, and a
+ * non-conforming one resolves (and records) `failed` with the validation detail.
+ */
+export function runSubagent<T extends TSchema>(
+  config: RunSubagentConfig & { outputSchema: T },
+  deps?: RunnerDeps,
+): StructuredSubagentHandle<Static<T>>;
+export function runSubagent(
+  config: RunSubagentConfig & { outputSchema?: undefined },
+  deps?: RunnerDeps,
+): SubagentHandle;
+export function runSubagent(
+  config: RunSubagentConfig,
+  deps: RunnerDeps = {},
+): StructuredSubagentHandle<unknown> {
+  const launch = createLaunch(config, deps, false);
+  const { host } = launch;
+  const prompt = config.opts.prompt;
+
+  // The runtime union (optional `value`) meets the static promise (`value`
+  // required on "completed") here and only here; the overload signatures above
+  // encode which callers may rely on it. api.ts contains no casts.
+  const wait = (): Promise<StructuredSubagentResult<unknown>> =>
+    launch.ended as Promise<StructuredSubagentResult<unknown>>;
+
+  /**
+   * Runs the adapter to its end, then ends whatever it left running: a
+   * result that arrives before its process exits still waits for the
+   * streams to drain, the process to close and its group to be gone.
+   */
+  async function run(): Promise<void> {
+    let outcome: HarnessOutcome | undefined;
+    let thrown: unknown;
+    try {
+      if (launch.killRequested) throw new LaunchCancelled();
+      outcome = await launch.adapter.run(
+        { ...launch.request, prompt },
+        { host, signal: launch.signal, emit: launch.emit },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    host.stop();
+    let stopFailure: unknown;
+    try {
+      await host.drain();
+    } catch (error) {
+      stopFailure = error;
+    }
+    const output = outcome?.output ?? "";
+    const exitCode = outcome ? outcome.exitCode : host.exitCode;
+    try {
+      const verdict = launch.judge(outcome, thrown, stopFailure);
+      launch.settle({
+        ...verdict,
+        output,
+        exitCode,
+        ...(outcome?.tokens === undefined ? {} : { totals: outcome.tokens }),
+      });
+    } catch (error) {
+      // Nothing may leave the waiter pending or the live agent running.
+      launch.settle({
+        status: "failed",
+        output,
+        exitCode: host.exitCode,
+        error: errorText(error),
+      });
+    }
+    if (stopFailure !== undefined) throw stopFailure;
+  }
+
+  // Resolves once the run settled; rejects when a group would not go.
+  let finished: Promise<void> = Promise.resolve();
+
+  const handle = {
+    id: launch.id,
+    sessionFile: launch.sessionFile,
+    wait,
+    kill: launch.kill,
+  };
+  launch.register(handle, () => finished, prompt);
   // The launch starts only after the caller holds the handle, so a kill()
   // made right away still comes before any process: the adapter's
   // synchronous prefix, which may open a gate, is not run from here.
-  finished = Promise.resolve().then(launch);
+  finished = Promise.resolve().then(run);
   // A scope's drain reports a group that would not go; outside one the
   // failed result already says it.
   finished.catch(() => {});
   return handle;
+}
+
+/** How long a closed session's harness gets to leave before it is terminated. */
+export const CLOSE_GRACE_MS = 5000;
+
+/**
+ * Opens a multi-turn session for `definition` on its harness: one child,
+ * one recording, and as many turns as the caller sends, each answered like
+ * a one-shot run and validated against `config.outputSchema`, the only
+ * schema the session ever has. The recording holds every turn: a
+ * `session.input` per prompt, and `session.end` only once the session is
+ * closed, killed, or a turn failed.
+ *
+ * The lifecycle is `runSubagent`'s. The recording exists and the session is
+ * registered with the calling scopes before this returns; the harness
+ * launches only afterwards; and it is the caller's execution scope at the
+ * time of this call that owns the child, so a session meant to outlive a
+ * step is opened in the scope of the run around it. That scope's drain
+ * closes a session nobody closed.
+ */
+export function openSubagentSession<T extends TSchema>(
+  config: OpenSessionConfig<T>,
+  deps: RunnerDeps = {},
+): SubagentSession<Static<T>> {
+  const launch = createLaunch(config, deps, true);
+  const { host, adapter } = launch;
+  const startSession = adapter.launch;
+  if (startSession === undefined)
+    throw new Error("the harness runs no multi-turn session");
+
+  let turns = 0;
+  let busy = false;
+  /** The last completed turn's text: what the session's result carries. */
+  let lastOutput = "";
+  /** The harness's own totals as of its last answer. */
+  let totals: TokenUsage | undefined;
+  let compacted = false;
+  launch.observe = (event) => {
+    if (event.type === "notice" && event.compaction !== undefined)
+      compacted = true;
+  };
+
+  let launchFailure: { error: unknown } | undefined;
+  // Set once the session is registered: the harness, or undefined for one
+  // that never came up.
+  let launched: Promise<HarnessSession | undefined> =
+    Promise.resolve(undefined);
+
+  let ending: Promise<Verdict> | undefined;
+  /**
+   * Ends the session: terminates what still runs, waits for it to be gone,
+   * and settles with `verdict` unless something truer happened. The first
+   * call decides; every caller gets what the session settled as.
+   */
+  function end(verdict: Verdict, output = lastOutput): Promise<Verdict> {
+    ending ??= (async () => {
+      host.stop();
+      let stopFailure: unknown;
+      try {
+        await host.drain();
+      } catch (error) {
+        stopFailure = error;
+      }
+      const final: Verdict =
+        host.lost !== undefined
+          ? { status: "failed", error: host.lost }
+          : stopFailure !== undefined
+            ? { status: "failed", error: errorText(stopFailure) }
+            : launch.killRequested
+              ? { status: "aborted" }
+              : verdict;
+      launch.settle({
+        status: final.status,
+        output,
+        exitCode: host.exitCode,
+        ...(final.error === undefined ? {} : { error: final.error }),
+        ...(totals === undefined ? {} : { totals }),
+        turns,
+      });
+      if (stopFailure !== undefined) throw stopFailure;
+      return final;
+    })();
+    return ending;
+  }
+
+  /** `end`, for a caller that reports the failure as a result instead. */
+  async function ended(verdict: Verdict, output?: string): Promise<Verdict> {
+    try {
+      return await end(verdict, output);
+    } catch (error) {
+      return { status: "failed", error: errorText(error) };
+    }
+  }
+
+  type Turn = SessionTurnResult<Static<T>>;
+  const refused = (error: string): Turn => ({
+    status: "failed",
+    output: "",
+    exitCode: null,
+    errorMessage: error,
+    compacted: false,
+  });
+
+  async function send(prompt: string): Promise<Turn> {
+    if (busy) return refused("a turn of the session is already running");
+    if (launch.settled || ending !== undefined) {
+      // Rejects for a session whose process group would not go.
+      await ending;
+      return refused("the session has ended");
+    }
+    busy = true;
+    compacted = false;
+    turns += 1;
+    launch.input(prompt, turns === 1);
+    let outcome: HarnessOutcome | undefined;
+    let thrown: unknown;
+    try {
+      // The step this turn runs in must still be open, whoever owns the session.
+      const sending = currentExecutionScope();
+      sending?.assertOpen();
+      if (launch.killRequested) throw new LaunchCancelled();
+      const session = await launched;
+      if (session === undefined)
+        throw launchFailure?.error ?? new LaunchCancelled();
+      // All of it again, now that the harness is up: a kill, the harness's
+      // own death or the step's end while this waited must leave the prompt
+      // unsent. An abort already written is never followed by a prompt.
+      if (launch.killRequested || ending !== undefined)
+        throw new LaunchCancelled();
+      sending?.assertOpen();
+      outcome = await session.send(prompt);
+    } catch (error) {
+      thrown = error;
+    }
+    busy = false;
+    if (outcome?.tokens !== undefined) totals = outcome.tokens;
+    const output = outcome?.output ?? "";
+    let verdict: Verdict;
+    try {
+      verdict = launch.judge(outcome, thrown, undefined);
+    } catch (error) {
+      verdict = { status: "failed", error: errorText(error) };
+    }
+    const usage = launch.usageOf(totals);
+    const reported = usage === undefined ? {} : { usage };
+    if (verdict.status === "completed" && ending === undefined) {
+      lastOutput = output;
+      return {
+        status: "completed",
+        output,
+        exitCode: outcome?.exitCode ?? null,
+        ...reported,
+        value: verdict.validated?.value as Static<T>,
+        compacted,
+      };
+    }
+    // A turn that did not complete ends the session: what follows it is a
+    // new session's to do. Not when its process group would not go: that
+    // rejects, as no result may, so that nobody answers a failed turn by
+    // launching another writer beside the one still running.
+    const final = await end(
+      verdict.status === "completed"
+        ? { status: "failed", error: "the session ended during the turn" }
+        : verdict,
+      output,
+    );
+    return {
+      status: final.status === "aborted" ? "aborted" : "failed",
+      output,
+      exitCode: outcome?.exitCode ?? host.exitCode,
+      ...(final.error === undefined ? {} : { errorMessage: final.error }),
+      ...(final.status === "aborted" ? { abortReason: "owner" as const } : {}),
+      ...reported,
+      compacted,
+    };
+  }
+
+  const closeGrace = deps.closeGraceMs ?? CLOSE_GRACE_MS;
+  let closing: Promise<void> | undefined;
+  /** `close()` asked the harness to leave: its exit is the expected one. */
+  let closeRequested = false;
+  /** Set once the harness's process is gone. */
+  let harnessExit: HarnessExit | undefined;
+  /**
+   * The harness is gone. Under a turn, the turn reports it; after a close,
+   * it is what was asked for. Otherwise it died idle, between two turns,
+   * and the session ends here as failed, so that its recording never calls
+   * it completed and its owner opens another instead of sending to it.
+   */
+  function exited(exit: HarnessExit): void {
+    harnessExit = exit;
+    if (busy || closeRequested || ending !== undefined || launch.settled)
+      return;
+    void ended(
+      launch.judge(
+        {
+          ok: false,
+          output: "",
+          exitCode: exit.exitCode,
+          ...(exit.error === undefined ? {} : { error: exit.error }),
+        },
+        undefined,
+        undefined,
+      ),
+    );
+  }
+  function close(): Promise<void> {
+    closing ??= (async () => {
+      // A session that already ended is only waited for: what its ending
+      // could not clean up is this caller's to hear too.
+      if (ending !== undefined) {
+        await ending;
+        return;
+      }
+      if (launch.settled) return;
+      // A turn still running is not waited for: closing aborts it.
+      if (busy) kill();
+      const session = await launched;
+      if (
+        session !== undefined &&
+        !launch.killRequested &&
+        ending === undefined
+      ) {
+        closeRequested = true;
+        // The harness leaves on its own, given the chance; `end` terminates
+        // one that does not.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          session.close().catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, closeGrace);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      // What the adapter could not clean up is the session's failure.
+      const failure =
+        launchFailure !== undefined
+          ? errorText(launchFailure.error)
+          : harnessExit?.error;
+      await end(
+        failure === undefined
+          ? { status: "completed" }
+          : { status: "failed", error: failure },
+      );
+    })();
+    return closing;
+  }
+
+  function kill(): void {
+    if (launch.settled) return;
+    launch.kill();
+    // With no turn to report it, the kill itself ends the session.
+    void ended({ status: "aborted" });
+  }
+
+  const handle = {
+    id: launch.id,
+    sessionFile: launch.sessionFile,
+    wait: () => launch.ended as Promise<StructuredSubagentResult<unknown>>,
+    kill,
+  };
+  // A scope that drains has closed: no turn can follow, so a session still
+  // open is closed here rather than waited on forever.
+  launch.register(handle, async () => {
+    await close();
+    await ending;
+  });
+  // As for a one-shot run: the harness launches only after the caller holds
+  // the session, so a kill() made right away still comes before any process.
+  launched = Promise.resolve().then(async () => {
+    try {
+      if (launch.killRequested) throw new LaunchCancelled();
+      const session = await startSession(launch.request, {
+        host,
+        signal: launch.signal,
+        emit: launch.emit,
+      });
+      void session.exited.then(exited);
+      return session;
+    } catch (error) {
+      launchFailure = { error };
+      return undefined;
+    }
+  });
+  return {
+    id: launch.id,
+    sessionFile: launch.sessionFile,
+    get ended() {
+      return launch.settled || ending !== undefined;
+    },
+    send,
+    close,
+    kill,
+  };
 }
 
 /** How many trailing stderr lines an exit failure may quote. */

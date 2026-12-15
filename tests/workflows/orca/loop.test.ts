@@ -3,7 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  acquireOwnership,
+  ManualRecovery,
+} from "../../../src/core/execution/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
@@ -40,6 +43,7 @@ import {
   stateOf,
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { findingsTurnRules } from "../../../src/workflows/orca/prompts.ts";
 import { Runtime } from "../../../src/workflows/orca/runtime.ts";
 import {
   attemptJournals,
@@ -47,14 +51,29 @@ import {
   objectiveSessions,
   recordedAgents,
 } from "../../../src/workflows/orca/sessions.ts";
-import type {
-  AgentRequest,
-  StageRunner,
+import {
+  type StageRunner,
+  stageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { events } from "../../../src/workflows/orca/store.ts";
-import { spawnScripted } from "../../core/subagents/fixtures/children.ts";
+import {
+  spawnScripted,
+  stuckSystem,
+} from "../../core/subagents/fixtures/children.ts";
+import {
+  piCompaction,
+  type RpcTurn,
+  rpcSpawn,
+} from "../../core/subagents/fixtures/rpc.ts";
 import { exec, git } from "../../core/worktree/fixture.ts";
-import { answer, contextOf, fixture } from "./fixture.ts";
+import {
+  answer,
+  contextOf,
+  fixture,
+  type StageScript,
+  type StageScriptRequest,
+  scriptRunner,
+} from "./fixture.ts";
 import {
   decision,
   draft,
@@ -63,12 +82,36 @@ import {
   phase,
 } from "./objective-fixture.ts";
 
+/**
+ * While `spawn` is set, a session a stage runner opens is the runner's own
+ * over that spawn: the real lifecycle, pi adapter and recording, on a
+ * scripted `pi --mode rpc` child.
+ */
+const scriptedPi = vi.hoisted(() => ({
+  spawn: undefined as
+    | import("../../core/subagents/fixtures/children.ts").ScriptedProcesses
+    | undefined,
+}));
 // Two test harnesses beside pi, for the rows a loop freezes.
-vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) =>
-  (
-    await import("../../core/subagents/fixtures/harnesses.ts")
-  ).withTestHarnesses(await importOriginal()),
-);
+vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../../src/core/subagents/api.ts")>();
+  const { withTestHarnesses } = await import(
+    "../../core/subagents/fixtures/harnesses.ts"
+  );
+  const { openScripted } = await import(
+    "../../core/subagents/fixtures/children.ts"
+  );
+  const openAgentSession: typeof original.openAgentSession = (
+    parent,
+    definition,
+    opts,
+  ) =>
+    scriptedPi.spawn
+      ? openScripted(parent, definition, opts, scriptedPi.spawn)
+      : original.openAgentSession(parent, definition, opts);
+  return { ...withTestHarnesses(original), openAgentSession };
+});
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -97,7 +140,7 @@ interface Script {
   ) => Array<{ finding: string; reason: string }>;
   /** Runs first; a defined result answers the request. */
   hook?: (
-    request: AgentRequest,
+    request: StageScriptRequest,
     context: Record<string, unknown>,
   ) => Promise<unknown> | unknown;
   /** Requirement ids the verifier says are unmet. */
@@ -107,8 +150,8 @@ function scripted(script: Script = {}) {
   const trace: string[] = [];
   const reviews = new Map<string, number>();
   const repairs = new Map<string, number>();
-  const mock = vi.fn<StageRunner>(
-    async <T extends TSchema>(request: AgentRequest<T>) => {
+  const mock = vi.fn<StageScript>(
+    async <T extends TSchema>(request: StageScriptRequest<T>) => {
       if (
         request.stage === "review" &&
         request.prompt.includes("Compare the failing command")
@@ -148,6 +191,7 @@ function scripted(script: Script = {}) {
           return {
             message: `feat: ${item.title}`,
             summary: "Wrote it",
+            declines: [],
             status: "done",
             questions: [],
             readings: [],
@@ -195,7 +239,7 @@ function scripted(script: Script = {}) {
           request.stage === stage &&
           (id === undefined || contextOf(request)?.item?.id === id),
       );
-  return { trace, agent: mock as unknown as StageRunner, calls };
+  return { trace, agent: mock as unknown as StageScript, calls };
 }
 
 const CHECKS = {
@@ -207,7 +251,7 @@ const CHECKS = {
 };
 
 async function setup(
-  agent: StageRunner,
+  agent: StageScript,
   options: {
     checks?: boolean;
     plan?: boolean;
@@ -259,7 +303,7 @@ async function setup(
     );
   }
   const executor = new LoopExecutor(f.pi, {
-    agent,
+    agent: scriptRunner(agent),
     preflight: async () => {},
   });
   const worktree = created.worktree;
@@ -893,6 +937,7 @@ describe("LoopExecutor", () => {
           summary: "Wrote it",
           status: "done",
           questions: [],
+          declines: [],
           readings: [],
         };
       },
@@ -1189,7 +1234,7 @@ describe("LoopExecutor", () => {
     const sendMessage = vi.fn();
     const decisions = new CheckDecisions({ sendMessage });
     const executor = new LoopExecutor(s.pi, {
-      agent,
+      agent: scriptRunner(agent),
       decisions,
       preflight: async () => {},
     });
@@ -1228,7 +1273,7 @@ describe("LoopExecutor", () => {
     });
     const sendMessage = vi.fn();
     const executor = new LoopExecutor(s.pi, {
-      agent,
+      agent: scriptRunner(agent),
       decisions: new CheckDecisions({ sendMessage }),
       preflight: async () => {},
     });
@@ -1253,6 +1298,7 @@ describe("LoopExecutor", () => {
           summary: "Wrote it",
           status: "done",
           questions: [],
+          declines: [],
           readings: [],
         };
       },
@@ -1283,6 +1329,12 @@ describe("LoopExecutor", () => {
     [
       1,
       /Older attempt generation\. Finish it on the last build that ran it \(2d7f11c\)/,
+    ],
+    // The generation whose phases froze a `repair` row and spawned a fresh
+    // repair agent each round.
+    [
+      2,
+      /Older attempt generation\. Finish it on the last build that ran it \(19a1c33\)/,
     ],
     [999, /Newer attempt generation 999/],
   ])(
@@ -1799,7 +1851,7 @@ describe("LoopExecutor", () => {
   });
 
   /** A repair that changes nothing and answers with `summary`. */
-  const idleRepair = (summary: string) => (request: AgentRequest) =>
+  const idleRepair = (summary: string) => (request: StageScriptRequest) =>
     request.stage === "repair"
       ? {
           message: "feat: unchanged",
@@ -2133,6 +2185,7 @@ describe("LoopExecutor", () => {
           summary: "Wrote it",
           status: "done",
           questions: [],
+          declines: [],
           readings: [],
         };
       },
@@ -2277,6 +2330,7 @@ describe("LoopExecutor", () => {
             summary: "Wrote it",
             status: "done",
             questions: [],
+            declines: [],
             readings: [],
           };
         }
@@ -2313,7 +2367,7 @@ describe("LoopExecutor", () => {
     git(s.worktree, "commit", "-m", "feat: a, ahead of its phase");
     return git(s.worktree, "rev-parse", "HEAD");
   };
-  const propertiesOf = (request: AgentRequest) =>
+  const propertiesOf = (request: StageScriptRequest) =>
     (request.schema as unknown as { properties: Record<string, unknown> })
       .properties;
   const itemOf = (context: Record<string, unknown>) =>
@@ -2665,6 +2719,7 @@ describe("LoopExecutor", () => {
         summary: "Wrote it",
         status: "done",
         questions: [],
+        declines: [],
         readings: [],
       };
     },
@@ -2782,7 +2837,10 @@ describe("LoopExecutor", () => {
     });
   });
 
-  it("keeps an explicitly accepted defect visible after an unrelated later pass", async () => {
+  // Three loops over real git: near the default timeout on a loaded machine.
+  it("keeps an explicitly accepted defect visible after an unrelated later pass", {
+    timeout: 20000,
+  }, async () => {
     const { script, e2e } = flagged();
     const { agent } = scripted(script);
     const s = await setup(agent, { e2e });
@@ -2869,6 +2927,7 @@ describe("LoopExecutor", () => {
                 summary: "Narrowed",
                 status: "done",
                 questions: [],
+                declines: [],
                 readings: [
                   {
                     question: "Should a.txt end with a newline?",
@@ -2896,12 +2955,13 @@ describe("LoopExecutor", () => {
   const stageAnswer = (fields: Record<string, unknown>) => ({
     message: "feat: Create a",
     summary: "Wrote it",
+    declines: [],
     readings: [],
     status: "done",
     questions: [],
     ...fields,
   });
-  const writeA = (request: AgentRequest, line: string) =>
+  const writeA = (request: StageScriptRequest, line: string) =>
     fs.writeFileSync(path.join(request.options.cwd as string, "a.txt"), line);
 
   it("puts the implementer's questions to the user and runs it again with the answers, each a decided decision later stages are told", async () => {
@@ -3190,11 +3250,11 @@ describe("a loop's agents and the shared log root", () => {
    * answering what `script` answers; `logs.root` is set once the repository
    * exists.
    */
-  function spawning(script: StageRunner) {
-    const requests: AgentRequest[] = [];
+  function spawning(script: StageScript) {
+    const requests: StageScriptRequest[] = [];
     const spawned: string[] = [];
     const logs = { root: "" };
-    const agent: StageRunner = async (request) => {
+    const agent: StageScript = async (request) => {
       requests.push(request);
       const value = await script(request);
       const handle = spawnScripted(
@@ -3493,7 +3553,7 @@ describe("the rows an attempt freezes", () => {
       ),
     ).options.models;
   /** The harness, model and thinking level each request of `stage` ran on. */
-  const ranOn = (requests: AgentRequest[]) =>
+  const ranOn = (requests: StageScriptRequest[]) =>
     requests.map(({ options: { harness, model, thinking } }) => ({
       harness,
       model,
@@ -3541,7 +3601,7 @@ describe("the rows an attempt freezes", () => {
     configure(s, MIXED);
     const checked: unknown[] = [];
     const executor = new LoopExecutor(s.pi, {
-      agent,
+      agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         checked.push(manifest.options.models);
       },
@@ -3549,12 +3609,11 @@ describe("the rows an attempt freezes", () => {
     loop = await executor.start(s.ctx, s.repo, s.key);
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
-    // Exactly the rows a phase can use, each with its harness, and concrete:
-    // the repair row inherits the session's model and thinking level.
+    // Exactly the rows a phase can use, each with its harness, and concrete.
+    // No `repair` row: the fix turns continue the implementer's session.
     const saved = {
       implement: pi("fake/other", "high"),
       review: scriptedLarge,
-      repair: pi("fake/model", "off"),
     };
     expect(frozen(s, "P1")).toEqual(saved);
 
@@ -3577,7 +3636,6 @@ describe("the rows an attempt freezes", () => {
     const changed = {
       implement: pi("fake/model", "low"),
       review: pi("fake/other", "xhigh"),
-      repair: pi("fake/model", "off"),
     };
     expect(frozen(s, "P2")).toEqual(changed);
     expect(ranOn(calls("implement", "P2"))).toEqual([changed.implement]);
@@ -3665,6 +3723,7 @@ describe("the rows an attempt freezes", () => {
           summary: "Wrote it",
           status: "done",
           questions: [],
+          declines: [],
           readings: [],
         };
       },
@@ -3700,7 +3759,6 @@ describe("the rows an attempt freezes", () => {
     expect(frozen(s, "P3")).toEqual({
       implement: pi("fake/other", "high"),
       review: scriptedLarge,
-      repair: pi("fake/model", "off"),
     });
     expect(ranOn(calls("implement", "P3"))).toEqual([pi("fake/other", "high")]);
     expect(ranOn(calls("verify"))).toEqual([
@@ -3738,7 +3796,7 @@ describe("the rows an attempt freezes", () => {
     // The preflight stops it the same way, with the harness's own reason.
     configure(s, {});
     const executor = new LoopExecutor(s.pi, {
-      agent,
+      agent: scriptRunner(agent),
       preflight: async () => {
         throw new Error("Unavailable review harness scripted: not on PATH");
       },
@@ -3822,11 +3880,10 @@ describe("the rows an attempt freezes", () => {
           "utf8",
         ),
       ).generation,
-    ).toBe(2);
+    ).toBe(3);
     expect(frozen(s, "P1")).toEqual({
       implement: pi("fake/other", "high"),
       review: scriptedLarge,
-      repair: pi("fake/model", "off"),
     });
     expect(ranOn(calls("implement", "P1")).at(-1)).toEqual(
       pi("fake/other", "high"),
@@ -3861,7 +3918,10 @@ describe("the rows an attempt freezes", () => {
     const { agent, calls } = scripted();
     const s = await setup(agent);
     const { preflight, reached, release } = held((rows) => "implement" in rows);
-    const executor = new LoopExecutor(s.pi, { agent, preflight });
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight,
+    });
     const loop = await executor.start(s.ctx, s.repo, s.key);
     await reached;
     // No workflow runs yet, so there is nothing for the stop to kill.
@@ -3883,7 +3943,10 @@ describe("the rows an attempt freezes", () => {
     const { preflight, reached, release } = held(
       (rows) => "verify" in rows && !("implement" in rows),
     );
-    const executor = new LoopExecutor(s.pi, { agent, preflight });
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight,
+    });
     const loop = await executor.start(s.ctx, s.repo, s.key);
     await reached;
     loop.stop("now");
@@ -3958,7 +4021,7 @@ describe("the rows an attempt freezes", () => {
     configure(s, { "verify.harness": "bare", "review.harness": "bare" });
     const checked: unknown[] = [];
     const executor = new LoopExecutor(s.pi, {
-      agent,
+      agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         checked.push(manifest.options.models);
       },
@@ -4032,7 +4095,7 @@ describe("the rows an attempt freezes", () => {
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toEqual({ generation: 2 });
+    ).toEqual({ generation: 3 });
     expect(fs.existsSync(path.join(directory, "manifest.json"))).toBe(true);
     expect(calls("verify")).toHaveLength(0);
 
@@ -4045,7 +4108,7 @@ describe("the rows an attempt freezes", () => {
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toMatchObject({ generation: 2, spec: expect.anything() });
+    ).toMatchObject({ generation: 3, spec: expect.anything() });
   }, 30000);
 
   it.each(["phase", "final"] as const)(
@@ -4080,7 +4143,10 @@ describe("the rows an attempt freezes", () => {
       delete manifest.options.models.review;
       fs.writeFileSync(file, JSON.stringify(manifest));
       const preflight = vi.fn(async () => {});
-      const executor = new LoopExecutor(s.pi, { agent, preflight });
+      const executor = new LoopExecutor(s.pi, {
+        agent: scriptRunner(agent),
+        preflight,
+      });
       const before = events(directory).length;
       const journaled = journalEvents(s.repo, s.key).length;
       const asked = calls(kind === "phase" ? "implement" : "verify").length;
@@ -4088,7 +4154,7 @@ describe("the rows an attempt freezes", () => {
         executor.start(s.ctx, s.repo, s.key, { resume: true }),
       ).rejects.toThrow(
         kind === "phase"
-          ? /Corrupt attempt .*: it froze the rows implement, repair, not implement, review, repair/
+          ? /Corrupt attempt .*: it froze the rows implement, not implement, review/
           : /Corrupt attempt .*: it froze the rows verify, not review, verify/,
       );
       expect(preflight).not.toHaveBeenCalled();
@@ -4137,5 +4203,678 @@ describe("the rows an attempt freezes", () => {
     const resumed = await run(s, { resume: true, until: "P1" });
     expect(resumed.outcome.done).toEqual(["P1"]);
     expect(frozen(s, "P1").review).toEqual(scriptedLarge);
+  });
+});
+
+describe("a phase's implementer session", () => {
+  /** One prompt a scripted pi child was sent. */
+  interface SentTurn {
+    /** Which session took it, in the order sessions opened. */
+    session: number;
+    /** Its position in that session, from 1. */
+    n: number;
+    kind: "implement" | "repair";
+    phase: string;
+    prompt: string;
+    cwd: string;
+  }
+  /** What the implementer does with a turn: its answer's fields, or how pi fails it. */
+  type Said = { fields?: Record<string, unknown> } & Pick<
+    RpcTurn,
+    "before" | "exit" | "hang"
+  >;
+  const FILES: Record<string, string> = { P1: "a.txt", P2: "b.txt" };
+  const write = (turn: SentTurn, line: string) =>
+    fs.writeFileSync(path.join(turn.cwd, FILES[turn.phase] ?? "a.txt"), line);
+  /**
+   * A loop whose implementer sessions are real ones on scripted
+   * `pi --mode rpc` children, each prompt answered by `implementer`; the
+   * one-shot stages (review, verify) answer from `script`.
+   */
+  async function sessions(
+    implementer: (turn: SentTurn) => Said | undefined,
+    script: Parameters<typeof scripted>[0] = {},
+    options: Parameters<typeof setup>[1] & {
+      /** No process group ever goes: each wait for one fails with this. */
+      stuck?: Error;
+    } = {},
+  ) {
+    const sent: SentTurn[] = [];
+    const rpc = rpcSpawn((prompt, n, child) => {
+      const head = /^# (Implement phase|Repair work item) (\S+):/.exec(prompt);
+      if (!head) throw new Error(`Unexpected prompt: ${prompt.slice(0, 80)}`);
+      const turn: SentTurn = {
+        session: rpc.children.indexOf(child),
+        n,
+        kind: head[1] === "Implement phase" ? "implement" : "repair",
+        phase: head[2],
+        prompt,
+        cwd: child.options.cwd,
+      };
+      sent.push(turn);
+      const said = implementer(turn);
+      if (said === undefined) write(turn, `${turn.phase}\n`);
+      const { fields, ...how } = said ?? {};
+      return {
+        ...how,
+        text: JSON.stringify({
+          message: `feat: ${turn.phase}`,
+          summary: "Did it",
+          status: "done",
+          questions: [],
+          declines: [],
+          readings: [],
+          ...fields,
+        }),
+      };
+    });
+    scriptedPi.spawn = options.stuck
+      ? stuckSystem(rpc.spawn, options.stuck)
+      : rpc.spawn;
+    cleanups.push(() => {
+      scriptedPi.spawn = undefined;
+    });
+    const oneShots = scripted(script);
+    const s = await setup(oneShots.agent, options);
+    const logs = await refreshLogRoot(exec, s.worktree);
+    // The session's own stage runner opens the sessions, as in production.
+    const executor = () => {
+      const agent = scriptRunner(oneShots.agent);
+      agent.open = (request) => {
+        const open = stageRunner(s.ctx).open;
+        if (!open) throw new Error("the stage runner opens no session");
+        return open(request);
+      };
+      return new LoopExecutor(s.pi, { agent, preflight: async () => {} });
+    };
+    const attempt = (phase: string) =>
+      latestAttempt(s.repo, s.key, phase) ?? "";
+    /** The recording of the `index`-th session `phase`'s attempt names. */
+    const records = (phase: string, index = 0) => {
+      const id = attemptSessions(attempt(phase))[index];
+      return fs
+        .readFileSync(path.join(logs, `${id}.jsonl`), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+    };
+    const prompts = (session: number) =>
+      sent.filter((turn) => turn.session === session);
+    return {
+      s,
+      rpc,
+      sent,
+      logs,
+      executor,
+      attempt,
+      records,
+      prompts,
+      calls: oneShots.calls,
+    };
+  }
+  const start = async (
+    f: Awaited<ReturnType<typeof sessions>>,
+    options = {},
+    executor = f.executor(),
+  ) => {
+    const loop = await executor.start(f.s.ctx, f.s.repo, f.s.key, options);
+    return { loop, outcome: await loop.done };
+  };
+  const preCommit = (s: Setup, script: string) => {
+    const hooks = path.join(
+      git(
+        s.worktree,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+      ),
+      "hooks",
+    );
+    fs.mkdirSync(hooks, { recursive: true });
+    fs.writeFileSync(path.join(hooks, "pre-commit"), `#!/bin/sh\n${script}\n`, {
+      mode: 0o755,
+    });
+  };
+
+  it("sends the findings, the user's answers and a hook's refusal to the one open session, whose recording holds every turn", async () => {
+    const f = await sessions(
+      (turn) => {
+        if (turn.n === 1) {
+          write(turn, "half\n");
+          return {
+            fields: {
+              summary: "Wrote half of a.txt",
+              status: "needs_input",
+              questions: ["Upper or lower case?"],
+            },
+          };
+        }
+        // The pre-commit hook refuses `bad`, which only the last turn removes.
+        write(turn, turn.n === 4 ? "good\n" : `bad ${turn.n}\n`);
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high()] : []) },
+    );
+    preCommit(
+      f.s,
+      'if grep -q bad a.txt 2>/dev/null; then echo "lint: a.txt holds bad"; exit 1; fi',
+    );
+    f.s.ctx.ui.select = answer((_title, labels) => labels[0]);
+    f.s.ctx.ui.input = vi.fn(async () => "Lower") as never;
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(git(f.s.worktree, "show", `${f.s.state("P1")?.commit}:a.txt`)).toBe(
+      "good",
+    );
+
+    // One process took the implement turn, its answer turn, the review's
+    // findings and the hook's refusal.
+    expect(f.rpc.children).toHaveLength(1);
+    const [child] = f.rpc.children;
+    expect(child.commands).toMatchObject([
+      { id: "turn-1", type: "prompt" },
+      { id: "turn-2", type: "prompt" },
+      { id: "turn-3", type: "prompt" },
+      { id: "turn-4", type: "prompt" },
+    ]);
+    expect(f.sent.map((turn) => turn.kind)).toEqual([
+      "implement",
+      "implement",
+      "repair",
+      "repair",
+    ]);
+    const [, answered, findings, refusal] = f.sent.map((turn) => turn.prompt);
+    expect(answered).toContain("- Upper or lower case? → Lower");
+    expect(answered).toContain("What it said it had done: Wrote half of a.txt");
+    // A findings turn opens with the rules the repair agent used to carry,
+    // and leaves out the contract the session already holds.
+    expect(findings).toContain(findingsTurnRules);
+    expect(findings).toContain("- F1 (high, open) at a.txt:1");
+    expect(findings).not.toContain("## Yardstick");
+    expect(findings).not.toContain("## Resuming this phase");
+    // The user's answer binds the fix turns too.
+    expect(findings).toContain("- Upper or lower case? → Lower");
+    expect(refusal).toContain(findingsTurnRules);
+    expect(refusal).toContain("### commit-hook: FAILED");
+    expect(refusal).toContain("lint: a.txt holds bad");
+    // Every review is a fresh one-shot agent; the session ends with the phase.
+    expect(f.calls("review", "P1")).toHaveLength(3);
+    expect(child.protocol.ended).toBe(true);
+    expect(child.signals).toEqual([]);
+
+    // Each turn is journaled under its own step id.
+    expect(
+      events(f.attempt("P1"))
+        .filter((e) => e.type === "stage-completed")
+        .map((e) => (e.data as { key: string }).key)
+        .filter((key) => !key.includes("/review/")),
+    ).toEqual([
+      "P1/implement",
+      "P1/implement/answer-1",
+      "P1/repair/round-1",
+      "P1/repair/commit-1",
+    ]);
+    // One session, journaled once, on the implement row.
+    expect(attemptSessions(f.attempt("P1"))).toHaveLength(1);
+    const records = f.records("P1");
+    expect(records[0]).toMatchObject({
+      type: "session.start",
+      agent: "orca-implement",
+      harness: "pi",
+      model: "fake/model",
+      phase: "P1",
+      objective: f.s.key,
+    });
+    const inputs = records.filter((r) => r.type === "session.input");
+    expect(inputs.map((r) => r.prompt)).toEqual(
+      f.sent.map((turn) => turn.prompt),
+    );
+    // The one schema is on the first input, and has `declines`.
+    expect(inputs[0]).toMatchObject({
+      schema: { properties: { declines: expect.anything() } },
+    });
+    expect(inputs.slice(1).every((r) => r.schema === undefined)).toBe(true);
+    expect(records.filter((r) => r.type === "session.end")).toEqual([
+      expect.objectContaining({ status: "completed", turns: 4 }),
+    ]);
+    expect(records.at(-1)?.type).toBe("session.end");
+    // The report and the panel's listing count the session once, with its turns.
+    const [agent] = recordedAgents(f.logs, attemptSessions(f.attempt("P1")));
+    expect(agent).toMatchObject({ name: "orca-implement", turns: 4 });
+    const [row] = loadReport(f.s.repo, f.s.key).phases;
+    expect(row).toMatchObject({
+      id: "P1",
+      rounds: 3,
+      repairs: 2,
+      // The one session and all four of its turns, not the fix turns alone.
+      implementer: { sessions: 1, turns: 4 },
+      usage: { input: 40, output: 20, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect(
+      renderReport(loadReport(f.s.repo, f.s.key), {
+        objective: objective(),
+        decisions: [],
+      }),
+    ).toContain(
+      "Review rounds: 3 · fix turns: 2 · implementer: 1 session, 4 turns",
+    );
+  });
+
+  it("opens a session of its own for the fix phase a failed final acceptance adds", async () => {
+    const f = await sessions((turn) => {
+      if (turn.phase === "P2") {
+        // P2 deletes what P1 delivered.
+        fs.rmSync(path.join(turn.cwd, "a.txt"));
+        fs.writeFileSync(path.join(turn.cwd, "b.txt"), "P2\n");
+        return {};
+      }
+      if (turn.phase === "P3") {
+        fs.writeFileSync(path.join(turn.cwd, "a.txt"), "restored\n");
+        return {};
+      }
+      return undefined;
+    });
+    const { outcome } = await start(f);
+    expect(outcome).toMatchObject({ done: ["P1", "P2", "P3"] });
+    expect(f.s.state("P3")).toMatchObject({ state: "done", source: "verify" });
+
+    // One session a phase, the fix phase's included, each closed with it.
+    expect(f.rpc.children).toHaveLength(3);
+    expect(f.sent.map((turn) => [turn.session, turn.kind, turn.phase])).toEqual(
+      [
+        [0, "implement", "P1"],
+        [1, "implement", "P2"],
+        [2, "implement", "P3"],
+      ],
+    );
+    expect(f.rpc.children.every((child) => child.protocol.ended)).toBe(true);
+    const ids = ["P1", "P2", "P3"].map(
+      (phase) => attemptSessions(f.attempt(phase))[0],
+    );
+    expect(new Set(ids).size).toBe(3);
+    // The fix phase runs on the implement row, and froze no other writer's.
+    expect(f.records("P3")[0]).toMatchObject({
+      agent: "orca-implement",
+      model: "fake/model",
+      phase: "P3",
+    });
+    expect(
+      Object.keys(
+        JSON.parse(
+          fs.readFileSync(path.join(f.attempt("P3"), "manifest.json"), "utf8"),
+        ).options.models,
+      ),
+    ).toEqual(["implement", "review"]);
+  });
+
+  it("makes the turn after a compaction the resume brief, in the same session", async () => {
+    const f = await sessions(
+      (turn) => {
+        write(turn, `P1 ${turn.n}\n`);
+        // The session's context is compacted while it fixes F1.
+        return turn.n === 2 ? { before: piCompaction() } : {};
+      },
+      {
+        review: (_key, round) =>
+          round === 0 ? [high("F1")] : round === 1 ? [high("F2")] : [],
+      },
+    );
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+
+    expect(f.rpc.children).toHaveLength(1);
+    const [, first, second] = f.sent.map((turn) => turn.prompt);
+    // Before the compaction the session holds the phase.
+    expect(first).toContain("- F1 (high, open)");
+    expect(first).not.toContain("## Resuming this phase");
+    // After it the phase may be a summary: the turn carries it again.
+    expect(second).toContain("## Resuming this phase");
+    expect(second).toContain("`git status` and `git diff HEAD`");
+    expect(second).toContain("## Yardstick");
+    expect(second).toContain("Goal: a.txt exists");
+    expect(second).toContain("- F2 (high, open)");
+    // The recording holds the notice the next turn was decided on.
+    expect(
+      f
+        .records("P1")
+        .filter((r) => r.type === "notice" && r.compaction !== undefined),
+    ).toHaveLength(2);
+  });
+
+  it("opens a new session after a failed turn, whose first turn is the resume brief", async () => {
+    let crashed = false;
+    const f = await sessions(
+      (turn) => {
+        if (turn.kind === "repair" && !crashed) {
+          crashed = true;
+          // pi dies under the turn.
+          return { exit: 1 };
+        }
+        write(turn, `P1 ${turn.session}.${turn.n}\n`);
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high()] : []) },
+    );
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+
+    // The session that built the phase ended with the turn that failed.
+    expect(f.rpc.children).toHaveLength(2);
+    expect(f.prompts(0).map((turn) => turn.kind)).toEqual([
+      "implement",
+      "repair",
+    ]);
+    expect(f.prompts(0)[1].prompt).not.toContain("## Resuming this phase");
+    // The retry is a new session's only turn: the same findings, with the
+    // phase's contract and where the work so far is.
+    expect(f.prompts(1).map((turn) => turn.kind)).toEqual(["repair"]);
+    const brief = f.prompts(1)[0].prompt;
+    expect(brief).toContain(findingsTurnRules);
+    expect(brief).toContain("## Resuming this phase");
+    expect(brief).toContain("## Yardstick");
+    expect(brief).toContain("- F1 (high, open) at a.txt:1");
+    // Both sessions are the attempt's, each recorded as it ended.
+    expect(attemptSessions(f.attempt("P1"))).toHaveLength(2);
+    expect(f.records("P1", 0).at(-1)).toMatchObject({
+      type: "session.end",
+      status: "failed",
+      turns: 2,
+    });
+    expect(f.records("P1", 1).at(-1)).toMatchObject({
+      type: "session.end",
+      status: "completed",
+      turns: 1,
+    });
+    // The report counts both, each once, and every turn either took.
+    expect(loadReport(f.s.repo, f.s.key).phases[0]).toMatchObject({
+      repairs: 1,
+      implementer: { sessions: 2, turns: 3 },
+    });
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "step-retry"),
+    ).toHaveLength(1);
+  });
+
+  it("opens a new session, without spending a retry, when pi died while the review ran", async () => {
+    let crashed = false;
+    const f = await sessions(
+      (turn) => {
+        write(turn, `P1 ${turn.session}.${turn.n}\n`);
+        return {};
+      },
+      {
+        review: (_key, round) => (round === 0 ? [high()] : []),
+        hook: (request) => {
+          // The implementer's process dies while it is asked nothing.
+          if (request.stage === "review" && !crashed) {
+            crashed = true;
+            f.rpc.children[0].exit(1);
+          }
+          return undefined;
+        },
+      },
+    );
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+
+    // The dead session was sent nothing more, and is not called completed.
+    expect(f.rpc.children).toHaveLength(2);
+    expect(f.prompts(0).map((turn) => turn.kind)).toEqual(["implement"]);
+    expect(f.records("P1", 0).at(-1)).toMatchObject({
+      type: "session.end",
+      status: "failed",
+      exitCode: 1,
+      error: "pi exited with status 1",
+      turns: 1,
+    });
+    // The findings went to a new session as its resume brief, first time.
+    expect(f.prompts(1).map((turn) => turn.kind)).toEqual(["repair"]);
+    expect(f.prompts(1)[0].prompt).toContain("## Resuming this phase");
+    expect(f.prompts(1)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "step-retry"),
+    ).toEqual([]);
+    expect(loadReport(f.s.repo, f.s.key).phases[0]).toMatchObject({
+      implementer: { sessions: 2, turns: 2 },
+    });
+  });
+
+  it("launches no other writer when a failed turn's process group would not go", async () => {
+    const stuck = new ManualRecovery("child process group 7000 still exists");
+    const f = await sessions(
+      (turn) => {
+        write(turn, "half\n");
+        // pi dies under the turn, and something of its group survives.
+        return { exit: 1 };
+      },
+      {},
+      { stuck },
+    );
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual([]);
+    expect(outcome.reason).toContain("child process group 7000 still exists");
+    // Not a failed turn to retry: no second session beside the survivor.
+    expect(f.rpc.children).toHaveLength(1);
+    expect(f.sent).toHaveLength(1);
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "step-retry"),
+    ).toEqual([]);
+    expect(f.s.state("P1")?.state).not.toBe("done");
+  });
+
+  it("resumes a revalidated phase that was interrupted again in its fix turn", async () => {
+    let loop: ActiveLoop | undefined;
+    let crashes = 0;
+    let stopped = false;
+    const f = await sessions(
+      (turn) => {
+        write(turn, `P1 ${turn.session}.${turn.n}\n`);
+        // First interruption: the implementer dies after writing, twice.
+        if (turn.kind === "implement" && crashes < 2) {
+          crashes += 1;
+          return { exit: 1 };
+        }
+        // Second: the session instance goes away under the fix turn, whose
+        // edits are no longer what the implementer left.
+        if (turn.kind === "repair" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          return { hang: true };
+        }
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high()] : []) },
+    );
+    expect((await start(f, { until: "P1" })).outcome.done).toEqual([]);
+
+    loop = await f.executor().start(f.s.ctx, f.s.repo, f.s.key, {
+      resume: true,
+      until: "P1",
+    });
+    expect((await loop.done).done).toEqual([]);
+    expect(f.s.state("P1")?.state).toBe("active");
+    expect(f.prompts(2).map((turn) => turn.kind)).toEqual(["repair"]);
+    expect(fs.readFileSync(path.join(f.s.worktree, "a.txt"), "utf8")).toBe(
+      "P1 2.1\n",
+    );
+
+    // The third run neither refuses the tree nor implements over it: the
+    // review replays, and the fix turn runs again in a new session.
+    const resumed = await start(f, { resume: true, until: "P1" });
+    expect(resumed.outcome.reason).not.toContain("Edits changed");
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(f.sent.filter((turn) => turn.kind === "implement")).toHaveLength(2);
+    expect(f.calls("review", "P1")).toHaveLength(2);
+    expect(f.prompts(3).map((turn) => turn.kind)).toEqual(["repair"]);
+    expect(f.prompts(3)[0].prompt).toContain("## Resuming this phase");
+    expect(f.prompts(3)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "revalidated"),
+    ).toHaveLength(1);
+    expect(git(f.s.worktree, "show", `${f.s.state("P1")?.commit}:a.txt`)).toBe(
+      "P1 3.1",
+    );
+  });
+
+  it("hands the turn after a rejected dispute the round's failed checks and standing declines again, compaction or not", async () => {
+    const medium = { ...high("F2"), severity: "medium" as const };
+    const f = await sessions(
+      (turn) => {
+        if (turn.kind === "implement") {
+          write(turn, "first\n");
+          return {};
+        }
+        if (turn.n === 2) {
+          // Fixes nothing, disputes F1, declines F2, and is compacted.
+          write(turn, "second\n");
+          return {
+            before: piCompaction(),
+            fields: {
+              declines: [
+                { finding: "F1", reason: "It is right" },
+                { finding: "F2", reason: "Out of the phase" },
+              ],
+            },
+          };
+        }
+        write(turn, "fixed\n");
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high(), medium] : []) },
+      {
+        lint: 'grep -q fixed a.txt || { echo "lint: a.txt is not fixed"; exit 1; }',
+      },
+    );
+    f.s.ctx.ui.select = answer(
+      (_title, labels) =>
+        labels.find((l) => l.startsWith("Fix it")) ?? labels[0],
+    );
+    f.s.ctx.ui.input = vi.fn(async () => "The requirement names it") as never;
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+
+    expect(f.rpc.children).toHaveLength(1);
+    expect(f.sent.map((turn) => turn.kind)).toEqual([
+      "implement",
+      "repair",
+      "repair",
+    ]);
+    const [, round, fix] = f.sent.map((turn) => turn.prompt);
+    expect(round).toContain("## Failed checks");
+    expect(round).not.toContain("## Following the fix turn before this one");
+    // The turn before was compacted: this one is the resume brief, and it
+    // holds the whole round, not the rejected finding alone.
+    expect(fix).toContain("## Resuming this phase");
+    expect(fix).toContain("## Yardstick");
+    expect(fix).toContain("## Following the fix turn before this one");
+    expect(fix).toContain("## Sent back by the user");
+    expect(fix).toContain("F1: The requirement names it");
+    expect(fix).toContain("- F1 (high, open) at a.txt:1");
+    expect(fix).toContain("- F2 (medium, open) at a.txt:1");
+    expect(fix).toContain("## Failed checks");
+    expect(fix).toContain("lint: a.txt is not fixed");
+    expect(fix).toContain("## Declined by the fix turn before this one");
+    expect(fix).toContain("F2: Out of the phase");
+    expect(fix).not.toContain("F1: It is right");
+    // Its step is the dispute's own, journaled as before.
+    expect(
+      events(f.attempt("P1"))
+        .filter((e) => e.type === "stage-completed")
+        .map((e) => (e.data as { key: string }).key)
+        .filter((key) => key.includes("/repair/")),
+    ).toEqual(["P1/repair/round-1", "P1/repair/round-1-fix"]);
+  });
+
+  it("resumes a phase stopped mid-turn in a new session, from the resume brief and the journal", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const f = await sessions(
+      (turn) => {
+        if (turn.kind === "repair" && !stopped) {
+          stopped = true;
+          // The session instance goes away under the turn, as on a reload.
+          loop?.stop("now");
+          return { hang: true };
+        }
+        write(turn, `P1 ${turn.session}.${turn.n}\n`);
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high()] : []) },
+    );
+    loop = await f.executor().start(f.s.ctx, f.s.repo, f.s.key);
+    await loop.done;
+    expect(f.s.state("P1")?.state).toBe("active");
+    // The turn was aborted and its session ended with it.
+    const [first] = f.rpc.children;
+    expect(first.commands.at(-1)).toEqual({ type: "abort" });
+    expect(f.records("P1").at(-1)).toMatchObject({
+      type: "session.end",
+      status: "aborted",
+    });
+
+    // Another instance of the session resumes the attempt.
+    const resumed = await start(f, { resume: true, until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(f.rpc.children).toHaveLength(2);
+    // The implement turn and the first review replay from the journal: the
+    // new session is sent neither, only the turn that never completed.
+    expect(f.sent.filter((turn) => turn.kind === "implement")).toHaveLength(1);
+    expect(f.calls("review", "P1")).toHaveLength(2);
+    expect(f.prompts(1).map((turn) => turn.kind)).toEqual(["repair"]);
+    const brief = f.prompts(1)[0].prompt;
+    expect(brief).toContain("## Resuming this phase");
+    expect(brief).toContain("## Yardstick");
+    expect(brief).toContain("- F1 (high, open) at a.txt:1");
+    // The interrupted turn left work behind, which the brief says to keep.
+    expect(brief).toContain("Continue partial work.");
+    expect(attemptSessions(f.attempt("P1"))).toHaveLength(2);
+  });
+
+  it("opens the session at the first findings turn, with the resume brief, when it revalidates an interrupted tree", async () => {
+    let crashes = 0;
+    const f = await sessions(
+      (turn) => {
+        write(turn, `P1 ${turn.session}.${turn.n}\n`);
+        // The implementer dies after writing, on the retry too.
+        if (turn.kind === "implement" && crashes < 2) {
+          crashes += 1;
+          return { exit: 1 };
+        }
+        return {};
+      },
+      { review: (_key, round) => (round === 0 ? [high()] : []) },
+    );
+    const interrupted = await start(f, { until: "P1" });
+    expect(interrupted.outcome.done).toEqual([]);
+    expect(f.s.state("P1")?.state).toBe("active");
+    expect(f.rpc.children).toHaveLength(2);
+
+    const resumed = await start(f, { resume: true, until: "P1" });
+    expect(resumed.outcome.done).toEqual(["P1"]);
+    expect(events(f.attempt("P1")).some((e) => e.type === "revalidated")).toBe(
+      true,
+    );
+    // No implement turn runs over the tree: the third session opens with
+    // the review's findings.
+    expect(f.rpc.children).toHaveLength(3);
+    expect(f.prompts(2).map((turn) => turn.kind)).toEqual(["repair"]);
+    expect(f.prompts(2)[0].prompt).toContain("## Resuming this phase");
+    expect(f.prompts(2)[0].prompt).toContain("## Yardstick");
+    expect(f.prompts(2)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
+  });
+
+  it("refuses a phase on a stage runner that opens no session", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent);
+    // A bare function: a runner of one-shot stages and nothing else.
+    const plain: StageRunner = (request) => agent(request as never) as never;
+    const executor = new LoopExecutor(s.pi, {
+      agent: plain,
+      preflight: async () => {},
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key);
+    expect((await loop.done).reason).toContain(
+      "The stage runner opens no agent session",
+    );
   });
 });

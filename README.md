@@ -317,15 +317,15 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   | `research` | objective research |
   | `spec` | the objective planner |
   | `reconcile` | plan review |
-  | `implement`, `review`, `repair` | phase work |
+  | `implement`, `review` | phase work: the implementer, which also fixes what its reviews find, and the reviewer |
   | `verify` | final acceptance |
   | `doctor` | the setup agent |
 
   The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/commit` and
   `/pr create` draft on the default row.
 
-  Each loop attempt freezes the rows it can use when it starts: a phase its `implement`,
-  `review` and `repair` rows, final acceptance its `verify` and `review` rows. An interrupted
+  Each loop attempt freezes the rows it can use when it starts: a phase its `implement` and
+  `review` rows, final acceptance its `verify` and `review` rows. An interrupted
   attempt resumes on what it froze. Every new attempt, a retry and a fix phase included,
   reads the table as it is then, and is checked before its phase becomes active: a pi row
   needs its model and key, a row on another harness only that the harness can be launched.
@@ -369,8 +369,8 @@ The conversation starts planning or execution only when you say go. It never app
 chat, and never runs `/pr create` or `/obj archive`.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets every
-requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's,
-repair's and reviewer's prompts, and the reviewer does not count that reading as a defect. When
+requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's
+and reviewer's prompts, and the reviewer does not count that reading as a defect. When
 the reading an implementer chose changes behavior, it is recorded as a decided decision
 (`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. In a loop,
 a decision the narrower reading cannot make, because only you can choose between two readings
@@ -380,8 +380,12 @@ that ship different behavior, is put to you as the stage's question instead.
 
 The implementer starts from the approved goal, interfaces, files, decisions and acceptance
 commands. Orca stages the candidate before checking it. Each phase gets the repository's
-phase checks, its own acceptance commands and independent review. Repairs get the failing
-evidence. Stalled reviews and unresolved issues can require a ruling. A block records an
+phase checks, its own acceptance commands and independent review. One implementer session
+stays open for the whole phase: each round's findings, failed checks, your rulings and
+answers, and a commit hook's refusal go to it as a further turn, while every review is a
+fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
+failed turn a new session takes over from a brief of the phase, its open findings and the
+work in the tree. Stalled reviews and unresolved issues can require a ruling. A block records an
 open decision and stops the loop. After deciding it, resume with `/obj loop`. The implementer
 gets the answer and existing edits. Changes to the contract require `/obj plan`.
 

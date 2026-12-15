@@ -8,6 +8,7 @@ import {
   agentContext,
   agentSpec,
   contractViewNote,
+  findingsTurnRules,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type ReviewContext,
@@ -216,21 +217,21 @@ describe("red at base", () => {
 });
 
 describe("repair prompt", () => {
+  const repairContext = () => ({
+    ...reviewContext(),
+    review: {
+      findings: [
+        finding,
+        { ...finding, id: "F2", severity: "low", disposition: "accepted" },
+        { ...finding, id: "F3", severity: "medium" },
+        // Accepted, but a high finding still blocks: the repair sees it.
+        { ...finding, id: "F4", disposition: "accepted" },
+        { ...finding, id: "F5", disposition: "fixed" },
+      ],
+    } as never,
+  });
   it("asks for the open local findings and the failed checks, with their output", () => {
-    const context = reviewContext();
-    const prompt = phaseRepairPrompt({
-      ...context,
-      review: {
-        findings: [
-          finding,
-          { ...finding, id: "F2", severity: "low", disposition: "accepted" },
-          { ...finding, id: "F3", severity: "medium" },
-          // Accepted, but a high finding still blocks: the repair sees it.
-          { ...finding, id: "F4", disposition: "accepted" },
-          { ...finding, id: "F5", disposition: "fixed" },
-        ],
-      },
-    });
+    const prompt = phaseRepairPrompt(repairContext());
     expect(prompt).toContain("- F4 (high, accepted) at a.txt:1");
     expect(prompt).not.toContain("F5 (");
     expect(prompt).toContain("# Repair work item W1: Create a");
@@ -242,10 +243,49 @@ describe("repair prompt", () => {
     expect(prompt).toContain("### project (`git diff --check`): FAILED");
     expect(prompt).toContain("a.txt:1: trailing whitespace");
     expect(prompt).not.toContain("### A1");
+    expect(prompt).not.toContain(content.title);
+    expect(prompt).not.toContain(content.constraints[0]);
+  });
+
+  it("opens every findings turn with the rules of one, and leaves the contract to the session that holds it", () => {
+    const prompt = phaseRepairPrompt(repairContext());
+    // The rules the repair agent's instructions used to carry.
+    expect(prompt.indexOf(findingsTurnRules)).toBeGreaterThan(0);
+    expect(prompt.indexOf(findingsTurnRules)).toBeLessThan(
+      prompt.indexOf("## Task"),
+    );
+    for (const rule of [
+      "Preserve unrelated work",
+      "rerunning a check without changing code resolves nothing",
+      "adding the tests it says are missing",
+      "list it in `declines` with its ID and a concrete reason",
+      "a contract amendment must block",
+      "`infeasible`",
+      "`needs_input`",
+      smallerScope,
+      // Never a delta against an earlier turn.
+      "This turn is complete in itself",
+    ])
+      expect(findingsTurnRules).toContain(rule);
+    // The session built the phase: it has the contract already.
+    expect(prompt).not.toContain("## Yardstick");
+    expect(prompt).not.toContain("Constraints (binding)");
+    expect(prompt).not.toContain("## Resuming this phase");
+  });
+
+  it("makes a findings turn the resume brief for a session that lacks the phase", () => {
+    const prompt = phaseRepairPrompt(repairContext(), [], {}, { resume: true });
+    expect(prompt).toContain(findingsTurnRules);
+    expect(prompt).toContain("## Resuming this phase");
+    // The work so far, through git.
+    expect(prompt).toContain("`git status` and `git diff HEAD`");
+    // The phase's contract.
+    expect(prompt).toContain("## Yardstick");
     expect(prompt).toContain("Constraints (binding):\n- C1:");
     expect(prompt).toContain(`Smaller scope (binding): ${smallerScope}`);
     expect(prompt.split(contractViewNote)).toHaveLength(2);
-    expect(prompt).not.toContain(content.title);
-    expect(prompt).not.toContain(content.constraints[0]);
+    // The open findings and the checks.
+    expect(prompt).toContain("- F1 (high, open) at a.txt:1");
+    expect(prompt).toContain("### project (`git diff --check`): FAILED");
   });
 });

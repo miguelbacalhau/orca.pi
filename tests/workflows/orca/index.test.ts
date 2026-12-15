@@ -31,6 +31,8 @@ import {
   decline,
   fixture,
   options,
+  type StageScript,
+  scriptRunner,
 } from "./fixture.ts";
 import { draft } from "./objective-fixture.ts";
 
@@ -48,7 +50,7 @@ const research: StageRunner = async () =>
     tensions: ["Design choice"],
     unknowns: [],
   }) as never;
-async function harness(agent: StageRunner = research) {
+async function harness(agent: StageScript | StageRunner = research) {
   const f = await fixture();
   cleanups.push(f.bare.cleanup);
   const tools = new Map<string, ToolDefinition>();
@@ -99,7 +101,7 @@ async function harness(agent: StageRunner = research) {
     registerEntryRenderer: vi.fn(),
     appendEntry,
   } as unknown as ExtensionAPI;
-  wireOrca(pi, { agent });
+  wireOrca(pi, { agent: scriptRunner(agent) });
   const call = async (name: string, params: unknown) => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`Missing tool ${name}`);
@@ -308,7 +310,6 @@ describe("Orca commands and conversation tools", () => {
         "config research",
         "config reconcile",
         "config review",
-        "config repair",
       ]);
       expect(await complete("config research fa")).toEqual([]);
       await h.start();
@@ -1041,7 +1042,7 @@ describe("Orca objectives", () => {
     }
   });
   it("builds the loaded objective with obj_loop and /obj loop, and says what /obj stop can stop", async () => {
-    const building: StageRunner = async (request) => {
+    const building: StageScript = async (request) => {
       const context = contextOf(request) ?? {};
       const item = context.item as
         | { id: string; title: string; files: string[] }
@@ -1064,7 +1065,7 @@ describe("Orca objectives", () => {
             readings: [],
             status: "done",
             questions: [],
-            ...(request.stage === "repair" ? { declines: [] } : {}),
+            declines: [],
           } as never;
         case "review":
           return { findings: [] } as never;
@@ -1078,7 +1079,7 @@ describe("Orca objectives", () => {
             blockers: [],
           } as never;
         default:
-          return (await discussion(request)) as never;
+          return (await discussion(request as never)) as never;
       }
     };
     const h = await harness(building);

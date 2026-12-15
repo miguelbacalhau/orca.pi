@@ -5,6 +5,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
+import { implementAgent } from "../../agents/implement.ts";
 import {
   acquireOwnership,
   type Exec,
@@ -160,20 +161,13 @@ const questionsSchema = Type.Array(text, {
 });
 const { blockers: _blockers, ...changeFields } = changeSchema.properties;
 /**
- * The implementer's answer in a loop: a status in place of the run's
- * blockers (questions for the user, or a phase that cannot be built), and
- * behavior-changing readings.
+ * What a phase's implementer answers, every turn: a change, a status in
+ * place of blockers (questions for the user, or a phase that cannot be
+ * built), behavior-changing readings, and the findings the turn declined.
+ * It is the one schema of the implementer's session, which a harness may
+ * fix when the session starts: the implement turn and its answer turns are
+ * handed no finding and return no decline.
  */
-export const loopChangeSchema = Type.Object(
-  {
-    ...changeFields,
-    readings: readingsSchema,
-    status: statusSchema,
-    questions: questionsSchema,
-  },
-  { additionalProperties: false },
-);
-/** The repair's answer in a loop: likewise, with its declines. */
 export const loopRepairSchema = Type.Object(
   {
     ...changeFields,
@@ -186,10 +180,10 @@ export const loopRepairSchema = Type.Object(
 );
 type Reading = Static<typeof readingsSchema>[number];
 type LoopChange = Omit<
-  Static<typeof loopChangeSchema>,
-  "status" | "questions"
+  Static<typeof loopRepairSchema>,
+  "status" | "questions" | "declines"
 > &
-  Partial<Pick<Static<typeof loopChangeSchema>, "status" | "questions">>;
+  Partial<Pick<Static<typeof loopRepairSchema>, "status" | "questions">>;
 const SMALLER_SCOPE =
   "Ambiguity the code does not settle resolves to the narrower reading that still meets every requirement; never drop a requirement. List in `readings` each such reading that changes behavior a user could notice: it is recorded as a decision the user can overturn.";
 /** Thrown inside a phase when a ruling blocked it on open decision `decision`. */
@@ -848,8 +842,11 @@ export function latestAttempt(
     : path.join(loopDir(repo, key), phase, String(last));
 }
 
-/** The rows a phase's attempt can use: its implementer, its repair and its reviewer. */
-export const PHASE_ROWS: readonly Stage[] = ["implement", "review", "repair"];
+/**
+ * The rows a phase's attempt can use: its implementer, whose session takes
+ * the fix turns too, and its reviewer.
+ */
+export const PHASE_ROWS: readonly Stage[] = ["implement", "review"];
 /** The rows final acceptance can use: its verifier, and the reviewer of its baseline comparisons. */
 export const FINAL_ROWS: readonly Stage[] = ["verify", "review"];
 
@@ -1308,7 +1305,6 @@ function phaseWorkflow(run: PhaseRun) {
         proven,
         rule,
         accepted: () => baselineChecks(loadBaseline(repo, key)),
-        repairSchema: loopRepairSchema,
         repaired: (output) =>
           recordReadings(
             repo,
@@ -1318,6 +1314,9 @@ function phaseWorkflow(run: PhaseRun) {
           ),
         settle,
       };
+      // The phase's one implementer: its session opens with the first turn
+      // there is to send and takes every turn after it.
+      const implementer = runtime.implementer(id, cwd, loopRepairSchema);
       try {
         const itemPlan = {
           steps: [phase.goal],
@@ -1326,22 +1325,29 @@ function phaseWorkflow(run: PhaseRun) {
           blockers: [],
         };
         let change: LoopChange;
+        // An attempt that already took an interrupted implementation's tree
+        // to review stays on that path, clean tree or not: the checks,
+        // reviews and fix turns since are journaled against it.
+        const revalidated = events(manifest.directory).some(
+          (e) =>
+            e.type === "revalidated" && (e.data as { key: string }).key === id,
+        );
         if (
           !phase.retryDecision &&
           !runtime.stageFinished(`${id}/implement`) &&
-          (await dirty(wf.exec, cwd))
+          (revalidated || (await dirty(wf.exec, cwd)))
         ) {
-          await runtime.checkPartial(cwd, `${id}/implement`);
-          // An interrupted implementation left work behind: check and
-          // review the tree as it is rather than implement over it.
-          if (
-            !events(manifest.directory).some(
-              (e) =>
-                e.type === "revalidated" &&
-                (e.data as { key: string }).key === id,
-            )
-          )
+          // The interrupted implementer's edits must be as it left them the
+          // first time only. Since then the tree is the staged candidate's
+          // and the fix turns', each bound by its own checkpoint, and a fix
+          // turn interrupted in its turn left its own partial work, which
+          // its step checks when it runs again.
+          if (!revalidated) {
+            await runtime.checkPartial(cwd, `${id}/implement`);
+            // An interrupted implementation left work behind: check and
+            // review the tree as it is rather than implement over it.
             event(manifest.directory, "revalidated", { key: id });
+          }
           change = {
             message: `feat: ${phase.title}`,
             summary: "Revalidated the tree an interrupted attempt left",
@@ -1369,13 +1375,14 @@ function phaseWorkflow(run: PhaseRun) {
             step: string,
             asked: object = {},
           ): Promise<LoopChange> => {
-            const output: LoopChange = await runtime.stage(
+            const output: LoopChange = await runtime.turn(
+              implementer,
               "implement",
               step,
               cwd,
               { ...context, ...asked },
-              loopChangeSchema,
-              { compose: phaseImplementPrompt, mutating: true },
+              loopRepairSchema,
+              phaseImplementPrompt,
             );
             recordReadings(repo, key, id, output.readings);
             return output;
@@ -1401,12 +1408,17 @@ function phaseWorkflow(run: PhaseRun) {
           itemPlan,
           change,
           policy,
+          implementer,
+          loopRepairSchema,
         );
         return { status: "done", commit };
       } catch (error) {
         if (error instanceof PhaseBlocked)
           return { status: "blocked", decision: error.decision };
         throw error;
+      } finally {
+        // The session ends with the phase, however the phase ended.
+        await implementer.close();
       }
     },
   });
@@ -1414,16 +1426,23 @@ function phaseWorkflow(run: PhaseRun) {
 /**
  * 2: an attempt freezes a harness beside each row's model and thinking
  * level, and only the rows it can use.
+ * 3: a phase's implementer answers every turn under one schema, in one
+ * session that takes the fix turns too, and a phase freezes no `repair`
+ * row. A generation 2 phase attempt journaled its implement turn under
+ * another schema and its repairs on a row of their own, so none of its
+ * steps would replay here.
  */
-const GENERATION = 2;
+const GENERATION = 3;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
- * 0. `2d7f11c` is the last commit that writes and reads generation 1.
+ * 0. `2d7f11c` is the last commit that writes and reads generation 1, and
+ * `19a1c33` the last for generation 2.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
   1: "2d7f11c",
+  2: "19a1c33",
 };
 // `spec` and `item` are absent until the attempt's first run writes them.
 const contractSchema = Type.Object({
@@ -2034,7 +2053,13 @@ export function phaseReport(
   // agents all failed before reporting did not use zero.
   // The attempt's agents are the sessions its workflow journals name, each
   // counted once however often a resumed journal repeats it.
-  const spent = sumUsage(recordedAgents(logs, attemptSessions(directory)));
+  const recorded = recordedAgents(logs, attemptSessions(directory));
+  const spent = sumUsage(recorded);
+  // The phase's implementer sessions, each recording counted once: one
+  // unless a failed turn, a crash or a reload made the phase open another.
+  const implementers = recorded.filter(
+    (agent) => agent.name === implementAgent.name && agent.turns !== undefined,
+  );
   const usage = spent.reported > 0 ? { usage: spent.total } : {};
   return {
     id: phase.id,
@@ -2048,6 +2073,14 @@ export function phaseReport(
         e.type === "stage-completed" &&
         (e.data as { key: string }).key.startsWith(`${phase.id}/repair/`),
     ).length,
+    ...(implementers.length
+      ? {
+          implementer: {
+            sessions: implementers.length,
+            turns: implementers.reduce((sum, a) => sum + (a.turns ?? 0), 0),
+          },
+        }
+      : {}),
     declines: [...declines.values()],
     unresolved: (reviewed.at(-1)?.findings ?? []).filter(
       (f) => f.disposition !== "fixed" && !settled.has(f.id),

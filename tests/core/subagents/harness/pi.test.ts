@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HostedProcess,
   HostSpawnOptions,
@@ -17,11 +17,30 @@ import {
 } from "../../../../src/core/subagents/harness/registry.ts";
 import type {
   HarnessEvent,
+  HarnessLaunch,
   HarnessRequest,
 } from "../../../../src/core/subagents/harness/types.ts";
+import { piCompaction, piReply } from "../fixtures/rpc.ts";
+
+/** While set, the adapter's removal of its prompt file fails with it. */
+const removal = vi.hoisted(() => ({ error: undefined as Error | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    rmSync: ((...args: Parameters<typeof actual.rmSync>) => {
+      if (removal.error !== undefined) throw removal.error;
+      return actual.rmSync(...args);
+    }) as typeof actual.rmSync,
+  };
+});
 
 const directories: string[] = [];
-afterEach(() => {
+/** What a test left running: each ends its fake child and its session. */
+const teardowns: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  removal.error = undefined;
+  for (const teardown of teardowns.splice(0)) await teardown();
   for (const dir of directories.splice(0))
     fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -204,5 +223,400 @@ describe("the pi adapter", () => {
     await expect(
       piAdapter.available({ PATH: `/nonexistent${path.delimiter}${dir}` }),
     ).resolves.toEqual({ ok: true });
+  });
+});
+
+/** What an rpc child's stdin was given: every line, parsed, and its end. */
+class Stdin {
+  commands: Record<string, unknown>[] = [];
+  ended = false;
+  write(data: string | Uint8Array): boolean {
+    for (const line of String(data).split("\n"))
+      if (line !== "") this.commands.push(JSON.parse(line));
+    return true;
+  }
+  end(): void {
+    this.ended = true;
+  }
+  destroy(): void {}
+  on(): void {}
+}
+
+/** Launches a pi session against a child the test drives by hand. */
+async function launchPi(overrides: Partial<HarnessLaunch> = {}) {
+  const spawns: HostSpawnOptions[] = [];
+  const events: HarnessEvent[] = [];
+  const out = new EventEmitter();
+  const stdin = new Stdin();
+  const abort = new AbortController();
+  let exit: (exit: ProcessExit) => void = () => {};
+  const child: HostedProcess = {
+    pid: 1,
+    stdin,
+    stdout: out,
+    closed: new Promise((resolve) => {
+      exit = resolve;
+    }),
+  };
+  const { prompt: _prompt, ...launch } = request;
+  const session = await piAdapter.launch?.(
+    { ...launch, ...overrides },
+    {
+      host: {
+        cwd: "/target",
+        spawn: (options) => {
+          spawns.push(options);
+          return child;
+        },
+      },
+      signal: abort.signal,
+      emit: (event) => events.push(event),
+    },
+  );
+  if (!session) throw new Error("pi launches no session");
+  // Whatever the test asserts or fails at, the fake child exits and the
+  // session ends: the adapter removes the prompt file it wrote only then.
+  teardowns.push(async () => {
+    removal.error = undefined;
+    exit({ code: 0 });
+    await session.close();
+  });
+  /** Writes records to the child's stdout, one line each, in one chunk. */
+  const say = (...records: object[]) =>
+    out.emit(
+      "data",
+      Buffer.from(records.map((r) => `${JSON.stringify(r)}\n`).join("")),
+    );
+  const accepted = (id: string) => ({
+    id,
+    type: "response",
+    command: "prompt",
+    success: true,
+    data: { disposition: "started" },
+  });
+  const settled = { type: "agent_settled", aborted: false };
+  return {
+    session,
+    spawns,
+    events,
+    stdin,
+    out,
+    say,
+    exit,
+    abort,
+    accepted,
+    settled,
+  };
+}
+
+/** Lets the adapter's promise callbacks run. */
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+describe("a pi session", () => {
+  it("launches one rpc child on the duplex gate, with the one-shot argv otherwise", async () => {
+    const { spawns } = await launchPi({
+      model: "fake/model",
+      thinking: "high",
+      tools: ["read", "bash"],
+      approve: true,
+    });
+    expect(spawns).toEqual([
+      {
+        command: "pi",
+        args: [
+          "--mode",
+          "rpc",
+          "--no-session",
+          "--model",
+          "fake/model",
+          "--thinking",
+          "high",
+          "--no-extensions",
+          "--approve",
+          "--tools",
+          "read,bash",
+        ],
+        duplex: true,
+      },
+    ]);
+  });
+
+  it("sends each turn as a prompt command with its own id, and answers it from that turn's reply", async () => {
+    const schema = { type: "object" } as never;
+    const { session, stdin, say, accepted, settled, events } = await launchPi({
+      schema,
+    });
+    const first = session.send("build it");
+    expect(stdin.commands).toEqual([
+      { id: "turn-1", type: "prompt", message: "build it" },
+    ]);
+    say(accepted("turn-1"), ...piReply('{"a":1}'), settled);
+    await expect(first).resolves.toEqual({
+      ok: true,
+      output: '{"a":1}',
+      exitCode: null,
+      structured: { value: { a: 1 } },
+    });
+
+    const second = session.send("fix F1");
+    expect(stdin.commands[1]).toEqual({
+      id: "turn-2",
+      type: "prompt",
+      message: "fix F1",
+    });
+    // A turn that says nothing is not answered by the turn before it.
+    say(accepted("turn-2"), ...piReply(""), settled);
+    await expect(second).resolves.toMatchObject({ ok: true, output: "" });
+    // One session, initialized once; no price reaches a normalized event.
+    expect(events.filter((e) => e.type === "session.init")).toHaveLength(1);
+    expect(JSON.stringify(events)).not.toContain("cost");
+    // Its stdin stays open between turns: EOF would end pi.
+    expect(stdin.ended).toBe(false);
+  });
+
+  it("fails the turn a response refuses, and leaves the session to its caller", async () => {
+    const { session, say } = await launchPi();
+    const turn = session.send("go");
+    say({
+      id: "turn-1",
+      type: "response",
+      command: "prompt",
+      success: false,
+      error: "Model not found: invalid/model",
+    });
+    await expect(turn).resolves.toEqual({
+      ok: true,
+      output: "",
+      exitCode: null,
+      error: "pi refused the prompt: Model not found: invalid/model",
+    });
+  });
+
+  it("ignores a response that is not the running prompt's", async () => {
+    const { session, say, accepted, settled } = await launchPi();
+    const turn = session.send("go");
+    let done = false;
+    void turn.then(() => {
+      done = true;
+    });
+    say(
+      { type: "response", command: "parse", success: false, error: "bad" },
+      { id: "turn-0", type: "response", command: "prompt", success: false },
+    );
+    await tick();
+    expect(done).toBe(false);
+    say(accepted("turn-1"), ...piReply("ok"), settled);
+    await expect(turn).resolves.toMatchObject({ output: "ok" });
+  });
+
+  it("settles on agent_settled, not agent_end: a retry and a compaction's recovery follow agent_end", async () => {
+    const { session, say, accepted, settled, events } = await launchPi();
+    const turn = session.send("go");
+    let done = false;
+    void turn.then(() => {
+      done = true;
+    });
+    say(
+      accepted("turn-1"),
+      ...piReply("", { stopReason: "error", errorMessage: "overflow" }),
+      { type: "agent_end", messages: [], willRetry: true },
+    );
+    await tick();
+    expect(done).toBe(false);
+    say(...piCompaction("overflow"), ...piReply("recovered"), {
+      type: "agent_end",
+      messages: [],
+      willRetry: false,
+    });
+    await tick();
+    expect(done).toBe(false);
+    say(settled);
+    // The retry that succeeded supersedes the failure before it.
+    await expect(turn).resolves.toEqual({
+      ok: true,
+      output: "recovered",
+      exitCode: null,
+    });
+    // The compaction is reported as a notice, in both modes alike.
+    expect(
+      events.filter((e) => e.type === "notice" && e.compaction !== undefined),
+    ).toEqual([
+      expect.objectContaining({
+        lines: ["context compaction started (overflow)"],
+      }),
+      expect.objectContaining({
+        lines: ["context compacted (overflow): 90000 → 12000 tokens"],
+        compaction: {
+          trigger: "overflow",
+          tokensBefore: 90000,
+          tokensAfter: 12000,
+        },
+      }),
+    ]);
+  });
+
+  it("reports a failure that arrives in the event stream after the prompt was accepted", async () => {
+    const { session, say, accepted, settled } = await launchPi({
+      schema: { type: "object" } as never,
+    });
+    const turn = session.send("go");
+    say(
+      accepted("turn-1"),
+      ...piReply("{}", { stopReason: "error", errorMessage: "overloaded" }),
+      settled,
+    );
+    // No answer is parsed from a failed reply.
+    await expect(turn).resolves.toEqual({
+      ok: true,
+      output: "{}",
+      exitCode: null,
+      error: "overloaded",
+    });
+  });
+
+  it("splits stdout on LF only: a record holding U+2028, U+2029 or a split multibyte character stays whole", async () => {
+    const { session, out, accepted, settled } = await launchPi();
+    const turn = session.send("go");
+    const text = "line\u2028separator\u2029paragraph é";
+    const bytes = Buffer.from(
+      [accepted("turn-1"), ...piReply(text), settled]
+        .map((r) => `${JSON.stringify(r)}\r\n`)
+        .join(""),
+    );
+    // The separators are on the wire raw, where a line reader would split,
+    // and the chunks cut the two-byte character in half.
+    expect(bytes.includes(Buffer.from("\u2028"))).toBe(true);
+    expect(bytes.includes(Buffer.from("\u2029"))).toBe(true);
+    const cut = bytes.indexOf(Buffer.from("é")) + 1;
+    out.emit("data", bytes.subarray(0, cut));
+    out.emit("data", bytes.subarray(cut));
+    await expect(turn).resolves.toMatchObject({ ok: true, output: text });
+  });
+
+  it("asks pi to abort the running turn when the owner cancels", async () => {
+    const { session, stdin, say, abort, accepted } = await launchPi();
+    const turn = session.send("go");
+    say(accepted("turn-1"));
+    abort.abort();
+    expect(stdin.commands.at(-1)).toEqual({ type: "abort" });
+    say(
+      ...piReply("", { stopReason: "aborted" }),
+      { type: "agent_end", messages: [], willRetry: false },
+      { type: "agent_settled", aborted: true },
+      { type: "response", command: "abort", success: true },
+    );
+    await expect(turn).resolves.toMatchObject({
+      ok: true,
+      error: "Request aborted",
+    });
+  });
+
+  it("closes by ending stdin, which is pi's orderly shutdown, and waits for the exit", async () => {
+    const { session, stdin, say, exit, accepted, settled } = await launchPi();
+    const turn = session.send("go");
+    say(accepted("turn-1"), ...piReply("done"), settled);
+    await turn;
+    let closed = false;
+    const closing = session.close().then(() => {
+      closed = true;
+    });
+    expect(stdin.ended).toBe(true);
+    // No command follows the EOF, and nothing is written to say goodbye.
+    expect(stdin.commands).toHaveLength(1);
+    await tick();
+    expect(closed).toBe(false);
+    exit({ code: 0 });
+    await closing;
+    expect(closed).toBe(true);
+    // A turn sent to a session that is gone is answered, not left hanging.
+    await expect(session.send("more")).resolves.toEqual({
+      ok: false,
+      output: "",
+      exitCode: 0,
+    });
+  });
+
+  it("answers the running turn when pi exits under it", async () => {
+    const { session, say, exit, accepted } = await launchPi();
+    const turn = session.send("go");
+    say(accepted("turn-1"), ...piReply("half"));
+    exit({ code: 1 });
+    await expect(turn).resolves.toEqual({
+      ok: false,
+      output: "half",
+      exitCode: 1,
+    });
+  });
+
+  it("names the binary when the gate could not find it", async () => {
+    const { session, exit } = await launchPi();
+    const turn = session.send("go");
+    exit({ code: 127 });
+    await expect(turn).resolves.toEqual({
+      ok: false,
+      output: "",
+      exitCode: 127,
+      error: 'failed to spawn "pi": command not found (exit 127)',
+    });
+  });
+
+  it("removes its prompt file when the session ends, however the test that launched it went", async () => {
+    const { session, spawns, exit } = await launchPi({
+      systemPrompt: "be helpful",
+    });
+    const file =
+      spawns[0].args[spawns[0].args.indexOf("--append-system-prompt") + 1];
+    expect(fs.existsSync(file)).toBe(true);
+    exit({ code: 0 });
+    await expect(session.exited).resolves.toEqual({ exitCode: 0 });
+    expect(fs.existsSync(path.dirname(file))).toBe(false);
+  });
+
+  it("reports an exit between two turns, which nothing else would notice", async () => {
+    const { session, say, exit, accepted, settled } = await launchPi();
+    const turn = session.send("go");
+    say(accepted("turn-1"), ...piReply("done"), settled);
+    await turn;
+    let gone = false;
+    void session.exited.then(() => {
+      gone = true;
+    });
+    await tick();
+    expect(gone).toBe(false);
+    exit({ code: 1 });
+    await expect(session.exited).resolves.toEqual({ exitCode: 1 });
+  });
+
+  it("still answers the turn pi exits under when its prompt file cannot be removed", async () => {
+    const { session, spawns, say, exit, accepted } = await launchPi({
+      systemPrompt: "be helpful",
+    });
+    const file =
+      spawns[0].args[spawns[0].args.indexOf("--append-system-prompt") + 1];
+    directories.push(path.dirname(file));
+    const turn = session.send("go");
+    say(accepted("turn-1"), ...piReply("half"));
+    removal.error = new Error("EACCES: permission denied");
+    exit({ code: 1 });
+    // The turn settles, and says what could not be cleaned up.
+    const error =
+      "pi's prompt file could not be removed: EACCES: permission denied";
+    await expect(turn).resolves.toEqual({
+      ok: false,
+      output: "half",
+      exitCode: 1,
+      error,
+    });
+    // The exit is reported, never thrown, and closing still resolves.
+    await expect(session.exited).resolves.toEqual({ exitCode: 1, error });
+    await expect(session.close()).resolves.toBeUndefined();
+  });
+
+  it("refuses a turn while another runs", async () => {
+    const { session } = await launchPi();
+    void session.send("go");
+    await expect(session.send("again")).rejects.toThrow(
+      "a turn is already running",
+    );
   });
 });

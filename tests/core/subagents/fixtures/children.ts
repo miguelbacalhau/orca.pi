@@ -4,20 +4,29 @@
  * the module itself through its `api.ts`.
  */
 
-import type { TSchema } from "typebox";
+import type { Static, TSchema } from "typebox";
 import type {
   AgentDefinition,
   SpawnOptions,
   SpawnParent,
   SubagentResult,
+  SubagentSession,
   TokenUsage,
 } from "../../../../src/core/subagents/api.ts";
 import type { SessionStart } from "../../../../src/core/subagents/events.ts";
 import {
+  type HostSystem,
+  injectedSystem,
+} from "../../../../src/core/subagents/harness/host.ts";
+import {
   createRecording,
   type RecordingWriter,
 } from "../../../../src/core/subagents/recording.ts";
-import { runSubagent } from "../../../../src/core/subagents/runner.ts";
+import {
+  openSubagentSession,
+  runSubagent,
+  type SpawnFn,
+} from "../../../../src/core/subagents/runner.ts";
 
 /** A child's recording under `logRoot`, open until the caller ends it. */
 export function recordChild(
@@ -94,4 +103,55 @@ export function spawnScripted(
   return outputSchema === undefined
     ? runSubagent(config, deps)
     : runSubagent({ ...config, outputSchema }, deps);
+}
+
+/**
+ * What stands in for a scripted session's processes: a spawn alone, or the
+ * whole operating-system side, for a suite that also decides whether a
+ * process group goes.
+ */
+export type ScriptedProcesses = SpawnFn | HostSystem;
+
+/**
+ * `openAgentSession` with the process stood in for: the same reading of the
+ * parent the api does, on the registered adapter of the session's harness,
+ * whose child is whatever `processes` makes up (`rpc.ts` scripts a pi one).
+ * The recording, the turns and the lifecycle are the runner's own.
+ */
+export function openScripted<T extends TSchema>(
+  parent: SpawnParent,
+  definition: AgentDefinition,
+  opts: Omit<SpawnOptions, "prompt"> & { outputSchema: T },
+  processes: ScriptedProcesses,
+): SubagentSession<Static<T>> {
+  const { outputSchema, ...rest } = opts;
+  return openSubagentSession(
+    {
+      definition,
+      opts: rest,
+      parentCwd: parent.cwd,
+      logRoot: parent.logRoot,
+      parentRecording: parent.recording,
+      parentModel: parent.model,
+      parentThinking: parent.thinking,
+      sessionId: parent.sessionId,
+      outputSchema,
+    },
+    typeof processes === "function"
+      ? { spawn: processes }
+      : { system: processes },
+  );
+}
+
+/**
+ * A system around `spawn` whose process groups never go: every wait for
+ * one fails with `error`, as when a child survived its SIGKILL.
+ */
+export function stuckSystem(spawn: SpawnFn, error: Error): HostSystem {
+  return {
+    ...injectedSystem(spawn),
+    stopped: async () => {
+      throw error;
+    },
+  };
 }

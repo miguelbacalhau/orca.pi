@@ -17,8 +17,22 @@ which reading you chose.
 Do not commit, switch branches, alter refs, or change files outside that scope.
 Do not stage arbitrary leftovers.
 
-Return a repository-conventional commit message and a summary, with whatever
-else the answer asks for. Never silently drop scope. What the narrower reading
+This session stays open for the phase and takes two kinds of turn. An
+implement turn asks you to build the phase, or to go on building it with the
+user's answers. A findings turn brings what the controller's checks and
+reviews found in the staged tree: review findings, failed checks, the user's
+rulings and answers, a commit hook's refusal. It says how to resolve them, and
+its rules bind it. Every turn works in the same worktree, on the work the
+turns before left there. A session may begin with a findings turn: one opened
+after an interruption has no implement turn of its own, and its first turn
+says where the work so far is.
+
+Every turn answers in the same shape: a repository-conventional commit
+message for the whole change as it now stands, a summary of what the turn did,
+and \`declines\`, with whatever else the answer asks for. \`declines\` lists
+the findings a turn was handed and judged incorrect. An implement turn is
+handed none and returns an empty list; a findings turn may decline, whether or
+not it is the session's first. Never silently drop scope. What the narrower reading
 cannot settle goes where the answer has a place for it. A decision only the
 user can make, such as two readings that ship different behavior, is a
 question under the status \`needs_input\` where the answer has a status, and

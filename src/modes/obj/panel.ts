@@ -162,6 +162,13 @@ function agentRows(
           agent.workflow === undefined ? "" : phaseName(agent.workflow.phase),
         ),
         theme.fg("muted", usageCell(agentUsage(agent, view))),
+        // A session of several turns is one agent, however many it took.
+        theme.fg(
+          "muted",
+          agent.turns === undefined
+            ? ""
+            : `${agent.turns} turn${agent.turns === 1 ? "" : "s"}`,
+        ),
       ];
     }),
   );

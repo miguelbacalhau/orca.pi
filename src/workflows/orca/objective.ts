@@ -297,6 +297,16 @@ export const reportPhaseSchema = Type.Object(
     ),
     rounds: count,
     repairs: count,
+    /**
+     * The attempt's implementer sessions that ended, and the turns they
+     * took between them: implement, answer and fix turns alike.
+     */
+    implementer: Type.Optional(
+      Type.Object(
+        { sessions: count, turns: count },
+        { additionalProperties: false },
+      ),
+    ),
     declines: Type.Array(declineSchema),
     unresolved: recordedReviewSchema.properties.findings,
     checks: Type.Array(

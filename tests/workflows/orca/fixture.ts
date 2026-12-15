@@ -7,6 +7,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
+import type { Static, TSchema } from "typebox";
 import { afterAll, vi } from "vitest";
 import {
   type BriefContent,
@@ -14,7 +15,12 @@ import {
   type Spec,
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
-import type { AgentRequest } from "../../../src/workflows/orca/stage-runner.ts";
+import type {
+  AgentKind,
+  AgentRequest,
+  StageRunner,
+  TurnKind,
+} from "../../../src/workflows/orca/stage-runner.ts";
 import { repository } from "../../../src/workflows/orca/store.ts";
 import {
   type BareRepo,
@@ -247,6 +253,65 @@ async function base() {
   return { bare, repo, pi, ctx };
 }
 export const fixture = base;
-export function contextOf(request: AgentRequest) {
+export function contextOf(request: { context?: unknown }) {
   return JSON.parse(JSON.stringify(request.context ?? null));
+}
+/**
+ * What a scripted agent is asked: a one-shot stage's request, or one turn
+ * of an implementer session, which reads as a request of the turn's kind
+ * (`implement`, or `repair` for a turn that fixes findings).
+ */
+export type StageScriptRequest<T extends TSchema = TSchema> = Omit<
+  AgentRequest<T>,
+  "stage"
+> & { stage: AgentKind | TurnKind };
+export type StageScript = <T extends TSchema>(
+  request: StageScriptRequest<T>,
+) => Promise<Static<T>>;
+/** A stage runner over `script`, with the sessions it opened and closed. */
+export type ScriptedStages = StageRunner & {
+  /** The id of every session opened, in order. */
+  opened: string[];
+  closed: string[];
+};
+/**
+ * A stage runner that answers from `script`, with no process: a one-shot
+ * request goes to it as it is, and each turn of a session it opens goes to
+ * it as a request of the turn's kind. What a real session adds (its
+ * recording, compaction) is the suites of `core/subagents` and of the
+ * session tests to cover.
+ */
+export function scriptRunner(
+  given: StageScript | StageRunner | ScriptedStages,
+): ScriptedStages {
+  if ("opened" in given) return given;
+  // A plain stage runner is a script that is never sent a `repair` turn.
+  const script = given as StageScript;
+  const opened: string[] = [];
+  const closed: string[] = [];
+  const run = (async (request) => script(request)) as ScriptedStages;
+  run.opened = opened;
+  run.closed = closed;
+  run.open = (request) => {
+    const id = `scripted-session-${opened.length + 1}`;
+    opened.push(id);
+    return {
+      id,
+      ended: false,
+      send: async (turn) => ({
+        value: await script({
+          stage: turn.kind,
+          prompt: turn.prompt,
+          context: turn.context,
+          schema: request.schema,
+          options: { ...request.options, prompt: "" },
+        }),
+        compacted: false,
+      }),
+      close: async () => {
+        if (!closed.includes(id)) closed.push(id);
+      },
+    };
+  };
+  return run;
 }

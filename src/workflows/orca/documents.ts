@@ -174,6 +174,7 @@ function checkMark(check: ReportPhase["checks"][number]): string {
 function outputLinks(outputs?: Array<{ check: string; directory: string }>) {
   return (outputs ?? []).map((o) => `[${o.check} output](<${o.directory}>)`);
 }
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 export function renderReport(
   report: ObjectiveReport,
   { objective, decisions, plan, baseline = [], verification }: ReportSources,
@@ -185,7 +186,11 @@ export function renderReport(
     return [
       `### ${p.id}${title.has(p.id) ? ` ${title.get(p.id)}` : ""} (${executorLabel(p.executor)})${p.commit ? ` ${short(p.commit)}` : ""}`,
       `Decisions: ${p.decisions.join(", ") || "none"}`,
-      `Review rounds: ${p.rounds} · repairs: ${p.repairs}`,
+      `Review rounds: ${p.rounds} · fix turns: ${p.repairs}${
+        p.implementer
+          ? ` · implementer: ${plural(p.implementer.sessions, "session")}, ${plural(p.implementer.turns, "turn")}`
+          : ""
+      }`,
       `Checks: ${p.checks.map(checkMark).join(", ") || "none recorded"}`,
       ...outputLinks(p.outputs),
       `Declines:\n${list(

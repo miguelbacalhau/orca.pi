@@ -6,10 +6,14 @@ import { type TSchema, Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ExecutionScope,
+  ManualRecovery,
   withExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { SessionRecord } from "../../../src/core/subagents/events.ts";
-import { LaunchCancelled } from "../../../src/core/subagents/harness/host.ts";
+import {
+  injectedSystem,
+  LaunchCancelled,
+} from "../../../src/core/subagents/harness/host.ts";
 import type {
   HarnessAdapter,
   HarnessContext,
@@ -24,16 +28,24 @@ import {
   replayRecording,
 } from "../../../src/core/subagents/recording.ts";
 import {
+  openSubagentSession,
   type RunSubagentConfig,
   runSubagent,
   type SpawnChildOptions,
   type SpawnedChild,
 } from "../../../src/core/subagents/runner.ts";
+import { withSpawnScope } from "../../../src/core/subagents/scope.ts";
 import type { TranscriptEntry } from "../../../src/core/subagents/transcript.ts";
 import type {
   AgentDefinition,
   SpawnOptions,
 } from "../../../src/core/subagents/types.ts";
+import {
+  piCompaction,
+  piReply,
+  type RpcTurn,
+  rpcSpawn,
+} from "./fixtures/rpc.ts";
 
 /** While set, every recording write fails with it, as a full disk would. */
 const writeFailure = vi.hoisted(() => ({
@@ -1933,5 +1945,476 @@ describe("runSubagent live transcript", () => {
         text: "pi exited with status 1: fatal: provider went away",
       },
     ]);
+  });
+});
+
+describe("a multi-turn session", () => {
+  const answerSchema = Type.Object(
+    { done: Type.Boolean(), declines: Type.Array(Type.String()) },
+    { additionalProperties: false },
+  );
+  const answer = (declines: string[] = []) =>
+    JSON.stringify({ done: true, declines });
+
+  /** Opens a session on a scripted `pi --mode rpc` child. */
+  function open(
+    script: (prompt: string, turn: number) => RpcTurn | Promise<RpcTurn>,
+    options: {
+      closeGraceMs?: number;
+      opts?: Partial<SpawnOptions>;
+      /** The process group never goes: every wait for it fails with this. */
+      stuck?: Error;
+    } = {},
+  ) {
+    const rpc = rpcSpawn(script);
+    const stuck = options.stuck;
+    const session = openSubagentSession(
+      {
+        definition: definition(),
+        opts: { tools: ["read", "bash"], ...options.opts },
+        parentCwd: makeTempDir(),
+        logRoot: makeTempDir(),
+        sessionId: "pi-session",
+        outputSchema: answerSchema,
+      },
+      {
+        ...(stuck === undefined
+          ? { spawn: rpc.spawn }
+          : {
+              system: {
+                ...injectedSystem(rpc.spawn),
+                stopped: async () => {
+                  throw stuck;
+                },
+              },
+            }),
+        ...(options.closeGraceMs === undefined
+          ? {}
+          : { closeGraceMs: options.closeGraceMs }),
+      },
+    );
+    return { session, rpc, child: () => rpc.children[0] };
+  }
+
+  it("keeps one recording for every turn, with session.end only once it is closed", async () => {
+    const { session, rpc, child } = open((_prompt, turn) => ({
+      text: answer(turn === 2 ? ["F2"] : []),
+    }));
+    const first = await session.send("implement the phase");
+    expect(first).toMatchObject({
+      status: "completed",
+      value: { done: true, declines: [] },
+      exitCode: null,
+      compacted: false,
+    });
+    // Between turns the session is running, and its recording has no end.
+    expect(readSidecar(session)).toMatchObject({ status: "running" });
+    expect(live(session.id).status).toBe("running");
+
+    const second = await session.send("fix F1 and F2");
+    expect(second).toMatchObject({
+      status: "completed",
+      value: { done: true, declines: ["F2"] },
+    });
+    // The session's totals so far, never the turn's alone.
+    expect(first.usage).toMatchObject({ input: 10, output: 5 });
+    expect(second.usage).toMatchObject({ input: 20, output: 10 });
+    expect(readRecords(session).some((r) => r.type === "session.end")).toBe(
+      false,
+    );
+
+    await session.close();
+    // One process and one recording took both turns.
+    expect(rpc.children).toHaveLength(1);
+    // Behind the duplex gate: the protocol is on fd 4, the lifeline on fd 0.
+    expect(child().args.slice(2, 7)).toEqual([
+      "orca-child",
+      "pi",
+      "--mode",
+      "rpc",
+      "--no-session",
+    ]);
+    expect(child().options.stdio).toEqual([
+      "pipe",
+      "pipe",
+      "pipe",
+      "ignore",
+      "pipe",
+    ]);
+    expect(child().stdin.writes).toEqual(["go\n"]);
+    const records = readRecords(session);
+    expect(records.map((r) => r.type)).toEqual([
+      "session.start",
+      "session.input",
+      "session.init",
+      "message",
+      "session.input",
+      "message",
+      "session.end",
+    ]);
+    // The first input says what holds for every turn; each carries its prompt.
+    expect(records[1]).toMatchObject({
+      prompt: "implement the phase",
+      instructions: "be helpful",
+      schema: expect.objectContaining({ type: "object" }),
+      tools: ["read", "bash"],
+    });
+    expect(records[4]).toMatchObject({ prompt: "fix F1 and F2" });
+    expect(records[4]).not.toHaveProperty("schema");
+    expect(records[4]).not.toHaveProperty("instructions");
+    expect(records.at(-1)).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      turns: 2,
+      tokens: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect(JSON.stringify(records)).not.toContain("cost");
+    // A listing counts it once and says how many turns it took.
+    expect(readSidecar(session)).toMatchObject({
+      status: "completed",
+      turns: 2,
+      usage: { input: 20, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    // A replay shows every turn: each prompt, then its reply.
+    const replayed = await replayRecording(session.sessionFile);
+    expect(replayed?.transcript.entries.map((e) => e.kind)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(live(session.id).status).toBe("completed");
+  });
+
+  it("is journaled once when it opens, whatever number of turns follow", async () => {
+    const spawned: string[] = [];
+    const { session } = withSpawnScope(
+      {
+        runId: "run-1",
+        phase: "workflow",
+        onSpawn: (handle) => spawned.push(handle.id),
+      },
+      () => open(() => ({ text: answer() })),
+    );
+    expect(spawned).toEqual([session.id]);
+    await session.send("one");
+    await session.send("two");
+    await session.close();
+    expect(spawned).toEqual([session.id]);
+    expect(readRecords(session)[0]).toMatchObject({
+      workflow: { runId: "run-1", phase: "workflow" },
+    });
+  });
+
+  it("validates every turn against the launch schema, and a turn that fails it ends the session", async () => {
+    const { session, child } = open((_prompt, turn) => ({
+      text: turn === 1 ? answer() : '{"done":"yes"}',
+    }));
+    expect((await session.send("one")).status).toBe("completed");
+    const bad = await session.send("two");
+    expect(bad).toMatchObject({ status: "failed", output: '{"done":"yes"}' });
+    expect(bad.errorMessage).toMatch(/structured output/);
+    // The session is over: its process is gone and its recording has ended.
+    expect(child().closed).toBe(true);
+    expect(readSidecar(session)).toMatchObject({ status: "failed", turns: 2 });
+    await expect(session.send("three")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "the session has ended",
+    });
+    expect(child().commands.filter((c) => c.type === "prompt")).toHaveLength(2);
+    await session.close();
+  });
+
+  it("says which turn the harness compacted its context in", async () => {
+    const { session } = open((_prompt, turn) => ({
+      text: answer(),
+      ...(turn === 2 ? { before: piCompaction() } : {}),
+    }));
+    expect((await session.send("one")).compacted).toBe(false);
+    expect((await session.send("two")).compacted).toBe(true);
+    // The flag is the turn's own: the next turn starts without it.
+    expect((await session.send("three")).compacted).toBe(false);
+    await session.close();
+    // The recording holds the notice, where a later reader finds it.
+    expect(
+      readRecords(session).filter(
+        (r) => r.type === "notice" && r.compaction !== undefined,
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("fails the turn pi refuses, and one whose reply errors after it was accepted", async () => {
+    const refused = open(() => ({ refuse: "no model" }));
+    await expect(refused.session.send("go")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "pi refused the prompt: no model",
+    });
+    expect(readSidecar(refused.session).status).toBe("failed");
+
+    const errored = open(() => ({
+      events: [
+        ...piReply("", { stopReason: "error", errorMessage: "overloaded" }),
+        { type: "agent_end", messages: [], willRetry: false },
+        { type: "agent_settled", aborted: false },
+      ],
+    }));
+    await expect(errored.session.send("go")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "overloaded",
+    });
+  });
+
+  it("fails the turn pi dies under, with what it said on stderr", async () => {
+    const { session } = open(() => ({ exit: 1 }));
+    const result = await session.send("go");
+    expect(result).toMatchObject({
+      status: "failed",
+      exitCode: 1,
+      errorMessage: "pi exited with status 1",
+    });
+    expect(readSidecar(session)).toMatchObject({ status: "failed", turns: 1 });
+  });
+
+  it("closes by ending the protocol pipe, and never signals a harness that leaves", async () => {
+    const { session, child } = open(() => ({ text: answer() }));
+    await session.send("one");
+    await session.close();
+    expect(child().protocol.ended).toBe(true);
+    expect(child().signals).toEqual([]);
+    // Closing again, or killing a closed session, does nothing more.
+    await session.close();
+    session.kill();
+    expect(
+      readRecords(session).filter((r) => r.type === "session.end"),
+    ).toHaveLength(1);
+  });
+
+  it("terminates a closed harness that will not leave", async () => {
+    const { session, child } = open(() => ({ text: answer() }), {
+      closeGraceMs: 5,
+    });
+    await session.send("one");
+    // Stdin EOF does nothing to this one.
+    child().protocol.removeAllListeners("ended");
+    await session.close();
+    expect(child().signals).toEqual(["SIGTERM"]);
+    // Its work was done: the session ends as it stood.
+    expect(readSidecar(session)).toMatchObject({ status: "completed" });
+  });
+
+  it("aborts the running turn on kill: pi is asked to stop, then terminated", async () => {
+    const { session, child } = open(() => ({ hang: true }));
+    const turn = session.send("go");
+    await vi.waitFor(() => expect(child().commands).toHaveLength(1));
+    // The fake abort settles the turn before the signal lands.
+    session.kill();
+    expect(child().commands.at(-1)).toEqual({ type: "abort" });
+    expect(child().signals).toEqual(["SIGTERM"]);
+    await expect(turn).resolves.toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+    });
+    expect(readSidecar(session)).toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+    });
+  });
+
+  it("never launches a session killed before its harness started", async () => {
+    const { session, rpc } = open(() => ({ text: answer() }));
+    session.kill();
+    await expect(session.send("go")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "the session has ended",
+    });
+    await session.close();
+    expect(rpc.children).toHaveLength(0);
+    expect(readSidecar(session)).toMatchObject({ status: "aborted" });
+  });
+
+  it("belongs to the scope it was opened in, not to the step that sends a turn", async () => {
+    const run = new ExecutionScope();
+    const { session, child } = withExecutionScope(run, () =>
+      open(() => ({ text: answer() })),
+    );
+    // A step: a scope of its own, which ends once the turn is in.
+    const step = run.fork();
+    const first = await withExecutionScope(step, () => session.send("one"));
+    expect(first.status).toBe("completed");
+    step.close();
+    await step.drain();
+    expect(child().closed).toBe(false);
+    // The next step's turn reaches the same process.
+    const next = run.fork();
+    expect(
+      (await withExecutionScope(next, () => session.send("two"))).status,
+    ).toBe("completed");
+    next.close();
+    await next.drain();
+    // A turn from a step that already closed is refused.
+    await expect(
+      withExecutionScope(next, () => session.send("late")),
+    ).resolves.toMatchObject({ status: "failed" });
+  });
+
+  it("is closed by its scope's drain and killed by its cancellation", async () => {
+    const draining = new ExecutionScope();
+    const drained = withExecutionScope(draining, () =>
+      open(() => ({ text: answer() })),
+    );
+    await drained.session.send("one");
+    draining.close();
+    await draining.drain();
+    expect(drained.child().protocol.ended).toBe(true);
+    expect(readSidecar(drained.session)).toMatchObject({
+      status: "completed",
+      turns: 1,
+    });
+
+    const cancelling = new ExecutionScope();
+    const cancelled = withExecutionScope(cancelling, () =>
+      open(() => ({ hang: true })),
+    );
+    const turn = cancelled.session.send("go");
+    await vi.waitFor(() => expect(cancelled.child().commands).toHaveLength(1));
+    cancelling.cancel();
+    await expect(turn).resolves.toMatchObject({ status: "aborted" });
+    await cancelling.drain();
+    expect(readSidecar(cancelled.session).status).toBe("aborted");
+  });
+
+  it("ends as failed when its harness dies between two turns, and takes no turn after", async () => {
+    const { session, child } = open(() => ({ text: answer() }));
+    expect((await session.send("one")).status).toBe("completed");
+    expect(session.ended).toBe(false);
+    // pi crashes while nothing is asked of it.
+    child().stderr.emit("data", Buffer.from("fatal: out of memory\n"));
+    child().exit(1);
+    await vi.waitFor(() => expect(session.ended).toBe(true));
+    await vi.waitFor(() =>
+      expect(readSidecar(session)).toMatchObject({
+        status: "failed",
+        turns: 1,
+      }),
+    );
+    expect(readRecords(session).at(-1)).toMatchObject({
+      type: "session.end",
+      status: "failed",
+      exitCode: 1,
+      error: "pi exited with status 1: fatal: out of memory",
+    });
+    expect(live(session.id).status).toBe("failed");
+    // Nothing is written to the dead process, and closing changes nothing.
+    await expect(session.send("two")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "the session has ended",
+    });
+    expect(child().commands.filter((c) => c.type === "prompt")).toHaveLength(1);
+    await session.close();
+    expect(readSidecar(session).status).toBe("failed");
+    expect(
+      readRecords(session).filter((r) => r.type === "session.end"),
+    ).toHaveLength(1);
+  });
+
+  it("rejects, as no result may, when the turn's process group would not go", async () => {
+    const stuck = new ManualRecovery("child process group 7000 still exists");
+    const { session, rpc } = open(() => ({ exit: 1 }), { stuck });
+    // Not a failed turn to retry: something may still be writing.
+    await expect(session.send("go")).rejects.toBe(stuck);
+    expect(session.ended).toBe(true);
+    expect(readSidecar(session)).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("child process group 7000 still exists"),
+    });
+    // Every later call says so again, and nothing is launched or written.
+    await expect(session.send("again")).rejects.toBe(stuck);
+    await expect(session.close()).rejects.toBe(stuck);
+    expect(rpc.children).toHaveLength(1);
+    expect(
+      rpc.children[0].commands.filter((c) => c.type === "prompt"),
+    ).toHaveLength(1);
+  });
+
+  it("reports a group that would not go to the scope that owns the session", async () => {
+    const stuck = new ManualRecovery("child process group 7000 still exists");
+    const scope = new ExecutionScope();
+    const { session } = withExecutionScope(scope, () =>
+      open(() => ({ text: answer() }), { stuck }),
+    );
+    await session.send("one");
+    scope.close();
+    await expect(scope.drain()).rejects.toBe(stuck);
+  });
+
+  it("writes no prompt after a cancellation that came while the turn was being sent", async () => {
+    const { session, child } = open(() => ({ text: answer() }));
+    await session.send("one");
+    // The session is open: only the turn's own await stands before the write.
+    const turn = session.send("two");
+    session.kill();
+    await expect(turn).resolves.toMatchObject({ status: "aborted" });
+    const written = child().commands.map((c) => c.message ?? c.type);
+    expect(written).not.toContain("two");
+    // The abort that was written is the last thing pi heard.
+    expect(written).toEqual(["one", "abort"]);
+    expect(readSidecar(session).status).toBe("aborted");
+  });
+
+  it("writes no prompt for a step that closed while the turn was being sent", async () => {
+    const run = new ExecutionScope();
+    const { session, child } = withExecutionScope(run, () =>
+      open(() => ({ text: answer() })),
+    );
+    await session.send("one");
+    const step = run.fork();
+    const turn = withExecutionScope(step, () => session.send("two"));
+    step.close();
+    await expect(turn).resolves.toMatchObject({ status: "failed" });
+    expect(child().commands.filter((c) => c.type === "prompt")).toHaveLength(1);
+    await session.close();
+  });
+
+  it("refuses a second turn while one runs, without disturbing it", async () => {
+    let release: (turn: RpcTurn) => void = () => {};
+    const { session } = open(
+      () =>
+        new Promise<RpcTurn>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const first = session.send("one");
+    await expect(session.send("two")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "a turn of the session is already running",
+    });
+    await vi.waitFor(() => expect(release).not.toBe(undefined));
+    await Promise.resolve();
+    release({ text: answer() });
+    await expect(first).resolves.toMatchObject({ status: "completed" });
+    await session.close();
+  });
+
+  it("refuses a harness that runs no session, before anything is recorded", () => {
+    const logRoot = makeTempDir();
+    expect(() =>
+      openSubagentSession(
+        {
+          definition: definition(),
+          opts: {},
+          parentCwd: makeTempDir(),
+          logRoot,
+          outputSchema: answerSchema,
+        },
+        {
+          adapter: {
+            thinking: [],
+            available: async () => ({ ok: true }),
+            run: async () => ({ ok: true, output: "", exitCode: 0 }),
+          },
+        },
+      ),
+    ).toThrow("runs no multi-turn session");
+    expect(fs.readdirSync(logRoot)).toEqual([]);
   });
 });

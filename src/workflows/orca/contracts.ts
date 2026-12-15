@@ -82,7 +82,6 @@ export const stages = [
   "reconcile",
   "implement",
   "review",
-  "repair",
   "verify",
 ] as const;
 export type Stage = (typeof stages)[number];
@@ -91,7 +90,7 @@ export const optionsSchema = Type.Object(
     baseRef: text,
     slug: Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,39}$" }),
     // The rows this attempt can use, frozen when it started, and no other:
-    // a phase its implementer, repair and reviewer, final acceptance its
+    // a phase its implementer and reviewer, final acceptance its
     // verifier and the reviewer of its baseline comparisons.
     models: Type.Object(
       Object.fromEntries(
