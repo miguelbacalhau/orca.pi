@@ -4,16 +4,12 @@ import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createJsonlReader } from "../../../src/core/subagents/events.ts";
 import type { LiveAgent } from "../../../src/core/subagents/live.ts";
-import {
-  createTranscript,
-  type TranscriptReducer,
-} from "../../../src/core/subagents/transcript.ts";
 import {
   createTranscriptView,
   streamingTail,
 } from "../../../src/core/subagents/view.ts";
+import { fixture as events, type PiReducer, piReducer } from "./fixtures/pi.ts";
 
 // Key hints (`ctrl+o to expand`) render empty outside the app, so nothing
 // here snapshots them; assertions look for content, not whole frames.
@@ -42,15 +38,7 @@ afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function events(name: string): Record<string, unknown>[] {
-  const text = fs.readFileSync(
-    path.join(import.meta.dirname, "fixtures", `${name}.jsonl`),
-    "utf8",
-  );
-  return createJsonlReader().feed(text) as Record<string, unknown>[];
-}
-
-function liveAgent(reducer: TranscriptReducer, cwd = tempDir()): LiveAgent {
+function liveAgent(reducer: PiReducer, cwd = tempDir()): LiveAgent {
   return {
     id: "agent-1",
     name: "worker",
@@ -74,7 +62,7 @@ function assistantMessage(text: string) {
 }
 
 /** One settled single-line reply per label. */
-function replies(reducer: TranscriptReducer, labels: string[]): void {
+function replies(reducer: PiReducer, labels: string[]): void {
   for (const label of labels) {
     const message = assistantMessage(label);
     reducer.apply({ type: "message_start", message });
@@ -85,7 +73,7 @@ function replies(reducer: TranscriptReducer, labels: string[]): void {
 describe("transcript view reconciliation", () => {
   it("lands every transition that happened between two frames", () => {
     const all = events("tools");
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
     });
@@ -121,7 +109,7 @@ describe("transcript view reconciliation", () => {
 
   it("streams a reply's text as its deltas arrive", () => {
     const all = events("tools");
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
     });
@@ -147,7 +135,7 @@ describe("transcript view reconciliation", () => {
     const all = events("tools");
     const cwd = tempDir();
     fs.writeFileSync(path.join(cwd, "notes.txt"), "hello world\n");
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const requestRender = vi.fn();
     const view = createTranscriptView(liveAgent(reducer, cwd), {
       requestRender,
@@ -169,7 +157,7 @@ describe("transcript view reconciliation", () => {
   });
 
   it("marks a tool the agent never finished", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     for (const event of events("killed")) reducer.apply(event);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -184,7 +172,7 @@ describe("transcript view reconciliation", () => {
 
 describe("transcript view streaming cost", () => {
   it("draws a streaming reply from its tail, and the settled one whole", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const paragraphs = Array.from({ length: 400 }, (_, i) => `para ${i}`);
     const message = {
       ...assistantMessage(paragraphs.join("\n\n")),
@@ -237,9 +225,63 @@ describe("transcript view streaming cost", () => {
   });
 });
 
+describe("transcript view of another harness's tools", () => {
+  it("draws a call pi's renderer cannot take with the generic one, and pi's own with pi's", () => {
+    const reducer = piReducer();
+    const view = createTranscriptView(
+      { cwd: tempDir(), transcript: reducer.transcript },
+      { requestRender: () => {} },
+    );
+    const message = {
+      role: "assistant",
+      content: [
+        // Claude Code's Read: the same tool name, other arguments.
+        {
+          type: "toolCall",
+          id: "c1",
+          name: "read",
+          arguments: { file_path: "/repo/src/claude-shaped.ts", limit: 20 },
+        },
+        {
+          type: "toolCall",
+          id: "c2",
+          name: "read",
+          arguments: { path: "pi-shaped.ts" },
+        },
+      ],
+      stopReason: "toolUse",
+    };
+    // Streaming: nothing is judged before the arguments are whole.
+    reducer.apply({
+      type: "message_start",
+      message: { ...message, stopReason: "pending" },
+    });
+    view.render(100, 40, theme);
+    reducer.apply({ type: "message_end", message });
+    for (const id of ["c1", "c2"])
+      reducer.apply({
+        type: "tool_execution_end",
+        toolCallId: id,
+        toolName: "read",
+        result: { content: [{ type: "text", text: `body of ${id}` }] },
+        isError: false,
+      });
+    view.setToolsExpanded(true);
+    const out = plain(view.render(100, 40, theme)).join("\n");
+    // The generic renderer shows the arguments as they are.
+    expect(out).toContain("file_path");
+    expect(out).toContain("/repo/src/claude-shaped.ts");
+    expect(out).toContain("body of c1");
+    // Pi's renderer shows its own call line, without the argument names.
+    expect(out).toContain("read pi-shaped.ts");
+    expect(out).not.toContain('"path"');
+    expect(out).toContain("body of c2");
+  });
+});
+
 describe("transcript view presentation", () => {
   it("strips OSC 133 marks from every row", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     for (const event of events("tools")) reducer.apply(event);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -249,7 +291,7 @@ describe("transcript view presentation", () => {
   });
 
   it("collapses thinking by default and shows it on demand", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     for (const event of events("tools")) reducer.apply(event);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -264,7 +306,7 @@ describe("transcript view presentation", () => {
   });
 
   it("collapses a long prompt to its size and expands it with the tools", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const prompt = Array.from({ length: 1204 }, (_, i) => `line ${i}`).join(
       "\n",
     );
@@ -282,7 +324,7 @@ describe("transcript view presentation", () => {
   });
 
   it("redraws in a new theme when the theme changes", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     reducer.notice("stderr", ["warning: slow disk"]);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -301,7 +343,7 @@ describe("transcript view presentation", () => {
   });
 
   it("draws a child's stderr without its escape sequences", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     reducer.notice("stderr", ["warning\x1b]52;c;aGk=\x07: slow\x1b[2J disk"]);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -317,7 +359,7 @@ describe("transcript view presentation", () => {
   });
 
   it("draws nothing once disposed", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     replies(reducer, ["hello"]);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -335,7 +377,7 @@ describe("transcript view scrolling", () => {
     plain(lines).flatMap((line) => line.match(/reply \d+/g) ?? []);
 
   it("holds its place while messages arrive, across a resize and an expansion", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     replies(reducer, labels);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},
@@ -357,7 +399,7 @@ describe("transcript view scrolling", () => {
   });
 
   it("follows the bottom until scrolled, stops at the top, and follows again past the bottom", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     replies(reducer, labels);
     const view = createTranscriptView(liveAgent(reducer), {
       requestRender: () => {},

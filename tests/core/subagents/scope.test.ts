@@ -4,6 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type RecordingSummary,
+  readRecording,
+} from "../../../src/core/subagents/recording.ts";
+import {
   runSubagent,
   type SpawnedChild,
 } from "../../../src/core/subagents/runner.ts";
@@ -13,7 +17,6 @@ import {
 } from "../../../src/core/subagents/scope.ts";
 import type {
   AgentDefinition,
-  AgentMetadata,
   SpawnScope,
   SubagentHandle,
 } from "../../../src/core/subagents/types.ts";
@@ -63,8 +66,10 @@ const definition: AgentDefinition = {
   systemPrompt: "",
 };
 
-function readSidecar(handle: { metadataFile: string }): AgentMetadata {
-  return JSON.parse(fs.readFileSync(handle.metadataFile, "utf8"));
+function readSidecar(handle: { sessionFile: string }): RecordingSummary {
+  const summary = readRecording(handle.sessionFile);
+  if (summary === undefined) throw new Error("not a recording");
+  return summary;
 }
 
 interface Seen {
@@ -102,7 +107,7 @@ describe("withSpawnScope", () => {
 });
 
 describe("runSubagent inside a spawn scope", () => {
-  it("stamps the sidecar and calls onSpawn synchronously inside a scope, and neither outside", () => {
+  it("stamps the recording and calls onSpawn synchronously inside a scope, and neither outside", () => {
     const seen: Seen[] = [];
     const parentCwd = makeTempDir();
     const child = new IdleChild();

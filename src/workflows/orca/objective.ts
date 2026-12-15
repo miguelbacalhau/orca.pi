@@ -282,7 +282,6 @@ export const usageSchema = Type.Object(
     output: count,
     cacheRead: count,
     cacheWrite: count,
-    cost: Type.Number({ minimum: 0 }),
   },
   { additionalProperties: false },
 );

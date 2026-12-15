@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as LiveModule from "../../../src/core/subagents/live.ts";
 import { createTranscript } from "../../../src/core/subagents/transcript.ts";
 
-const ANCHOR = Symbol.for("orca.pi/live-agents");
+const ANCHOR = Symbol.for("orca.pi/live-agents/2");
+/** Where the build before recordings anchored its registry, of shape 1. */
+const OLD_ANCHOR = Symbol.for("orca.pi/live-agents");
 
 /** A fresh evaluation of live.ts, as a second jiti load graph would make. */
 async function evaluate(): Promise<typeof LiveModule> {
@@ -30,6 +32,7 @@ function agent(
 
 beforeEach(() => {
   delete (globalThis as Record<symbol, unknown>)[ANCHOR];
+  delete (globalThis as Record<symbol, unknown>)[OLD_ANCHOR];
   vi.useFakeTimers();
 });
 
@@ -59,14 +62,53 @@ describe("live registry anchor", () => {
   });
 
   it("replaces an anchor of a different shape", async () => {
-    (globalThis as Record<symbol, unknown>)[ANCHOR] = { shape: 0 };
+    (globalThis as Record<symbol, unknown>)[ANCHOR] = {
+      shape: 1,
+      agents: new Map([["old", {}]]),
+    };
     const live = await evaluate();
     live.addLiveAgent(agent("a"));
     expect(live.liveAgents("s1")).toHaveLength(1);
     expect(
       ((globalThis as Record<symbol, unknown>)[ANCHOR] as { shape: number })
         .shape,
-    ).toBe(1);
+    ).toBe(2);
+  });
+
+  it("shares nothing with the generation before it, whose code still runs after a reload", async () => {
+    const holder = globalThis as Record<symbol, unknown>;
+    /**
+     * The old build's `registry()`, as a child it spawned or its pending
+     * notification timer still calls it: anything that is not its own shape
+     * under its own symbol is replaced.
+     */
+    const oldRegistry = () => {
+      const existing = holder[OLD_ANCHOR] as
+        | { shape?: number; agents: Map<string, unknown> }
+        | undefined;
+      if (existing?.shape === 1) return existing;
+      const fresh = { shape: 1, agents: new Map<string, unknown>() };
+      holder[OLD_ANCHOR] = fresh;
+      return fresh;
+    };
+    oldRegistry().agents.set("survivor", {});
+
+    const live = await evaluate();
+    const seen: string[][] = [];
+    live.subscribeLiveAgents("s1", (ids) => seen.push([...ids]));
+    live.addLiveAgent(agent("a"));
+    // The survivor's stream, and its settlement, between this build's calls.
+    oldRegistry().agents.set("late", {});
+    live.touchLiveAgent("a");
+    oldRegistry().agents.delete("survivor");
+    live.addLiveAgent(agent("b"));
+    vi.advanceTimersByTime(live.NOTIFY_INTERVAL_MS);
+
+    expect(live.liveAgents("s1").map((a) => a.id)).toEqual(["a", "b"]);
+    expect(seen).toEqual([["a", "b"]]);
+    expect([...oldRegistry().agents.keys()]).toEqual(["late"]);
+    expect((holder[ANCHOR] as { shape: number }).shape).toBe(2);
+    expect((holder[OLD_ANCHOR] as { shape: number }).shape).toBe(1);
   });
 });
 

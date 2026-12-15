@@ -233,7 +233,7 @@ export function runWorkflow<
           id: handle.id,
           phase: title,
           name: agent.name,
-          outputFile: handle.outputFile,
+          sessionFile: handle.sessionFile,
         });
       },
     };

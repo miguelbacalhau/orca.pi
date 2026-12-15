@@ -5,6 +5,7 @@
  * handed, reports what the harness streams, and returns what it answered.
  */
 import type { TSchema } from "typebox";
+import type { HarnessEvent, TokenUsage } from "../events.ts";
 import type { ThinkingLevel } from "../types.ts";
 import type { ProcessHost } from "./host.ts";
 
@@ -28,15 +29,6 @@ export interface HarnessRequest {
   schema?: TSchema;
 }
 
-/**
- * What an adapter reports while it runs. `stream` carries one event of the
- * child's stream in the shape the live transcript reducer applies (pi's
- * `--mode json` events today).
- */
-export type HarnessEvent =
-  | { type: "stream"; event: unknown }
-  | { type: "notice"; level: "stderr" | "error"; lines: readonly string[] };
-
 export interface HarnessContext {
   /** Every process of the launch starts here, never through a spawn of the adapter's own. */
   host: ProcessHost;
@@ -45,6 +37,7 @@ export interface HarnessContext {
    * gracefully. The runner terminates the process group regardless.
    */
   signal: AbortSignal;
+  /** Reports one normalized event of the session (`../events.ts`). */
   emit(event: HarnessEvent): void;
 }
 
@@ -63,6 +56,11 @@ export interface HarnessOutcome {
    */
   error?: string;
   exitCode: number | null;
+  /**
+   * The harness's own final totals, when it reports them: they replace the
+   * counts summed off the stream.
+   */
+  tokens?: TokenUsage;
   /** Set for a schema request that ended cleanly; the runner validates it. */
   structured?: StructuredAnswer;
 }
@@ -80,3 +78,5 @@ export interface HarnessAdapter {
     context: HarnessContext,
   ): Promise<HarnessOutcome>;
 }
+
+export type { HarnessEvent } from "../events.ts";

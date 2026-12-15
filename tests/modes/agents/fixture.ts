@@ -21,19 +21,8 @@ export function transcriptOf(labels: readonly string[]): Transcript {
     message: {
       role: "assistant",
       content: [{ type: "text", text: label }],
-      api: "faux",
-      provider: "faux",
-      model: "scripted",
-      usage: {
-        input: 1000,
-        output: 500,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 1500,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      model: "faux/scripted",
       stopReason: "stop",
-      timestamp: 0,
     },
   }));
   return {
@@ -44,8 +33,8 @@ export function transcriptOf(labels: readonly string[]): Transcript {
       output: 500 * labels.length,
       cacheRead: 0,
       cacheWrite: 0,
-      cost: 0.01 * labels.length,
     },
+    usageReported: true,
     bytes: 0,
   };
 }

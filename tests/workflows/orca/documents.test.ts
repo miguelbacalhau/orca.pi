@@ -173,7 +173,6 @@ describe("objective documents", () => {
               output: 300,
               cacheRead: 0,
               cacheWrite: 0,
-              cost: 0.5,
             },
           },
         ],

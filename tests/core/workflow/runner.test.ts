@@ -8,8 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnAgent } from "../../../src/core/subagents/api.ts";
-import type { AgentMetadata } from "../../../src/core/subagents/types.ts";
+import { readRecording, spawnAgent } from "../../../src/core/subagents/api.ts";
 import { batch } from "../../../src/core/workflow/batch.ts";
 import {
   declarePhase,
@@ -688,18 +687,12 @@ describe("runWorkflow", () => {
       phase: "Review",
       name: "reviewer",
       id: expect.stringMatching(/-reviewer-/),
-      outputFile: expect.stringContaining(path.join(".pi", "subagents")),
+      sessionFile: expect.stringContaining(path.join(".pi", "subagents")),
     });
-    const sidecar: AgentMetadata = JSON.parse(
-      fs.readFileSync(
-        (agentEvents[0] as { outputFile: string }).outputFile.replace(
-          /\.txt$/,
-          ".json",
-        ),
-        "utf8",
-      ),
+    const recording = readRecording(
+      (agentEvents[0] as { sessionFile: string }).sessionFile,
     );
-    expect(sidecar.workflow).toEqual({ runId: run.id, phase: "Review" });
+    expect(recording?.workflow).toEqual({ runId: run.id, phase: "Review" });
 
     // Let the first child finish: the batch starts the third.
     spawnedChildren[0]?.finish("done");

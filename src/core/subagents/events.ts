@@ -1,152 +1,238 @@
 /**
- * Transcribes a child pi process's `--mode json` JSONL stdout stream into
- * human-readable lines for a subagent's output file.
- *
- * The child emits one JSON session event per line. Only two things are worth
- * keeping in a human trace: the assistant's own text (verbatim) and one-line
- * markers for the tools it calls. Everything else — streaming updates, turn and
- * agent lifecycle events, malformed lines — is skipped, so schema drift degrades
- * the trace instead of breaking the spawn.
+ * The normalized events of a session, whatever harness ran it. An adapter
+ * translates its harness's stream into these; the live transcript reducer
+ * applies them, and the ones a recording keeps are written to its JSONL
+ * file and applied again on replay. Nothing here is a harness's raw event,
+ * so nothing a harness says about money can reach a file through one.
  */
-import { createJsonlReader } from "./harness/jsonl.ts";
+import type { SpawnAttribution, ThinkingLevel } from "./types.ts";
 
-export { createJsonlReader, type JsonlReader } from "./harness/jsonl.ts";
-
-export interface Transcriber {
-  /** Feed a raw stdout chunk; returns rendered lines for the complete JSONL lines it contained. */
-  feed(chunk: string): string[];
-  /** Render one already-parsed event, for a caller that splits and parses lines itself. */
-  event(event: unknown): string[];
-  /** Drain a trailing unterminated line at stream end. Idempotent. */
-  flush(): string[];
-  /** The last assistant message's text seen so far, or `""` if none yet. */
-  finalOutput(): string;
-  /**
-   * Why the last assistant message failed, when it ended in `error` or
-   * `aborted`; undefined when it ended normally or none has ended yet. A
-   * later assistant message (a retry that succeeded) supersedes an earlier
-   * failure, so only the final reply decides.
-   */
-  finalError(): string | undefined;
+/** Token counts, and only those: no price is ever kept. */
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
 }
 
-/** Tool-call arguments are summarized, not transcribed; longer JSON is elided. */
-const MAX_TOOL_ARGS_LENGTH = 160;
+export interface TextBlock {
+  type: "text";
+  text: string;
+}
 
-export function createTranscriber(): Transcriber {
-  const reader = createJsonlReader();
-  let lastAssistantText = "";
-  let lastAssistantError: string | undefined;
+export interface ThinkingBlock {
+  type: "thinking";
+  thinking: string;
+}
 
-  function renderEvent(event: unknown): string[] {
-    if (typeof event !== "object" || event === null) return [];
-    const { type, message } = event as { type?: unknown; message?: unknown };
-    if (type === "message_end") return renderMessage(message);
-    // Streams that mark tool results with their own event carry the same
-    // tool-result message payload as `message_end` does.
-    if (type === "tool_result_end") return renderToolResult(message);
-    return [];
-  }
+export interface ToolCallBlock {
+  type: "toolCall";
+  id: string;
+  name: string;
+  /** A JSON object, as the harness parsed it. */
+  arguments: Record<string, unknown>;
+}
 
-  function renderMessage(message: unknown): string[] {
-    if (typeof message !== "object" || message === null) return [];
-    const { role } = message as { role?: unknown };
-    if (role === "assistant") return renderAssistantMessage(message);
-    if (role === "toolResult") return renderToolResult(message);
-    return [];
-  }
+export type ContentBlock = TextBlock | ThinkingBlock | ToolCallBlock;
 
-  function renderAssistantMessage(message: unknown): string[] {
-    const { content, stopReason, errorMessage } = message as {
-      content?: unknown;
-      stopReason?: unknown;
-      errorMessage?: unknown;
-    };
-    // Pi's JSON mode exits 0 even when the final reply is a provider error,
-    // so the reply's own stop reason is the only record of the failure.
-    lastAssistantError =
-      stopReason === "error" || stopReason === "aborted"
-        ? typeof errorMessage === "string" && errorMessage !== ""
-          ? errorMessage
-          : `Request ${stopReason}`
-        : undefined;
-    if (!Array.isArray(content)) return [];
-    const lines: string[] = [];
-    const textParts: string[] = [];
-    for (const block of content) {
-      if (typeof block !== "object" || block === null) continue;
-      const {
-        type,
-        text,
-        name,
-        arguments: args,
-      } = block as {
-        type?: unknown;
-        text?: unknown;
-        name?: unknown;
-        arguments?: unknown;
-      };
-      if (type === "text" && typeof text === "string") {
-        // Verbatim: assistant text may contain embedded newlines, is not reflowed,
-        // and is kept even when blank so `finalOutput()` never reports a stale
-        // earlier answer for a message that really did end empty.
-        lines.push(text);
-        textParts.push(text);
-      } else if (type === "toolCall" && typeof name === "string") {
-        lines.push(summarizeToolCall(name, args));
-      }
-    }
-    // A tool-call-only turn leaves the tracked answer text alone.
-    if (textParts.length > 0) {
-      lastAssistantText = textParts.join("\n");
-    }
-    return lines;
-  }
+/** Why a reply ended; `error` and `aborted` are failures. */
+export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 
-  function summarizeToolCall(name: string, args: unknown): string {
-    let rendered = "";
-    if (args !== undefined) {
-      try {
-        rendered = JSON.stringify(args) ?? "";
-      } catch {
-        rendered = "[unserializable args]";
-      }
-    }
-    if (rendered.length > MAX_TOOL_ARGS_LENGTH) {
-      rendered = `${rendered.slice(0, MAX_TOOL_ARGS_LENGTH)}…`;
-    }
-    return rendered === "" ? `[tool] ${name}` : `[tool] ${name} ${rendered}`;
-  }
+/** A complete message. Kept. */
+export interface MessageEvent {
+  type: "message";
+  role: "user" | "assistant";
+  /**
+   * The reply never ended: this is what had streamed when the session was
+   * settled, written then so a replay shows what the live view showed.
+   */
+  partial?: true;
+  /** Text, thinking and tool calls, in the order the reply gave them. */
+  content: ContentBlock[];
+  stopReason?: StopReason;
+  /** What went wrong, when `stopReason` is a failure. */
+  error?: string;
+  model?: string;
+  tokens?: TokenUsage;
+}
 
-  function renderToolResult(message: unknown): string[] {
-    if (typeof message !== "object" || message === null) return [];
-    const { toolName, isError } = message as {
-      toolName?: unknown;
-      isError?: unknown;
-    };
-    const name = typeof toolName === "string" ? toolName : "tool";
-    return [
-      isError === true ? `[tool done] ${name} (error)` : `[tool done] ${name}`,
-    ];
-  }
+/** A tool call's final result. Kept. */
+export interface ToolResultEvent {
+  type: "tool.result";
+  callId: string;
+  name: string;
+  /** Text only: images are never kept. */
+  content: TextBlock[];
+  details?: unknown;
+  isError: boolean;
+  /**
+   * The tool never finished: this is its last partial result, written when
+   * the session was settled.
+   */
+  partial?: true;
+}
 
-  return {
-    feed(chunk: string): string[] {
-      return reader.feed(chunk).flatMap(renderEvent);
-    },
+/** What a harness says of a context compaction. */
+export interface Compaction {
+  trigger?: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+}
 
-    event: renderEvent,
+/** A diagnostic, an error in full, or a context compaction. Kept. */
+export interface NoticeEvent {
+  type: "notice";
+  level: "stderr" | "error" | "info";
+  /** May be empty, for a notice that only reports `tokens`. */
+  lines: readonly string[];
+  compaction?: Compaction;
+  /**
+   * Tokens used outside any reply: summarizing for a compaction, a tool's
+   * own model calls, usage the harness records on its own. Counted once.
+   */
+  tokens?: TokenUsage;
+}
 
-    flush(): string[] {
-      return reader.flush().flatMap(renderEvent);
-    },
+/** What the harness reports it resolved once it is up. Kept. */
+export interface SessionInitEvent {
+  type: "session.init";
+  model?: string;
+  executable?: string;
+  version?: string;
+  capabilities?: string[];
+}
 
-    finalOutput(): string {
-      return lastAssistantText;
-    },
+/** An assistant reply began streaming. Live only. */
+export interface MessageStartEvent {
+  type: "message.start";
+  content: ContentBlock[];
+  model?: string;
+  tokens?: TokenUsage;
+}
 
-    finalError(): string | undefined {
-      return lastAssistantError;
-    },
-  };
+/**
+ * One content block of the streaming reply as it now stands, whole: the
+ * adapter accumulates the deltas, so the reducer only replaces. Live only.
+ */
+export interface MessageDeltaEvent {
+  type: "message.delta";
+  index: number;
+  block: ContentBlock;
+  /** The reply's latest cumulative counts, when the harness streams them. */
+  tokens?: TokenUsage;
+}
+
+/** A tool began executing. Live only. */
+export interface ToolStartEvent {
+  type: "tool.start";
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** A tool's partial result. Live only. */
+export interface ToolUpdateEvent {
+  type: "tool.update";
+  callId: string;
+  content: TextBlock[];
+  details?: unknown;
+}
+
+/** The events a recording keeps. */
+export type PersistedEvent =
+  | MessageEvent
+  | ToolResultEvent
+  | NoticeEvent
+  | SessionInitEvent;
+
+/** Everything an adapter reports while it runs. */
+export type HarnessEvent =
+  | PersistedEvent
+  | MessageStartEvent
+  | MessageDeltaEvent
+  | ToolStartEvent
+  | ToolUpdateEvent;
+
+export function isPersisted(event: HarnessEvent): event is PersistedEvent {
+  return (
+    event.type === "message" ||
+    event.type === "tool.result" ||
+    event.type === "notice" ||
+    event.type === "session.init"
+  );
+}
+
+/** A recording's first record: who the session is. */
+export interface SessionStart {
+  type: "session.start";
+  /** The recording's id. */
+  id: string;
+  /** The recording of the session that spawned this one. */
+  parent?: string;
+  harness: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  /** The agent definition's name. */
+  agent: string;
+  description: string;
+  cwd: string;
+  /** The orchestrating run and phase, when a spawn scope claimed the spawn. */
+  workflow?: SpawnAttribution;
+}
+
+/** What one turn was given. */
+export interface SessionInput {
+  type: "session.input";
+  prompt: string;
+  /** The instructions supplied on top of the harness's own. */
+  instructions?: string;
+  /** The JSON Schema the answer must conform to. */
+  schema?: unknown;
+  cwd: string;
+  /** Built-in tool grants; absent means unrestricted. */
+  tools?: readonly string[];
+}
+
+/** A recording's last record: how the session ended. */
+export interface SessionEnd {
+  type: "session.end";
+  status: "completed" | "failed" | "aborted";
+  exitCode: number | null;
+  /** Set on `aborted`: the run's owner killed it. */
+  abortReason?: "owner";
+  /** Final totals; absent when the harness reported none. */
+  tokens?: TokenUsage;
+  /** Clipped; the whole error is the `notice` before this record. */
+  error?: string;
+}
+
+/** What a recording line carries besides `seq` and `at`. */
+export type SessionEvent =
+  | SessionStart
+  | SessionInput
+  | PersistedEvent
+  | SessionEnd;
+
+/** One line of a recording. */
+export type SessionRecord = SessionEvent & {
+  /** The line's position in its recording, from 0. */
+  seq: number;
+  /** ISO-8601, when the line was written. */
+  at: string;
+};
+
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** `value`'s four counts when each is an integer ≥ 0, and nothing else of it. */
+export function tokensOf(value: unknown): TokenUsage | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { input, output, cacheRead, cacheWrite } = value as Record<
+    string,
+    unknown
+  >;
+  if (!count(input) || !count(output)) return undefined;
+  if (!count(cacheRead) || !count(cacheWrite)) return undefined;
+  return { input, output, cacheRead, cacheWrite };
 }

@@ -375,6 +375,49 @@ describe("objective storage", () => {
       }),
     ).toThrow("Invalid report");
   });
+  it("drops a phase's usage that carries a cost when the report loads, and saves the row without it", () => {
+    const r = discussed();
+    const row = (id: string, usage: object) => ({
+      id,
+      executor: { kind: "loop" },
+      commit: SHA,
+      decisions: [],
+      rounds: 1,
+      repairs: 0,
+      declines: [],
+      unresolved: [],
+      checks: [],
+      usage,
+    });
+    const tokens = { input: 7, output: 3, cacheRead: 1, cacheWrite: 0 };
+    const file = path.join(objectiveDir(r, KEY), "report.json");
+    // What a build that still priced its usage left on disk.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...loadReport(r, KEY),
+        phases: [
+          row("P1", { ...tokens, cost: 0.5 }),
+          row("P2", tokens),
+          row("P3", { input: "many" }),
+        ],
+      }),
+    );
+    const report = loadReport(r, KEY);
+    expect(report.phases.map((p) => [p.id, p.usage])).toEqual([
+      ["P1", undefined],
+      ["P2", tokens],
+      ["P3", undefined],
+    ]);
+    // The whole objective still loads, so it stays in every listing.
+    expect(loadRecords(r, KEY).report.phases).toHaveLength(3);
+    saveReport(r, KEY, report);
+    expect(fs.readFileSync(file, "utf8")).not.toContain("cost");
+    // Anything else wrong with a report is still corruption.
+    fs.writeFileSync(file, JSON.stringify({ phases: "none" }));
+    expect(() => loadReport(r, KEY)).toThrow(/Corrupt or unreadable artifact/);
+  });
+
   it("only ever lowers the deliverable", () => {
     const r = discussed();
     saveReport(r, KEY, {

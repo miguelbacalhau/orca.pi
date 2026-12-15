@@ -79,9 +79,10 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
         prompt: PROMPT,
       });
       report(`spawned "${repoScout.name}" as ${handle.id}`);
-      report(`output:  ${handle.outputFile}`);
-      report(`sidecar: ${handle.metadataFile}`);
-      report(`press a now to watch it live (or: tail -f ${handle.outputFile})`);
+      report(`recording: ${handle.sessionFile}`);
+      report(
+        `press a now to watch it live (or: tail -f ${handle.sessionFile})`,
+      );
 
       void handle.wait().then((result) => {
         report(describeResult(result));
@@ -111,14 +112,14 @@ export default function subagentsDemoExtension(pi: ExtensionAPI): void {
         outputSchema: repoReportSchema,
       });
       report(`spawned conforming "${repoReporter.name}" as ${conforming.id}`);
-      report(`  output: ${conforming.outputFile}`);
+      report(`  recording: ${conforming.sessionFile}`);
 
       const fenced = spawnAgent(spawnOptions(ctx), repoReporter, {
         prompt: FENCED_PROMPT,
         outputSchema: repoReportSchema,
       });
       report(`spawned fenced "${repoReporter.name}" as ${fenced.id}`);
-      report(`  output: ${fenced.outputFile}`);
+      report(`  recording: ${fenced.sessionFile}`);
       report("press a now to watch both");
 
       void conforming.wait().then((result) => {

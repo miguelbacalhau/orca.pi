@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type {
   ExtensionAPI,
@@ -19,15 +17,18 @@ import {
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
-  type AgentMetadata,
   createTranscriptView,
   type LiveAgent,
   type LiveListener,
-  listAgents,
+  listRecordings,
   liveAgent,
+  type RecordingSummary,
+  type ReplayedSession,
+  replayRecording,
   retainLiveAgent,
   subscribeLiveAgents,
   type TokenUsage,
+  type TranscriptSource,
   type TranscriptView,
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
@@ -69,19 +70,13 @@ export {
   runTotal,
 } from "./panel.ts";
 
-/** How much of a transcript's end is read for its tail. */
-const TAIL_BYTES = 32 * 1024;
-
-/** Lines read for a transcript tail before the first frame has said how tall it is. */
-const DEFAULT_TAIL_LINES = 40;
-
 /** The loaded objective: its view, its executor's agents, and everything it spent. */
 export interface ObjectivePanel {
   view: ObjectiveView;
-  /** The executor's agents, newest first, each naming its transcript file. */
-  agents: AgentMetadata[];
-  /** Every agent the objective ran, whichever stage or executor: its spend. */
-  spent: AgentMetadata[];
+  /** The executor's agents, newest first, each naming its recording. */
+  agents: RecordingSummary[];
+  /** Every agent the objective ran, whichever stage or executor: its tokens. */
+  spent: RecordingSummary[];
 }
 
 /** Everything the panel draws, read in one go when the mode opens or refreshes. */
@@ -98,8 +93,8 @@ export interface OrcaPanel {
 }
 
 /**
- * What the mode needs from the world: the reader, the agents listing, a
- * transcript tail reader, the live run states, the live agents registry for
+ * What the mode needs from the world: the reader, a recording's replay,
+ * the live run states, the live agents registry for
  * an agent still streaming, and a way to send an `/obj …` or
  * `/worktree …` line into the session. The registered mode
  * reads a live host from a `globalThis` anchor rather than closing over a
@@ -110,8 +105,8 @@ export interface OrcaPanel {
 export interface ObjModeHost {
   readPhase?(ctx: ExtensionContext, key: string, id: string): Promise<string[]>;
   readPanel(ctx: ExtensionContext): Promise<OrcaPanel>;
-  listAgents(dir: string): AgentMetadata[];
-  readTail(file: string, lines: number): Promise<string[]>;
+  /** A recording replayed into a transcript; undefined when it cannot be read. */
+  replay(file: string): Promise<ReplayedSession | undefined>;
   /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
   subscribeObjectives(listener: () => void): () => void;
   /** The agent's live transcript, while `core/subagents` still holds it. */
@@ -121,33 +116,10 @@ export interface ObjModeHost {
   /** Keeps a live agent from eviction; returns the release. */
   retainLive(id: string): () => void;
   createTranscriptView(
-    agent: LiveAgent,
+    agent: TranscriptSource,
     options: TranscriptViewOptions,
   ): TranscriptView;
   dispatch(line: string): void;
-}
-
-const agentLists = new Map<
-  string,
-  { mtimeMs: number; agents: AgentMetadata[] }
->();
-/**
- * `listAgents`, read again only when the directory changed: a sidecar is
- * replaced by rename, which moves the directory's mtime.
- */
-export function cachedAgents(dir: string): AgentMetadata[] {
-  let mtimeMs: number;
-  try {
-    mtimeMs = fs.statSync(dir).mtimeMs;
-  } catch {
-    agentLists.delete(dir);
-    return listAgents(dir);
-  }
-  const cached = agentLists.get(dir);
-  if (cached?.mtimeMs === mtimeMs) return cached.agents;
-  const agents = listAgents(dir);
-  agentLists.set(dir, { mtimeMs, agents });
-  return agents;
 }
 
 // The key keeps the value it had while the mode was named `orca`.
@@ -159,8 +131,7 @@ export function installObjModeHost(pi: ExtensionAPI): void {
     readPanel: (ctx) => readPanel(pi, ctx),
     readPhase: async (ctx, key, id) =>
       phaseDetails(pi, await repository(pi, ctx.cwd), key, id),
-    listAgents: cachedAgents,
-    readTail,
+    replay: replayRecording,
     subscribeObjectives: (listener) => objectiveSignal.subscribe(listener),
     liveAgent,
     subscribeLive: subscribeLiveAgents,
@@ -204,8 +175,9 @@ export async function readPanel(
 }
 
 /**
- * The loaded objective's view, with its executor's agents (each naming the
- * file its transcript is in) and every agent its spend counts.
+ * The loaded objective's view, with its executor's agents and every agent
+ * its tokens count. A listing reads each recording's first and last record,
+ * and only when its size or mtime moved.
  */
 async function readObjective(
   pi: ExtensionAPI,
@@ -216,43 +188,9 @@ async function readObjective(
   const dir = shown.executor?.agents;
   return {
     view: shown,
-    agents:
-      dir === undefined
-        ? []
-        : cachedAgents(dir).map((agent) => ({
-            ...agent,
-            outputFile: agent.outputFile ?? path.join(dir, `${agent.id}.txt`),
-          })),
-    spent: shown.spend.flatMap((spend) => cachedAgents(spend)),
+    agents: dir === undefined ? [] : listRecordings(dir),
+    spent: shown.spend.flatMap((spend) => listRecordings(spend)),
   };
-}
-
-/**
- * The last `lines` lines of `file`, read from its end rather than whole: a
- * transcript grows for as long as its agent runs. A missing file is an
- * empty tail, not an error, because a sidecar can exist before its output.
- */
-export async function readTail(file: string, lines: number): Promise<string[]> {
-  let handle: fs.promises.FileHandle;
-  try {
-    handle = await fs.promises.open(file, "r");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  try {
-    const { size } = await handle.stat();
-    const length = Math.min(size, TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    await handle.read(buffer, 0, length, size - length);
-    const all = buffer.toString("utf8").split("\n");
-    if (all.at(-1) === "") all.pop();
-    // A read that started mid-file begins with a partial line.
-    if (length < size) all.shift();
-    return all.slice(-lines);
-  } finally {
-    await handle.close();
-  }
 }
 
 /**
@@ -262,8 +200,9 @@ export async function readTail(file: string, lines: number): Promise<string[]> {
  * is `/worktree switch`'s alone.
  * A live agent
  * live streams its transcript with pi's chat components as its child
- * writes, and falls back to the `.txt` tail once it is dismissed or
- * evicted, or for one that never was live. In a conventional checkout it
+ * writes; once it is dismissed or evicted, or for one that never was
+ * live, its recording is replayed through the same reducer and drawn the
+ * same way. In a conventional checkout it
  * sends `/worktree init` and leaves, so the verb's confirm is the offer to
  * convert. Keys that act turn into `/obj …` and `/orca …` lines sent
  * through the host, and the mode pops back to normal so the command's own
@@ -278,14 +217,18 @@ export function createObjMode(
   let selectedItem: string | undefined;
   let selectedAgent: string | undefined;
   let selectedRun: string | undefined;
-  let transcript: PanelView["transcript"];
+  /**
+   * The selected agent's recording, replayed: its view, or none when the
+   * recording could not be read. `stamp` is the listing it was read at.
+   */
+  let replayed:
+    | { agent: string; stamp: string; view: TranscriptView | undefined }
+    | undefined;
   let tailPending = false;
   /** Whether a publish-driven re-read of the panel is in flight. */
   let rereading = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
-  /** How many lines the last transcript frame could show. */
-  let tailLines = DEFAULT_TAIL_LINES;
   let request = 0;
   let unsubscribe: (() => void) | undefined;
   /** The transcript detail's live view, its subscription, and its lease. */
@@ -297,6 +240,11 @@ export function createObjMode(
         release: () => void;
       }
     | undefined;
+
+  const closeReplay = (): void => {
+    replayed?.view?.dispose();
+    replayed = undefined;
+  };
 
   const closeLive = (): void => {
     if (live === undefined) return;
@@ -317,7 +265,7 @@ export function createObjMode(
     selectedItem = undefined;
     selectedAgent = undefined;
     selectedRun = undefined;
-    transcript = undefined;
+    closeReplay();
     tailPending = false;
     rereading = false;
   };
@@ -342,8 +290,9 @@ export function createObjMode(
   const runs = () => listValues(panel);
   /** Whether the screen is the listing rather than an objective or a run. */
   const listing = () => panel !== undefined && panel.objective === undefined;
-  const agentFile = (agent: AgentMetadata): string | undefined =>
-    agent.outputFile;
+  /** What a replay was read at: a recording that grew or ended is read again. */
+  const stampOf = (agent: RecordingSummary): string =>
+    `${agent.status}:${agent.endedAt ?? ""}`;
   /** The streaming usage of every running agent the registry still holds. */
   const liveUsage = (): Record<string, TokenUsage> => {
     const host = getHost();
@@ -351,7 +300,9 @@ export function createObjMode(
     for (const agent of panel?.objective?.spent ?? []) {
       if (agent.status !== "running") continue;
       const live = host.liveAgent(agent.id);
-      if (live !== undefined) usage[agent.id] = live.transcript.usage;
+      // One that has reported nothing yet is unreported, not zero.
+      if (live?.transcript.usageReported)
+        usage[agent.id] = live.transcript.usage;
     }
     return usage;
   };
@@ -360,46 +311,67 @@ export function createObjMode(
     selectedItem,
     selectedAgent,
     selectedRun,
-    transcript,
     now: Date.now(),
     liveUsage: liveUsage(),
   });
 
   /**
-   * Reads the selected agent's tail while the transcript detail shows it.
-   * One read at a time: a result for an agent the cursor has left is dropped
-   * and the read is issued again for the one it is on.
+   * Replays the selected agent's recording while the transcript detail
+   * shows it. One read at a time: a result for an agent the cursor has left
+   * is dropped and the read is issued again for the one it is on. A replay
+   * is kept until the listing says its recording ended or changed status;
+   * one still running elsewhere is read again on every refresh.
    */
   const loadTail = (mode: ModeContext): void => {
     const agent = agents().find((entry) => entry.id === selectedAgent);
-    const file = agent === undefined ? undefined : agentFile(agent);
-    if (agent === undefined || file === undefined || !tailOpen) return;
-    // A live agent's transcript streams; its tail is not read.
+    if (agent === undefined || !tailOpen) return;
+    // A live agent's transcript streams; its recording is not read.
     if (live?.agent === agent.id) return;
+    const stamp = stampOf(agent);
+    if (
+      replayed?.agent === agent.id &&
+      replayed.stamp === stamp &&
+      agent.status !== "running"
+    )
+      return;
     if (tailPending) return;
     const { host, isCurrent } = guard();
     tailPending = true;
     host
-      .readTail(file, tailLines)
-      .then((lines) => {
+      .replay(agent.file)
+      .then((session) => {
         if (!isCurrent()) return;
         tailPending = false;
-        if (selectedAgent === agent.id) {
-          transcript = { agent: agent.id, lines };
-          mode.requestRender();
-        } else {
+        if (selectedAgent !== agent.id || !tailOpen) {
           loadTail(mode);
+          return;
         }
+        closeReplay();
+        replayed = {
+          agent: agent.id,
+          stamp,
+          view:
+            session === undefined
+              ? undefined
+              : host.createTranscriptView(session, {
+                  requestRender: () => mode.requestRender(),
+                }),
+        };
+        mode.requestRender();
+        // A refresh that arrived while this read was out was turned away:
+        // if the listing has moved on since, what was read is already old.
+        const current = agents().find((entry) => entry.id === agent.id);
+        if (current !== undefined && stampOf(current) !== stamp) loadTail(mode);
       })
       .catch(() => {
-        // An unreadable transcript is a blank screen, never a toast.
+        // An unreadable recording is a blank screen, never a toast.
         if (isCurrent()) tailPending = false;
       });
   };
 
   /**
    * Shows the selected agent live while the transcript detail is up and
-   * `core/subagents` still holds it, else its tail. The live view redraws
+   * `core/subagents` still holds it, else its recording replayed. The live view redraws
    * on the child's own events, with no workflow publish in between.
    */
   const syncTranscript = (mode: ModeContext): void => {
@@ -419,7 +391,7 @@ export function createObjMode(
       });
       const stop = host.subscribeLive(agent.sessionId, (changed) => {
         if (!changed.has(agent.id)) return;
-        // Dismissed or evicted: back to the tail on disk.
+        // Dismissed or evicted: back to the recording on disk.
         if (host.liveAgent(agent.id) === undefined) syncTranscript(mode);
         mode.requestRender();
       });
@@ -445,7 +417,7 @@ export function createObjMode(
     }
     if (!agents().some((agent) => agent.id === selectedAgent)) {
       selectedAgent = undefined;
-      transcript = undefined;
+      closeReplay();
       if (focus === "agents") focus = undefined;
       if (tailOpen) definition.screens.pop(mode);
     }
@@ -479,7 +451,7 @@ export function createObjMode(
           focus = undefined;
           selectedItem = undefined;
           selectedAgent = undefined;
-          transcript = undefined;
+          closeReplay();
         }
         settle(mode);
         if (listing()) {
@@ -516,7 +488,7 @@ export function createObjMode(
     unsubscribe = undefined;
     const { host, isCurrent } = guard();
     panel = undefined;
-    transcript = undefined;
+    closeReplay();
     tailPending = false;
     rereading = false;
     mode.requestRender();
@@ -571,7 +543,7 @@ export function createObjMode(
     focus = "agents";
     if (next !== selectedAgent) {
       selectedAgent = next;
-      transcript = undefined;
+      closeReplay();
       syncTranscript(mode);
     }
     mode.requestRender();
@@ -658,16 +630,16 @@ export function createObjMode(
       },
     };
   }
-  /** The selected agent's transcript tail, following the cursor. */
+  /** The selected agent's transcript, following the cursor. */
   const transcriptScreen = (): Screen => ({
     onEnter(mode) {
       tailOpen = true;
-      transcript = undefined;
+      closeReplay();
       syncTranscript(mode);
     },
     onExit() {
       tailOpen = false;
-      transcript = undefined;
+      closeReplay();
       closeLive();
     },
     handleInput(data, mode) {
@@ -676,17 +648,21 @@ export function createObjMode(
       else if (data === "r") load(mode);
     },
     render(width, height, theme) {
-      tailLines = Math.max(1, Math.floor(height));
       const drawn = view();
+      // Inside the section's borders and its one-column indent.
+      const inner = [
+        Math.max(1, Math.floor(width) - 3),
+        Math.max(1, Math.floor(height) - 2),
+      ] as const;
       if (live !== undefined) {
-        // Inside the section's borders and its one-column indent.
         drawn.live = {
           agent: live.agent,
-          lines: live.view.render(
-            Math.max(1, Math.floor(width) - 3),
-            Math.max(1, Math.floor(height) - 2),
-            theme,
-          ),
+          lines: live.view.render(...inner, theme),
+        };
+      } else if (replayed !== undefined) {
+        drawn.transcript = {
+          agent: replayed.agent,
+          lines: replayed.view?.render(...inner, theme) ?? [],
         };
       }
       return renderTranscript(panel, drawn, width, height, theme);

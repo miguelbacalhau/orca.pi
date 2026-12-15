@@ -1,39 +1,29 @@
-import type { TokenUsage } from "./transcript.ts";
-import type { AgentMetadata } from "./types.ts";
+import { type TokenUsage, tokensOf } from "./events.ts";
+import type { RecordingSummary } from "./recording.ts";
 
-/** Usage summed over sidecars: in total, and per agent definition by outcome. */
+/** Usage summed over recordings: in total, and per agent definition by outcome. */
 export interface UsageSummary {
   total: TokenUsage;
   byAgent: Record<
     string,
     { completed: TokenUsage; failedOrAborted: TokenUsage; attempts: number }
   >;
-  /** Sidecars without valid usage: older than usage accounting, or never settled. */
+  /** Recordings without usage: never settled, or the harness reported none. */
   unreported: number;
+  /** Recordings whose usage `total` sums; with none, `total` says nothing. */
+  reported: number;
 }
 
 export function emptyUsage(): TokenUsage {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
-/** `usage` when every field is a finite number ≥ 0; anything else is unreported. */
+/**
+ * `usage`'s four counts when each is a finite number ≥ 0; anything else is
+ * unreported. Any other field it carries is left behind.
+ */
 export function validUsage(usage: unknown): TokenUsage | undefined {
-  if (typeof usage !== "object" || usage === null) return undefined;
-  const { input, output, cacheRead, cacheWrite, cost } = usage as Record<
-    string,
-    unknown
-  >;
-  const counts = [input, output, cacheRead, cacheWrite, cost];
-  const valid = (value: unknown): value is number =>
-    typeof value === "number" && Number.isFinite(value) && value >= 0;
-  if (!counts.every(valid)) return undefined;
-  return {
-    input: input as number,
-    output: output as number,
-    cacheRead: cacheRead as number,
-    cacheWrite: cacheWrite as number,
-    cost: cost as number,
-  };
+  return tokensOf(usage);
 }
 
 export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
@@ -42,22 +32,26 @@ export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
     output: a.output + b.output,
     cacheRead: a.cacheRead + b.cacheRead,
     cacheWrite: a.cacheWrite + b.cacheWrite,
-    cost: a.cost + b.cost,
   };
 }
 
 /**
- * Sums every attempt's spend, grouped by the sidecar's `name` (the agent
- * definition) and split by outcome. A sidecar still `running`, or one whose
- * usage is missing or malformed, counts as an attempt and as unreported.
+ * Sums every session's tokens, grouped by the agent definition's name and
+ * split by outcome. Each recording counts once by id, whatever its outcome.
+ * One still `running`, or whose usage is missing or malformed, counts as an
+ * attempt and as unreported.
  */
-export function sumUsage(agents: readonly AgentMetadata[]): UsageSummary {
+export function sumUsage(agents: readonly RecordingSummary[]): UsageSummary {
   const summary: UsageSummary = {
     total: emptyUsage(),
     byAgent: {},
     unreported: 0,
+    reported: 0,
   };
+  const seen = new Set<string>();
   for (const agent of agents) {
+    if (seen.has(agent.id)) continue;
+    seen.add(agent.id);
     const group = summary.byAgent[agent.name] ?? {
       completed: emptyUsage(),
       failedOrAborted: emptyUsage(),
@@ -71,6 +65,7 @@ export function sumUsage(agents: readonly AgentMetadata[]): UsageSummary {
       summary.unreported++;
       continue;
     }
+    summary.reported++;
     summary.total = addUsage(summary.total, usage);
     if (agent.status === "completed")
       group.completed = addUsage(group.completed, usage);
@@ -88,14 +83,9 @@ export function formatCount(count: number): string {
 }
 
 /**
- * `↑12.3k ↓4.5k $0.12`: fresh input, output, and the cost when it is known
- * and not zero. Cache reads and writes are not input here: they are the
- * footer's own `R` and `W`.
+ * `↑12.3k ↓4.5k`: fresh input and output. Cache reads and writes are not
+ * input here: they are the footer's own `R` and `W`.
  */
 export function formatUsage(usage: TokenUsage): string {
-  const cost =
-    Number.isFinite(usage.cost) && usage.cost > 0
-      ? ` $${usage.cost.toFixed(2)}`
-      : "";
-  return `↑${formatCount(usage.input)} ↓${formatCount(usage.output)}${cost}`;
+  return `↑${formatCount(usage.input)} ↓${formatCount(usage.output)}`;
 }

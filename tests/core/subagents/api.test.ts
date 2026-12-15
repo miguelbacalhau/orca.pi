@@ -11,12 +11,12 @@ import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   formatCount,
   formatUsage,
+  type RecordingSummary,
   spawnAgent,
   sumUsage,
 } from "../../../src/core/subagents/api.ts";
 import type {
   AgentDefinition,
-  AgentMetadata,
   SpawnParent,
   StructuredSubagentHandle,
   StructuredSubagentResult,
@@ -32,8 +32,7 @@ vi.mock("../../../src/core/subagents/runner.ts", () => ({
     runnerCalls.push(config);
     return {
       id: "stub",
-      outputFile: "stub.txt",
-      metadataFile: "stub.json",
+      sessionFile: "stub.jsonl",
       // Never settles; no test awaits it.
       wait: () => new Promise<never>(() => {}),
       kill: () => {},
@@ -113,56 +112,77 @@ describe("spawnAgent schema forwarding", () => {
 });
 
 describe("sumUsage", () => {
-  const usage = (input: number, cost: number) => ({
+  const usage = (input: number) => ({
     input,
     output: 1,
     cacheRead: 0,
     cacheWrite: 0,
-    cost,
   });
   const sidecar = (
     name: string,
-    status: AgentMetadata["status"],
+    status: RecordingSummary["status"],
     spent?: unknown,
-  ): AgentMetadata => ({
+  ): RecordingSummary => ({
     id: `${name}-${status}-${Math.random()}`,
+    file: "/agents/x.jsonl",
     name,
     description: "",
-    pid: null,
+    harness: "pi",
     model: null,
     cwd: "/",
     status,
     startedAt: "2026-09-29T00:00:00.000Z",
-    ...(spent === undefined ? {} : { usage: spent as AgentMetadata["usage"] }),
+    ...(spent === undefined
+      ? {}
+      : { usage: spent as RecordingSummary["usage"] }),
   });
 
   it("groups by agent, splits by outcome, and counts missing or malformed usage as unreported", () => {
     const summary = sumUsage([
-      sidecar("orca-implement", "completed", usage(10, 0.5)),
-      sidecar("orca-implement", "failed", usage(4, 0.25)),
-      sidecar("orca-implement", "aborted", usage(1, 0)),
-      sidecar("orca-review", "completed", usage(2, 0.125)),
+      sidecar("orca-implement", "completed", usage(10)),
+      sidecar("orca-implement", "failed", usage(4)),
+      sidecar("orca-implement", "aborted", usage(1)),
+      // A stale field beside the counts is left behind, not summed.
+      sidecar("orca-review", "completed", { ...usage(2), cost: 0.125 }),
       sidecar("orca-review", "completed"),
-      sidecar("orca-review", "completed", { ...usage(1, 0), cost: -1 }),
+      sidecar("orca-review", "completed", { ...usage(1), output: -1 }),
       sidecar("orca-review", "completed", { input: "many" }),
-      sidecar("orca-plan", "running", usage(99, 9)),
+      sidecar("orca-plan", "running", usage(99)),
     ]);
     expect(summary.total).toEqual({
       input: 17,
       output: 4,
       cacheRead: 0,
       cacheWrite: 0,
-      cost: 0.875,
     });
     expect(summary.unreported).toBe(4);
+    expect(summary.reported).toBe(4);
     expect(summary.byAgent["orca-implement"]).toEqual({
-      completed: usage(10, 0.5),
-      failedOrAborted: { ...usage(5, 0.25), output: 2 },
+      completed: usage(10),
+      failedOrAborted: { ...usage(5), output: 2 },
       attempts: 3,
     });
     expect(summary.byAgent["orca-review"]?.attempts).toBe(4);
-    expect(summary.byAgent["orca-review"]?.completed).toEqual(usage(2, 0.125));
+    expect(summary.byAgent["orca-review"]?.completed).toEqual(usage(2));
     expect(summary.byAgent["orca-plan"]).toMatchObject({ attempts: 1 });
+  });
+
+  it("tells no usage from a reported zero, and takes whole counts only", () => {
+    const none = sumUsage([
+      sidecar("orca-review", "failed"),
+      sidecar("orca-review", "completed", { ...usage(1), input: 1.5 }),
+    ]);
+    const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    expect(none).toMatchObject({ reported: 0, unreported: 2, total: nothing });
+    const zero = sumUsage([sidecar("orca-review", "completed", nothing)]);
+    expect(zero).toMatchObject({ reported: 1, unreported: 0, total: nothing });
+  });
+
+  it("counts a recording once, however often it is listed", () => {
+    const once = sidecar("orca-implement", "failed", usage(7));
+    const summary = sumUsage([once, { ...once }, once]);
+    expect(summary.total).toEqual(usage(7));
+    expect(summary.byAgent["orca-implement"]?.attempts).toBe(1);
   });
 });
 
@@ -177,16 +197,17 @@ describe("usage formatting", () => {
     expect(formatCount(1_250_000)).toBe("1.3M");
   });
 
-  it("leaves cache reads and writes out of input, and an unknown or zero cost out", () => {
+  it("leaves cache reads and writes out of input, and never says a cost", () => {
     const usage = {
       input: 12_300,
       output: 4_500,
       cacheRead: 90_000,
       cacheWrite: 7_000,
-      cost: 0.123,
     };
-    expect(formatUsage(usage)).toBe("↑12.3k ↓4.5k $0.12");
-    expect(formatUsage({ ...usage, cost: 0 })).toBe("↑12.3k ↓4.5k");
-    expect(formatUsage({ ...usage, cost: Number.NaN })).toBe("↑12.3k ↓4.5k");
+    expect(formatUsage(usage)).toBe("↑12.3k ↓4.5k");
+    // A stale priced value from an older caller is not shown either.
+    expect(formatUsage({ ...usage, cost: 0.123 } as typeof usage)).toBe(
+      "↑12.3k ↓4.5k",
+    );
   });
 });

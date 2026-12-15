@@ -14,18 +14,29 @@ import {
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import { Check } from "typebox/value";
 import { plainText } from "../layout/api.ts";
-import type { LiveAgent } from "./live.ts";
 import type {
+  AssistantReply,
   NoticeEntry,
   ToolEntry,
   ToolResult,
+  Transcript,
   TranscriptEntry,
   UserEntry,
 } from "./transcript.ts";
 
 /**
- * A live agent's transcript drawn with pi's own chat components, so a pane
+ * What a view draws: a live agent, or a recording replayed into the same
+ * reducer. `cwd` is where the session's tools resolved their paths.
+ */
+export interface TranscriptSource {
+  readonly cwd: string;
+  readonly transcript: Transcript;
+}
+
+/**
+ * A session's transcript drawn with pi's own chat components, so a pane
  * reads like the chat: markdown replies, thinking, and tool calls with
  * their results. Components are made lazily, for the entries a frame
  * reaches, and each is brought up to date by replaying what moved in its
@@ -106,6 +117,8 @@ interface Slot {
   rows?: { width: number; epoch: number; count: number };
   /** A component re-laid itself out of band (an edit preview landed). */
   dirty: boolean;
+  /** A tool drawn with the generic renderer, pi's own having failed. */
+  generic?: boolean;
 }
 
 /** Top visible row: row `rowOffset` of the entry `entryId`. */
@@ -136,11 +149,11 @@ function isCollapsible(entry: UserEntry): boolean {
  * reply's frames cheap; the settled reply is drawn whole.
  */
 export function streamingTail(
-  message: AssistantMessage,
+  message: AssistantReply,
   chars: number,
-): AssistantMessage {
+): AssistantReply {
   let budget = chars;
-  const content: AssistantMessage["content"] = [];
+  const content: AssistantReply["content"] = [];
   for (let index = message.content.length - 1; index >= 0; index--) {
     const block = message.content[index];
     if (block === undefined) continue;
@@ -171,6 +184,32 @@ export function streamingTail(
   return budget > 0 ? message : { ...message, content };
 }
 
+/**
+ * A reply as pi's chat component takes it. The component draws the content
+ * and how the reply ended; the bookkeeping pi-ai's type also asks for is
+ * filled with nothing, since none of it is kept.
+ */
+function chatMessage(reply: AssistantReply): AssistantMessage {
+  return {
+    role: "assistant",
+    content: reply.content,
+    api: "",
+    provider: "",
+    model: reply.model ?? "",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: reply.stopReason ?? "stop",
+    ...(reply.error === undefined ? {} : { errorMessage: reply.error }),
+    timestamp: 0,
+  } as AssistantMessage;
+}
+
 /** A call the agent never finished, drawn as failed with what it had. */
 function interruptedResult(entry: ToolEntry): ToolResult {
   return {
@@ -186,7 +225,7 @@ function interruptedResult(entry: ToolEntry): ToolResult {
 }
 
 export function createTranscriptView(
-  agent: LiveAgent,
+  agent: TranscriptSource,
   options: TranscriptViewOptions,
 ): TranscriptView {
   const slots = new Map<number, Slot>();
@@ -204,13 +243,13 @@ export function createTranscriptView(
   let syncing = false;
 
   /** What a streaming reply is drawn from: enough text to overfill the pane. */
-  function drawn(message: AssistantMessage, streaming: boolean) {
-    if (!streaming) return message;
+  function drawn(message: AssistantReply, streaming: boolean) {
+    if (!streaming) return chatMessage(message);
     const chars = Math.max(
       STREAMING_MIN_CHARS,
       (lastWidth ?? 80) * Math.max(lastHeight, 1) * 2,
     );
-    return streamingTail(message, chars);
+    return chatMessage(streamingTail(message, chars));
   }
 
   const markdownTheme = () => getMarkdownTheme();
@@ -244,6 +283,66 @@ export function createTranscriptView(
     return new Text(text, 1, 0);
   }
 
+  /**
+   * Whether pi's own renderer for the tool cannot take the entry's
+   * arguments: a session of another harness can call a tool by the same
+   * name with arguments of another shape, and an oversized call's were
+   * replaced by a note. Arguments still streaming are not judged yet.
+   */
+  function misfit(entry: ToolEntry): boolean {
+    const definition = definitions[entry.name];
+    if (definition === undefined || !("parameters" in definition)) return false;
+    const { parameters } = definition;
+    if (!entry.argsComplete && entry.result === undefined) return false;
+    try {
+      return !Check(parameters, entry.args);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * A tool entry's slot. Pi's own renderer draws a tool it knows, unless
+   * `generic`: then the tool draws as one pi has no renderer for.
+   */
+  function toolSlot(entry: ToolEntry, generic: boolean): Slot {
+    let slot: Slot | undefined;
+    const component = new ToolExecutionComponent(
+      entry.name,
+      entry.callId,
+      entry.args,
+      { showImages: false },
+      generic ? undefined : definitions[entry.name],
+      uiFor(() => slot),
+      agent.cwd,
+    );
+    component.setExpanded(toolsExpanded);
+    if (entry.started) component.markExecutionStarted();
+    // Never setArgsComplete() here: for an edit it reads the file to
+    // preview the change, and the worktree may since have been edited
+    // or deleted. A settled result carries its own diff.
+    if (entry.interrupted !== undefined)
+      component.updateResult(interruptedResult(entry));
+    else if (entry.result !== undefined)
+      component.updateResult(entry.result, entry.partial);
+    slot = {
+      entry,
+      component,
+      rev: entry.rev,
+      dirty: false,
+      generic,
+      tool: {
+        args: entry.args,
+        argsComplete: entry.argsComplete,
+        started: entry.started,
+        result: entry.result,
+        partial: entry.partial,
+        interrupted: entry.interrupted,
+      },
+    };
+    return slot;
+  }
+
   /** A component for an entry the view has not drawn before. */
   function hydrate(entry: TranscriptEntry): Slot {
     syncing = true;
@@ -275,42 +374,13 @@ export function createTranscriptView(
           );
           return { entry, component, rev: entry.rev, dirty: false };
         }
-        case "tool": {
-          let slot: Slot | undefined;
-          const component = new ToolExecutionComponent(
-            entry.name,
-            entry.callId,
-            entry.args,
-            { showImages: false },
-            definitions[entry.name],
-            uiFor(() => slot),
-            agent.cwd,
-          );
-          component.setExpanded(toolsExpanded);
-          if (entry.started) component.markExecutionStarted();
-          // Never setArgsComplete() here: for an edit it reads the file to
-          // preview the change, and the worktree may since have been edited
-          // or deleted. A settled result carries its own diff.
-          if (entry.interrupted !== undefined)
-            component.updateResult(interruptedResult(entry));
-          else if (entry.result !== undefined)
-            component.updateResult(entry.result, entry.partial);
-          slot = {
-            entry,
-            component,
-            rev: entry.rev,
-            dirty: false,
-            tool: {
-              args: entry.args,
-              argsComplete: entry.argsComplete,
-              started: entry.started,
-              result: entry.result,
-              partial: entry.partial,
-              interrupted: entry.interrupted,
-            },
-          };
-          return slot;
-        }
+        case "tool":
+          try {
+            return toolSlot(entry, misfit(entry));
+          } catch {
+            // Pi's renderer could not take these arguments.
+            return toolSlot(entry, true);
+          }
       }
     } finally {
       syncing = false;
@@ -374,7 +444,19 @@ export function createTranscriptView(
           entry.streaming,
         );
       } else if (entry.kind === "tool" && slot.tool !== undefined) {
-        syncTool(entry, slot.component as ToolExecutionComponent, slot.tool);
+        if (!slot.generic && misfit(entry))
+          Object.assign(slot, toolSlot(entry, true));
+        else
+          try {
+            syncTool(
+              entry,
+              slot.component as ToolExecutionComponent,
+              slot.tool,
+            );
+          } catch (error) {
+            if (slot.generic) throw error;
+            Object.assign(slot, toolSlot(entry, true));
+          }
       } else if (entry.kind === "notice") {
         slot.component = noticeComponent(entry);
       } else if (entry.kind === "user") {
@@ -388,10 +470,25 @@ export function createTranscriptView(
     return slot;
   }
 
+  /** The slot's rows, from the generic renderer when pi's own throws. */
+  function draw(slot: Slot, width: number): readonly string[] {
+    try {
+      return slot.component.render(width);
+    } catch (error) {
+      const { entry } = slot;
+      if (entry.kind !== "tool" || slot.generic) throw error;
+      syncing = true;
+      try {
+        Object.assign(slot, toolSlot(entry, true));
+      } finally {
+        syncing = false;
+      }
+      return slot.component.render(width);
+    }
+  }
+
   function linesOf(slot: Slot, width: number): string[] {
-    const lines = slot.component
-      .render(width)
-      .map((line) => line.replace(OSC133, ""));
+    const lines = draw(slot, width).map((line) => line.replace(OSC133, ""));
     slot.rows = { width, epoch, count: lines.length };
     slot.dirty = false;
     return lines;

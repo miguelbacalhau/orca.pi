@@ -1,0 +1,645 @@
+import { Buffer } from "node:buffer";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SessionRecord } from "../../../src/core/subagents/events.ts";
+import {
+  createRecording as allocateRecording,
+  clipUtf8,
+  listRecordings,
+  RECORD_CAP,
+  type RecordingWriter,
+  readRecording,
+  recordingsSignature,
+  replayRecording,
+  subagentsDir,
+} from "../../../src/core/subagents/recording.ts";
+
+/** Suffixes the mocked randomBytes hands out, in order, before going random. */
+const seededSuffixes = vi.hoisted(() => [] as string[]);
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...actual,
+    randomBytes: (size: number) => {
+      const seeded = seededSuffixes.shift();
+      return seeded === undefined
+        ? actual.randomBytes(size)
+        : Buffer.from(seeded, "hex");
+    },
+  };
+});
+
+/**
+ * What the next `writeSync` calls do, in order: write at most that many
+ * bytes, or fail. Once empty, writes are whole again.
+ */
+const writes = vi.hoisted(() => ({ plan: [] as (number | Error)[] }));
+
+/** How many bytes each `readSync` asked for, while a test collects them. */
+const reads = vi.hoisted(() => ({ sizes: undefined as number[] | undefined }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readSync: ((...args: [number, Buffer, number, number, number]) => {
+      reads.sizes?.push(args[3]);
+      return actual.readSync(...args);
+    }) as typeof actual.readSync,
+    writeSync: ((fd: number, bytes: Buffer, offset: number, length: number) => {
+      const next = writes.plan.shift();
+      if (next === undefined)
+        return actual.writeSync(fd, bytes, offset, length);
+      if (next instanceof Error) throw next;
+      // A short write: only so many bytes go down, as on a nearly full disk.
+      return actual.writeSync(fd, bytes, offset, Math.min(length, next));
+    }) as typeof actual.writeSync,
+  };
+});
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-recording-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** Every writer a test allocated, so none leaves its descriptor open. */
+const writers: RecordingWriter[] = [];
+
+const createRecording: typeof allocateRecording = (...args) => {
+  const writer = allocateRecording(...args);
+  writers.push(writer);
+  return writer;
+};
+
+afterEach(() => {
+  writes.plan.length = 0;
+  // Ending is a no-op for one already ended, and closes the rest.
+  for (const writer of writers.splice(0)) {
+    try {
+      writer.end({ status: "aborted", exitCode: null });
+    } catch {}
+  }
+  seededSuffixes.length = 0;
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const start = {
+  harness: "pi",
+  model: "anthropic/claude-x",
+  agent: "My Agent",
+  description: "Does a thing",
+  cwd: "/some/project",
+};
+
+function records(file: string): SessionRecord[] {
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  expect(lines.pop()).toBe("");
+  return lines.map((line) => JSON.parse(line) as SessionRecord);
+}
+
+/** The byte length of each line of `file`, its LF included. */
+function lineBytes(file: string): number[] {
+  const lines = fs.readFileSync(file, "utf8").split("\n");
+  lines.pop();
+  return lines.map((line) => Buffer.byteLength(line, "utf8") + 1);
+}
+
+describe("createRecording", () => {
+  it("creates the file with its session.start before it returns, readable by owner only", () => {
+    const dir = path.join(makeTempDir(), "nested", "agents");
+    const now = new Date("2026-08-30T14:05:09.000Z");
+    const recording = createRecording(dir, start, () => now);
+
+    expect(recording.id).toMatch(/^20260830-140509-my-agent-[0-9a-f]{6}$/);
+    expect(recording.file).toBe(path.join(dir, `${recording.id}.jsonl`));
+    expect(fs.statSync(recording.file).mode & 0o777).toBe(0o600);
+    expect(records(recording.file)).toEqual([
+      {
+        seq: 0,
+        at: "2026-08-30T14:05:09.000Z",
+        type: "session.start",
+        id: recording.id,
+        ...start,
+      },
+    ]);
+  });
+
+  it("lists a recording read between its allocation and its first event as running", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, {
+      ...start,
+      workflow: { runId: "run-1", phase: "review" },
+    });
+    expect(listRecordings(dir)).toEqual([
+      {
+        id: recording.id,
+        file: recording.file,
+        name: "My Agent",
+        description: "Does a thing",
+        harness: "pi",
+        model: "anthropic/claude-x",
+        cwd: "/some/project",
+        status: "running",
+        startedAt: expect.any(String),
+        workflow: { runId: "run-1", phase: "review" },
+      },
+    ]);
+  });
+
+  it("numbers its lines, appends each whole, and writes nothing after the end", () => {
+    const recording = createRecording(makeTempDir(), start);
+    recording.write({
+      type: "session.input",
+      prompt: "go",
+      cwd: "/some/project",
+    });
+    recording.write({ type: "notice", level: "stderr", lines: ["hm"] });
+    recording.end({
+      status: "completed",
+      exitCode: 0,
+      tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+    });
+    recording.write({ type: "notice", level: "stderr", lines: ["late"] });
+    recording.end({ status: "failed", exitCode: 1 });
+
+    const all = records(recording.file);
+    expect(all.map((record) => [record.seq, record.type])).toEqual([
+      [0, "session.start"],
+      [1, "session.input"],
+      [2, "notice"],
+      [3, "session.end"],
+    ]);
+    expect(readRecording(recording.file)).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      endedAt: all[3]?.at,
+      usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+    });
+  });
+
+  it("draws another id when one is taken, and gives up after a bounded number", () => {
+    const dir = makeTempDir();
+    const now = () => new Date("2026-08-30T14:05:09.000Z");
+    seededSuffixes.push("aaaaaa");
+    const first = createRecording(dir, start, now);
+    seededSuffixes.push("aaaaaa", "bbbbbb");
+    const second = createRecording(dir, start, now);
+    expect(first.id.endsWith("aaaaaa")).toBe(true);
+    expect(second.id.endsWith("bbbbbb")).toBe(true);
+    // The loser of the race left the winner's file alone.
+    expect(records(first.file)).toHaveLength(1);
+
+    seededSuffixes.push(...Array.from({ length: 8 }, () => "aaaaaa"));
+    expect(() => createRecording(dir, start, now)).toThrow(
+      /could not allocate a free recording id/,
+    );
+  });
+
+  it("falls back to a generic name, and defaults to the project's .pi/subagents", () => {
+    const recording = createRecording(makeTempDir(), {
+      ...start,
+      agent: "!!!",
+    });
+    expect(recording.id).toMatch(/^\d{8}-\d{6}-agent-[0-9a-f]{6}$/);
+    expect(subagentsDir("/work")).toBe(path.join("/work", ".pi", "subagents"));
+  });
+});
+
+describe("short and failed writes", () => {
+  it("writes every record whole however short each write falls", () => {
+    const dir = makeTempDir();
+    // The header in three pieces, then an event and the end byte by byte.
+    writes.plan.push(1, 7);
+    const recording = createRecording(dir, start);
+    expect(records(recording.file)).toHaveLength(1);
+    expect(readRecording(recording.file)?.status).toBe("running");
+
+    writes.plan.push(...Array.from({ length: 40 }, () => 1));
+    recording.write({ type: "notice", level: "stderr", lines: ["olá — ✓ 🎉"] });
+    writes.plan.push(...Array.from({ length: 40 }, () => 1));
+    recording.end({ status: "completed", exitCode: 0 });
+    writes.plan.length = 0;
+
+    expect(records(recording.file)).toMatchObject([
+      { seq: 0, type: "session.start" },
+      { seq: 1, type: "notice", lines: ["olá — ✓ 🎉"] },
+      { seq: 2, type: "session.end", status: "completed" },
+    ]);
+    expect(readRecording(recording.file)?.status).toBe("completed");
+  });
+
+  it("leaves no file behind an allocation whose header could not be written", () => {
+    const dir = makeTempDir();
+    // Half the header goes down, then the disk is full.
+    writes.plan.push(10, new Error("ENOSPC: no space left on device"));
+    expect(() => allocateRecording(dir, start)).toThrow(/ENOSPC/);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    // A write that reports no progress is a failure, never a loop.
+    writes.plan.push(5, 0);
+    expect(() => allocateRecording(dir, start)).toThrow(/no progress/);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it("reports a write that stopped short, in an event and at settlement", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    writes.plan.push(12, new Error("ENOSPC: no space left on device"));
+    expect(() =>
+      recording.write({ type: "notice", level: "stderr", lines: ["lost"] }),
+    ).toThrow(/ENOSPC/);
+    // The torn line is all there is of it: the session still lists running.
+    expect(readRecording(recording.file)?.status).toBe("running");
+
+    writes.plan.push(12, 0);
+    expect(() => recording.end({ status: "completed", exitCode: 0 })).toThrow(
+      /no progress/,
+    );
+    expect(readRecording(recording.file)?.status).toBe("running");
+    // The descriptor was closed all the same: a later end writes nothing.
+    recording.end({ status: "failed", exitCode: 1 });
+    expect(readRecording(recording.file)?.status).toBe("running");
+  });
+
+  it("stores the four counts of whatever reports tokens, and nothing beside them", () => {
+    const recording = createRecording(makeTempDir(), start);
+    const priced = {
+      input: 1,
+      output: 2,
+      cacheRead: 3,
+      cacheWrite: 4,
+      totalTokens: 10,
+      cost: { total: 0.5 },
+    };
+    recording.write({
+      type: "message",
+      role: "assistant",
+      content: [],
+      tokens: priced,
+    });
+    recording.write({
+      type: "notice",
+      level: "info",
+      lines: [],
+      tokens: { ...priced, input: 0.5 },
+    });
+    recording.end({ status: "completed", exitCode: 0, tokens: priced });
+    const tokens = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+    const [, message, notice, end] = records(recording.file);
+    expect((message as { tokens?: unknown }).tokens).toEqual(tokens);
+    expect(notice).not.toHaveProperty("tokens");
+    expect((end as { tokens?: unknown }).tokens).toEqual(tokens);
+    expect(fs.readFileSync(recording.file, "utf8")).not.toMatch(
+      /cost|totalTokens/,
+    );
+  });
+});
+
+describe("bounded listing", () => {
+  it("clips a large multibyte error to the line a listing reads, whole in the notice before it", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    // Multibyte, and full of what JSON escapes to several bytes.
+    const error = 'falhou — ✓ 🎉 "quoted"\n\tação\u0001 '.repeat(4000);
+    expect(Buffer.byteLength(error, "utf8")).toBeGreaterThan(100_000);
+    recording.write({ type: "notice", level: "error", lines: [error] });
+    recording.end({ status: "failed", exitCode: 1, error });
+
+    const sizes = lineBytes(recording.file);
+    expect(sizes[0]).toBeLessThanOrEqual(RECORD_CAP);
+    expect(sizes.at(-1)).toBeLessThanOrEqual(RECORD_CAP);
+    const all = records(recording.file);
+    expect(all[1]).toMatchObject({ type: "notice", lines: [error] });
+
+    const [listed] = listRecordings(dir);
+    expect(listed).toMatchObject({ status: "failed", exitCode: 1 });
+    const clipped = listed?.error ?? "";
+    expect(clipped.length).toBeGreaterThan(0);
+    expect(clipped.endsWith("…")).toBe(true);
+    // Cut between characters: no replacement character, and a true prefix.
+    expect(clipped).not.toContain("�");
+    expect(error.startsWith(clipped.slice(0, -1))).toBe(true);
+  });
+
+  it("cuts by bytes without splitting a character", () => {
+    expect(clipUtf8("abc", 3)).toBe("abc");
+    expect(clipUtf8("a🎉b", 3)).toBe("a…");
+    expect(clipUtf8("a🎉b", 5)).toBe("a🎉…");
+    expect(clipUtf8("✓✓", 4)).toBe("✓…");
+    expect(clipUtf8("ação", 0)).toBe("…");
+  });
+
+  it("bounds a session.start whose fields are oversized", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, {
+      ...start,
+      agent: "n".repeat(300),
+      description: "é".repeat(20_000),
+    });
+    expect(lineBytes(recording.file)[0]).toBeLessThanOrEqual(RECORD_CAP);
+    expect(path.basename(recording.file).length).toBeLessThan(100);
+    const [listed] = listRecordings(dir);
+    expect(listed).toMatchObject({ id: recording.id, status: "running" });
+    expect(listed?.description.startsWith("ééé")).toBe(true);
+  });
+
+  it("ignores a torn last line: the session is not over", async () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    recording.write({ type: "session.input", prompt: "go", cwd: "/p" });
+    recording.write({
+      type: "message",
+      role: "assistant",
+      content: [{ type: "text", text: "so far" }],
+    });
+    // The writer died mid-line, even mid-character.
+    const torn = Buffer.from(
+      '{"seq":3,"at":"2026-08-30T14:05:10.000Z","type":"session.end","status":"completed","error":"✓',
+      "utf8",
+    );
+    fs.appendFileSync(recording.file, torn.subarray(0, torn.length - 1));
+
+    expect(readRecording(recording.file)).toMatchObject({
+      id: recording.id,
+      status: "running",
+    });
+    expect(readRecording(recording.file)?.endedAt).toBeUndefined();
+    const replayed = await replayRecording(recording.file);
+    expect(replayed?.summary.status).toBe("running");
+    expect(replayed?.transcript.entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+    ]);
+
+    // Torn far past what a listing reads, and still only the ends are read.
+    fs.appendFileSync(recording.file, "x".repeat(3 * RECORD_CAP));
+    expect(readRecording(recording.file)?.status).toBe("running");
+  });
+
+  it("lists a session that ended as replay reads it, whatever was torn onto its end", async () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    recording.write({ type: "session.input", prompt: "go", cwd: "/p" });
+    const tokens = { input: 4, output: 3, cacheRead: 2, cacheWrite: 1 };
+    recording.end({ status: "completed", exitCode: 0, tokens });
+    const whole = readRecording(recording.file);
+    expect(whole).toMatchObject({ status: "completed", usage: tokens });
+
+    // A fragment after the last record, mid-character, with no LF.
+    const torn = Buffer.from('{"seq":3,"type":"notice","lines":["✓', "utf8");
+    fs.appendFileSync(recording.file, torn.subarray(0, torn.length - 1));
+    const listed = readRecording(recording.file);
+    expect(listed).toEqual(whole);
+    const replayed = await replayRecording(recording.file);
+    expect(replayed?.summary).toEqual(listed);
+    expect(replayed?.transcript.usage).toEqual(tokens);
+  });
+
+  it("takes whole counts only for a session's tokens", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    recording.end({ status: "completed", exitCode: 0 });
+    const text = fs.readFileSync(recording.file, "utf8");
+    // A hand-made total no report could store: its schema wants integers.
+    fs.writeFileSync(
+      recording.file,
+      text.replace(
+        '"type":"session.end"',
+        '"type":"session.end","tokens":{"input":1.5,"output":1,"cacheRead":0,"cacheWrite":0}',
+      ),
+    );
+    expect(readRecording(recording.file)).toMatchObject({
+      status: "completed",
+    });
+    expect(readRecording(recording.file)?.usage).toBeUndefined();
+  });
+
+  it("reads a session as running while its last complete line is not session.end, however long", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    recording.write({
+      type: "tool.result",
+      callId: "c1",
+      name: "bash",
+      content: [{ type: "text", text: "o".repeat(3 * RECORD_CAP) }],
+      isError: false,
+    });
+    expect(readRecording(recording.file)?.status).toBe("running");
+    recording.end({ status: "aborted", exitCode: null, abortReason: "owner" });
+    expect(readRecording(recording.file)).toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+      exitCode: null,
+    });
+    expect(readRecording(recording.file)?.usage).toBeUndefined();
+  });
+
+  it("reads only the first and last record of a long recording", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    for (let i = 0; i < 200; i++)
+      recording.write({
+        type: "tool.result",
+        callId: `c${i}`,
+        name: "read",
+        content: [{ type: "text", text: "r".repeat(8192) }],
+        isError: false,
+      });
+    recording.end({ status: "completed", exitCode: 0 });
+    const size = fs.statSync(recording.file).size;
+    expect(size).toBeGreaterThan(1024 * 1024);
+
+    reads.sizes = [];
+    try {
+      expect(readRecording(recording.file)?.status).toBe("completed");
+      // The head, and a tail window two records deep.
+      expect(reads.sizes).toEqual([RECORD_CAP, 2 * RECORD_CAP + 1]);
+      // Unchanged since: not read at all.
+      reads.sizes = [];
+      expect(readRecording(recording.file)?.status).toBe("completed");
+      expect(reads.sizes).toEqual([]);
+    } finally {
+      reads.sizes = undefined;
+    }
+  });
+
+  it("lists newest first and skips what is not a recording", () => {
+    const dir = makeTempDir();
+    const older = createRecording(
+      dir,
+      start,
+      () => new Date("2026-08-30T14:05:09.000Z"),
+    );
+    const newer = createRecording(
+      dir,
+      start,
+      () => new Date("2026-08-30T15:00:00.000Z"),
+    );
+    fs.writeFileSync(path.join(dir, "garbage.jsonl"), "{not json\n");
+    fs.writeFileSync(path.join(dir, "empty.jsonl"), "");
+    fs.writeFileSync(path.join(dir, "headless.jsonl"), '{"type":"notice"}\n');
+    fs.writeFileSync(path.join(dir, "old.json"), '{"id":"old","usage":{}}');
+    fs.writeFileSync(path.join(dir, "old.txt"), "an old trace\n");
+
+    expect(listRecordings(dir).map((agent) => agent.id)).toEqual([
+      newer.id,
+      older.id,
+    ]);
+    expect(listRecordings(path.join(dir, "missing"))).toEqual([]);
+    expect(readRecording(path.join(dir, "missing.jsonl"))).toBeUndefined();
+  });
+});
+
+describe("refresh", () => {
+  it("reads a recording again only when its size or mtime moved", () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    fs.utimesSync(recording.file, 1_000, 1_000);
+    const before = readRecording(recording.file);
+
+    // Same size, same mtime: the cached ends stand, whatever the bytes say.
+    const text = fs.readFileSync(recording.file, "utf8");
+    fs.writeFileSync(recording.file, text.replace("My Agent", "Ur Agent"));
+    fs.utimesSync(recording.file, 1_000, 1_000);
+    expect(readRecording(recording.file)).toBe(before);
+
+    recording.end({ status: "completed", exitCode: 0 });
+    expect(readRecording(recording.file)).toMatchObject({
+      name: "Ur Agent",
+      status: "completed",
+    });
+  });
+
+  it("signs the recordings a directory holds, and each unended one's size and mtime", () => {
+    const dir = makeTempDir();
+    expect(recordingsSignature(dir)).toEqual([]);
+    const recording = createRecording(dir, start);
+    const fresh = JSON.stringify(recordingsSignature(dir));
+    expect(fresh).toContain(path.basename(recording.file));
+
+    recording.write({ type: "notice", level: "stderr", lines: ["grew"] });
+    const grown = JSON.stringify(recordingsSignature(dir));
+    expect(grown).not.toBe(fresh);
+
+    recording.end({ status: "completed", exitCode: 0 });
+    const ended = JSON.stringify(recordingsSignature(dir));
+    expect(ended).not.toBe(grown);
+    // Ended: named and no more, so nothing about it can move again.
+    expect(JSON.parse(ended)).toEqual([path.basename(recording.file)]);
+
+    createRecording(dir, start);
+    expect(recordingsSignature(dir)).toHaveLength(2);
+  });
+});
+
+describe("replayRecording", () => {
+  it("replays a settled session through the reducer, ended with its recorded totals", async () => {
+    const recording = createRecording(makeTempDir(), start);
+    recording.write({ type: "session.input", prompt: "go", cwd: "/p" });
+    recording.write({
+      type: "message",
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "hm" },
+        {
+          type: "toolCall",
+          id: "c1",
+          name: "bash",
+          arguments: { command: "ls" },
+        },
+        {
+          type: "toolCall",
+          id: "c2",
+          name: "bash",
+          arguments: { command: "x" },
+        },
+      ],
+      stopReason: "toolUse",
+      tokens: { input: 5, output: 5, cacheRead: 0, cacheWrite: 0 },
+    });
+    recording.write({
+      type: "tool.result",
+      callId: "c1",
+      name: "bash",
+      content: [{ type: "text", text: "a.ts\n" }],
+      isError: false,
+    });
+    recording.write({ type: "notice", level: "error", lines: ["exit 143"] });
+    recording.end({
+      status: "failed",
+      exitCode: 143,
+      error: "exit 143",
+      tokens: { input: 50, output: 6, cacheRead: 1, cacheWrite: 2 },
+    });
+
+    const replayed = await replayRecording(recording.file);
+    expect(replayed?.summary).toEqual(readRecording(recording.file));
+    expect(replayed?.cwd).toBe("/some/project");
+    const entries = replayed?.transcript.entries ?? [];
+    expect(entries.map((entry) => entry.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "tool",
+      "notice",
+    ]);
+    expect(entries[2]).toMatchObject({
+      callId: "c1",
+      argsComplete: true,
+      partial: false,
+      result: { content: [{ type: "text", text: "a.ts\n" }], isError: false },
+    });
+    // The call that never got its result ends interrupted, as it did live.
+    expect(entries[3]).toMatchObject({
+      callId: "c2",
+      interrupted: "agent exited",
+    });
+    // The error is the recorded notice, said once.
+    expect(entries[4]).toMatchObject({ level: "error", text: "exit 143" });
+    expect(replayed?.transcript.usage).toEqual({
+      input: 50,
+      output: 6,
+      cacheRead: 1,
+      cacheWrite: 2,
+    });
+  });
+
+  it("survives lines that are not records, and files that are not recordings", async () => {
+    const dir = makeTempDir();
+    const recording = createRecording(dir, start);
+    fs.appendFileSync(
+      recording.file,
+      [
+        "not json",
+        '{"type":"message","role":"assistant","content":"nope"}',
+        '{"type":"message","role":"system","content":[]}',
+        '{"type":"tool.result","content":[]}',
+        '{"type":"notice","level":"loud","lines":["x"]}',
+        '{"type":"notice","level":"stderr","lines":[1,"kept"]}',
+        '{"type":"session.input"}',
+        "[1,2,3]",
+        "",
+      ].join("\n"),
+    );
+    const replayed = await replayRecording(recording.file);
+    expect(replayed?.transcript.entries).toMatchObject([
+      { kind: "assistant", message: { content: [] } },
+      { kind: "notice", text: "kept" },
+    ]);
+
+    fs.writeFileSync(path.join(dir, "other.jsonl"), '{"type":"log"}\n');
+    expect(
+      await replayRecording(path.join(dir, "other.jsonl")),
+    ).toBeUndefined();
+    expect(
+      await replayRecording(path.join(dir, "missing.jsonl")),
+    ).toBeUndefined();
+  });
+});

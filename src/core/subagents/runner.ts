@@ -6,11 +6,11 @@
  * `ProcessHost` bound to the target worktree. It settles exactly once, after
  * the adapter returned and every process the host started is gone.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
 import { currentExecutionScope } from "../execution/api.ts";
-import { createTranscriber } from "./events.ts";
+import type { HarnessEvent, SessionInput, TokenUsage } from "./events.ts";
+import { isPersisted, tokensOf } from "./events.ts";
 import {
   createProcessHost,
   type HostSystem,
@@ -22,7 +22,6 @@ import {
 import { DEFAULT_HARNESS, harnessAdapter } from "./harness/registry.ts";
 import type {
   HarnessAdapter,
-  HarnessEvent,
   HarnessOutcome,
   HarnessRequest,
 } from "./harness/types.ts";
@@ -32,13 +31,17 @@ import {
   settleLiveAgent,
   touchLiveAgent,
 } from "./live.ts";
+import {
+  createRecording,
+  type RecordedEvent,
+  subagentsDir,
+} from "./recording.ts";
 import { currentSpawnScope } from "./scope.ts";
-import { createAgentPaths, subagentsDir, writeMetadata } from "./store.ts";
 import { checkStructuredOutput } from "./structured.ts";
 import { createTranscript } from "./transcript.ts";
 import type {
   AgentDefinition,
-  AgentMetadata,
+  SpawnAttribution,
   SpawnOptions,
   SpawnScope,
   StructuredSubagentHandle,
@@ -57,7 +60,7 @@ export type {
 export interface RunSubagentConfig {
   definition: AgentDefinition;
   opts: SpawnOptions;
-  /** The spawning session's ctx.cwd — anchors .pi/subagents regardless of opts.cwd. */
+  /** The spawning session's ctx.cwd — anchors the recording regardless of opts.cwd. */
   parentCwd: string;
   /** Parent session model as "provider/id", when it has one. */
   parentModel?: string;
@@ -84,9 +87,10 @@ export interface RunnerDeps {
 type SettledResult = SubagentResult & { value?: unknown };
 
 /**
- * Launches a child pi process for `definition`, teeing its transcribed output
- * into `<parentCwd>/.pi/subagents/<id>.txt` and maintaining the `<id>.json`
- * sidecar alongside it.
+ * Launches a child for `definition` on its harness, recording the session's
+ * normalized events in `<parentCwd>/.pi/subagents/<id>.jsonl` (or under
+ * `opts.storageRoot`). The recording exists, with its `session.start`, before
+ * this returns.
  *
  * The returned handle's `wait()` never rejects: a child that fails to spawn, a
  * non-zero exit, and an abort all resolve as results. `spawn` is injectable so
@@ -142,12 +146,27 @@ export function runSubagent(
   if (execution && !system.gated)
     throw new Error("owned subagents require POSIX");
 
-  // The store owns ids and file naming end to end; outputFile is already
-  // reserved (empty) by this call, so it is only ever appended to from here on.
-  const { id, outputFile, metadataFile } = createAgentPaths(
+  const workflow: SpawnAttribution | undefined =
+    scope === undefined
+      ? undefined
+      : { runId: scope.runId, phase: scope.phase };
+
+  // The recording owns ids and file naming end to end. The file exists and
+  // holds its `session.start` once this returns, before anything can
+  // reference it.
+  const recording = createRecording(
     opts.storageRoot ?? subagentsDir(parentCwd),
-    definition.name,
+    {
+      harness,
+      ...(model === undefined ? {} : { model }),
+      ...(thinking === undefined ? {} : { thinking }),
+      agent: definition.name,
+      description: definition.description,
+      cwd: childCwd,
+      ...(workflow === undefined ? {} : { workflow }),
+    },
   );
+  const { id, file: sessionFile } = recording;
 
   // A recording that cannot be written must not take the run down with it:
   // the first failure is noted on the live transcript and the run goes on to
@@ -166,12 +185,8 @@ export function runSubagent(
     }
   }
 
-  function appendLines(lines: string[]): void {
-    if (lines.length === 0) return;
-    record(() =>
-      fs.appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8"),
-    );
-  }
+  const persist = (event: RecordedEvent): void =>
+    record(() => recording.write(event));
 
   let resolveWait: ((result: SettledResult) => void) | undefined;
   const waitPromise = new Promise<SettledResult>((resolve) => {
@@ -184,30 +199,16 @@ export function runSubagent(
   const wait = (): Promise<StructuredSubagentResult<unknown>> =>
     waitPromise as Promise<StructuredSubagentResult<unknown>>;
 
-  const meta: AgentMetadata = {
-    id,
-    name: definition.name,
-    description: definition.description,
-    pid: null,
-    model: model ?? null,
-    cwd: childCwd,
-    status: "running",
-    startedAt: new Date().toISOString(),
-    ...(scope === undefined
-      ? {}
-      : { workflow: { runId: scope.runId, phase: scope.phase } }),
-  };
-
   // The live view of this run, registered before anything launches.
   const live = createTranscript({ id });
   const liveAgent: LiveAgent = {
     id,
-    name: meta.name,
-    description: meta.description,
+    name: definition.name,
+    description: definition.description,
     sessionId: config.sessionId ?? "",
-    model: meta.model,
+    model: model ?? null,
     cwd: childCwd,
-    ...(meta.workflow === undefined ? {} : { workflow: meta.workflow }),
+    ...(workflow === undefined ? {} : { workflow }),
     ...(opts.reportsFailure ? { reportsFailure: true } : {}),
     status: "running",
     startedAt: Date.now(),
@@ -217,19 +218,18 @@ export function runSubagent(
   let settled = false;
   let killRequested = false;
 
-  // Each stream event feeds both the `.txt` trace and the live transcript.
-  const transcriber = createTranscriber();
+  // Each event feeds the live transcript, and the recording when it is
+  // one a recording keeps: deltas and partial results are live only.
   function emit(event: HarnessEvent): void {
     if (settled) return;
-    if (event.type === "stream") {
-      appendLines(transcriber.event(event.event));
-      if (live.apply(event.event)) touchLiveAgent(id);
+    if (
+      event.type === "notice" &&
+      event.lines.length === 0 &&
+      event.tokens === undefined
+    )
       return;
-    }
-    if (event.lines.length === 0) return;
-    appendLines(event.lines.map((line) => `[${event.level}] ${line}`));
-    live.notice(event.level, event.lines);
-    touchLiveAgent(id);
+    if (isPersisted(event)) persist(event);
+    if (live.apply(event)) touchLiveAgent(id);
   }
 
   // The last stderr lines: all a harness that died without a reply said.
@@ -239,11 +239,6 @@ export function runSubagent(
     cwd: childCwd,
     system,
     check: () => execution?.assertOpen(),
-    onSpawn: (pid) => {
-      if (settled || pid === undefined || meta.pid !== null) return;
-      meta.pid = pid;
-      record(() => writeMetadata(metadataFile, meta));
-    },
     onStderr: (lines) => {
       stderrTail.push(...lines);
       stderrTail.splice(0, stderrTail.length - STDERR_TAIL_LINES);
@@ -253,13 +248,14 @@ export function runSubagent(
       emit({ type: "notice", level: "error", lines: [message] }),
   });
 
-  /** The one terminal transition: the sidecar, the live agent and the result agree. */
+  /** The one terminal transition: the recording, the live agent and the result agree. */
   function settle(
     status: SubagentResult["status"],
     output: string,
     exitCode: number | null,
     errorMessage?: string,
     validated?: { value: unknown },
+    totals?: TokenUsage,
   ): void {
     if (settled) return;
     settled = true;
@@ -267,15 +263,30 @@ export function runSubagent(
     // reader tell a cancellation from a failure without guessing.
     const reason =
       status === "aborted" ? { abortReason: "owner" as const } : {};
-    // The live transcript is the one that counts usage, on every outcome.
-    const usage = live.transcript.usage;
+    // The harness's own final totals win; without them the live transcript
+    // counted what the stream reported, on every outcome. A run that
+    // reported nothing stays unreported rather than reading as zero.
+    // Only the four counts of them: a harness's usage object may carry more.
+    const usage =
+      tokensOf(totals) ??
+      (live.transcript.usageReported ? live.transcript.usage : undefined);
+    const tokens = usage === undefined ? {} : { tokens: usage };
+    // The whole error goes in a notice: `session.end` is clipped to fit the
+    // line a listing reads.
+    // A reply or a tool cut short is recorded as far as it got, so a replay
+    // shows what the live transcript shows.
+    try {
+      for (const event of live.unfinished()) persist(event);
+    } catch {}
+    if (errorMessage !== undefined)
+      persist({ type: "notice", level: "error", lines: [errorMessage] });
     record(() =>
-      writeMetadata(metadataFile, {
-        ...meta,
+      recording.end({
         status,
+        exitCode,
         ...reason,
-        endedAt: new Date().toISOString(),
-        usage,
+        ...tokens,
+        ...(errorMessage === undefined ? {} : { error: errorMessage }),
       }),
     );
     // Whatever else fails, the live agent ends and the waiter gets its result.
@@ -283,6 +294,7 @@ export function runSubagent(
       live.finalize({
         status,
         ...(errorMessage !== undefined ? { errorMessage } : {}),
+        ...tokens,
       });
     } catch {}
     try {
@@ -294,7 +306,7 @@ export function runSubagent(
       exitCode,
       ...(errorMessage !== undefined ? { errorMessage } : {}),
       ...reason,
-      usage,
+      ...(usage === undefined ? {} : { usage }),
       ...(validated ?? {}),
     });
   }
@@ -308,16 +320,19 @@ export function runSubagent(
     const output = outcome?.output ?? "";
     const exitCode = outcome ? outcome.exitCode : host.exitCode;
     const verdict = judge(outcome, thrown, stopFailure);
-    if (verdict.trace && verdict.error !== undefined)
-      appendLines([`[error] ${verdict.error}`]);
-    settle(verdict.status, output, exitCode, verdict.error, verdict.validated);
+    settle(
+      verdict.status,
+      output,
+      exitCode,
+      verdict.error,
+      verdict.validated,
+      outcome?.tokens,
+    );
   }
 
   interface Verdict {
     status: SubagentResult["status"];
     error?: string;
-    /** The error is the runner's own, so the trace has not seen it yet. */
-    trace?: boolean;
     validated?: { value: unknown };
   }
 
@@ -328,13 +343,12 @@ export function runSubagent(
   ): Verdict {
     // A process beyond reach, or a group that would not go, is the truth
     // about the run whatever else happened to it.
-    if (host.lost !== undefined)
-      return { status: "failed", error: host.lost, trace: true };
+    if (host.lost !== undefined) return { status: "failed", error: host.lost };
     if (stopFailure !== undefined)
-      return { status: "failed", error: errorText(stopFailure), trace: true };
+      return { status: "failed", error: errorText(stopFailure) };
     if (killRequested) return { status: "aborted" };
     if (outcome === undefined)
-      return { status: "failed", error: errorText(thrown), trace: true };
+      return { status: "failed", error: errorText(thrown) };
     // A clean exit whose final reply errored is a failure first.
     if (outcome.error !== undefined)
       return { status: "failed", error: outcome.error };
@@ -423,10 +437,23 @@ export function runSubagent(
     host.stop();
   }
 
-  const handle = { id, outputFile, metadataFile, wait, kill };
+  const input: SessionInput = {
+    type: "session.input",
+    prompt: request.prompt,
+    ...(request.systemPrompt.trim() === ""
+      ? {}
+      : { instructions: request.systemPrompt }),
+    ...(outputSchema === undefined ? {} : { schema: outputSchema }),
+    cwd: childCwd,
+    ...(tools === undefined ? {} : { tools }),
+  };
+
+  const handle = { id, sessionFile, wait, kill };
   try {
     execution?.registerChild({ kill, drain: () => finished });
-    writeMetadata(metadataFile, meta);
+    // The prompt opens the transcript, live and on replay alike.
+    persist(input);
+    live.apply(input);
     addLiveAgent(liveAgent);
     scope?.onSpawn(handle, definition);
     execution?.assertOpen();

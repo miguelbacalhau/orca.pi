@@ -7,7 +7,7 @@
  * inside that function, so a spawn made deep inside a fan-out helper is still
  * attributed to the scope that was active when the helper was called. The
  * runner reads the store at spawn time: when a scope is present it stamps
- * `workflow: { runId, phase }` onto the sidecar it already writes and hands the
+ * `workflow: { runId, phase }` onto the recording it already writes and hands the
  * new handle to `scope.onSpawn`. Outside a scope nothing changes.
  */
 import { AsyncLocalStorage } from "node:async_hooks";

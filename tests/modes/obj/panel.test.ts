@@ -68,7 +68,7 @@ const drawTranscript = (
     themeWithSpies().theme,
   ).join("\n");
 
-it("waits for the tail, says when it is empty, and wraps it to the screen", () => {
+it("waits for the replay, says when it is empty, and draws its rows as given", () => {
   const view: Partial<PanelView> = {
     focus: "agents",
     selectedAgent: "20260901-100000-implement-abc123",
@@ -82,23 +82,21 @@ it("waits for the tail, says when it is empty, and wraps it to the screen", () =
   expect(
     drawTranscript({ ...view, transcript: { agent: agentId, lines: [] } }),
   ).toContain("(empty)");
-  const long = "word ".repeat(40).trim();
+  // The rows come drawn to fit from the transcript view.
   const lines = renderTranscript(
     panel(),
     {
       ...overview,
       ...view,
-      transcript: { agent: agentId, lines: [long, "", "end"] },
+      transcript: { agent: agentId, lines: ["a reply", "", "end"] },
     },
     60,
     HEIGHT,
     themeWithSpies().theme,
   );
   expect(lines).toHaveLength(HEIGHT);
-  expect(lines.filter((line) => line.includes("word")).length).toBeGreaterThan(
-    3,
-  );
-  expect(lines[lines.findIndex((line) => line.includes("end"))]).toBeDefined();
+  expect(lines.some((line) => line.includes("a reply"))).toBe(true);
+  expect(lines.some((line) => line.includes("end"))).toBe(true);
   for (const line of lines) expect(visibleWidth(line)).toBe(60);
   // Without a selected agent the screen says so; without a run it loads.
   expect(drawTranscript({})).toContain("(no agent selected)");
@@ -162,7 +160,7 @@ describe("objective screens", () => {
       "Two files  ·  active",
       "branch feature/two-files  ·  base main (aaaaaaa)",
       "worktree /r/orca-two-files",
-      "spend ",
+      "tokens ",
       "deliverable verified",
       "executor loop running",
       "┌ Phases",
@@ -214,7 +212,7 @@ describe("objective screens", () => {
     expect(interrupted).toContain(
       "deliverable unverified — P2 (bbbbbbbbbbbb) committed anyway",
     );
-    // A sidecar that says running is stale once nobody runs the executor.
+    // A recording that says running is stale once nobody runs the executor.
     expect(interrupted).toContain("stale");
     const fresh = draw(
       {},

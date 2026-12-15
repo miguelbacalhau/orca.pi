@@ -169,7 +169,8 @@ export type JournalEvent =
       id: string;
       phase: string;
       name: string;
-      outputFile: string;
+      /** The agent's JSONL recording. */
+      sessionFile: string;
     }
   | { type: "gate"; at: string; name: string; ok: boolean; detail?: string }
   | { type: "log"; at: string; phase?: string; message: string }

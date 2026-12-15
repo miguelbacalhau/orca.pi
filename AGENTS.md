@@ -161,9 +161,9 @@ objective and are named `obj_*`. Where things live:
   editor factory the substrate found in the slot, the git and obj mode hosts, and
   `core/subagents`'s live agents. None of them holds a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
-  stays the `.txt`/`.json` pair; the pick queue holds only questions still waiting for an answer,
-  and a session that ends declines them; a mode host holds the current instance's `pi`, which
-  each `session_start` replaces.
+  stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
+  for an answer, and a session that ends declines them; a mode host holds the current instance's
+  `pi`, which each `session_start` replaces.
 - Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
   directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
   there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,

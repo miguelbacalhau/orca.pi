@@ -127,7 +127,10 @@ export function statusGlyph(agent: LiveAgent, now: number): string {
   }
 }
 
-/** A pane's title: status, name, label, model, elapsed time, and spend. */
+/**
+ * A pane's title: status, name, label, model, elapsed time, and tokens,
+ * once the agent has reported any: nothing reported is not zero.
+ */
 export function paneTitle(
   agent: LiveAgent,
   now: number,
@@ -139,7 +142,9 @@ export function paneTitle(
     agentLabel(agent),
     ...(model === undefined ? [] : [model]),
     elapsed((agent.endedAt ?? now) - agent.startedAt),
-    formatUsage(agent.transcript.usage),
+    ...(agent.transcript.usageReported
+      ? [formatUsage(agent.transcript.usage)]
+      : []),
     ...(following ? [] : ["scrolled"]),
   ].join(" · ");
 }

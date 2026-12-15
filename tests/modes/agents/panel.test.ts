@@ -90,12 +90,29 @@ describe("labels and titles", () => {
       startedAt: 0,
     });
     expect(paneTitle(agent, 252_000, true)).toMatch(
-      /^. implement · W3 · scripted · 4m12s · ↑1\.0k ↓500 \$0\.01$/,
+      /^. implement · W3 · scripted · 4m12s · ↑1\.0k ↓500$/,
     );
     const done = { ...agent, status: "completed" as const, endedAt: 9_000 };
     expect(paneTitle(done, 252_000, false)).toBe(
-      "✓ implement · W3 · scripted · 9s · ↑1.0k ↓500 $0.01 · scrolled",
+      "✓ implement · W3 · scripted · 9s · ↑1.0k ↓500 · scrolled",
     );
+    // Nothing reported yet is not zero tokens; a reported zero is.
+    const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const quiet = { ...done.transcript, usage: nothing };
+    expect(
+      paneTitle(
+        { ...done, transcript: { ...quiet, usageReported: false } },
+        0,
+        true,
+      ),
+    ).toBe("✓ implement · W3 · scripted · 9s");
+    expect(
+      paneTitle(
+        { ...done, transcript: { ...quiet, usageReported: true } },
+        0,
+        true,
+      ),
+    ).toBe("✓ implement · W3 · scripted · 9s · ↑0 ↓0");
     expect(paneTitle({ ...agent, status: "aborted" }, 0, true)).toMatch(/^■/);
     expect(paneTitle({ ...agent, status: "failed" }, 0, true)).toMatch(/^✕/);
   });

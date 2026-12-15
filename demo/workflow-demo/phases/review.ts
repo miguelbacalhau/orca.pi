@@ -10,7 +10,7 @@ const CONCURRENCY = 2;
  * One schema'd child per file, a few at a time. `spawnAgent` is the plain
  * core API: the runner's spawn scope is what attributes each child to this
  * run and phase (see the `agent` lines in the journal and the `workflow`
- * field in each child's sidecar), and what `kill()` uses to take them down.
+ * field in each child's recording), and what `kill()` uses to take them down.
  * A child that fails or answers in the wrong shape contributes no findings
  * and is logged; it never fails the phase.
  */

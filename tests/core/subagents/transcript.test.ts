@@ -1,31 +1,18 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createJsonlReader } from "../../../src/core/subagents/events.ts";
 import {
   ARGS_CAP,
   capArgs,
   capDetails,
   capResult,
-  createTranscript,
   NOTICE_LINES,
   TEXT_CAP,
   TRANSCRIPT_BUDGET,
   type TranscriptEntry,
 } from "../../../src/core/subagents/transcript.ts";
-
-/** Recorded by `fixtures/record.ts` from real `pi --mode json` runs. */
-function fixture(name: string): Record<string, unknown>[] {
-  const text = fs.readFileSync(
-    path.join(import.meta.dirname, "fixtures", `${name}.jsonl`),
-    "utf8",
-  );
-  const reader = createJsonlReader();
-  return [...reader.feed(text), ...reader.flush()] as Record<string, unknown>[];
-}
+import { fixture, piReducer } from "./fixtures/pi.ts";
 
 function reduce(events: unknown[]) {
-  const reducer = createTranscript({ id: "agent-1" });
+  const reducer = piReducer();
   for (const event of events) reducer.apply(event);
   return reducer;
 }
@@ -113,7 +100,7 @@ describe("transcript reduction of a recorded run", () => {
   });
 
   it("streams text and thinking deltas into the open message", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const firstText = indexOf(events, update("text_delta"));
     for (const event of events.slice(0, firstText + 1)) reducer.apply(event);
     const [open] = assistants(reducer.transcript.entries);
@@ -132,7 +119,7 @@ describe("transcript reduction of a recorded run", () => {
   });
 
   it("re-derives streaming tool-call arguments on every delta", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const editStart = indexOf(
       events,
       (e) =>
@@ -163,7 +150,7 @@ describe("transcript reduction of a recorded run", () => {
   });
 
   it("marks a tool started, then partial, then settled", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const start = indexOf(
       events,
       (e) => e.type === "tool_execution_start" && e.toolName === "bash",
@@ -190,18 +177,12 @@ describe("transcript reduction of a recorded run", () => {
     expect(tool(reducer.transcript.entries, "bash").partial).toBe(false);
   });
 
-  it("sums usage over settled messages, counting the streaming one live", () => {
-    const expected = {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cost: 0,
-    };
+  it("sums tokens over settled messages, counting the streaming one live", () => {
+    const expected = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const event of events) {
       const message = event.message as {
         role?: string;
-        usage?: Omit<typeof expected, "cost"> & { cost?: { total?: number } };
+        usage?: typeof expected;
       };
       if (event.type !== "message_end" || message.role !== "assistant")
         continue;
@@ -209,17 +190,18 @@ describe("transcript reduction of a recorded run", () => {
       expected.output += message.usage?.output ?? 0;
       expected.cacheRead += message.usage?.cacheRead ?? 0;
       expected.cacheWrite += message.usage?.cacheWrite ?? 0;
-      expected.cost += message.usage?.cost?.total ?? 0;
     }
-    expect(reduce(events).transcript.usage).toEqual(expected);
+    const whole = reduce(events).transcript;
+    expect(whole.usage).toEqual(expected);
+    expect(whole.usageReported).toBe(true);
 
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const firstText = indexOf(events, update("text_delta"));
     for (const event of events.slice(0, firstText + 1)) reducer.apply(event);
     expect(reducer.transcript.usage.input).toBeGreaterThan(0);
   });
 
-  it("sums cost from each message's usage.cost.total, and 0 when it is absent", () => {
+  it("counts tokens only, whatever a message says it cost, and says when none were reported", () => {
     const message = (usage: unknown) => ({
       type: "message_end",
       message: {
@@ -228,23 +210,40 @@ describe("transcript reduction of a recorded run", () => {
         usage,
       },
     });
-    const reducer = createTranscript({ id: "agent-1" });
-    reducer.apply(
-      message({ input: 10, output: 5, cost: { input: 0.1, total: 0.25 } }),
-    );
+    const reducer = piReducer();
+    expect(reducer.transcript.usageReported).toBe(false);
+    // No usage, and usage that is not four counts, report nothing.
+    reducer.apply(message(undefined));
     reducer.apply(message({ input: 1, output: 1 }));
-    reducer.apply(message({ input: 1, output: 1, cost: { total: 0.5 } }));
+    expect(reducer.transcript.usageReported).toBe(false);
+    reducer.apply(
+      message({
+        input: 10,
+        output: 5,
+        cacheRead: 2,
+        cacheWrite: 1,
+        cost: { input: 0.1, total: 0.25 },
+      }),
+    );
+    expect(reducer.transcript.usageReported).toBe(true);
     expect(reducer.transcript.usage).toEqual({
-      input: 12,
-      output: 7,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cost: 0.75,
+      input: 10,
+      output: 5,
+      cacheRead: 2,
+      cacheWrite: 1,
     });
+    expect(JSON.stringify(reducer.transcript)).not.toContain("cost");
+  });
+
+  it("replaces the counted tokens with the final totals it is ended with", () => {
+    const reducer = reduce(events);
+    const totals = { input: 9, output: 8, cacheRead: 7, cacheWrite: 6 };
+    reducer.finalize({ status: "completed", tokens: totals });
+    expect(reducer.transcript.usage).toEqual(totals);
   });
 
   it("moves each changed entry's rev and the transcript's with it", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const firstText = indexOf(events, update("text_delta"));
     for (const event of events.slice(0, firstText)) reducer.apply(event);
     const [open] = assistants(reducer.transcript.entries);
@@ -267,7 +266,7 @@ describe("transcript reduction of failures and retries", () => {
           (e.message as { role: string }).role === "assistant",
       )
       .at(-1);
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     reducer.apply({ type: "message_start", message: final?.message });
     const [open] = assistants(reducer.transcript.entries);
     expect(open?.streaming).toBe(true);
@@ -300,13 +299,14 @@ describe("transcript reduction of failures and retries", () => {
     ]);
     const [failed, recovered] = assistants(transcript.entries);
     expect(failed?.message.stopReason).toBe("error");
+    expect(failed?.message.error).toEqual(expect.any(String));
     expect(recovered?.message.content).toEqual([
       { type: "text", text: "Recovered after a retry." },
     ]);
   });
 
   it("gives a call its reply's error when the reply failed mid-call", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const message = {
       role: "assistant",
       content: [
@@ -350,7 +350,7 @@ describe("transcript reduction of failures and retries", () => {
   it("finalizes a run killed mid-text and mid-arguments", () => {
     const events = fixture("tools");
     const midArgs = indexOf(events, update("toolcall_delta"));
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     for (const event of events.slice(0, midArgs + 1)) reducer.apply(event);
     reducer.finalize({ status: "aborted" });
     const [open] = assistants(reducer.transcript.entries);
@@ -369,32 +369,71 @@ describe("transcript reduction of failures and retries", () => {
     expect(reducer.apply(events[midArgs + 1])).toBe(false);
   });
 
-  it("interrupts still-pending tools at agent_end", () => {
-    const reducer = createTranscript({ id: "agent-1" });
-    reducer.apply({
-      type: "tool_execution_start",
-      toolCallId: "c1",
-      toolName: "bash",
-      args: { command: "sleep 1" },
+  it("puts a notice that arrives mid-reply before the reply, where a recording has it", () => {
+    const events = fixture("tools");
+    const firstText = indexOf(events, update("text_delta"));
+    const reducer = piReducer();
+    for (const event of events.slice(0, firstText + 1)) reducer.apply(event);
+    reducer.notice("stderr", ["warming up"]);
+    reducer.notice("stderr", ["still warming"]);
+    expect(kinds(reducer.transcript.entries)).toEqual([
+      "user",
+      "notice",
+      "assistant",
+    ]);
+    expect(reducer.transcript.entries[1]).toMatchObject({
+      text: "warming up\nstill warming",
     });
-    reducer.apply({ type: "agent_end", messages: [], willRetry: false });
-    expect(tool(reducer.transcript.entries, "bash").interrupted).toBe(
-      "agent ended",
-    );
+  });
+
+  it("notes a context compaction from its start, with its trigger and sizes", () => {
+    const reducer = piReducer();
+    // Said at once: a child that dies compacting still shows it began.
+    reducer.apply({ type: "compaction_start", reason: "threshold" });
+    expect(reducer.applied).toEqual([
+      {
+        type: "notice",
+        level: "info",
+        lines: ["context compaction started (threshold)"],
+        compaction: { trigger: "threshold" },
+      },
+    ]);
+    reducer.applied.length = 0;
+    reducer.apply({
+      type: "compaction_end",
+      reason: "threshold",
+      result: { tokensBefore: 150000, estimatedTokensAfter: 32000 },
+      aborted: false,
+    });
+    expect(reducer.applied).toEqual([
+      {
+        type: "notice",
+        level: "info",
+        lines: ["context compacted (threshold): 150000 → 32000 tokens"],
+        compaction: {
+          trigger: "threshold",
+          tokensBefore: 150000,
+          tokensAfter: 32000,
+        },
+      },
+    ]);
+    expect(reducer.transcript.entries).toMatchObject([
+      { kind: "notice", level: "info" },
+      { kind: "notice", level: "info" },
+    ]);
   });
 });
 
 describe("transcript events it ignores", () => {
   it("changes nothing for lifecycle, retry, compaction, and unknown events", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const ignored = [
       { type: "session", version: 3, id: "s", cwd: "/work" },
       { type: "agent_start" },
       { type: "turn_start" },
       { type: "turn_end", message: {}, toolResults: [] },
       { type: "agent_settled" },
-      { type: "compaction_start", reason: "threshold" },
-      { type: "compaction_end", reason: "threshold", aborted: false },
+      { type: "agent_end", messages: [], willRetry: false },
       { type: "auto_retry_start", attempt: 1, maxAttempts: 3 },
       { type: "auto_retry_end", success: true, attempt: 1 },
       { type: "queue_update", steering: [], followUp: [] },
@@ -490,7 +529,7 @@ describe("transcript retention budget", () => {
   });
 
   it("keeps the last notice lines across entries", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     reducer.notice(
       "stderr",
       Array.from({ length: 150 }, (_, i) => `a${i}`),
@@ -511,7 +550,7 @@ describe("transcript retention budget", () => {
   });
 
   it("stubs the oldest settled results past the budget", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const text = "r".repeat(TEXT_CAP);
     const count = Math.ceil(TRANSCRIPT_BUDGET / TEXT_CAP) + 8;
     for (let i = 0; i < count; i++) {
@@ -535,13 +574,13 @@ describe("transcript retention budget", () => {
       e.kind === "tool" ? [e] : [],
     );
     expect(tools[0]?.result?.content).toEqual([
-      { type: "text", text: "[payload dropped — see agent-1.txt]" },
+      { type: "text", text: "[payload dropped — see agent-1.jsonl]" },
     ]);
     expect(tools.at(-1)?.result?.content[0]?.text).toMatch(/^r+/);
   });
 
   it("caps a huge prompt but remembers its size", () => {
-    const reducer = createTranscript({ id: "agent-1" });
+    const reducer = piReducer();
     const prompt = `${"line\n".repeat(20_000)}end`;
     reducer.apply({
       type: "message_start",

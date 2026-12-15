@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Check } from "typebox/value";
 import {
   durableAppend,
   durableDirectory,
@@ -56,6 +57,7 @@ import {
   researchSchema,
   restore,
   transitionPhase,
+  usageSchema,
   type Verification,
   validateJournalEvent,
   verificationOf,
@@ -171,8 +173,36 @@ export function loadPlan(
   assertInstalledPlan(plan);
   return plan;
 }
+/**
+ * `report.json`. A phase row whose `usage` is not the token-only shape (one
+ * written when usage still carried a cost) loses it here rather than failing
+ * the whole report: the phase reads as unreported, and the next save writes
+ * the row without it.
+ */
 export function loadReport(repo: Repository, key: string): ObjectiveReport {
-  return readJson(file(repo, key, "report.json"), objectiveReportSchema);
+  const reportFile = file(repo, key, "report.json");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `Corrupt or unreadable artifact ${reportFile}: ${String(error)}`,
+    );
+  }
+  const phases = (raw as { phases?: unknown } | null)?.phases;
+  if (Array.isArray(phases))
+    for (const row of phases) {
+      if (typeof row !== "object" || row === null || !("usage" in row))
+        continue;
+      if (!Check(usageSchema, row.usage)) delete row.usage;
+    }
+  try {
+    return validate(objectiveReportSchema, raw, reportFile);
+  } catch (error) {
+    throw new Error(
+      `Corrupt or unreadable artifact ${reportFile}: ${String(error)}`,
+    );
+  }
 }
 /** The checks accepted as red at the objective's base: `baseline.json`, or none. */
 export function loadBaseline(repo: Repository, key: string): BaselineEntry[] {

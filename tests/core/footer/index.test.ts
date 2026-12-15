@@ -59,7 +59,7 @@ function fixture() {
 }
 
 describe("single-line footer", () => {
-  it("keeps session details, every usage source, the cost, and the context share", () => {
+  it("keeps session details, every usage source, and the context share, and never a cost", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     const rows = footer.render(180);
@@ -68,9 +68,10 @@ describe("single-line footer", () => {
     expect(text).toContain(
       "/projects/海/orca · main · Session name · Running job",
     );
-    expect(text).toContain(
-      "↑500 ↓100 R250 W50 $0.10 · 42.0% · test-model · high",
-    );
+    expect(text).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model · high");
+    // The fixture's entries are priced; the footer shows tokens only.
+    expect(JSON.stringify(f.entries)).toContain('"cost"');
+    expect(text).not.toContain("$");
     expect(text).not.toMatch(/[\r\n]|\(auto\)|\(sub\)/);
     expect(f.theme.fg).toHaveBeenCalledWith("orange", "main");
     expect(f.theme.fg).toHaveBeenCalledWith("muted", "42.0%");
@@ -95,25 +96,11 @@ describe("single-line footer", () => {
     expect(share(null)).toEqual(["muted", "?%"]);
     f.context.usage = undefined;
     expect(stripTerminalSequences(footer.render(180)[0] ?? "")).toContain(
-      "$0.10 · test-model · high",
+      "W50 · test-model · high",
     );
   });
 
-  it("shows no cost while nothing has cost anything", () => {
-    const f = fixture();
-    for (const entry of f.entries)
-      for (const usage of [
-        (entry as { usage?: { cost: object } }).usage,
-        (entry as { message?: { usage?: { cost: object } } }).message?.usage,
-      ])
-        if (usage) usage.cost = { total: 0 };
-    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
-    const text = stripTerminalSequences(footer.render(180)[0] ?? "");
-    expect(text).toContain("W50 · 42.0%");
-    expect(text).not.toContain("$");
-  });
-
-  it("fits every terminal width with a one-column gutter, dropping the cost, then tokens, before the model", () => {
+  it("fits every terminal width with a one-column gutter, dropping the tokens before the model", () => {
     const f = fixture();
     const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
     for (let width = 0; width <= 180; width++) {
@@ -126,10 +113,11 @@ describe("single-line footer", () => {
       expect(visibleWidth(text)).toBe(width);
       expect(text).toMatch(/^ \S.*\S $/u);
     }
-    // The cost goes first: the tokens are still there without it.
-    const costless = stripTerminalSequences(footer.render(78)[0] ?? "");
-    expect(costless).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model");
-    expect(costless).not.toContain("$");
+    // The tokens stay while there is room, and no width shows a cost.
+    const roomy = stripTerminalSequences(footer.render(78)[0] ?? "");
+    expect(roomy).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model");
+    for (let width = 0; width <= 180; width++)
+      expect(footer.render(width)[0] ?? "").not.toContain("$");
     const narrow = stripTerminalSequences(footer.render(44)[0] ?? "");
     expect(narrow).toContain("orca · main");
     expect(narrow).toContain("42.0% · test-model · high");

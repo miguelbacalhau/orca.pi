@@ -8,7 +8,7 @@ import {
   ExecutionScope,
   withExecutionScope,
 } from "../../../src/core/execution/api.ts";
-import { createTranscriber } from "../../../src/core/subagents/events.ts";
+import type { SessionRecord } from "../../../src/core/subagents/events.ts";
 import { LaunchCancelled } from "../../../src/core/subagents/harness/host.ts";
 import type {
   HarnessAdapter,
@@ -16,16 +16,37 @@ import type {
 } from "../../../src/core/subagents/harness/types.ts";
 import { liveAgent } from "../../../src/core/subagents/live.ts";
 import {
+  type RecordingSummary,
+  readRecording,
+  replayRecording,
+} from "../../../src/core/subagents/recording.ts";
+import {
   type RunSubagentConfig,
   runSubagent,
   type SpawnChildOptions,
   type SpawnedChild,
 } from "../../../src/core/subagents/runner.ts";
+import type { TranscriptEntry } from "../../../src/core/subagents/transcript.ts";
 import type {
   AgentDefinition,
-  AgentMetadata,
   SpawnOptions,
 } from "../../../src/core/subagents/types.ts";
+
+/** While set, every recording write fails with it, as a full disk would. */
+const writeFailure = vi.hoisted(() => ({
+  error: undefined as Error | undefined,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    writeSync: ((...args: Parameters<typeof actual.writeSync>) => {
+      if (writeFailure.error !== undefined) throw writeFailure.error;
+      return actual.writeSync(...args);
+    }) as typeof actual.writeSync,
+  };
+});
 
 /** The lifeline a gated child reads: every write, and whether it was ended. */
 class FakeStdin extends EventEmitter {
@@ -121,9 +142,6 @@ function gatedCall(
   return { command: String(args[3]), args: args.slice(4), shell, options };
 }
 
-/** What a run whose messages report no usage spent. */
-const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
-
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -135,11 +153,12 @@ function makeTempDir(): string {
 beforeEach(() => {
   // Every test starts with an empty live registry.
   delete (globalThis as Record<symbol, unknown>)[
-    Symbol.for("orca.pi/live-agents")
+    Symbol.for("orca.pi/live-agents/2")
   ];
 });
 
 afterEach(() => {
+  writeFailure.error = undefined;
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -234,12 +253,42 @@ async function runStructured<T extends TSchema>(
   return { handle, child, call, parentCwd };
 }
 
-function readSidecar(handle: { metadataFile: string }): AgentMetadata {
-  return JSON.parse(fs.readFileSync(handle.metadataFile, "utf8"));
+/** The recording as a listing reads it: its first record and its last. */
+function readSidecar(handle: { sessionFile: string }): RecordingSummary {
+  const summary = readRecording(handle.sessionFile);
+  if (summary === undefined) throw new Error("not a recording");
+  return summary;
 }
 
-function readOutput(handle: { outputFile: string }): string {
-  return fs.readFileSync(handle.outputFile, "utf8");
+/** Every complete record of the recording, in file order. */
+function readRecords(handle: { sessionFile: string }): SessionRecord[] {
+  const lines = fs.readFileSync(handle.sessionFile, "utf8").split("\n");
+  lines.pop();
+  return lines.map((line) => JSON.parse(line) as SessionRecord);
+}
+
+/**
+ * The recording read as a plain trace: assistant text verbatim, a marker per
+ * tool call and result, and each notice line under its level.
+ */
+function readOutput(handle: { sessionFile: string }): string {
+  const lines: string[] = [];
+  for (const record of readRecords(handle)) {
+    if (record.type === "message" && record.role === "assistant") {
+      for (const block of record.content) {
+        if (block.type === "text") lines.push(block.text);
+        else if (block.type === "toolCall")
+          lines.push(`[tool] ${block.name} ${JSON.stringify(block.arguments)}`);
+      }
+    } else if (record.type === "tool.result") {
+      lines.push(
+        `[tool done] ${record.name}${record.isError ? " (error)" : ""}`,
+      );
+    } else if (record.type === "notice") {
+      for (const line of record.lines) lines.push(`[${record.level}] ${line}`);
+    }
+  }
+  return lines.map((line) => `${line}\n`).join("");
 }
 
 /** The promise's value if it has already settled, otherwise `"pending"`. */
@@ -362,8 +411,7 @@ describe("runSubagent argument resolution", () => {
 
     const traceDir = path.join(parentCwd, ".pi", "subagents");
     expect(call.options.cwd).toBe(childCwd);
-    expect(path.dirname(handle.outputFile)).toBe(traceDir);
-    expect(path.dirname(handle.metadataFile)).toBe(traceDir);
+    expect(handle.sessionFile).toBe(path.join(traceDir, `${handle.id}.jsonl`));
     expect(readSidecar(handle).cwd).toBe(childCwd);
     expect(call.options.shell).toBe(false);
     // Fd 0 is the gate's permit and lifeline; one-shot pi itself reads /dev/null.
@@ -427,7 +475,7 @@ describe("runSubagent output tee", () => {
 });
 
 describe("runSubagent lifecycle", () => {
-  it("writes a running sidecar before the child finishes", async () => {
+  it("lists a running recording before the child finishes", async () => {
     const { handle } = await run({ parentModel: "parent/model" });
 
     const meta = readSidecar(handle);
@@ -435,7 +483,7 @@ describe("runSubagent lifecycle", () => {
       id: handle.id,
       name: "My Agent",
       description: "Does a thing",
-      pid: 4321,
+      harness: "pi",
       model: "parent/model",
       status: "running",
     });
@@ -443,7 +491,49 @@ describe("runSubagent lifecycle", () => {
     expect(Date.parse(meta.startedAt)).not.toBeNaN();
   });
 
-  it("writes usage and cost into the sidecar and the result on every outcome", async () => {
+  it("has the recording, with its header and the turn's input, before the handle is returned", () => {
+    const parentCwd = makeTempDir();
+    const schema = Type.Object({ answer: Type.Number() });
+    const handle = runSubagent(
+      {
+        definition: definition(),
+        opts: { prompt: "do the thing", tools: ["read"], thinking: "low" },
+        parentCwd,
+        outputSchema: schema,
+      },
+      { spawn: () => new FakeChild() },
+    );
+    // Nothing has launched yet: the file is whole all the same.
+    expect(fs.readFileSync(handle.sessionFile, "utf8").endsWith("\n")).toBe(
+      true,
+    );
+    expect(fs.statSync(handle.sessionFile).mode & 0o777).toBe(0o600);
+    expect(readRecords(handle)).toMatchObject([
+      {
+        seq: 0,
+        type: "session.start",
+        id: handle.id,
+        harness: "pi",
+        thinking: "low",
+        agent: "My Agent",
+        description: "Does a thing",
+        cwd: parentCwd,
+      },
+      {
+        seq: 1,
+        type: "session.input",
+        prompt: "do the thing",
+        instructions: "be helpful",
+        schema: { type: "object" },
+        cwd: parentCwd,
+        tools: ["read"],
+      },
+    ]);
+    expect(readSidecar(handle).status).toBe("running");
+    handle.kill();
+  });
+
+  it("writes token totals, and no cost, into the recording and the result on every outcome", async () => {
     const spent = (text: string, input: number, cost: number) =>
       JSON.stringify({
         type: "message_end",
@@ -467,32 +557,62 @@ describe("runSubagent lifecycle", () => {
       const { handle, child } = await run();
       child.emitStdout(`${spent("one", 10, 0.5)}\n${spent("two", 5, 0.25)}\n`);
       finish(child);
-      const usage = {
-        input: 15,
-        output: 4,
-        cacheRead: 6,
-        cacheWrite: 8,
-        cost: 0.75,
-      };
-      await expect(handle.wait()).resolves.toMatchObject({ status, usage });
-      expect(readSidecar(handle)).toMatchObject({ status, usage });
+      const usage = { input: 15, output: 4, cacheRead: 6, cacheWrite: 8 };
+      const result = await handle.wait();
+      expect(result).toMatchObject({ status });
+      expect(result.usage).toEqual(usage);
+      expect(readSidecar(handle).usage).toEqual(usage);
+      expect(readSidecar(handle).status).toBe(status);
+      // The fixture priced every message; nothing stored says so.
+      expect(fs.readFileSync(handle.sessionFile, "utf8")).not.toMatch(/cost/i);
     }
     const { handle, child } = await run();
     child.emitStdout(`${spent("one", 10, 0.5)}\n`);
     handle.kill();
     child.emitClose(null);
-    const usage = {
-      input: 10,
-      output: 2,
-      cacheRead: 3,
-      cacheWrite: 4,
-      cost: 0.5,
-    };
-    await expect(handle.wait()).resolves.toMatchObject({
-      status: "aborted",
-      usage,
-    });
+    const usage = { input: 10, output: 2, cacheRead: 3, cacheWrite: 4 };
+    const result = await handle.wait();
+    expect(result.status).toBe("aborted");
+    expect(result.usage).toEqual(usage);
     expect(readSidecar(handle)).toMatchObject({ status: "aborted", usage });
+    expect(fs.readFileSync(handle.sessionFile, "utf8")).not.toMatch(/cost/i);
+  });
+
+  it("takes the harness's own final totals over the counts it streamed", async () => {
+    const totals = { input: 900, output: 80, cacheRead: 7, cacheWrite: 6 };
+    const adapter: HarnessAdapter = {
+      available: async () => ({ ok: true }),
+      run: async (_request, context) => {
+        context.emit({
+          type: "message",
+          role: "assistant",
+          content: [{ type: "text", text: "done" }],
+          tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        });
+        // A provider's usage object: the four counts, and its bill.
+        const priced = { ...totals, totalTokens: 993, cost: { total: 4.5 } };
+        return { ok: true, output: "done", exitCode: 0, tokens: priced };
+      },
+    };
+    const handle = runSubagent(
+      {
+        definition: definition(),
+        opts: { prompt: "go" },
+        parentCwd: makeTempDir(),
+      },
+      { adapter, spawn: () => new FakeChild() },
+    );
+    expect((await handle.wait()).usage).toEqual(totals);
+    expect(readSidecar(handle).usage).toEqual(totals);
+    expect(live(handle.id).transcript.usage).toEqual(totals);
+    // The bill came with the totals and went no further.
+    expect(readRecords(handle).at(-1)).toMatchObject({
+      type: "session.end",
+      tokens: totals,
+    });
+    expect(fs.readFileSync(handle.sessionFile, "utf8")).not.toMatch(
+      /cost|totalTokens/i,
+    );
   });
 
   it("resolves completed with the final assistant text on a zero exit", async () => {
@@ -501,8 +621,8 @@ describe("runSubagent lifecycle", () => {
     child.emitStdout(`${assistantEvent("first")}\n${assistantEvent("last")}\n`);
     child.emitClose(0);
 
+    // No message reported usage: it stays unreported, never zero.
     await expect(handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "completed",
       output: "last",
       exitCode: 0,
@@ -510,7 +630,8 @@ describe("runSubagent lifecycle", () => {
     const meta = readSidecar(handle);
     expect(meta.status).toBe("completed");
     expect(meta.model).toBe("parent/model");
-    expect(meta.pid).toBe(4321);
+    expect(meta.exitCode).toBe(0);
+    expect(meta.usage).toBeUndefined();
     expect(Date.parse(String(meta.endedAt))).not.toBeNaN();
   });
 
@@ -520,7 +641,6 @@ describe("runSubagent lifecycle", () => {
     child.emitClose(1);
 
     await expect(handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "failed",
       output: "",
       exitCode: 1,
@@ -569,22 +689,16 @@ describe("runSubagent lifecycle", () => {
     "settles, live and waiting, when the recording cannot be written",
     async () => {
       const { handle, child } = await run();
-      const dir = path.dirname(handle.outputFile);
-      fs.chmodSync(handle.outputFile, 0o444);
-      fs.chmodSync(dir, 0o555);
-      try {
-        // Streaming fails to append, settlement fails to replace the sidecar.
-        child.emitStdout(`${assistantEvent("done")}\n`);
-        child.emitStderr("a warning\n");
-        child.emitClose(0);
-        await expect(handle.wait()).resolves.toMatchObject({
-          status: "completed",
-          output: "done",
-        });
-      } finally {
-        fs.chmodSync(dir, 0o755);
-        fs.chmodSync(handle.outputFile, 0o644);
-      }
+      // Streaming fails to append, and so does the settlement's last record.
+      writeFailure.error = new Error("ENOSPC: no space left on device");
+      child.emitStdout(`${assistantEvent("done")}\n`);
+      child.emitStderr("a warning\n");
+      child.emitClose(0);
+      await expect(handle.wait()).resolves.toMatchObject({
+        status: "completed",
+        output: "done",
+      });
+      writeFailure.error = undefined;
       const agent = live(handle.id);
       expect(agent.status).toBe("completed");
       expect(agent.endedAt).toBeTypeOf("number");
@@ -609,7 +723,6 @@ describe("runSubagent lifecycle", () => {
     handle.kill();
 
     await expect(handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "aborted",
       output: "",
       exitCode: null,
@@ -645,7 +758,6 @@ describe("runSubagent lifecycle", () => {
       child.emitClose(0);
 
       await expect(handle.wait()).resolves.toEqual({
-        usage: NO_USAGE,
         status: "failed",
         output: row.output,
         exitCode: 0,
@@ -672,7 +784,6 @@ describe("runSubagent lifecycle", () => {
     child.emitClose(0);
 
     await expect(handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "completed",
       output: "recovered",
       exitCode: 0,
@@ -721,7 +832,10 @@ describe("runSubagent lifecycle", () => {
     expect(result.errorMessage).toMatch(/"pi"/);
     expect(result.errorMessage).toMatch(/ENOENT/);
     expect(readOutput(handle)).toContain("ENOENT");
-    expect(readSidecar(handle)).toMatchObject({ status: "failed", pid: null });
+    expect(readSidecar(handle)).toMatchObject({
+      status: "failed",
+      exitCode: null,
+    });
 
     // A close arriving after the error must not overwrite the settled outcome.
     child.emitClose(1);
@@ -740,6 +854,7 @@ describe("runSubagent lifecycle", () => {
     expect(readOutput(handle)).toContain("kill EPERM");
     expect(readSidecar(handle).status).toBe("running");
     expect(live(handle.id).transcript.entries).toEqual([
+      expect.objectContaining({ kind: "user", text: "do the thing" }),
       expect.objectContaining({ kind: "notice", text: "kill EPERM" }),
     ]);
 
@@ -808,7 +923,10 @@ describe("runSubagent lifecycle", () => {
     const result = await handle.wait();
     expect(result).toMatchObject({ status: "failed", exitCode: null });
     expect(result.errorMessage).toMatch(/"pi"/);
-    expect(readSidecar(handle)).toMatchObject({ status: "failed", pid: null });
+    expect(readSidecar(handle)).toMatchObject({
+      status: "failed",
+      exitCode: null,
+    });
     expect(() => {
       handle.kill();
     }).not.toThrow();
@@ -818,6 +936,7 @@ describe("runSubagent lifecycle", () => {
     expect(agent).toMatchObject({ status: "failed", sessionId: "session-1" });
     expect(agent.endedAt).toBeTypeOf("number");
     expect(agent.transcript.entries).toEqual([
+      expect.objectContaining({ kind: "user" }),
       expect.objectContaining({
         kind: "notice",
         level: "error",
@@ -837,7 +956,6 @@ describe("runSubagent structured output", () => {
     child.emitClose(0);
 
     await expect(handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "completed",
       output: '{"answer":42}',
       exitCode: 0,
@@ -911,7 +1029,6 @@ describe("runSubagent structured output", () => {
     failed.child.emitStdout(`${assistantEvent('{"answer":42}')}\n`);
     failed.child.emitClose(1);
     await expect(failed.handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "failed",
       output: '{"answer":42}',
       exitCode: 1,
@@ -924,7 +1041,6 @@ describe("runSubagent structured output", () => {
     killed.handle.kill();
     killed.child.emitClose(null);
     await expect(killed.handle.wait()).resolves.toEqual({
-      usage: NO_USAGE,
       status: "aborted",
       output: '{"answer":42}',
       exitCode: null,
@@ -993,7 +1109,7 @@ describe("explicit stage storage and child capabilities", () => {
         approve: true,
       },
     });
-    expect(path.dirname(f.handle.outputFile)).toBe(storageRoot);
+    expect(path.dirname(f.handle.sessionFile)).toBe(storageRoot);
     expect(f.call.options.cwd).toBe(childCwd);
     expect(f.call.args).toEqual(
       expect.arrayContaining([
@@ -1258,7 +1374,13 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
     expect(seen.refused).toBeInstanceOf(LaunchCancelled);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fs.existsSync(marker)).toBe(false);
-    expect(readSidecar(handle)).toMatchObject({ status: "aborted", pid: null });
+    expect(readSidecar(handle)).toMatchObject({
+      status: "aborted",
+      abortReason: "owner",
+      exitCode: null,
+    });
+    // It never launched, so it never reported a token.
+    expect(readSidecar(handle).usage).toBeUndefined();
   });
 
   it("never starts a launch whose execution scope was cancelled while the adapter was still loading", async () => {
@@ -1397,23 +1519,33 @@ describe("runSubagent live transcript", () => {
     expect(live(handle.id).reportsFailure).toBe(true);
   });
 
-  it("writes the same .txt trace as the transcriber alone, and keeps the live one", async () => {
-    const stream = recorded("tools");
+  /** Entries as a replay must reproduce them: all but the ids and revs. */
+  const settledEntries = (entries: readonly TranscriptEntry[]) =>
+    entries.map(({ id: _id, rev: _rev, ...entry }) => entry);
+
+  it("records normalized events only, and replays them to the transcript it settled live", async () => {
+    // Every message of the fixture priced, so a raw event would show.
+    const stream = recorded("tools").replaceAll('"total":0}', '"total":0.125}');
+    expect(stream).toContain('"total":0.125}');
     const { handle, child } = await run();
     // Uneven chunks, cut through lines and multibyte characters alike.
     const bytes = Buffer.from(stream, "utf8");
+    const middle = Math.floor(bytes.length / 2 / 97) * 97;
     for (let at = 0; at < bytes.length; at += 97) {
+      // A diagnostic in the middle of the stream, most likely mid-reply.
+      if (at === middle) child.emitStderr("warning: slow provider\n");
       child.emitStdoutBytes(bytes.subarray(at, at + 97));
     }
     child.emitClose(0);
-    await handle.wait();
+    const result = await handle.wait();
 
-    const transcriber = createTranscriber();
-    const expected = [...transcriber.feed(stream), ...transcriber.flush()];
-    expect(readOutput(handle)).toBe(`${expected.join("\n")}\n`);
     const agent = live(handle.id);
     expect(agent.status).toBe("completed");
-    expect(agent.transcript.entries.map((entry) => entry.kind)).toEqual([
+    expect(
+      agent.transcript.entries
+        .map((entry) => entry.kind)
+        .filter((kind) => kind !== "notice"),
+    ).toEqual([
       "user",
       "assistant",
       "tool",
@@ -1422,6 +1554,199 @@ describe("runSubagent live transcript", () => {
       "tool",
       "assistant",
     ]);
+
+    const records = readRecords(handle);
+    expect(records.map((record) => record.seq)).toEqual(
+      records.map((_, index) => index),
+    );
+    expect(records.map((record) => record.type)).toEqual(
+      expect.arrayContaining([
+        "session.start",
+        "session.input",
+        "session.init",
+        "message",
+        "tool.result",
+        "notice",
+        "session.end",
+      ]),
+    );
+    expect(records[0]?.type).toBe("session.start");
+    expect(records.at(-1)).toMatchObject({
+      type: "session.end",
+      status: "completed",
+      exitCode: 0,
+      tokens: result.usage,
+    });
+    // Deltas and partial results are live only, and no price is stored.
+    const text = fs.readFileSync(handle.sessionFile, "utf8");
+    expect(text).not.toMatch(/delta|tool\.update|message\.start/);
+    expect(text).not.toMatch(/cost/i);
+
+    const replayed = await replayRecording(handle.sessionFile);
+    expect(replayed?.summary).toEqual(readSidecar(handle));
+    expect(replayed?.cwd).toBe(agent.cwd);
+    expect(settledEntries(replayed?.transcript.entries ?? [])).toEqual(
+      settledEntries(agent.transcript.entries),
+    );
+    expect(replayed?.transcript.usage).toEqual(agent.transcript.usage);
+  });
+
+  it.each([
+    ["error", 1],
+    ["aborted", 1],
+    ["retry", 0],
+    // Its bash tool had only a partial result when the child died.
+    ["killed", null],
+  ] as const)(
+    "replays a recorded %s run to the transcript it settled live",
+    async (name, code) => {
+      const { handle, child } = await run();
+      child.emitStdout(recorded(name));
+      child.emitStderr("fatal: something\n");
+      child.emitClose(code);
+      await handle.wait();
+      if (name === "killed")
+        expect(
+          live(handle.id).transcript.entries.find((e) => e.kind === "tool"),
+        ).toMatchObject({
+          partial: true,
+          interrupted: "agent exited",
+          result: { content: [{ type: "text", text: "started\n" }] },
+        });
+      const replayed = await replayRecording(handle.sessionFile);
+      expect(settledEntries(replayed?.transcript.entries ?? [])).toEqual(
+        settledEntries(live(handle.id).transcript.entries),
+      );
+      expect(replayed?.summary.status).toBe(live(handle.id).status);
+    },
+  );
+
+  it.each([
+    ["text_delta", "mid-text"],
+    ["toolcall_delta", "mid-arguments"],
+  ])(
+    "replays a run cut off at its first %s to the partial reply it settled live",
+    async (marker) => {
+      const stream = recorded("tools");
+      const { handle, child } = await run();
+      // Through the end of the line holding the first such delta.
+      const cut = stream.indexOf("\n", stream.indexOf(marker)) + 1;
+      child.emitStdout(stream.slice(0, cut));
+      child.emitStderr("warning: mid-reply\n");
+      handle.kill();
+      child.emitClose(null);
+      await handle.wait();
+
+      const entries = live(handle.id).transcript.entries;
+      const reply = entries.find((e) => e.kind === "assistant");
+      expect(reply).toMatchObject({ streaming: false });
+      expect(
+        reply?.kind === "assistant" && reply.message.content.length,
+      ).toBeGreaterThan(0);
+      expect(readRecords(handle).map((record) => record.type)).toEqual([
+        "session.start",
+        "session.input",
+        "session.init",
+        "notice",
+        "message",
+        "session.end",
+      ]);
+      expect(readRecords(handle)[4]).toMatchObject({ partial: true });
+      const replayed = await replayRecording(handle.sessionFile);
+      expect(settledEntries(replayed?.transcript.entries ?? [])).toEqual(
+        settledEntries(entries),
+      );
+    },
+  );
+
+  it("counts the tokens a compaction, a tool's own model calls and standalone usage took, once each and unpriced", async () => {
+    const usage = (input: number) => ({
+      input,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: input + 1,
+      cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 },
+    });
+    const line = (event: object) => `${JSON.stringify(event)}\n`;
+    const { handle, child } = await run();
+    child.emitStdout(
+      line({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "ok" }],
+          usage: usage(10),
+        },
+      }) +
+        line({ type: "compaction_start", reason: "threshold" }) +
+        line({
+          type: "compaction_end",
+          reason: "threshold",
+          aborted: false,
+          result: {
+            summary: "…",
+            tokensBefore: 150_000,
+            estimatedTokensAfter: 32_000,
+            usage: usage(100_000),
+          },
+        }) +
+        // The tool's result message carries the nested usage; the execution
+        // event beside it must not count it a second time.
+        line({
+          type: "tool_execution_end",
+          toolCallId: "c1",
+          toolName: "task",
+          result: {
+            content: [{ type: "text", text: "sub done" }],
+            details: { usage: usage(5_000) },
+          },
+          isError: false,
+        }) +
+        line({
+          type: "message_end",
+          message: {
+            role: "toolResult",
+            toolCallId: "c1",
+            toolName: "task",
+            content: [{ type: "text", text: "sub done" }],
+            usage: usage(5_000),
+          },
+        }) +
+        line({
+          type: "entry_appended",
+          entry: { type: "usage", kind: "cache_warm", usage: usage(700) },
+        }) +
+        line({
+          type: "entry_appended",
+          entry: { type: "custom", usage: usage(9_999_999) },
+        }),
+    );
+    child.emitClose(0);
+    const result = await handle.wait();
+    const total = { input: 105_710, output: 4, cacheRead: 0, cacheWrite: 0 };
+    expect(result.usage).toEqual(total);
+    expect(readSidecar(handle).usage).toEqual(total);
+    expect(fs.readFileSync(handle.sessionFile, "utf8")).not.toMatch(/cost/i);
+    expect(
+      readRecords(handle).filter((record) => record.type === "notice"),
+    ).toMatchObject([
+      { lines: ["context compaction started (threshold)"] },
+      {
+        lines: ["context compacted (threshold): 150000 → 32000 tokens"],
+        tokens: { input: 100_000, output: 1, cacheRead: 0, cacheWrite: 0 },
+      },
+      { lines: [], tokens: { input: 5_000 } },
+      { lines: [], tokens: { input: 700 } },
+    ]);
+    // A notice that only reports tokens draws nothing, live or replayed.
+    const kinds = live(handle.id).transcript.entries.map((e) => e.kind);
+    expect(kinds).toEqual(["user", "assistant", "notice", "notice"]);
+    const replayed = await replayRecording(handle.sessionFile);
+    expect(replayed?.transcript.usage).toEqual(total);
+    expect(settledEntries(replayed?.transcript.entries ?? [])).toEqual(
+      settledEntries(live(handle.id).transcript.entries),
+    );
   });
 
   it("finalizes a transcript whose child was killed mid-tool", async () => {
@@ -1454,8 +1779,10 @@ describe("runSubagent live transcript", () => {
     expect(agent.status).toBe("failed");
     const reply = agent.transcript.entries.find((e) => e.kind === "assistant");
     expect(reply).toMatchObject({ streaming: false });
-    expect(agent.transcript.entries.slice(-2)).toMatchObject([
+    // The diagnostic came mid-reply: it reads before the reply it cut into.
+    expect(agent.transcript.entries.slice(-3)).toMatchObject([
       { kind: "notice", level: "stderr", text: "fatal: provider went away" },
+      { kind: "assistant", streaming: false },
       {
         kind: "notice",
         level: "error",

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
 import { probeOwnership } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
+import { recordingsSignature } from "../../core/subagents/api.ts";
 import {
   commandLine,
   executorLabel,
@@ -155,7 +156,7 @@ function agentDirs(root: string): string[] {
   }
 }
 /**
- * Every directory an objective's agents write sidecars to: research,
+ * Every directory an objective's agents record into: research,
  * investigations and planning; each loop attempt and final acceptance;
  * each of its runs.
  */
@@ -439,7 +440,9 @@ export function objectiveSignature(repo: Repository, loaded?: string): string {
       parts.push(
         dir,
         mtime(path.join(dir, "events.jsonl")),
-        mtime(path.join(dir, "agents")),
+        // Which recordings there are, and the size and mtime of each that
+        // has not ended: a directory's mtime does not move on an append.
+        recordingsSignature(path.join(dir, "agents")),
       );
   }
   return digest(parts);

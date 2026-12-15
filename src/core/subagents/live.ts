@@ -4,7 +4,7 @@ import type { SpawnAttribution } from "./types.ts";
 /**
  * Every subagent this process is running or recently ran, with its live
  * transcript. It is process state, not a record: the durable trace stays
- * the `<id>.txt`/`<id>.json` pair, and nothing here survives a restart.
+ * the session's `<id>.jsonl` recording, and nothing here survives a restart.
  *
  * The registry is one object on a `globalThis` anchor, created on first
  * access, for the reason `core/modal/registry.ts` gives: pi evaluates every
@@ -41,7 +41,7 @@ interface LiveEntry {
 }
 
 interface LiveRegistry {
-  shape: 1;
+  shape: 2;
   /** Insertion order is spawn order. */
   agents: Map<string, LiveEntry>;
   listeners: Set<{ sessionId: string; listener: LiveListener }>;
@@ -52,7 +52,14 @@ interface LiveRegistry {
   current: string | undefined;
 }
 
-const LIVE_KEY = Symbol.for("orca.pi/live-agents");
+/**
+ * The anchor carries the registry's generation. A build with another
+ * registry shape can still be running in this process after a `/reload`: a
+ * child it spawned, or its pending notification timer. Each generation
+ * keeps to its own symbol, so neither ever sees, and replaces, the other's
+ * registry.
+ */
+const LIVE_KEY = Symbol.for("orca.pi/live-agents/2");
 
 /** One notification per frame at most: ~30 Hz. */
 export const NOTIFY_INTERVAL_MS = 33;
@@ -63,10 +70,10 @@ export const SETTLED_KEPT = 16;
 function registry(): LiveRegistry {
   const holder = globalThis as Record<symbol, unknown>;
   const existing = holder[LIVE_KEY] as Partial<LiveRegistry> | undefined;
-  if (existing?.shape === 1) return existing as LiveRegistry;
-  // Absent, or left by an incompatible version: replaced, never reused.
+  if (existing?.shape === 2) return existing as LiveRegistry;
+  // Absent, or not a registry of this shape: replaced, never reused.
   const fresh: LiveRegistry = {
-    shape: 1,
+    shape: 2,
     agents: new Map(),
     listeners: new Set(),
     pending: new Map(),

@@ -326,6 +326,42 @@ describe("objective signal", () => {
       expect(objectiveSignature(repo, key)).not.toBe(active);
       refreshObjectives(repo, key);
       expect(seen).toHaveLength(2);
+      // So are its agents' recordings: a new one, and each append to one
+      // that has not ended, which moves no directory's mtime.
+      const agents = path.join(loopDir(repo, key), "P1", "1", "agents");
+      fs.mkdirSync(agents, { recursive: true });
+      const recording = path.join(
+        agents,
+        "20261106-120000-implement-abc123.jsonl",
+      );
+      const record = (type: string, more: object = {}) =>
+        `${JSON.stringify({ seq: 0, at: "2026-11-06T12:00:00.000Z", type, ...more })}\n`;
+      const idle = objectiveSignature(repo, key);
+      fs.writeFileSync(
+        recording,
+        record("session.start", {
+          id: "20261106-120000-implement-abc123",
+          harness: "pi",
+          agent: "implement",
+          description: "",
+          cwd: "/w",
+        }),
+      );
+      const started = objectiveSignature(repo, key);
+      expect(started).not.toBe(idle);
+      fs.appendFileSync(
+        recording,
+        record("notice", { level: "stderr", lines: ["working"] }),
+      );
+      const grown = objectiveSignature(repo, key);
+      expect(grown).not.toBe(started);
+      fs.appendFileSync(
+        recording,
+        record("session.end", { status: "completed", exitCode: 0 }),
+      );
+      const ended = objectiveSignature(repo, key);
+      expect(ended).not.toBe(grown);
+      expect(objectiveSignature(repo, key)).toBe(ended);
       // Without a loaded objective, every objective's records count.
       expect(objectiveSignature(repo)).not.toBe(objectiveSignature(repo, key));
     } finally {

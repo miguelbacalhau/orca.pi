@@ -67,9 +67,8 @@ export function createFooter(
       ]);
 
       // Match Pi's session totals, including nested tools, compaction
-      // calls, and usage recorded on its own; the cost sums the same ones.
+      // calls, and usage recorded on its own. Tokens only: no cost is shown.
       const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let cost = 0;
       for (const entry of ctx.sessionManager.getEntries()) {
         const usage =
           entry.type === "message"
@@ -86,7 +85,6 @@ export function createFooter(
         for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
           totals[key] += usage[key];
         }
-        cost += usage.cost?.total ?? 0;
       }
       const tokens = [
         totals.input ? `↑${formatCount(totals.input)}` : "",
@@ -96,7 +94,6 @@ export function createFooter(
       ]
         .filter(Boolean)
         .join(" ");
-      const spent = cost > 0 ? `$${cost.toFixed(2)}` : "";
       // Pi's own thresholds: yellow above 70%, red above 90%.
       const context = ctx.getContextUsage();
       const percent = context?.percent;
@@ -118,19 +115,15 @@ export function createFooter(
         theme.fg("accent", singleLine(ctx.model?.id ?? "no-model")),
         ctx.model?.reasoning ? theme.fg("warning", thinkingLevel()) : "",
       ]);
-      const usage = (withCost: boolean) => {
-        const text = [tokens, withCost ? spent : ""].filter(Boolean).join(" ");
-        return text ? theme.fg("muted", text) : "";
-      };
+      const usage = tokens ? theme.fg("muted", tokens) : "";
       let left = join([location(false), extras]);
-      let right = join([usage(true), model]);
+      let right = join([usage, model]);
       const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
-      // Extension statuses outlast the session name, the cost, and the token
+      // Extension statuses outlast the session name and the token
       // totals: they are the only live signal of background work. The
       // context window's share stays with the model.
       if (!fits()) left = join([location(true), extras]);
       if (!fits()) left = join([location(true), statuses]);
-      if (!fits()) right = join([usage(false), model]);
       if (!fits()) right = model;
       if (!fits()) {
         const available = width - visibleWidth(right) - 2;

@@ -164,9 +164,10 @@ tool calls with their results, and tokens as they stream. A roster on the left l
 | `x` | Dismiss a finished agent |
 
 A finished agent leaves the screen unless it has focus. A failed one stays, marked `✕`, until
-dismissed. A pane's title ends with the agent's spend, `↑12.3k ↓4.5k $0.12`: fresh input (cache
-reads and writes left out), output, and the cost once it is known. Each spawn also leaves
-`<id>.txt` and `<id>.json` under `.pi/subagents/`.
+dismissed. A pane's title ends with the agent's tokens, `↑12.3k ↓4.5k`: fresh input (cache
+reads and writes left out) and output. Each spawn also leaves `<id>.jsonl` under
+`.pi/subagents/`: one line per event of the session, from its `session.start` to its
+`session.end`. Tokens are recorded, never a cost.
 
 ### A status footer
 
@@ -175,11 +176,11 @@ From left to right the footer shows:
 - the directory and the branch (in git's color)
 - the session name and the extension statuses
 - the session's token totals as Pi shows them (`↑` input, `↓` output, `R`/`W` cache reads and
-  writes, as in `950`, `38.2k`, `1.2M`) and its cost
+  writes, as in `950`, `38.2k`, `1.2M`)
 - the context window's share in use, the model, and the thinking level
 
 The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a narrow terminal
-the session name gives way first, then the cost, then the token totals. The share stays with
+the session name gives way first, then the token totals. The share stays with
 the model.
 
 While this session executes an Orca loop, the footer also shows a short indicator in its
@@ -411,7 +412,8 @@ view lists the objectives grouped by state, with archived ones counted.
 | `esc` | Pop back, then leave |
 
 The transcript follows the cursor. A running agent streams live, drawn like the chat. One that
-has finished shows the tail of its `.txt`. Spend is in the agents pane's `↑in ↓out $cost` form.
+has finished is replayed from its `.jsonl` recording and drawn the same way. Tokens are in the
+agents pane's `↑in ↓out` form.
 
 The footer says what an objective's executor in this session is doing:
 

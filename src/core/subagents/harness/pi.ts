@@ -1,7 +1,8 @@
 /**
  * The pi adapter: one `pi --mode json -p --no-session` child per request,
  * with stdin closed. It builds the argv, restricts tools and extensions,
- * parses the JSONL event stream, and reads the answer off the final reply.
+ * parses the JSONL event stream into normalized events (`pi-events.ts`), and
+ * reads the answer off the final reply.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -10,6 +11,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { createJsonlReader } from "./jsonl.ts";
+import { createPiNormalizer } from "./pi-events.ts";
 import type { Availability, HarnessAdapter, HarnessRequest } from "./types.ts";
 
 /** The child command, resolved through PATH (which `bun run` extends). */
@@ -175,6 +177,7 @@ export const piAdapter: HarnessAdapter = {
       });
       const reader = createJsonlReader();
       const reply = createPiReply();
+      const normalizer = createPiNormalizer();
       // A multibyte character split across two chunks is held back until
       // its last byte arrives instead of becoming U+FFFD.
       const decoder = new StringDecoder("utf8");
@@ -183,7 +186,8 @@ export const piAdapter: HarnessAdapter = {
         for (const event of parsed) {
           events += 1;
           reply.event(event);
-          context.emit({ type: "stream", event });
+          for (const normalized of normalizer.event(event))
+            context.emit(normalized);
         }
       };
       child.stdout?.on("data", (chunk: unknown) => {

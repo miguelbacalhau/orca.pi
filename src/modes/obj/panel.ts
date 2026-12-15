@@ -1,18 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
 import {
-  fill,
-  grid,
-  plainText,
-  section,
-  shape,
-  windowed,
-} from "../../core/layout/api.ts";
-import {
-  type AgentMetadata,
   addUsage,
   emptyUsage,
   formatUsage,
+  type RecordingSummary,
   type TokenUsage,
   validUsage,
 } from "../../core/subagents/api.ts";
@@ -58,7 +50,7 @@ export interface PanelView {
   selectedItem?: string;
   selectedAgent?: string;
   selectedRun?: string;
-  /** The tail of the selected agent's transcript, once it has been read. */
+  /** The selected agent's recording replayed, already drawn to fit. */
   transcript?: { agent: string; lines: string[] };
   /** The selected agent's live transcript, already drawn to fit. */
   live?: { agent: string; lines: string[] };
@@ -71,42 +63,43 @@ export interface PanelView {
 export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
 
 /**
- * A sidecar's `running` is not trusted on its own: it stays `running`
- * forever when the host died. An agent is running only while the run is
- * owned and its owner lock beats; otherwise the same sidecar is stale.
+ * A recording without its `session.end` is not trusted on its own: it reads
+ * `running` forever when the host died. An agent is running only while the
+ * run is owned and its owner lock beats; otherwise the same recording is
+ * stale.
  */
 export function liveness(
-  agent: AgentMetadata,
+  agent: RecordingSummary,
   state: { status: string },
 ): Liveness {
   if (agent.status !== "running") return agent.status;
   return state.status === "running-recently-observed" ? "running" : "stale";
 }
 
-/** Running agents first, then the rest newest first, as `listAgents` orders them. */
+/** Running agents first, then the rest newest first, as `listRecordings` orders them. */
 export function orderedAgents(
-  agents: readonly AgentMetadata[],
+  agents: readonly RecordingSummary[],
   state: { status: string },
-): AgentMetadata[] {
+): RecordingSummary[] {
   return [
     ...agents.filter((agent) => liveness(agent, state) === "running"),
     ...agents.filter((agent) => liveness(agent, state) !== "running"),
   ];
 }
 
-/** One agent's spend: live while it streams, else its sidecar's; absent when unreported. */
+/** One agent's tokens: live while it streams, else its recording's; absent when unreported. */
 function agentUsage(
-  agent: AgentMetadata,
+  agent: RecordingSummary,
   view: PanelView,
 ): TokenUsage | undefined {
   return view.liveUsage?.[agent.id] ?? validUsage(agent.usage);
 }
 /**
- * The run's spend over its agents, each counted once by id: a live agent's
- * streaming usage stands in for its sidecar, never beside it.
+ * The run's tokens over its agents, each counted once by id: a live agent's
+ * streaming usage stands in for its recording's, never beside it.
  */
 export function runTotal(
-  agents: readonly AgentMetadata[],
+  agents: readonly RecordingSummary[],
   view: PanelView,
 ): { total: TokenUsage; unreported: number } {
   let total = emptyUsage();
@@ -128,7 +121,7 @@ function usageCell(usage: TokenUsage | undefined): string {
  * either side is counted on a row of its own inside that depth.
  */
 function agentRows(
-  listed: readonly AgentMetadata[],
+  listed: readonly RecordingSummary[],
   state: { status: string },
   view: PanelView,
   depth: number,
@@ -181,11 +174,10 @@ function agentRows(
   );
 }
 
-/** The selected agent's transcript tail, wrapped to the screen's last `depth` rows. */
+/** The selected agent's replayed transcript, cut to the screen's last `depth` rows. */
 function transcriptRows(
   view: PanelView,
-  agent: AgentMetadata | undefined,
-  width: number,
+  agent: RecordingSummary | undefined,
   depth: number,
   theme: Theme,
 ): string[] {
@@ -198,12 +190,7 @@ function transcriptRows(
   if (view.transcript.lines.length === 0) {
     return [theme.fg("dim", "(empty)")];
   }
-  return view.transcript.lines
-    .map(plainText)
-    .flatMap((line) =>
-      line === "" ? [""] : wrapTextWithAnsi(line, Math.max(8, width)),
-    )
-    .slice(-Math.max(0, depth));
+  return view.transcript.lines.slice(-Math.max(0, depth));
 }
 
 /** The color an objective's derived state is said in. */
@@ -308,7 +295,7 @@ function objectiveHeader(
   ];
   const spent = runTotal(objective.spent, view);
   rows.push(
-    `${theme.fg("muted", "spend")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
+    `${theme.fg("muted", "tokens")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
   );
   if (shown.planned)
     rows.push(
@@ -511,8 +498,8 @@ export function renderOverview(
 }
 
 /**
- * The transcript detail: the selected agent's tail, wrapped to the box and
- * cut to its last rows so the newest output is always on screen.
+ * The transcript detail: the selected agent's transcript, live or replayed
+ * from its recording, with the newest output on screen.
  */
 export function renderTranscript(
   panel: OrcaPanel | undefined,
@@ -531,13 +518,7 @@ export function renderTranscript(
       `Transcript · ${agent?.name ?? ""}${live ? " · live" : ""}`,
       live
         ? (view.live?.lines ?? [])
-        : transcriptRows(
-            view,
-            agent,
-            Math.max(0, width - 3),
-            height - 2,
-            theme,
-          ),
+        : transcriptRows(view, agent, height - 2, theme),
       width,
       theme,
       { height },

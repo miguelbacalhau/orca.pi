@@ -7,6 +7,7 @@ import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
+import { renderReport } from "../../../src/workflows/orca/documents.ts";
 import {
   type ActiveLoop,
   executorLock,
@@ -15,8 +16,13 @@ import {
   loopRefusal,
   nextPhase,
   parseLoop,
+  phaseReport,
   rulingChoices,
 } from "../../../src/workflows/orca/loop.ts";
+import {
+  emptyReport,
+  recordPhase,
+} from "../../../src/workflows/orca/objective.ts";
 import { planObjective } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
@@ -3124,5 +3130,77 @@ describe("LoopExecutor", () => {
     expect(
       journalEvents(s.repo, s.key).some((e) => e.type === "executor-started"),
     ).toBe(false);
+  });
+});
+
+describe("a phase report's usage", () => {
+  const tokens = (input: number) => ({
+    input,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  /** An attempt directory whose agents ended with these totals, or none. */
+  const attempt = (usages: Array<ReturnType<typeof tokens> | undefined>) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-usage-"));
+    cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(directory, "agents"));
+    usages.forEach((usage, index) => {
+      const id = `20260901-10000${index}-implement-abc12${index}`;
+      const lines = [
+        {
+          seq: 0,
+          at: "2026-09-01T10:00:00.000Z",
+          type: "session.start",
+          id,
+          agent: "implement",
+          description: "",
+          harness: "pi",
+          model: null,
+          cwd: directory,
+        },
+        {
+          seq: 1,
+          at: "2026-09-01T10:01:00.000Z",
+          type: "session.end",
+          status: usage === undefined ? "failed" : "completed",
+          exitCode: usage === undefined ? 1 : 0,
+          ...(usage === undefined ? {} : { tokens: usage }),
+        },
+      ];
+      fs.writeFileSync(
+        path.join(directory, "agents", `${id}.jsonl`),
+        lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+      );
+    });
+    return directory;
+  };
+  const markdown = (entry: ReturnType<typeof phaseReport>) =>
+    renderReport(recordPhase(emptyReport(), entry), {
+      objective: objective(),
+      decisions: [],
+    });
+
+  it("is absent when no agent reported any: a failure before the first reply used no known amount", () => {
+    const entry = phaseReport(phase(1), [], attempt([undefined, undefined]));
+    expect(entry).not.toHaveProperty("usage");
+    expect(markdown(entry)).not.toContain("Usage:");
+    expect(phaseReport(phase(1), [], attempt([]))).not.toHaveProperty("usage");
+  });
+
+  it("is zero when an agent reported zero", () => {
+    const entry = phaseReport(phase(1), [], attempt([tokens(0)]));
+    expect(entry.usage).toEqual(tokens(0));
+    expect(markdown(entry)).toContain("Usage: ↑0 ↓0");
+  });
+
+  it("sums the agents that reported, beside ones that did not", () => {
+    const entry = phaseReport(
+      phase(1),
+      [],
+      attempt([tokens(40), undefined, tokens(2)]),
+    );
+    expect(entry.usage).toEqual(tokens(42));
+    expect(markdown(entry)).toContain("Usage: ↑42 ↓0");
   });
 });

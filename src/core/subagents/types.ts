@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { TokenUsage } from "./events.ts";
 import type { Harness } from "./harness/registry.ts";
-import type { TokenUsage } from "./transcript.ts";
 
 /**
  * Thinking level accepted by a child pi process (`--thinking`), derived from the
@@ -25,7 +25,7 @@ export interface AgentDefinition {
 export interface SpawnOptions {
   prompt: string;
   cwd?: string;
-  /** Explicit transcript directory, independent of the child's working directory. */
+  /** Explicit recording directory, independent of the child's working directory. */
   storageRoot?: string;
   /** Built-in tool allowlist; an empty list disables tools. */
   tools?: readonly string[];
@@ -55,15 +55,15 @@ export interface SubagentResult {
   errorMessage?: string;
   /** Set on `aborted`: the run's owner killed it, which is a cancellation. */
   abortReason?: "owner";
-  /** What the run spent, whatever its outcome. */
+  /** The tokens the run used, whatever its outcome; absent when unreported. */
   usage?: TokenUsage;
 }
 
 /** Caller handle returned by `spawnAgent`. */
 export interface SubagentHandle {
   id: string;
-  outputFile: string;
-  metadataFile: string;
+  /** The session's JSONL recording. */
+  sessionFile: string;
   wait(): Promise<SubagentResult>;
   kill(): void;
 }
@@ -96,38 +96,13 @@ export type StructuredSubagentResult<V> =
 /** Caller handle returned by a schema'd `spawnAgent`. */
 export interface StructuredSubagentHandle<V> {
   id: string;
-  outputFile: string;
-  metadataFile: string;
+  /** The session's JSONL recording. */
+  sessionFile: string;
   wait(): Promise<StructuredSubagentResult<V>>;
   kill(): void;
 }
 
-/** Shape of the `<id>.json` sidecar written next to each `<id>.txt` output file. */
-export interface AgentMetadata {
-  /** Viewer-only location when combining independent storage roots. */
-  outputFile?: string;
-  id: string;
-  name: string;
-  description: string;
-  pid: number | null;
-  model: string | null;
-  cwd: string;
-  status: "running" | "completed" | "failed" | "aborted";
-  /** Set on `aborted`: the run's owner killed it. */
-  abortReason?: "owner";
-  startedAt: string;
-  endedAt?: string;
-  /**
-   * Tokens and cost, written when the run settles, whatever its status.
-   * Absent means unreported: a sidecar older than usage accounting, or one
-   * still `running` because its host died.
-   */
-  usage?: TokenUsage;
-  /** The orchestrating run and phase, when the spawn happened inside a spawn scope. */
-  workflow?: SpawnAttribution;
-}
-
-/** What a spawn scope stamps onto a sidecar: which run and phase it belongs to. */
+/** What a spawn scope stamps onto a recording: which run and phase it belongs to. */
 export interface SpawnAttribution {
   runId: string;
   phase: string;
@@ -139,7 +114,7 @@ export interface SpawnAttribution {
  * a pi context.
  */
 export interface SpawnParent {
-  /** The child's default cwd, and where its transcript is stored. */
+  /** The child's default cwd, and where its recording is stored. */
   cwd: string;
   /** `provider/id`, used when neither the call nor the definition names one. */
   model?: string;

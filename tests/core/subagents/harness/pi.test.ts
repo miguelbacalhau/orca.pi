@@ -108,8 +108,14 @@ describe("the pi adapter", () => {
         args: ["--mode", "json", "-p", "--no-session", "do it"],
       },
     ]);
+    // Normalized events, never pi's own.
     expect(events).toEqual([
-      { type: "stream", event: JSON.parse(reply("hi")) },
+      { type: "session.init", executable: "pi" },
+      {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "hi" }],
+      },
     ]);
   });
 

@@ -47,8 +47,8 @@
  * and is anchored on `globalThis` instead: the modal registry, its pick
  * queue, its alias dispatchers, the editor factory it found in the slot, the
  * git and obj mode hosts, and `core/subagents`'s live agents. None of them
- * holds a fact; the durable record of every spawn stays its `.txt`/`.json`
- * pair.
+ * holds a fact; the durable record of every spawn stays its `.jsonl`
+ * recording.
  */
 
 import type { Listener, ReadonlyStore, Store, Unsubscribe } from "./types.ts";

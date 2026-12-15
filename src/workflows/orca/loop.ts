@@ -14,8 +14,8 @@ import {
 import { type PickChoice, pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import {
-  type AgentMetadata,
-  listAgents,
+  listRecordings,
+  type RecordingSummary,
   sumUsage,
 } from "../../core/subagents/api.ts";
 import {
@@ -1923,7 +1923,7 @@ export function phaseReport(
   decisions: readonly Decision[],
   directory: string,
   executor: Executor = LOOP,
-  agents: (agent: AgentMetadata) => boolean = () => true,
+  agents: (agent: RecordingSummary) => boolean = () => true,
   baseline: readonly BaselineEntry[] = [],
 ): ReportPhase {
   const history = events(directory);
@@ -1981,9 +1981,12 @@ export function phaseReport(
   const own = decisions
     .filter((d) => d.source.startsWith(prefix))
     .map((d) => d.id);
-  const usage = sumUsage(
-    listAgents(path.join(directory, "agents")).filter(agents),
-  ).total;
+  // No usage line unless some agent reported its tokens: an attempt whose
+  // agents all failed before reporting did not use zero.
+  const spent = sumUsage(
+    listRecordings(path.join(directory, "agents")).filter(agents),
+  );
+  const usage = spent.reported > 0 ? { usage: spent.total } : {};
   return {
     id: phase.id,
     ...(outputs.length ? { outputs } : {}),
@@ -2001,7 +2004,7 @@ export function phaseReport(
       (f) => f.disposition !== "fixed" && !settled.has(f.id),
     ),
     checks: (last?.checks ?? []).map(mark),
-    usage,
+    ...usage,
   };
 }
 /** Whether the attempt's commit came from a "commit anyway" ruling, and its stop. */

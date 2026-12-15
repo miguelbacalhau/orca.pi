@@ -8,6 +8,11 @@ import type {
   SubagentHandle,
 } from "./types.ts";
 
+export type {
+  SessionEvent,
+  SessionRecord,
+  TokenUsage,
+} from "./events.ts";
 export {
   DEFAULT_HARNESS,
   type Harness,
@@ -29,16 +34,18 @@ export {
   retainLiveAgent,
   subscribeLiveAgents,
 } from "./live.ts";
+export {
+  listRecordings,
+  type RecordingSummary,
+  type ReplayedSession,
+  readRecording,
+  recordingsSignature,
+  replayRecording,
+} from "./recording.ts";
 export { withSpawnScope } from "./scope.ts";
-export { listAgents } from "./store.ts";
-export type {
-  TokenUsage,
-  Transcript,
-  TranscriptEntry,
-} from "./transcript.ts";
+export type { Transcript, TranscriptEntry } from "./transcript.ts";
 export type {
   AgentDefinition,
-  AgentMetadata,
   SpawnAttribution,
   SpawnOptions,
   SpawnParent,
@@ -60,6 +67,7 @@ export {
 } from "./usage.ts";
 export {
   createTranscriptView,
+  type TranscriptSource,
   type TranscriptView,
   type TranscriptViewOptions,
 } from "./view.ts";
@@ -75,9 +83,10 @@ export {
  *
  * Model and thinking level resolve `opts` → `definition` → `parent`, and are
  * omitted entirely (letting the child use its own defaults) when no source
- * supplies them. Only a pi child inherits the parent's model. The child runs in `opts.cwd`, but its output file and
- * sidecar default to `<parent.cwd>/.pi/subagents/`. `storageRoot` supplies an
- * independent transcript directory. `parent` is plain data — a session hands
+ * supplies them. Only a pi child inherits the parent's model. The child runs
+ * in `opts.cwd`, but its recording, one `<id>.jsonl` of normalized events,
+ * defaults to `<parent.cwd>/.pi/subagents/`. `storageRoot` supplies an
+ * independent recording directory. `parent` is plain data — a session hands
  * over its own with `session/agents`' `spawnOptions(ctx)` — so this works in
  * every mode and needs no UI.
  *

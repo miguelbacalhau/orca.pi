@@ -3,17 +3,20 @@
  * vitest does not collect it; tsc and Biome check it like any `.ts`.
  */
 
-import type { AgentMetadata } from "../../../src/core/subagents/api.ts";
+import type { RecordingSummary } from "../../../src/core/subagents/api.ts";
 import type { OrcaPanel } from "../../../src/modes/obj/mode.ts";
 import type { ObjectiveView } from "../../../src/workflows/orca/api.ts";
 
 export const NOW = Date.parse("2026-09-01T10:03:12.000Z");
 
-export const agent = (over: Partial<AgentMetadata> = {}): AgentMetadata => ({
+export const agent = (
+  over: Partial<RecordingSummary> = {},
+): RecordingSummary => ({
   id: "20260901-100000-implement-abc123",
+  file: `${OBJECTIVE_AGENTS}/${over.id ?? "20260901-100000-implement-abc123"}.jsonl`,
   name: "implement",
   description: "Orca implement stage",
-  pid: 42,
+  harness: "pi",
   model: "fake/coder",
   cwd: "/r/w1",
   status: "running",
@@ -23,7 +26,7 @@ export const agent = (over: Partial<AgentMetadata> = {}): AgentMetadata => ({
 });
 
 /** The running implementer and the planner that finished before it. */
-export const agents = (): AgentMetadata[] => [
+export const agents = (): RecordingSummary[] => [
   agent(),
   agent({
     id: "20260901-095000-plan-def456",
@@ -97,12 +100,8 @@ export const objectiveView = (
   ...over,
 });
 
-/** The executor's implementer, its transcript file named. */
-export const objectiveAgents = (): AgentMetadata[] => [
-  agent({
-    outputFile: `${OBJECTIVE_AGENTS}/20260901-100000-implement-abc123.txt`,
-  }),
-];
+/** The executor's implementer. */
+export const objectiveAgents = (): RecordingSummary[] => [agent()];
 
 export const objectivePanel = (
   over: Partial<ObjectiveView> = {},
@@ -148,14 +147,9 @@ export const objectiveList = (): OrcaPanel => ({
 });
 
 export const panel = (
-  over: { agents?: AgentMetadata[]; worktree?: string } = {},
+  over: { agents?: RecordingSummary[]; worktree?: string } = {},
 ): OrcaPanel => {
-  const listed =
-    over.agents ??
-    agents().map((a) => ({
-      ...a,
-      outputFile: `${OBJECTIVE_AGENTS}/${a.id}.txt`,
-    }));
+  const listed = over.agents ?? agents();
   return {
     objective: {
       view: objectiveView(over.worktree ? { worktree: over.worktree } : {}),

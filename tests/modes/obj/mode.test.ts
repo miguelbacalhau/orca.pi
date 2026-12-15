@@ -21,18 +21,18 @@ import {
   createTranscriptView,
   type LiveAgent,
   type LiveListener,
+  type ReplayedSession,
 } from "../../../src/core/subagents/api.ts";
 import {
   createObjMode,
   type ObjModeHost,
   type OrcaPanel,
   readPanel,
-  readTail,
 } from "../../../src/modes/obj/mode.ts";
 import { createConventionalRepo, exec } from "../../core/worktree/fixture.ts";
+import { transcriptOf } from "../agents/fixture.ts";
 import {
   agent,
-  agents,
   NOW,
   OBJECTIVE_KEY,
   objectiveList,
@@ -125,34 +125,25 @@ function liveAgent(id: string, text: string): LiveAgent {
           kind: "assistant",
           streaming: true,
           message: {
-            role: "assistant",
             content: [{ type: "text", text }],
-            api: "faux",
-            provider: "faux",
-            model: "scripted",
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: {
-                input: 0,
-                output: 0,
-                cacheRead: 0,
-                cacheWrite: 0,
-                total: 0,
-              },
-            },
-            stopReason: "pending",
-            timestamp: 0,
+            model: "faux/scripted",
           },
         },
       ],
       rev: 1,
-      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      usageReported: false,
       bytes: 0,
     },
+  };
+}
+
+/** A settled recording as its replay hands it over: one reply per line. */
+function replayed(file: string, lines: string[]): ReplayedSession {
+  return {
+    summary: agent({ file, status: "completed" }),
+    cwd: "/r/w1",
+    transcript: transcriptOf(lines),
   };
 }
 
@@ -171,11 +162,10 @@ function deferred() {
 function setup(initial: OrcaPanel = panel()) {
   const dispatch = vi.fn();
   const readPanel = vi.fn(async (_ctx: ExtensionContext) => initial);
-  const listAgents = vi.fn((_dir: string) => agents());
-  const readTail = vi.fn(async (_file: string, _lines: number) => [
-    "line one",
-    "line two",
-  ]);
+  const replay = vi.fn(
+    async (file: string): Promise<ReplayedSession | undefined> =>
+      replayed(file, ["line one", "line two"]),
+  );
   const objectiveListeners = new Set<() => void>();
   const subscribeObjectives = vi.fn((listener: () => void) => {
     objectiveListeners.add(listener);
@@ -194,8 +184,7 @@ function setup(initial: OrcaPanel = panel()) {
   let host: ObjModeHost = {
     dispatch,
     readPanel,
-    listAgents,
-    readTail,
+    replay,
     ...liveHost,
   };
   const def = createObjMode(() => host);
@@ -231,8 +220,7 @@ function setup(initial: OrcaPanel = panel()) {
     subscribeObjectives,
     dispatch,
     readPanel,
-    listAgents,
-    readTail,
+    replay,
     subscribe: subscribeObjectives,
     notify,
     live,
@@ -240,15 +228,14 @@ function setup(initial: OrcaPanel = panel()) {
       host = {
         dispatch,
         readPanel,
-        listAgents,
-        readTail,
+        replay,
         ...liveHost,
       };
     },
   };
 }
-const implementFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.txt`;
-const planFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-095000-plan-def456.txt`;
+const implementFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.jsonl`;
+const planFile = `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-095000-plan-def456.jsonl`;
 
 beforeEach(() => {
   delete (globalThis as Record<symbol, unknown>)[
@@ -317,8 +304,9 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).not.toContain("Phases");
     await flush();
     expect(t.render()).toContain("line one");
-    // The tail is read as tall as the last frame, 40 rows here.
-    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 40);
+    // The recording is replayed, and drawn like a live one.
+    expect(t.replay).toHaveBeenCalledExactlyOnceWith(implementFile);
+    expect(t.render()).not.toContain("· live");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
@@ -327,18 +315,6 @@ describe("obj mode cursor and screens", () => {
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
-  });
-
-  it("reads the tail as tall as the last transcript frame", async () => {
-    const t = setup();
-    await t.enter();
-    t.send("j");
-    t.send("\r");
-    t.def.renderScreen?.(100, 12, theme);
-    await flush();
-    t.send("j");
-    await flush();
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 12);
   });
 
   it("streams a live agent's transcript on its own events, with no publish", async () => {
@@ -350,7 +326,7 @@ describe("obj mode cursor and screens", () => {
     t.send("\r");
     expect(t.render()).toContain("Transcript · implement · live");
     expect(t.render()).toContain("Reading");
-    expect(t.readTail).not.toHaveBeenCalled();
+    expect(t.replay).not.toHaveBeenCalled();
     expect(t.live.leases.get(agent.id)).toBe(1);
 
     const entry = agent.transcript.entries[0];
@@ -381,7 +357,7 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).toContain("Transcript · plan");
     expect(t.render()).not.toContain("· live");
     expect(t.render()).toContain("line one");
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
+    expect(t.replay).toHaveBeenLastCalledWith(planFile);
     expect(t.live.leases.get(agent.id)).toBe(0);
     t.send("k");
     expect(t.render()).toContain("Transcript · implement · live");
@@ -400,7 +376,7 @@ describe("obj mode cursor and screens", () => {
     await flush();
     expect(t.render()).not.toContain("· live");
     expect(t.render()).toContain("line one");
-    expect(t.readTail).toHaveBeenCalledExactlyOnceWith(implementFile, 40);
+    expect(t.replay).toHaveBeenCalledExactlyOnceWith(implementFile);
     expect(t.live.leases.get(agent.id)).toBe(0);
   });
 
@@ -449,8 +425,8 @@ describe("obj mode cursor and screens", () => {
   it("drops a tail that lands for an agent the cursor has left and reads the new one", async () => {
     const t = setup();
     await t.enter();
-    const release: Array<(lines: string[]) => void> = [];
-    t.readTail.mockImplementation(
+    const release: Array<(session: ReplayedSession) => void> = [];
+    t.replay.mockImplementation(
       () =>
         new Promise((resolve) => {
           release.push(resolve);
@@ -459,13 +435,13 @@ describe("obj mode cursor and screens", () => {
     t.send("j");
     t.send("\r");
     t.send("j");
-    expect(t.readTail).toHaveBeenCalledTimes(1);
-    release[0]?.(["implement output"]);
+    expect(t.replay).toHaveBeenCalledTimes(1);
+    release[0]?.(replayed(implementFile, ["implement output"]));
     await flush();
     expect(t.render()).not.toContain("implement output");
-    expect(t.readTail).toHaveBeenCalledTimes(2);
-    expect(t.readTail).toHaveBeenLastCalledWith(planFile, 40);
-    release[1]?.(["plan output"]);
+    expect(t.replay).toHaveBeenCalledTimes(2);
+    expect(t.replay).toHaveBeenLastCalledWith(planFile);
+    release[1]?.(replayed(planFile, ["plan output"]));
     await flush();
     expect(t.render()).toContain("plan output");
   });
@@ -523,13 +499,12 @@ describe("actions", () => {
 });
 
 describe("usage", () => {
-  it("totals each agent once: live while it runs, its sidecar once settled", async () => {
-    const spent = (input: number, cost: number) => ({
+  it("totals each agent once: live while it runs, its recording once settled", async () => {
+    const spent = (input: number) => ({
       input,
       output: 0,
       cacheRead: 0,
       cacheWrite: 0,
-      cost,
     });
     const running = agent();
     const settled = agent({
@@ -537,27 +512,49 @@ describe("usage", () => {
       name: "plan",
       status: "completed",
       endedAt: "2026-09-01T10:00:00.000Z",
-      usage: spent(100, 0.5),
+      usage: spent(100),
     });
     const t = setup(panel({ agents: [running, settled] }));
-    t.listAgents.mockReturnValue([running, settled]);
     // Both are still in the live registry; only the running one streams.
     for (const [entry, usage] of [
-      [running, spent(40, 0.25)],
-      [settled, spent(100, 0.5)],
+      [running, spent(40)],
+      [settled, spent(100)],
     ] as const) {
       const live = liveAgent(entry.id, "hi");
       t.live.agents.set(entry.id, {
         ...live,
-        transcript: { ...live.transcript, usage },
+        transcript: { ...live.transcript, usage, usageReported: true },
       });
     }
     await t.enter();
     const drawn = t.render();
-    expect(drawn).toContain("spend ↑140 ↓0 $0.75");
+    expect(drawn).toContain("tokens ↑140 ↓0");
     expect(drawn).not.toContain("unreported");
-    expect(drawn).toContain("↑40 ↓0 $0.25");
-    expect(drawn).toContain("↑100 ↓0 $0.50");
+    expect(drawn).toContain("↑40 ↓0");
+    expect(drawn).toContain("↑100 ↓0");
+    expect(drawn).not.toContain("$");
+  });
+
+  it("counts a running agent that has reported nothing as unreported, and a reported zero as zero", async () => {
+    const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const running = agent();
+    const draw = async (usageReported: boolean) => {
+      const t = setup(panel({ agents: [running] }));
+      const live = liveAgent(running.id, "hi");
+      t.live.agents.set(running.id, {
+        ...live,
+        transcript: { ...live.transcript, usage: nothing, usageReported },
+      });
+      await t.enter();
+      return t.render();
+    };
+    const unreported = await draw(false);
+    // The total alone says zero; the agent's own row says nothing.
+    expect(unreported).toContain("tokens ↑0 ↓0 · 1 unreported");
+    expect(unreported.split("↑0 ↓0")).toHaveLength(2);
+    const zero = await draw(true);
+    expect(zero.split("↑0 ↓0")).toHaveLength(3);
+    expect(zero).not.toContain("unreported");
   });
 });
 
@@ -585,16 +582,52 @@ describe("live updates", () => {
     t.send("j");
     t.send("\r");
     await flush();
-    expect(t.readTail).toHaveBeenCalledTimes(1);
+    expect(t.replay).toHaveBeenCalledTimes(1);
     t.signal();
     t.signal();
     await flush();
-    expect(t.readTail).toHaveBeenCalledTimes(2);
+    expect(t.replay).toHaveBeenCalledTimes(2);
     await flush();
     t.def.onEscape?.(t.mode);
     t.signal();
     await flush();
-    expect(t.readTail).toHaveBeenCalledTimes(2);
+    expect(t.replay).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a recording again when its session settled while the read was out", async () => {
+    const t = setup();
+    await t.enter();
+    const release: Array<(session: ReplayedSession) => void> = [];
+    t.replay.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release.push(resolve);
+        }),
+    );
+    t.send("j");
+    t.send("\r");
+    expect(t.replay).toHaveBeenCalledTimes(1);
+    // The child, run by another session, settles; the refresh that says so
+    // is the last one there will be, and finds the read still out.
+    t.readPanel.mockResolvedValue(
+      panel({
+        agents: [
+          agent({ status: "completed", endedAt: "2026-09-01T10:05:00.000Z" }),
+        ],
+      }),
+    );
+    t.signal();
+    await flush();
+    expect(t.replay).toHaveBeenCalledTimes(1);
+    release[0]?.(replayed(implementFile, ["half a reply"]));
+    await flush();
+    // What was read is of a session still running: read again, once.
+    expect(t.replay).toHaveBeenCalledTimes(2);
+    release[1]?.(replayed(implementFile, ["the whole reply"]));
+    await flush();
+    expect(t.render()).toContain("the whole reply");
+    expect(t.render()).not.toContain("half a reply");
+    expect(t.replay).toHaveBeenCalledTimes(2);
   });
 
   it("clears a vanished item selection without moving it", async () => {
@@ -716,10 +749,7 @@ describe("objectives", () => {
     t.send("j");
     t.send("\r");
     await flush();
-    expect(t.readTail).toHaveBeenCalledWith(
-      `/r/.orca/pi/objectives/${OBJECTIVE_KEY}/loop/P2/1/agents/20260901-100000-implement-abc123.txt`,
-      40,
-    );
+    expect(t.replay).toHaveBeenCalledWith(implementFile);
     expect(t.render()).toContain("Transcript · implement");
     t.def.onEscape?.(t.mode);
     // The events belong to a legacy run only.
@@ -762,34 +792,6 @@ describe("objectives", () => {
     t.signal();
     await flush();
     expect(t.render()).toContain("┌ Phases");
-  });
-});
-
-describe("readTail", () => {
-  let dir = "";
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "orca-tail-"));
-  });
-  afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("returns the last lines of a file, an empty tail for a missing one", async () => {
-    const file = path.join(dir, "agent.txt");
-    fs.writeFileSync(file, "one\ntwo\nthree\nfour\n");
-    expect(await readTail(file, 3)).toEqual(["two", "three", "four"]);
-    expect(await readTail(file, 10)).toEqual(["one", "two", "three", "four"]);
-    expect(await readTail(path.join(dir, "missing.txt"), 3)).toEqual([]);
-  });
-
-  it("reads only the end of a large transcript and drops its partial first line", async () => {
-    const file = path.join(dir, "large.txt");
-    const lines = Array.from({ length: 5000 }, (_, i) => `line ${i}`);
-    fs.writeFileSync(file, `${lines.join("\n")}\n`);
-    expect(await readTail(file, 2)).toEqual(["line 4998", "line 4999"]);
-    const tail = await readTail(file, 5000);
-    expect(tail.length).toBeLessThan(5000);
-    expect(tail[0]).toMatch(/^line \d+$/);
   });
 });
 
