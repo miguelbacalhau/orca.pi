@@ -49,7 +49,7 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
 | **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
-| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, plus the Agent SDK, lets a row run on Claude Code. See [Harnesses](#harnesses). |
+| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code. See [Harnesses](#harnesses). |
 
 ## Install
 
@@ -337,13 +337,10 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 A row runs on pi or on Claude Code. Pi stays the interactive session either way; the harness
 only decides what runs a stage's subagent.
 
-A `claude` row needs three things, and Orca checks them before an attempt starts and names the
+A `claude` row needs two things, and Orca checks them before an attempt starts and names the
 one that is missing:
 
 - `claude` on `PATH`, version 2.1.327 or later.
-- The Agent SDK where this package is installed. It is an optional peer, so install it
-  yourself: `@anthropic-ai/claude-agent-sdk@0.3.347` with its own peers `zod`,
-  `@anthropic-ai/sdk` and `@modelcontextprotocol/sdk`.
 - A signed-in Claude Code. Orca never inspects or selects credentials: the environment passes
   through, and a login problem comes back as the stage's error.
 

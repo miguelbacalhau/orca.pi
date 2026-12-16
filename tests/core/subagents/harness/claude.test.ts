@@ -321,7 +321,7 @@ describe("the claude adapter's availability", () => {
     expect(said.ok ? "" : said.reason).toContain("2.1.327");
   });
 
-  it("reads a missing SDK or peer as unavailable, naming the package, its peers and the missing module", async () => {
+  it("reads a missing SDK or peer as unavailable, naming the missing module and the reinstall", async () => {
     const { adapter, env } = harness(
       {},
       {
@@ -336,13 +336,7 @@ describe("the claude adapter's availability", () => {
     expect(said.ok).toBe(false);
     const reason = said.ok ? "" : said.reason;
     expect(reason).toContain("module zod was not found");
-    for (const name of [
-      "@anthropic-ai/claude-agent-sdk",
-      "zod",
-      "@anthropic-ai/sdk",
-      "@modelcontextprotocol/sdk",
-    ])
-      expect(reason).toContain(name);
+    expect(reason).toContain("reinstall orca.pi's dependencies");
   });
 
   it("reads each missing peer as unavailable, whatever the import loaded", async () => {

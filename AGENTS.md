@@ -36,6 +36,8 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `src/modes/<name>/` — modal-editor modes, the presentation layer on top. A mode owns only view
   state. The substrate's own normal, insert, cmd, shell, and pick modes stay inside `core/modal`.
 - `themes/` — the one package directory Pi auto-discovers.
+- `stubs/no-claude-binary/` — the empty package the `overrides` install in place of the Agent
+  SDK's bundled `claude` binaries. It ships; nothing imports it.
 - `demo/<name>/` — manual harnesses, loaded only by a `demo:<name>` script; never reached from
   the entry.
 - `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
@@ -193,11 +195,16 @@ objective and are named `obj_*`. Where things live:
   reaches a recording. It never inspects a login, selects credentials, or falls back to
   another harness.
 - The Claude adapter (`claude.ts`, `claude-events.ts`, `claude-project.ts`) imports
-  `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`: it is an optional peer, pinned
-  as a dev dependency to the version that matches the supported `claude`. Bump the pin and the
-  peer range together; `CLAUDE_VERSION_FLOOR` moves only when an option the adapter uses
-  needs a newer `claude`. Tests drive it through an injected query
-  (`createClaudeAdapter`'s `loadSdk`) and never start a real `claude`. Its stages load the
+  `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`, so a `pi` row never loads it.
+  It is a dependency, pinned to the version that matches the supported `claude`, beside its
+  own required peers (`SDK_PEERS`): Pi installs a package with `--omit=peer`, so they are
+  listed too. Never list it in `devDependencies` as well: `--omit=dev` then drops it. The
+  `overrides` (and `pnpm.overrides`) replace its per-platform packages, each a bundled
+  `claude` of over 300 MB, with the empty `stubs/no-claude-binary`; the adapter always passes
+  `pathToClaudeCodeExecutable`, so the bundled binary never runs. On a pin bump, recheck the
+  SDK's `optionalDependencies` against those overrides. `CLAUDE_VERSION_FLOOR` moves only
+  when an option the adapter uses needs a newer `claude`. Tests drive it through an injected
+  query (`createClaudeAdapter`'s `loadSdk`) and never start a real `claude`. Its stages load the
   repository's Claude setup and none of the user's, pass MCP servers to writing stages only,
   and get their project instructions from Orca (`readProjectInstructions`), which the runner
   reads once per launch and records on the first `session.input`. A project file is read

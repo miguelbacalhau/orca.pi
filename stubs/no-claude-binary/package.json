@@ -1,0 +1,7 @@
+{
+  "name": "no-claude-binary",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Empty stand-in for the Agent SDK's bundled claude binary: Orca always runs the claude on PATH.",
+  "license": "MIT"
+}

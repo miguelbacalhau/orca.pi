@@ -50,7 +50,10 @@ import type {
 /** The executable, resolved through PATH. */
 export const CLAUDE_BINARY = "claude";
 export const SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
-/** The SDK's own required peers, none of which this package depends on. */
+/**
+ * The SDK's own required peers. This package lists them as dependencies too,
+ * since Pi installs a package without its dependencies' peers.
+ */
 export const SDK_PEERS = [
   "zod",
   "@anthropic-ai/sdk",
@@ -285,7 +288,10 @@ function below(
   return false;
 }
 
-/** Why the SDK did not import, naming what to install. */
+/** The fix when the SDK or a peer of it is missing: it ships as a dependency. */
+const REINSTALL = `reinstall orca.pi's dependencies (pi update it, or bun install in a clone)`;
+
+/** Why the SDK did not import, and how to restore it. */
 function sdkUnavailable(error: unknown): string {
   const message = errorText(error);
   const missing = /Cannot find (?:package|module) ['"]([^'"]+)['"]/.exec(
@@ -295,7 +301,7 @@ function sdkUnavailable(error: unknown): string {
     missing !== undefined
       ? `module ${missing} was not found`
       : (message.split("\n")[0] ?? message);
-  return `the Claude Agent SDK could not be imported (${said}): install ${SDK_PACKAGE} with its peers ${SDK_PEERS.join(", ")}`;
+  return `the Claude Agent SDK could not be imported (${said}): ${REINSTALL}`;
 }
 
 /**
@@ -509,7 +515,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     if (missing.length > 0)
       return {
         ok: false,
-        reason: `the Claude Agent SDK's peer ${missing.join(", ")} is not installed: install ${SDK_PACKAGE} with its peers ${SDK_PEERS.join(", ")}`,
+        reason: `the Claude Agent SDK's peer ${missing.join(", ")} is not installed: ${REINSTALL}`,
       };
     return { ok: true, file };
   }
