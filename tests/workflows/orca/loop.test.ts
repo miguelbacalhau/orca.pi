@@ -42,6 +42,7 @@ import {
 import { planObjective } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
+  addAdHocPhase,
   installPlan,
   journalEvents,
   loadDecisions,
@@ -609,6 +610,21 @@ describe("loop choice and refusals", () => {
       ]),
     };
     expect(loopRefusal(resuming)).toBeUndefined();
+    expect(
+      loopRefusal(
+        {
+          ...waits,
+          decisions: [],
+          plan: installed([
+            phase(1, { state: "active", executor: { kind: "loop" } }),
+            phase(2),
+          ]),
+        },
+        { adHoc: true },
+      ),
+    ).toBe(
+      "P1 is being built: resume it with obj_loop and let it finish before an ad-hoc phase",
+    );
     expect(loopRefusal(resuming, { adHoc: true })).toMatch(
       /^P1 is blocked on D2: no phase starts/,
     );
@@ -1077,6 +1093,81 @@ describe("LoopExecutor", () => {
     expect(outcome).toMatchObject({ done: ["P1"], reason: "Stopped after P1" });
     expect(s.state("P1")?.state).toBe("done");
     expect(s.state("P2")?.state).toBe("pending");
+  });
+
+  it("refuses a stop after a phase already done, and keeps the boundary it had", async () => {
+    let loop: ActiveLoop | undefined;
+    let refused: unknown;
+    const { agent } = scripted({
+      hook: (request, context) => {
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string } | undefined)?.id === "P2"
+        )
+          try {
+            loop?.stop("after", "P1");
+          } catch (error) {
+            refused = error;
+          }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P2" });
+    const outcome = await loop.done;
+    expect(String(refused)).toContain("P1 is already done");
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2"],
+      // The plan's last phase is no early stop: its acceptance follows.
+      reason: "Every phase is done and final acceptance passed",
+    });
+  });
+
+  it("checks an ad-hoc phase's own rows, not an interrupted final acceptance's, before it is written", async () => {
+    let loop: ActiveLoop | undefined;
+    let interrupt = true;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage === "verify" && interrupt) {
+          interrupt = false;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await loop.done).reason).toMatch(
+      /^Stopped during final acceptance/,
+    );
+    const rows: string[][] = [];
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight: async (_ctx, manifest) => {
+        rows.push(Object.keys(manifest.options.models).sort());
+        throw new Error("no implementer");
+      },
+    });
+    await expect(
+      executor.start(s.ctx, s.repo, s.key, {
+        adHoc: {
+          title: "Add notes",
+          goal: "notes.txt exists",
+          design: [],
+          acceptance: [
+            {
+              id: "N1",
+              command: "test",
+              args: ["-f", "notes.txt"],
+              timeout: 10000,
+            },
+          ],
+        },
+      }),
+    ).rejects.toThrow("no implementer");
+    expect(rows).toEqual([["implement", "review", "verify"]]);
+    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
   });
 
   it("stops now at the next checkpoint and resumes the phase from its last completed step", async () => {
@@ -2848,6 +2939,23 @@ describe("LoopExecutor", () => {
       ["P1", "pending"],
       ["P2", "pending"],
     ]);
+    // Asked for alone, as a small change is, it is where the loop stops:
+    // the phases planned before it wait for their own go.
+    const alone = await run(s, {
+      adHoc: {
+        ...fields,
+        title: "More notes",
+        acceptance: [{ ...fields.acceptance[0], id: "N2" }],
+      },
+    });
+    expect(alone.loop.phases).toEqual(["P4"]);
+    expect(alone.outcome.done).toEqual(["P4"]);
+    expect(s.plan()?.phases.map((p) => [p.id, p.state])).toEqual([
+      ["P3", "done"],
+      ["P4", "done"],
+      ["P1", "pending"],
+      ["P2", "pending"],
+    ]);
     expect(calls("plan")).toHaveLength(0);
     // The phase's scope, then the agent view of its context as JSON.
     const implement = JSON.parse(
@@ -3355,6 +3463,7 @@ describe("LoopExecutor", () => {
           },
         ],
       },
+      until: "P1",
     });
     expect(outcome).toMatchObject({
       done: ["P3"],
@@ -3363,6 +3472,62 @@ describe("LoopExecutor", () => {
     });
     expect(calls("implement", "P1")).toHaveLength(0);
     expect(s.state("P1")?.state).toBe("pending");
+  });
+
+  it("stops at the ad-hoc phase as it was numbered, needs no verifier for it, and lets no stop extend it", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent);
+    const fields = (title: string, id: string) => ({
+      title,
+      goal: "notes.txt exists",
+      design: [],
+      acceptance: [
+        { id, command: "test", args: ["-f", "notes.txt"], timeout: 10000 },
+      ],
+    });
+    const rows: string[][] = [];
+    let checked = 0;
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight: async (_ctx, manifest) => {
+        rows.push(Object.keys(manifest.options.models).sort());
+        checked += 1;
+        // Another writer takes P3 while this loop's rows are checked.
+        if (checked === 1) addAdHocPhase(s.repo, s.key, fields("Theirs", "T1"));
+      },
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key, {
+      adHoc: fields("Add notes", "N1"),
+    });
+    // P1 and P2 stay planned, so no final acceptance follows: its rows are
+    // not asked for.
+    expect(rows[0]).toEqual(["implement", "review"]);
+    expect(loop.adHoc?.id).toBe("P4");
+    expect(loop.phases).toEqual(["P4"]);
+    // A stop names a phase this loop builds, or it is refused.
+    for (const beyond of ["P1", "P2", "P3", "P99"])
+      expect(() => loop.stop("after", beyond)).toThrow(
+        `${beyond} is not a phase this loop builds: it stops after P4 at the latest`,
+      );
+    const outcome = await loop.done;
+    expect(outcome).toMatchObject({
+      done: ["P4"],
+      reason: "Stopped after P4 (--until)",
+    });
+    expect(
+      s
+        .plan()
+        ?.phases.filter((p) => p.state !== "done")
+        .map((p) => p.id)
+        .sort(),
+    ).toEqual(["P1", "P2", "P3"]);
+    // A stop may shorten a longer loop, and only that.
+    const longer = await executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    expect(() => longer.stop("after", "P2")).toThrow(
+      "P2 is not a phase this loop builds",
+    );
+    longer.stop("now");
+    await longer.done;
   });
 
   it("starts no phase on a design edited while its rows were being checked", async () => {
@@ -4740,10 +4905,16 @@ describe("the rows an attempt freezes", () => {
         },
       ],
     };
-    for (const options of [{}, { adHoc }])
-      await expect(
-        s.executor.start(s.ctx, s.repo, s.key, options),
-      ).rejects.toThrow(/events\.jsonl is a version 1 record/);
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      /events\.jsonl is a version 1 record/,
+    );
+    // An ad-hoc phase never joins a phase being built: that one would be
+    // resumed, and committed, first.
+    await expect(
+      s.executor.start(s.ctx, s.repo, s.key, { adHoc }),
+    ).rejects.toThrow(
+      "P1 is being built: resume it with obj_loop and let it finish before an ad-hoc phase",
+    );
     // No executor start journaled, no phase added, no step run.
     expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
     expect(loadRecords(s.repo, s.key).plan?.phases.map((p) => p.id)).toEqual([

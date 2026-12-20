@@ -346,6 +346,11 @@ export function loopRefusal(
   const stop = blockedStop(plan, decisions);
   if (stop && (options.adHoc || nextPhase(plan)?.state !== "active"))
     return stop;
+  // A loop resumes an active phase before anything else, so an ad-hoc
+  // phase would not be built alone, nor first.
+  const active = plan.phases.find((p) => p.state === "active");
+  if (options.adHoc && active)
+    return `${active.id} is being built: resume it with obj_loop and let it finish before an ad-hoc phase`;
   // An ad-hoc phase goes first, planned now; the stale one stops the loop
   // when its turn comes.
   const stale = options.adHoc ? undefined : staleStop(plan, objective.design);
@@ -2236,7 +2241,12 @@ export interface LoopStartOptions {
   finalOnly?: boolean;
   /** Stop once this phase is done. */
   until?: string;
-  /** Add this ad-hoc phase first and run it without the planner. */
+  /**
+   * Add this ad-hoc phase and build it, without the planner. The loop then
+   * stops: a small change builds itself and none of the phases planned
+   * before it, unless `until` names a later phase to go on to. Refused while
+   * a phase is active: that one would be resumed first.
+   */
   adHoc?: AdHocPhase;
 }
 export interface LoopOutcome {
@@ -2309,12 +2319,17 @@ export class LoopExecutor {
       throw new Error("A loop is already running for this objective here");
     await this.deps.prepared?.(key);
     let records = readableRecords(repo, key);
+    // `until` may name the ad-hoc phase about to be added: the id it would
+    // get now. The one it is given, under the records lock, is what counts.
+    const adHocId =
+      options.adHoc && records.plan ? nextPhaseId(records.plan) : undefined;
+    /** The loop stops once the ad-hoc phase is done. */
+    const adHocOnly =
+      options.adHoc !== undefined &&
+      (options.until === undefined || options.until === adHocId);
     const finalPending = () =>
       options.finalOnly || records.verification.pending;
 
-    // `until` may name the ad-hoc phase about to be added.
-    const adHocId =
-      options.adHoc && records.plan ? nextPhaseId(records.plan) : undefined;
     function retryable() {
       if (options.adHoc || !records.plan) return;
       const blocked = records.plan.phases.filter((p) => p.state === "blocked");
@@ -2421,12 +2436,12 @@ export class LoopExecutor {
       if (refusal)
         throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
     }
-    const endsBeforeFinal =
-      options.until !== undefined &&
-      (options.adHoc
-        ? options.until !== adHocId
-        : records.plan?.phases.findLast((p) => p.state !== "done")?.id !==
-          options.until);
+    // Final acceptance follows only a loop that leaves no phase to build:
+    // one that stops at its ad-hoc phase leaves every planned one.
+    const remaining = records.plan?.phases.filter((p) => p.state !== "done");
+    const endsBeforeFinal = adHocOnly
+      ? (remaining?.length ?? 0) > 0
+      : options.until !== undefined && remaining?.at(-1)?.id !== options.until;
     // What the loop is about to run, for the preflight below: a loop with
     // nothing saved to resume fails here, before anything is written, when a
     // row it will need cannot run.
@@ -2590,9 +2605,11 @@ export class LoopExecutor {
       const active = records.plan?.phases.find((p) => p.state === "active");
       // `finalPending`, not the record alone: a verification asked for
       // outright resumes its interrupted attempt too.
+      // An ad-hoc phase is fresh work on fresh rows: an interrupted final
+      // acceptance is not what it resumes.
       const prior = active
         ? latestAttempt(repo, key, active.id)
-        : finalPending()
+        : finalPending() && !options.adHoc
           ? finalAttempt(
               repo,
               key,
@@ -2624,7 +2641,7 @@ export class LoopExecutor {
           `The objective worktree has uncommitted changes; commit or discard them before ${next.id} starts`,
         );
       if (options.adHoc) {
-        if (isDirty && !records.plan?.phases.some((p) => p.state === "active"))
+        if (isDirty)
           throw new Error(
             "The objective worktree has uncommitted changes; commit or discard them before the ad-hoc phase starts",
           );
@@ -2649,9 +2666,10 @@ export class LoopExecutor {
     const order = plan.phases.filter(
       (p) => p.state === "active" || p.state === "pending",
     );
-    const cut = options.until
-      ? order.findIndex((p) => p.id === options.until)
-      : -1;
+    // The ad-hoc phase's id as it was given: another writer may have taken
+    // the one foreseen.
+    const boundary = adHocOnly ? adHoc?.id : options.until;
+    const cut = boundary ? order.findIndex((p) => p.id === boundary) : -1;
     const phases = (cut < 0 ? order : order.slice(0, cut + 1)).map((p) => p.id);
     journal(repo, key, "executor-started", {
       executor: LOOP,
@@ -2659,7 +2677,7 @@ export class LoopExecutor {
       ...(options.approval ? { approval: options.approval } : {}),
     });
 
-    let until = options.until;
+    let until = boundary;
     let stopping: StopMode | undefined;
     let current: string | undefined;
     let handle: WorkflowHandle<unknown> | undefined;
@@ -3282,6 +3300,19 @@ export class LoopExecutor {
       waiting: () => asking,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
+          // A stop shortens what this loop was started to build, never
+          // extends it: past its boundary nothing was authorized.
+          const at = phases.indexOf(phase);
+          const limit =
+            until === undefined ? phases.length - 1 : phases.indexOf(until);
+          if (at < 0 || at > limit)
+            throw new Error(
+              `${phase} is not a phase this loop builds: it stops after ${phases[limit] ?? "the current phase"} at the latest`,
+            );
+          // One this loop is past never completes again: a boundary there
+          // would be no boundary at all.
+          if (current !== undefined && at < phases.indexOf(current))
+            throw new Error(`${phase} is already done`);
           until = phase;
           return;
         }

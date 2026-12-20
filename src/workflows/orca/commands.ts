@@ -62,6 +62,11 @@ import {
   reattachWorktree,
   restoreArchived,
 } from "./objective-archive.ts";
+import {
+  type InterviewBrief,
+  interviewBrief,
+  interviewMessage,
+} from "./objective-interview.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
   createObjectiveWorktree,
@@ -433,6 +438,51 @@ export function createObjCommand(
         },
       },
       open,
+      interview: {
+        usage: "[section]",
+        description:
+          "stress-test the loaded objective's spec section by section (or one: outcome, requirements, non-goals, constraints, design, decisions, G<n>), writing each answer as it is given",
+        run: async (rest, ctx) => {
+          if (rest.length > 1) throw new UsageError("takes at most a section");
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          // Whatever is still running or queued settles first: the interview
+          // starts from the spec, and the phases, as they are then.
+          await ctx.waitForIdle();
+          if (loadedObjective(repo) !== key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          let brief: InterviewBrief;
+          try {
+            brief = interviewBrief(repo, key, rest[0]);
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca cannot interview it: ${errorMessage(error)}`,
+              "warning",
+            );
+            return;
+          }
+          // The interview is the session's own turn: its instructions and
+          // the spec as it stands, with the conversation it already has.
+          pi.sendMessage(
+            {
+              customType: "orca:context",
+              content: interviewMessage(brief),
+              display: true,
+              details: {
+                summary: `Interview · ${brief.section === "all" ? "the whole spec" : brief.section}`,
+                request: `/obj interview${rest[0] ? ` ${rest[0]}` : ""}`,
+              },
+            },
+            { triggerTurn: true, deliverAs: "followUp" },
+          );
+        },
+      },
       plan: noArgs({
         usage: "",
         description:

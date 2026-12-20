@@ -80,6 +80,8 @@ describe("orca.pi extension root entry", () => {
       ["registerCommand", "obj"],
       ["registerTool", "obj_investigate"],
       ["registerTool", "obj_spike"],
+      ["registerTool", "obj_interview"],
+      ["registerTool", "obj_ask"],
       ["registerTool", "obj_context"],
       ["registerTool", "obj_research"],
       ["registerTool", "obj_update"],

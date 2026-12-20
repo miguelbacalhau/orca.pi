@@ -43,6 +43,11 @@ import {
   spikeSummary,
 } from "./objective.ts";
 import {
+  askFork,
+  interviewBrief,
+  interviewMessage,
+} from "./objective-interview.ts";
+import {
   approvalSummary,
   planningSummary,
   planObjective,
@@ -552,7 +557,8 @@ export default function orcaExtension(
   });
   registerSlashAlias(pi, {
     name: "obj",
-    description: "Objectives: :obj [new|open|plan|loop|stop|status|archive] …",
+    description:
+      "Objectives: :obj [new|open|interview|plan|loop|stop|status|archive] …",
     verbs: { names: obj.verbs },
   });
   pi.registerTool(
@@ -625,6 +631,71 @@ export default function orcaExtension(
             commit: spike.commit,
           },
           `Spike ${spike.id} started · ${spike.minutes} min`,
+        );
+      },
+    }),
+  );
+  pi.registerTool(
+    objTool("Interview", {
+      name: "obj_interview",
+      description:
+        "Start a spec interview of the loaded objective (pass `objective`, its key): returns the interview's instructions with the spec as it stands, for the whole spec or one `section` (outcome, requirements, non-goals, constraints, design, decisions, or a design point's G<n>). Refused while a phase is being built and before an outcome is written. It writes nothing: answers go through obj_update and obj_decide.",
+      parameters: Type.Object(
+        {
+          objective: objectiveKeySchema,
+          section: Type.Optional(Type.String({ minLength: 1 })),
+        },
+        { additionalProperties: false },
+      ),
+      execute: async (_id, params, signal, _update, ctx) => {
+        signal?.throwIfAborted();
+        const repo = await getRepo(ctx);
+        const key = requireObjective(repo, params.objective);
+        const brief = interviewBrief(repo, key, params.section);
+        return {
+          content: [{ type: "text" as const, text: interviewMessage(brief) }],
+          details: {
+            summary: `Interview · ${brief.section === "all" ? "the whole spec" : brief.section}`,
+          },
+        };
+      },
+    }),
+  );
+  pi.registerTool(
+    objTool("Ask", {
+      name: "obj_ask",
+      description:
+        "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
+      parameters: Type.Object(
+        {
+          objective: objectiveKeySchema,
+          question: Type.String({ minLength: 1 }),
+          options: Type.Array(
+            Type.Object(
+              {
+                label: Type.String({ minLength: 1 }),
+                description: Type.Optional(Type.String()),
+              },
+              { additionalProperties: false },
+            ),
+            { minItems: 2, maxItems: 4 },
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      execute: async (_id, params, signal, _update, ctx) => {
+        signal?.throwIfAborted();
+        requireObjective(await getRepo(ctx), params.objective);
+        const answer = await askFork(
+          ctx,
+          { question: params.question, options: params.options },
+          signal,
+        );
+        return result(
+          answer,
+          answer.status === "dismissed"
+            ? "Question dismissed"
+            : `Answered · ${answer.answer.split("\n")[0]}`,
         );
       },
     }),
@@ -755,7 +826,7 @@ export default function orcaExtension(
     objTool("Loop", {
       name: "obj_loop",
       description:
-        "Start or resume an explicitly authorized build of the loaded objective. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none). Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
+        "Start or resume an explicitly authorized build of the loaded objective. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the loop then builds that phase and stops, unless until names a later phase to go on to; refused while a phase is active. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
