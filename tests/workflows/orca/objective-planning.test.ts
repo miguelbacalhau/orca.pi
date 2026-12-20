@@ -15,6 +15,7 @@ import type {
 } from "../../../src/workflows/orca/objective.ts";
 import {
   approvalDocument,
+  approvalSummary,
   type PlanningGate,
   planningRefusal,
   planningSummary,
@@ -347,6 +348,34 @@ describe("planObjective", () => {
       "P3",
     ]);
   });
+  it("shows the planner no ruling on a failed final acceptance, and the decision a discussed one ended in", async () => {
+    const { agent, calls } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const source = "final acceptance after P2";
+    saveDecision(s.repo, s.key, {
+      question: "Final acceptance after P2 failed: conflict: G1 vs D1",
+      state: "decided",
+      source,
+      options: [],
+      decision: "Fix it: add a fix phase and run it",
+      why: "Ruled by the user at final acceptance",
+    });
+    saveDecision(s.repo, s.key, {
+      question: "Final acceptance after P2 failed. How should it go on?",
+      state: "decided",
+      source,
+      options: [],
+      decision: "Follow D1",
+      why: "Simpler",
+    });
+    await planObjective(s.gate, s.key);
+    for (const stage of ["planner", "reconcile"])
+      expect(
+        JSON.parse(calls(stage)[0].prompt).decisions.map(
+          (d: { id: string }) => d.id,
+        ),
+      ).toEqual(["D1", "D3"]);
+  });
   it("refuses an open decision, no requirements, an archive, a pass already running or a running executor", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);
@@ -450,10 +479,91 @@ describe("planResidue", () => {
 
 describe("approvalDocument", () => {
   it("says when the review found nothing", () => {
-    expect(
-      approvalDocument({ number: 3, plan: draft() }, [], { status: "none" }),
-    ).toMatch(
+    const document = approvalDocument({ number: 3, plan: draft() }, [], {
+      status: "none",
+    });
+    expect(document).toMatch(
       /^# Proposed plan 3\n[\s\S]*## Review\n\nThe review found nothing\.\n$/,
     );
+    expect(document).not.toContain("In the spec, in no phase");
+  });
+  it("lists the design points no phase cites, before the review", () => {
+    const document = approvalDocument(
+      { number: 3, plan: draft() },
+      [],
+      { status: "none" },
+      [
+        { id: "G2", title: "Endings", text: "LF" },
+        { id: "G5", title: "Mode", text: "0644" },
+      ],
+    );
+    expect(document).toContain(
+      "## In the spec, in no phase\n\nNo phase cites these design points, so no phase is held to them. Approve if they need no work; otherwise decline and say what is missing.\n\n- G2: Endings\n- G5: Mode\n\n## Review\n\nThe review found nothing.",
+    );
+  });
+  it("keeps the uncited design points in the collapsed summary", () => {
+    const uncited = [
+      { id: "G2", title: "Endings", text: "LF" },
+      { id: "G5", title: "Mode", text: "0644" },
+    ];
+    const plan = draft();
+    const summary = approvalSummary(
+      approvalDocument({ number: 3, plan }, [], { status: "none" }, uncited),
+    );
+    expect(summary).toMatch(/^# Proposed plan 3\n/);
+    expect(summary).toMatch(
+      /\n## In the spec, in no phase\n- G2: Endings\n- G5: Mode$/,
+    );
+    // Its phases, and no other section's heading or bullets.
+    expect(
+      summary.split("\n").filter((l) => l.startsWith("### ")),
+    ).toHaveLength(plan.phases.length);
+    expect(summary.split("\n").filter((l) => l.startsWith("- "))).toEqual([
+      "- G2: Endings",
+      "- G5: Mode",
+    ]);
+    expect(
+      approvalSummary(
+        approvalDocument({ number: 3, plan }, [], { status: "none" }),
+      ),
+    ).not.toContain("In the spec");
+  });
+  it("shows the user the design points a validated plan leaves uncited, and installs it all the same", async () => {
+    const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);
+    const { agent, calls } = scripted({ plans: [bound] });
+    const s = await setup(agent);
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G1", title: "Own name", text: "Each file names itself" },
+        { id: "G2", title: "Endings", text: "LF, never CRLF" },
+      ],
+    });
+    const outcome = await planObjective(s.gate, s.key);
+    expect(outcome.status).toBe("installed");
+    // The planner and the reviewer both read the design.
+    for (const stage of ["planner", "reconcile"])
+      expect(JSON.parse(calls(stage)[0].prompt).objective.design).toEqual([
+        { id: "G1", title: "Own name", text: "Each file names itself" },
+        { id: "G2", title: "Endings", text: "LF, never CRLF" },
+      ]);
+    const document = s.approve.mock.calls[0][1];
+    expect(document).toContain("Realizes: R1, G1");
+    expect(document).toContain(
+      "## In the spec, in no phase\n\nNo phase cites these design points",
+    );
+    expect(document).toContain("- G2: Endings");
+    expect(document).not.toContain("- G1: Own name");
+    expect(loadPlan(s.repo, s.key)?.phases[0].design).toEqual(["G1"]);
+  });
+  it("refuses a plan that cites a design point the objective lacks", async () => {
+    const unknown = draft([phase(1, { design: ["G9"] }), phase(2)]);
+    const { agent } = scripted({ plans: [unknown, unknown] });
+    const s = await setup(agent);
+    const outcome = await planObjective(s.gate, s.key);
+    expect(outcome.status).toBe("invalid");
+    expect(planningSummary(outcome)).toContain(
+      "[unknown-reference] P1 cites unknown design point G9",
+    );
+    expect(s.approve).not.toHaveBeenCalled();
   });
 });

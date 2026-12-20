@@ -15,10 +15,24 @@ import type {
  * spec type is kept, built from objective + plan. Pure.
  */
 
-/** A phase as the pipeline's work item: its own acceptance, gated by every phase check too. */
+/** A design point as direction: its title and text, under its own id. */
+const designEntry = (g: DesignPoint) => ({
+  id: g.id,
+  text: `${g.title}: ${g.text}`,
+});
+
+/** What a cited design point reads as once the spec no longer has it. */
+export const DESIGN_REMOVED =
+  "Not in the spec: removed since the plan. It binds nothing.";
+/**
+ * A phase as the pipeline's work item: its own acceptance, gated by every
+ * phase check too, and the text of each design point it cites, from
+ * `design`, the objective's.
+ */
 export function phaseItem(
   phase: Phase,
   checks: readonly RepoCheck[],
+  design: readonly DesignPoint[],
 ): Item & { goal: string } {
   return {
     id: phase.id,
@@ -27,18 +41,16 @@ export function phaseItem(
     dependencies: [...phase.dependencies],
     files: [...phase.files],
     requirements: [...phase.requirements],
+    design: phase.design.map((id) => {
+      const point = design.find((g) => g.id === id);
+      return point ? designEntry(point) : { id, text: DESIGN_REMOVED };
+    }),
     acceptance: phase.acceptance.map((command) => ({ ...command })),
     integrationChecks: checks
       .filter((check) => check.gate === "phase")
       .map((check) => check.id),
   };
 }
-
-/** A design point as direction: its title and text, under its own id. */
-const designEntry = (g: DesignPoint) => ({
-  id: g.id,
-  text: `${g.title}: ${g.text}`,
-});
 
 /**
  * The objective as the run's brief: what verification judges the delivery
@@ -66,8 +78,8 @@ export function objectiveBrief(objective: Objective): Brief {
 
 /**
  * The spec an objective's phases are built against: the objective's
- * outcome, requirements and constraints, its design points and decided
- * decisions as binding direction, the plan's interfaces, assumptions, risks and
+ * outcome, requirements and constraints, its decided decisions as binding
+ * direction, the plan's interfaces, assumptions, risks and
  * restated constraints and direction, and the phases still to build as
  * items (done ones are in the code already).
  */
@@ -79,7 +91,7 @@ export function objectiveSpec(
 ): Spec {
   const items = plan.phases
     .filter((phase) => phase.state !== "done")
-    .map((phase) => phaseItem(phase, checks));
+    .map((phase) => phaseItem(phase, checks, objective.design));
   const finalIds = plan.finalAcceptance.map((c) => c.id);
   return {
     outcome: objective.outcome || objective.title,
@@ -104,10 +116,6 @@ export function objectiveSpec(
       })),
     ],
     direction: [
-      ...objective.design.map(designEntry).map((g) => ({
-        briefIds: [g.id],
-        text: g.text,
-      })),
       ...plan.direction.map((d) => ({ briefIds: [...d.cites], text: d.text })),
       ...decisions
         .filter((d) => d.state === "decided" && d.decision)
@@ -125,17 +133,29 @@ export function objectiveSpec(
   };
 }
 
-/** Verification covers the complete delivery, including fixes and ad hoc work. */
+/**
+ * Verification covers the complete delivery, including fixes and ad hoc
+ * work, and so the whole design: every point is binding direction here,
+ * where a phase is bound only by the points its item cites.
+ */
 export function verificationSpec(
   objective: Objective,
   decisions: readonly Decision[],
   plan: InstalledPlan,
   checks: readonly RepoCheck[],
 ): Spec {
+  const spec = objectiveSpec(objective, decisions, plan, checks);
   return {
-    ...objectiveSpec(objective, decisions, plan, checks),
+    ...spec,
+    direction: [
+      ...objective.design.map(designEntry).map((g) => ({
+        briefIds: [g.id],
+        text: g.text,
+      })),
+      ...spec.direction,
+    ],
     items: plan.phases.map((p) => ({
-      ...phaseItem(p, checks),
+      ...phaseItem(p, checks, objective.design),
       commit: p.commit ?? null,
       source: p.source,
     })),

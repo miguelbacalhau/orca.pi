@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { implementAgent } from "../../../src/agents/implement.ts";
 import { smallerScope } from "../../../src/agents/instructions.ts";
+import { reconcileAgent } from "../../../src/agents/reconcile.ts";
 import { reviewAgent } from "../../../src/agents/review.ts";
+import { plannerAgent } from "../../../src/agents/spec.ts";
+import { verifyAgent } from "../../../src/agents/verify.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
   agentBrief,
@@ -9,6 +13,7 @@ import {
   agentSpec,
   contractViewNote,
   findingsTurnRules,
+  phaseImplementPrompt,
   phaseRepairPrompt,
   phaseReviewPrompt,
   type ReviewContext,
@@ -122,6 +127,86 @@ describe("agent view of the contract", () => {
       instruction: "probe",
     });
   });
+  it("shows a stage working on one item that item's design points and no other item's", () => {
+    const spec = contract();
+    spec.items[0].design = [{ id: "G1", text: "Own name: names itself" }];
+    spec.items[1].design = [{ id: "G2", text: "Endings: LF, never CRLF" }];
+    const own = JSON.stringify(agentContext({ spec, item: spec.items[1] }));
+    expect(own).toContain("Endings: LF, never CRLF");
+    expect(own).not.toContain("names itself");
+    expect(own).not.toContain("G1");
+    // Each of the item's points is said once: in the item, not in the list.
+    expect(own.split("Endings: LF, never CRLF")).toHaveLength(2);
+    // Without an item, as verification reads it, every binding is there.
+    const whole = JSON.stringify(agentContext({ spec }));
+    expect(whole).toContain("names itself");
+    expect(whole).toContain("Endings: LF, never CRLF");
+  });
+});
+
+describe("the agents and the design", () => {
+  const flat = (prompt: string) => prompt.replace(/\s+/g, " ");
+  it("holds the planner to the design and has it cite the points each phase realizes", () => {
+    const prompt = flat(plannerAgent.systemPrompt);
+    expect(prompt).toContain(
+      "A design point binds the plan like a decided decision.",
+    );
+    expect(prompt).toContain(
+      "Never restate a design point in other words, extend it or contradict it",
+    );
+    expect(prompt).toContain("the design points (G*) it realizes in design");
+    expect(prompt).toContain(
+      "a phase is built and reviewed against exactly the points it cites",
+    );
+    expect(prompt).toContain("A point no phase cites is shown to the user");
+  });
+  it("has the plan review hunt for a design point contradicted, ignored, extended or miscited", () => {
+    const prompt = flat(reconcileAgent.systemPrompt);
+    expect(prompt).toContain(
+      "Hunt for a design point contradicted, ignored or extended",
+    );
+    expect(prompt).toContain(
+      "a phase whose design cites a point its goal and acceptance do not realize",
+    );
+    expect(prompt).toContain("alone it never widens the scope");
+    // D* are decisions; no audit numbers direction as D1 any more.
+    expect(prompt).not.toContain("direction (D1");
+    expect(prompt).not.toContain("Spec review");
+  });
+  it("binds the implementer and the reviewer to the design points of the phase", () => {
+    const implement = flat(implementAgent.systemPrompt);
+    expect(implement).toContain(
+      "build what each says the way it says it. Where a design point and the code disagree in a way only the user can settle, that is a question for the user",
+    );
+    expect(implement).toContain(
+      "A design point that reads as removed since the plan binds nothing.",
+    );
+    const review = flat(reviewAgent.systemPrompt);
+    expect(review).toContain(
+      "a change that contradicts a design point the item realizes",
+    );
+    expect(review).toContain(
+      "a contradicted design point the item realizes, a broken spec interface",
+    );
+    expect(review).toContain("Judge a design point in substance, not wording");
+    // A removed point lifts itself alone, never the item's other points.
+    expect(review).toContain(
+      "A design point that reads as removed since the plan binds nothing, and only that one: every other point the item lists still binds.",
+    );
+    expect(review).not.toContain("or one that reads as removed");
+  });
+  it("has the verifier judge every design point, and tell a superseded one from a conflict", () => {
+    const prompt = flat(verifyAgent.systemPrompt);
+    expect(prompt).toContain(
+      "give it a coverage entry under its id, as each requirement has one",
+    );
+    expect(prompt).toContain("`spec: <G id>`");
+    expect(prompt).toContain(
+      "the point is superseded, not missed: mark it met, and start its evidence with `superseded by <D id>`",
+    );
+    expect(prompt).toContain("`conflict: <G id> vs <D id>`");
+    expect(prompt).toContain("never return repair guidance that picks a side");
+  });
 });
 
 describe("review prompt", () => {
@@ -148,6 +233,51 @@ describe("review prompt", () => {
     expect(prompt).toContain(`Smaller scope (binding): ${smallerScope}`);
     // The view's gaps are deliberate, and it says so once.
     expect(prompt.split(contractViewNote)).toHaveLength(2);
+    // An item that cites no design point is held to none.
+    expect(prompt).not.toContain("Design points this item realizes");
+  });
+  it("holds the change to the text of the design points its item realizes", () => {
+    const context = reviewContext();
+    context.item = {
+      ...context.item,
+      design: [
+        { id: "G1", text: "Own name: each file holds its own name" },
+        { id: "G4", text: "Endings: LF, never CRLF" },
+      ],
+    };
+    const prompt = phaseReviewPrompt(context);
+    expect(prompt).toContain(
+      "Design points this item realizes (binding: it is built the way each says):\n- G1: Own name: each file holds its own name\n- G4: Endings: LF, never CRLF",
+    );
+    // Before the acceptance checks, in the yardstick.
+    expect(prompt.indexOf("Design points this item realizes")).toBeGreaterThan(
+      prompt.indexOf("## Yardstick"),
+    );
+    expect(prompt.indexOf("Design points this item realizes")).toBeLessThan(
+      prompt.indexOf("Acceptance checks:"),
+    );
+    // The implementer reads them as a section and in the item itself, and a
+    // findings turn that resumes the phase carries them again.
+    const implement = phaseImplementPrompt({ item: context.item });
+    expect(implement).toContain(
+      "## Design\n\nDesign points this item realizes (binding: it is built the way each says):\n- G1: Own name: each file holds its own name",
+    );
+    expect(
+      JSON.parse(implement.slice(implement.lastIndexOf('{"context"'))).context
+        .item.design,
+    ).toEqual(context.item.design);
+    expect(phaseImplementPrompt({ item: reviewContext().item })).not.toContain(
+      "## Design",
+    );
+    const repair = {
+      spec: context.spec,
+      item: context.item,
+      plan: context.plan,
+    };
+    expect(phaseRepairPrompt(repair, [], {}, { resume: true })).toContain(
+      "- G4: Endings: LF, never CRLF",
+    );
+    expect(phaseRepairPrompt(repair)).not.toContain("G4");
     // The brief, the controller's gates and the plan's validation stay out.
     expect(prompt).not.toContain(content.title);
     expect(prompt).not.toContain(content.constraints[0]);

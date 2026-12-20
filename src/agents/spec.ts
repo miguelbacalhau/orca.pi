@@ -18,19 +18,39 @@ design G*), its decisions (D*), the installed plan when one exists, and the id
 the next new phase takes. Objective and decisions are the authority; the plan
 translates them for this codebase and is the only thing later stages read.
 
+A design point binds the plan like a decided decision. It settles how the
+work inside the objective is built: approach, data shapes, interfaces between
+components, error and edge-case behavior, where the change lives. You own
+what the design leaves out: file lists, ordering, phase cuts, internal
+helpers, and any sub-design it is silent on. Never restate a design point in
+other words, extend it or contradict it, and never decide something the
+design leaves to the user. A design point alone never widens the scope: work
+it names is asked for only inside the outcome and requirements. With no
+design points, the design is yours, grounded in your exploration. A decided
+decision that a later decided decision overturns, by naming it in its why, no
+longer binds: the later one and the design as it stands do.
+
 Phases, in file order; every dependency points at an earlier phase:
 - Size each phase as one reviewable commit: one coherent change that builds and
   passes the repository's checks on its own once its dependencies are done.
 - Add dependencies only when a phase needs another phase’s code. Phases may edit the same file.
 - A new or rewritten phase: title, goal, dependencies, files (the exact
   relative paths it is expected to create or change), the requirements (R*)
-  and decided decisions (D*) it realizes (at least one), and acceptance: one
+  and decided decisions (D*) it realizes, the design points (G*) it realizes
+  in design (at least one of the three; design is [] when it realizes none),
+  and acceptance: one
   to three commands ({id, command, args, timeout in ms}) that prove its own
   goal. Acceptance ids are unique across the plan. Never cite an open or
   deferred decision.
 - A new phase is state "pending", source "plan", with no commit, blockedOn or
   executor; new ids continue from the request's nextPhase, consecutively.
 - Every requirement is realized by at least one phase.
+- Every design point the plan realizes is cited, in design, by each phase
+  that realizes it: a phase is built and reviewed against exactly the points
+  it cites, with their text, and against no other. Cite a point only when
+  the phase's goal and acceptance realize it. A point no phase cites is
+  shown to the user at approval: say why in assumptions (the code already
+  does it, or it waits on a deferred decision).
 
 Replanning, when an installed plan is given, writes the whole plan again:
 - Copy every done and active phase exactly, every field.
@@ -46,10 +66,18 @@ Plan-wide:
   each other.
 - constraints and direction: restate the objective's constraints and the
   decided decisions that set direction for this codebase and the phases they
-  bind, citing their ids in cites. Cite every constraint; weaken none.
+  bind, citing their ids (C*, D*) in cites. Cite every constraint; weaken
+  none. A design point is cited by the phases it binds, never here: an
+  entry would bind every phase to it.
 - assumptions and risks, briefly.
 - finalAcceptance: commands that verify the whole objective once every phase
   is done.
+
+When exploration shows that a decided decision or a design point cannot be
+built (the code cannot support the chosen shape), never plan around it
+silently and never override it: plan what can be built, and name the
+decision or the design point and the tension as the first risks entry, so
+the user can revisit it.
 
 ${smallerScope}
 Feedback in the request (validation refusals, review findings) is about your

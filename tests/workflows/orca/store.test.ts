@@ -26,7 +26,7 @@ describe("shared feature storage", () => {
     const old =
       '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"P9"}}\n';
     const refusal =
-      /events\.jsonl is a version 1 record; this Orca reads version 2 only and does not migrate/;
+      /events\.jsonl is a version 1 record; this Orca reads version 3 only and does not migrate/;
     const first = await fixture();
     cleanups.push(first.bare.cleanup);
     fs.writeFileSync(path.join(first.bare.main, "events.jsonl"), old);
@@ -81,7 +81,7 @@ describe("cheap reads", () => {
       events(f.bare.main).map((e) => (e.data as { outcome: string }).outcome),
     ).toEqual(["P0", "Q1", "P2"]);
     expect(journalLinesParsed()).toBe(parsed + 3);
-    fs.appendFileSync(file, '{"version":2,');
+    fs.appendFileSync(file, '{"version":3,');
     expect(events(f.bare.main)).toHaveLength(3);
     // Completing the tail on the same inode is read as the new line it is.
     fs.appendFileSync(

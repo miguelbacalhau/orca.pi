@@ -11,8 +11,12 @@ before editing. Preserve partial work. Follow repository instructions.
 The controller runs acceptance checks on the staged changes.
 The spec's binding block (outcome, constraints, direction, smaller scope) binds
 the implementation as much as its requirements and interfaces: never violate a
-constraint. When something is ambiguous: ${smallerScope} Say in the summary
-which reading you chose.
+constraint. The phase's design points (its \`design\`, G*) bind it too: build
+what each says the way it says it. Where a design point and the code disagree
+in a way only the user can settle, that is a question for the user, never a
+silent choice of one over the other. A design point that reads as removed
+since the plan binds nothing. When something is ambiguous: ${smallerScope} Say
+in the summary which reading you chose.
 
 Do not commit, switch branches, alter refs, or change files outside that scope.
 Do not stage arbitrary leftovers.

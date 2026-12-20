@@ -285,6 +285,7 @@ describe("objective storage", () => {
     const added = addAdHocPhase(r, KEY, {
       title: "Fix the typo",
       goal: "README spells Orca right",
+      design: [],
       acceptance: [{ id: "typo", command: "true", args: [], timeout: 1000 }],
     });
     expect(added.id).toBe("P4");
@@ -561,7 +562,7 @@ describe("objective storage", () => {
     expect(() => loadRecords(r, KEY)).toThrow("Corrupt or unreadable");
     fs.appendFileSync(
       path.join(objectiveDir(r, KEY), "journal.jsonl"),
-      '{"version":2,"at":"x","type":"bogus","data":{}}\n',
+      '{"version":3,"at":"x","type":"bogus","data":{}}\n',
     );
     expect(() => journalEvents(r, KEY)).toThrow("Corrupt objective event type");
   });
@@ -578,14 +579,14 @@ describe("objective storage", () => {
     const old = { ...rest, version: 1, direction: ["Keep it small"] };
     fs.writeFileSync(objectiveFile, JSON.stringify(old));
     expect(() => loadObjective(r, KEY)).toThrow(
-      /objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+      /objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
     );
     expect(() => loadRecords(r, KEY)).toThrow("version 1 record");
     expect(() => updateObjective(r, KEY, { outcome: "x" })).toThrow(
       "version 1 record",
     );
     // Nothing reads the old shape leniently, whatever version it claims.
-    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 2 }));
+    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 3 }));
     expect(() => loadObjective(r, KEY)).toThrow("Corrupt or unreadable");
     // A design id, once given, is never given again, even after it is gone.
     const g = discussed(repo());
@@ -694,7 +695,7 @@ describe("objective storage", () => {
       ["proposed-1.json", loadProposal(p, KEY, 1)],
       [
         "review-1.json",
-        { version: 2, number: 1, createdAt: "x", findings: [] },
+        { version: 3, number: 1, createdAt: "x", findings: [] },
       ],
     ] as const) {
       const target = path.join(objectiveDir(p, KEY), "plan", name);
@@ -777,7 +778,7 @@ describe("research, investigations and provisioning", () => {
       at: "2026-11-06T12:30:00.000Z",
     });
     expect(research).toEqual({
-      version: 2,
+      version: 3,
       at: "2026-11-06T12:30:00.000Z",
       status: "completed",
       commit: BASE,

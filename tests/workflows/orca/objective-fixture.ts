@@ -82,6 +82,7 @@ export function phase(n: number, overrides: Partial<Phase> = {}): Phase {
     dependencies: [],
     files: [`${name}.txt`],
     requirements: n <= 2 ? [`R${n}`] : [],
+    design: [],
     decisions: n <= 2 ? [] : ["D1"],
     acceptance: [
       {

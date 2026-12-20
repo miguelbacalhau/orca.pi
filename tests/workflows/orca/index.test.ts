@@ -10,6 +10,8 @@ import type {
   Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { TSchema } from "typebox";
+import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
@@ -339,6 +341,24 @@ describe("Orca commands and conversation tools", () => {
   it("registers the obj_* tools, and conversation.md names only those", async () => {
     const h = await harness();
     try {
+      // An ad-hoc phase says which design points it realizes, [] for none:
+      // leaving the field out is refused, as is anything but a G id.
+      const adHoc = (phase: object) =>
+        Check((h.tools.get("obj_loop") as { parameters: TSchema }).parameters, {
+          objective: "20261106-120000-two-files",
+          phase: {
+            title: "Add notes",
+            goal: "notes.txt exists",
+            acceptance: [
+              { id: "N1", command: "true", args: [], timeout: 1000 },
+            ],
+            ...phase,
+          },
+        });
+      expect(adHoc({})).toBe(false);
+      expect(adHoc({ design: [] })).toBe(true);
+      expect(adHoc({ design: ["G2", "G7"] })).toBe(true);
+      expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
         "obj_choose",
@@ -985,6 +1005,7 @@ describe("Orca objectives", () => {
           outcome: "Deliver two independent files",
           requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
           constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
+          design: [{ title: "Endings", text: "LF, never CRLF" }],
         },
       });
       await h.call("obj_decide", {
@@ -1026,6 +1047,16 @@ describe("Orca objectives", () => {
           title: "Plan for Two files",
           summary: expect.stringMatching(/^# Proposed plan 1\n/),
           source: "objective",
+        }),
+      );
+      // Collapsed, the approval still names the design point no phase
+      // cites: the user is not asked to approve what they were not shown.
+      expect(h.appendEntry).toHaveBeenCalledWith(
+        "orca:document",
+        expect.objectContaining({
+          summary: expect.stringMatching(
+            /\n## In the spec, in no phase\n- G1: Endings(\n|$)/,
+          ),
         }),
       );
 

@@ -7,7 +7,7 @@ import { type Harness, harnesses } from "../../core/subagents/api.ts";
  * The version every stored record carries. A record written under another
  * version is refused (`assertVersion`): there is no migration.
  */
-export const VERSION = 2;
+export const VERSION = 3;
 /** A record written under another version: refused by name, never read. */
 export class IncompatibleRecord extends Error {
   constructor(label: string, version: number) {
@@ -188,6 +188,13 @@ export const itemSchema = Type.Object(
     dependencies: Type.Array(identifier),
     files: nonempty,
     requirements: Type.Array(identifier, { minItems: 1 }),
+    /**
+     * The design points the item realizes, each with the text it had when
+     * the item was built from its phase: the item is built the way they say.
+     */
+    design: Type.Array(
+      Type.Object({ id: identifier, text }, { additionalProperties: false }),
+    ),
     acceptance: Type.Array(commandSchema, { minItems: 1 }),
     integrationChecks: Type.Array(identifier, { minItems: 1 }),
   },
@@ -346,6 +353,7 @@ export const repairSchema = Type.Object(
 );
 export const verificationSchema = Type.Object(
   {
+    /** One entry per requirement (R*) and per design point (G*) of the brief. */
     coverage: Type.Array(
       Type.Object({ briefId: identifier, met: Type.Boolean(), evidence: text }),
     ),

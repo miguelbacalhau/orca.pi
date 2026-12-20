@@ -36,7 +36,7 @@ export function agentItem(item: Item) {
   return { ...rest, acceptance: acceptance.map(agentCheck) };
 }
 const bindingRule =
-  "Binding on every stage, as much as the requirements and interfaces: work toward the outcome, never violate a constraint, follow the direction, and resolve ambiguity to the smaller scope. They carry the objective and its decisions, which no stage reads otherwise.";
+  "Binding on every stage, as much as the requirements and interfaces: work toward the outcome, never violate a constraint, follow the direction, and resolve ambiguity to the smaller scope. They carry the objective and its decisions (D*), which no stage reads otherwise. An item's `design` lists the design points (G*) that item realizes, with their text: it is built the way they say, and no other design point binds it.";
 /**
  * The agent view of the spec: its outcome, constraints, direction and the
  * smaller-scope rule grouped and labeled as binding, and the items without
@@ -98,7 +98,12 @@ export function agentContext(context: unknown): unknown {
   const { options, ...view } = context;
   let contract = false;
   if (isRecord(view.spec) && Array.isArray(view.spec.items)) {
-    view.spec = agentSpec(view.spec as Spec);
+    const spec = agentSpec(view.spec as Spec);
+    // A stage working on one item is bound by that item's design points
+    // alone: the other items' are left out, so none reads as its own.
+    view.spec = isRecord(view.item)
+      ? { ...spec, items: spec.items.map(({ design: _design, ...i }) => i) }
+      : spec;
     contract = true;
   }
   if (isRecord(view.item) && Array.isArray(view.item.acceptance)) {
@@ -206,7 +211,19 @@ function goal(item: Item): string[] {
   return typeof value === "string" ? [`Goal: ${value}`] : [];
 }
 /**
- * The item's requirements and acceptance, the spec's binding outcome,
+ * The design points an item realizes, with their text: what its change is
+ * built to and judged against. Nothing when it cites none.
+ */
+function designSection(item: Item): string[] {
+  return item.design.length
+    ? [
+        `Design points this item realizes (binding: it is built the way each says):\n${list(item.design.map((g) => `${g.id}: ${g.text}`))}`,
+      ]
+    : [];
+}
+/**
+ * The item's requirements and acceptance, the design points it realizes,
+ * the spec's binding outcome,
  * constraints, direction and the smaller-scope rule, its interfaces and
  * non-goals, and the plan's intent.
  */
@@ -220,6 +237,7 @@ function yardstick(spec: Spec, item: Item, plan: unknown): string {
     contractViewNote,
     ...goal(item),
     `Requirements this item implements:\n${list(requirements)}`,
+    ...designSection(item),
     `Acceptance checks:\n${list(item.acceptance.map((c) => `${c.id}: \`${agentCheck(c).run}\``))}`,
     ...bindingSections(spec),
     `Spec interfaces (a hard contract):\n${list(spec.interfaces, "None declared.")}`,
@@ -599,6 +617,7 @@ export function phaseImplementPrompt(context: {
   return [
     `# Implement phase ${context.item.id}: ${context.item.title}`,
     `## Scope\n\n${owned(context.item)}`,
+    ...designSection(context.item).map((section) => `## Design\n\n${section}`),
     ...(answers?.length ? [answeredSection(answers, { progress })] : []),
     JSON.stringify({ context: agentContext(rest) }),
   ].join("\n\n");

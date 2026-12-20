@@ -11,7 +11,9 @@ import { projectCommands, readChecks } from "./checks.ts";
 import { type Finding, identifier } from "./contracts.ts";
 import { renderPhases } from "./documents.ts";
 import {
+  type DesignPoint,
   type InstalledPlan,
+  isVerifyRuling,
   nextPhaseId,
   type Objective,
   type Proposal,
@@ -40,6 +42,7 @@ import {
   describeRefusals,
   type PlanContext,
   type PlanRefusal,
+  uncitedDesign,
   validatePlan,
 } from "./plan-validation.ts";
 import { digest, lockPresent, type Repository } from "./store.ts";
@@ -290,7 +293,12 @@ export async function planObjective(
     gate.signal?.throwIfAborted();
     const approved = await gate.approve(
       `Plan for ${objective.title}`,
-      approvalDocument(proposal, findings, revision),
+      approvalDocument(
+        proposal,
+        findings,
+        revision,
+        uncitedDesign(objective, proposal.plan),
+      ),
     );
     gate.signal?.throwIfAborted();
     if (!approved || typeof approved === "object")
@@ -368,7 +376,8 @@ async function draftAndReview(
       constraints: objective.constraints,
       design: objective.design,
     },
-    decisions,
+    // A ruling on a failed final acceptance is no direction for a plan.
+    decisions: decisions.filter((d) => !isVerifyRuling(d)),
     installed: previous ?? null,
     ...(snapshot.provisioning ? { provisioning: snapshot.provisioning } : {}),
   };
@@ -445,6 +454,7 @@ function recorded(findings: Findings): Finding[] {
 function findingLine(finding: Finding): string {
   return `- ${finding.id} (${finding.severity}) ${finding.location}: ${finding.rationale}`;
 }
+const UNCITED = "## In the spec, in no phase";
 /**
  * What the approval shows: the proposal rendered as `phases.md` would
  * render it, then the review and what became of its findings.
@@ -453,6 +463,8 @@ export function approvalDocument(
   proposal: Pick<Proposal, "number" | "plan">,
   findings: readonly Finding[],
   revision: Revision,
+  /** The design points no phase of the proposal cites (`uncitedDesign`). */
+  uncited: readonly DesignPoint[] = [],
 ): string {
   const lines = findings.map(findingLine).join("\n");
   const review =
@@ -463,7 +475,34 @@ export function approvalDocument(
         : findings.length
           ? `No critical or high findings. Remaining findings:\n\n${lines}`
           : "The review found nothing.";
-  return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}\n\n## Review\n\n${review}\n`;
+  // Not a failure: the user decides whether the plan is missing something
+  // or the point needs no work.
+  const unbound = uncited.length
+    ? `\n\n${UNCITED}\n\nNo phase cites these design points, so no phase is held to them. Approve if they need no work; otherwise decline and say what is missing.\n\n${uncited.map((g) => `- ${g.id}: ${g.title}`).join("\n")}`
+    : "";
+  return `${renderPhases(proposal.plan, `Proposed plan ${proposal.number}`).trimEnd()}${unbound}\n\n## Review\n\n${review}\n`;
+}
+
+/**
+ * What the approval shows before it is expanded: the document's title, its
+ * phases, the findings that are critical or high, and the design points no
+ * phase cites, which the user approves knowingly or not at all.
+ */
+export function approvalSummary(document: string): string {
+  let uncited = false;
+  return document
+    .split("\n")
+    .filter((line) => {
+      if (line.startsWith("## ")) uncited = line === UNCITED;
+      return (
+        line.startsWith("# ") ||
+        line.startsWith("### ") ||
+        line.includes("critical") ||
+        line.includes("high") ||
+        (uncited && (line === UNCITED || line.startsWith("- ")))
+      );
+    })
+    .join("\n");
 }
 
 /** The gate's outcome in one line, then any refusals. */

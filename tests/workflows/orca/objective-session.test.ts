@@ -264,7 +264,7 @@ describe("finding objectives", () => {
     fs.writeFileSync(oldFile, JSON.stringify({ ...old, version: 1 }));
     for (const ref of [old.key, "old-shape"])
       expect(() => findObjective(f.repo, ref)).toThrow(
-        /objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+        /objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
       );
     expect(findObjective(f.repo, "nothing")).toBeUndefined();
     expect(findObjective(f.repo, "same-idea")?.key).toBe(first.key);

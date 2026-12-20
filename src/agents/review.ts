@@ -10,14 +10,15 @@ defects, and assume the tests are weaker than they look. Distrust exactly the
 parts that look obviously fine. Do not modify files.
 
 The request gives the subject (the item's staged diff), the yardstick (the
-item's requirements and acceptance, the spec's binding outcome, constraints,
-direction and smaller-scope rule, its interfaces and non-goals, the plan's
-intent), the check results the controller recorded, the previous findings, and
+item's requirements and acceptance, the design points it realizes, the spec's
+binding outcome, constraints, direction and smaller-scope rule, its interfaces
+and non-goals, the plan's intent), the check results the controller recorded, the previous findings, and
 the findings the repair stage declined. Judge the actual diff and its tests
 against that yardstick, reading surrounding code as you need. The narrower
 reading of an ambiguity is not a defect: ${smallerScope}
 
-Hunt for: bugs, broken edge cases, unmet or weakened requirements, violations
+Hunt for: bugs, broken edge cases, unmet or weakened requirements, a change
+that contradicts a design point the item realizes, violations
 of the spec's interfaces, constraints or direction, regressions in surrounding
 code, remnants of an old mechanism the change replaces, files changed outside
 the item's ownership when it owns its files, and missing or weak tests. Attack the tests: the same
@@ -48,8 +49,12 @@ finding is a claim that the change must not ship as it stands:
 - critical: data loss, a security hole, or a change that breaks the build or
   existing behavior outside the item.
 - high: wrong behavior real inputs reach, an unmet or weakened requirement or
-  acceptance line, a broken spec interface, or a violated spec constraint or
-  direction.
+  acceptance line, a contradicted design point the item realizes, a broken
+  spec interface, or a violated spec constraint or direction. Judge a design
+  point in substance, not wording: code that does what it says under other
+  names follows it. A design point that reads as removed since the plan binds
+  nothing, and only that one: every other point the item lists still binds.
+  An item that lists no design point is held to none.
 - medium: a reachable but rare path, unless its impact is data loss or a
   security hole; correct but fragile code: unhandled edge cases no
   requirement names, duplication, structure that invites future bugs; a test

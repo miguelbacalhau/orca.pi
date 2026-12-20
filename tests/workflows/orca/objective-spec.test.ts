@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { RepoCheck } from "../../../src/workflows/orca/checks.ts";
 import {
+  DESIGN_REMOVED,
   objectiveBrief,
   objectiveSpec,
   phaseItem,
+  verificationSpec,
 } from "../../../src/workflows/orca/objective-spec.ts";
 import { decision, installed, objective, phase } from "./objective-fixture.ts";
 
@@ -14,16 +16,48 @@ const checks: RepoCheck[] = [
 
 describe("objective spec", () => {
   it("reads a phase as a work item gated by every phase check", () => {
-    expect(phaseItem(phase(1), checks)).toEqual({
+    expect(phaseItem(phase(1), checks, objective().design)).toEqual({
       id: "P1",
       title: "Create a",
       goal: "a.txt exists",
       dependencies: [],
       files: ["a.txt"],
       requirements: ["R1"],
+      design: [],
       acceptance: phase(1).acceptance,
       integrationChecks: ["lint"],
     });
+  });
+  it("embeds the text of each design point a phase cites, and says when one is gone", () => {
+    const design = [
+      ...objective().design,
+      { id: "G3", title: "Endings", text: "LF, never CRLF" },
+    ];
+    expect(
+      phaseItem(phase(1, { design: ["G3", "G1"] }), checks, design).design,
+    ).toEqual([
+      { id: "G3", text: "Endings: LF, never CRLF" },
+      { id: "G1", text: "Own name: Write each file's own name into it" },
+    ]);
+    // Removed from the spec since the plan: it binds nothing, and says so.
+    expect(
+      phaseItem(phase(1, { design: ["G1", "G9"] }), checks, objective().design)
+        .design,
+    ).toEqual([
+      { id: "G1", text: "Own name: Write each file's own name into it" },
+      { id: "G9", text: DESIGN_REMOVED },
+    ]);
+    // The spec's items carry them: what the implementer and reviewer read.
+    const spec = objectiveSpec(
+      objective(),
+      [],
+      installed([phase(1, { design: ["G1"] }), phase(2)]),
+      checks,
+    );
+    expect(spec.items.map((i) => i.design.map((g) => g.id))).toEqual([
+      ["G1"],
+      [],
+    ]);
   });
   it("binds the objective, its decided decisions and the plan, with the phases still to build", () => {
     const sha = "c".repeat(40);
@@ -60,12 +94,23 @@ describe("objective spec", () => {
       { briefIds: ["C1"], text: "P1 writes a.txt, P2 b.txt" },
     ]);
     // Only decided decisions bind.
-    expect(spec.direction.map((d) => d.briefIds[0])).toEqual([
+    expect(spec.direction.map((d) => d.briefIds[0])).toEqual(["D1", "D1"]);
+    // A phase is bound by the design points its own item cites, and no
+    // other: the design is no direction for every phase alike.
+    expect(JSON.stringify(spec)).not.toContain("Own name");
+    // Verification covers the whole delivery, and so the whole design.
+    const verification = verificationSpec(
+      objective(),
+      [decision()],
+      installed([phase(1, { state: "done", commit: sha }), phase(2)]),
+      checks,
+    );
+    expect(verification.direction.map((d) => d.briefIds[0])).toEqual([
       "G1",
       "D1",
       "D1",
     ]);
-    expect(spec.direction[0]).toEqual({
+    expect(verification.direction[0]).toEqual({
       briefIds: ["G1"],
       text: "Own name: Write each file's own name into it",
     });

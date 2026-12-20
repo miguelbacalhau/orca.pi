@@ -144,6 +144,7 @@ export function spec(): SpecDraft {
       dependencies: [],
       files: [`${name}.txt`],
       requirements: [`S${i + 1}`],
+      design: [],
       acceptance: [
         {
           id: `A${i + 1}`,

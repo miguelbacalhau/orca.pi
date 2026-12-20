@@ -57,11 +57,13 @@ import {
   degrade,
   type Executor,
   type InstalledPlan,
+  isVerifyRuling,
   nextPhaseId,
   type Phase,
   type ReportPhase,
   recordPhase,
   transitionPhase,
+  VERIFY_RULED,
   verdict,
   verificationOf,
 } from "./objective.ts";
@@ -1453,18 +1455,24 @@ function phaseWorkflow(run: PhaseRun) {
  * row. A generation 2 phase attempt journaled its implement turn under
  * another schema and its repairs on a row of their own, so none of its
  * steps would replay here.
+ * 4: a phase's item carries the design points it cites, with their text,
+ * and final acceptance judges every design point beside the requirements.
+ * A generation 3 attempt froze an item without them, and a verification
+ * that covered requirements alone.
  */
-const GENERATION = 3;
+const GENERATION = 4;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
- * 0. `2d7f11c` is the last commit that writes and reads generation 1, and
- * `19a1c33` the last for generation 2.
+ * 0. `2d7f11c` is the last commit that writes and reads generation 1,
+ * `19a1c33` the last for generation 2, and `29488dc` the last for
+ * generation 3.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
   1: "2d7f11c",
   2: "19a1c33",
+  3: "29488dc",
 };
 // `spec` and `item` are absent until the attempt's first run writes them.
 const contractSchema = Type.Object({
@@ -1499,12 +1507,12 @@ function attemptContract(
     spec: objectiveSpec(
       records.objective,
       records.decisions.filter(
-        (d) => d.id === phase.retryDecision || !isRulingSource(d.source),
+        (d) => d.id === phase.retryDecision || !isRuling(d),
       ),
       records.plan as InstalledPlan,
       checks,
     ),
-    item: phaseItem(phase, checks),
+    item: phaseItem(phase, checks, records.objective.design),
   };
   writeJson(file, contract);
   return contract;
@@ -1521,13 +1529,18 @@ function finalSpec(directory: string, build: () => Spec): Spec {
   return spec;
 }
 /**
- * Whether a decision's source is a loop ruling's (`P3 round 2 (stall)`):
- * how a stop point of one phase was passed, which is no direction for
- * another. The user's answers to a stage's questions are not rulings: later
- * phases are built under them.
+ * Whether a decision is a loop ruling: how a stop point was passed, which
+ * is no direction for a phase. One is a phase's (`P3 round 2 (stall)`), or
+ * the ruling on a failed final acceptance, whose question is the failure
+ * itself, a conflict the verifier found included: a fix phase reading it as
+ * direction would pick a side. The user's answers to a stage's questions
+ * are not rulings, and neither is the decision a discussed acceptance ends
+ * in: later phases are built under them.
  */
-function isRulingSource(source: string): boolean {
-  return /^P[0-9]+ round [0-9]+ \(/.test(source);
+function isRuling(decision: Decision): boolean {
+  return (
+    /^P[0-9]+ round [0-9]+ \(/.test(decision.source) || isVerifyRuling(decision)
+  );
 }
 
 const checkResultsSchema = Type.Array(
@@ -1592,7 +1605,9 @@ export interface VerifyFailure {
   regressions: string[];
   /**
    * What the verifier found short of the objective that no command covers:
-   * unmet requirements and its blockers. Only the user decides on these.
+   * unmet requirements, design points the tip does not deliver as they say
+   * (`spec: G<n> …`), and its blockers. Only the user decides on these:
+   * whether the code changes or the spec does.
    */
   gaps: string[];
 }
@@ -1601,20 +1616,42 @@ export function verifyFailure(
   assessment: Static<typeof verificationSchema>,
   accepted: ReadonlyMap<string, string>,
   requirements: readonly { id: string }[],
+  design: readonly { id: string; title: string }[],
 ): VerifyFailure {
+  // Judged, and met by every judgment of it: none at all, or two that
+  // disagree, is not met.
+  const met = (id: string) => {
+    const judged = assessment.coverage.filter((c) => c.briefId === id);
+    return judged.length > 0 && judged.every((c) => c.met);
+  };
   return {
     regressions: results
       .filter((c) => !c.ok && !accepted.has(c.id))
       .map((c) => c.id),
     gaps: [
-      ...requirements
-        .filter(
-          (r) => !assessment.coverage.some((c) => c.briefId === r.id && c.met),
-        )
-        .map((r) => `${r.id} unmet`),
+      ...requirements.filter((r) => !met(r.id)).map((r) => `${r.id} unmet`),
+      ...design
+        .filter((g) => !met(g.id))
+        .map((g) => `spec: ${g.id} ${g.title}`),
       ...assessment.blockers,
     ],
   };
+}
+/**
+ * A verifier's blocker that names a design point and a decided decision
+ * demanding different behavior (`conflict: G2 vs D3 …`).
+ */
+export function isConflict(blocker: string): boolean {
+  return /^\s*conflict:/i.test(blocker);
+}
+/**
+ * The verifier's blockers a fix phase reads as guidance: none that names a
+ * design point. A conflict is the user's to settle, and a point the tip
+ * falls short of is a gap, for the user too; the fix inherits only the
+ * points of the phases whose commands it restores.
+ */
+export function fixGuidance(blockers: readonly string[]): string[] {
+  return blockers.filter((b) => !isConflict(b) && !/\bG[0-9]+\b/.test(b));
 }
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
@@ -1642,14 +1679,16 @@ function lastDone(
 /**
  * The one fix phase a failed final acceptance adds: it restores the
  * regressions, no more. Its acceptance is the failing commands under the
- * new phase's ids, and it realizes what the phases that own them did. Gaps
- * never go in it.
+ * new phase's ids, and it realizes what the phases that own them did,
+ * bound by the design points they cite that the spec (`design`) still has.
+ * Gaps never go in it.
  */
 export function fixPhase(
   plan: InstalledPlan,
   after: string,
   failing: readonly CheckResult[],
   commands: readonly Command[],
+  design: readonly { id: string }[],
   guidance: readonly string[] = [],
 ): AdHocPhase {
   const id = nextPhaseId(plan);
@@ -1679,6 +1718,9 @@ export function fixPhase(
       .map((c) => ({ ...c, id: `${id}-${c.id}`.slice(0, 100) })),
     requirements: [...new Set(owners.flatMap((p) => p.requirements))],
     decisions: [...new Set(owners.flatMap((p) => p.decisions))],
+    design: [...new Set(owners.flatMap((p) => p.design))].filter((id) =>
+      design.some((g) => g.id === id),
+    ),
   };
 }
 
@@ -1774,7 +1816,7 @@ export function recordVerifyRuling(
         : failure.regressions.length
           ? VERIFY.failed
           : VERIFY.delivered,
-    why: "Ruled by the user at final acceptance",
+    why: VERIFY_RULED,
   });
 }
 
@@ -1900,17 +1942,24 @@ function finalWorkflow(run: FinalRun) {
         { brief: true },
       );
       await runtime.assertCandidate(cwd, candidate);
-      if (!results.length || !assessment.coverage.length)
+      // What the verifier left unjudged is a gap for the user, said by id.
+      if (!results.length)
         throw new Error("Final acceptance returned no evidence");
       const failure = verifyFailure(
         results,
         assessment,
         accepted,
         records.objective.requirements,
+        records.objective.design,
       );
+      // A regression is restored without asking, unless the verifier also
+      // found a conflict only the user can settle: no fix phase may pick a
+      // side of it.
       if (
         !failureLine(failure) ||
-        (failure.regressions.length && after.source !== "verify")
+        (failure.regressions.length &&
+          after.source !== "verify" &&
+          !assessment.blockers.some(isConflict))
       )
         return { waived: [...accepted.keys()], checks: results, assessment };
       const ruling = await wf.step(
@@ -2441,7 +2490,8 @@ export class LoopExecutor {
         if (
           head.code !== 0 ||
           head.stdout.trim() !== prior.baseCommit ||
-          digest(old.item) !== digest(phaseItem(retry, checks)) ||
+          digest(old.item) !==
+            digest(phaseItem(retry, checks, records.objective.design)) ||
           digest(scope) !== digest(current) ||
           digest(direction.slice(0, instructions.length)) !==
             digest(instructions) ||
@@ -2500,6 +2550,12 @@ export class LoopExecutor {
           throw new Error(
             "The objective worktree has uncommitted changes; commit or discard them before the ad-hoc phase starts",
           );
+        // Validated again on what the records hold now: the spec may have
+        // changed while the lock and the models were checked.
+        records = loadRecords(repo, key);
+        const refusal = adHocRefusal(records, options.adHoc, new Set());
+        if (refusal)
+          throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
         adHoc = addAdHocPhase(repo, key, options.adHoc);
         records = loadRecords(repo, key);
       }
@@ -2669,6 +2725,7 @@ export class LoopExecutor {
         assessment,
         new Map(result.value.waived.map((id) => [id, "proven"])),
         latest.objective.requirements,
+        latest.objective.design,
       );
       const why = failureLine(failure);
       const passed = (reason: string) => {
@@ -2691,7 +2748,8 @@ export class LoopExecutor {
           after.id,
           results.filter((c) => failure.regressions.includes(c.id)),
           finalCommands(manifest.options, plan),
-          assessment.blockers,
+          latest.objective.design,
+          fixGuidance(assessment.blockers),
         );
         const refusal = adHocRefusal(
           loadRecords(repo, key),

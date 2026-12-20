@@ -126,6 +126,7 @@ describe("phase states", () => {
     const { plan: next, phase: added } = addPhase(plan, {
       title: "Fix the typo",
       goal: "README spells Orca right",
+      design: [],
       acceptance: [
         {
           id: "typo",
@@ -149,6 +150,7 @@ describe("phase states", () => {
       addPhase(installed([phase(1, { state: "done", commit: SHA })]), {
         title: "Last",
         goal: "Appended",
+        design: [],
         acceptance: phase(2).acceptance,
       }).plan.phases.map((p) => p.id),
     ).toEqual(["P1", "P2"]);

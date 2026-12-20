@@ -206,7 +206,7 @@ describe("orcaPullRequestContext", () => {
     // Its delivery cannot be established: publication is refused, not waved through.
     const answer = await provider(ctx, "feature/ship-it");
     expect(answer && "refusal" in answer ? answer.refusal : undefined).toMatch(
-      /^Cannot establish objective delivery: .*objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+      /^Cannot establish objective delivery: .*objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
     );
     // An unrelated branch is not Orca's to gate, whatever else is stored.
     expect(await provider(ctx, "feature/other")).toBeUndefined();

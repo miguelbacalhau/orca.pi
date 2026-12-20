@@ -65,7 +65,8 @@ changed.
   requirements. Regressions may produce a fix phase. Failures remain retryable.
   Accepted defects stay visible. A stale or unverified delivery cannot go ready.
   For ad hoc work, `phase` takes a title, goal and 1–3 `acceptance` commands
-  (`id`, `command`, `args`, `timeout` in ms). It starts without another approval.
+  (`id`, `command`, `args`, `timeout` in ms), and `design`: the ids of the design
+  points it realizes, which bind it, or `[]` when it realizes none. It starts without another approval.
   The tool returns at launch. Summarize progress from the digest. Missing checks
   require `/orca doctor`.
 
@@ -92,7 +93,12 @@ document at the end:
 
 - the outcome, the requirements `R*`, explicit non-goals, constraints `C*`, and the
   design `G*` (one point per part of the approach: a short title, and a text saying
-  what is built and why), through `obj_update`
+  what is built and why), through `obj_update`. A design point binds what is built:
+  the plan cites the points each phase realizes, and that phase is implemented,
+  reviewed and finally verified against their text. Settle here whatever the user
+  would have to be asked about (approach, data shapes, interfaces between
+  components, error and edge-case behavior, where the change lives), and leave file
+  lists and phase cuts to planning
 - one decision per question raised (`open`) or settled (`decided`), through
   `obj_decide`; a substantive research conclusion the user accepts is a decided
   decision with `source: research`

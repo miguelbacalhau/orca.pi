@@ -119,6 +119,10 @@ describe("objective documents", () => {
     expect(markdown).toContain(
       "Installed 2026-11-06T13:00:00.000Z from proposal 1.",
     );
+    // A phase names the design points it is bound to beside what it realizes.
+    expect(
+      renderPhases(installed([phase(1, { design: ["G1", "G3"] })])),
+    ).toContain("Realizes: R1, G1, G3");
     expect(markdown).toContain("2 phases: 1 done.");
     expect(markdown).toContain(
       "### P2: Create b\n\n◌ pending\n\nb.txt exists\n\nDepends on: P1\n\nRealizes: R2",

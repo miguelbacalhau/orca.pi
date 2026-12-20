@@ -124,6 +124,22 @@ export const decisionSchema = Type.Object(
   { additionalProperties: false },
 );
 export type Decision = Static<typeof decisionSchema>;
+/** Why a decided ruling on a failed final acceptance was decided. */
+export const VERIFY_RULED = "Ruled by the user at final acceptance";
+/**
+ * Whether a decision is the ruling on a failed final acceptance (fix it, or
+ * accept it): how that stop was passed. Its question is the failure itself,
+ * a conflict the verifier found included, so it is direction for nothing: no
+ * phase is built under it, no plan entry cites it, and the planner does not
+ * read it. The decision a discussed acceptance ends in is not one.
+ */
+export function isVerifyRuling(decision: Decision): boolean {
+  return (
+    /^final acceptance after P[0-9]+$/.test(decision.source) &&
+    decision.state === "decided" &&
+    decision.why === VERIFY_RULED
+  );
+}
 export const decisionsSchema = Type.Object(
   { version: Type.Literal(VERSION), decisions: Type.Array(decisionSchema) },
   { additionalProperties: false },
@@ -156,6 +172,8 @@ export const phaseSchema = Type.Object(
     files: strings,
     requirements: Type.Array(requirementId),
     decisions: Type.Array(decisionId),
+    /** The design points the phase realizes: it is built the way they say. */
+    design: Type.Array(designId),
     /** The phase's own commands; every `phase` check in checks.json gates it too. */
     acceptance: Type.Array(commandSchema, { minItems: 1 }),
     state: phaseStateSchema,
@@ -177,10 +195,12 @@ export const phaseSchema = Type.Object(
 );
 export type Phase = Static<typeof phaseSchema>;
 
-/** A plan's constraint or direction entry, restated for the codebase, citing C* and D*. */
+/** A plan's constraint or direction entry, restated for the codebase, citing C* and D*. A design point binds through the phases that cite it, never plan-wide. */
 const citedSchema = Type.Object(
   {
-    cites: Type.Array(Type.Union([constraintId, decisionId]), { minItems: 1 }),
+    cites: Type.Array(Type.Union([constraintId, decisionId]), {
+      minItems: 1,
+    }),
     text,
   },
   { additionalProperties: false },
@@ -820,7 +840,10 @@ export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
  * What the session writes for an ad-hoc phase (`/obj loop <instructions>`),
  * and the loop for the fix phase of a failed final acceptance.
  */
-export type AdHocPhase = Pick<Phase, "title" | "goal" | "acceptance"> &
+export type AdHocPhase = Pick<
+  Phase,
+  "title" | "goal" | "acceptance" | "design"
+> &
   Partial<Pick<Phase, "files" | "requirements" | "decisions">>;
 /**
  * `plan` with an ad-hoc phase under the next id, placed before the first
@@ -842,6 +865,7 @@ export function addPhase(
       files: fields.files ?? [],
       requirements: fields.requirements ?? [],
       decisions: fields.decisions ?? [],
+      design: fields.design,
       acceptance: fields.acceptance,
       state: "pending",
       source,

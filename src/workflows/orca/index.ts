@@ -34,8 +34,12 @@ import {
   objNotice,
 } from "./notice.ts";
 import type { Objective } from "./objective.ts";
-import { objectiveKeySchema, phaseId } from "./objective.ts";
-import { planningSummary, planObjective } from "./objective-planning.ts";
+import { designId, objectiveKeySchema, phaseId } from "./objective.ts";
+import {
+  approvalSummary,
+  planningSummary,
+  planObjective,
+} from "./objective-planning.ts";
 import {
   investigateObjective,
   researchObjective,
@@ -389,28 +393,24 @@ export default function orcaExtension(
       {
         ...snapshotAgent(ctx, repo, signal, call),
         approve: async (title, document) => {
-          const summary = document
-            .split("\n")
-            .filter(
-              (l) =>
-                l.startsWith("# ") ||
-                l.startsWith("### ") ||
-                l.includes("critical") ||
-                l.includes("high"),
-            )
-            .join("\n");
-          const choice = await decideDocument(pi, ctx, title, summary, {
-            details: document,
-            signal,
-            source: "objective",
-            question: "How should Orca proceed?",
-            accepts: ["Approve and build", "Save plan", "Request changes"],
-            labels: {
-              accept: "Approve and build",
-              decline: "Later",
-              details: "Full plan",
+          const choice = await decideDocument(
+            pi,
+            ctx,
+            title,
+            approvalSummary(document),
+            {
+              details: document,
+              signal,
+              source: "objective",
+              question: "How should Orca proceed?",
+              accepts: ["Approve and build", "Save plan", "Request changes"],
+              labels: {
+                accept: "Approve and build",
+                decline: "Later",
+                details: "Full plan",
+              },
             },
-          });
+          );
           if (choice === "Request changes") {
             const feedback = (
               await ctx.ui.input("What should change?")
@@ -665,7 +665,7 @@ export default function orcaExtension(
     objTool("Loop", {
       name: "obj_loop",
       description:
-        "Start or resume an explicitly authorized build of the loaded objective. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
+        "Start or resume an explicitly authorized build of the loaded objective. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none). Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -679,6 +679,7 @@ export default function orcaExtension(
                   minItems: 1,
                   maxItems: 3,
                 }),
+                design: Type.Array(designId),
               },
               { additionalProperties: false },
             ),

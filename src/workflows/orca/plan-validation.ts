@@ -2,8 +2,10 @@ import { Check, Errors } from "typebox/value";
 import { type Command, safeFile } from "./contracts.ts";
 import {
   type Decision,
+  type DesignPoint,
   type InstalledPlan,
   idNumber,
+  isVerifyRuling,
   type Objective,
   type Phase,
   type PlanDraft,
@@ -25,13 +27,13 @@ export type PlanRule =
   | "check-collision"
   /** A phase's state fields disagree (done without a commit, …). */
   | "phase-state"
-  /** A citation names a requirement, constraint or decision the objective lacks. */
+  /** A citation names a requirement, constraint, decision or design point the objective lacks. */
   | "unknown-reference"
   /** A phase or citation cites a decision that is not decided. */
   | "undecided-decision"
   /** A requirement or constraint no phase or citation covers. */
   | "uncited"
-  /** A planned phase with no files, or realizing no requirement or decision. */
+  /** A planned phase with no files, or realizing no requirement, decision or design point. */
   | "empty-phase"
   /** A file path that is absolute, escapes, globs or names `.git`/`.pi`. */
   | "unsafe-path"
@@ -170,6 +172,7 @@ export function validatePlan(
       ["dependency", phase.dependencies],
       ["requirement", phase.requirements],
       ["decision", phase.decisions],
+      ["design point", phase.design],
     ] as const)
       for (const id of repeats(list))
         refuse("duplicate", `${phase.id} lists ${label} ${id} twice`, {
@@ -312,6 +315,7 @@ export function validatePlan(
   // What the planner wrote cites what exists and is decided.
   const requirements = new Set(objective.requirements.map((r) => r.id));
   const constraints = new Set(objective.constraints.map((c) => c.id));
+  const design = new Set(objective.design.map((g) => g.id));
   const citeDecision = (id: string, where: string, phase?: string) => {
     const decision = decisionOf.get(id);
     if (!decision)
@@ -319,6 +323,12 @@ export function validatePlan(
         phase,
         ref: id,
       });
+    else if (isVerifyRuling(decision))
+      refuse(
+        "unknown-reference",
+        `${where} cites ${id}, a ruling on a failed final acceptance: it is no direction`,
+        { phase, ref: id },
+      );
     else if (decision.state !== "decided")
       refuse(
         "undecided-decision",
@@ -335,16 +345,30 @@ export function validatePlan(
           { phase: phase.id, ref: id },
         );
     for (const id of phase.decisions) citeDecision(id, phase.id, phase.id);
+    // An ad-hoc insertion writes one phase: the others keep what they cited,
+    // a point removed since included, which their items mark as removed.
+    const cited =
+      context.adHoc && phase.id !== context.adHoc ? [] : phase.design;
+    for (const id of cited)
+      if (!design.has(id))
+        refuse(
+          "unknown-reference",
+          `${phase.id} cites unknown design point ${id}`,
+          { phase: phase.id, ref: id },
+        );
     if (phase.source === "plan" && !phase.files.length)
       refuse("empty-phase", `${phase.id} owns no files`, { phase: phase.id });
     if (
       phase.source === "plan" &&
       !phase.requirements.length &&
-      !phase.decisions.length
+      !phase.decisions.length &&
+      !phase.design.length
     )
-      refuse("empty-phase", `${phase.id} realizes no requirement or decision`, {
-        phase: phase.id,
-      });
+      refuse(
+        "empty-phase",
+        `${phase.id} realizes no requirement, decision or design point`,
+        { phase: phase.id },
+      );
     for (const file of phase.files)
       if (!safeFile(file))
         refuse("unsafe-path", `${phase.id} owns unsafe path ${file}`, {
@@ -396,6 +420,20 @@ export function validatePlan(
       });
 
   return refusals.length ? { ok: false, refusals } : { ok: true, plan };
+}
+
+/**
+ * The design points no phase of `plan` cites. Not a refusal: the code may
+ * do one already, or it may wait on a deferred decision. The planning gate
+ * shows them, and the user decides whether the plan is missing something.
+ */
+export function uncitedDesign(
+  objective: Pick<Objective, "design">,
+  plan: Pick<PlanDraft, "phases">,
+): DesignPoint[] {
+  return objective.design.filter(
+    (g) => !plan.phases.some((p) => p.design.includes(g.id)),
+  );
 }
 
 /** The refusals as the planner reads them back: one line each, by rule. */

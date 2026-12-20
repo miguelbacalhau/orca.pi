@@ -124,7 +124,7 @@ export function phaseMark(phase: Phase): string {
   }
 }
 function renderPhase(phase: Phase): string {
-  const realizes = [...phase.requirements, ...phase.decisions];
+  const realizes = [...phase.requirements, ...phase.decisions, ...phase.design];
   return [
     `### ${phase.id}: ${phase.title}`,
     `${phaseMark(phase)}${phase.source === "loop" ? " · ad hoc" : phase.source === "verify" ? " · fix, from final acceptance" : ""}`,

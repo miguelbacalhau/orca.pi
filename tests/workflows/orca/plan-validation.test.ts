@@ -7,6 +7,7 @@ import {
   describeRefusals,
   type PlanContext,
   type PlanRule,
+  uncitedDesign,
   validatePlan,
 } from "../../../src/workflows/orca/plan-validation.ts";
 import {
@@ -27,6 +28,10 @@ function rules(value: unknown, ctx: PlanContext = context()): PlanRule[] {
   const verdict = validatePlan(value, ctx);
   return verdict.ok ? [] : verdict.refusals.map((r) => r.rule);
 }
+function refusals(value: unknown, ctx: PlanContext = context()) {
+  const verdict = validatePlan(value, ctx);
+  return verdict.ok ? [] : verdict.refusals;
+}
 const done = phase(1, {
   state: "done",
   commit: SHA,
@@ -37,6 +42,42 @@ const open = decision({
   state: "open",
   decision: undefined,
   why: undefined,
+});
+
+describe("a ruling on a failed final acceptance", () => {
+  const source = "final acceptance after P2";
+  const ruled = decision({
+    id: "D2",
+    question: "Final acceptance after P2 failed: conflict: G1 vs D1",
+    source,
+    options: [],
+    decision: "Fix it: add a fix phase and run it",
+    why: "Ruled by the user at final acceptance",
+  });
+  const cites = (id: string) => ({
+    ...draft(),
+    direction: [{ cites: ["D1", id], text: "x" }],
+  });
+  it("is cited by no plan entry and no phase", () => {
+    const ctx = context({ decisions: [decision(), ruled] });
+    expect(refusals(cites("D2"), ctx)).toEqual([
+      {
+        rule: "unknown-reference",
+        message:
+          'Direction "x" cites D2, a ruling on a failed final acceptance: it is no direction',
+        ref: "D2",
+      },
+    ]);
+    expect(
+      rules(draft([phase(1, { decisions: ["D1", "D2"] }), phase(2)]), ctx),
+    ).toEqual(["unknown-reference"]);
+  });
+  it("is not the decision a discussed acceptance ends in, which binds", () => {
+    const discussed = { ...ruled, decision: "Follow D1", why: "Simpler" };
+    expect(
+      rules(cites("D2"), context({ decisions: [decision(), discussed] })),
+    ).toEqual([]);
+  });
 });
 
 describe("a first plan", () => {
@@ -87,6 +128,88 @@ describe("a first plan", () => {
         direction: [{ cites: ["C1", "D1"], text: "x" }],
       }),
     ).toEqual([]);
+  });
+  it("binds phases to design points: unknown ones refused, uncited ones only reported", () => {
+    // The fixture objective has G1.
+    const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);
+    expect(rules(bound)).toEqual([]);
+    expect(uncitedDesign(objective(), bound)).toEqual([]);
+    expect(
+      refusals(draft([phase(1, { design: ["G1", "G9"] }), phase(2)])),
+    ).toEqual([
+      {
+        rule: "unknown-reference",
+        message: "P1 cites unknown design point G9",
+        phase: "P1",
+        ref: "G9",
+      },
+    ]);
+    expect(
+      rules(draft([phase(1, { design: ["G1", "G1"] }), phase(2)])),
+    ).toEqual(["duplicate"]);
+    // A plan entry binds every phase, so it cites no design point: a point
+    // binds the phases that cite it and no other.
+    for (const entries of ["direction", "constraints"])
+      expect(
+        rules({ ...draft(), [entries]: [{ cites: ["D1", "G1"], text: "x" }] }),
+      ).toEqual(["schema"]);
+    // A design point no phase cites validates: it is a warning, not a refusal.
+    expect(rules(draft())).toEqual([]);
+    expect(uncitedDesign(objective(), draft())).toEqual(objective().design);
+    const two = objective({
+      design: [
+        ...objective().design,
+        { id: "G2", title: "Endings", text: "LF" },
+      ],
+      designSequence: 2,
+    });
+    expect(uncitedDesign(two, bound).map((g) => g.id)).toEqual(["G2"]);
+    // An ad-hoc insertion writes one phase: a point removed from the spec
+    // since the plan stays cited by the phases that had it, done or
+    // pending, and is refused only in the new phase. A new plan is held to
+    // the spec as it is.
+    const previous = installed([
+      { ...done, design: ["G1"] },
+      phase(2, { design: ["G1"] }),
+    ]);
+    const without = context({
+      objective: objective({ design: [] }),
+      previous,
+    });
+    const added = (design: string[]) => ({
+      ...draft([
+        ...previous.phases,
+        phase(3, { source: "loop", requirements: [], decisions: [], design }),
+      ]),
+    });
+    expect(rules(added([]), { ...without, adHoc: "P3" })).toEqual([]);
+    expect(refusals(added(["G1"]), { ...without, adHoc: "P3" })).toEqual([
+      {
+        rule: "unknown-reference",
+        message: "P3 cites unknown design point G1",
+        phase: "P3",
+        ref: "G1",
+      },
+    ]);
+    expect(
+      refusals(draft(previous.phases), without).map((r) => r.message),
+    ).toEqual(["P2 cites unknown design point G1"]);
+    // A design point is something a phase can realize on its own.
+    const only = draft([
+      phase(1),
+      phase(2),
+      phase(3, { decisions: [], design: ["G1"] }),
+    ]);
+    expect(rules(only)).toEqual([]);
+    expect(
+      refusals(draft([phase(1), phase(2), phase(3, { decisions: [] })])),
+    ).toEqual([
+      {
+        rule: "empty-phase",
+        message: "P3 realizes no requirement, decision or design point",
+        phase: "P3",
+      },
+    ]);
   });
   it("refuses unknown and undecided citations", () => {
     expect(
