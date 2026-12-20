@@ -16,10 +16,12 @@ export interface Verb<Ctx> {
   description: string;
   /**
    * Runs the verb. `rest` is every word after the verb, empty when there is
-   * none. Throw a `UsageError` to have the usage printed under its message;
-   * any other rejection surfaces to the caller untouched.
+   * none; `raw` is the text after the verb as it was typed, whitespace
+   * and all, for a verb whose argument is prose. Throw a `UsageError` to
+   * have the usage printed under its message; any other rejection surfaces
+   * to the caller untouched.
    */
-  run(rest: string[], ctx: Ctx): void | Promise<void>;
+  run(rest: string[], ctx: Ctx, raw: string): void | Promise<void>;
   /**
    * Optional completion for the verb's arguments. `done` is every completed
    * word after the verb; `word` is the partial word under the cursor, empty
@@ -110,7 +112,7 @@ export function noArgs<Ctx>(verb: Verb<Ctx>): Verb<Ctx> {
     ...verb,
     run(rest, ctx) {
       if (rest.length > 0) throw new UsageError("takes no arguments");
-      return verb.run([], ctx);
+      return verb.run([], ctx, "");
     },
   };
 }
@@ -199,7 +201,7 @@ export function defineCommand<Ctx>(
       return;
     }
     try {
-      await def.run(rest, ctx);
+      await def.run(rest, ctx, args.replace(/^\s*\S+/, ""));
     } catch (error) {
       if (!(error instanceof UsageError)) throw error;
       const message = `${first}: ${error.message}`;

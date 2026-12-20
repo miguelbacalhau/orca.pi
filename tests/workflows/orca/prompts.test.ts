@@ -85,13 +85,14 @@ describe("agent view of the contract", () => {
     const view = agentBrief({
       ...content,
       constraints: ["First", "Second"],
-      direction: ["Only"],
+      direction: [{ id: "G7", text: "Only" }],
     });
     expect(view.constraints).toEqual([
       { id: "C1", text: "First" },
       { id: "C2", text: "Second" },
     ]);
-    expect(view.direction).toEqual([{ id: "D1", text: "Only" }]);
+    // A design point keeps its own id: D* are the objective's decisions.
+    expect(view.direction).toEqual([{ id: "G7", text: "Only" }]);
     expect(view.requirements).toEqual(content.requirements);
     // What only a legacy run's brief recorded never reaches an agent.
     expect(view).not.toHaveProperty("doubtRule");

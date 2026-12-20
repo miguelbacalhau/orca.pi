@@ -274,6 +274,7 @@ async function setup(
       { id: "R2", text: "Deliver b.txt" },
     ],
     constraints: [{ id: "C1", text: "Write nothing outside a.txt and b.txt" }],
+    design: [{ id: "G7", title: "Own name", text: "Each file names itself" }],
   });
   saveDecision(f.repo, key, {
     question: "Which line ending?",
@@ -742,6 +743,15 @@ describe("LoopExecutor", () => {
       "R1",
       "R2",
     ]);
+    // The design reaches the verifier under its own id, in the brief and
+    // in the spec that cites it: D1 is the decision, never a design point.
+    expect(verify.brief.direction).toEqual([
+      { id: "G7", text: "Own name: Each file names itself" },
+    ]);
+    expect(verify.context.spec.binding.direction[0]).toEqual({
+      briefIds: ["G7"],
+      text: "Own name: Each file names itself",
+    });
     expect(
       verify.context.checks.map((c: { id: string; ok: boolean }) => [
         c.id,
@@ -3834,36 +3844,16 @@ describe("the rows an attempt freezes", () => {
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
-    // The blocked attempt as generation 1 left it: every row frozen, none
-    // with a harness.
+    // The blocked attempt as an earlier generation left it.
     const blocked = latestAttempt(s.repo, s.key, "P1") ?? "";
-    const rewrite = (name: string, change: (value: never) => unknown) => {
-      const file = path.join(blocked, name);
-      fs.writeFileSync(
-        file,
-        JSON.stringify(
-          change(JSON.parse(fs.readFileSync(file, "utf8")) as never),
-        ),
-      );
-    };
-    rewrite("contract.json", (value: object) => ({ ...value, generation: 1 }));
-    rewrite("manifest.json", (value: { options: object }) => ({
-      ...value,
-      options: {
-        ...value.options,
-        models: Object.fromEntries(
-          [
-            "research",
-            "spec",
-            "reconcile",
-            "implement",
-            "review",
-            "repair",
-            "verify",
-          ].map((stage) => [stage, { model: "fake/model", thinking: "off" }]),
-        ),
-      },
-    }));
+    const contract = path.join(blocked, "contract.json");
+    fs.writeFileSync(
+      contract,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(contract, "utf8")),
+        generation: 1,
+      }),
+    );
     saveDecision(s.repo, s.key, {
       ...open,
       state: "decided",
@@ -3888,6 +3878,116 @@ describe("the rows an attempt freezes", () => {
     expect(ranOn(calls("implement", "P1")).at(-1)).toEqual(
       pi("fake/other", "high"),
     );
+  });
+
+  it("refuses to retry a blocked phase whose attempt is of another version, before anything changes", async () => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Block")),
+    );
+    await run(s, { until: "P1" });
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    if (!open) throw new Error("missing block");
+    saveDecision(s.repo, s.key, {
+      ...open,
+      state: "decided",
+      decision: "Keep the uppercase token",
+    });
+    const blocked = latestAttempt(s.repo, s.key, "P1") ?? "";
+    const manifest = path.join(blocked, "manifest.json");
+    const saved = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    const implemented = calls("implement", "P1").length;
+    const journaled = journalEvents(s.repo, s.key).length;
+    const refused = async (change: object | undefined, message: RegExp) => {
+      fs.writeFileSync(manifest, JSON.stringify({ ...saved, ...change }));
+      await expect(
+        s.executor.start(s.ctx, s.repo, s.key, { until: "P1" }),
+      ).rejects.toThrow(message);
+      expect(s.state("P1")).toMatchObject({
+        state: "blocked",
+        blockedOn: open.id,
+      });
+      expect(latestAttempt(s.repo, s.key, "P1")).toBe(blocked);
+      expect(calls("implement", "P1")).toHaveLength(implemented);
+      expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+    };
+    await refused(
+      { version: 1 },
+      /manifest\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+    );
+    // Labeled this version around an older brief: named as that, too.
+    await refused(
+      { brief: { ...saved.brief, version: 1 } },
+      /manifest\.json is a version 1 record; this Orca reads version 2 only/,
+    );
+    await refused(
+      {
+        brief: {
+          ...saved.brief,
+          content: { ...saved.brief.content, direction: ["Own name"] },
+        },
+      },
+      /Corrupt or unreadable artifact .*manifest\.json/,
+    );
+    // Its journal is read with it.
+    fs.writeFileSync(manifest, JSON.stringify(saved));
+    fs.appendFileSync(
+      path.join(blocked, "events.jsonl"),
+      '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"x"}}\n',
+    );
+    await refused(undefined, /events\.jsonl is a version 1 record/);
+  });
+
+  it("refuses to resume an active attempt whose journal is of another version, before anything changes", async () => {
+    let loop: ActiveLoop | undefined;
+    let stopped = false;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage === "review" && !stopped) {
+          stopped = true;
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")).toMatchObject({ state: "active" });
+    const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
+    fs.appendFileSync(
+      path.join(attempt, "events.jsonl"),
+      '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"x"}}\n',
+    );
+    const journaled = journalEvents(s.repo, s.key).length;
+    const reviews = calls("review", "P1").length;
+    const adHoc = {
+      title: "Add notes",
+      goal: "notes.txt exists",
+      acceptance: [
+        {
+          id: "N1",
+          command: "test",
+          args: ["-f", "notes.txt"],
+          timeout: 10000,
+        },
+      ],
+    };
+    for (const options of [{}, { adHoc }])
+      await expect(
+        s.executor.start(s.ctx, s.repo, s.key, options),
+      ).rejects.toThrow(/events\.jsonl is a version 1 record/);
+    // No executor start journaled, no phase added, no step run.
+    expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
+    expect(loadRecords(s.repo, s.key).plan?.phases.map((p) => p.id)).toEqual([
+      "P1",
+      "P2",
+    ]);
+    expect(calls("review", "P1")).toHaveLength(reviews);
   });
 
   /** A preflight that can be held open, by the rows it is asked about. */

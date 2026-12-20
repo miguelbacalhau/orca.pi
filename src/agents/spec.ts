@@ -14,7 +14,7 @@ export const plannerAgent: AgentDefinition = {
 Plan an Orca objective. The checkout is the objective branch's HEAD: explore it
 read-only and write the whole next plan as the requested JSON. The request
 carries the objective (outcome, requirements R*, non-goals, constraints C*,
-direction), its decisions (D*), the installed plan when one exists, and the id
+design G*), its decisions (D*), the installed plan when one exists, and the id
 the next new phase takes. Objective and decisions are the authority; the plan
 translates them for this codebase and is the only thing later stages read.
 

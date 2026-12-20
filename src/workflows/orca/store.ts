@@ -12,6 +12,7 @@ import {
 import { locateRepo } from "../../core/worktree/api.ts";
 import {
   acceptedCheckSchema,
+  assertVersion,
   type Brief,
   briefSchema,
   declineSchema,
@@ -73,8 +74,15 @@ export function readJson<T extends TSchema>(
   file: string,
   schema: T,
 ): Static<T> {
+  let value: unknown;
   try {
-    return validate(schema, JSON.parse(fs.readFileSync(file, "utf8")), file);
+    value = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(`Corrupt or unreadable artifact ${file}: ${String(error)}`);
+  }
+  assertVersion(value, file);
+  try {
+    return validate(schema, value, file);
   } catch (error) {
     throw new Error(`Corrupt or unreadable artifact ${file}: ${String(error)}`);
   }
@@ -242,6 +250,7 @@ const payloadSchemas: Record<string, TSchema> = {
   "cleanup-error": Type.Object({ error: string }),
 };
 function validateEvent(value: unknown, label: string): OrcaEvent {
+  assertVersion(value, label);
   const entry = validate(eventSchema, value, label);
   const schema = payloadSchemas[entry.type];
   if (!schema) throw new Error(`Corrupt Orca event type: ${entry.type}`);

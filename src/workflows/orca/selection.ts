@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defineStore } from "../../core/state/api.ts";
-import { loadObjective, objectiveDir } from "./objective-store.ts";
+import { objectiveDir, readableRecords } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
 interface Selection {
@@ -22,9 +22,12 @@ function update(repo: Repository, patch: Partial<Selection>): void {
         };
   selection.set({ ...base, ...patch });
 }
-/** Loads objective `key` into this session; refuses one whose records do not read. */
+/**
+ * Loads objective `key` into this session. Refuses one whose records do not
+ * all read (`readableRecords`), leaving the selection as it was.
+ */
 export function selectObjective(repo: Repository, key: string | null): void {
-  if (key) loadObjective(repo, key);
+  if (key) readableRecords(repo, key);
   update(repo, { objective: key });
 }
 /** The loaded objective's key, while its records are still on disk. */

@@ -13,8 +13,11 @@ import {
   executorLock,
   loadObjective,
   loadPlan,
+  namesObjective,
   objectiveDir,
   objectiveKeys,
+  readableRecords,
+  unreadableObjective,
 } from "./objective-store.ts";
 import { lockPresent, type Repository } from "./store.ts";
 
@@ -99,7 +102,7 @@ export async function inspectArchive(
   key: string,
   cwd: string,
 ): Promise<ArchiveInspection> {
-  const objective = loadObjective(repo, key);
+  const { objective } = readableRecords(repo, key);
   if (objective.archive)
     throw new Error(
       `${objective.title} is already archived (${objective.archive.outcome})`,
@@ -199,6 +202,8 @@ export async function archiveObjectiveWorktree(
   now: Date = new Date(),
 ): Promise<Archived> {
   const { objective } = inspection;
+  // Before the first Git operation: the archive record is written last.
+  readableRecords(repo, objective.key);
   let lock: ReturnType<typeof acquireOwnership>;
   try {
     lock = acquireOwnership(executorLock(repo, objective.key));
@@ -256,6 +261,25 @@ export async function archiveObjectiveWorktree(
   }
 }
 
+/**
+ * The archived objective `ref` names, by key or slug: the newest one. Throws
+ * when that one does not read, rather than passing it over for an older
+ * archive of the same name or saying there is none.
+ */
+export function namedArchive(
+  repo: Repository,
+  ref: string,
+): Objective | undefined {
+  for (const key of objectiveKeys(repo).reverse()) {
+    if (!namesObjective(key, ref)) continue;
+    const unreadable = unreadableObjective(repo, key);
+    if (unreadable?.archived) throw new Error(unreadable.refusal);
+    if (unreadable) continue;
+    const objective = loadObjective(repo, key);
+    if (objective.archive) return objective;
+  }
+  return undefined;
+}
 /** The archived objectives, newest first: what `--undo` offers. */
 export function archivedObjectives(repo: Repository): Objective[] {
   return objectiveKeys(repo)
@@ -282,7 +306,7 @@ export async function restoreArchived(
   repo: Repository,
   key: string,
 ): Promise<Objective> {
-  const objective = loadObjective(repo, key);
+  const { objective } = readableRecords(repo, key);
   const archive = objective.archive;
   if (!archive) throw new Error(`${objective.title} is not archived`);
   const git = integrationGit(exec, repo.commonDir);

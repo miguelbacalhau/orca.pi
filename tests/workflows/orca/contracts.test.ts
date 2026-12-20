@@ -17,15 +17,19 @@ import {
 import { content } from "./fixture.ts";
 
 describe("feature execution contracts", () => {
-  it("numbers the brief's constraints and direction in brief order", () => {
+  it("numbers the brief's constraints in brief order, and keeps its direction's own ids", () => {
     expect(
-      briefCitations({ ...content, constraints: ["a", "b"], direction: ["c"] }),
+      briefCitations({
+        ...content,
+        constraints: ["a", "b"],
+        direction: [{ id: "G7", text: "c" }],
+      }),
     ).toEqual({
       constraints: [
         { id: "C1", text: "a" },
         { id: "C2", text: "b" },
       ],
-      direction: [{ id: "D1", text: "c" }],
+      direction: [{ id: "G7", text: "c" }],
     });
   });
   it("derives blocking reviews and rejects accepted-away high severity", () => {

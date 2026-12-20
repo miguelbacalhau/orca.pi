@@ -14,6 +14,7 @@ import {
   loadInvestigations,
   loadResearch,
   objectiveDir,
+  updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   objectiveSessions,
@@ -66,6 +67,8 @@ describe("researchObjective", () => {
     const agent = vi.fn<StageRunner>(async () => answer as never);
     const s = await setup(agent as StageRunner);
     commitFile(s.objective.worktree, "later.txt", "later\n");
+    // A title the discussion rewrote first: the idea is what is researched.
+    updateObjective(s.repo, s.objective.key, { title: "Backoff" });
     const first = await researchObjective(s.run, s.objective.key);
     expect(first.restored).toBe(false);
     expect(first.research).toMatchObject({
@@ -93,6 +96,31 @@ describe("researchObjective", () => {
         (e) => e.type === "researched",
       ),
     ).toHaveLength(1);
+  });
+  it("launches nothing for an objective whose records cannot all be read", async () => {
+    const agent = vi.fn<StageRunner>(async () => answer as never);
+    const s = await setup(agent as StageRunner);
+    const journalFile = path.join(
+      objectiveDir(s.repo, s.objective.key),
+      "journal.jsonl",
+    );
+    fs.appendFileSync(
+      journalFile,
+      '{"version":1,"at":"x","type":"updated","data":{}}\n',
+    );
+    const was = fs.readFileSync(journalFile, "utf8");
+    await expect(researchObjective(s.run, s.objective.key)).rejects.toThrow(
+      "version 1 record",
+    );
+    await expect(
+      investigateObjective(s.run, s.objective.key, {
+        kind: "research",
+        question: "Why?",
+      }),
+    ).rejects.toThrow("version 1 record");
+    expect(agent).not.toHaveBeenCalled();
+    expect(s.snapshots()).toEqual([]);
+    expect(fs.readFileSync(journalFile, "utf8")).toBe(was);
   });
   it("records a failure, keeps the snapshot, and never researches again", async () => {
     const agent = vi.fn<StageRunner>(async () => {

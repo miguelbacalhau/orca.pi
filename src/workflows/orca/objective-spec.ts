@@ -1,6 +1,12 @@
 import type { RepoCheck } from "./checks.ts";
 import { type Brief, type Item, type Spec, VERSION } from "./contracts.ts";
-import type { Decision, InstalledPlan, Objective, Phase } from "./objective.ts";
+import type {
+  Decision,
+  DesignPoint,
+  InstalledPlan,
+  Objective,
+  Phase,
+} from "./objective.ts";
 
 /**
  * An objective and its installed plan read through the run's contract
@@ -28,6 +34,12 @@ export function phaseItem(
   };
 }
 
+/** A design point as direction: its title and text, under its own id. */
+const designEntry = (g: DesignPoint) => ({
+  id: g.id,
+  text: `${g.title}: ${g.text}`,
+});
+
 /**
  * The objective as the run's brief: what verification judges the delivery
  * against, with the requirement ids the objective gave.
@@ -44,7 +56,7 @@ export function objectiveBrief(objective: Objective): Brief {
       outcome: objective.outcome || objective.title,
       requirements: objective.requirements.map((r) => ({ ...r })),
       nonGoals: [...objective.nonGoals],
-      direction: [...objective.direction],
+      direction: objective.design.map(designEntry),
       inputs: [],
       outputs: [],
       constraints: objective.constraints.map((c) => c.text),
@@ -54,8 +66,8 @@ export function objectiveBrief(objective: Objective): Brief {
 
 /**
  * The spec an objective's phases are built against: the objective's
- * outcome, requirements, constraints and direction, its decided decisions
- * as binding direction, the plan's interfaces, assumptions, risks and
+ * outcome, requirements and constraints, its design points and decided
+ * decisions as binding direction, the plan's interfaces, assumptions, risks and
  * restated constraints and direction, and the phases still to build as
  * items (done ones are in the code already).
  */
@@ -92,9 +104,9 @@ export function objectiveSpec(
       })),
     ],
     direction: [
-      ...objective.direction.map((text) => ({
-        briefIds: ["objective"],
-        text,
+      ...objective.design.map(designEntry).map((g) => ({
+        briefIds: [g.id],
+        text: g.text,
       })),
       ...plan.direction.map((d) => ({ briefIds: [...d.cites], text: d.text })),
       ...decisions

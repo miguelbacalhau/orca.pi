@@ -592,7 +592,7 @@ export default function orcaExtension(
     objTool("Update", {
       name: "obj_update",
       description:
-        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations), and write its title, outcome, requirements, non-goals, constraints or direction as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement or constraint. Pass `objective`, the loaded objective's key.",
+        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. Pass `objective`, the loaded objective's key.",
       parameters: objectiveParameters,
       execute: async (_id, params, signal, _update, ctx) => {
         signal?.throwIfAborted();

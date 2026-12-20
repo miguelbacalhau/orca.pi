@@ -926,6 +926,26 @@ describe("Orca objectives", () => {
         "No objective named nothing-here. Open /obj open to pick one.",
         "info",
       );
+      // One whose records cannot all be read is refused before it is
+      // selected: the session stays where it was.
+      const decisionsFile = path.join(
+        h.repo.storage,
+        "objectives",
+        key,
+        "decisions.json",
+      );
+      const decisionsText = fs.readFileSync(decisionsFile, "utf8");
+      fs.writeFileSync(
+        decisionsFile,
+        JSON.stringify({ ...JSON.parse(decisionsText), version: 1 }),
+      );
+      await h.obj("open", "add-retry-backoff");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("decisions.json is a version 1 record"),
+        "error",
+      );
+      expect(loadedObjective(h.repo)).toBeUndefined();
+      fs.writeFileSync(decisionsFile, decisionsText);
       await h.obj("open", "add-retry-backoff");
       expect(loadedObjective(h.repo)).toBe(key);
       const [opened, openedDelivery] = h.sendMessage.mock.calls.at(-1) ?? [];

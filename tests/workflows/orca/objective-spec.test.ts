@@ -61,10 +61,14 @@ describe("objective spec", () => {
     ]);
     // Only decided decisions bind.
     expect(spec.direction.map((d) => d.briefIds[0])).toEqual([
-      "objective",
+      "G1",
       "D1",
       "D1",
     ]);
+    expect(spec.direction[0]).toEqual({
+      briefIds: ["G1"],
+      text: "Own name: Write each file's own name into it",
+    });
     expect(spec.direction.at(-1)?.text).toBe(
       "Which line ending? → LF (The repository uses LF)",
     );
@@ -75,6 +79,9 @@ describe("objective spec", () => {
       title: "Two files",
       requirements: objective().requirements,
       constraints: ["Write nothing outside a.txt and b.txt"],
+      direction: [
+        { id: "G1", text: "Own name: Write each file's own name into it" },
+      ],
     });
     expect(brief.content).not.toHaveProperty("doubtRule");
     expect(brief.content).not.toHaveProperty("checkpoint");

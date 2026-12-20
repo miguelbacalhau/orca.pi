@@ -30,11 +30,13 @@ import { concreteChoice, resolveModels, type StageChoices } from "./config.ts";
 import {
   type AcceptedCheck,
   acceptedCheckSchema,
+  assertVersion,
   type Command,
   changeSchema,
   type Decline,
   declineSchema,
   type Finding,
+  IncompatibleRecord,
   type RunOptions,
   repairSchema,
   type Spec,
@@ -81,6 +83,7 @@ import {
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
+  readableRecords,
   recordFinalFailure,
   restoreDeliverable,
   saveDecision,
@@ -934,6 +937,25 @@ function createAttempt(
  * exactly `rows`: a manifest holding other rows is refused here, before a
  * preflight that would skip the missing one and before any step runs.
  */
+/**
+ * An attempt's manifest, read with its journal against this build's
+ * schemas: whoever resumes the attempt or compares against it reads both
+ * here first, so one that cannot be read is refused before anything is
+ * written.
+ */
+function readAttempt(directory: string): Manifest {
+  const file = path.join(directory, "manifest.json");
+  // The brief inside carries a version of its own: named first, so it is
+  // refused as another version and not as a corrupt manifest.
+  try {
+    assertVersion(JSON.parse(fs.readFileSync(file, "utf8")).brief, file);
+  } catch (error) {
+    if (error instanceof IncompatibleRecord) throw error;
+  }
+  const manifest = readJson(file, manifestSchema);
+  events(directory);
+  return manifest;
+}
 function readManifest(
   directory: string,
   rows: readonly Stage[],
@@ -952,7 +974,7 @@ function readManifest(
         ? `Newer attempt generation ${generation}. Resume with the build that created it.`
         : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation] ?? LAST_BUILD[0]}).`,
     );
-  const manifest = readJson(file, manifestSchema);
+  const manifest = readAttempt(directory);
   const saved = stages.filter((stage) => manifest.options.models[stage]);
   const expected = stages.filter((stage) => rows.includes(stage));
   if (saved.join() !== expected.join())
@@ -2181,7 +2203,7 @@ export class LoopExecutor {
     if (this.active.has(key))
       throw new Error("A loop is already running for this objective here");
     await this.deps.prepared?.(key);
-    let records = loadRecords(repo, key);
+    let records = readableRecords(repo, key);
     const finalPending = () =>
       options.finalOnly || records.verification.pending;
 
@@ -2398,9 +2420,9 @@ export class LoopExecutor {
         const old = JSON.parse(
           fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
         );
-        const prior = JSON.parse(
-          fs.readFileSync(path.join(directory, "manifest.json"), "utf8"),
-        );
+        // Read whole: an attempt of another version or shape is refused by
+        // name, never compared.
+        const prior = readAttempt(directory);
         const head = await pi.exec("git", ["rev-parse", "HEAD"], { cwd });
         const expected = objectiveSpec(
           records.objective,

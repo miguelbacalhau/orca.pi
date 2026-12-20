@@ -36,6 +36,7 @@ export function objective(overrides: Partial<Objective> = {}): Objective {
     key: "20261106-120000-two-files",
     slug: "two-files",
     title: "Two files",
+    idea: "Two files, please",
     createdAt: "2026-11-06T12:00:00.000Z",
     updatedAt: "2026-11-06T12:00:00.000Z",
     base: { ref: "main", commit: BASE },
@@ -48,7 +49,14 @@ export function objective(overrides: Partial<Objective> = {}): Objective {
     ],
     nonGoals: ["No UI"],
     constraints: [{ id: "C1", text: "Write nothing outside a.txt and b.txt" }],
-    direction: ["Write each file's own name into it"],
+    design: [
+      {
+        id: "G1",
+        title: "Own name",
+        text: "Write each file's own name into it",
+      },
+    ],
+    designSequence: 1,
     ...overrides,
   };
 }
@@ -126,6 +134,7 @@ export async function loadedObjectiveBuilding(exec: Exec, cwd: string) {
   const { key } = createObjective(repo, {
     slug: "two-files",
     title: "Two files",
+    idea: "Two files, please",
     base: { ref: "main", commit: BASE },
     worktree: cwd,
     now: new Date("2026-11-06T12:00:00.000Z"),

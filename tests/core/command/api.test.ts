@@ -211,6 +211,19 @@ describe("defineCommand", () => {
       expect(c.said).toEqual([]);
     });
 
+    it("hands the verb the text after it as it was typed, beside the words", async () => {
+      const raws: string[] = [];
+      const spec = worktreeLike();
+      spec.verbs.plain.run = (_rest, _c, raw) => {
+        raws.push(raw);
+      };
+      const command = defineCommand(spec);
+      const c = ctx();
+      await command.handler("plain", c);
+      await command.handler("  plain  two  spaces\tand a tab\nand a line ", c);
+      expect(raws).toEqual(["", "  two  spaces\tand a tab\nand a line "]);
+    });
+
     it("names an unknown verb and the verbs on one line", async () => {
       const command = defineCommand(worktreeLike());
       const c = ctx();

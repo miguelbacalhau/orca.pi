@@ -47,6 +47,17 @@ export function renderObjective(objective: Objective): string {
     `# ${objective.title}\n`,
     `Objective \`${objective.key}\` · branch \`${objective.branch}\` · worktree \`${objective.worktree}\`\n` +
       `Base: \`${objective.base.ref}\` (${short(objective.base.commit)}) · created ${objective.createdAt}\n${archived}`,
+    section("Idea", objective.idea),
+  ].join("\n");
+}
+
+/**
+ * `spec.md`: what the objective is to deliver and how, as the discussion
+ * wrote it. Phases cite its requirements, constraints and design points.
+ */
+export function renderSpec(objective: Objective): string {
+  return [
+    `# Spec: ${objective.title}\n`,
     section("Outcome", objective.outcome || "Not written yet."),
     section(
       "Requirements",
@@ -60,7 +71,14 @@ export function renderObjective(objective: Objective): string {
       "Constraints",
       list(objective.constraints.map((c) => `${c.id}: ${c.text}`)),
     ),
-    section("Direction", list(objective.direction)),
+    section(
+      "Design",
+      objective.design.length
+        ? objective.design
+            .map((g) => `### ${g.id}: ${g.title}\n\n${g.text}`)
+            .join("\n\n")
+        : "None yet.",
+    ),
   ].join("\n");
 }
 
@@ -282,7 +300,7 @@ export function renderDigest(
     `${objective.title} · ${state}`,
     `${objective.branch} from ${objective.base.ref} (${short(objective.base.commit)}) · ${objective.worktree}`,
     `Outcome: ${objective.outcome || "not written yet"}`,
-    `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.direction.length, "direction")}`,
+    `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}${ids(objective.design)}`,
     `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
     ...open.map((d) => `  ${d.id}: ${d.question}`),
     plan

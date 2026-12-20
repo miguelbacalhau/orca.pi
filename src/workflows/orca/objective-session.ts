@@ -16,9 +16,11 @@ import {
   journal,
   loadObjective,
   loadRecords,
+  namesObjective,
   type ObjectiveRecords,
   objectiveKeys,
   stateOf,
+  unreadableObjective,
 } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
@@ -73,25 +75,28 @@ export function slugFromIdea(idea: string): string {
   return slug || (words[0]?.slice(0, SLUG_LENGTH) ?? "") || "objective";
 }
 
-/** `/obj new [--base <ref>] <idea>`'s words, split. */
-export function parseNew(words: readonly string[]): {
+/**
+ * `/obj new [--base <ref>] <idea>`'s text, split: `--base`, anywhere and in
+ * either spelling (the last one wins), comes out with the whitespace before
+ * it, and the rest is the idea as it was typed, inner spacing and line
+ * breaks kept.
+ */
+export function parseNew(text: string): {
   idea: string;
   base?: string;
 } {
-  const rest = [...words];
   let base: string | undefined;
-  for (let at = 0; at < rest.length; ) {
-    const word = rest[at];
-    if (word === "--base" || word.startsWith("--base=")) {
-      const value =
-        word === "--base" ? rest[at + 1] : word.slice("--base=".length);
+  const idea = text.replace(
+    /(?:^|\s+)--base(?:=(\S*)|\s+(\S+))?(?=\s|$)/g,
+    (_match, joined?: string, spaced?: string) => {
+      const value = joined ?? spaced;
       if (value === undefined || value === "")
         throw new Error("--base needs a ref");
       base = value;
-      rest.splice(at, word === "--base" ? 2 : 1);
-    } else at++;
-  }
-  return { idea: rest.join(" ").trim(), ...(base ? { base } : {}) };
+      return "";
+    },
+  );
+  return { idea: idea.trim(), ...(base ? { base } : {}) };
 }
 
 /** Where objective `slug`'s worktree goes: `orca-<slug>` beside the others. */
@@ -152,7 +157,9 @@ export async function createObjectiveWorktree(
   await git.createWorktree({ path: worktree, newBranch: branch, commit });
   return createObjective(repo, {
     slug,
-    title: init.idea,
+    // The title is one line; the idea stays as it was given.
+    title: init.idea.trim().split(/\s+/).join(" "),
+    idea: init.idea,
     base: { ref: base, commit },
     worktree,
   });
@@ -289,7 +296,8 @@ function readable(repo: Repository): Objective[] {
 }
 /**
  * The objective `ref` names: its key, or its slug (the newest one not
- * archived, else the newest).
+ * archived, else the newest). Throws when the only objective of that name
+ * does not read (one written under another version, say): it exists.
  */
 export function findObjective(
   repo: Repository,
@@ -299,7 +307,15 @@ export function findObjective(
   const byKey = objectives.find((o) => o.key === ref);
   if (byKey) return byKey;
   const bySlug = objectives.filter((o) => o.slug === ref);
-  return bySlug.find((o) => !o.archive) ?? bySlug[0];
+  const found = bySlug.find((o) => !o.archive) ?? bySlug[0];
+  if (found) return found;
+  // None reads under that name: say why when one exists and does not read.
+  for (const key of objectiveKeys(repo).reverse()) {
+    if (!namesObjective(key, ref)) continue;
+    const unreadable = unreadableObjective(repo, key);
+    if (unreadable) throw new Error(unreadable.refusal);
+  }
+  return undefined;
 }
 /**
  * The objective whose worktree holds `cwd`, if any and not archived: what

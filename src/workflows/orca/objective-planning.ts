@@ -31,6 +31,7 @@ import {
   loadRecords,
   type ObjectiveRecords,
   objectiveDir,
+  readableRecords,
   saveProposal,
   saveReview,
 } from "./objective-store.ts";
@@ -189,7 +190,7 @@ export async function planObjective(
   gate.signal?.throwIfAborted();
   const { exec, repo } = gate;
   const ready = () => {
-    const records = loadRecords(repo, key);
+    const records = readableRecords(repo, key);
     const refusal = planningRefusal(records);
     if (refusal) throw new Error(refusal);
     // One executor at a time, and no planning beside it: a loop's final
@@ -365,7 +366,7 @@ async function draftAndReview(
       requirements: objective.requirements,
       nonGoals: objective.nonGoals,
       constraints: objective.constraints,
-      direction: objective.direction,
+      design: objective.design,
     },
     decisions,
     installed: previous ?? null,

@@ -144,11 +144,95 @@ describe("orcaPullRequestContext", () => {
     );
     expect(context?.markdown).toContain("### P1 Create a (loop)");
 
+    // Every record is read before publication, not only those the document
+    // shows: an unreadable research pass or proposal refuses it.
+    const refusedBy = async (name: string, text: string) => {
+      const target = path.join(objectiveDir(f.repo, key), name);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, text);
+      expect(await refusal()).toMatch(
+        /^Cannot establish objective delivery: .* is a version 1 record/,
+      );
+      fs.rmSync(target);
+    };
+    await refusedBy(
+      "research.json",
+      JSON.stringify({
+        version: 1,
+        at: "x",
+        status: "failed",
+        commit,
+        detail: "x",
+      }),
+    );
+    await refusedBy(
+      "plan/proposed-2.json",
+      JSON.stringify({
+        ...JSON.parse(
+          fs.readFileSync(
+            path.join(objectiveDir(f.repo, key), "plan", "proposed-1.json"),
+            "utf8",
+          ),
+        ),
+        version: 1,
+        number: 2,
+      }),
+    );
+    expect(await refusal()).toBeUndefined();
+
     // An archived objective no longer answers for its branch.
     archiveObjective(f.repo, key, {
       outcome: "landed",
       at: "2026-11-07T00:00:00Z",
     });
+    expect(await provider(ctx, "feature/ship-it")).toBeUndefined();
+  });
+  it("refuses a branch whose objective is of another version, and lets every other branch through", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    const ctx = { cwd: f.bare.main } as ExtensionContext;
+    const provider = orcaPullRequestContext(exec as ExtensionAPI);
+    const objective = await createObjectiveWorktree(exec, f.repo, {
+      idea: "Ship it",
+      base: "main",
+      cwd: f.bare.main,
+    });
+    const file = path.join(
+      objectiveDir(f.repo, objective.key),
+      "objective.json",
+    );
+    const old = { ...objective, version: 1 };
+    fs.writeFileSync(file, JSON.stringify(old));
+    // Its delivery cannot be established: publication is refused, not waved through.
+    const answer = await provider(ctx, "feature/ship-it");
+    expect(answer && "refusal" in answer ? answer.refusal : undefined).toMatch(
+      /^Cannot establish objective delivery: .*objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+    );
+    // An unrelated branch is not Orca's to gate, whatever else is stored.
+    expect(await provider(ctx, "feature/other")).toBeUndefined();
+    expect(await provider(ctx, "main")).toBeUndefined();
+    // Labeled this version in a shape it is not, or not JSON at all: it
+    // still owns its branch, and still refuses.
+    const { idea: _idea, design: _design, ...rest } = objective;
+    for (const text of [
+      JSON.stringify({ ...rest, direction: ["Keep it small"] }),
+      "{",
+    ]) {
+      fs.writeFileSync(file, text);
+      const unreadable = await provider(ctx, "feature/ship-it");
+      expect(
+        unreadable && "refusal" in unreadable ? unreadable.refusal : undefined,
+      ).toMatch(/^Cannot establish objective delivery: Corrupt or unreadable/);
+      expect(await provider(ctx, "feature/other")).toBeUndefined();
+    }
+    // Archived, it no longer answers for its branch.
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...old,
+        archive: { outcome: "landed", at: "2026-11-07T00:00:00Z" },
+      }),
+    );
     expect(await provider(ctx, "feature/ship-it")).toBeUndefined();
   });
 });

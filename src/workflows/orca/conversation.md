@@ -17,10 +17,11 @@ changed.
   idea. A second call returns the saved pass.
 - `obj_update {objective, read?, write?}`: `read` one of `digest`, `objective`,
   `decisions`, `phases`, `report`, `research`, `investigations`; `write` any of
-  `title`, `outcome`, `requirements`, `nonGoals`, `constraints`, `direction`. Each
+  `title`, `outcome`, `requirements`, `nonGoals`, `constraints`, `design`. Each
   field written replaces the stored one, lists whole: send every requirement you keep,
   with its id, and new ones without an id (they get the next `R<n>`; constraints
-  `C<n>`). Never renumber or reuse an id.
+  `C<n>`; design points, each a `title` and a `text`, `G<n>`). Never renumber or
+  reuse an id.
 - `obj_decide {objective, id?, question?, state, source?, options?, decision?, why?}`:
   without `id` adds the next `D<n>` (question required); with `id` updates it.
   `state` is `open`, `decided` (needs `decision`) or `deferred`. `source` says where
@@ -89,15 +90,17 @@ Discuss in the main conversation, a few focused questions per round, grounded in
 research and the code; never re-ask what is answered. Write as you go, never one
 document at the end:
 
-- the outcome, the requirements `R*`, explicit non-goals, constraints `C*`, and
-  direction (the approach, with its rationale), through `obj_update`
+- the outcome, the requirements `R*`, explicit non-goals, constraints `C*`, and the
+  design `G*` (one point per part of the approach: a short title, and a text saying
+  what is built and why), through `obj_update`
 - one decision per question raised (`open`) or settled (`decided`), through
   `obj_decide`; a substantive research conclusion the user accepts is a decided
   decision with `source: research`
 
 No work items, phases, interfaces or file ownership during the discussion: planning
 does those. Summarize what you wrote in a line or two rather than restating it; the
-user reads it all with `/obj status` or in `objective.md` and `decisions.md`.
+user reads it all with `/obj status` or in `spec.md` and `decisions.md`. The idea the
+user gave is kept as given in `objective.md`; the spec is yours to write.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets
 every requirement; never drop a requirement. Never ask the user how to settle

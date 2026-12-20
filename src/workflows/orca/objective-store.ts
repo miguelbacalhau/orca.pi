@@ -1,6 +1,5 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Check } from "typebox/value";
 import {
   durableAppend,
   durableDirectory,
@@ -13,6 +12,7 @@ import {
   renderObjective,
   renderPhases,
   renderReport,
+  renderSpec,
 } from "./documents.ts";
 import {
   type AdHocPhase,
@@ -57,7 +57,6 @@ import {
   researchSchema,
   restore,
   transitionPhase,
-  usageSchema,
   type Verification,
   validateJournalEvent,
   verificationOf,
@@ -173,36 +172,8 @@ export function loadPlan(
   assertInstalledPlan(plan);
   return plan;
 }
-/**
- * `report.json`. A phase row whose `usage` is not the token-only shape (one
- * written when usage still carried a cost) loses it here rather than failing
- * the whole report: the phase reads as unreported, and the next save writes
- * the row without it.
- */
 export function loadReport(repo: Repository, key: string): ObjectiveReport {
-  const reportFile = file(repo, key, "report.json");
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(reportFile, "utf8"));
-  } catch (error) {
-    throw new Error(
-      `Corrupt or unreadable artifact ${reportFile}: ${String(error)}`,
-    );
-  }
-  const phases = (raw as { phases?: unknown } | null)?.phases;
-  if (Array.isArray(phases))
-    for (const row of phases) {
-      if (typeof row !== "object" || row === null || !("usage" in row))
-        continue;
-      if (!Check(usageSchema, row.usage)) delete row.usage;
-    }
-  try {
-    return validate(objectiveReportSchema, raw, reportFile);
-  } catch (error) {
-    throw new Error(
-      `Corrupt or unreadable artifact ${reportFile}: ${String(error)}`,
-    );
-  }
+  return readJson(file(repo, key, "report.json"), objectiveReportSchema);
 }
 /** The checks accepted as red at the objective's base: `baseline.json`, or none. */
 export function loadBaseline(repo: Repository, key: string): BaselineEntry[] {
@@ -303,12 +274,39 @@ export function stateOf(
   });
 }
 
-/** Re-renders `objective.md`, `decisions.md`, `phases.md` and `report.md`. */
+/**
+ * The preflight: every record the objective holds, read against this
+ * build's schemas, every proposal and plan review, the research and the
+ * investigations included. Every writer here calls it before it changes
+ * anything, and so does whatever is about to act on the objective outside
+ * this file (open it, archive it, plan it, build it, research it), before
+ * its first write, Git operation or agent. A record that cannot be read,
+ * one of another version say, refuses the whole act rather than half of it.
+ */
+export function readableRecords(
+  repo: Repository,
+  key: string,
+): ObjectiveRecords {
+  const records = loadRecords(repo, key);
+  for (const n of proposalNumbers(repo, key)) loadProposal(repo, key, n);
+  const plans = file(repo, key, "plan");
+  if (fs.existsSync(plans))
+    for (const name of fs.readdirSync(plans)) {
+      const match = /^review-([1-9][0-9]*)\.json$/.exec(name);
+      if (match) loadReview(repo, key, Number(match[1]));
+    }
+  loadResearch(repo, key);
+  loadInvestigations(repo, key);
+  return records;
+}
+
+/** Re-renders `objective.md`, `spec.md`, `decisions.md`, `phases.md` and `report.md`. */
 export function renderDocuments(repo: Repository, key: string): void {
   const records = loadRecords(repo, key);
   const write = (name: string, markdown: string) =>
     atomicText(file(repo, key, name), markdown);
   write("objective.md", renderObjective(records.objective));
+  write("spec.md", renderSpec(records.objective));
   write("decisions.md", renderDecisions(records.decisions));
   write("phases.md", renderPhases(records.plan));
   write("report.md", renderReport(records.report, records));
@@ -317,6 +315,8 @@ export function renderDocuments(repo: Repository, key: string): void {
 export interface ObjectiveInit {
   slug: string;
   title: string;
+  /** What the user asked for, as given: kept, never rewritten. */
+  idea: string;
   base: { ref: string; commit: string };
   /** The objective worktree's absolute path. */
   worktree: string;
@@ -343,6 +343,7 @@ export function createObjective(
       key,
       slug: init.slug,
       title: init.title,
+      idea: init.idea,
       createdAt: at,
       updatedAt: at,
       base: init.base,
@@ -352,7 +353,8 @@ export function createObjective(
       requirements: [],
       nonGoals: [],
       constraints: [],
-      direction: [],
+      design: [],
+      designSequence: 0,
     } satisfies Objective,
     "objective",
   );
@@ -372,15 +374,52 @@ export function createObjective(
   return objective;
 }
 
-/** What the discussion writes: everything but identity and archive. */
+/**
+ * An objective that exists and does not read, whatever the reason (another
+ * version, a shape this build does not know, a corrupt file): the branch it
+ * owns and whether it was archived, as far as its file still says, and the
+ * refusal. Read only to refuse it by name, never to work on it. Undefined
+ * for one that reads. A file that says nothing owns `feature/<slug>`, the
+ * branch its key names, and counts as not archived.
+ */
+export function unreadableObjective(
+  repo: Repository,
+  key: string,
+): { branch: string; archived: boolean; refusal: string } | undefined {
+  try {
+    loadObjective(repo, key);
+    return undefined;
+  } catch (error) {
+    let raw: { branch?: unknown; archive?: unknown } = {};
+    try {
+      const parsed: unknown = JSON.parse(
+        fs.readFileSync(file(repo, key, "objective.json"), "utf8"),
+      );
+      if (typeof parsed === "object" && parsed !== null) raw = parsed;
+    } catch {
+      // Says nothing: the key's own branch, not archived.
+    }
+    return {
+      branch:
+        typeof raw.branch === "string"
+          ? raw.branch
+          : `feature/${key.slice(KEY_STAMP)}`,
+      archived: raw.archive !== undefined && raw.archive !== null,
+      refusal: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+/** Where a key's slug starts, past `<YYYYMMDD-HHMMSS>-`. */
+const KEY_STAMP = 16;
+/** Whether `ref` names the objective `key`: its key, or its slug. */
+export function namesObjective(key: string, ref: string): boolean {
+  return key === ref || key.slice(KEY_STAMP) === ref;
+}
+
+/** What the discussion writes: everything but identity, the idea and archive. */
 export type ObjectiveContent = Pick<
   Objective,
-  | "title"
-  | "outcome"
-  | "requirements"
-  | "nonGoals"
-  | "constraints"
-  | "direction"
+  "title" | "outcome" | "requirements" | "nonGoals" | "constraints" | "design"
 >;
 /**
  * Applies `change` to the objective's content. Identity (key, slug, base,
@@ -392,10 +431,21 @@ export function updateObjective(
   key: string,
   change: Partial<ObjectiveContent>,
 ): Objective {
-  const prior = loadObjective(repo, key);
+  const prior = readableRecords(repo, key).objective;
+  const content = pick(change);
+  const held = new Set(prior.design.map((g) => g.id));
+  for (const point of content.design ?? [])
+    if (!held.has(point.id) && idNumber(point.id) <= prior.designSequence)
+      throw new Error(
+        `Design id ${point.id} was given before and removed; ids are never reused`,
+      );
   const next: Objective = {
     ...prior,
-    ...pick(change),
+    ...content,
+    designSequence: Math.max(
+      prior.designSequence,
+      ...(content.design ?? []).map((g) => idNumber(g.id)),
+    ),
     updatedAt: new Date().toISOString(),
   };
   validate(objectiveSchema, next, "objective");
@@ -412,7 +462,7 @@ function pick(change: Partial<ObjectiveContent>): Partial<ObjectiveContent> {
     "requirements",
     "nonGoals",
     "constraints",
-    "direction",
+    "design",
   ] as const;
   return Object.fromEntries(
     fields.filter((f) => change[f] !== undefined).map((f) => [f, change[f]]),
@@ -424,6 +474,7 @@ export function archiveObjective(
   key: string,
   archive: Archive | undefined,
 ): Objective {
+  readableRecords(repo, key);
   const { archive: _prior, ...prior } = loadObjective(repo, key);
   const next: Objective = {
     ...prior,
@@ -445,6 +496,7 @@ export function saveDecision(
   key: string,
   input: DecisionInput,
 ): Decision {
+  readableRecords(repo, key);
   const decisions = loadDecisions(repo, key);
   const id =
     input.id ??
@@ -481,6 +533,7 @@ export function saveProposal(
   key: string,
   plan: PlanDraft,
 ): Proposal {
+  readableRecords(repo, key);
   const number = (proposalNumbers(repo, key).at(-1) ?? 0) + 1;
   const proposal = validate(
     proposalSchema,
@@ -504,6 +557,7 @@ export function saveReview(
   n: number,
   findings: PlanReview["findings"],
 ): PlanReview {
+  readableRecords(repo, key);
   loadProposal(repo, key, n);
   const review = validate(
     planReviewSchema,
@@ -531,6 +585,7 @@ export function installPlan(
   n: number,
   options: { residue?: ReadonlySet<string>; now?: Date } = {},
 ): InstalledPlan {
+  readableRecords(repo, key);
   const proposal = loadProposal(repo, key, n);
   const previous = loadPlan(repo, key);
   if (previous && previous.proposal >= n)
@@ -594,6 +649,7 @@ export function updatePhase(
   id: string,
   change: PhaseChange,
 ): Phase {
+  readableRecords(repo, key);
   const plan = installed(repo, key);
   const at = plan.phases.findIndex((p) => p.id === id);
   if (at < 0) throw new Error(`Unknown phase ${id}`);
@@ -635,6 +691,7 @@ export function addAdHocPhase(
   fields: AdHocPhase,
   source: "loop" | "verify" = "loop",
 ): Phase {
+  readableRecords(repo, key);
   const { plan, phase } = addPhase(installed(repo, key), fields, source);
   writePlan(repo, key, plan);
   journal(repo, key, "phase-added", { id: phase.id, source });
@@ -652,6 +709,7 @@ export function saveReport(
   key: string,
   report: ObjectiveReport,
 ): ObjectiveReport {
+  readableRecords(repo, key);
   const current = loadReport(repo, key);
   const record = validate(
     objectiveReportSchema,
@@ -684,6 +742,7 @@ export function restoreDeliverable(
   key: string,
   tip: string,
 ): ObjectiveReport {
+  readableRecords(repo, key);
   const current = loadReport(repo, key);
   const deliverable = restore(current.deliverable, tip);
   if (deliverable === current.deliverable) return current;
@@ -708,6 +767,7 @@ export function recordFinalFailure(
   failure: string,
   evidence: string,
 ): void {
+  readableRecords(repo, key);
   const prior = journalEvents(repo, key).findLast(
     (e) => e.type === "final-assessment" || e.type === "final-acceptance",
   );
@@ -725,6 +785,7 @@ export function settleFinalAcceptance(
   commit: string,
   passed: boolean,
 ): void {
+  readableRecords(repo, key);
   journal(repo, key, "final-acceptance", { commit, passed });
   renderDocuments(repo, key);
 }
@@ -737,6 +798,7 @@ export function addBaseline(
   key: string,
   entry: Omit<BaselineEntry, "id">,
 ): BaselineEntry {
+  readableRecords(repo, key);
   const entries = loadBaseline(repo, key);
   const record = validate(
     baselineEntrySchema,
@@ -772,6 +834,7 @@ export function saveResearch(
   key: string,
   research: Omit<Research, "version" | "at"> & { at?: string },
 ): Research {
+  readableRecords(repo, key);
   if (loadResearch(repo, key))
     throw new Error(`Objective ${key} was already researched`);
   const record = validate(
@@ -816,6 +879,7 @@ export function saveInvestigation(
     "version" | "number" | "at"
   >,
 ): ObjectiveInvestigation {
+  readableRecords(repo, key);
   const number =
     Math.max(0, ...loadInvestigations(repo, key).map((i) => i.number)) + 1;
   const record = validate(

@@ -7,6 +7,7 @@ import {
   archiveObjectiveWorktree,
   archiveQuestion,
   inspectArchive,
+  namedArchive,
   reattachWorktree,
   restoreArchived,
 } from "../../../src/workflows/orca/objective-archive.ts";
@@ -20,6 +21,7 @@ import {
   journalEvents,
   loadObjective,
   loadRecords,
+  objectiveDir,
   saveProposal,
   updateObjective,
   updatePhase,
@@ -188,6 +190,68 @@ describe("archiving an objective", () => {
     ).toBe(false);
   });
 
+  it("refuses to archive or restore an objective whose records cannot all be read, before any Git operation", async () => {
+    const f = await setup();
+    const commit = built(f);
+    fs.writeFileSync(path.join(f.objective.worktree, "a.txt"), "changed\n");
+    const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    const reportFile = path.join(objectiveDir(f.repo, f.key), "report.json");
+    const report = fs.readFileSync(reportFile, "utf8");
+    const old = JSON.stringify({ ...JSON.parse(report), version: 1 });
+    fs.writeFileSync(reportFile, old);
+    await expect(
+      inspectArchive(exec, f.repo, f.key, f.bare.main),
+    ).rejects.toThrow("report.json is a version 1 record");
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, inspection),
+    ).rejects.toThrow("report.json is a version 1 record");
+    // Nothing committed, removed or deleted; the lock is not left behind.
+    expect(git(f.bare.main, "rev-parse", "refs/heads/feature/ship-it")).toBe(
+      commit,
+    );
+    expect(git(f.objective.worktree, "status", "--porcelain")).toContain(
+      "a.txt",
+    );
+    expect(fs.existsSync(f.objective.worktree)).toBe(true);
+    expect(() =>
+      git(f.bare.main, "rev-parse", "--verify", "refs/orca/archive/ship-it"),
+    ).toThrow();
+    // Set aside while it reads, then unreadable again: undo changes nothing.
+    fs.writeFileSync(reportFile, report);
+    const { wip } = await archiveObjectiveWorktree(exec, f.repo, inspection);
+    fs.writeFileSync(reportFile, old);
+    await expect(restoreArchived(exec, f.repo, f.key)).rejects.toThrow(
+      "report.json is a version 1 record",
+    );
+    expect(branchExists(f, "feature/ship-it")).toBe(false);
+    expect(git(f.bare.main, "rev-parse", "refs/orca/archive/ship-it")).toBe(
+      wip,
+    );
+    fs.writeFileSync(reportFile, report);
+    // Named, an archive that does not read is refused by name: it is not
+    // passed over, and an unknown name is still simply not there.
+    expect(namedArchive(f.repo, "ship-it")?.key).toBe(f.key);
+    expect(namedArchive(f.repo, f.key)?.key).toBe(f.key);
+    expect(namedArchive(f.repo, "nothing")).toBeUndefined();
+    const objectiveFile = path.join(
+      objectiveDir(f.repo, f.key),
+      "objective.json",
+    );
+    const stored = fs.readFileSync(objectiveFile, "utf8");
+    fs.writeFileSync(
+      objectiveFile,
+      JSON.stringify({ ...JSON.parse(stored), version: 1 }),
+    );
+    for (const ref of ["ship-it", f.key])
+      expect(() => namedArchive(f.repo, ref)).toThrow(
+        "objective.json is a version 1 record",
+      );
+    expect(archivedObjectives(f.repo)).toEqual([]);
+    fs.writeFileSync(objectiveFile, stored);
+    expect(
+      (await restoreArchived(exec, f.repo, f.key)).archive,
+    ).toBeUndefined();
+  });
   it("sets aside a merged branch whose tree is dirty, so nothing is lost", async () => {
     const f = await setup();
     built(f);

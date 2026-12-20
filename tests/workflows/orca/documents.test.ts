@@ -7,6 +7,7 @@ import {
   renderObjective,
   renderPhases,
   renderReport,
+  renderSpec,
 } from "../../../src/workflows/orca/documents.ts";
 import { emptyReport } from "../../../src/workflows/orca/objective.ts";
 import {
@@ -19,22 +20,18 @@ import {
 } from "./objective-fixture.ts";
 
 describe("objective documents", () => {
-  it("renders the objective with its ids, and what is not written yet", () => {
+  it("renders the objective as its identity and the idea, kept as given", () => {
     const markdown = renderObjective(objective());
     expect(markdown).toContain("# Two files");
     expect(markdown).toContain(
       "Objective `20261106-120000-two-files` · branch `feature/two-files`",
     );
     expect(markdown).toContain("Base: `main` (aaaaaaa)");
-    expect(markdown).toContain(
-      "## Requirements\n\n- R1: Deliver a.txt\n- R2: Deliver b.txt",
-    );
-    expect(markdown).toContain("- C1: Write nothing outside a.txt and b.txt");
-    const fresh = renderObjective(
-      objective({ outcome: "", requirements: [], constraints: [] }),
-    );
-    expect(fresh).toContain("## Outcome\n\nNot written yet.");
-    expect(fresh).toContain("## Requirements\n\nNone yet.");
+    expect(markdown).toContain("## Idea\n\nTwo files, please\n");
+    // The spec is its own document.
+    expect(markdown).not.toContain("## Outcome");
+    expect(markdown).not.toContain("R1");
+    expect(markdown).not.toContain("## Design");
     expect(
       renderObjective(
         objective({
@@ -48,6 +45,27 @@ describe("objective documents", () => {
     ).toContain(
       "Archived: set aside, 2026-11-07; tip kept at `refs/orca/archive/two-files`",
     );
+  });
+  it("renders the spec with its ids, and what is not written yet", () => {
+    const markdown = renderSpec(objective());
+    expect(markdown).toContain("# Spec: Two files");
+    expect(markdown).toContain("## Outcome\n\nDeliver two independent files");
+    expect(markdown).toContain(
+      "## Requirements\n\n- R1: Deliver a.txt\n- R2: Deliver b.txt",
+    );
+    expect(markdown).toContain("## Non-goals\n\n- No UI");
+    expect(markdown).toContain("- C1: Write nothing outside a.txt and b.txt");
+    expect(markdown).toContain(
+      "## Design\n\n### G1: Own name\n\nWrite each file's own name into it",
+    );
+    expect(markdown).not.toContain("Direction");
+    expect(markdown).not.toContain("Two files, please");
+    const fresh = renderSpec(
+      objective({ outcome: "", requirements: [], constraints: [], design: [] }),
+    );
+    expect(fresh).toContain("## Outcome\n\nNot written yet.");
+    expect(fresh).toContain("## Requirements\n\nNone yet.");
+    expect(fresh).toContain("## Design\n\nNone yet.");
   });
   it("groups decisions by state", () => {
     const markdown = renderDecisions([
@@ -208,7 +226,7 @@ describe("objective documents", () => {
           requirements: [],
           constraints: [],
           nonGoals: [],
-          direction: [],
+          design: [],
         }),
         decisions: [],
       },
@@ -219,7 +237,7 @@ describe("objective documents", () => {
         "Two files · discussing",
         "feature/two-files from main (aaaaaaa) · /repo/orca-two-files",
         "Outcome: not written yet",
-        "Scope: 0 requirements, 0 constraints, 0 non-goals, 0 directions",
+        "Scope: 0 requirements, 0 constraints, 0 non-goals, 0 design points",
         "Decisions: 0 open, 0 decided, 0 deferred",
         "Phases: no plan installed",
       ].join("\n"),
@@ -249,7 +267,7 @@ describe("objective documents", () => {
         "Two files · planning",
         "feature/two-files from main (aaaaaaa) · /repo/orca-two-files",
         "Outcome: Deliver two independent files",
-        "Scope: 2 requirements (R1, R2), 1 constraint (C1), 1 non-goal, 1 direction",
+        "Scope: 2 requirements (R1, R2), 1 constraint (C1), 1 non-goal, 1 design point (G1)",
         "Decisions: 1 open, 1 decided, 0 deferred",
         "  D2: Retry budget?",
         "Phases: 1/2 done",

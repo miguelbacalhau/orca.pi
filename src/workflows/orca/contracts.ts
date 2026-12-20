@@ -3,7 +3,29 @@ import { type Static, type TOptional, type TSchema, Type } from "typebox";
 import { Check } from "typebox/value";
 import { type Harness, harnesses } from "../../core/subagents/api.ts";
 
-export const VERSION = 1;
+/**
+ * The version every stored record carries. A record written under another
+ * version is refused (`assertVersion`): there is no migration.
+ */
+export const VERSION = 2;
+/** A record written under another version: refused by name, never read. */
+export class IncompatibleRecord extends Error {
+  constructor(label: string, version: number) {
+    super(
+      `${label} is a version ${version} record; this Orca reads version ${VERSION} only and does not migrate. Start the objective again with /obj new`,
+    );
+    this.name = "IncompatibleRecord";
+  }
+}
+/** Refuses a parsed record of another version, by name, before its schema is checked. */
+export function assertVersion(value: unknown, label: string): void {
+  const version =
+    typeof value === "object" && value !== null && "version" in value
+      ? value.version
+      : undefined;
+  if (typeof version === "number" && version !== VERSION)
+    throw new IncompatibleRecord(label, version);
+}
 const text = Type.String({ minLength: 1 });
 export const identifier = Type.String({
   pattern: "^[A-Za-z0-9][A-Za-z0-9-]{0,100}$",
@@ -120,7 +142,10 @@ export const contentSchema = Type.Object(
       { minItems: 1 },
     ),
     nonGoals: strings,
-    direction: strings,
+    /** The objective's design points, under their own ids. */
+    direction: Type.Array(
+      Type.Object({ id: identifier, text }, { additionalProperties: false }),
+    ),
     inputs: strings,
     outputs: strings,
     constraints: strings,
@@ -169,9 +194,10 @@ export const itemSchema = Type.Object(
   { additionalProperties: false },
 );
 /**
- * The run brief's constraints and direction under positional IDs: C1, C2,
- * … and D1, D2, … in brief order. The brief is frozen in the manifest, so
- * the IDs are stable for the run's lifetime.
+ * The run brief's constraints under positional IDs, C1, C2, … in brief
+ * order, beside its direction, which carries the objective's own ids. The
+ * brief is frozen in the manifest, so the IDs are stable for the run's
+ * lifetime.
  */
 export function briefCitations(brief: BriefContent): {
   constraints: Array<{ id: string; text: string }>;
@@ -182,7 +208,7 @@ export function briefCitations(brief: BriefContent): {
       id: `C${i + 1}`,
       text,
     })),
-    direction: brief.direction.map((text, i) => ({ id: `D${i + 1}`, text })),
+    direction: brief.direction.map((entry) => ({ ...entry })),
   };
 }
 /** A spec constraint or direction entry: refined for the codebase, citing its brief source. */

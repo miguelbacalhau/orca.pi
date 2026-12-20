@@ -7,9 +7,10 @@ import { renderReport } from "./documents.ts";
 import { type Objective, verdict } from "./objective.ts";
 import {
   loadObjective,
-  loadRecords,
   type ObjectiveRecords,
   objectiveKeys,
+  readableRecords,
+  unreadableObjective,
 } from "./objective-store.ts";
 import { type Repository, repository } from "./store.ts";
 
@@ -34,10 +35,13 @@ export function orcaPullRequestContext(
 ): PullRequestContextProvider {
   return async (ctx: ExtensionContext, branch: string) => {
     const repo = await repository(pi, ctx.cwd);
-    const key = objectiveOn(repo, branch);
-    if (!key) return;
+    const found = objectiveOn(repo, branch);
+    if (!found) return;
+    if ("refusal" in found) return { refusal: found.refusal };
+    const { key } = found;
     try {
-      const records = loadRecords(repo, key);
+      // Every record, not only the ones the document shows.
+      const records = readableRecords(repo, key);
       const refusal = pullRequestRefusal(records);
       if (refusal) return { refusal };
       const cwd = records.objective.worktree;
@@ -77,16 +81,29 @@ export function orcaPullRequestContext(
   };
 }
 
-/** The newest objective not archived whose branch is `branch`. */
-function objectiveOn(repo: Repository, branch: string): string | undefined {
+/**
+ * The newest objective not archived whose branch is `branch`. One that
+ * does not read (another version, an unknown shape, a corrupt file) cannot
+ * say whether its delivery holds, so it refuses publication rather than
+ * letting the branch through unchecked.
+ */
+function objectiveOn(
+  repo: Repository,
+  branch: string,
+): { key: string } | { refusal: string } | undefined {
   for (const key of objectiveKeys(repo).reverse()) {
     let objective: Objective;
     try {
       objective = loadObjective(repo, key);
     } catch {
+      const unreadable = unreadableObjective(repo, key);
+      if (unreadable && unreadable.branch === branch && !unreadable.archived)
+        return {
+          refusal: `Cannot establish objective delivery: ${unreadable.refusal}`,
+        };
       continue;
     }
-    if (objective.branch === branch && !objective.archive) return key;
+    if (objective.branch === branch && !objective.archive) return { key };
   }
   return undefined;
 }

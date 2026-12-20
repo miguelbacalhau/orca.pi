@@ -2,7 +2,9 @@ import { Type } from "typebox";
 import {
   constraintId,
   type Decision,
+  type DesignPoint,
   decisionId,
+  designId,
   nextId,
   type Objective,
   objectiveKeySchema,
@@ -57,7 +59,14 @@ export const objectiveParameters = Type.Object(
           requirements: Type.Optional(Type.Array(entryInput(requirementId))),
           nonGoals: Type.Optional(Type.Array(text)),
           constraints: Type.Optional(Type.Array(entryInput(constraintId))),
-          direction: Type.Optional(Type.Array(text)),
+          design: Type.Optional(
+            Type.Array(
+              Type.Object(
+                { id: Type.Optional(designId), title: text, text },
+                { additionalProperties: false },
+              ),
+            ),
+          ),
         },
         { additionalProperties: false },
       ),
@@ -75,28 +84,32 @@ export interface ObjectiveWrite {
   requirements?: EntryInput[];
   nonGoals?: string[];
   constraints?: EntryInput[];
-  direction?: string[];
+  design?: DesignInput[];
 }
+export type DesignInput = Omit<DesignPoint, "id"> & { id?: string };
 
 /**
  * `entries` with an id on each: a given id is kept, a missing one takes the
  * next past every id the list has held or holds, so a removed id is never
  * given to another entry in the same write.
  */
-export function numberEntries(
-  prefix: "R" | "C",
-  prior: readonly { id: string; text: string }[],
-  entries: readonly EntryInput[],
-): Array<{ id: string; text: string }> {
+export function numberEntries<T extends { id?: string }>(
+  prefix: "R" | "C" | "G",
+  prior: readonly (T & { id: string })[],
+  entries: readonly T[],
+  /** The highest number the list has ever given, where it is recorded. */
+  sequence = 0,
+): Array<T & { id: string }> {
   const taken = [
+    ...(sequence > 0 ? [`${prefix}${sequence}`] : []),
     ...prior.map((e) => e.id),
     ...entries.flatMap((e) => (e.id ? [e.id] : [])),
   ];
   return entries.map((entry) => {
-    if (entry.id) return { id: entry.id, text: entry.text };
+    if (entry.id) return { ...entry, id: entry.id };
     const id = nextId(prefix, taken);
     taken.push(id);
-    return { id, text: entry.text };
+    return { ...entry, id };
   });
 }
 
@@ -129,7 +142,16 @@ export function writeObjective(
           constraints: numberEntries("C", prior.constraints, write.constraints),
         }
       : {}),
-    ...(write.direction !== undefined ? { direction: write.direction } : {}),
+    ...(write.design !== undefined
+      ? {
+          design: numberEntries(
+            "G",
+            prior.design,
+            write.design,
+            prior.designSequence,
+          ),
+        }
+      : {}),
   };
   if (Object.keys(change).length === 0)
     throw new Error("Nothing to write: give at least one field");

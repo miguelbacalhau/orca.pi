@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Check } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   archiveObjective,
@@ -13,6 +14,7 @@ import {
 import {
   decide,
   numberEntries,
+  objectiveParameters,
   readSection,
   writeObjective,
 } from "../../../src/workflows/orca/objective-tools.ts";
@@ -24,6 +26,8 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 const KEY = "20261106-120000-two-files";
+const objectiveParametersCheck = (value: unknown) =>
+  Check(objectiveParameters, value);
 function created(): Repository {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "orca-objective-")),
@@ -37,6 +41,7 @@ function created(): Repository {
   createObjective(repo, {
     slug: "two-files",
     title: "Two files",
+    idea: "Two files, please",
     base: { ref: "main", commit: BASE },
     worktree: path.join(root, "orca-two-files"),
     now: new Date("2026-11-06T12:00:00Z"),
@@ -80,7 +85,7 @@ describe("writeObjective", () => {
     const next = writeObjective(repo, KEY, {
       requirements: [{ id: "R2", text: "Deliver b.txt" }, { text: "c.txt" }],
       constraints: [{ text: "Nothing else" }],
-      direction: ["One line each"],
+      design: [{ title: "Lines", text: "One line each" }],
     });
     expect(next).toMatchObject({
       title: "Two files",
@@ -91,12 +96,67 @@ describe("writeObjective", () => {
       ],
       nonGoals: ["No UI"],
       constraints: [{ id: "C1", text: "Nothing else" }],
-      direction: ["One line each"],
+      design: [{ id: "G1", title: "Lines", text: "One line each" }],
     });
     expect(loadObjective(repo, KEY)).toEqual(next);
+    // A design point keeps its id; a removed id is never given again:
+    // not in the write that removes it, and not in any write after.
+    expect(
+      writeObjective(repo, KEY, {
+        design: [{ title: "Order", text: "a.txt first" }],
+      }).design,
+    ).toEqual([{ id: "G2", title: "Order", text: "a.txt first" }]);
+    writeObjective(repo, KEY, {
+      design: [
+        { id: "G2", title: "Order", text: "a.txt first" },
+        { title: "Endings", text: "LF" },
+      ],
+    });
+    // G3 removed, then a point appended: it is G4, never G3 again.
+    writeObjective(repo, KEY, {
+      design: [{ id: "G2", title: "Order", text: "a.txt first" }],
+    });
+    expect(
+      writeObjective(repo, KEY, {
+        design: [
+          { id: "G2", title: "Order", text: "a.txt first" },
+          { title: "Mode", text: "0644" },
+        ],
+      }).design.map((g) => g.id),
+    ).toEqual(["G2", "G4"]);
+    // Cleared, then repopulated: numbering goes on from where it was.
+    expect(writeObjective(repo, KEY, { design: [] }).design).toEqual([]);
+    expect(
+      writeObjective(repo, KEY, {
+        design: [
+          { title: "Again", text: "x" },
+          { title: "More", text: "y" },
+        ],
+      }).design.map((g) => g.id),
+    ).toEqual(["G5", "G6"]);
+    expect(() =>
+      writeObjective(repo, KEY, {
+        design: [{ id: "G1", title: "Lines", text: "One line each" }],
+      }),
+    ).toThrow("Design id G1 was given before and removed");
+    expect(
+      objectiveParametersCheck({
+        objective: KEY,
+        write: { design: [{ id: "D1", title: "x", text: "y" }] },
+      }),
+    ).toBe(false);
+    expect(
+      objectiveParametersCheck({
+        objective: KEY,
+        write: { design: [{ title: "x", text: "y" }] },
+      }),
+    ).toBe(true);
+    expect(
+      objectiveParametersCheck({ objective: KEY, write: { direction: ["x"] } }),
+    ).toBe(false);
     expect(
       fs.readFileSync(
-        path.join(repo.storage, "objectives", KEY, "objective.md"),
+        path.join(repo.storage, "objectives", KEY, "spec.md"),
         "utf8",
       ),
     ).toContain("R3: c.txt");

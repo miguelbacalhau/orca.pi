@@ -20,10 +20,10 @@ plan quality, wording, test naming and style out; item reviews catch those
 against real code.
 
 Plan review: an objective's proposed plan against the objective (outcome,
-requirements R*, non-goals, constraints C*, direction), its decided decisions
-(D*) and the code. Check that every requirement, constraint and decided
-decision is realized by the phases and not weakened; that each phase can be
-built and committed on its own once its dependencies are done, and its
+requirements R*, non-goals, constraints C*, design G*), its decided decisions
+(D*) and the code. Check that every requirement, constraint, design point and
+decided decision is realized by the phases and not weakened; that each phase
+can be built and committed on its own once its dependencies are done, and its
 acceptance proves its goal; and that the interfaces let phases agree. Each
 finding has a severity: critical or high only for an omitted or weakened
 requirement, constraint or decision, or a plan that cannot be built as

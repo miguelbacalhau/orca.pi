@@ -5,7 +5,10 @@ import {
   acquireOwnership,
   type ExecutionScope,
 } from "../../../src/core/execution/api.ts";
-import type { Finding } from "../../../src/workflows/orca/contracts.ts";
+import {
+  type Finding,
+  VERSION,
+} from "../../../src/workflows/orca/contracts.ts";
 import type {
   Phase,
   PlanDraft,
@@ -430,7 +433,7 @@ describe("planResidue", () => {
         attempted(2, { kind: "loop" }),
         phase(3),
       ]),
-      version: 1 as const,
+      version: VERSION as typeof VERSION,
       proposal: 1,
       installedAt: "now",
       sequence: 3,

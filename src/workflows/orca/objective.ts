@@ -1,5 +1,6 @@
 import { type Static, type TSchema, Type } from "typebox";
 import {
+  assertVersion,
   commandSchema,
   declineSchema,
   identifier,
@@ -27,6 +28,7 @@ export const phaseId = numbered("P");
 export const requirementId = numbered("R");
 export const constraintId = numbered("C");
 export const decisionId = numbered("D");
+export const designId = numbered("G");
 export const followUpId = numbered("F");
 export const baselineId = numbered("B");
 
@@ -53,13 +55,28 @@ export const archiveSchema = Type.Object(
 );
 export type Archive = Static<typeof archiveSchema>;
 
-/** `objective.json`. The outcome starts empty: the discussion writes it. */
+/**
+ * A design point: one named piece of how the objective is built, with its
+ * rationale. Its `G<n>` id is what the rest of the records cite.
+ */
+export const designPointSchema = Type.Object(
+  { id: designId, title: text, text },
+  { additionalProperties: false },
+);
+export type DesignPoint = Static<typeof designPointSchema>;
+
+/**
+ * `objective.json`. `idea` is what the user asked for, kept as given; the
+ * outcome starts empty and the discussion writes it and the rest of the
+ * spec: requirements, non-goals, constraints and design.
+ */
 export const objectiveSchema = Type.Object(
   {
     version: Type.Literal(VERSION),
     key: objectiveKeySchema,
     slug: slugSchema,
     title: text,
+    idea: text,
     createdAt: text,
     updatedAt: text,
     base: Type.Object(
@@ -72,7 +89,12 @@ export const objectiveSchema = Type.Object(
     requirements: Type.Array(entry(requirementId)),
     nonGoals: strings,
     constraints: Type.Array(entry(constraintId)),
-    direction: strings,
+    design: Type.Array(designPointSchema),
+    /**
+     * The highest design number ever given, so a removed point's id is
+     * never given to another: phases cite design points by id.
+     */
+    designSequence: Type.Integer({ minimum: 0 }),
     archive: Type.Optional(archiveSchema),
   },
   { additionalProperties: false },
@@ -703,6 +725,7 @@ export function validateJournalEvent(
   value: unknown,
   label: string,
 ): JournalEvent {
+  assertVersion(value, label);
   const entry = validate(journalEventSchema, value, label);
   const schema = (journalPayloads as Record<string, TSchema>)[entry.type];
   if (!schema) throw new Error(`Corrupt objective event type: ${entry.type}`);
@@ -858,6 +881,13 @@ export function assertObjective(objective: Objective): void {
     objective.constraints.map((c) => c.id),
     "constraint ids",
   );
+  unique(
+    objective.design.map((g) => g.id),
+    "design ids",
+  );
+  for (const point of objective.design)
+    if (idNumber(point.id) > objective.designSequence)
+      throw new Error(`${point.id} is past the objective's design sequence`);
 }
 /**
  * An installed plan's integrity, checked on every read: unique phase ids,

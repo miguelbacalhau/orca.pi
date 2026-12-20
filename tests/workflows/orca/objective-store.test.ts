@@ -29,6 +29,7 @@ import {
   objectiveKeys,
   pendingProposal,
   provisioningOutcome,
+  readableRecords,
   restoreDeliverable,
   saveDecision,
   saveInvestigation,
@@ -65,6 +66,7 @@ function discussed(r = repo()): Repository {
   createObjective(r, {
     slug: "two-files",
     title: "Two files",
+    idea: "Two files, please",
     base: { ref: "main", commit: BASE },
     worktree: path.join(r.root, "orca-two-files"),
     now: NOW,
@@ -95,6 +97,7 @@ describe("objective storage", () => {
     const objective = createObjective(r, {
       slug: "two-files",
       title: "Two files",
+      idea: "Two files, please",
       base: { ref: "main", commit: BASE },
       worktree: "/wt",
       now: NOW,
@@ -117,6 +120,7 @@ describe("objective storage", () => {
       "phases.md",
       "report.json",
       "report.md",
+      "spec.md",
     ]);
     expect(objectiveKeys(r)).toEqual([KEY]);
     expect(stateOf(loadRecords(r, KEY))).toBe("discussing");
@@ -125,6 +129,7 @@ describe("objective storage", () => {
       createObjective(r, {
         slug: "two-files",
         title: "Again",
+        idea: "Two files, please",
         base: { ref: "main", commit: BASE },
         worktree: "/wt",
         now: NOW,
@@ -135,7 +140,7 @@ describe("objective storage", () => {
   it("writes the discussion's content but never the identity", () => {
     const r = discussed();
     const updated = updateObjective(r, KEY, {
-      direction: ["Keep it small"],
+      design: [{ id: "G1", title: "Size", text: "Keep it small" }],
       // Not content: ignored.
       ...({ slug: "other", branch: "x" } as object),
     });
@@ -143,8 +148,26 @@ describe("objective storage", () => {
       slug: "two-files",
       branch: "feature/two-files",
     });
-    expect(loadObjective(r, KEY).direction).toEqual(["Keep it small"]);
-    expect(read(r, "objective.md")).toContain("- Keep it small");
+    expect(loadObjective(r, KEY).design).toEqual([
+      { id: "G1", title: "Size", text: "Keep it small" },
+    ]);
+    expect(read(r, "spec.md")).toContain("### G1: Size\n\nKeep it small");
+    // The idea is kept as given, apart from the spec.
+    expect(loadObjective(r, KEY).idea).toBe("Two files, please");
+    expect(read(r, "objective.md")).toContain("## Idea\n\nTwo files, please");
+    expect(read(r, "objective.md")).not.toContain("Keep it small");
+    expect(() =>
+      updateObjective(r, KEY, { ...({ idea: "Another" } as object) }),
+    ).not.toThrow();
+    expect(loadObjective(r, KEY).idea).toBe("Two files, please");
+    expect(() =>
+      updateObjective(r, KEY, {
+        design: [
+          { id: "G1", title: "a", text: "a" },
+          { id: "G1", title: "b", text: "b" },
+        ],
+      }),
+    ).toThrow("Duplicate design ids");
     expect(() =>
       updateObjective(r, KEY, {
         requirements: [
@@ -375,10 +398,10 @@ describe("objective storage", () => {
       }),
     ).toThrow("Invalid report");
   });
-  it("drops a phase's usage that carries a cost when the report loads, and saves the row without it", () => {
+  it("refuses a report whose usage is not tokens only: nothing is dropped to make it read", () => {
     const r = discussed();
-    const row = (id: string, usage: object) => ({
-      id,
+    const row = (usage: object) => ({
+      id: "P1",
       executor: { kind: "loop" },
       commit: SHA,
       decisions: [],
@@ -391,31 +414,26 @@ describe("objective storage", () => {
     });
     const tokens = { input: 7, output: 3, cacheRead: 1, cacheWrite: 0 };
     const file = path.join(objectiveDir(r, KEY), "report.json");
-    // What a build that still priced its usage left on disk.
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        ...loadReport(r, KEY),
-        phases: [
-          row("P1", { ...tokens, cost: 0.5 }),
-          row("P2", tokens),
-          row("P3", { input: "many" }),
-        ],
-      }),
-    );
     const report = loadReport(r, KEY);
-    expect(report.phases.map((p) => [p.id, p.usage])).toEqual([
-      ["P1", undefined],
-      ["P2", tokens],
-      ["P3", undefined],
-    ]);
-    // The whole objective still loads, so it stays in every listing.
-    expect(loadRecords(r, KEY).report.phases).toHaveLength(3);
-    saveReport(r, KEY, report);
-    expect(fs.readFileSync(file, "utf8")).not.toContain("cost");
-    // Anything else wrong with a report is still corruption.
-    fs.writeFileSync(file, JSON.stringify({ phases: "none" }));
-    expect(() => loadReport(r, KEY)).toThrow(/Corrupt or unreadable artifact/);
+    const write = (usage: object) =>
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ ...report, phases: [row(usage)] }),
+      );
+    write(tokens);
+    expect(loadReport(r, KEY).phases[0].usage).toEqual(tokens);
+    // What a build that still priced its usage wrote.
+    for (const usage of [{ ...tokens, cost: 0.5 }, { input: "many" }]) {
+      write(usage);
+      expect(() => loadReport(r, KEY)).toThrow(
+        /Corrupt or unreadable artifact/,
+      );
+      expect(() => loadRecords(r, KEY)).toThrow(/Corrupt or unreadable/);
+      expect(() => saveReport(r, KEY, report)).toThrow(/Corrupt or unreadable/);
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).phases[0].usage).toEqual(
+        usage,
+      );
+    }
   });
 
   it("only ever lowers the deliverable", () => {
@@ -543,9 +561,203 @@ describe("objective storage", () => {
     expect(() => loadRecords(r, KEY)).toThrow("Corrupt or unreadable");
     fs.appendFileSync(
       path.join(objectiveDir(r, KEY), "journal.jsonl"),
-      '{"version":1,"at":"x","type":"bogus","data":{}}\n',
+      '{"version":2,"at":"x","type":"bogus","data":{}}\n',
     );
     expect(() => journalEvents(r, KEY)).toThrow("Corrupt objective event type");
+  });
+  it("refuses a record of another version by name, and the old shape under this one", () => {
+    const r = discussed();
+    const objectiveFile = path.join(objectiveDir(r, KEY), "objective.json");
+    const {
+      idea: _idea,
+      design: _design,
+      designSequence: _sequence,
+      ...rest
+    } = loadObjective(r, KEY);
+    // What an earlier Orca wrote: version 1, a direction, no idea or design.
+    const old = { ...rest, version: 1, direction: ["Keep it small"] };
+    fs.writeFileSync(objectiveFile, JSON.stringify(old));
+    expect(() => loadObjective(r, KEY)).toThrow(
+      /objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+    );
+    expect(() => loadRecords(r, KEY)).toThrow("version 1 record");
+    expect(() => updateObjective(r, KEY, { outcome: "x" })).toThrow(
+      "version 1 record",
+    );
+    // Nothing reads the old shape leniently, whatever version it claims.
+    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 2 }));
+    expect(() => loadObjective(r, KEY)).toThrow("Corrupt or unreadable");
+    // A design id, once given, is never given again, even after it is gone.
+    const g = discussed(repo());
+    expect(loadObjective(g, KEY).designSequence).toBe(0);
+    updateObjective(g, KEY, {
+      design: [
+        { id: "G1", title: "a", text: "a" },
+        { id: "G4", title: "b", text: "b" },
+      ],
+    });
+    expect(loadObjective(g, KEY).designSequence).toBe(4);
+    updateObjective(g, KEY, { design: [{ id: "G1", title: "a", text: "a2" }] });
+    expect(loadObjective(g, KEY)).toMatchObject({
+      design: [{ id: "G1", title: "a", text: "a2" }],
+      designSequence: 4,
+    });
+    for (const id of ["G4", "G2"])
+      expect(() =>
+        updateObjective(g, KEY, { design: [{ id, title: "c", text: "c" }] }),
+      ).toThrow(`Design id ${id} was given before and removed`);
+    updateObjective(g, KEY, { outcome: "Unrelated" });
+    expect(loadObjective(g, KEY).designSequence).toBe(4);
+    const objectiveJson = path.join(objectiveDir(g, KEY), "objective.json");
+    fs.writeFileSync(
+      objectiveJson,
+      JSON.stringify({ ...loadObjective(g, KEY), designSequence: 0 }),
+    );
+    expect(() => loadObjective(g, KEY)).toThrow(
+      "G1 is past the objective's design sequence",
+    );
+    // A write whose records cannot all be read changes nothing: no record
+    // is written and no event journaled before the refusal.
+    const w = discussed(repo());
+    const contents = (name: string) =>
+      fs.readFileSync(path.join(objectiveDir(w, KEY), name), "utf8");
+    for (const name of ["report.json", "decisions.json"]) {
+      const target = path.join(objectiveDir(w, KEY), name);
+      const record = JSON.parse(contents(name));
+      fs.writeFileSync(target, JSON.stringify({ ...record, version: 1 }));
+      const [objectiveWas, journalWas, decisionsWas] = [
+        contents("objective.json"),
+        contents("journal.jsonl"),
+        contents("decisions.json"),
+      ];
+      for (const attempt of [
+        () => updateObjective(w, KEY, { outcome: "Changed" }),
+        () =>
+          saveDecision(w, KEY, {
+            question: "Another?",
+            state: "open",
+            source: "discussion",
+            options: [],
+          }),
+        () => archiveObjective(w, KEY, { outcome: "set-aside", at: "now" }),
+      ])
+        expect(attempt).toThrow("version 1 record");
+      expect(contents("objective.json")).toBe(objectiveWas);
+      expect(contents("journal.jsonl")).toBe(journalWas);
+      expect(contents("decisions.json")).toBe(decisionsWas);
+      fs.writeFileSync(target, JSON.stringify(record));
+    }
+    const journalFile = path.join(objectiveDir(w, KEY), "journal.jsonl");
+    const journalWas = contents("journal.jsonl");
+    fs.appendFileSync(
+      journalFile,
+      '{"version":1,"at":"x","type":"updated","data":{}}\n',
+    );
+    const objectiveWas = contents("objective.json");
+    expect(() => updateObjective(w, KEY, { outcome: "Changed" })).toThrow(
+      "version 1 record",
+    );
+    expect(contents("objective.json")).toBe(objectiveWas);
+    expect(contents("journal.jsonl")).toBe(
+      `${journalWas}{"version":1,"at":"x","type":"updated","data":{}}\n`,
+    );
+    // The preflight reads what no document shows too: a pending proposal.
+    const p = discussed(repo());
+    saveProposal(p, KEY, draft());
+    const proposalFile = path.join(
+      objectiveDir(p, KEY),
+      "plan",
+      "proposed-1.json",
+    );
+    fs.writeFileSync(
+      proposalFile,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(proposalFile, "utf8")),
+        version: 1,
+      }),
+    );
+    const untouched = fs.readFileSync(
+      path.join(objectiveDir(p, KEY), "objective.json"),
+      "utf8",
+    );
+    expect(() => updateObjective(p, KEY, { outcome: "Changed" })).toThrow(
+      "proposed-1.json is a version 1 record",
+    );
+    expect(() => readableRecords(p, KEY)).toThrow("version 1 record");
+    // Every proposal and review is read, an installed or superseded one too.
+    fs.rmSync(proposalFile);
+    saveProposal(p, KEY, draft());
+    installPlan(p, KEY, 1);
+    saveProposal(p, KEY, draft());
+    expect(() => readableRecords(p, KEY)).not.toThrow();
+    for (const [name, record] of [
+      ["proposed-1.json", loadProposal(p, KEY, 1)],
+      [
+        "review-1.json",
+        { version: 2, number: 1, createdAt: "x", findings: [] },
+      ],
+    ] as const) {
+      const target = path.join(objectiveDir(p, KEY), "plan", name);
+      fs.writeFileSync(target, JSON.stringify({ ...record, version: 1 }));
+      expect(() => readableRecords(p, KEY)).toThrow(
+        `${name} is a version 1 record`,
+      );
+      fs.writeFileSync(target, JSON.stringify(record));
+    }
+    expect(
+      fs.readFileSync(
+        path.join(objectiveDir(p, KEY), "objective.json"),
+        "utf8",
+      ),
+    ).toBe(untouched);
+    // Research, investigations and plan reviews are held to it as well:
+    // none is written, and nothing is appended to a journal it cannot read.
+    const j = discussed(repo());
+    saveProposal(j, KEY, draft());
+    const jJournal = path.join(objectiveDir(j, KEY), "journal.jsonl");
+    fs.appendFileSync(
+      jJournal,
+      '{"version":1,"at":"x","type":"updated","data":{}}\n',
+    );
+    const jWas = fs.readFileSync(jJournal, "utf8");
+    for (const attempt of [
+      () =>
+        saveResearch(j, KEY, { status: "failed", commit: BASE, detail: "x" }),
+      () =>
+        saveInvestigation(j, KEY, {
+          kind: "research",
+          question: "Why?",
+          commit: BASE,
+          status: "failed",
+          error: "x",
+        }),
+      () => saveReview(j, KEY, 1, []),
+    ])
+      expect(attempt).toThrow("version 1 record");
+    expect(fs.readFileSync(jJournal, "utf8")).toBe(jWas);
+    expect(
+      fs.existsSync(path.join(objectiveDir(j, KEY), "research.json")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(objectiveDir(j, KEY), "investigations")),
+    ).toBe(false);
+    expect(
+      fs.existsSync(path.join(objectiveDir(j, KEY), "plan", "review-1.json")),
+    ).toBe(false);
+    // Every record is held to the version, the journal and report included.
+    const r2 = discussed(repo());
+    for (const name of ["decisions.json", "report.json"]) {
+      const target = path.join(objectiveDir(r2, KEY), name);
+      const record = JSON.parse(fs.readFileSync(target, "utf8"));
+      fs.writeFileSync(target, JSON.stringify({ ...record, version: 1 }));
+      expect(() => loadRecords(r2, KEY)).toThrow("version 1 record");
+      fs.writeFileSync(target, JSON.stringify(record));
+    }
+    fs.appendFileSync(
+      path.join(objectiveDir(r2, KEY), "journal.jsonl"),
+      '{"version":1,"at":"x","type":"updated","data":{}}\n',
+    );
+    expect(() => journalEvents(r2, KEY)).toThrow("version 1 record");
   });
   it("reads a stored proposal back as written", () => {
     const r = discussed();
@@ -565,7 +777,7 @@ describe("research, investigations and provisioning", () => {
       at: "2026-11-06T12:30:00.000Z",
     });
     expect(research).toEqual({
-      version: 1,
+      version: 2,
       at: "2026-11-06T12:30:00.000Z",
       status: "completed",
       commit: BASE,

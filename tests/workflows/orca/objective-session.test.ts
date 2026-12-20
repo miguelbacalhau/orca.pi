@@ -20,6 +20,7 @@ import {
   installPlan,
   journalEvents,
   loadRecords,
+  objectiveDir,
   provisioningOutcome,
   saveDecision,
   saveProposal,
@@ -65,17 +66,52 @@ describe("slugFromIdea", () => {
 
 describe("parseNew", () => {
   it("takes --base anywhere, in either spelling, and the rest as the idea", () => {
-    expect(parseNew(["Add", "retry"])).toEqual({ idea: "Add retry" });
-    expect(parseNew(["--base", "develop", "Add", "retry"])).toEqual({
+    expect(parseNew(" Add retry ")).toEqual({ idea: "Add retry" });
+    expect(parseNew(" --base develop Add retry")).toEqual({
       idea: "Add retry",
       base: "develop",
     });
-    expect(parseNew(["Add", "--base=main", "retry"])).toEqual({
+    expect(parseNew("Add --base=main retry")).toEqual({
       idea: "Add retry",
       base: "main",
     });
-    expect(() => parseNew(["Add", "--base"])).toThrow("--base needs a ref");
-    expect(() => parseNew(["--base="])).toThrow("--base needs a ref");
+    expect(parseNew("Add retry --base main")).toEqual({
+      idea: "Add retry",
+      base: "main",
+    });
+    // Given twice, the last one wins and neither is left in the idea.
+    expect(parseNew(" --base main --base develop Add retry")).toEqual({
+      idea: "Add retry",
+      base: "develop",
+    });
+    expect(parseNew("Add --base=main --base develop")).toEqual({
+      idea: "Add",
+      base: "develop",
+    });
+    expect(() => parseNew("Add --base")).toThrow("--base needs a ref");
+    expect(() => parseNew("--base=")).toThrow("--base needs a ref");
+    // Not the option: a word that only starts like it.
+    expect(parseNew("Add --baseline checks")).toEqual({
+      idea: "Add --baseline checks",
+    });
+  });
+  it("keeps the idea as it was typed: repeated spaces, tabs and line breaks", () => {
+    expect(parseNew(" Preserve  two spaces")).toEqual({
+      idea: "Preserve  two spaces",
+    });
+    expect(parseNew(" Tabs\tstay\t\there")).toEqual({
+      idea: "Tabs\tstay\t\there",
+    });
+    expect(
+      parseNew(" --base develop First line\n\n  - a point\nLast  line\n"),
+    ).toEqual({
+      idea: "First line\n\n  - a point\nLast  line",
+      base: "develop",
+    });
+    expect(parseNew("First line\n--base=main\nSecond  line")).toEqual({
+      idea: "First line\nSecond  line",
+      base: "main",
+    });
   });
 });
 
@@ -91,6 +127,7 @@ describe("createObjectiveWorktree", () => {
     expect(objective).toMatchObject({
       slug: "add-retry-backoff",
       title: "Add retry backoff",
+      idea: "Add retry backoff",
       branch: "feature/add-retry-backoff",
       base: { ref: "main", commit: tip },
       worktree: path.join(f.repo.root, "orca-add-retry-backoff"),
@@ -101,6 +138,16 @@ describe("createObjectiveWorktree", () => {
     );
     expect(git(objective.worktree, "rev-parse", "HEAD")).toBe(tip);
     expect(loadRecords(f.repo, objective.key).objective).toEqual(objective);
+    // The idea is stored as given; only the title is brought to one line.
+    const prose = await createObjectiveWorktree(exec, f.repo, {
+      idea: "Tidy  the\tlogs\n\n- rotate daily\n- keep  seven",
+      base: "main",
+      cwd: f.bare.feature,
+    });
+    expect(prose).toMatchObject({
+      idea: "Tidy  the\tlogs\n\n- rotate daily\n- keep  seven",
+      title: "Tidy the logs - rotate daily - keep seven",
+    });
   });
   it("takes the session's branch when no base is named", async () => {
     const f = await setup();
@@ -206,6 +253,23 @@ describe("finding objectives", () => {
     expect(findObjective(f.repo, first.key)?.key).toBe(first.key);
     expect(findObjective(f.repo, "same-idea")?.key).toBe(first.key);
     expect(findObjective(f.repo, "nothing")).toBeUndefined();
+    // One written under another version exists, and says so when named;
+    // an unrelated name still finds nothing.
+    const old = await createObjectiveWorktree(exec, f.repo, {
+      idea: "Old shape",
+      base: "main",
+      cwd: f.bare.main,
+    });
+    const oldFile = path.join(objectiveDir(f.repo, old.key), "objective.json");
+    fs.writeFileSync(oldFile, JSON.stringify({ ...old, version: 1 }));
+    for (const ref of [old.key, "old-shape"])
+      expect(() => findObjective(f.repo, ref)).toThrow(
+        /objective\.json is a version 1 record; this Orca reads version 2 only and does not migrate/,
+      );
+    expect(findObjective(f.repo, "nothing")).toBeUndefined();
+    expect(findObjective(f.repo, "same-idea")?.key).toBe(first.key);
+    expect(objectiveAtPath(f.repo, old.worktree)).toBeUndefined();
+    fs.rmSync(objectiveDir(f.repo, old.key), { recursive: true });
     const nested = path.join(first.worktree, "src", "deep");
     fs.mkdirSync(nested, { recursive: true });
     expect(objectiveAtPath(f.repo, first.worktree)).toBe(first.key);

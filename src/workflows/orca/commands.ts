@@ -58,6 +58,7 @@ import {
   archiveObjectiveWorktree,
   archiveQuestion,
   inspectArchive,
+  namedArchive,
   reattachWorktree,
   restoreArchived,
 } from "./objective-archive.ts";
@@ -210,10 +211,18 @@ export function createObjCommand(
     ref: string | undefined,
   ): Promise<void> => {
     const archived = archivedObjectives(repo);
-    let objective = archived.find((o) => o.key === ref || o.slug === ref);
-    if (ref !== undefined && !objective) {
-      ctx.ui.notify(`No archived objective named ${ref}.`, "info");
-      return;
+    let objective: Objective | undefined;
+    if (ref !== undefined) {
+      try {
+        objective = namedArchive(repo, ref);
+      } catch (error) {
+        ctx.ui.notify(errorMessage(error), "error");
+        return;
+      }
+      if (!objective) {
+        ctx.ui.notify(`No archived objective named ${ref}.`, "info");
+        return;
+      }
     }
     if (!objective) {
       if (!archived.length) {
@@ -272,7 +281,13 @@ export function createObjCommand(
         if (!picked) return;
         key = picked.value;
       } else {
-        const found = findObjective(repo, key);
+        let found: Objective | undefined;
+        try {
+          found = findObjective(repo, key);
+        } catch (error) {
+          ctx.ui.notify(errorMessage(error), "error");
+          return;
+        }
         if (!found) {
           ctx.ui.notify(
             `No objective named ${key}. Open /obj open to pick one.`,
@@ -290,10 +305,17 @@ export function createObjCommand(
         key = found.key;
       }
       await ctx.waitForIdle();
-      selectObjective(repo, key);
+      // Selecting reads it whole, before its worktree is touched: one that
+      // cannot be read leaves the session on the objective it had.
+      try {
+        selectObjective(repo, key);
+      } catch (error) {
+        ctx.ui.notify(errorMessage(error), "error");
+        return;
+      }
+      const objective = loadObjective(repo, key);
       // Restored by `/obj archive --undo` (or removed by hand): the
       // worktree comes back on its branch, provisioned as when created.
-      const objective = loadObjective(repo, key);
       try {
         if (await reattachWorktree(pi, repo, objective)) {
           provision(repo, objective);
@@ -356,10 +378,10 @@ export function createObjCommand(
         "the loaded objective's status; with none loaded, pick one to open",
       run: async (ctx) => {
         const repo = await getRepo(ctx);
-        if (loadedObjective(repo)) await status.run([], ctx);
+        if (loadedObjective(repo)) await status.run([], ctx, "");
         // The picker needs the TUI; elsewhere the usage says what to type.
         else if (ctx.mode !== "tui") ctx.ui.notify(command.usage, "info");
-        else await open.run([], ctx);
+        else await open.run([], ctx, "");
       },
     },
     verbs: {
@@ -367,10 +389,10 @@ export function createObjCommand(
         usage: "[--base <ref>] <idea>",
         description:
           "create an objective: branch feature/<slug>, worktree orca-<slug>, research and discussion",
-        run: async (rest, ctx) => {
+        run: async (_rest, ctx, raw) => {
           let parsed: ReturnType<typeof parseNew>;
           try {
-            parsed = parseNew(rest);
+            parsed = parseNew(raw);
           } catch (error) {
             throw new UsageError(errorMessage(error));
           }

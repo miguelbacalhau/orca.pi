@@ -27,6 +27,7 @@ describe("session selection and archive", () => {
     const objective = createObjective(f.repo, {
       slug: "two-files",
       title: "Two files",
+      idea: "Two files, please",
       base: { ref: "main", commit: "a".repeat(40) },
       worktree: path.join(f.repo.root, "orca-two-files"),
     });
@@ -41,6 +42,22 @@ describe("session selection and archive", () => {
     expect(() => requireObjective(f.repo, "20261106-120000-other")).toThrow(
       `not the one loaded in this session (${objective.key})`,
     );
+    // One whose records do not all read is refused, and the selection kept.
+    const second = createObjective(f.repo, {
+      slug: "old-decisions",
+      title: "Old decisions",
+      idea: "Old decisions",
+      base: { ref: "main", commit: "a".repeat(40) },
+      worktree: path.join(f.repo.root, "orca-old-decisions"),
+    });
+    fs.writeFileSync(
+      path.join(objectiveDir(f.repo, second.key), "decisions.json"),
+      JSON.stringify({ version: 1, decisions: [] }),
+    );
+    expect(() => selectObjective(f.repo, second.key)).toThrow(
+      "decisions.json is a version 1 record",
+    );
+    expect(loadedObjective(f.repo)).toBe(objective.key);
     // Another repository's session pointer is not this one's.
     expect(loadedObjective(other.repo)).toBeUndefined();
     // A pointer at records since removed points at nothing.

@@ -69,6 +69,7 @@ function objective(repo: Repository, slug = "two-files", plan = true) {
   const created = createObjective(repo, {
     slug,
     title: slug === "two-files" ? "Two files" : slug,
+    idea: "Two files, please",
     base: { ref: "main", commit: BASE },
     worktree: path.join(repo.root, `orca-${slug}`),
     now: new Date(clock),

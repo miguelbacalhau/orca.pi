@@ -22,6 +22,23 @@ describe("shared feature storage", () => {
     );
     expect(() => events(f.bare.main)).toThrow("corrupt journal");
   });
+  it("refuses a journal line of another version by name, on a first read and on a later one", async () => {
+    const old =
+      '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"P9"}}\n';
+    const refusal =
+      /events\.jsonl is a version 1 record; this Orca reads version 2 only and does not migrate/;
+    const first = await fixture();
+    cleanups.push(first.bare.cleanup);
+    fs.writeFileSync(path.join(first.bare.main, "events.jsonl"), old);
+    expect(() => events(first.bare.main)).toThrow(refusal);
+    // Appended to a journal already read: the incremental read refuses it too.
+    const later = await fixture();
+    cleanups.push(later.bare.cleanup);
+    event(later.bare.main, "final-concluded", { outcome: "P0" });
+    expect(events(later.bare.main)).toHaveLength(1);
+    fs.appendFileSync(path.join(later.bare.main, "events.jsonl"), old);
+    expect(() => events(later.bare.main)).toThrow(refusal);
+  });
 });
 
 describe("cheap reads", () => {
@@ -64,7 +81,7 @@ describe("cheap reads", () => {
       events(f.bare.main).map((e) => (e.data as { outcome: string }).outcome),
     ).toEqual(["P0", "Q1", "P2"]);
     expect(journalLinesParsed()).toBe(parsed + 3);
-    fs.appendFileSync(file, '{"version":1,');
+    fs.appendFileSync(file, '{"version":2,');
     expect(events(f.bare.main)).toHaveLength(3);
     // Completing the tail on the same inode is read as the new line it is.
     fs.appendFileSync(
