@@ -113,18 +113,41 @@ stub; extend it whenever a wiring line is added.
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `plan`, `loop`,
-`stop`, `status`, `archive`); no verb belongs to both. The conversation tools work on the loaded
-objective and are named `obj_*`. Where things live:
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `interview`, `plan`,
+`loop`, `stop`, `status`, `archive`); no verb belongs to both. The conversation tools work on
+the loaded objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
   gate's rules, pure), `documents.ts` (the Markdown, pure), `objective-store.ts` (the only
   writer of `.orca/pi/objectives/<key>/`: every write validates, journals, and re-renders the
   documents). Derived state is computed, never stored. `baseline.json` holds the checks a loop
   ruling accepted as red at the objective's base; entries are only added.
+- An objective is its idea, kept as typed, and its spec: the outcome, requirements `R*`,
+  non-goals, constraints `C*` and design points `G*` (`spec.md`). A phase cites the design
+  points it realizes; the plan stores a digest of each when it is installed, and a pending
+  phase whose points changed is refused until replanned. A final acceptance journals the
+  digest of the intent it judged (`intentDigest`), and verification is pending again once
+  the intent is another. `evidence` on a decision or a design point is in neither digest
+  nor the execution spec.
+- No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
+  `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
+  never migrated or read leniently. Remove a dead field; do not keep a shim.
+- `withRecords` is the per-objective records lock: every write of the intent, the plan, the
+  journal and the spikes takes it, and whoever reads the records to decide and then acts
+  does both inside it. It is synchronous, reentrant and innermost: await nothing under it.
 - Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
   `conversation.md`, the instructions every context message carries; it names only tools that
-  `index.ts` registers.
+  `index.ts` registers. Its Actions section is the hub: investigate, spike, interview, a
+  small change, go. `objective-interview.ts` and `interview.md` are the spec interview
+  (`/obj interview`, `obj_interview`), whose message carries `interview.md` alone, refused
+  at the tool while a phase is active or a loop runs, and `obj_ask` (`askFork`), which is never journaled and throws without a UI.
+- Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like
+  `doctor` that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own
+  lock taken under the records lock. Its scratch worktree is created exclusively under a
+  random name with its identity recorded; cleanup removes that directory and no other and
+  prunes no other registration. `sweepSpikes` settles what a dead session left, before each
+  new spike and in an archive, which refuses while another session runs one (this session's
+  are stopped first). An undrained scratch worktree is never removed automatically.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review
@@ -136,6 +159,9 @@ objective and are named `obj_*`. Where things live:
   brief. Reviews and every other stage stay one-shot.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
+  A loop started with an ad-hoc phase stops at that phase unless `until` names a later one;
+  the phase is numbered under the records lock and refused while a phase is active. A stop
+  request only shortens a loop.
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
   stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
   read the default row as `config.ts` does. The harness options, `Harness` and the manifest
