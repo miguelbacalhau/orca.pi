@@ -17,6 +17,7 @@ import {
   type InstalledPlan,
   type ObjectiveState,
   type Phase,
+  spikeMark,
   verdict,
 } from "./objective.ts";
 import {
@@ -146,6 +147,8 @@ export interface ObjectiveView {
   planned: boolean;
   phases: PhaseRow[];
   open: { id: string; question: string }[];
+  /** Each spike's mark, oldest first: `S1 yes`, `S2 running`. */
+  spikes: string[];
   executor?: ExecutorView;
   /** Every session the objective ran, by id and each once, for its spend. */
   sessions: string[];
@@ -259,6 +262,7 @@ function buildView(
     open: decisions
       .filter((d) => d.state === "open")
       .map((d) => ({ id: d.id, question: d.question })),
+    spikes: records.spikes.map(spikeMark),
     ...(executor ? { executor } : {}),
     sessions: objectiveSessions(repo, key),
   };

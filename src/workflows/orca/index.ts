@@ -34,7 +34,14 @@ import {
   objNotice,
 } from "./notice.ts";
 import type { Objective } from "./objective.ts";
-import { designId, objectiveKeySchema, phaseId } from "./objective.ts";
+import {
+  designId,
+  objectiveKeySchema,
+  phaseId,
+  spikeLine,
+  spikeMark,
+  spikeSummary,
+} from "./objective.ts";
 import {
   approvalSummary,
   planningSummary,
@@ -50,6 +57,7 @@ import {
   objectiveDigest,
   provisionObjective,
 } from "./objective-session.ts";
+import { MAX_MINUTES, SpikeRunner } from "./objective-spike.ts";
 import {
   loadInvestigations,
   loadObjective,
@@ -181,6 +189,40 @@ export default function orcaExtension(
     },
   });
   const researchScopes = new Set<ExecutionScope>();
+  const spikes = new SpikeRunner({
+    // The ended spike's findings ride along with a turn of their own: the
+    // discussion asked the question and waits for its answer. One that was
+    // stopped (an archive, the session's end) answers nobody.
+    onEnd: (ctx, repo, key, spike, outcome) => {
+      if (outcome.problem)
+        ctx.ui.notify(
+          outcome.undrained
+            ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept: remove it once they are gone`
+            : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive removes it`,
+          "warning",
+        );
+      if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
+      loadContext(
+        ctx,
+        repo,
+        `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes. Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
+        true,
+        `Spike ${spikeMark(spike)}`,
+      ).catch((error) =>
+        // The spike is recorded; only telling the conversation failed.
+        ctx.ui.notify(
+          `Spike ${spike.id} ended (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
+          "warning",
+        ),
+      );
+    },
+    // Also while the session shuts down: a lost end is never silent.
+    onLost: (ctx, _repo, _key, spike, error) =>
+      ctx.ui.notify(
+        `Spike ${spike.id} ended but its end could not be recorded: ${errorMessage(error)}`,
+        "error",
+      ),
+  });
   /** Each running tool call's recorder of the models its agents run on, by call id. */
   const workers = new Map<string, (model: string) => void>();
   /**
@@ -253,6 +295,8 @@ export default function orcaExtension(
           proposal: records.proposal ?? null,
           research: loadResearch(repo, key) ?? null,
           investigations: loadInvestigations(repo, key).length,
+          // Each spike's verdict and answer; `read: spikes` has the rest.
+          spikes: records.spikes.map(spikeSummary),
         },
       };
     } catch (error) {
@@ -493,6 +537,7 @@ export default function orcaExtension(
     provision,
     plan: (ctx, repo, key) => plan(ctx, repo, key),
     loops,
+    spikes,
   });
   for (const command of [orca, obj])
     pi.registerCommand(command.name, {
@@ -535,6 +580,51 @@ export default function orcaExtension(
         return result(
           investigation,
           `${kind === "audit" ? "Audit" : "Research"} ${investigation.status} · findings saved with the objective`,
+        );
+      },
+    }),
+  );
+  pi.registerTool(
+    objTool("Spike", {
+      name: "obj_spike",
+      description:
+        "Start a spike for the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). The worktree is removed when it ends and no code is kept; the findings are saved with the objective as S<n>. Returns at launch; the findings arrive when it ends.",
+      parameters: Type.Object(
+        {
+          objective: objectiveKeySchema,
+          question: Type.String({ minLength: 1 }),
+          minutes: Type.Optional(
+            Type.Integer({ minimum: 1, maximum: MAX_MINUTES }),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+      execute: async (id, params, signal, _update, ctx) => {
+        signal?.throwIfAborted();
+        const repo = await getRepo(ctx);
+        const key = requireObjective(repo, params.objective);
+        const { spike, row } = await spikes.start(
+          snapshotAgent(ctx, repo, signal, id),
+          key,
+          {
+            question: params.question,
+            ...(params.minutes === undefined
+              ? {}
+              : { minutes: params.minutes }),
+          },
+        );
+        // The row names the spike's model, not the session's.
+        const model = row.model ?? sessionModel(ctx);
+        if (model !== undefined) workers.get(id)?.(canonicalModel(model));
+        return result(
+          {
+            objective: key,
+            status: "started",
+            spike: spike.id,
+            minutes: spike.minutes,
+            commit: spike.commit,
+          },
+          `Spike ${spike.id} started · ${spike.minutes} min`,
         );
       },
     }),
@@ -592,7 +682,7 @@ export default function orcaExtension(
     objTool("Update", {
       name: "obj_update",
       description:
-        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. Pass `objective`, the loaded objective's key.",
+        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
       parameters: objectiveParameters,
       execute: async (_id, params, signal, _update, ctx) => {
         signal?.throwIfAborted();
@@ -618,7 +708,7 @@ export default function orcaExtension(
     objTool("Decision", {
       name: "obj_decide",
       description:
-        "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. Pass `objective`, the loaded objective's key.",
+        "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. `evidence` names the spikes (S<n>) the decision rests on. Pass `objective`, the loaded objective's key.",
       parameters: decideParameters,
       execute: async (_id, params, signal, _update, ctx) => {
         signal?.throwIfAborted();
@@ -835,8 +925,11 @@ export default function orcaExtension(
     ended = true;
     decisions.cancel();
     if (refreshTimer) clearInterval(refreshTimer);
+    // First, so each records why it ended before its scope is cancelled.
+    const spiked = spikes.stopAll("Its session ended before it did");
     for (const scope of researchScopes) scope.cancel();
     await loops.stopAll();
+    await spiked;
     await Promise.all([...researchScopes].map((scope) => scope.drain()));
   };
   // A loop executes inside this session instance, so a switch, fork,

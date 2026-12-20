@@ -91,6 +91,7 @@ export const objectiveView = (
     },
   ],
   open: [{ id: "D7", question: "Which format?" }],
+  spikes: [],
   executor: {
     kind: "loop",
     label: "loop",

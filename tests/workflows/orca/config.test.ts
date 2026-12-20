@@ -127,7 +127,7 @@ describe("configDefinition", () => {
       "pi",
       "session",
       "session",
-      ...Array(21).fill("inherit"),
+      ...Array(24).fill("inherit"),
     ]);
     expect(
       def.properties.find((property) => property.key === "spec.model")?.label,
@@ -231,6 +231,26 @@ describe("resolveModels", () => {
       model: "fake/model",
       thinking: "high",
     });
+  });
+
+  it("gives spikes a row of their own, on any harness, outside the run contract", () => {
+    const r = repo();
+    const a = ctx(r.worktree);
+    const def = configDefinition(a, r);
+    expect(resolveModels(a, r).tools.spike).toEqual({
+      harness: "pi",
+      model: "fake/model",
+      thinking: "medium",
+    });
+    expect(
+      def.properties
+        .find((property) => property.key === "spike.harness")
+        ?.options.map((option) => option.value),
+    ).toEqual(["inherit", "pi", "claude"]);
+    setSetting(a.cwd, def, "spike.thinking", "high");
+    const resolved = resolveModels(a, r);
+    expect(resolved.tools.spike.thinking).toBe("high");
+    expect(Object.keys(resolved.models)).toEqual([...stages]);
   });
 
   it("falls back to the default row for a stage model that is no longer available, naming the row", () => {
@@ -359,6 +379,7 @@ describe("renderModels", () => {
       "review     pi · fake/model · medium",
       "verify     pi · fake/model · medium",
       "doctor     pi · fake/model · medium",
+      "spike      pi · fake/model · medium",
       "Ignored stored values no longer offered: review.model",
     ]);
   });

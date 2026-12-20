@@ -244,6 +244,10 @@ describe("objective screens", () => {
     );
     expect(fresh).toContain("(no plan yet · /obj plan writes one)");
     expect(fresh).not.toContain("deliverable");
+    expect(fresh).not.toContain("spikes ");
+    expect(
+      draw({}, objectivePanel({ spikes: ["S1 yes", "S2 running"] })),
+    ).toContain("spikes S1 yes, S2 running");
     expect(fresh).not.toContain("Open decisions");
     expect(fresh).not.toContain("runs ");
     expect(fresh).toContain("┌ Agents ");

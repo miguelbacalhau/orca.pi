@@ -16,22 +16,38 @@ changed.
   snapshot of its base commit. Call it first after `/obj new`, even for a detailed
   idea. A second call returns the saved pass.
 - `obj_update {objective, read?, write?}`: `read` one of `digest`, `objective`,
-  `decisions`, `phases`, `report`, `research`, `investigations`; `write` any of
+  `decisions`, `phases`, `report`, `research`, `investigations`, `spikes`; `write` any of
   `title`, `outcome`, `requirements`, `nonGoals`, `constraints`, `design`. Each
   field written replaces the stored one, lists whole: send every requirement you keep,
   with its id, and new ones without an id (they get the next `R<n>`; constraints
   `C<n>`; design points, each a `title` and a `text`, `G<n>`). Never renumber or
-  reuse an id.
-- `obj_decide {objective, id?, question?, state, source?, options?, decision?, why?}`:
+  reuse an id. A design point may carry `evidence`: the ids of the spikes it rests on.
+- `obj_decide {objective, id?, question?, state, source?, options?, decision?, why?, evidence?}`:
   without `id` adds the next `D<n>` (question required); with `id` updates it.
   `state` is `open`, `decided` (needs `decision`) or `deferred`. `source` says where
   the question came from (`discussion`, `research`, a requirement id); `why` the
-  reason for the choice.
+  reason for the choice; `evidence` the ids of the spikes (`S<n>`) it rests on
+  (`[]` clears them). Evidence must name spikes the objective has.
 - `obj_investigate {objective, kind, question}`: a read-only agent in an isolated
   snapshot of the objective branch's tip. `research` answers a codebase question;
   `audit` checks a plan against the objective and its decisions. Findings are saved
   with the objective. Use it when evidence is insufficient to recommend a choice;
   don't repeat one without a new question.
+- `obj_spike {objective, question, minutes?}`: a spike, one question answered by
+  experiment. A writing agent works in a scratch worktree at the objective branch's
+  tip, running and editing whatever the experiment needs, inside a timebox of
+  `minutes` (default 20, at most 120); when the timebox runs out it is stopped and
+  what its notes held is recorded. The worktree is removed when the spike ends: no
+  code is kept, only the findings `S<n>` (a verdict `yes`, `no`, `partial` or
+  `inconclusive`, a one-line answer, what was tried, what was learned, and the
+  limits). The tool returns at launch; the findings arrive in a later context
+  message. Investigate when reading the code can answer; spike only when the answer
+  needs something built or run to be observed (does this library do X here, is this
+  approach fast enough, does this migration apply), and say what would count as a
+  yes in the question. A spike costs a writing agent's time: ask the user before
+  starting one they did not ask for. When a decision or a design point rests on a
+  spike, name it in that entry's `evidence`. An `inconclusive` or abandoned spike
+  settles nothing.
 - `obj_choose {objective, id, action, reason}` answers only the current failed-check request.
   Get its exact id from the request or `obj_context`'s pendingChoice after compaction.
   Choose `repair` for one more in-scope repair within the remaining budget or `ask` to

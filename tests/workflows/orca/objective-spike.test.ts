@@ -1,0 +1,864 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  acquireOwnership,
+  currentExecutionScope,
+  type Exec,
+  type ExecutionScope,
+  probeOwnership,
+} from "../../../src/core/execution/api.ts";
+import type { Spike } from "../../../src/workflows/orca/objective.ts";
+import {
+  archiveObjectiveWorktree,
+  inspectArchive,
+} from "../../../src/workflows/orca/objective-archive.ts";
+import type { SnapshotAgent } from "../../../src/workflows/orca/objective-research.ts";
+import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
+import {
+  type SpikeOutcome,
+  SpikeRunner,
+  type SpikeRunnerOptions,
+  scratchIdentity,
+  spikeNotes,
+  sweepSpikes,
+} from "../../../src/workflows/orca/objective-spike.ts";
+import {
+  archiveLock,
+  archiveObjective,
+  journalEvents,
+  loadObjective,
+  loadSpikes,
+  objectiveDir,
+  spikeLock,
+  spikeScratchPrefix,
+  startSpike,
+} from "../../../src/workflows/orca/objective-store.ts";
+import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
+import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
+import { fixture } from "./fixture.ts";
+
+const uuid = vi.hoisted(() => ({ fixed: undefined as string | undefined }));
+vi.mock("node:crypto", async (original) => {
+  const actual = await original<typeof import("node:crypto")>();
+  return {
+    ...actual,
+    randomUUID: () => uuid.fixed ?? actual.randomUUID(),
+  };
+});
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  uuid.fixed = undefined;
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+const findings = {
+  verdict: "yes" as const,
+  answer: "The library streams",
+  tried: ["ran `node probe.js`: 3 chunks"],
+  learned: ["It streams by default (probe.js)"],
+  limits: ["Only tried small bodies"],
+};
+const hanging = () => vi.fn<StageRunner>(() => new Promise<never>(() => {}));
+async function setup(agent: StageRunner, options: SpikeRunnerOptions = {}) {
+  const f = await fixture();
+  cleanups.push(f.bare.cleanup);
+  const objective = await createObjectiveWorktree(exec, f.repo, {
+    idea: "Add retry backoff",
+    base: "main",
+    cwd: f.bare.main,
+  });
+  const run: SnapshotAgent = {
+    exec,
+    ctx: f.ctx,
+    repo: f.repo,
+    agent,
+    scopes: new Set<ExecutionScope>(),
+  };
+  const scratch = () =>
+    fs.readdirSync(f.repo.root).filter((name) => name.includes("spike"));
+  const ended: Array<{ spike: Spike; outcome: SpikeOutcome }> = [];
+  const lost: unknown[] = [];
+  const spikes = new SpikeRunner({
+    retry: 10,
+    ...options,
+    onEnd: (_ctx, _repo, _key, spike, outcome) =>
+      ended.push({ spike, outcome }),
+    onLost: (_ctx, _repo, _key, _spike, error) => lost.push(error),
+  });
+  const registered = () => git(f.bare.main, "worktree", "list");
+  return {
+    ...f,
+    objective,
+    key: objective.key,
+    run,
+    scratch,
+    spikes,
+    ended,
+    lost,
+    registered,
+  };
+}
+type Setup = Awaited<ReturnType<typeof setup>>;
+const types = (s: Setup) =>
+  journalEvents(s.repo, s.key)
+    .map((e) => e.type)
+    .filter((type) => type.startsWith("spike"));
+const lockOf = (s: Setup, id: string) =>
+  probeOwnership(spikeLock(s.repo, s.key, id)).verdict;
+
+describe("a spike", () => {
+  it("answers its question in a writable scratch worktree at the branch tip, and keeps only the findings", async () => {
+    let seen: { cwd: string; listed: string[]; held: boolean } | undefined;
+    const agent = vi.fn<StageRunner>(async (request) => {
+      const cwd = request.options.cwd as string;
+      // The scratch tree is the agent's to break.
+      fs.writeFileSync(path.join(cwd, "probe.js"), "console.log(1)\n");
+      seen = {
+        cwd,
+        listed: fs.readdirSync(cwd),
+        held: lockOf(s, "S1") === "held",
+      };
+      return findings as never;
+    });
+    const s = await setup(agent as StageRunner);
+    const tip = commitFile(s.objective.worktree, "later.txt", "later\n");
+    const active = await s.spikes.start(s.run, s.key, {
+      question: " Does the library stream? ",
+      minutes: 5,
+    });
+    // It returned at launch: the record says running, and the session owns it.
+    expect(active.spike).toMatchObject({
+      id: "S1",
+      state: "running",
+      question: "Does the library stream?",
+      minutes: 5,
+      commit: tip,
+    });
+    expect(active.row).toMatchObject({ model: "fake/model" });
+    const cwd = active.spike.worktree as string;
+    expect(path.dirname(cwd)).toBe(s.repo.root);
+    expect(path.basename(cwd)).toMatch(
+      new RegExp(`^${spikeScratchPrefix(s.key, "S1")}[0-9a-f]{8}$`),
+    );
+    expect(s.spikes.active.size).toBe(1);
+    const spike = await active.done;
+    expect(spike).toMatchObject({ id: "S1", state: "done", ...findings });
+    expect(spike.endedAt).toBeDefined();
+    // Verified gone, so the record no longer names it.
+    expect(spike.worktree).toBeUndefined();
+    expect(loadSpikes(s.repo, s.key)).toEqual([spike]);
+    const request = agent.mock.calls[0][0];
+    expect(request.stage).toBe("spike");
+    expect(request.options).toMatchObject({
+      model: "fake/model",
+      noExtensions: true,
+      tools: ["read", "grep", "find", "ls", "bash", "edit", "write"],
+      subject: { objective: s.key },
+    });
+    expect(JSON.parse(request.prompt)).toMatchObject({
+      spike: "S1",
+      question: "Does the library stream?",
+      timeboxMinutes: 5,
+      notes: `${path.basename(cwd)}.notes.json`,
+    });
+    expect(seen?.cwd).toBe(cwd);
+    expect(seen?.listed).toContain("later.txt");
+    expect(seen?.held).toBe(true);
+    // Nothing of the experiment is left: no worktree, no lock, no scope.
+    expect(s.scratch()).toEqual([]);
+    expect(s.registered()).not.toContain("spike");
+    expect(git(s.objective.worktree, "rev-parse", "HEAD")).toBe(tip);
+    expect(lockOf(s, "S1")).toBe("free");
+    expect(s.run.scopes.size).toBe(0);
+    expect(s.spikes.active.size).toBe(0);
+    expect(s.ended).toEqual([{ spike, outcome: { stopped: false } }]);
+    expect(types(s)).toEqual(["spike-started", "spike-ended"]);
+    const document = fs.readFileSync(
+      path.join(objectiveDir(s.repo, s.key), "spikes", "S1.md"),
+      "utf8",
+    );
+    expect(document).toContain("# Spike S1");
+    expect(document).toContain("Verdict: yes · 5 min timebox");
+    expect(document).toContain("- It streams by default (probe.js)");
+    // The next one takes the next id.
+    const next = await s.spikes.start(s.run, s.key, { question: "And big?" });
+    expect(next.spike).toMatchObject({ id: "S2", minutes: 20 });
+    await next.done;
+  });
+
+  it("ends every process of the agent when the timebox runs out, and only then reads its notes", async () => {
+    let existed: boolean | undefined;
+    const agent = vi.fn<StageRunner>((request) => {
+      const cwd = request.options.cwd as string;
+      const write = (notes: object) =>
+        fs.writeFileSync(spikeNotes(cwd), JSON.stringify(notes));
+      write({ verdict: "no", answer: "Early guess" });
+      let killed: () => void = () => {};
+      const exited = new Promise<void>((resolve) => {
+        killed = resolve;
+      }).then(async () => {
+        // The process takes a while to die, and writes on its way out.
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        existed = fs.existsSync(cwd);
+        write({
+          verdict: "partial",
+          answer: "Streams, untested past 1 MB",
+          tried: ["ran probe", 7, ""],
+          learned: "not a list",
+        });
+      });
+      currentExecutionScope()?.registerChild({
+        kill: () => killed(),
+        drain: () => exited,
+      });
+      return new Promise<never>(() => {});
+    });
+    const s = await setup(agent as StageRunner, { minute: 20 });
+    const spike = await (
+      await s.spikes.start(s.run, s.key, { question: "Streams?", minutes: 1 })
+    ).done;
+    // The notes the dying process wrote last are the ones recorded, and
+    // the worktree was still there while it died.
+    expect(existed).toBe(true);
+    expect(spike).toMatchObject({
+      state: "done",
+      verdict: "partial",
+      answer: "Streams, untested past 1 MB",
+      tried: ["ran probe"],
+      learned: [],
+    });
+    expect(spike.limits.at(-1)).toMatch(/^The 1 min timebox ran out/);
+    expect(s.scratch()).toEqual([]);
+    expect(s.run.scopes.size).toBe(0);
+  });
+
+  it("is inconclusive when the timebox runs out on no notes, whatever the branch tracks", async () => {
+    const s = await setup(hanging() as StageRunner, { minute: 20 });
+    // Notes the branch carries are code under test, never findings.
+    commitFile(
+      s.objective.worktree,
+      "spike-notes.json",
+      JSON.stringify({ verdict: "yes", answer: "Planted" }),
+    );
+    const spike = await (
+      await s.spikes.start(s.run, s.key, { question: "Streams?", minutes: 1 })
+    ).done;
+    expect(spike).toMatchObject({
+      state: "done",
+      verdict: "inconclusive",
+      tried: [],
+      learned: [],
+    });
+    expect(spike.answer).toMatch(/timebox ran out/);
+    expect(s.scratch()).toEqual([]);
+  });
+
+  it("is abandoned, its worktree removed, when its agent fails or answers out of shape", async () => {
+    const agent = vi
+      .fn<StageRunner>()
+      .mockRejectedValueOnce(new Error("agent crashed"))
+      .mockResolvedValueOnce({ verdict: "maybe" } as never);
+    const s = await setup(agent as StageRunner);
+    const first = await (
+      await s.spikes.start(s.run, s.key, { question: "Streams?" })
+    ).done;
+    expect(first).toMatchObject({
+      id: "S1",
+      state: "abandoned",
+      error: "agent crashed",
+    });
+    expect(first.verdict).toBeUndefined();
+    const second = await (
+      await s.spikes.start(s.run, s.key, { question: "Streams?" })
+    ).done;
+    expect(second).toMatchObject({ id: "S2", state: "abandoned" });
+    expect(second.error).toMatch(/spike findings/);
+    expect(s.scratch()).toEqual([]);
+    expect(types(s)).toEqual([
+      "spike-started",
+      "spike-ended",
+      "spike-started",
+      "spike-ended",
+    ]);
+  });
+
+  it("is abandoned for the reason it was stopped, and says it was stopped", async () => {
+    const hang = hanging();
+    const s = await setup(hang as StageRunner);
+    const one = await s.spikes.start(s.run, s.key, { question: "One?" });
+    const two = await s.spikes.start(s.run, s.key, { question: "Two?" });
+    await vi.waitFor(() => expect(hang).toHaveBeenCalledTimes(2));
+    await s.spikes.stop(s.key, "The objective was archived");
+    expect(await one.done).toMatchObject({
+      state: "abandoned",
+      error: "The objective was archived",
+    });
+    expect(await two.done).toMatchObject({ id: "S2", state: "abandoned" });
+    expect(s.ended.map((e) => e.outcome)).toEqual([
+      { stopped: true },
+      { stopped: true },
+    ]);
+    expect(s.scratch()).toEqual([]);
+    expect(s.spikes.active.size).toBe(0);
+    // Stopped while its worktree was still being added: the add finishes,
+    // so git is left no half-made, locked registration.
+    const early = await s.spikes.start(s.run, s.key, { question: "Three?" });
+    await s.spikes.stopAll("Its session ended before it did");
+    expect(await early.done).toMatchObject({
+      id: "S3",
+      state: "abandoned",
+      error: "Its session ended before it did",
+    });
+    expect(hang).toHaveBeenCalledTimes(2);
+    expect(s.scratch()).toEqual([]);
+    expect(s.registered()).not.toContain("spike");
+    expect(s.run.scopes.size).toBe(0);
+  });
+
+  it("refuses an empty question, a timebox out of range, a branch that does not resolve and an archived objective, writing nothing", async () => {
+    const agent = vi.fn<StageRunner>(async () => findings as never);
+    const s = await setup(agent as StageRunner);
+    await expect(
+      s.spikes.start(s.run, s.key, { question: "  " }),
+    ).rejects.toThrow("A spike needs its question");
+    for (const minutes of [0, 1.5, 121])
+      await expect(
+        s.spikes.start(s.run, s.key, { question: "Q?", minutes }),
+      ).rejects.toThrow("1 to 120 minutes");
+    // No tip, no spike: never the base commit in its place.
+    const branch = `refs/heads/${s.objective.branch}`;
+    const tip = git(s.bare.main, "rev-parse", branch);
+    git(s.bare.main, "update-ref", "-d", branch);
+    await expect(
+      s.spikes.start(s.run, s.key, { question: "Q?" }),
+    ).rejects.toThrow("does not resolve, so there is no tip to spike on");
+    git(s.bare.main, "update-ref", branch, tip);
+    archiveObjective(s.repo, s.key, {
+      outcome: "set-aside",
+      at: new Date().toISOString(),
+    });
+    await expect(
+      s.spikes.start(s.run, s.key, { question: "Q?" }),
+    ).rejects.toThrow("is archived");
+    expect(agent).not.toHaveBeenCalled();
+    expect(loadSpikes(s.repo, s.key)).toEqual([]);
+    expect(s.scratch()).toEqual([]);
+  });
+
+  it("refuses a scratch path that already exists, and leaves what is there alone", async () => {
+    const agent = vi.fn<StageRunner>(async () => findings as never);
+    const s = await setup(agent as StageRunner);
+    const taken = path.join(
+      s.repo.root,
+      `${spikeScratchPrefix(s.key, "S1")}deadbeef`,
+    );
+    fs.mkdirSync(taken);
+    fs.writeFileSync(path.join(taken, "mine.txt"), "not a spike's\n");
+    uuid.fixed = "deadbeef-0000-4000-8000-000000000000";
+    await expect(
+      s.spikes.start(s.run, s.key, { question: "Q?" }),
+    ).rejects.toThrow("EEXIST");
+    uuid.fixed = undefined;
+    expect(fs.readFileSync(path.join(taken, "mine.txt"), "utf8")).toBe(
+      "not a spike's\n",
+    );
+    expect(loadSpikes(s.repo, s.key)).toEqual([]);
+    expect(lockOf(s, "S1")).toBe("free");
+    expect(agent).not.toHaveBeenCalled();
+    // The id was never given, so the next start takes it, elsewhere.
+    const spike = await (await s.spikes.start(s.run, s.key, { question: "Q?" }))
+      .done;
+    expect(spike).toMatchObject({ id: "S1", state: "done" });
+    expect(fs.existsSync(path.join(taken, "mine.txt"))).toBe(true);
+  });
+
+  it("never removes the worktree under processes it could not end, until somebody saw them gone", async () => {
+    const agent = vi.fn<StageRunner>(async () => {
+      currentExecutionScope()?.registerChild({
+        kill: () => {},
+        drain: () => Promise.reject(new Error("pid 7 would not die")),
+      });
+      return findings as never;
+    });
+    const s = await setup(agent as StageRunner);
+    const stuck = await (
+      await s.spikes.start(s.run, s.key, { question: "One?" })
+    ).done;
+    expect(stuck).toMatchObject({
+      state: "done",
+      verdict: "yes",
+      undrained: "pid 7 would not die",
+    });
+    const cwd = stuck.worktree as string;
+    expect(fs.existsSync(cwd)).toBe(true);
+    expect(s.ended[0].outcome).toEqual({
+      stopped: false,
+      problem: "pid 7 would not die",
+      undrained: true,
+    });
+    expect(
+      fs.readFileSync(
+        path.join(objectiveDir(s.repo, s.key), "spikes", "S1.md"),
+        "utf8",
+      ),
+    ).toContain(`remove ${cwd} once they are gone`);
+    // Its lock is free, and still no sweep takes the tree: not the next
+    // spike's, not an archive's.
+    expect(lockOf(s, "S1")).toBe("free");
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(fs.existsSync(cwd)).toBe(true);
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      `remove ${cwd} yourself once they are gone`,
+    );
+    expect(fs.existsSync(cwd)).toBe(true);
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ worktree: cwd });
+    // The user removed it: the record forgets it, findings kept.
+    git(s.bare.main, "worktree", "remove", "--force", cwd);
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    const [swept] = loadSpikes(s.repo, s.key);
+    expect(swept).toMatchObject({ state: "done", verdict: "yes" });
+    expect(swept.worktree).toBeUndefined();
+    expect(swept.undrained).toBeUndefined();
+  });
+
+  it("keeps the worktree named in the record while git still registers it, for a later sweep", async () => {
+    const agent = vi.fn<StageRunner>(async () => findings as never);
+    const s = await setup(agent as StageRunner);
+    // Git refuses the removal and prunes nothing: the directory goes, the
+    // registration stays.
+    const failing: Exec = {
+      exec: (command, args, options) =>
+        args.includes("remove") || args.includes("prune")
+          ? Promise.resolve({
+              stdout: "",
+              stderr: args.includes("remove") ? "index.lock exists" : "",
+              code: args.includes("remove") ? 1 : 0,
+              killed: false,
+              truncated: false,
+            })
+          : exec.exec(command, args, options),
+    };
+    const unremoved = await (
+      await s.spikes.start({ ...s.run, exec: failing }, s.key, {
+        question: "One?",
+      })
+    ).done;
+    expect(unremoved).toMatchObject({ id: "S1", state: "done" });
+    const cwd = unremoved.worktree as string;
+    expect(fs.existsSync(cwd)).toBe(false);
+    expect(s.registered()).toContain(path.basename(cwd));
+    expect(s.ended[0].outcome.problem).toMatch(
+      /could not be removed: .*index\.lock exists/s,
+    );
+    expect(s.ended[0].outcome.undrained).toBeUndefined();
+    expect(lockOf(s, "S1")).toBe("free");
+    // The sweep finishes it, keeps what it found, and forgets the path.
+    await sweepSpikes(exec, s.repo, s.key);
+    const [swept] = loadSpikes(s.repo, s.key);
+    expect(swept).toMatchObject({ id: "S1", state: "done", verdict: "yes" });
+    expect(swept.worktree).toBeUndefined();
+    expect(s.registered()).not.toContain("spike");
+  });
+
+  it("keeps the worktree of an undrained spike whose end could not be recorded either", async () => {
+    const agent = vi.fn<StageRunner>(async () => {
+      currentExecutionScope()?.registerChild({
+        kill: () => {},
+        drain: () => Promise.reject(new Error("pid 7 would not die")),
+      });
+      // The records stop reading while the spike works.
+      fs.appendFileSync(journalFile, "not json\n");
+      return findings as never;
+    });
+    const s = await setup(agent as StageRunner);
+    const journalFile = path.join(objectiveDir(s.repo, s.key), "journal.jsonl");
+    const was = fs.readFileSync(journalFile, "utf8");
+    const active = await s.spikes.start(s.run, s.key, { question: "One?" });
+    const cwd = active.spike.worktree as string;
+    await expect(active.done).rejects.toThrow();
+    expect(s.lost).toHaveLength(1);
+    fs.writeFileSync(
+      journalFile,
+      was +
+        fs
+          .readFileSync(journalFile, "utf8")
+          .slice(was.length)
+          .replace("not json\n", ""),
+    );
+    // Unowned and still running on record: the mark alone keeps the tree.
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ state: "running" });
+    expect(lockOf(s, "S1")).toBe("free");
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(fs.existsSync(cwd)).toBe(true);
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({
+      state: "abandoned",
+      worktree: cwd,
+      undrained: "pid 7 would not die",
+    });
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      `remove ${cwd} yourself once they are gone`,
+    );
+    expect(fs.existsSync(cwd)).toBe(true);
+    git(s.bare.main, "worktree", "remove", "--force", cwd);
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    expect(loadSpikes(s.repo, s.key)[0].worktree).toBeUndefined();
+    expect(
+      fs
+        .readdirSync(path.join(objectiveDir(s.repo, s.key), "spikes"))
+        .filter((name) => name.endsWith(".undrained")),
+    ).toEqual([]);
+  });
+
+  it("ends what the experiment left running in the worktree before removing it", async () => {
+    let pid = 0;
+    const agent = vi.fn<StageRunner>(async (request) => {
+      // A server the experiment started in the background, in a process
+      // group of its own: no harness process, so no drain reaches it.
+      const child = spawn("sleep", ["300"], {
+        cwd: request.options.cwd as string,
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      pid = child.pid as number;
+      return findings as never;
+    });
+    const s = await setup(agent as StageRunner);
+    const spike = await (
+      await s.spikes.start(s.run, s.key, { question: "Serves?" })
+    ).done;
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      expect(pid).toBeGreaterThan(0);
+      await vi.waitFor(() => expect(alive()).toBe(false));
+      expect(spike).toMatchObject({ state: "done", verdict: "yes" });
+      expect(spike.worktree).toBeUndefined();
+      expect(s.scratch()).toEqual([]);
+    } finally {
+      if (alive()) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it("removes nothing put at its path while git was removing the worktree, and prunes no other registration", async () => {
+    const agent = vi.fn<StageRunner>(async () => findings as never);
+    const s = await setup(agent as StageRunner);
+    // Another worktree whose directory is away: prunable, and not a spike's.
+    const away = path.join(s.repo.root, "elsewhere");
+    git(s.bare.main, "worktree", "add", "--detach", away);
+    fs.rmSync(away, { recursive: true });
+    let replaced = "";
+    const racing: Exec = {
+      exec: async (command, args, options) => {
+        const result = await exec.exec(command, args, options);
+        if (args.includes("remove")) {
+          replaced = args.at(-1) as string;
+          fs.mkdirSync(replaced);
+          fs.writeFileSync(path.join(replaced, "mine.txt"), "kept\n");
+        }
+        return result;
+      },
+    };
+    const spike = await (
+      await s.spikes.start({ ...s.run, exec: racing }, s.key, {
+        question: "One?",
+      })
+    ).done;
+    expect(spike).toMatchObject({ state: "done" });
+    expect(spike.worktree).toBeUndefined();
+    expect(fs.readFileSync(path.join(replaced, "mine.txt"), "utf8")).toBe(
+      "kept\n",
+    );
+    expect(s.ended[0].outcome).toEqual({ stopped: false });
+    expect(s.registered()).toContain("elsewhere");
+    fs.rmSync(replaced, { recursive: true });
+  });
+
+  it("tries again to record its end, and says so when it cannot", async () => {
+    let release: (value: unknown) => void = () => {};
+    const agent = vi.fn<StageRunner>(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }) as never,
+    );
+    const s = await setup(agent as StageRunner);
+    const journalFile = path.join(objectiveDir(s.repo, s.key), "journal.jsonl");
+    const corrupt = () => {
+      const was = fs.readFileSync(journalFile, "utf8");
+      fs.appendFileSync(journalFile, "not json\n");
+      return () => fs.writeFileSync(journalFile, was);
+    };
+    // Unreadable for a moment: the second try records it.
+    const first = await s.spikes.start(s.run, s.key, { question: "One?" });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledOnce());
+    const restore = corrupt();
+    setTimeout(restore, 5);
+    release(findings);
+    expect(await first.done).toMatchObject({ state: "done", verdict: "yes" });
+    expect(s.lost).toEqual([]);
+    // Unreadable for good: the failure is surfaced, never swallowed, and
+    // the spike is left for a sweep.
+    const second = await s.spikes.start(s.run, s.key, { question: "Two?" });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(2));
+    const repair = corrupt();
+    release(findings);
+    await expect(second.done).rejects.toThrow();
+    expect(s.lost).toHaveLength(1);
+    expect(s.ended).toHaveLength(1);
+    expect(s.spikes.active.size).toBe(0);
+    repair();
+    const [, unrecorded] = loadSpikes(s.repo, s.key);
+    expect(unrecorded).toMatchObject({ state: "running" });
+    expect(lockOf(s, "S2")).toBe("free");
+    // Its worktree is gone while its record still names the path: whatever
+    // is put there since is not the spike's, and no sweep touches it.
+    const reused = unrecorded.worktree as string;
+    expect(fs.existsSync(reused)).toBe(false);
+    fs.mkdirSync(reused);
+    fs.writeFileSync(path.join(reused, "mine.txt"), "kept\n");
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    const [, swept] = loadSpikes(s.repo, s.key);
+    expect(swept).toMatchObject({ state: "abandoned" });
+    expect(swept.worktree).toBeUndefined();
+    expect(fs.readFileSync(path.join(reused, "mine.txt"), "utf8")).toBe(
+      "kept\n",
+    );
+    fs.rmSync(reused, { recursive: true });
+    // A link in its place is not followed either.
+    const third = await s.spikes.start(s.run, s.key, { question: "Three?" });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(3));
+    const again = corrupt();
+    release(findings);
+    await expect(third.done).rejects.toThrow();
+    again();
+    const linked = loadSpikes(s.repo, s.key)[2].worktree as string;
+    fs.symlinkSync(s.objective.worktree, linked);
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    expect(fs.existsSync(s.objective.worktree)).toBe(true);
+    expect(fs.lstatSync(linked).isSymbolicLink()).toBe(true);
+    fs.rmSync(linked);
+  });
+});
+
+describe("sweeping spikes", () => {
+  /** A running spike with a registered scratch worktree and no session. */
+  const stranded = (s: Setup, held: boolean, lock = false) => {
+    let owner: ReturnType<typeof acquireOwnership> | undefined;
+    const spike = startSpike(
+      s.repo,
+      s.key,
+      {
+        question: "Left behind?",
+        minutes: 5,
+        commit: s.objective.base.commit,
+      },
+      (id) => {
+        if (held) owner = acquireOwnership(spikeLock(s.repo, s.key, id));
+        const made = path.join(
+          s.repo.root,
+          `${spikeScratchPrefix(s.key, id)}0badc0de`,
+        );
+        fs.mkdirSync(made);
+        return { worktree: made, worktreeIdentity: scratchIdentity(made) };
+      },
+    );
+    const cwd = spike.worktree as string;
+    git(
+      s.bare.main,
+      "worktree",
+      "add",
+      "--detach",
+      ...(lock ? ["--lock"] : []),
+      cwd,
+      spike.commit,
+    );
+    return { spike, cwd, release: () => owner?.release() };
+  };
+  const spikeFile = (s: Setup, id: string) =>
+    path.join(objectiveDir(s.repo, s.key), "spikes", `${id}.json`);
+
+  it("abandons a running spike nobody holds and removes its worktree, leaving a held one", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const dead = stranded(s, false);
+    const live = stranded(s, true);
+    // Refused before anything is written or removed.
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      "Spike S2 is still running",
+    );
+    expect(loadSpikes(s.repo, s.key)).toMatchObject([
+      { id: "S1", state: "running" },
+      { id: "S2", state: "running" },
+    ]);
+    expect(fs.existsSync(dead.cwd)).toBe(true);
+    expect(lockOf(s, "S1")).toBe("free");
+    await sweepSpikes(exec, s.repo, s.key);
+    const [first, second] = loadSpikes(s.repo, s.key);
+    expect(first).toMatchObject({
+      id: "S1",
+      state: "abandoned",
+      error: "Its session ended before it did",
+    });
+    expect(first.worktree).toBeUndefined();
+    expect(second).toMatchObject({ id: "S2", state: "running" });
+    expect(fs.existsSync(dead.cwd)).toBe(false);
+    expect(fs.existsSync(live.cwd)).toBe(true);
+    expect(lockOf(s, "S1")).toBe("free");
+    live.release();
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    expect(loadSpikes(s.repo, s.key)[1]).toMatchObject({ state: "abandoned" });
+    expect(s.scratch()).toEqual([]);
+    expect(s.registered()).not.toContain("spike");
+  });
+
+  it("completes an end an interrupted write left partial", async () => {
+    const s = await setup(
+      vi.fn<StageRunner>(async () => findings as never) as StageRunner,
+    );
+    await (await s.spikes.start(s.run, s.key, { question: "One?" })).done;
+    const directory = objectiveDir(s.repo, s.key);
+    const journalFile = path.join(directory, "journal.jsonl");
+    const lines = fs.readFileSync(journalFile, "utf8").trimEnd().split("\n");
+    fs.writeFileSync(journalFile, `${lines.slice(0, -1).join("\n")}\n`);
+    fs.rmSync(path.join(directory, "spikes", "S1.md"));
+    expect(types(s)).toEqual(["spike-started"]);
+    await sweepSpikes(exec, s.repo, s.key);
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(types(s)).toEqual(["spike-started", "spike-ended"]);
+    expect(
+      fs.readFileSync(path.join(directory, "spikes", "S1.md"), "utf8"),
+    ).toContain("Verdict: yes");
+  });
+
+  it("removes the locked registration an interrupted worktree add leaves", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const locked = stranded(s, false, true);
+    expect(s.registered()).toContain("0badc0de");
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(fs.existsSync(locked.cwd)).toBe(false);
+    expect(s.registered()).not.toContain("spike");
+    // One whose directory never appeared, too.
+    const missing = stranded(s, false, true);
+    fs.rmSync(missing.cwd, { recursive: true, force: true });
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(s.registered()).not.toContain("spike");
+    expect(loadSpikes(s.repo, s.key).map((spike) => spike.worktree)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("removes only what a spike's record names and a spike made", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const dead = stranded(s, false);
+    await sweepSpikes(exec, s.repo, s.key);
+    // Something else at an ended spike's old path is nobody's to sweep.
+    fs.mkdirSync(dead.cwd);
+    fs.writeFileSync(path.join(dead.cwd, "mine.txt"), "kept\n");
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    expect(fs.existsSync(path.join(dead.cwd, "mine.txt"))).toBe(true);
+    fs.rmSync(dead.cwd, { recursive: true });
+    // A record that names anything but its own scratch directory removes nothing.
+    const other = stranded(s, false);
+    const record = JSON.parse(fs.readFileSync(spikeFile(s, "S2"), "utf8"));
+    fs.writeFileSync(
+      spikeFile(s, "S2"),
+      JSON.stringify({ ...record, worktree: s.objective.worktree }),
+    );
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      "is not a scratch worktree of spike S2",
+    );
+    expect(fs.existsSync(s.objective.worktree)).toBe(true);
+    expect(loadSpikes(s.repo, s.key)[1]).toMatchObject({
+      state: "abandoned",
+      worktree: s.objective.worktree,
+    });
+    git(s.bare.main, "worktree", "remove", "--force", other.cwd);
+  });
+
+  it("is part of an archive, which a spike left running refuses on its own", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const dead = stranded(s, false);
+    // The record alone refuses a running spike: the sweep is what ends it.
+    expect(() =>
+      archiveObjective(s.repo, s.key, {
+        outcome: "set-aside",
+        at: new Date().toISOString(),
+      }),
+    ).toThrow("S1 still running; archive again");
+    const inspection = await inspectArchive(exec, s.repo, s.key, s.bare.main);
+    await archiveObjectiveWorktree(exec, s.repo, inspection);
+    expect(loadObjective(s.repo, s.key).archive).toBeDefined();
+    expect(loadSpikes(s.repo, s.key)).toMatchObject([{ state: "abandoned" }]);
+    expect(fs.existsSync(dead.cwd)).toBe(false);
+    expect(s.scratch()).toEqual([]);
+    expect(probeOwnership(archiveLock(s.repo, s.key)).verdict).toBe("free");
+  });
+
+  it("lets no spike start from the archive's sweep to its record", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    commitFile(s.objective.worktree, "work.txt", "work\n");
+    const inspection = await inspectArchive(exec, s.repo, s.key, s.bare.main);
+    const refused: string[] = [];
+    // Another session trying at every git operation of the archive.
+    const interleaved: Exec = {
+      exec: async (command, args, options) => {
+        try {
+          startSpike(s.repo, s.key, {
+            question: "Meanwhile?",
+            minutes: 5,
+            commit: s.objective.base.commit,
+          });
+        } catch (error) {
+          refused.push((error as Error).message);
+        }
+        return exec.exec(command, args, options);
+      },
+    };
+    const archived = await archiveObjectiveWorktree(
+      interleaved,
+      s.repo,
+      inspection,
+    );
+    expect(refused.length).toBeGreaterThan(2);
+    expect(new Set(refused)).toEqual(
+      new Set([`Objective ${s.key} is being archived`]),
+    );
+    expect(loadSpikes(s.repo, s.key)).toEqual([]);
+    // Archived whole, its tip kept.
+    expect(archived.archive.ref).toBeDefined();
+    expect(git(s.bare.main, "rev-parse", archived.archive.ref as string)).toBe(
+      inspection.tip,
+    );
+    // Held only for the archive: a spike refused afterwards is refused as archived.
+    expect(() =>
+      startSpike(s.repo, s.key, {
+        question: "After?",
+        minutes: 5,
+        commit: s.objective.base.commit,
+      }),
+    ).toThrow("is archived");
+  });
+
+  it("keeps an archive from removing anything while somebody runs a spike", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const live = stranded(s, true);
+    const inspection = await inspectArchive(exec, s.repo, s.key, s.bare.main);
+    await expect(
+      archiveObjectiveWorktree(exec, s.repo, inspection),
+    ).rejects.toThrow("Spike S1 is still running");
+    expect(fs.existsSync(s.objective.worktree)).toBe(true);
+    expect(loadObjective(s.repo, s.key).archive).toBeUndefined();
+    expect(probeOwnership(archiveLock(s.repo, s.key)).verdict).toBe("free");
+    live.release();
+    git(s.bare.main, "worktree", "remove", "--force", live.cwd);
+  });
+});

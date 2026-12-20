@@ -50,7 +50,7 @@ export {
  * is the run contract itself (the frozen options, the preflight, the
  * stage-agent map).
  */
-export const toolRows = ["doctor"] as const;
+export const toolRows = ["doctor", "spike"] as const;
 export type ToolRow = (typeof toolRows)[number];
 
 /** The three settings keys of one stage or tool row. */

@@ -42,7 +42,10 @@ export function integrationGit(exec: Exec, cwd: string) {
     async createWorktree(checkout: WorktreeCheckout) {
       await createWorktree(exec, await repository(), checkout);
     },
-    async removeWorktree(directory: string, opts: { force?: boolean } = {}) {
+    async removeWorktree(
+      directory: string,
+      opts: { force?: boolean | "locked" } = {},
+    ) {
       await removeWorktree(exec, await repository(), directory, opts);
     },
     async pruneWorktrees() {
@@ -73,6 +76,19 @@ export function integrationGit(exec: Exec, cwd: string) {
     },
     tree(commit: string) {
       return run(["rev-parse", "--verify", `${commit}^{tree}`]);
+    },
+    /** Whether `directory` is a registered worktree, its directory there or not. */
+    async registered(directory: string) {
+      const real = (target: string) => {
+        const parent = path.dirname(path.resolve(target));
+        try {
+          return path.join(fs.realpathSync(parent), path.basename(target));
+        } catch {
+          return path.resolve(target);
+        }
+      };
+      const entries = await listWorktrees(exec, await repository());
+      return entries.some((entry) => real(entry.path) === real(directory));
     },
     async occupied(ref: string) {
       const entries = await listWorktrees(exec, await repository());

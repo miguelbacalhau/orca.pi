@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { RepoCheck } from "../../../src/workflows/orca/checks.ts";
 import {
+  citedDigests,
+  intentDigest,
+  staleDesign,
+} from "../../../src/workflows/orca/objective.ts";
+import {
   DESIGN_REMOVED,
   objectiveBrief,
   objectiveSpec,
@@ -58,6 +63,33 @@ describe("objective spec", () => {
       ["G1"],
       [],
     ]);
+  });
+  it("leaves evidence out of the execution spec, the brief and both digests", () => {
+    const plain = objective();
+    const cited = objective({
+      design: plain.design.map((g) => ({ ...g, evidence: ["S1"] })),
+    });
+    const decided = [decision()];
+    const withEvidence = [decision({ evidence: ["S1", "S2"] })];
+    const plan = installed([phase(1, { design: ["G1"] })]);
+    expect(objectiveSpec(cited, withEvidence, plan, checks)).toEqual(
+      objectiveSpec(plain, decided, plan, checks),
+    );
+    expect(verificationSpec(cited, withEvidence, plan, checks)).toEqual(
+      verificationSpec(plain, decided, plan, checks),
+    );
+    expect(objectiveBrief(cited)).toEqual(objectiveBrief(plain));
+    expect(
+      JSON.stringify(objectiveSpec(cited, withEvidence, plan, checks)),
+    ).not.toContain("S1");
+    // Neither a phase's design digest nor the intent a final acceptance judged.
+    expect(citedDigests(plan.phases[0], cited.design)).toEqual(
+      citedDigests(plan.phases[0], plain.design),
+    );
+    expect(staleDesign(plan, cited.design)).toEqual([]);
+    expect(intentDigest(cited, withEvidence)).toBe(
+      intentDigest(plain, decided),
+    );
   });
   it("binds the objective, its decided decisions and the plan, with the phases still to build", () => {
     const sha = "c".repeat(40);

@@ -30,6 +30,9 @@ export const requirementId = numbered("R");
 export const constraintId = numbered("C");
 export const decisionId = numbered("D");
 export const designId = numbered("G");
+export const spikeId = numbered("S");
+/** The spikes whose findings an entry rests on, by id. */
+const evidence = Type.Optional(Type.Array(spikeId));
 export const followUpId = numbered("F");
 export const baselineId = numbered("B");
 
@@ -58,10 +61,11 @@ export type Archive = Static<typeof archiveSchema>;
 
 /**
  * A design point: one named piece of how the objective is built, with its
- * rationale. Its `G<n>` id is what the rest of the records cite.
+ * rationale. Its `G<n>` id is what the rest of the records cite. `evidence`
+ * names the spikes it rests on; it is no part of what the point says.
  */
 export const designPointSchema = Type.Object(
-  { id: designId, title: text, text },
+  { id: designId, title: text, text, evidence },
   { additionalProperties: false },
 );
 export type DesignPoint = Static<typeof designPointSchema>;
@@ -121,10 +125,98 @@ export const decisionSchema = Type.Object(
     options: strings,
     decision: Type.Optional(text),
     why: Type.Optional(text),
+    evidence,
   },
   { additionalProperties: false },
 );
 export type Decision = Static<typeof decisionSchema>;
+
+export const spikeVerdictSchema = Type.Union([
+  Type.Literal("yes"),
+  Type.Literal("no"),
+  Type.Literal("partial"),
+  Type.Literal("inconclusive"),
+]);
+/**
+ * `spikes/S<n>.json`: one question answered by experiment, in a scratch
+ * worktree detached at `commit` that is removed when the spike ends. No
+ * code is kept, only this. `running` while its agent works; `done` once it
+ * answered or its timebox of `minutes` ran out, with a verdict either way
+ * (`inconclusive` is one); `abandoned` when it was stopped or failed, with
+ * why in `error`.
+ */
+export const spikeSchema = Type.Object(
+  {
+    version: Type.Literal(VERSION),
+    id: spikeId,
+    state: Type.Union([
+      Type.Literal("running"),
+      Type.Literal("done"),
+      Type.Literal("abandoned"),
+    ]),
+    question: text,
+    /** The timebox, in minutes. */
+    minutes: Type.Integer({ minimum: 1 }),
+    commit: sha,
+    /**
+     * The scratch worktree, a directory the spike created under a name of
+     * its own, for as long as it may exist: dropped once it is removed.
+     */
+    worktree: Type.Optional(text),
+    /** That directory's identity (`<dev>:<ino>`): cleanup removes no other. */
+    worktreeIdentity: Type.Optional(text),
+    /**
+     * Why processes of the spike may still be running in the worktree: while
+     * this is set nothing removes it automatically.
+     */
+    undrained: Type.Optional(text),
+    startedAt: text,
+    endedAt: Type.Optional(text),
+    verdict: Type.Optional(spikeVerdictSchema),
+    /** One line: the answer to the question, as a fact. */
+    answer: Type.Optional(text),
+    /** Each experiment: what was run or read, and what was observed. */
+    tried: strings,
+    /** Each conclusion, with the evidence for it. */
+    learned: strings,
+    /** What was not tested, and what would change the answer. */
+    limits: strings,
+    error: Type.Optional(text),
+  },
+  { additionalProperties: false },
+);
+export type Spike = Static<typeof spikeSchema>;
+/** What a spike found: what its agent answers with, and what ends it `done`. */
+export const spikeFindingsSchema = Type.Object(
+  {
+    verdict: spikeVerdictSchema,
+    answer: text,
+    tried: strings,
+    learned: strings,
+    limits: strings,
+  },
+  { additionalProperties: false },
+);
+export type SpikeFindings = Static<typeof spikeFindingsSchema>;
+/** A spike at a glance: its state, and the answer or why it has none. */
+export function spikeSummary(
+  spike: Spike,
+): Pick<Spike, "id" | "state" | "question" | "verdict" | "answer" | "error"> {
+  const { id, state, question, verdict, answer, error } = spike;
+  return JSON.parse(
+    JSON.stringify({ id, state, question, verdict, answer, error }),
+  );
+}
+/** `yes: <answer>`, `abandoned: <why>`. */
+export function spikeLine(spike: Spike): string {
+  return spike.state === "abandoned"
+    ? `abandoned: ${spike.error ?? "no reason recorded"}`
+    : `${spike.verdict ?? spike.state}${spike.answer ? `: ${spike.answer}` : ""}`;
+}
+/** `S1 yes`, `S2 running`, `S3 abandoned`. */
+export function spikeMark(spike: Spike): string {
+  return `${spike.id} ${spike.state === "done" ? (spike.verdict ?? "done") : spike.state}`;
+}
 /** Why a decided ruling on a failed final acceptance was decided. */
 export const VERIFY_RULED = "Ruled by the user at final acceptance";
 /**
@@ -788,6 +880,18 @@ export const journalPayloads = {
   ),
   researched: Type.Object(
     { status: researchSchema.properties.status },
+    { additionalProperties: false },
+  ),
+  "spike-started": Type.Object(
+    { id: spikeId },
+    { additionalProperties: false },
+  ),
+  "spike-ended": Type.Object(
+    {
+      id: spikeId,
+      state: spikeSchema.properties.state,
+      verdict: Type.Optional(spikeVerdictSchema),
+    },
     { additionalProperties: false },
   ),
   investigated: Type.Object(

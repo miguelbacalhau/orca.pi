@@ -11,6 +11,8 @@ import {
   type Phase,
   type PlanDraft,
   type ReportPhase,
+  type Spike,
+  spikeMark,
   staleDesign,
   staleDesignLine,
   takenFollowUps,
@@ -57,6 +59,8 @@ export function renderObjective(objective: Objective): string {
  * `spec.md`: what the objective is to deliver and how, as the discussion
  * wrote it. Phases cite its requirements, constraints and design points.
  */
+const evidenceLine = (entry: { evidence?: string[] }): string =>
+  entry.evidence?.length ? `\n\nEvidence: ${entry.evidence.join(", ")}` : "";
 export function renderSpec(objective: Objective): string {
   return [
     `# Spec: ${objective.title}\n`,
@@ -77,10 +81,42 @@ export function renderSpec(objective: Objective): string {
       "Design",
       objective.design.length
         ? objective.design
-            .map((g) => `### ${g.id}: ${g.title}\n\n${g.text}`)
+            .map(
+              (g) => `### ${g.id}: ${g.title}\n\n${g.text}${evidenceLine(g)}`,
+            )
             .join("\n\n")
         : "None yet.",
     ),
+  ].join("\n");
+}
+
+/** `spikes/S<n>.md`: one spike's question and what it found. */
+export function renderSpike(spike: Spike): string {
+  const state =
+    spike.state === "running"
+      ? "Running"
+      : spike.state === "abandoned"
+        ? `Abandoned: ${spike.error ?? "no reason recorded"}`
+        : `Verdict: ${spike.verdict ?? "inconclusive"}`;
+  return [
+    `# Spike ${spike.id}\n`,
+    `${state} · ${spike.minutes} min timebox · at ${short(spike.commit)}\n`,
+    ...(spike.state !== "running" && spike.worktree
+      ? [
+          spike.undrained
+            ? `Its scratch worktree is kept, because its processes could not be ended (${spike.undrained}): remove ${spike.worktree} once they are gone\n`
+            : `Its scratch worktree is not removed yet: ${spike.worktree}\n`,
+        ]
+      : []),
+    section("Question", spike.question),
+    ...(spike.answer ? [section("Answer", spike.answer)] : []),
+    ...(spike.state === "running"
+      ? []
+      : [
+          section("Tried", list(spike.tried)),
+          section("Learned", list(spike.learned)),
+          section("Limits", list(spike.limits)),
+        ]),
   ].join("\n");
 }
 
@@ -91,6 +127,7 @@ function renderDecision(d: Decision): string {
     ...(d.options.length ? [`Options:\n${list(d.options)}`] : []),
     ...(d.decision ? [`Decision: ${d.decision}`] : []),
     ...(d.why ? [`Why: ${d.why}`] : []),
+    ...(d.evidence?.length ? [`Evidence: ${d.evidence.join(", ")}`] : []),
   ].join("\n\n");
 }
 export function renderDecisions(decisions: readonly Decision[]): string {
@@ -279,6 +316,7 @@ export interface DigestSources {
   proposal?: number;
   /** Where the final acceptance stands; said once every phase is done. */
   verification?: Verification;
+  spikes?: readonly Spike[];
 }
 /**
  * The objective at a glance, as `/obj open` and `/obj status` print it and
@@ -286,7 +324,14 @@ export interface DigestSources {
  * coverage, every phase's mark, and the open decisions.
  */
 export function renderDigest(
-  { objective, decisions, plan, proposal, verification }: DigestSources,
+  {
+    objective,
+    decisions,
+    plan,
+    proposal,
+    verification,
+    spikes = [],
+  }: DigestSources,
   state: ObjectiveState,
   /** Live phase marks by id, in place of the recorded ones. */
   marks?: ReadonlyMap<string, string>,
@@ -305,6 +350,7 @@ export function renderDigest(
     `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}${ids(objective.design)}`,
     `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,
     ...open.map((d) => `  ${d.id}: ${d.question}`),
+    ...(spikes.length ? [`Spikes: ${spikes.map(spikeMark).join(", ")}`] : []),
     plan
       ? `Phases: ${done}/${phases.length} done`
       : "Phases: no plan installed",

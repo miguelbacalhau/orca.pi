@@ -9,6 +9,7 @@ import {
   type Objective,
   objectiveKeySchema,
   requirementId,
+  spikeId,
 } from "./objective.ts";
 import {
   type DecisionInput,
@@ -17,6 +18,7 @@ import {
   loadObjective,
   loadRecords,
   loadResearch,
+  loadSpikes,
   type ObjectiveContent,
   saveDecision,
   updateObjective,
@@ -43,6 +45,7 @@ export const sections = [
   "report",
   "research",
   "investigations",
+  "spikes",
 ] as const;
 export type Section = (typeof sections)[number];
 
@@ -63,7 +66,12 @@ export const objectiveParameters = Type.Object(
           design: Type.Optional(
             Type.Array(
               Type.Object(
-                { id: Type.Optional(designId), title: text, text },
+                {
+                  id: Type.Optional(designId),
+                  title: text,
+                  text,
+                  evidence: Type.Optional(Type.Array(spikeId)),
+                },
                 { additionalProperties: false },
               ),
             ),
@@ -189,6 +197,8 @@ export function readSection(
       return loadResearch(repo, key) ?? null;
     case "investigations":
       return loadInvestigations(repo, key);
+    case "spikes":
+      return loadSpikes(repo, key);
   }
 }
 
@@ -206,6 +216,7 @@ export const decideParameters = Type.Object(
     options: Type.Optional(Type.Array(text)),
     decision: Type.Optional(text),
     why: Type.Optional(text),
+    evidence: Type.Optional(Type.Array(spikeId)),
   },
   { additionalProperties: false },
 );
@@ -217,6 +228,8 @@ export interface DecideInput {
   options?: string[];
   decision?: string;
   why?: string;
+  /** The spikes the decision rests on; `[]` clears them. */
+  evidence?: string[];
 }
 /**
  * Adds a decision (no id: the next `D<n>`, a question required) or updates
@@ -253,6 +266,9 @@ export function decide(
       ...(decision !== undefined ? { decision } : {}),
       ...((input.why ?? prior?.why) !== undefined
         ? { why: input.why ?? prior?.why }
+        : {}),
+      ...((input.evidence ?? prior?.evidence)?.length
+        ? { evidence: input.evidence ?? prior?.evidence }
         : {}),
     };
     return saveDecision(repo, key, next);

@@ -308,6 +308,8 @@ function objectiveHeader(
     rows.push(
       `${theme.fg("muted", "deliverable")} ${theme.fg(shown.deliverable.startsWith("verified") ? "success" : "warning", shown.deliverable)}`,
     );
+  if (shown.spikes.length)
+    rows.push(`${theme.fg("muted", "spikes")} ${shown.spikes.join(", ")}`);
   const executor = shown.executor;
   if (executor !== undefined)
     rows.push(

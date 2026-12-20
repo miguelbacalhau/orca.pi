@@ -70,6 +70,7 @@ import {
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
+import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
 import { loadedObjective, selectObjective } from "./selection.ts";
@@ -106,6 +107,8 @@ export interface OrcaCommandDeps {
   ): Promise<PlanningOutcome>;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
+  /** The spikes this session runs: an archive stops the objective's first. */
+  spikes: Pick<SpikeRunner, "stop">;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
@@ -146,7 +149,7 @@ function configRows(target: ConfigTarget): Array<{
 export function createObjCommand(
   deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices">,
 ): DefinedCommand<ExtensionCommandContext> {
-  const { pi, getRepo, loadContext, provision, plan, loops } = deps;
+  const { pi, getRepo, loadContext, provision, plan, loops, spikes } = deps;
 
   /**
    * `/obj archive` on the loaded objective: refused while an executor runs
@@ -181,6 +184,7 @@ export function createObjCommand(
     await ctx.waitForIdle();
     let archived: Archived;
     try {
+      await spikes.stop(key, "The objective was archived");
       archived = await archiveObjectiveWorktree(pi, repo, inspection);
     } catch (error) {
       ctx.ui.notify(

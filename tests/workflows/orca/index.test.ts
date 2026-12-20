@@ -18,7 +18,10 @@ import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
-import { loadPlan } from "../../../src/workflows/orca/objective-store.ts";
+import {
+  loadPlan,
+  loadSpikes,
+} from "../../../src/workflows/orca/objective-store.ts";
 import * as runtime from "../../../src/workflows/orca/runtime.ts";
 import {
   clearSelection,
@@ -368,6 +371,7 @@ describe("Orca commands and conversation tools", () => {
         "obj_loop",
         "obj_plan",
         "obj_research",
+        "obj_spike",
         "obj_stop",
         "obj_update",
       ]);
@@ -440,7 +444,7 @@ describe("Orca commands and conversation tools", () => {
       const everyStageInherits = {
         "default.model": "fake/other",
         ...Object.fromEntries(
-          [...stages, "doctor"].flatMap((stage) => [
+          [...stages, "doctor", "spike"].flatMap((stage) => [
             [`${stage}.model`, "inherit"],
             [`${stage}.thinking`, "inherit"],
           ]),
@@ -474,7 +478,7 @@ describe("Orca commands and conversation tools", () => {
       expect(stored()).toEqual(everyStageInherits);
       // A bulk edit names every row that refuses it, and saves none of them.
       await h.orca("config", "all nope/model high");
-      for (const row of [...stages, "doctor"])
+      for (const row of [...stages, "doctor", "spike"])
         expect(said()).toContain(`${row}: unknown model "nope/model" on pi`);
       expect(said()).toContain("Nothing was saved.");
       expect(stored()).toEqual(everyStageInherits);
@@ -544,6 +548,142 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
+  it("starts a spike with obj_spike, returns at launch, and sends its findings when it ends", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const agent = vi.fn<StageRunner>(async (request) =>
+      request.stage === "spike"
+        ? ((await new Promise<unknown>((resolve) => {
+            answer = resolve;
+          })) as never)
+        : research(request),
+    );
+    const h = await harness(agent as StageRunner);
+    try {
+      await h.obj("new", "--base main Add retry backoff");
+      const key = loadedObjective(h.repo) as string;
+      // The row names the spike's configured model, not the session's.
+      await h.orca("config", "spike fake/other");
+      const launched = await h.call("obj_spike", {
+        objective: key,
+        question: "Streams?",
+      });
+      expect((launched.details as { models: string[] }).models).toEqual([
+        "fake/other",
+      ]);
+      const started = data(launched);
+      expect(started).toMatchObject({
+        objective: key,
+        status: "started",
+        spike: "S1",
+        minutes: 20,
+      });
+      expect(loadSpikes(h.repo, key)).toMatchObject([{ state: "running" }]);
+      expect(data(await h.call("obj_context", {})).objective).toMatchObject({
+        spikes: [{ id: "S1", state: "running", question: "Streams?" }],
+      });
+      await vi.waitFor(() =>
+        expect(agent.mock.calls.some(([r]) => r.stage === "spike")).toBe(true),
+      );
+      h.sendMessage.mockClear();
+      answer({
+        verdict: "yes",
+        answer: "It streams",
+        tried: ["ran it"],
+        learned: ["streams"],
+        limits: [],
+      });
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
+      const [message, options] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(message.details.summary).toBe("Spike S1 yes");
+      expect(message.content).toContain("Spike S1 ended: yes: It streams");
+      expect(message.content).toContain("Spikes: S1 yes");
+      expect(options).toMatchObject({ triggerTurn: true });
+      // The spike is evidence a decision can name from now on.
+      const decided = data(
+        await h.call("obj_decide", {
+          objective: key,
+          question: "Stream?",
+          state: "decided",
+          decision: "Yes",
+          evidence: ["S1"],
+        }),
+      );
+      expect(JSON.stringify(decided)).toContain('"evidence"');
+      // A spike still running when the session ends is abandoned and swept,
+      // and asks no turn of anybody.
+      await h.call("obj_spike", { objective: key, question: "And big?" });
+      h.sendMessage.mockClear();
+    } finally {
+      await h.stop();
+    }
+    expect(h.sendMessage).not.toHaveBeenCalled();
+    const key = fs.readdirSync(
+      path.join(h.repo.storage, "objectives"),
+    )[0] as string;
+    expect(loadSpikes(h.repo, key)[1]).toMatchObject({
+      id: "S2",
+      state: "abandoned",
+      error: "Its session ended before it did",
+    });
+    expect(
+      fs.readdirSync(h.repo.root).filter((name) => name.includes("spike")),
+    ).toEqual([]);
+  });
+  it("says so in the UI when a spike's findings cannot be sent or its end cannot be recorded, shutdown included", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const agent = vi.fn<StageRunner>(async (request) =>
+      request.stage === "spike"
+        ? ((await new Promise<unknown>((resolve) => {
+            answer = resolve;
+          })) as never)
+        : research(request),
+    );
+    const h = await harness(agent as StageRunner);
+    const notified = () =>
+      vi.mocked(h.ctx.ui.notify).mock.calls.map(([message]) => message);
+    let journalFile = "";
+    try {
+      await h.obj("new", "--base main Add retry backoff");
+      const key = loadedObjective(h.repo) as string;
+      await h.call("obj_spike", { objective: key, question: "Streams?" });
+      await vi.waitFor(() =>
+        expect(agent.mock.calls.some(([r]) => r.stage === "spike")).toBe(true),
+      );
+      // Sending the findings fails: the spike is recorded all the same, and
+      // the user is told.
+      h.sendMessage.mockClear();
+      h.sendMessage.mockImplementationOnce(() => {
+        throw new Error("session gone");
+      });
+      answer({
+        verdict: "yes",
+        answer: "It streams",
+        tried: [],
+        learned: [],
+        limits: [],
+      });
+      await vi.waitFor(() =>
+        expect(notified().join("\n")).toContain(
+          "Spike S1 ended (yes: It streams) but its findings could not be sent: session gone",
+        ),
+      );
+      expect(loadSpikes(h.repo, key)).toMatchObject([{ state: "done" }]);
+      // Still running at shutdown, with records that no longer read.
+      await h.call("obj_spike", { objective: key, question: "And big?" });
+      journalFile = path.join(
+        h.repo.storage,
+        "objectives",
+        key,
+        "journal.jsonl",
+      );
+      fs.appendFileSync(journalFile, "not json\n");
+    } finally {
+      await h.stop();
+    }
+    expect(notified().join("\n")).toContain(
+      "Spike S2 ended but its end could not be recorded",
+    );
+  }, 15000);
   it("bases context and research on the default worktree's branch", async () => {
     const h = await harness();
     try {

@@ -8,6 +8,7 @@ import {
   renderPhases,
   renderReport,
   renderSpec,
+  renderSpike,
 } from "../../../src/workflows/orca/documents.ts";
 import { emptyReport } from "../../../src/workflows/orca/objective.ts";
 import {
@@ -246,6 +247,54 @@ describe("objective documents", () => {
         "Phases: no plan installed",
       ].join("\n"),
     );
+    const spike = {
+      version: 4 as const,
+      id: "S1",
+      state: "done" as const,
+      question: "Does it stream?",
+      minutes: 5,
+      commit: SHA,
+      startedAt: "2026-11-06T12:00:00.000Z",
+      verdict: "partial" as const,
+      answer: "Only under 1 MB",
+      tried: ["ran probe"],
+      learned: [],
+      limits: ["no big bodies"],
+    };
+    expect(
+      renderDigest(
+        {
+          objective: objective(),
+          decisions: [],
+          spikes: [
+            spike,
+            { ...spike, id: "S2", state: "running", verdict: undefined },
+            { ...spike, id: "S3", state: "abandoned", verdict: undefined },
+          ],
+        },
+        "discussing",
+      ).split("\n")[5],
+    ).toBe("Spikes: S1 partial, S2 running, S3 abandoned");
+    expect(renderSpike(spike)).toBe(
+      [
+        "# Spike S1\n",
+        `Verdict: partial · 5 min timebox · at ${SHA.slice(0, 7)}\n`,
+        "## Question\n\nDoes it stream?\n",
+        "## Answer\n\nOnly under 1 MB\n",
+        "## Tried\n\n- ran probe\n",
+        "## Learned\n\nNone.\n",
+        "## Limits\n\n- no big bodies\n",
+      ].join("\n"),
+    );
+    expect(
+      renderSpike({
+        ...spike,
+        state: "abandoned",
+        verdict: undefined,
+        answer: undefined,
+        error: "agent crashed",
+      }),
+    ).toContain("Abandoned: agent crashed · 5 min timebox");
     const planned = renderDigest(
       {
         objective: objective(),

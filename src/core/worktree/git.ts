@@ -494,12 +494,20 @@ export async function removeWorktree(
   exec: Exec,
   commonDir: string,
   worktreePath: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean | "locked" } = {},
 ): Promise<void> {
+  // Twice forced, git removes a locked worktree too: what a `worktree add`
+  // killed during its checkout leaves registered.
+  const force =
+    opts.force === "locked"
+      ? ["--force", "--force"]
+      : opts.force
+        ? ["--force"]
+        : [];
   await worktreeCommand(
     exec,
     commonDir,
-    ["remove", ...(opts.force ? ["--force"] : []), worktreePath],
+    ["remove", ...force, worktreePath],
     true,
   );
 }

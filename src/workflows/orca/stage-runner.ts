@@ -6,6 +6,7 @@ import { reconcileAgent } from "../../agents/reconcile.ts";
 import { researchAgent } from "../../agents/research.ts";
 import { reviewAgent } from "../../agents/review.ts";
 import { plannerAgent } from "../../agents/spec.ts";
+import { spikeAgent } from "../../agents/spike.ts";
 import { verifyAgent } from "../../agents/verify.ts";
 import {
   type AgentDefinition,
@@ -19,10 +20,10 @@ import { canonicalModel, type Stage } from "./contracts.ts";
 
 /**
  * A stage the stage runner spawns an agent for: a run stage, the setup
- * agent, or the objective planner, which runs on the `spec` row's model
- * (no stage spawns a `spec` agent of its own).
+ * agent, a spike's, or the objective planner, which runs on the `spec`
+ * row's model (no stage spawns a `spec` agent of its own).
  */
-export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner";
+export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner" | "spike";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
@@ -32,6 +33,7 @@ const agents: Record<AgentKind, AgentDefinition> = {
   verify: verifyAgent,
   doctor: doctorAgent,
   planner: plannerAgent,
+  spike: spikeAgent,
 };
 
 export interface AgentRequest<T extends TSchema = TSchema> {

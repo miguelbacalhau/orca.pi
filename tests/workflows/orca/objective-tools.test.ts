@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   archiveObjective,
   createObjective,
+  endSpike,
   loadDecisions,
   loadObjective,
   saveInvestigation,
   saveResearch,
+  startSpike,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   decide,
@@ -28,6 +30,22 @@ afterEach(() => {
 const KEY = "20261106-120000-two-files";
 const objectiveParametersCheck = (value: unknown) =>
   Check(objectiveParameters, value);
+/** One spike, started and ended with a yes. */
+function spiked(repo: Repository) {
+  const { id } = startSpike(repo, KEY, {
+    question: "Does it stream?",
+    minutes: 5,
+    commit: BASE,
+  });
+  return endSpike(repo, KEY, id, {
+    state: "done",
+    verdict: "yes",
+    answer: "It streams",
+    tried: [],
+    learned: [],
+    limits: [],
+  });
+}
 function created(): Repository {
   const root = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), "orca-objective-")),
@@ -211,6 +229,72 @@ describe("readSection", () => {
     expect(readSection(repo, KEY, "investigations")).toMatchObject([
       { number: 1, question: "Where?" },
     ]);
+    expect(readSection(repo, KEY, "spikes")).toEqual([]);
+    spiked(repo);
+    expect(readSection(repo, KEY, "spikes")).toMatchObject([
+      { id: "S1", state: "done", verdict: "yes" },
+    ]);
+  });
+  it("completes a spike's end that an interrupted write left partial, once", () => {
+    const repo = created();
+    const ended = spiked(repo);
+    const directory = path.join(repo.storage, "objectives", KEY);
+    const journalFile = path.join(directory, "journal.jsonl");
+    const lines = fs.readFileSync(journalFile, "utf8").trimEnd().split("\n");
+    expect(lines.at(-1)).toContain('"spike-ended"');
+    // The record was written; its document and journal entry were not.
+    fs.writeFileSync(journalFile, `${lines.slice(0, -1).join("\n")}\n`);
+    fs.rmSync(path.join(directory, "spikes", "S1.md"));
+    const end = {
+      state: "done" as const,
+      verdict: "no" as const,
+      answer: "Another answer",
+      tried: [],
+      learned: [],
+      limits: [],
+    };
+    // The retry keeps the end as recorded and writes what was missing.
+    expect(endSpike(repo, KEY, "S1", end)).toEqual(ended);
+    expect(
+      fs.readFileSync(path.join(directory, "spikes", "S1.md"), "utf8"),
+    ).toContain("Verdict: yes");
+    endSpike(repo, KEY, "S1", end);
+    expect(
+      fs
+        .readFileSync(journalFile, "utf8")
+        .split("\n")
+        .filter((line) => line.includes('"spike-ended"')),
+    ).toHaveLength(1);
+  });
+  it("writes a design point's evidence, and refuses a spike the objective does not have", () => {
+    const repo = created();
+    expect(
+      objectiveParametersCheck({
+        objective: KEY,
+        write: { design: [{ title: "T", text: "x", evidence: ["S1"] }] },
+      }),
+    ).toBe(true);
+    expect(
+      objectiveParametersCheck({
+        objective: KEY,
+        write: { design: [{ title: "T", text: "x", evidence: ["D1"] }] },
+      }),
+    ).toBe(false);
+    const design = [{ title: "Stream", text: "Stream it", evidence: ["S1"] }];
+    expect(() => writeObjective(repo, KEY, { design })).toThrow(
+      "G1 cites unknown spike S1 as evidence",
+    );
+    expect(loadObjective(repo, KEY).design).toEqual([]);
+    spiked(repo);
+    expect(writeObjective(repo, KEY, { design }).design).toEqual([
+      { id: "G1", ...design[0] },
+    ]);
+    expect(
+      fs.readFileSync(
+        path.join(repo.storage, "objectives", KEY, "spec.md"),
+        "utf8",
+      ),
+    ).toContain("### G1: Stream\n\nStream it\n\nEvidence: S1");
   });
 });
 
@@ -254,6 +338,43 @@ describe("decide", () => {
       }).id,
     ).toBe("D2");
     expect(loadDecisions(repo, KEY).map((d) => d.id)).toEqual(["D1", "D2"]);
+  });
+  it("keeps a decision's evidence until it is replaced or cleared, and refuses an unknown spike", () => {
+    const repo = created();
+    expect(() =>
+      decide(repo, KEY, {
+        question: "Stream?",
+        state: "decided",
+        decision: "Yes",
+        evidence: ["S1"],
+      }),
+    ).toThrow("D1 cites unknown spike S1 as evidence");
+    expect(loadDecisions(repo, KEY)).toEqual([]);
+    spiked(repo);
+    const decided = decide(repo, KEY, {
+      question: "Stream?",
+      state: "decided",
+      decision: "Yes",
+      evidence: ["S1"],
+    });
+    expect(decided.evidence).toEqual(["S1"]);
+    expect(
+      decide(repo, KEY, { id: "D1", state: "decided", why: "S1 showed it" })
+        .evidence,
+    ).toEqual(["S1"]);
+    expect(
+      fs.readFileSync(
+        path.join(repo.storage, "objectives", KEY, "decisions.md"),
+        "utf8",
+      ),
+    ).toContain("Why: S1 showed it\n\nEvidence: S1");
+    expect(() =>
+      decide(repo, KEY, { id: "D1", state: "decided", evidence: ["S1", "S2"] }),
+    ).toThrow("D1 cites unknown spike S2");
+    expect(
+      "evidence" in
+        decide(repo, KEY, { id: "D1", state: "decided", evidence: [] }),
+    ).toBe(false);
   });
   it("refuses an unknown id, a new decision without a question, and decided without a decision", () => {
     const repo = created();

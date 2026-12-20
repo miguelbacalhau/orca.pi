@@ -218,6 +218,7 @@ describe("objective view", () => {
         deliverable: "running",
         planned: true,
         open: [],
+        spikes: [],
         executor: {
           kind: "loop",
           label: "loop",

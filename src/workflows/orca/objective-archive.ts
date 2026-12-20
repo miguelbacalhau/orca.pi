@@ -8,7 +8,9 @@ import {
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
 import { mergedIntoTrunk } from "./objective-session.ts";
+import { sweepSpikes } from "./objective-spike.ts";
 import {
+  archiveLock,
   archiveObjective,
   executorLock,
   loadObjective,
@@ -18,6 +20,7 @@ import {
   objectiveKeys,
   readableRecords,
   unreadableObjective,
+  withRecords,
 } from "./objective-store.ts";
 import { lockPresent, type Repository } from "./store.ts";
 
@@ -214,8 +217,17 @@ export async function archiveObjectiveWorktree(
       );
     throw error;
   }
+  // Under the records lock, as a spike's start reads it: from here to the
+  // archive record no spike starts, in this session or another.
+  let archiving: ReturnType<typeof acquireOwnership> | undefined;
   try {
+    archiving = withRecords(repo, objective.key, () =>
+      acquireOwnership(archiveLock(repo, objective.key)),
+    );
     const git = integrationGit(exec, repo.commonDir);
+    // Before anything is removed: a spike somebody still runs refuses the
+    // archive, the others end here and leave no scratch worktree.
+    await sweepSpikes(exec, repo, objective.key, "refuse");
     if ((await branchTip(exec, repo, objective)) !== inspection.tip)
       throw new Error(
         `${objective.branch} moved since the question; archive again`,
@@ -257,6 +269,7 @@ export async function archiveObjectiveWorktree(
     archiveObjective(repo, objective.key, archive);
     return { archive, ...(wip ? { wip } : {}) };
   } finally {
+    archiving?.release();
     lock.release();
   }
 }

@@ -6,6 +6,7 @@ import {
   durableDirectory,
   type Ownership,
   OwnershipUnavailable,
+  probeOwnership,
   readDurableLines,
 } from "../../core/execution/api.ts";
 import { projectCommands } from "./checks.ts";
@@ -16,6 +17,7 @@ import {
   renderPhases,
   renderReport,
   renderSpec,
+  renderSpike,
 } from "./documents.ts";
 import {
   type AdHocPhase,
@@ -61,6 +63,9 @@ import {
   refreshFollowUps,
   researchSchema,
   restore,
+  type Spike,
+  type SpikeFindings,
+  spikeSchema,
   transitionPhase,
   type Verification,
   validateJournalEvent,
@@ -319,6 +324,8 @@ export interface ObjectiveRecords {
   baseline: BaselineEntry[];
   /** Where the final acceptance stands, as the journal has it. */
   verification: Verification;
+  /** The objective's spikes, oldest first. */
+  spikes: Spike[];
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
@@ -337,6 +344,7 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
       journalEvents(repo, key),
       intentDigest(objective, decisions),
     ),
+    spikes: loadSpikes(repo, key),
   };
 }
 /** The derived state. `merged` (branch in the trunk) is git's to say. */
@@ -377,6 +385,7 @@ export function readableRecords(
     }
   loadResearch(repo, key);
   loadInvestigations(repo, key);
+  loadSpikes(repo, key);
   return records;
 }
 
@@ -531,6 +540,7 @@ export function updateObjective(
     };
     validate(objectiveSchema, next, "objective");
     assertObjective(next);
+    if (content.design) assertEvidence(repo, key, content.design);
     writeJson(file(repo, key, "objective.json"), next);
     journal(repo, key, "updated", {});
     renderDocuments(repo, key);
@@ -558,6 +568,12 @@ export function archiveObjective(
 ): Objective {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
+    // A spike that started since the archive swept them would outlive it.
+    const running = loadSpikes(repo, key).filter((s) => s.state === "running");
+    if (archive && running.length)
+      throw new Error(
+        `${running.map((s) => s.id).join(", ")} still running; archive again`,
+      );
     const { archive: _prior, ...prior } = loadObjective(repo, key);
     const next: Objective = {
       ...prior,
@@ -603,6 +619,7 @@ export function saveDecision(
       "decisions",
     );
     assertDecisions(record.decisions);
+    assertEvidence(repo, key, [decision]);
     writeJson(file(repo, key, "decisions.json"), record);
     journal(repo, key, "decision", { id, state: decision.state });
     renderDocuments(repo, key);
@@ -962,6 +979,242 @@ export function saveResearch(
   writeJson(file(repo, key, "research.json"), record);
   journal(repo, key, "researched", { status: record.status });
   return record;
+}
+/** The objective's spikes, oldest first. */
+export function loadSpikes(repo: Repository, key: string): Spike[] {
+  const directory = file(repo, key, "spikes");
+  if (!fs.existsSync(directory)) return [];
+  return fs
+    .readdirSync(directory)
+    .flatMap((name) => {
+      const match = /^S([1-9][0-9]*)\.json$/.exec(name);
+      return match ? [Number(match[1])] : [];
+    })
+    .sort((a, b) => a - b)
+    .map((n) => {
+      const spike = readJson(path.join(directory, `S${n}.json`), spikeSchema);
+      if (spike.id !== `S${n}`)
+        throw new Error(`spikes/S${n}.json records spike ${spike.id}`);
+      return spike;
+    });
+}
+/** Where a running spike's lock is held, for as long as its session works on it. */
+export function spikeLock(repo: Repository, key: string, id: string): string {
+  return file(repo, key, path.join("spikes", `${id}.owner`));
+}
+/**
+ * Where an archive in progress holds its lock: taken under the records
+ * lock before the objective's spikes are swept, and held until the archive
+ * is recorded, so no spike starts under an archive.
+ */
+export function archiveLock(repo: Repository, key: string): string {
+  return file(repo, key, "archiving");
+}
+/** The name every scratch worktree of spike `id` starts with. */
+export function spikeScratchPrefix(key: string, id: string): string {
+  return `orca-spike-${key}-${id.toLowerCase()}-`;
+}
+function writeSpike(repo: Repository, key: string, spike: Spike): Spike {
+  // Fields left undefined (a worktree dropped) are absent, not undefined.
+  const record = validate(
+    spikeSchema,
+    JSON.parse(JSON.stringify(spike)),
+    "spike",
+  );
+  writeJson(file(repo, key, path.join("spikes", `${record.id}.json`)), record);
+  atomicText(
+    file(repo, key, path.join("spikes", `${record.id}.md`)),
+    renderSpike(record),
+  );
+  return record;
+}
+/**
+ * Opens a spike under the next `S<n>`, running: its question, its timebox
+ * and the commit it works on. A spike's file is never removed, so its id is
+ * never given again. Refused while the objective is archived or being
+ * archived.
+ */
+export function startSpike(
+  repo: Repository,
+  key: string,
+  spike: Pick<Spike, "question" | "minutes" | "commit">,
+  /**
+   * Called with the id before the record is written, under the records
+   * lock: where the caller takes the spike's own lock, so no reader ever
+   * finds a running spike nobody holds, and creates the scratch directory
+   * it returns. Synchronous.
+   */
+  claim: (
+    id: string,
+  ) => Pick<Spike, "worktree" | "worktreeIdentity"> = () => ({}),
+): Spike {
+  return withRecords(repo, key, () => {
+    const { objective } = readableRecords(repo, key);
+    if (objective.archive) throw new Error(`Objective ${key} is archived`);
+    if (probeOwnership(archiveLock(repo, key)).verdict === "held")
+      throw new Error(`Objective ${key} is being archived`);
+    const id = nextId(
+      "S",
+      loadSpikes(repo, key).map((s) => s.id),
+    );
+    const scratch = claim(id);
+    const record = writeSpike(repo, key, {
+      version: VERSION,
+      id,
+      state: "running",
+      question: spike.question,
+      minutes: spike.minutes,
+      commit: spike.commit,
+      worktree: scratch.worktree,
+      worktreeIdentity: scratch.worktreeIdentity,
+      startedAt: new Date().toISOString(),
+      tried: [],
+      learned: [],
+      limits: [],
+    });
+    journal(repo, key, "spike-started", { id });
+    return record;
+  });
+}
+/** How a spike ends: `done` with what it found, or `abandoned` with why. */
+export type SpikeEnd =
+  | ({ state: "done" } & SpikeFindings)
+  | { state: "abandoned"; error: string };
+/**
+ * What became of an ended spike's scratch worktree: verified `removed`;
+ * `kept` for a later sweep to remove; or left with processes of the spike
+ * that could not be ended (`undrained`, with why), which nothing removes
+ * automatically.
+ */
+export type SpikeScratch = "removed" | "kept" | { undrained: string };
+/**
+ * Ends spike `id`, and says what became of its scratch worktree. A spike
+ * that has ended stays as it ended; ending it again only completes what an
+ * interrupted write left out (its document, its journal entry).
+ */
+export function endSpike(
+  repo: Repository,
+  key: string,
+  id: string,
+  end: SpikeEnd,
+  scratch: SpikeScratch = "removed",
+): Spike {
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    if (!prior) throw new Error(`Unknown spike ${id}`);
+    if (prior.state !== "running") {
+      completeSpike(repo, key, prior, journalEvents(repo, key));
+      return prior;
+    }
+    const record = writeSpike(repo, key, {
+      ...prior,
+      ...end,
+      ...(scratch === "removed"
+        ? { worktree: undefined, worktreeIdentity: undefined }
+        : scratch === "kept"
+          ? {}
+          : { undrained: scratch.undrained }),
+      endedAt: new Date().toISOString(),
+    });
+    completeSpike(repo, key, record, journalEvents(repo, key));
+    if (scratch === "removed") clearUndrained(repo, key, id);
+    return record;
+  });
+}
+/** What an ended spike's record implies and an interrupted write may lack. */
+function completeSpike(
+  repo: Repository,
+  key: string,
+  spike: Spike,
+  events: readonly { type: string; data: unknown }[],
+): void {
+  const document = file(repo, key, path.join("spikes", `${spike.id}.md`));
+  if (!fs.existsSync(document)) atomicText(document, renderSpike(spike));
+  if (
+    !events.some(
+      (e) =>
+        e.type === "spike-ended" && (e.data as { id: string }).id === spike.id,
+    )
+  )
+    journal(repo, key, "spike-ended", {
+      id: spike.id,
+      state: spike.state,
+      ...(spike.verdict ? { verdict: spike.verdict } : {}),
+    });
+}
+/**
+ * Completes every ended spike whose end an interrupted write left partial:
+ * its document, its journal entry. What a sweep starts with.
+ */
+export function reconcileSpikes(repo: Repository, key: string): void {
+  withRecords(repo, key, () => {
+    const events = journalEvents(repo, key);
+    for (const spike of loadSpikes(repo, key))
+      if (spike.state !== "running") completeSpike(repo, key, spike, events);
+  });
+}
+const undrainedFile = (repo: Repository, key: string, id: string) =>
+  file(repo, key, path.join("spikes", `${id}.undrained`));
+/**
+ * Marks spike `id`'s scratch worktree unsafe to remove, with why: processes
+ * of the spike may still run in it. A file of its own, written before
+ * anything else is tried, so the mark holds even when the records cannot be
+ * written; it stays until the worktree is seen gone.
+ */
+export function markUndrained(
+  repo: Repository,
+  key: string,
+  id: string,
+  reason: string,
+): void {
+  atomicText(undrainedFile(repo, key, id), reason);
+}
+/** Why spike `id`'s scratch worktree is unsafe to remove, when it is. */
+export function undrainedReason(
+  repo: Repository,
+  key: string,
+  spike: Pick<Spike, "id" | "undrained">,
+): string | undefined {
+  try {
+    return fs.readFileSync(undrainedFile(repo, key, spike.id), "utf8");
+  } catch {
+    return spike.undrained;
+  }
+}
+function clearUndrained(repo: Repository, key: string, id: string): void {
+  fs.rmSync(undrainedFile(repo, key, id), { force: true });
+}
+/** Drops an ended spike's scratch worktree from its record: it is gone. */
+export function forgetSpikeWorktree(
+  repo: Repository,
+  key: string,
+  id: string,
+): void {
+  withRecords(repo, key, () => {
+    const prior = loadSpikes(repo, key).find((s) => s.id === id);
+    clearUndrained(repo, key, id);
+    if (prior?.worktree === undefined || prior.state === "running") return;
+    writeSpike(repo, key, {
+      ...prior,
+      worktree: undefined,
+      worktreeIdentity: undefined,
+      undrained: undefined,
+    });
+  });
+}
+/** Refuses evidence that names a spike the objective does not have. */
+function assertEvidence(
+  repo: Repository,
+  key: string,
+  entries: readonly { id: string; evidence?: string[] }[],
+): void {
+  if (!entries.some((e) => e.evidence?.length)) return;
+  const spikes = new Set(loadSpikes(repo, key).map((s) => s.id));
+  for (const entry of entries)
+    for (const id of entry.evidence ?? [])
+      if (!spikes.has(id))
+        throw new Error(`${entry.id} cites unknown spike ${id} as evidence`);
 }
 /** The discussion's investigations, oldest first. */
 export function loadInvestigations(
