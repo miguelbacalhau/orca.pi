@@ -65,7 +65,7 @@ export function objectiveBrief(objective: Objective): Brief {
     updatedAt: objective.updatedAt,
     content: {
       title: objective.title,
-      outcome: objective.outcome || objective.title,
+      outcome: objective.outcome,
       requirements: objective.requirements.map((r) => ({ ...r })),
       nonGoals: [...objective.nonGoals],
       direction: objective.design.map(designEntry),
@@ -94,7 +94,7 @@ export function objectiveSpec(
     .map((phase) => phaseItem(phase, checks, objective.design));
   const finalIds = plan.finalAcceptance.map((c) => c.id);
   return {
-    outcome: objective.outcome || objective.title,
+    outcome: objective.outcome,
     inputs: [],
     outputs: [],
     requirements: objective.requirements.map((requirement) => {

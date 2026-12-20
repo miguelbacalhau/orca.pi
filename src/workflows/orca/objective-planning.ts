@@ -18,6 +18,8 @@ import {
   type Objective,
   type Proposal,
   planDraftSchema,
+  staleDesign,
+  staleDesignLine,
 } from "./objective.ts";
 import {
   type Snapshot,
@@ -36,6 +38,7 @@ import {
   readableRecords,
   saveProposal,
   saveReview,
+  withRecords,
 } from "./objective-store.ts";
 import {
   attempted,
@@ -92,7 +95,7 @@ export const blocking = (finding: Pick<Finding, "severity">): boolean =>
  * an archived objective, an active phase (an executor runs it, or it was
  * interrupted: one executor at a time), an open decision other than one a
  * blocked phase waits on (that phase stays blocked through replanning), or
- * no requirements yet.
+ * no outcome or no requirements yet.
  */
 export function planningRefusal(
   records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
@@ -110,6 +113,8 @@ export function planningRefusal(
   const open = decisions.filter((d) => d.state === "open" && !held.has(d.id));
   if (open.length)
     return `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before planning`;
+  if (!objective.outcome.trim())
+    return "The objective has no outcome yet: write it before planning";
   if (!objective.requirements.length)
     return "The objective has no requirements yet: write them before planning";
   return undefined;
@@ -313,35 +318,47 @@ export async function planObjective(
         findings,
         revision,
       };
-    const current = loadRecords(repo, key);
     const tip = await integrationGit(exec, repo.commonDir).resolve(
       `refs/heads/${objective.branch}`,
     );
-    if (
-      identity !==
-        digest({
-          commit: tip,
-          objective: current.objective,
-          decisions: current.decisions,
-          previous: current.plan,
-          checks: readChecks(repo.root),
-        }) ||
-      current.proposal !== proposal.number
-    )
-      throw new Error(
-        "The tip or objective changed during approval. Review /obj plan again.",
-      );
-    const plan = installPlan(repo, key, proposal.number, { residue });
-    const approval =
-      approved === "build"
-        ? digest({ tip, plan, objective, decisions, checks: frozenChecks })
-        : undefined;
-    if (approval)
-      journal(repo, key, "build-approved", {
-        proposal: proposal.number,
-        identity: approval,
-        tip,
-      });
+    // Under the records lock from this read to the installation: the plan
+    // is installed, and its design digests taken, from the objective and
+    // decisions that were approved, or not at all.
+    const { plan, approval } = withRecords(repo, key, () => {
+      // An executor that started since reads the plan it finds: none is
+      // installed under one.
+      if (lockPresent(executorLock(repo, key)))
+        throw new Error(
+          "An executor (loop) started during approval. Plan again once it has stopped.",
+        );
+      const current = loadRecords(repo, key);
+      if (
+        identity !==
+          digest({
+            commit: tip,
+            objective: current.objective,
+            decisions: current.decisions,
+            previous: current.plan,
+            checks: readChecks(repo.root),
+          }) ||
+        current.proposal !== proposal.number
+      )
+        throw new Error(
+          "The tip or objective changed during approval. Review /obj plan again.",
+        );
+      const plan = installPlan(repo, key, proposal.number, { residue });
+      const approval =
+        approved === "build"
+          ? digest({ tip, plan, objective, decisions, checks: frozenChecks })
+          : undefined;
+      if (approval)
+        journal(repo, key, "build-approved", {
+          proposal: proposal.number,
+          identity: approval,
+          tip,
+        });
+      return { plan, approval };
+    });
     return {
       status: "installed",
       ...(approval ? { approval } : {}),
@@ -367,6 +384,8 @@ async function draftAndReview(
   feedback?: string,
 ): Promise<Drafted> {
   const { objective, decisions, previous } = context;
+  // The digests are the store's bookkeeping, not part of what is planned.
+  const { designDigests: _digests, ...shown } = previous ?? {};
   const subject = {
     objective: {
       title: objective.title,
@@ -378,7 +397,15 @@ async function draftAndReview(
     },
     // A ruling on a failed final acceptance is no direction for a plan.
     decisions: decisions.filter((d) => !isVerifyRuling(d)),
-    installed: previous ?? null,
+    installed: previous ? shown : null,
+    // Pending phases planned for design points that read otherwise now.
+    ...(previous && staleDesign(previous, objective.design).length
+      ? {
+          changedDesign: staleDesign(previous, objective.design).map(
+            staleDesignLine,
+          ),
+        }
+      : {}),
     ...(snapshot.provisioning ? { provisioning: snapshot.provisioning } : {}),
   };
   const draft = (feedback: Record<string, unknown>) =>

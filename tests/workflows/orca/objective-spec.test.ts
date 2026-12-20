@@ -130,8 +130,8 @@ describe("objective spec", () => {
     });
     expect(brief.content).not.toHaveProperty("doubtRule");
     expect(brief.content).not.toHaveProperty("checkpoint");
-    expect(objectiveBrief(objective({ outcome: "" })).content.outcome).toBe(
-      "Two files",
-    );
+    // Nothing stands in for an outcome: the title is no part of what
+    // verification judges, and no loop starts without one.
+    expect(objectiveBrief(objective({ outcome: "" })).content.outcome).toBe("");
   });
 });

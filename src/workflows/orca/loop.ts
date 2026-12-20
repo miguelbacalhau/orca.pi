@@ -54,18 +54,21 @@ import {
   addPhase,
   type BaselineEntry,
   type Decision,
+  type DesignPoint,
   degrade,
   type Executor,
   type InstalledPlan,
+  intentDigest,
   isVerifyRuling,
   nextPhaseId,
   type Phase,
   type ReportPhase,
   recordPhase,
+  staleDesign,
+  staleDesignLine,
   transitionPhase,
   VERIFY_RULED,
   verdict,
-  verificationOf,
 } from "./objective.ts";
 import {
   objectiveBrief,
@@ -92,6 +95,7 @@ import {
   saveReport,
   settleFinalAcceptance,
   updatePhase,
+  withRecords,
 } from "./objective-store.ts";
 import {
   type ReviewPolicy,
@@ -280,16 +284,27 @@ export function blockedStop(
   }`;
 }
 
+const APPROVAL_CHANGED =
+  "The objective changed after the build was approved, so nothing was built. Check /obj status, then /obj plan or /obj loop";
+const RETRY_CHANGED =
+  "The blocked phase contract changed or cannot be proven. Use /obj plan before retrying.";
+const NO_OUTCOME =
+  "The objective has no outcome: write it in the discussion before building";
 /**
- * Every phase done and no final acceptance settled since the last phase
- * changed: one that failed and was stopped, discussed, or sent to a fix
- * phase settles nothing, so it runs again.
+ * Why the next phase does not start, or undefined: it is pending and a
+ * design point it cites changed or was removed since it was planned. It was
+ * written, reviewed and approved for the design as it read then; replanning
+ * rewrites it for the spec as it is.
  */
-export function needsFinalAcceptance(
+export function staleStop(
   plan: InstalledPlan,
-  history: readonly { type: string; data: unknown }[],
-): boolean {
-  return verificationOf(plan, history).pending;
+  design: readonly DesignPoint[],
+): string | undefined {
+  const next = nextPhase(plan);
+  const stale = staleDesign(plan, design).find((s) => s.phase === next?.id);
+  return stale
+    ? `${staleDesignLine(stale)}: the phase was planned for the design as it read then, so it does not start. /obj plan replans it`
+    : undefined;
 }
 
 /**
@@ -297,7 +312,8 @@ export function needsFinalAcceptance(
  * objective, no installed plan, a phase another executor holds, an open
  * decision no blocked phase waits on, a blocked phase (see `blockedStop`;
  * only a phase the loop left active still resumes past it, and no ad-hoc
- * phase is added), an `until` that names no phase still to build, or
+ * phase is added), a next phase whose design changed since it was planned
+ * (`staleStop`), an `until` that names no phase still to build, or
  * nothing to run. `adHoc`: an ad-hoc phase is about to be added, so there
  * is something to run.
  */
@@ -309,6 +325,8 @@ export function loopRefusal(
   if (objective.archive) return `Objective ${objective.title} is archived`;
   if (!plan)
     return "No plan is installed: plan the objective first with /obj plan";
+  // Every stage is held to the outcome; nothing stands in for one.
+  if (!objective.outcome.trim()) return NO_OUTCOME;
   const blockedOn = new Set(
     plan.phases.flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
@@ -328,6 +346,10 @@ export function loopRefusal(
   const stop = blockedStop(plan, decisions);
   if (stop && (options.adHoc || nextPhase(plan)?.state !== "active"))
     return stop;
+  // An ad-hoc phase goes first, planned now; the stale one stops the loop
+  // when its turn comes.
+  const stale = options.adHoc ? undefined : staleStop(plan, objective.design);
+  if (stale) return stale;
   if (options.until !== undefined) {
     const target = plan.phases.find((p) => p.id === options.until);
     if (!target) return `No phase ${options.until} in the plan`;
@@ -357,7 +379,7 @@ export function adHocRefusal(
   let next: InstalledPlan;
   let id: string;
   try {
-    const added = addPhase(current, fields, source);
+    const added = addPhase(current, fields, source, records.objective.design);
     next = added.plan;
     id = added.phase.id;
   } catch (error) {
@@ -368,6 +390,7 @@ export function adHocRefusal(
     proposal: _p,
     installedAt: _i,
     sequence: _s,
+    designDigests: _d,
     ...draft
   } = next;
   const verdict = validatePlan(draft, {
@@ -904,6 +927,7 @@ function createAttempt(
   directory: string,
   options: RunOptions,
   baseCommit: string,
+  contract: Contract,
 ): Manifest {
   const { objective } = records;
   const brief = objectiveBrief(objective);
@@ -927,10 +951,13 @@ function createAttempt(
     } satisfies Manifest,
     "loop manifest",
   );
-  // The generation is durable before the manifest it speaks for: an attempt
-  // interrupted before its first step wrote the rest of the contract is
-  // still read as this build's.
-  writeJson(path.join(directory, "contract.json"), { generation: GENERATION });
+  // The contract is durable before the manifest it speaks for, and both are
+  // of the one `records`: no attempt runs a brief of one spec under the
+  // contract of another, and none exists without what it was started for.
+  writeJson(path.join(directory, "contract.json"), {
+    generation: GENERATION,
+    ...contract,
+  });
   writeJson(path.join(directory, "manifest.json"), manifest);
   return manifest;
 }
@@ -1077,12 +1104,8 @@ function phaseWorkflow(run: PhaseRun) {
       const parent = manifest.baseCommit;
       // The contract this attempt started with: a resume replays its steps
       // against exactly the inputs they were journaled with.
-      const { spec, item } = attemptContract(
-        records,
-        phase,
-        run.checks,
-        manifest,
-      );
+      const { spec, item } = attemptContract(manifest.directory);
+      if (!item) throw new Error(`${id}'s attempt froze no item`);
       const proven = (command: Command, result: CheckResult) =>
         runtime.matchesBase(
           repo,
@@ -1459,51 +1482,50 @@ function phaseWorkflow(run: PhaseRun) {
  * and final acceptance judges every design point beside the requirements.
  * A generation 3 attempt froze an item without them, and a verification
  * that covered requirements alone.
+ * 5: a final acceptance freezes the digest of the intent beside its spec,
+ * and settles that intent alone. A generation 4 one froze none, so nothing
+ * says which intent its spec is of.
  */
-const GENERATION = 4;
+const GENERATION = 5;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
  * 0. `2d7f11c` is the last commit that writes and reads generation 1,
- * `19a1c33` the last for generation 2, and `29488dc` the last for
- * generation 3.
+ * `19a1c33` the last for generation 2, `29488dc` the last for generation 3,
+ * and `e218a76` the last for generation 4.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
   1: "2d7f11c",
   2: "19a1c33",
   3: "29488dc",
+  4: "e218a76",
 };
-// `spec` and `item` are absent until the attempt's first run writes them.
+/**
+ * What an attempt is held to, frozen in `contract.json` when the attempt is
+ * created: a resume replays its steps against exactly these inputs, whatever
+ * the records say since. `item` is a phase's; `intent` a final acceptance's,
+ * the digest of the intent its spec was built from (`intentDigest`), which it
+ * judges and settles alone.
+ */
+interface Contract {
+  spec: Spec;
+  item: ReturnType<typeof phaseItem> | null;
+  intent?: string;
+}
 const contractSchema = Type.Object({
   generation: Type.Integer(),
   spec: Type.Optional(Type.Unknown()),
   item: Type.Optional(Type.Unknown()),
+  intent: Type.Optional(Type.String()),
 });
-/**
- * The spec and item of `phase` as its attempt froze them in `contract.json`,
- * written on the attempt's first run from the records as they stood.
- */
-function attemptContract(
+/** The contract of an attempt on `phase`, from `records` as they stand. */
+function phaseContract(
   records: ObjectiveRecords,
   phase: Phase,
   checks: readonly RepoCheck[],
-  manifest: Manifest,
-): {
-  spec: Spec;
-  item: ReturnType<typeof phaseItem>;
-} {
-  const file = path.join(manifest.directory, "contract.json");
-  const saved = fs.existsSync(file)
-    ? readJson(file, contractSchema)
-    : undefined;
-  if (saved?.spec !== undefined)
-    return {
-      spec: saved.spec as Spec,
-      item: saved.item as ReturnType<typeof phaseItem>,
-    };
-  const contract = {
-    generation: GENERATION,
+): Contract {
+  return {
     spec: objectiveSpec(
       records.objective,
       records.decisions.filter(
@@ -1514,19 +1536,40 @@ function attemptContract(
     ),
     item: phaseItem(phase, checks, records.objective.design),
   };
-  writeJson(file, contract);
-  return contract;
 }
-/** The spec final acceptance judges against, frozen on its first run. */
-function finalSpec(directory: string, build: () => Spec): Spec {
+/**
+ * The contract of a final acceptance, from `records` as they stand. The
+ * rulings on an earlier failed acceptance are no direction for this one:
+ * they are how that one was settled, and the intent leaves them out too.
+ */
+function finalContract(
+  records: ObjectiveRecords,
+  checks: readonly RepoCheck[],
+): Contract {
+  return {
+    spec: verificationSpec(
+      records.objective,
+      records.decisions.filter((d) => !isVerifyRuling(d)),
+      records.plan as InstalledPlan,
+      checks,
+    ),
+    item: null,
+    intent: intentDigest(records.objective, records.decisions),
+  };
+}
+/** The contract the attempt in `directory` froze. */
+function attemptContract(directory: string): Contract {
+  const saved = readJson(path.join(directory, "contract.json"), contractSchema);
+  if (saved.spec === undefined)
+    throw new Error(`The attempt in ${directory} froze no contract`);
+  return saved as Contract;
+}
+/** The intent a final attempt froze its spec from; none where none exists. */
+function finalIntent(directory: string): string | undefined {
   const file = path.join(directory, "contract.json");
-  const saved = fs.existsSync(file)
-    ? readJson(file, contractSchema).spec
+  return fs.existsSync(file)
+    ? readJson(file, contractSchema).intent
     : undefined;
-  if (saved !== undefined) return saved as Spec;
-  const spec = build();
-  writeJson(file, { generation: GENERATION, spec, item: null });
-  return spec;
 }
 /**
  * Whether a decision is a loop ruling: how a stop point was passed, which
@@ -1752,9 +1795,9 @@ const verifyRulingSchema = Type.Object({
     Type.Literal("discuss"),
     Type.Literal("accept"),
     Type.Literal("stop"),
+    /** The intent changed under the acceptance: nothing was asked or recorded. */
+    Type.Literal("obsolete"),
   ]),
-  /** The decision that records it; none for a stop. */
-  decision: Type.Optional(text),
 });
 type VerifyRuling = Static<typeof verifyRulingSchema>;
 /** A decision's `source` when a ruling on final acceptance after `phase` recorded it. */
@@ -1795,19 +1838,23 @@ export function recordVerifyRuling(
   failure: VerifyFailure,
   kind: VerifyRuling["kind"],
 ): Decision | undefined {
-  if (kind === "stop") return undefined;
+  if (kind === "stop" || kind === "obsolete") return undefined;
   const source = verifySource(after);
   const failed = `Final acceptance after ${after} failed: ${failureLine(failure)}`;
+  const state = kind === "discuss" ? "open" : "decided";
+  const question = clip(
+    kind === "discuss" ? `${failed}. How should the objective go on?` : failed,
+  );
   if (kind === "discuss")
     return saveDecision(repo, key, {
-      question: clip(`${failed}. How should the objective go on?`),
-      state: "open",
+      question,
+      state,
       source,
       options: [],
     });
   return saveDecision(repo, key, {
-    question: clip(failed),
-    state: "decided",
+    question,
+    state,
     source,
     options: verifyChoices(failure).map((c) => c.label),
     decision:
@@ -1862,14 +1909,12 @@ function finalWorkflow(run: FinalRun) {
       const cwd = records.objective.worktree;
       await runtime.provision("final", cwd, "reused");
       const commands = finalCommands(manifest.options, plan);
-      const spec = finalSpec(manifest.directory, () =>
-        verificationSpec(
-          records.objective,
-          records.decisions,
-          plan,
-          run.checks,
-        ),
-      );
+      const { spec, intent } = attemptContract(manifest.directory);
+      // Whether the objective still has the intent this attempt judges.
+      const current = () => {
+        const now = loadRecords(repo, key);
+        return intentDigest(now.objective, now.decisions) === intent;
+      };
       const candidate = await runtime.candidate(
         "final/checks",
         cwd,
@@ -1986,6 +2031,10 @@ function finalWorkflow(run: FinalRun) {
         },
         { after: after.id, failure },
         async () => {
+          // A failure of the objective as it was is not put to the user,
+          // and an answer to one is no ruling. The decision that records a
+          // ruling is written when the acceptance is settled.
+          if (!current()) return { kind: "obsolete" as const };
           run.asking(true);
           try {
             const kind = await askVerifyRuling(
@@ -1994,14 +2043,7 @@ function finalWorkflow(run: FinalRun) {
               after,
               failure,
             );
-            const decision = recordVerifyRuling(
-              repo,
-              key,
-              after.id,
-              failure,
-              kind,
-            );
-            return { kind, ...(decision ? { decision: decision.id } : {}) };
+            return current() ? { kind } : { kind: "obsolete" as const };
           } finally {
             run.asking(false);
           }
@@ -2020,8 +2062,17 @@ function finalWorkflow(run: FinalRun) {
  * The directory the final acceptance on `tip` runs under: the latest
  * attempt on it while that one is not concluded (interrupted, or its ruling
  * put off), else a new one, so a stopped acceptance runs all of it again.
+ * An interrupted attempt that froze another contract than `contract`, the
+ * one an attempt created now would freeze, is left behind: its brief and
+ * spec are of another intent, or of a plan whose final checks have changed
+ * since, and its steps would not replay.
  */
-function finalAttempt(repo: Repository, key: string, tip: string): string {
+function finalAttempt(
+  repo: Repository,
+  key: string,
+  tip: string,
+  contract: Contract,
+): string {
   const root = path.join(loopDir(repo, key), "final");
   const prefix = `${tip.slice(0, 12)}-`;
   const attempt = (n: number) => path.join(root, `${prefix}${n}`);
@@ -2035,7 +2086,12 @@ function finalAttempt(repo: Repository, key: string, tip: string): string {
     .sort((a, b) => a - b)
     .at(-1);
   if (last === undefined) return attempt(1);
-  return events(attempt(last)).some((e) => e.type === "final-concluded")
+  const identity = ({ spec, intent }: Partial<Contract>) =>
+    digest({ spec, intent });
+  const file = path.join(attempt(last), "contract.json");
+  const frozen = fs.existsSync(file) ? readJson(file, contractSchema) : {};
+  return events(attempt(last)).some((e) => e.type === "final-concluded") ||
+    identity(frozen as Partial<Contract>) !== identity(contract)
     ? attempt(last + 1)
     : attempt(last);
 }
@@ -2418,10 +2474,36 @@ export class LoopExecutor {
       throw error;
     }
     let adHoc: Phase | undefined;
+    let approvalIdentity: (at: ObjectiveRecords, tip: string) => string = () =>
+      "";
+    /**
+     * The blocked phase this loop retries, until it is reopened: it stays
+     * blocked on disk while its rows are checked, and is proven, reopened,
+     * given its attempt and activated in one locked section when it starts.
+     */
+    let retrying: string | undefined;
+    let proveRetry: (
+      retry: Phase,
+      head: { code: number; stdout: string },
+    ) => void = () => {};
+    /** `plan` with the phase being retried as it will be once reopened. */
+    const reopened = (plan: InstalledPlan, retry: Phase): InstalledPlan => ({
+      ...plan,
+      phases: plan.phases.map((p) => (p.id === retry.id ? retry : p)),
+    });
     try {
       records = loadRecords(repo, key);
       refuse();
       const currentChecks = readChecks(repo.root);
+      /** What a build approval was given for (`planObjective`), as of `at`. */
+      approvalIdentity = (at, tip) =>
+        digest({
+          tip,
+          plan: at.plan,
+          objective: at.objective,
+          decisions: at.decisions,
+          checks: readChecks(repo.root),
+        });
       if (
         currentChecks.state !== "valid" ||
         digest(currentChecks.file.checks) !== digest(checks)
@@ -2434,13 +2516,7 @@ export class LoopExecutor {
         const tip = (
           await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
         ).stdout.trim();
-        const identity = digest({
-          tip,
-          plan: records.plan,
-          objective: records.objective,
-          decisions: records.decisions,
-          checks: currentChecks,
-        });
+        const identity = approvalIdentity(records, tip);
         if (
           options.approval !== identity ||
           !history.some(
@@ -2459,11 +2535,11 @@ export class LoopExecutor {
           );
       }
       const retry = retryable();
-      if (retry && records.plan) {
+      const changed = new Error(RETRY_CHANGED);
+      /** Refuses the retry of `retry` unless its ended attempt's contract is the one a new attempt would freeze from `records`. */
+      proveRetry = (retry, head) => {
+        if (!records.plan) throw changed;
         const directory = latestAttempt(repo, key, retry.id);
-        const changed = new Error(
-          "The blocked phase contract changed or cannot be proven. Use /obj plan before retrying.",
-        );
         if (!directory) throw changed;
         // A blocked attempt has ended. Compare its scope without replaying any old step.
         const old = JSON.parse(
@@ -2472,7 +2548,6 @@ export class LoopExecutor {
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
         const prior = readAttempt(directory);
-        const head = await pi.exec("git", ["rev-parse", "HEAD"], { cwd });
         const expected = objectiveSpec(
           records.objective,
           [],
@@ -2507,7 +2582,11 @@ export class LoopExecutor {
           digest(prior.options.finalChecks) !== digest(runOptions.finalChecks)
         )
           throw changed;
-      }
+      };
+      const retryHead = retry
+        ? await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
+        : undefined;
+      if (retry && retryHead) proveRetry(retry, retryHead);
       const active = records.plan?.phases.find((p) => p.state === "active");
       // `finalPending`, not the record alone: a verification asked for
       // outright resumes its interrupted attempt too.
@@ -2520,6 +2599,7 @@ export class LoopExecutor {
               (
                 await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
               ).stdout.trim(),
+              finalContract(records, checks),
             )
           : undefined;
       // An attempt to resume runs on the rows it saved, whatever the
@@ -2528,12 +2608,10 @@ export class LoopExecutor {
         prior && readManifest(prior, active ? PHASE_ROWS : FINAL_ROWS);
       if (pinned) await preflight(ctx, { options: pinned.options });
       else await freshOptions(needed);
-      if (retry?.retryDecision) {
-        updatePhase(repo, key, retry.id, {
-          state: "pending",
-          retryDecision: retry.retryDecision,
-        });
-        records = loadRecords(repo, key);
+      if (retry?.retryDecision && records.plan) {
+        // Not reopened yet: what follows reads the plan as it will be.
+        retrying = retry.id;
+        records = { ...records, plan: reopened(records.plan, retry) };
       }
       const next = records.plan ? nextPhase(records.plan) : undefined;
       if (
@@ -2550,14 +2628,18 @@ export class LoopExecutor {
           throw new Error(
             "The objective worktree has uncommitted changes; commit or discard them before the ad-hoc phase starts",
           );
-        // Validated again on what the records hold now: the spec may have
-        // changed while the lock and the models were checked.
-        records = loadRecords(repo, key);
-        const refusal = adHocRefusal(records, options.adHoc, new Set());
-        if (refusal)
-          throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
-        adHoc = addAdHocPhase(repo, key, options.adHoc);
-        records = loadRecords(repo, key);
+        // Validated again on what the records hold now, under their lock:
+        // the spec may have changed while the models were checked.
+        const fields = options.adHoc;
+        adHoc = withRecords(repo, key, () => {
+          records = loadRecords(repo, key);
+          const refusal = adHocRefusal(records, fields, new Set());
+          if (refusal)
+            throw new Error(`The ad-hoc phase does not validate:\n${refusal}`);
+          const added = addAdHocPhase(repo, key, fields);
+          records = loadRecords(repo, key);
+          return added;
+        });
       }
     } catch (error) {
       lock.release();
@@ -2622,6 +2704,7 @@ export class LoopExecutor {
     indicator.unref?.();
     const agent = this.deps.agent ?? stageRunner(ctx);
     const done: string[] = [];
+    let approvalUsed = false;
 
     /**
      * Runs final acceptance on the committed tip and settles what it finds:
@@ -2629,11 +2712,8 @@ export class LoopExecutor {
      * become a fix phase (`added`) for this loop to run before it verifies
      * again; anything else records nothing, so the next loop runs it again.
      */
-    const finalAcceptance = async (): Promise<{
-      reason: string;
-      level?: NoticeLevel;
-      added?: Phase;
-    }> => {
+    type FinalOutcome = { reason: string; level?: NoticeLevel; added?: Phase };
+    const finalAcceptance = async (): Promise<FinalOutcome> => {
       current = undefined;
       const changed = await changes(pi, cwd);
       if (changed.length)
@@ -2641,14 +2721,45 @@ export class LoopExecutor {
           reason: `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj loop runs it`,
           level: "warning",
         };
-      const latest = loadRecords(repo, key);
-      const plan = latest.plan as InstalledPlan;
       const tip = (
         await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
       ).stdout.trim();
-      const after = lastDone(plan, journalEvents(repo, key));
-      const directory = finalAttempt(repo, key, tip);
-      let manifest = readManifest(directory, FINAL_ROWS);
+      // The attempt is chosen, and a new one created with its brief, spec
+      // and intent, from one read of the records under their lock: read
+      // again once the rows of a new one have been checked.
+      type Chosen =
+        | { stop: string }
+        | {
+            latest: ObjectiveRecords;
+            directory: string;
+            manifest: Manifest | undefined;
+          };
+      const choose = (fresh?: RunOptions) =>
+        withRecords(repo, key, (): Chosen => {
+          const latest = loadRecords(repo, key);
+          if (!latest.objective.outcome.trim()) return { stop: NO_OUTCOME };
+          // A build approved with nothing left to build starts here: the
+          // approval is for the objective it was given for.
+          if (
+            options.approval &&
+            !approvalUsed &&
+            approvalIdentity(latest, tip) !== options.approval
+          )
+            return { stop: APPROVAL_CHANGED };
+          const contract = finalContract(latest, checks);
+          const directory = finalAttempt(repo, key, tip, contract);
+          const manifest =
+            readManifest(directory, FINAL_ROWS) ??
+            (fresh &&
+              createAttempt(latest, repo, directory, fresh, tip, contract));
+          // Used once an attempt runs under it: what the loop adds to the
+          // plan after that (a fix phase) is its own.
+          if (manifest) approvalUsed = true;
+          return { latest, directory, manifest };
+        });
+      let chosen = choose();
+      if ("stop" in chosen) return { reason: chosen.stop, level: "warning" };
+      let { latest, directory, manifest } = chosen;
       if (!manifest) {
         let fresh: RunOptions;
         try {
@@ -2666,8 +2777,13 @@ export class LoopExecutor {
             reason:
               "Stopped before final acceptance; the next /obj loop runs it",
           };
-        manifest = createAttempt(latest, repo, directory, fresh, tip);
+        chosen = choose(fresh);
+        if ("stop" in chosen) return { reason: chosen.stop, level: "warning" };
+        ({ latest, directory, manifest } = chosen);
       }
+      if (!manifest) throw new Error("No final attempt to run");
+      const plan = latest.plan as InstalledPlan;
+      const after = lastDone(plan, journalEvents(repo, key));
       handle = runAttempt(
         pi,
         ctx,
@@ -2711,107 +2827,143 @@ export class LoopExecutor {
       // Concluded last: an attempt interrupted before this is settled again.
       const conclude = (outcome: string) =>
         event(directory, "final-concluded", { outcome });
-      const { checks: results, assessment, ruling } = result.value;
-      for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
+      // Settled under the records lock, on one read: what was judged is the
+      // intent the attempt froze, and whatever is recorded for it (the
+      // ruling's decision, the settlement, a fix phase) is recorded while
+      // that is still the objective's intent, or not at all.
+      return withRecords(repo, key, (): FinalOutcome => {
+        const judged = loadRecords(repo, key);
+        const intent = finalIntent(directory);
         if (
-          !latest.verification.outputs?.some(
-            (o) => o.directory === output.directory,
-          )
-        )
-          journal(repo, key, "check-output", { commit: tip, ...output });
-      }
-      const failure = verifyFailure(
-        results,
-        assessment,
-        new Map(result.value.waived.map((id) => [id, "proven"])),
-        latest.objective.requirements,
-        latest.objective.design,
-      );
-      const why = failureLine(failure);
-      const passed = (reason: string) => {
-        settleFinalAcceptance(repo, key, tip, true);
-        // Passing restores a deliverable lowered only by what it re-checks.
-        const state = restoreDeliverable(repo, key, tip).deliverable.state;
-        conclude("passed");
-        return {
-          reason,
-          ...(state === "unverified" ? { level: "warning" as const } : {}),
-        };
-      };
-      if (!why)
-        return passed("Every phase is done and final acceptance passed");
-      recordFinalFailure(repo, key, tip, clip(why), directory);
-      const kind = ruling?.kind ?? "fix";
-      if (kind === "fix") {
-        const fields = fixPhase(
-          plan,
-          after.id,
-          results.filter((c) => failure.regressions.includes(c.id)),
-          finalCommands(manifest.options, plan),
-          latest.objective.design,
-          fixGuidance(assessment.blockers),
-        );
-        const refusal = adHocRefusal(
-          loadRecords(repo, key),
-          fields,
-          new Set(),
-          "verify",
-        );
-        if (refusal) {
-          conclude("refused");
+          result.value.ruling?.kind === "obsolete" ||
+          intent === undefined ||
+          intent !== intentDigest(judged.objective, judged.decisions)
+        ) {
+          conclude("obsolete");
           return {
-            reason: `Final acceptance failed: ${why}. Its fix phase does not validate, and nothing is recorded:\n${refusal}`,
+            reason:
+              "The spec or a decision changed during final acceptance, so its result is of the objective as it was. Nothing is recorded; the next /obj loop runs it again",
             level: "warning",
           };
         }
-        const added = addAdHocPhase(repo, key, fields, "verify");
-        conclude("fix");
+        const { checks: results, assessment, ruling } = result.value;
+        for (const output of checkOutputs(directory, objectiveDir(repo, key))) {
+          if (
+            !latest.verification.outputs?.some(
+              (o) => o.directory === output.directory,
+            )
+          )
+            journal(repo, key, "check-output", { commit: tip, ...output });
+        }
+        const failure = verifyFailure(
+          results,
+          assessment,
+          new Map(result.value.waived.map((id) => [id, "proven"])),
+          judged.objective.requirements,
+          judged.objective.design,
+        );
+        const why = failureLine(failure);
+        const passed = (reason: string) => {
+          settleFinalAcceptance(repo, key, tip, true, intent);
+          // Passing restores a deliverable lowered only by what it re-checks.
+          const state = restoreDeliverable(repo, key, tip).deliverable.state;
+          conclude("passed");
+          return {
+            reason,
+            ...(state === "unverified" ? { level: "warning" as const } : {}),
+          };
+        };
+        if (!why)
+          return passed("Every phase is done and final acceptance passed");
+        recordFinalFailure(repo, key, tip, clip(why), directory);
+        const kind = ruling?.kind ?? "fix";
+        // The ruling becomes a decision here, not when it was given: the
+        // intent it rules on was just checked.
+        // Once per attempt, which says so in its own journal: a settlement
+        // interrupted after it finds that decision, and no other attempt's.
+        const ruled = (
+          events(directory).findLast((e) => e.type === "final-ruling")?.data as
+            | { decision: string }
+            | undefined
+        )?.decision;
+        const decision = ruled
+          ? loadDecisions(repo, key).find((d) => d.id === ruled)
+          : ruling
+            ? recordVerifyRuling(repo, key, after.id, failure, ruling.kind)
+            : undefined;
+        if (decision && !ruled)
+          event(directory, "final-ruling", { decision: decision.id });
+        if (kind === "fix") {
+          const fields = fixPhase(
+            plan,
+            after.id,
+            results.filter((c) => failure.regressions.includes(c.id)),
+            finalCommands(manifest.options, plan),
+            judged.objective.design,
+            fixGuidance(assessment.blockers),
+          );
+          const refusal = adHocRefusal(
+            loadRecords(repo, key),
+            fields,
+            new Set(),
+            "verify",
+          );
+          if (refusal) {
+            conclude("refused");
+            return {
+              reason: `Final acceptance failed: ${why}. Its fix phase does not validate, and nothing is recorded:\n${refusal}`,
+              level: "warning",
+            };
+          }
+          const added = addAdHocPhase(repo, key, fields, "verify");
+          conclude("fix");
+          objNotice(
+            pi,
+            `Final acceptance failed · ${objective.branch}\n${why}\nFix phase ${added.id} added: ${added.title}`,
+            "warning",
+          );
+          return {
+            added,
+            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj loop runs it, then final acceptance again`,
+            level: "warning",
+          };
+        }
+        if (kind === "discuss") {
+          conclude("discuss");
+          return {
+            reason: `Final acceptance failed: ${why}. ${decision?.id} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
+            level: "warning",
+          };
+        }
+        if (kind === "stop") {
+          conclude("stopped");
+          return {
+            reason: `Final acceptance failed: ${why}. The next /obj loop runs it again`,
+            level: "warning",
+          };
+        }
+        const report = loadReport(repo, key);
+        saveReport(repo, key, {
+          ...report,
+          deliverable: degrade(report.deliverable, {
+            state: "unverified",
+            phase: after.id,
+            commit: tip,
+            why: `final acceptance failed: ${why}`,
+            // Explicit acceptance of a defect survives an unrelated later pass.
+          }),
+        });
+        settleFinalAcceptance(repo, key, tip, false, intent);
+        conclude("accepted");
         objNotice(
           pi,
-          `Final acceptance failed · ${objective.branch}\n${why}\nFix phase ${added.id} added: ${added.title}`,
+          `Final acceptance failed · ${objective.branch}\n${why}\nAccepted as it is: the deliverable is unverified`,
           "warning",
         );
         return {
-          added,
-          reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj loop runs it, then final acceptance again`,
-          level: "warning",
+          reason: `Every phase is done; final acceptance failed and was accepted as it is: ${why}`,
         };
-      }
-      if (kind === "discuss") {
-        conclude("discuss");
-        return {
-          reason: `Final acceptance failed: ${why}. ${ruling?.decision} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
-          level: "warning",
-        };
-      }
-      if (kind === "stop") {
-        conclude("stopped");
-        return {
-          reason: `Final acceptance failed: ${why}. The next /obj loop runs it again`,
-          level: "warning",
-        };
-      }
-      const report = loadReport(repo, key);
-      saveReport(repo, key, {
-        ...report,
-        deliverable: degrade(report.deliverable, {
-          state: "unverified",
-          phase: after.id,
-          commit: tip,
-          why: `final acceptance failed: ${why}`,
-          // Explicit acceptance of a defect survives an unrelated later pass.
-        }),
       });
-      settleFinalAcceptance(repo, key, tip, false);
-      conclude("accepted");
-      objNotice(
-        pi,
-        `Final acceptance failed · ${objective.branch}\n${why}\nAccepted as it is: the deliverable is unverified`,
-        "warning",
-      );
-      return {
-        reason: `Every phase is done; final acceptance failed and was accepted as it is: ${why}`,
-      };
     };
 
     const body = async (): Promise<LoopOutcome> => {
@@ -2824,7 +2976,12 @@ export class LoopExecutor {
             break;
           }
           records = loadRecords(repo, key);
-          const plan = records.plan as InstalledPlan;
+          const retry = retrying ? retryable() : undefined;
+          if (retry?.id !== retrying) retrying = undefined;
+          const plan =
+            retry && retrying
+              ? reopened(records.plan as InstalledPlan, retry)
+              : (records.plan as InstalledPlan);
           const phase = nextPhase(plan);
           if (!phase) {
             if (!finalPending()) {
@@ -2840,6 +2997,12 @@ export class LoopExecutor {
             }
             reason = final.reason;
             level = final.level ?? "info";
+            break;
+          }
+          const stale = staleStop(plan, records.objective.design);
+          if (stale) {
+            reason = stale;
+            level = "warning";
             break;
           }
           current = phase.id;
@@ -2866,16 +3029,14 @@ export class LoopExecutor {
               break;
             }
           }
-          if (phase.state === "pending") {
-            if (phase.executor?.kind !== "loop" && (await dirty(pi, cwd))) {
-              reason = `The objective worktree has uncommitted changes; ${phase.id} did not start`;
-              level = "warning";
-              break;
-            }
-            updatePhase(repo, key, phase.id, {
-              state: "active",
-              executor: LOOP,
-            });
+          if (
+            phase.state === "pending" &&
+            phase.executor?.kind !== "loop" &&
+            (await dirty(pi, cwd))
+          ) {
+            reason = `The objective worktree has uncommitted changes; ${phase.id} did not start`;
+            level = "warning";
+            break;
           }
           const head = (
             await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
@@ -2883,22 +3044,93 @@ export class LoopExecutor {
           // The last await before the launch: a stop from here on finds a
           // workflow to kill.
           if (stopping) {
-            reason = `Stopped; ${phase.id} stays active and the next /obj loop resumes it`;
+            reason =
+              phase.state === "pending"
+                ? `Stopped before ${phase.id} started`
+                : `Stopped; ${phase.id} stays active and the next /obj loop resumes it`;
             break;
           }
-          const manifest =
-            saved ??
-            createAttempt(
-              records,
-              repo,
-              path.join(
-                loopDir(repo, key),
-                phase.id,
-                String((attemptsOf(repo, key, phase.id).at(-1) ?? 0) + 1),
-              ),
-              fresh as RunOptions,
-              head,
-            );
+          // Under the records lock from this read to the activation: the
+          // phase starts on the records as they are now, not as they were
+          // before its rows and the worktree were checked, and no session
+          // edits them in between. Its attempt, with the contract it is held
+          // to, exists before the phase is active, so a resume finds that
+          // attempt and no older one.
+          type Begun = { manifest: Manifest } | { stop: string } | "again";
+          const begun: Begun = saved
+            ? { manifest: saved }
+            : withRecords(repo, key, (): Begun => {
+                records = loadRecords(repo, key);
+                if (retrying === phase.id) {
+                  // Proven on these records, then reopened: nothing stands
+                  // between the proof and the contract it speaks for.
+                  const again = retryable();
+                  try {
+                    if (again?.id !== phase.id || !again.retryDecision)
+                      throw new Error(RETRY_CHANGED);
+                    proveRetry(again, { code: 0, stdout: head });
+                  } catch (error) {
+                    return { stop: errorMessage(error) };
+                  }
+                  updatePhase(repo, key, again.id, {
+                    state: "pending",
+                    retryDecision: again.retryDecision,
+                  });
+                  retrying = undefined;
+                  records = loadRecords(repo, key);
+                }
+                const now = records.plan?.phases.find((p) => p.id === phase.id);
+                // Still the phase to build, on the plan as it is now.
+                if (
+                  !records.plan ||
+                  !now ||
+                  now.state !== phase.state ||
+                  nextPhase(records.plan)?.id !== phase.id
+                )
+                  return "again";
+                if (!records.objective.outcome.trim())
+                  return { stop: NO_OUTCOME };
+                // A build approval is for the objective it was given for,
+                // up to the contract its first phase freezes.
+                if (
+                  options.approval &&
+                  !done.length &&
+                  !approvalUsed &&
+                  approvalIdentity(records, head) !== options.approval
+                )
+                  return { stop: APPROVAL_CHANGED };
+                approvalUsed = true;
+                const changed = staleStop(
+                  records.plan,
+                  records.objective.design,
+                );
+                if (changed) return { stop: changed };
+                const manifest = createAttempt(
+                  records,
+                  repo,
+                  path.join(
+                    loopDir(repo, key),
+                    phase.id,
+                    String((attemptsOf(repo, key, phase.id).at(-1) ?? 0) + 1),
+                  ),
+                  fresh as RunOptions,
+                  head,
+                  phaseContract(records, now, checks),
+                );
+                if (now.state === "pending")
+                  updatePhase(repo, key, phase.id, {
+                    state: "active",
+                    executor: LOOP,
+                  });
+                return { manifest };
+              });
+          if (begun === "again") continue;
+          if ("stop" in begun) {
+            reason = begun.stop;
+            level = "warning";
+            break;
+          }
+          const manifest = begun.manifest;
           handle = runAttempt(
             pi,
             ctx,

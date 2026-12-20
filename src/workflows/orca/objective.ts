@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type Static, type TSchema, Type } from "typebox";
 import {
   assertVersion,
@@ -222,7 +223,10 @@ export type PlanDraft = Static<typeof planDraftSchema>;
 /**
  * `plan.json`: the installed plan. `proposal` names the proposal it was
  * installed from; `sequence` is the highest phase number ever given, so a
- * dropped phase's id is never given again.
+ * dropped phase's id is never given again. `designDigests` holds, for every
+ * phase, a digest of each design point it cites as the point read when the
+ * phase was last planned (installed, or added ad hoc): what `staleDesign`
+ * compares the spec against.
  */
 export const installedPlanSchema = Type.Object(
   {
@@ -230,11 +234,69 @@ export const installedPlanSchema = Type.Object(
     proposal: Type.Integer({ minimum: 1 }),
     installedAt: text,
     sequence: Type.Integer({ minimum: 1 }),
+    designDigests: Type.Record(Type.String(), Type.Record(Type.String(), text)),
     ...draftProperties,
   },
   { additionalProperties: false },
 );
 export type InstalledPlan = Static<typeof installedPlanSchema>;
+function sha256(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+/**
+ * The digest of each design point `phase` cites, by id, as `design` has it
+ * now: its title and text. A point the spec lacks has none.
+ */
+export function citedDigests(
+  phase: Pick<Phase, "design">,
+  design: readonly DesignPoint[],
+): Record<string, string> {
+  return Object.fromEntries(
+    phase.design.flatMap((id) => {
+      const point = design.find((g) => g.id === id);
+      return point ? [[id, sha256([point.title, point.text])]] : [];
+    }),
+  );
+}
+/** A pending phase whose cited design points no longer read as planned. */
+export interface StaleDesign {
+  phase: string;
+  /** Cited points whose title or text changed since. */
+  changed: string[];
+  /** Cited points the spec no longer has. */
+  removed: string[];
+}
+/**
+ * The pending phases planned against design points that have changed or
+ * been removed since: each was written, reviewed and approved for what the
+ * point said then, so it is replanned before it is built. A done phase is
+ * built and stays; an active one finishes under the contract its attempt
+ * froze, and final acceptance judges both against the spec as it is.
+ */
+export function staleDesign(
+  plan: InstalledPlan,
+  design: readonly DesignPoint[],
+): StaleDesign[] {
+  return plan.phases.flatMap((phase) => {
+    if (phase.state !== "pending") return [];
+    const planned = plan.designDigests[phase.id] ?? {};
+    const now = citedDigests(phase, design);
+    const removed = phase.design.filter((id) => now[id] === undefined);
+    const changed = phase.design.filter(
+      (id) => now[id] !== undefined && now[id] !== planned[id],
+    );
+    return changed.length || removed.length
+      ? [{ phase: phase.id, changed, removed }]
+      : [];
+  });
+}
+/** `G2 changed, G3 removed under P2`. */
+export function staleDesignLine(stale: StaleDesign): string {
+  return `${[
+    ...stale.changed.map((id) => `${id} changed`),
+    ...stale.removed.map((id) => `${id} removed`),
+  ].join(", ")} under ${stale.phase}`;
+}
 /**
  * `plan/proposed-<n>.json`. `basis` is the digest of the plan installed when
  * it was validated (null when none), so installing it over a plan that has
@@ -702,7 +764,7 @@ export const journalPayloads = {
     evidence: text,
   }),
   "final-acceptance": Type.Object(
-    { commit: sha, passed: Type.Boolean() },
+    { commit: sha, passed: Type.Boolean(), intent: text },
     { additionalProperties: false },
   ),
   archived: Type.Object(
@@ -853,7 +915,9 @@ export type AdHocPhase = Pick<
 export function addPhase(
   plan: InstalledPlan,
   fields: AdHocPhase,
-  source: Exclude<Phase["source"], "plan"> = "loop",
+  source: Exclude<Phase["source"], "plan">,
+  /** The spec's design, which the phase's cited points are digested from. */
+  design: readonly DesignPoint[],
 ): { plan: InstalledPlan; phase: Phase } {
   const phase = validate(
     phaseSchema,
@@ -880,7 +944,15 @@ export function addPhase(
   const at = phases.findIndex((p) => p.state === "pending");
   phases.splice(at < 0 ? phases.length : at, 0, phase);
   return {
-    plan: { ...plan, phases, sequence: idNumber(phase.id) },
+    plan: {
+      ...plan,
+      phases,
+      sequence: idNumber(phase.id),
+      designDigests: {
+        ...plan.designDigests,
+        [phase.id]: citedDigests(phase, design),
+      },
+    },
     phase,
   };
 }
@@ -933,7 +1005,12 @@ export function assertInstalledPlan(plan: InstalledPlan): void {
     seen.add(phase.id);
     if (idNumber(phase.id) > plan.sequence)
       throw new Error(`${phase.id} is past the plan's sequence`);
+    if (!plan.designDigests[phase.id])
+      throw new Error(`${phase.id} has no design digests`);
   }
+  for (const id of Object.keys(plan.designDigests))
+    if (!seen.has(id))
+      throw new Error(`Design digests for unknown phase ${id}`);
 }
 
 export type ObjectiveState =
@@ -975,12 +1052,44 @@ export function objectiveState(facts: StateFacts): ObjectiveState {
 }
 
 /**
+ * The digest of what final acceptance judges a delivery against: the
+ * outcome, requirements, non-goals, constraints and design, and each
+ * decided decision's answer. A final acceptance counts for the intent it
+ * judged and no other. Left out: the title and the idea, which no stage is
+ * held to; open and deferred decisions, which bind nothing yet; a decision's
+ * question, options and why, which explain it; and the rulings on a failed
+ * final acceptance, which are how one was settled, not what it judges.
+ */
+export function intentDigest(
+  objective: Objective,
+  decisions: readonly Decision[],
+): string {
+  // Tuples, field by field: how a record's keys happen to be ordered on
+  // disk is no part of the intent.
+  return sha256([
+    objective.outcome,
+    objective.requirements.map((r) => [r.id, r.text]),
+    objective.nonGoals,
+    objective.constraints.map((c) => [c.id, c.text]),
+    objective.design.map((g) => [g.id, g.title, g.text]),
+    decisions
+      .filter((d) => d.state === "decided" && !isVerifyRuling(d))
+      .map((d) => [d.id, d.decision]),
+  ]);
+}
+/**
  * Where the final acceptance stands, read off the journal: `pending` while
  * every phase is done and none was settled since the last phase changed,
  * and the last one settled, if any. Never stored.
  */
 export interface Verification {
   pending: boolean;
+  /**
+   * The last final acceptance settled judged another intent than the
+   * objective has now, so it settles nothing, whether or not every phase
+   * is done: it runs again once they are.
+   */
+  changed?: true;
   outputs?: Array<{ check: string; directory: string }>;
   last?: { commit: string; passed: boolean };
   failure?: { commit: string; failure: string; evidence: string };
@@ -988,6 +1097,8 @@ export interface Verification {
 export function verificationOf(
   plan: InstalledPlan | undefined,
   history: readonly { type: string; data: unknown }[],
+  /** The objective's intent now (`intentDigest`). */
+  intent: string,
 ): Verification {
   const outputs = history
     .filter((e) => e.type === "check-output")
@@ -1001,12 +1112,20 @@ export function verificationOf(
   const last =
     lastFinal < 0
       ? undefined
-      : (history[lastFinal].data as { commit: string; passed: boolean });
+      : (history[lastFinal].data as {
+          commit: string;
+          passed: boolean;
+          intent: string;
+        });
+  const settled = plan?.phases.every((p) => p.state === "done") ?? false;
+  // Whatever is still to build: a pass of another intent is not a pass of
+  // this one.
+  const changed = last !== undefined && last.intent !== intent;
   return {
     ...(outputs.length ? { outputs } : {}),
     pending:
-      (plan?.phases.every((p) => p.state === "done") ?? false) &&
-      (failed || lastFinal < 0 || lastFinal < lastPhase),
+      settled && (failed || lastFinal < 0 || lastFinal < lastPhase || changed),
+    ...(changed ? { changed } : {}),
     ...(failed
       ? {
           failure: history[assessment].data as NonNullable<
@@ -1029,7 +1148,7 @@ export function verificationLine(
     ? `${last.passed ? "passed" : "failed"} on ${last.commit.slice(0, length)}`
     : undefined;
   if (pending)
-    return `pending${was ? ` (last ${was})` : ""}; /obj loop runs it`;
+    return `pending${was ? ` (last ${was}${verification.changed ? "; the spec or a decision changed since" : ""})` : ""}; /obj loop runs it`;
   if (!last) return "not run";
   return last.passed ? (was as string) : `${was}, accepted as it is`;
 }
@@ -1046,6 +1165,8 @@ export function verdict(
   if (verification?.failure)
     return tip && tip !== verification.failure.commit ? "stale" : "failed";
   if (last && tip && last.commit !== tip) return "stale";
+  // A pass, or an accepted failure, of the objective as it was.
+  if (verification?.changed) return "pending";
   if (last && !last.passed && !verification?.pending)
     return "accepted with exceptions";
   if (report.deliverable.state === "unverified")

@@ -2,7 +2,10 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { PullRequestContextProvider } from "../../session/github/api.ts";
+import type {
+  PullRequestAnswer,
+  PullRequestContextProvider,
+} from "../../session/github/api.ts";
 import { renderReport } from "./documents.ts";
 import { type Objective, verdict } from "./objective.ts";
 import {
@@ -11,6 +14,7 @@ import {
   objectiveKeys,
   readableRecords,
   unreadableObjective,
+  withRecords,
 } from "./objective-store.ts";
 import { type Repository, repository } from "./store.ts";
 
@@ -41,10 +45,10 @@ export function orcaPullRequestContext(
     const { key } = found;
     try {
       // Every record, not only the ones the document shows.
-      const records = readableRecords(repo, key);
-      const refusal = pullRequestRefusal(records);
+      const before = readableRecords(repo, key);
+      const refusal = pullRequestRefusal(before);
       if (refusal) return { refusal };
-      const cwd = records.objective.worktree;
+      const cwd = before.objective.worktree;
       const result = await pi.exec(
         "git",
         ["rev-parse", "--verify", `refs/heads/${branch}`],
@@ -53,26 +57,34 @@ export function orcaPullRequestContext(
       if (result.code !== 0)
         return { refusal: "Cannot read the objective tip" };
       const tip = result.stdout.trim();
-      const state = verdict(records.report, records.verification, tip);
       const clean = await pi.exec(
         "git",
         ["status", "--porcelain", "--untracked-files=all"],
         { cwd },
       );
-      const canVerify =
-        verify &&
-        clean.code === 0 &&
-        !clean.stdout &&
-        ["stale", "pending"].includes(state);
-      return {
-        label: `Orca objective ${records.objective.title}`,
-        markdown: objectiveDocument(records),
-        delivery: {
-          tip,
-          verdict: state,
-          ...(canVerify ? { verify: () => verify(ctx, repo, key) } : {}),
-        },
-      };
+      // Read again once nothing is left to await, under the records lock:
+      // the refusal, the verdict and the document beside it are of one
+      // snapshot, the records as they are when this answers.
+      return withRecords(repo, key, (): PullRequestAnswer => {
+        const records = readableRecords(repo, key);
+        const changed = pullRequestRefusal(records);
+        if (changed) return { refusal: changed };
+        const state = verdict(records.report, records.verification, tip);
+        const canVerify =
+          verify &&
+          clean.code === 0 &&
+          !clean.stdout &&
+          ["stale", "pending"].includes(state);
+        return {
+          label: `Orca objective ${records.objective.title}`,
+          markdown: objectiveDocument(records),
+          delivery: {
+            tip,
+            verdict: state,
+            ...(canVerify ? { verify: () => verify(ctx, repo, key) } : {}),
+          },
+        };
+      });
     } catch (error) {
       return {
         refusal: `Cannot establish objective delivery: ${String(error)}`,

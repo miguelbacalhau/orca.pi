@@ -7,7 +7,7 @@ import { type Harness, harnesses } from "../../core/subagents/api.ts";
  * The version every stored record carries. A record written under another
  * version is refused (`assertVersion`): there is no migration.
  */
-export const VERSION = 3;
+export const VERSION = 4;
 /** A record written under another version: refused by name, never read. */
 export class IncompatibleRecord extends Error {
   constructor(label: string, version: number) {

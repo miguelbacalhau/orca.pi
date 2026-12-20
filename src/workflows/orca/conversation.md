@@ -98,7 +98,13 @@ document at the end:
   reviewed and finally verified against their text. Settle here whatever the user
   would have to be asked about (approach, data shapes, interfaces between
   components, error and edge-case behavior, where the change lives), and leave file
-  lists and phase cuts to planning
+  lists and phase cuts to planning. Editing the spec after
+  a plan has consequences the digest shows: a pending phase that cites a point since
+  changed or removed does not start (`G2 changed under P3: replan`) until `/obj plan`
+  plans it again, and once every phase is done, a change to the outcome, the
+  requirements, non-goals, constraints or design, or a newly decided decision, sends
+  final acceptance back to pending, so the delivery is verified again before it is
+  published
 - one decision per question raised (`open`) or settled (`decided`), through
   `obj_decide`; a substantive research conclusion the user accepts is a decided
   decision with `source: research`

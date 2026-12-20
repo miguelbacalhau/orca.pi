@@ -56,6 +56,11 @@ Replanning, when an installed plan is given, writes the whole plan again:
 - Copy every done and active phase exactly, every field.
 - A blocked phase whose decision is still open or deferred: copy it exactly.
   One whose decision is now decided: rewrite it as pending under its id.
+- \`changedDesign\`, when given, names pending phases planned for design
+  points that have changed or been removed since (\`G2 changed under P3\`).
+  Read each point as it is now and rewrite the phase to realize it: its
+  goal, files, acceptance and the points it cites. Copy it unchanged only
+  when the change leaves the phase as it should be built.
 - Pending phases may be rewritten, reordered or dropped. A rewritten phase
   keeps its id, source and executor; a phase with an executor (attempted)
   is never dropped.

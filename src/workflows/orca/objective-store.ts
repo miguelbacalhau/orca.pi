@@ -1,8 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  acquireOwnership,
   durableAppend,
   durableDirectory,
+  type Ownership,
+  OwnershipUnavailable,
   readDurableLines,
 } from "../../core/execution/api.ts";
 import { projectCommands } from "./checks.ts";
@@ -24,6 +27,7 @@ import {
   type BaselineEntry,
   baselineEntrySchema,
   baselineSchema,
+  citedDigests,
   type Decision,
   decisionsSchema,
   degrade,
@@ -31,6 +35,7 @@ import {
   type InstalledPlan,
   idNumber,
   installedPlanSchema,
+  intentDigest,
   type JournalEvent,
   type JournalPayload,
   type JournalType,
@@ -125,15 +130,17 @@ export function journal<T extends JournalType>(
   type: T,
   data: JournalPayload<T>,
 ): void {
-  const directory = objectiveDir(repo, key);
-  durableDirectory(directory);
-  durableAppend(
-    path.join(directory, "journal.jsonl"),
-    validateJournalEvent(
-      { version: VERSION, at: new Date().toISOString(), type, data },
-      "objective event",
-    ),
-  );
+  withRecords(repo, key, () => {
+    const directory = objectiveDir(repo, key);
+    durableDirectory(directory);
+    durableAppend(
+      path.join(directory, "journal.jsonl"),
+      validateJournalEvent(
+        { version: VERSION, at: new Date().toISOString(), type, data },
+        "objective event",
+      ),
+    );
+  });
 }
 /** The objective's journal; a corrupt line throws, a torn tail is left out. */
 export function journalEvents(repo: Repository, key: string): JournalEvent[] {
@@ -181,6 +188,73 @@ export function loadBaseline(repo: Repository, key: string): BaselineEntry[] {
   return fs.existsSync(baselineFile)
     ? readJson(baselineFile, baselineSchema).entries
     : [];
+}
+/** Where the records lock of objective `key` is taken. */
+function recordsLock(repo: Repository, key: string): string {
+  return path.join(objectiveDir(repo, key), "records");
+}
+/** The records locks this process holds, by path, with how deep. */
+const holding = new Map<string, number>();
+const WAIT_MS = 5000;
+/**
+ * Runs `act` holding the records lock of objective `key`: the lock every
+ * write of the objective's intent (`updateObjective`, `saveDecision`) and of
+ * its plan takes, across processes. Whoever reads the records to decide
+ * something and then acts on it (installs the plan it validated, freezes an
+ * attempt's contract and activates its phase, settles a final acceptance)
+ * does both inside one call, so what it decided on is what it acted on: no
+ * other session's edit lands between the two.
+ *
+ * `act` is synchronous, so the lock is never held across an await, an agent
+ * or a question to the user, and no two locks are ever waited on in a
+ * cycle: the executor and planning locks are taken before it and never
+ * inside it. It is reentrant: the store's own writers take it again. A
+ * Every append to the objective's journal takes it too (`journal`), whoever
+ * the writer is: the journal has one writer at a time. A
+ * holder in another process is waited for briefly, since it holds the lock
+ * for one read and write; one that never lets go is refused by name.
+ */
+export function withRecords<T>(
+  repo: Repository,
+  key: string,
+  act: () => T extends Promise<unknown> ? never : T,
+  /** How long a holder in another process is waited for. */
+  wait = WAIT_MS,
+): T {
+  const directory = recordsLock(repo, key);
+  const depth = holding.get(directory) ?? 0;
+  // No such objective: whatever `act` reads says so.
+  if (depth > 0 || !fs.existsSync(objectiveDir(repo, key))) {
+    holding.set(directory, depth + 1);
+    try {
+      return act();
+    } finally {
+      if (depth) holding.set(directory, depth);
+      else holding.delete(directory);
+    }
+  }
+  const deadline = Date.now() + wait;
+  let lock: Ownership;
+  for (;;) {
+    try {
+      lock = acquireOwnership(directory);
+      break;
+    } catch (error) {
+      if (!(error instanceof OwnershipUnavailable)) throw error;
+      if (Date.now() >= deadline)
+        throw new Error(
+          `Objective ${key} is being written by another session. Try again.`,
+        );
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  holding.set(directory, 1);
+  try {
+    return act();
+  } finally {
+    holding.delete(directory);
+    lock.release();
+  }
 }
 /** The digest a proposal's `basis` records: of the installed plan, or null. */
 export function planDigest(plan: InstalledPlan | undefined): string | null {
@@ -249,14 +323,20 @@ export interface ObjectiveRecords {
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
   const proposal = pendingProposal(repo, key, plan);
+  const objective = loadObjective(repo, key);
+  const decisions = loadDecisions(repo, key);
   return {
-    objective: loadObjective(repo, key),
-    decisions: loadDecisions(repo, key),
+    objective,
+    decisions,
     ...(plan ? { plan } : {}),
     ...(proposal !== undefined ? { proposal } : {}),
     report: loadReport(repo, key),
     baseline: loadBaseline(repo, key),
-    verification: verificationOf(plan, journalEvents(repo, key)),
+    verification: verificationOf(
+      plan,
+      journalEvents(repo, key),
+      intentDigest(objective, decisions),
+    ),
   };
 }
 /** The derived state. `merged` (branch in the trunk) is git's to say. */
@@ -431,29 +511,31 @@ export function updateObjective(
   key: string,
   change: Partial<ObjectiveContent>,
 ): Objective {
-  const prior = readableRecords(repo, key).objective;
-  const content = pick(change);
-  const held = new Set(prior.design.map((g) => g.id));
-  for (const point of content.design ?? [])
-    if (!held.has(point.id) && idNumber(point.id) <= prior.designSequence)
-      throw new Error(
-        `Design id ${point.id} was given before and removed; ids are never reused`,
-      );
-  const next: Objective = {
-    ...prior,
-    ...content,
-    designSequence: Math.max(
-      prior.designSequence,
-      ...(content.design ?? []).map((g) => idNumber(g.id)),
-    ),
-    updatedAt: new Date().toISOString(),
-  };
-  validate(objectiveSchema, next, "objective");
-  assertObjective(next);
-  writeJson(file(repo, key, "objective.json"), next);
-  journal(repo, key, "updated", {});
-  renderDocuments(repo, key);
-  return next;
+  return withRecords(repo, key, () => {
+    const prior = readableRecords(repo, key).objective;
+    const content = pick(change);
+    const held = new Set(prior.design.map((g) => g.id));
+    for (const point of content.design ?? [])
+      if (!held.has(point.id) && idNumber(point.id) <= prior.designSequence)
+        throw new Error(
+          `Design id ${point.id} was given before and removed; ids are never reused`,
+        );
+    const next: Objective = {
+      ...prior,
+      ...content,
+      designSequence: Math.max(
+        prior.designSequence,
+        ...(content.design ?? []).map((g) => idNumber(g.id)),
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    validate(objectiveSchema, next, "objective");
+    assertObjective(next);
+    writeJson(file(repo, key, "objective.json"), next);
+    journal(repo, key, "updated", {});
+    renderDocuments(repo, key);
+    return next;
+  });
 }
 function pick(change: Partial<ObjectiveContent>): Partial<ObjectiveContent> {
   const fields = [
@@ -474,19 +556,21 @@ export function archiveObjective(
   key: string,
   archive: Archive | undefined,
 ): Objective {
-  readableRecords(repo, key);
-  const { archive: _prior, ...prior } = loadObjective(repo, key);
-  const next: Objective = {
-    ...prior,
-    ...(archive ? { archive } : {}),
-    updatedAt: new Date().toISOString(),
-  };
-  validate(objectiveSchema, next, "objective");
-  writeJson(file(repo, key, "objective.json"), next);
-  if (archive) journal(repo, key, "archived", { outcome: archive.outcome });
-  else journal(repo, key, "restored", {});
-  renderDocuments(repo, key);
-  return next;
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const { archive: _prior, ...prior } = loadObjective(repo, key);
+    const next: Objective = {
+      ...prior,
+      ...(archive ? { archive } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    validate(objectiveSchema, next, "objective");
+    writeJson(file(repo, key, "objective.json"), next);
+    if (archive) journal(repo, key, "archived", { outcome: archive.outcome });
+    else journal(repo, key, "restored", {});
+    renderDocuments(repo, key);
+    return next;
+  });
 }
 
 /** A decision to add (no id: the next D<n>) or to replace (its id). */
@@ -496,32 +580,34 @@ export function saveDecision(
   key: string,
   input: DecisionInput,
 ): Decision {
-  readableRecords(repo, key);
-  const decisions = loadDecisions(repo, key);
-  const id =
-    input.id ??
-    nextId(
-      "D",
-      decisions.map((d) => d.id),
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const decisions = loadDecisions(repo, key);
+    const id =
+      input.id ??
+      nextId(
+        "D",
+        decisions.map((d) => d.id),
+      );
+    // Fields left undefined (a decision reopened) are absent, not undefined.
+    const decision = JSON.parse(JSON.stringify({ ...input, id })) as Decision;
+    const at = decisions.findIndex((d) => d.id === id);
+    if (input.id !== undefined && at < 0)
+      throw new Error(`Unknown decision ${input.id}`);
+    const next = [...decisions];
+    if (at < 0) next.push(decision);
+    else next[at] = decision;
+    const record = validate(
+      decisionsSchema,
+      { version: VERSION, decisions: next },
+      "decisions",
     );
-  // Fields left undefined (a decision reopened) are absent, not undefined.
-  const decision = JSON.parse(JSON.stringify({ ...input, id })) as Decision;
-  const at = decisions.findIndex((d) => d.id === id);
-  if (input.id !== undefined && at < 0)
-    throw new Error(`Unknown decision ${input.id}`);
-  const next = [...decisions];
-  if (at < 0) next.push(decision);
-  else next[at] = decision;
-  const record = validate(
-    decisionsSchema,
-    { version: VERSION, decisions: next },
-    "decisions",
-  );
-  assertDecisions(record.decisions);
-  writeJson(file(repo, key, "decisions.json"), record);
-  journal(repo, key, "decision", { id, state: decision.state });
-  renderDocuments(repo, key);
-  return decision;
+    assertDecisions(record.decisions);
+    writeJson(file(repo, key, "decisions.json"), record);
+    journal(repo, key, "decision", { id, state: decision.state });
+    renderDocuments(repo, key);
+    return decision;
+  });
 }
 
 /**
@@ -585,52 +671,64 @@ export function installPlan(
   n: number,
   options: { residue?: ReadonlySet<string>; now?: Date } = {},
 ): InstalledPlan {
-  readableRecords(repo, key);
-  const proposal = loadProposal(repo, key, n);
-  const previous = loadPlan(repo, key);
-  if (previous && previous.proposal >= n)
-    throw new Error(
-      `Proposal ${n} is older than installed proposal ${previous.proposal}`,
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const proposal = loadProposal(repo, key, n);
+    const previous = loadPlan(repo, key);
+    if (previous && previous.proposal >= n)
+      throw new Error(
+        `Proposal ${n} is older than installed proposal ${previous.proposal}`,
+      );
+    if (proposal.basis !== planDigest(previous))
+      throw new Error(
+        `Proposal ${n} was validated against another plan: replan from the installed one`,
+      );
+    const objective = loadObjective(repo, key);
+    const verdict = validatePlan(proposal.plan, {
+      checks: projectCommands(repo.root),
+      objective,
+      decisions: loadDecisions(repo, key),
+      previous,
+      residue: options.residue,
+    });
+    if (!verdict.ok)
+      throw new Error(
+        `Proposal ${n} no longer validates:\n${describeRefusals(verdict.refusals)}`,
+      );
+    const sequence = Math.max(
+      previous?.sequence ?? 0,
+      ...proposal.plan.phases.map((p) => idNumber(p.id)),
     );
-  if (proposal.basis !== planDigest(previous))
-    throw new Error(
-      `Proposal ${n} was validated against another plan: replan from the installed one`,
+    const plan = validate(
+      installedPlanSchema,
+      {
+        version: VERSION,
+        proposal: n,
+        installedAt: (options.now ?? new Date()).toISOString(),
+        sequence,
+        // A done phase keeps what it was built against; every other phase was
+        // just planned against the design as it reads now.
+        designDigests: Object.fromEntries(
+          proposal.plan.phases.map((p) => [
+            p.id,
+            (p.state === "done" ? previous?.designDigests[p.id] : undefined) ??
+              citedDigests(p, objective.design),
+          ]),
+        ),
+        ...proposal.plan,
+      } satisfies InstalledPlan,
+      "plan",
     );
-  const verdict = validatePlan(proposal.plan, {
-    checks: projectCommands(repo.root),
-    objective: loadObjective(repo, key),
-    decisions: loadDecisions(repo, key),
-    previous,
-    residue: options.residue,
-  });
-  if (!verdict.ok)
-    throw new Error(
-      `Proposal ${n} no longer validates:\n${describeRefusals(verdict.refusals)}`,
-    );
-  const sequence = Math.max(
-    previous?.sequence ?? 0,
-    ...proposal.plan.phases.map((p) => idNumber(p.id)),
-  );
-  const plan = validate(
-    installedPlanSchema,
-    {
-      version: VERSION,
+    assertInstalledPlan(plan);
+    writeJson(file(repo, key, "plan.json"), plan);
+    journal(repo, key, "plan-installed", {
       proposal: n,
-      installedAt: (options.now ?? new Date()).toISOString(),
+      phases: plan.phases.map((p) => p.id),
       sequence,
-      ...proposal.plan,
-    } satisfies InstalledPlan,
-    "plan",
-  );
-  assertInstalledPlan(plan);
-  writeJson(file(repo, key, "plan.json"), plan);
-  journal(repo, key, "plan-installed", {
-    proposal: n,
-    phases: plan.phases.map((p) => p.id),
-    sequence,
+    });
+    renderDocuments(repo, key);
+    return plan;
   });
-  renderDocuments(repo, key);
-  return plan;
 }
 function installed(repo: Repository, key: string): InstalledPlan {
   const plan = loadPlan(repo, key);
@@ -649,37 +747,39 @@ export function updatePhase(
   id: string,
   change: PhaseChange,
 ): Phase {
-  readableRecords(repo, key);
-  const plan = installed(repo, key);
-  const at = plan.phases.findIndex((p) => p.id === id);
-  if (at < 0) throw new Error(`Unknown phase ${id}`);
-  const before = plan.phases[at];
-  if (
-    change.state === "pending" &&
-    change.retryDecision &&
-    !loadDecisions(repo, key).some(
-      (d) => d.id === change.retryDecision && d.state === "decided",
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const plan = installed(repo, key);
+    const at = plan.phases.findIndex((p) => p.id === id);
+    if (at < 0) throw new Error(`Unknown phase ${id}`);
+    const before = plan.phases[at];
+    if (
+      change.state === "pending" &&
+      change.retryDecision &&
+      !loadDecisions(repo, key).some(
+        (d) => d.id === change.retryDecision && d.state === "decided",
+      )
     )
-  )
-    throw new Error("Cannot retry an unanswered decision");
-  const phase = transitionPhase(before, change);
-  const phases = [...plan.phases];
-  phases[at] = phase;
-  writePlan(repo, key, { ...plan, phases });
-  journal(repo, key, "phase", {
-    id,
-    from: before.state,
-    to: phase.state,
-    ...(phase.commit ? { commit: phase.commit } : {}),
-    ...(phase.blockedOn
-      ? { blockedOn: phase.blockedOn }
-      : change.state === "pending" && change.retryDecision
-        ? { blockedOn: change.retryDecision }
-        : {}),
-    ...(change.state === "active" ? { executor: change.executor } : {}),
+      throw new Error("Cannot retry an unanswered decision");
+    const phase = transitionPhase(before, change);
+    const phases = [...plan.phases];
+    phases[at] = phase;
+    writePlan(repo, key, { ...plan, phases });
+    journal(repo, key, "phase", {
+      id,
+      from: before.state,
+      to: phase.state,
+      ...(phase.commit ? { commit: phase.commit } : {}),
+      ...(phase.blockedOn
+        ? { blockedOn: phase.blockedOn }
+        : change.state === "pending" && change.retryDecision
+          ? { blockedOn: change.retryDecision }
+          : {}),
+      ...(change.state === "active" ? { executor: change.executor } : {}),
+    });
+    renderDocuments(repo, key);
+    return phase;
   });
-  renderDocuments(repo, key);
-  return phase;
 }
 /**
  * Adds an ad-hoc phase to the installed plan (`addPhase`), journaled: the
@@ -691,12 +791,19 @@ export function addAdHocPhase(
   fields: AdHocPhase,
   source: "loop" | "verify" = "loop",
 ): Phase {
-  readableRecords(repo, key);
-  const { plan, phase } = addPhase(installed(repo, key), fields, source);
-  writePlan(repo, key, plan);
-  journal(repo, key, "phase-added", { id: phase.id, source });
-  renderDocuments(repo, key);
-  return phase;
+  return withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    const { plan, phase } = addPhase(
+      installed(repo, key),
+      fields,
+      source,
+      loadObjective(repo, key).design,
+    );
+    writePlan(repo, key, plan);
+    journal(repo, key, "phase-added", { id: phase.id, source });
+    renderDocuments(repo, key);
+    return phase;
+  });
 }
 /**
  * Writes `report.json`. The deliverable only goes down: once unverified, a
@@ -784,10 +891,14 @@ export function settleFinalAcceptance(
   key: string,
   commit: string,
   passed: boolean,
+  /** The intent it judged (`intentDigest`): it settles that one only. */
+  intent: string,
 ): void {
-  readableRecords(repo, key);
-  journal(repo, key, "final-acceptance", { commit, passed });
-  renderDocuments(repo, key);
+  withRecords(repo, key, () => {
+    readableRecords(repo, key);
+    journal(repo, key, "final-acceptance", { commit, passed, intent });
+    renderDocuments(repo, key);
+  });
 }
 /**
  * Adds a baseline entry `B<n>`: `check` is red at the objective's base and

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ExecutionScope } from "../../../src/core/execution/api.ts";
+import { intentDigest } from "../../../src/workflows/orca/objective.ts";
 import {
   createObjectiveWorktree,
   deriveState,
@@ -41,6 +42,11 @@ async function setup() {
   cleanups.push(f.bare.cleanup);
   return f;
 }
+
+const intentOf = (repo: Parameters<typeof loadRecords>[0], key: string) => {
+  const records = loadRecords(repo, key);
+  return intentDigest(records.objective, records.decisions);
+};
 
 describe("slugFromIdea", () => {
   it("keeps the first meaningful words, lowercased and joined", () => {
@@ -264,7 +270,7 @@ describe("finding objectives", () => {
     fs.writeFileSync(oldFile, JSON.stringify({ ...old, version: 1 }));
     for (const ref of [old.key, "old-shape"])
       expect(() => findObjective(f.repo, ref)).toThrow(
-        /objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
+        /objective\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
       );
     expect(findObjective(f.repo, "nothing")).toBeUndefined();
     expect(findObjective(f.repo, "same-idea")?.key).toBe(first.key);
@@ -370,7 +376,13 @@ describe("derived state", () => {
     expect(pending.digest).toContain(
       "Final acceptance: pending; /obj loop runs it",
     );
-    settleFinalAcceptance(f.repo, objective.key, commit, true);
+    settleFinalAcceptance(
+      f.repo,
+      objective.key,
+      commit,
+      true,
+      intentOf(f.repo, objective.key),
+    );
     expect((await objectiveDigest(exec, f.repo, objective.key)).state).toBe(
       "idle",
     );

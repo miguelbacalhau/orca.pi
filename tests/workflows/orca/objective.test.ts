@@ -4,11 +4,13 @@ import {
   addPhase,
   assertDecisions,
   assertInstalledPlan,
+  citedDigests,
   degrade,
   deliverableLine,
   emptyReport,
   followUpCandidates,
   idNumber,
+  intentDigest,
   nextId,
   nextPhaseId,
   objectiveKey,
@@ -19,9 +21,12 @@ import {
   refreshFollowUps,
   restore,
   type StateFacts,
+  staleDesign,
+  staleDesignLine,
   takenFollowUps,
   transitionPhase,
   validateJournalEvent,
+  verdict,
   verificationLine,
   verificationOf,
 } from "../../../src/workflows/orca/objective.ts";
@@ -123,19 +128,24 @@ describe("phase states", () => {
       [phase(1, { state: "done", commit: SHA }), phase(2)],
       { sequence: 4 },
     );
-    const { plan: next, phase: added } = addPhase(plan, {
-      title: "Fix the typo",
-      goal: "README spells Orca right",
-      design: [],
-      acceptance: [
-        {
-          id: "typo",
-          command: "grep",
-          args: ["Orca", "README.md"],
-          timeout: 1000,
-        },
-      ],
-    });
+    const { plan: next, phase: added } = addPhase(
+      plan,
+      {
+        title: "Fix the typo",
+        goal: "README spells Orca right",
+        design: [],
+        acceptance: [
+          {
+            id: "typo",
+            command: "grep",
+            args: ["Orca", "README.md"],
+            timeout: 1000,
+          },
+        ],
+      },
+      "loop",
+      [],
+    );
     expect(added).toMatchObject({
       id: "P5",
       state: "pending",
@@ -147,12 +157,17 @@ describe("phase states", () => {
     expect(next.sequence).toBe(5);
     assertInstalledPlan(next);
     expect(
-      addPhase(installed([phase(1, { state: "done", commit: SHA })]), {
-        title: "Last",
-        goal: "Appended",
-        design: [],
-        acceptance: phase(2).acceptance,
-      }).plan.phases.map((p) => p.id),
+      addPhase(
+        installed([phase(1, { state: "done", commit: SHA })]),
+        {
+          title: "Last",
+          goal: "Appended",
+          design: [],
+          acceptance: phase(2).acceptance,
+        },
+        "loop",
+        [],
+      ).plan.phases.map((p) => p.id),
     ).toEqual(["P1", "P2"]);
   });
 });
@@ -404,22 +419,165 @@ describe("derived objective state", () => {
   );
 });
 
+describe("a phase's design digests", () => {
+  const design = objective().design;
+  const reworded = [{ ...design[0], text: "Name each file inside it" }];
+  const plan = installed([
+    phase(1, { state: "done", commit: SHA, design: ["G1"] }),
+    phase(2, { design: ["G1"] }),
+    phase(3),
+  ]);
+  it("digests each cited point's title and text, and none for a point the spec lacks", () => {
+    const digests = citedDigests({ design: ["G1", "G9"] }, design);
+    expect(Object.keys(digests)).toEqual(["G1"]);
+    expect(citedDigests({ design: ["G1"] }, reworded).G1).not.toBe(digests.G1);
+    expect(
+      citedDigests({ design: ["G1"] }, [{ ...design[0], title: "Names" }]).G1,
+    ).not.toBe(digests.G1);
+    expect(citedDigests({ design: [] }, design)).toEqual({});
+  });
+  it("finds the pending phases whose cited points changed or were removed, and no done one", () => {
+    expect(staleDesign(plan, design)).toEqual([]);
+    // A point no phase cites, added or changed, makes nothing stale.
+    expect(
+      staleDesign(plan, [...design, { id: "G2", title: "x", text: "y" }]),
+    ).toEqual([]);
+    const changed = staleDesign(plan, reworded);
+    expect(changed).toEqual([{ phase: "P2", changed: ["G1"], removed: [] }]);
+    expect(staleDesignLine(changed[0])).toBe("G1 changed under P2");
+    const removed = staleDesign(plan, []);
+    expect(removed).toEqual([{ phase: "P2", changed: [], removed: ["G1"] }]);
+    expect(staleDesignLine(removed[0])).toBe("G1 removed under P2");
+    expect(
+      staleDesignLine({ phase: "P2", changed: ["G1"], removed: ["G3"] }),
+    ).toBe("G1 changed, G3 removed under P2");
+    // Active and blocked phases are not the loop's to refuse here.
+    expect(
+      staleDesign(
+        installed([
+          phase(1, {
+            state: "active",
+            executor: { kind: "loop" },
+            design: ["G1"],
+          }),
+        ]),
+        reworded,
+      ),
+    ).toEqual([]);
+  });
+  it("gives an ad-hoc phase the digests of the design as it reads when it is added", () => {
+    const { plan: next, phase: added } = addPhase(
+      plan,
+      {
+        title: "Fix",
+        goal: "Fixed",
+        design: ["G1"],
+        acceptance: phase(4).acceptance,
+      },
+      "loop",
+      reworded,
+    );
+    expect(next.designDigests[added.id]).toEqual(
+      citedDigests({ design: ["G1"] }, reworded),
+    );
+    // The new phase is current; P2, planned before, is still stale.
+    expect(staleDesign(next, reworded).map((s) => s.phase)).toEqual(["P2"]);
+    assertInstalledPlan(next);
+    expect(() =>
+      assertInstalledPlan({ ...next, designDigests: { P1: {} } }),
+    ).toThrow("has no design digests");
+    expect(() =>
+      assertInstalledPlan({
+        ...next,
+        designDigests: { ...next.designDigests, P9: {} },
+      }),
+    ).toThrow("Design digests for unknown phase P9");
+  });
+});
+
+describe("intentDigest", () => {
+  const base = intentDigest(objective(), [decision()]);
+  it("changes with what final acceptance judges against", () => {
+    for (const change of [
+      { outcome: "Another outcome" },
+      { requirements: [{ id: "R1", text: "Deliver a.txt, signed" }] },
+      { nonGoals: [] },
+      { constraints: [] },
+      { design: [] },
+    ])
+      expect(intentDigest(objective(change), [decision()])).not.toBe(base);
+    expect(
+      intentDigest(objective(), [decision({ decision: "CRLF" })]),
+    ).not.toBe(base);
+    expect(
+      intentDigest(objective(), [
+        decision(),
+        decision({ id: "D2", decision: "Yes" }),
+      ]),
+    ).not.toBe(base);
+  });
+  it("is unmoved by the order a record's keys are stored in", () => {
+    const [g] = objective().design;
+    const [r] = objective().requirements;
+    expect(
+      intentDigest(
+        objective({
+          design: [{ text: g.text, title: g.title, id: g.id }],
+          requirements: [
+            { text: r.text, id: r.id },
+            ...objective().requirements.slice(1),
+          ],
+        }),
+        [decision()],
+      ),
+    ).toBe(base);
+  });
+  it("is unmoved by what no stage is held to", () => {
+    expect(
+      intentDigest(
+        objective({ title: "Renamed", idea: "x", updatedAt: "later" }),
+        [
+          decision({ why: "Another reason", question: "Reworded?" }),
+          decision({
+            id: "D2",
+            state: "open",
+            decision: undefined,
+            why: undefined,
+          }),
+          decision({ id: "D3", state: "deferred", decision: undefined }),
+          // The ruling a failed final acceptance was settled with.
+          decision({
+            id: "D4",
+            source: "final acceptance after P2",
+            decision: "Accept: the outcome is delivered as it stands",
+            why: "Ruled by the user at final acceptance",
+          }),
+        ],
+      ),
+    ).toBe(base);
+  });
+});
+
 describe("verificationOf", () => {
   const done = phase(1, { state: "done", commit: SHA });
   const moved = { type: "phase", data: { id: "P1", to: "done" } };
   const settled = (passed: boolean) => ({
     type: "final-acceptance",
-    data: { commit: SHA, passed },
+    data: { commit: SHA, passed, intent: "i1" },
   });
   it("is pending while every phase is done and none was settled since the last phase changed", () => {
-    expect(verificationOf(undefined, [])).toEqual({ pending: false });
-    expect(verificationOf(installed([done, phase(2)]), [moved])).toEqual({
+    expect(verificationOf(undefined, [], "i1")).toEqual({ pending: false });
+    expect(verificationOf(installed([done, phase(2)]), [moved], "i1")).toEqual({
       pending: false,
     });
-    const pending = verificationOf(installed([done]), [moved]);
+    const pending = verificationOf(installed([done]), [moved], "i1");
     expect(pending).toEqual({ pending: true });
     expect(verificationLine(pending)).toBe("pending; /obj loop runs it");
-    const passed = verificationOf(installed([done]), [moved, settled(true)]);
+    const passed = verificationOf(
+      installed([done]),
+      [moved, settled(true)],
+      "i1",
+    );
     expect(passed).toEqual({
       pending: false,
       last: { commit: SHA, passed: true },
@@ -427,18 +585,44 @@ describe("verificationOf", () => {
     expect(verificationLine(passed)).toBe("passed on bbbbbbb");
     expect(
       verificationLine(
-        verificationOf(installed([done]), [moved, settled(false)]),
+        verificationOf(installed([done]), [moved, settled(false)], "i1"),
       ),
     ).toBe("failed on bbbbbbb, accepted as it is");
     // A phase done after it makes it stale.
-    const stale = verificationOf(installed([done]), [
-      moved,
-      settled(false),
-      moved,
-    ]);
+    const stale = verificationOf(
+      installed([done]),
+      [moved, settled(false), moved],
+      "i1",
+    );
     expect(stale.pending).toBe(true);
     expect(verificationLine(stale)).toBe(
       "pending (last failed on bbbbbbb); /obj loop runs it",
     );
+  });
+  it("is pending again once the intent is no longer the one last judged", () => {
+    const history = [moved, settled(true)];
+    const changed = verificationOf(installed([done]), history, "i2");
+    expect(changed).toEqual({
+      pending: true,
+      changed: true,
+      last: { commit: SHA, passed: true },
+    });
+    expect(verificationLine(changed)).toBe(
+      "pending (last passed on bbbbbbb; the spec or a decision changed since); /obj loop runs it",
+    );
+    // Not publishable on the unchanged tip.
+    expect(verdict(emptyReport(), changed, SHA)).toBe("pending");
+    expect(
+      verdict(
+        emptyReport(),
+        verificationOf(installed([done]), history, "i1"),
+        SHA,
+      ),
+    ).toBe("verified");
+    // Phases still to build: nothing to verify yet, and the pass of the
+    // other intent is still not one of this one.
+    const building = verificationOf(installed([done, phase(2)]), history, "i2");
+    expect(building).toMatchObject({ pending: false, changed: true });
+    expect(verdict(emptyReport(), building, SHA)).toBe("pending");
   });
 });

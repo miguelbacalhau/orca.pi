@@ -6,16 +6,19 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PullRequestAnswer } from "../../../src/session/github/api.ts";
+import { intentDigest } from "../../../src/workflows/orca/objective.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
   installPlan,
   loadPlan,
+  loadRecords,
   loadReport,
   objectiveDir,
   saveDecision,
   saveProposal,
   saveReport,
+  settleFinalAcceptance,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -144,6 +147,39 @@ describe("orcaPullRequestContext", () => {
     );
     expect(context?.markdown).toContain("### P1 Create a (loop)");
 
+    // The verdict is of the records as they are once Git has answered: a
+    // pass of the design as it was is no pass once the design is edited
+    // while the tip is read.
+    const records = loadRecords(f.repo, key);
+    settleFinalAcceptance(
+      f.repo,
+      key,
+      commit,
+      true,
+      intentDigest(records.objective, records.decisions),
+    );
+    const verdictOf = async (api: ExtensionAPI) => {
+      const answer = await orcaPullRequestContext(api)(ctx, "feature/ship-it");
+      return answer && "delivery" in answer
+        ? answer.delivery?.verdict
+        : undefined;
+    };
+    expect(await verdictOf(exec as ExtensionAPI)).toBe("verified");
+    let edited = false;
+    const racing = {
+      exec: (...args: Parameters<typeof exec.exec>) => {
+        if (!edited && args[1]?.[0] === "status") {
+          edited = true;
+          updateObjective(f.repo, key, {
+            design: [{ id: "G1", title: "Endings", text: "CRLF now" }],
+          });
+        }
+        return exec.exec(...args);
+      },
+    } as ExtensionAPI;
+    expect(await verdictOf(racing)).toBe("pending");
+    expect(edited).toBe(true);
+
     // Every record is read before publication, not only those the document
     // shows: an unreadable research pass or proposal refuses it.
     const refusedBy = async (name: string, text: string) => {
@@ -206,7 +242,7 @@ describe("orcaPullRequestContext", () => {
     // Its delivery cannot be established: publication is refused, not waved through.
     const answer = await provider(ctx, "feature/ship-it");
     expect(answer && "refusal" in answer ? answer.refusal : undefined).toMatch(
-      /^Cannot establish objective delivery: .*objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
+      /^Cannot establish objective delivery: .*objective\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
     );
     // An unrelated branch is not Orca's to gate, whatever else is stored.
     expect(await provider(ctx, "feature/other")).toBeUndefined();

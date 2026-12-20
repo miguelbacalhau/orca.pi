@@ -11,7 +11,10 @@ import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
-import { renderReport } from "../../../src/workflows/orca/documents.ts";
+import {
+  renderDigest,
+  renderReport,
+} from "../../../src/workflows/orca/documents.ts";
 import {
   type ActiveLoop,
   adHocRefusal,
@@ -28,11 +31,13 @@ import {
   parseLoop,
   phaseReport,
   rulingChoices,
+  staleStop,
   verifyFailure,
 } from "../../../src/workflows/orca/loop.ts";
 import {
   emptyReport,
   recordPhase,
+  verdict,
 } from "../../../src/workflows/orca/objective.ts";
 import { planObjective } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
@@ -514,6 +519,52 @@ describe("loop choice and refusals", () => {
       )?.id,
     ).toBe("P2");
   });
+  it("starts nothing for an objective with no outcome", () => {
+    expect(
+      loopRefusal({ ...records(), objective: objective({ outcome: " " }) }),
+    ).toBe(
+      "The objective has no outcome: write it in the discussion before building",
+    );
+  });
+  it("starts no pending phase whose cited design changed or was removed since it was planned", () => {
+    const planned = records([
+      phase(1, { state: "done", commit: SHA, design: ["G1"] }),
+      phase(2, { design: ["G1"] }),
+    ]);
+    expect(loopRefusal(planned)).toBeUndefined();
+    const reworded = {
+      ...planned,
+      objective: objective({
+        design: [{ id: "G1", title: "Own name", text: "Reworded" }],
+      }),
+    };
+    expect(loopRefusal(reworded)).toBe(
+      "G1 changed under P2: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+    );
+    expect(
+      loopRefusal({ ...planned, objective: objective({ design: [] }) }),
+    ).toBe(
+      "G1 removed under P2: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+    );
+    // An ad-hoc phase is planned now and goes first.
+    expect(loopRefusal(reworded, { adHoc: true })).toBeUndefined();
+    // Only the phase about to start stops the loop: a done one never does,
+    // and a later one stops it when its turn comes.
+    const later = {
+      ...reworded,
+      plan: installed([phase(1), phase(2, { design: ["G1"] })]),
+    };
+    expect(loopRefusal(later)).toBeUndefined();
+    expect(staleStop(later.plan, later.objective.design)).toBeUndefined();
+    expect(
+      loopRefusal({
+        ...reworded,
+        plan: installed([
+          phase(1, { state: "done", commit: SHA, design: ["G1"] }),
+        ]),
+      }),
+    ).toBe("Every phase is done; nothing to run");
+  });
   it("starts no phase while one is blocked, naming it, its decision and what lifts it", () => {
     const open = decision({ id: "D2", state: "open" });
     const held = [
@@ -989,6 +1040,7 @@ describe("LoopExecutor", () => {
     expect(journaled.find((e) => e.type === "final-acceptance")?.data).toEqual({
       commit: p2?.commit,
       passed: true,
+      intent: expect.any(String),
     });
     expect(s.notices().some((n) => n.startsWith("P1 done"))).toBe(true);
     // Checkpoints live under loop/P<n>/<attempt>/.
@@ -1535,6 +1587,11 @@ describe("LoopExecutor", () => {
     [
       3,
       /Older attempt generation\. Finish it on the last build that ran it \(29488dc\)/,
+    ],
+    // The generation whose final acceptance froze no intent beside its spec.
+    [
+      4,
+      /Older attempt generation\. Finish it on the last build that ran it \(e218a76\)/,
     ],
     [999, /Newer attempt generation 999/],
   ])(
@@ -2871,7 +2928,11 @@ describe("LoopExecutor", () => {
       "Every phase is done; final acceptance failed and was accepted as it is: R2 unmet",
     );
     expect(finals(s).map((e) => e.data)).toEqual([
-      { commit: s.state("P2")?.commit, passed: false },
+      {
+        commit: s.state("P2")?.commit,
+        passed: false,
+        intent: expect.any(String),
+      },
     ]);
     expect(
       loadDecisions(s.repo, s.key).find((d) => d.source === FINAL),
@@ -3002,7 +3063,7 @@ describe("LoopExecutor", () => {
     expect(git(s.worktree, "show", `${p3?.commit}:a.txt`)).toBe("restored");
     // Only the passing acceptance is settled; the failed one recorded nothing.
     expect(finals(s).map((e) => e.data)).toEqual([
-      { commit: p3?.commit, passed: true },
+      { commit: p3?.commit, passed: true, intent: expect.any(String) },
     ]);
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
@@ -3049,6 +3110,34 @@ describe("LoopExecutor", () => {
     expect(outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
     );
+  });
+
+  it("runs the fix phase its own final acceptance added under a build approval", async () => {
+    const { agent } = scripted(
+      regressing((_id, cwd) =>
+        fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n"),
+      ),
+    );
+    const s = await setup(agent, { plan: false });
+    const planned = await planObjective(
+      {
+        ctx: s.ctx,
+        exec,
+        repo: s.repo,
+        scopes: new Set(),
+        approve: async () => "build" as const,
+        agent: async (r) =>
+          (r.stage === "planner" ? draft() : { findings: [] }) as never,
+      },
+      s.key,
+    );
+    if (planned.status !== "installed" || !planned.approval)
+      throw new Error("Missing approval");
+    const { outcome } = await run(s, { approval: planned.approval });
+    expect(outcome).toMatchObject({
+      done: ["P1", "P2", "P3"],
+      reason: "Every phase is done and final acceptance passed",
+    });
   });
 
   it("asks the user before fixing a regression when the verifier also found a conflict, and keeps the conflict out of the fix", async () => {
@@ -3176,7 +3265,7 @@ describe("LoopExecutor", () => {
       state: "decided",
       decision: "Fix it: add a fix phase and run it",
     });
-  });
+  }, 15000);
 
   // Three loops over real git: near the default timeout on a loaded machine.
   it("keeps an explicitly accepted defect visible after an unrelated later pass", {
@@ -3203,7 +3292,7 @@ describe("LoopExecutor", () => {
       ...unverified,
     });
     expect(finals(s).map((e) => e.data)).toEqual([
-      { commit: tip, passed: false },
+      { commit: tip, passed: false, intent: expect.any(String) },
     ]);
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
@@ -3232,6 +3321,258 @@ describe("LoopExecutor", () => {
       state: "unverified",
       ...unverified,
     });
+  });
+
+  it("refuses a pending phase whose design changed, before it starts and when its turn comes", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G7", title: "Own name", text: "Each file names its path" },
+      ],
+    });
+    const refusal =
+      "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj plan replans it";
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      refusal,
+    );
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(
+      renderDigest(loadRecords(s.repo, s.key), "ready").split("\n"),
+    ).toContain("  G7 changed under P1: replan");
+    // An ad-hoc phase, planned now, runs; then P1's turn comes.
+    const { outcome } = await run(s, {
+      adHoc: {
+        title: "Add notes",
+        goal: "notes.txt exists",
+        design: ["G7"],
+        acceptance: [
+          {
+            id: "N1",
+            command: "test",
+            args: ["-f", "notes.txt"],
+            timeout: 10000,
+          },
+        ],
+      },
+    });
+    expect(outcome).toMatchObject({
+      done: ["P3"],
+      reason: refusal,
+      level: "warning",
+    });
+    expect(calls("implement", "P1")).toHaveLength(0);
+    expect(s.state("P1")?.state).toBe("pending");
+  });
+
+  it("starts no phase on a design edited while its rows were being checked", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    let checked = 0;
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      // The first check is the loop's own, at its start; the second is P1's.
+      preflight: async () => {
+        checked += 1;
+        if (checked === 2)
+          updateObjective(s.repo, s.key, {
+            design: [
+              { id: "G7", title: "Own name", text: "Each file names its path" },
+            ],
+          });
+      },
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key);
+    expect(await loop.done).toMatchObject({
+      done: [],
+      reason:
+        "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+      level: "warning",
+    });
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P1")).toBeUndefined();
+    expect(calls("implement")).toHaveLength(0);
+  });
+
+  it("creates a phase's attempt, contract included, before the phase is active", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    let loop: ActiveLoop | undefined;
+    const exec = s.pi.exec;
+    // Stopped at the last thing awaited before P1 starts.
+    s.pi.exec = (async (...args: Parameters<typeof exec>) => {
+      if (loop && args[1]?.join(" ") === "rev-parse HEAD") loop.stop("now");
+      return exec(...args);
+    }) as typeof exec;
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await loop.done).reason).toBe("Stopped before P1 started");
+    // Neither active with no attempt of its own to resume, nor attempted.
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P1")).toBeUndefined();
+    s.pi.exec = exec;
+    loop = undefined;
+    await run(s, { until: "P1" });
+    const directory = latestAttempt(s.repo, s.key, "P1") ?? "";
+    expect(
+      JSON.parse(
+        fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
+      ),
+    ).toMatchObject({
+      generation: 5,
+      item: { id: "P1", design: [{ id: "G7" }] },
+    });
+    expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it.each(["Discuss", "Accept"])(
+    "records no ruling on a final acceptance whose spec changed while it ran: %s",
+    async (choice) => {
+      const { agent } = scripted({ unmet: ["R2"] });
+      const s = await setup(agent);
+      const decisions = () => loadDecisions(s.repo, s.key).length;
+      let before = 0;
+      // The spec changes while the user reads the question.
+      const asked = ruling(s, () => {
+        before = decisions();
+        updateObjective(s.repo, s.key, {
+          design: [
+            { id: "G7", title: "Own name", text: "Each file names its path" },
+          ],
+        });
+        return choice;
+      });
+      const { outcome } = await run(s);
+      expect(asked).toHaveLength(1);
+      expect(outcome).toMatchObject({
+        reason: expect.stringContaining(
+          "The spec or a decision changed during final acceptance",
+        ),
+        level: "warning",
+      });
+      expect(decisions()).toBe(before);
+      expect(finals(s)).toEqual([]);
+      expect(loadRecords(s.repo, s.key).verification.pending).toBe(true);
+      // Nothing blocks the next loop, which judges the spec as it is and asks.
+      await run(s);
+      expect(asked).toHaveLength(2);
+    },
+  );
+
+  it("does not put to the user a failure of the spec as it was", async () => {
+    const { agent } = scripted({
+      unmet: ["R2"],
+      hook: (request) => {
+        if (request.stage === "verify")
+          updateObjective(s.repo, s.key, {
+            design: [
+              { id: "G7", title: "Own name", text: "Each file names its path" },
+            ],
+          });
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    const asked = ruling(s, () => "Accept");
+    const { outcome } = await run(s);
+    expect(asked).toEqual([]);
+    expect(outcome.reason).toContain(
+      "The spec or a decision changed during final acceptance",
+    );
+    expect(finals(s)).toEqual([]);
+  });
+
+  it("gives a later final acceptance no ruling of an earlier one as direction", async () => {
+    const { agent, calls } = scripted({ unmet: ["R2"] });
+    const s = await setup(agent);
+    ruling(s, () => "Accept");
+    await run(s);
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G7", title: "Own name", text: "Each file names its path" },
+      ],
+    });
+    await run(s);
+    // Each acceptance's ruling is its own decision, the same failure or not.
+    expect(
+      loadDecisions(s.repo, s.key).filter((d) => d.source === FINAL),
+    ).toHaveLength(2);
+    expect(calls("verify")).toHaveLength(2);
+    const prompt = calls("verify")[1].prompt;
+    expect(prompt).toContain("Each file names its path");
+    expect(prompt).not.toContain("Final acceptance after P2 failed");
+    expect(prompt).not.toContain("Accept: the outcome is delivered");
+  });
+
+  it("runs final acceptance again once the spec or a decision changed after it passed", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    const tip = git(s.worktree, "rev-parse", "HEAD");
+    const standing = () => {
+      const records = loadRecords(s.repo, s.key);
+      return [
+        records.verification.pending,
+        verdict(records.report, records.verification, tip),
+      ];
+    };
+    expect(standing()).toEqual([false, "verified"]);
+    // Neither the title nor an open decision is what it was judged against.
+    updateObjective(s.repo, s.key, { title: "Two files, renamed" });
+    expect(standing()).toEqual([false, "verified"]);
+    // The design is: the same tip is no longer verified.
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G7", title: "Own name", text: "Each file names its path" },
+      ],
+    });
+    expect(standing()).toEqual([true, "pending"]);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
+    expect(
+      renderDigest(loadRecords(s.repo, s.key), "verify").split("\n").at(-1),
+    ).toMatch(
+      /^Final acceptance: pending \(last passed on [a-f0-9]{7}; the spec or a decision changed since\); \/obj loop runs it$/,
+    );
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    expect(calls("verify")).toHaveLength(2);
+    expect(calls("verify")[1].prompt).toContain("Each file names its path");
+    expect(standing()).toEqual([false, "verified"]);
+    // So is a decision, once decided.
+    saveDecision(s.repo, s.key, {
+      question: "Trailing newline?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "Always",
+    });
+    expect(standing()).toEqual([true, "pending"]);
+  });
+
+  it("leaves an interrupted final acceptance behind once its spec is obsolete", async () => {
+    const { agent, calls } = scripted({ unmet: ["R2"] });
+    const s = await setup(agent);
+    let choice = "nothing";
+    ruling(s, () => choice);
+    // Interrupted with its spec frozen: the ruling was put off.
+    expect((await run(s)).outcome.level).toBe("error");
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G7", title: "Own name", text: "Each file names its path" },
+      ],
+    });
+    choice = "Stop";
+    await run(s);
+    // Not resumed on the old spec: judged again, against the design as it is.
+    expect(calls("verify")).toHaveLength(2);
+    expect(calls("verify")[0].prompt).toContain("Each file names itself");
+    expect(calls("verify")[1].prompt).toContain("Each file names its path");
+    expect(calls("verify")[1].prompt).not.toContain("Each file names itself");
+    expect(
+      fs.readdirSync(path.join(loopDir(s.repo, s.key), "final")),
+    ).toHaveLength(2);
   });
 
   it("asks again, without running the checks twice, when the ruling on final acceptance was put off", async () => {
@@ -4165,6 +4506,95 @@ describe("the rows an attempt freezes", () => {
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
   });
 
+  it("proves a blocked phase's contract again on the records as they are when it is reopened", async () => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Block")),
+    );
+    await run(s, { until: "P1" });
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    if (!open) throw new Error("missing block");
+    saveDecision(s.repo, s.key, {
+      ...open,
+      state: "decided",
+      decision: "Keep the uppercase token",
+    });
+    const implemented = calls("implement", "P1").length;
+    // A requirement is reworded while the retry's rows are checked.
+    const racing = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight: async () => {
+        updateObjective(s.repo, s.key, {
+          requirements: loadRecords(s.repo, s.key).objective.requirements.map(
+            (r) => ({ ...r, text: `${r.text}, signed` }),
+          ),
+        });
+      },
+    });
+    const loop = await racing.start(s.ctx, s.repo, s.key, { until: "P1" });
+    expect(await loop.done).toMatchObject({
+      done: [],
+      reason: expect.stringContaining("The blocked phase contract changed"),
+      level: "warning",
+    });
+    // Never reopened: it is proven, reopened and activated in one step.
+    expect(s.state("P1")).toMatchObject({ state: "blocked" });
+    expect(s.state("P1")?.retryDecision).toBeUndefined();
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
+    expect(calls("implement", "P1")).toHaveLength(implemented);
+  });
+
+  it("builds nothing on an approval whose objective changed before its first phase froze", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent, { plan: false });
+    const outcome = await planObjective(
+      {
+        ctx: s.ctx,
+        exec,
+        repo: s.repo,
+        scopes: new Set(),
+        approve: async () => "build" as const,
+        agent: async (r) =>
+          (r.stage === "planner" ? draft() : { findings: [] }) as never,
+      },
+      s.key,
+    );
+    if (outcome.status !== "installed" || !outcome.approval)
+      throw new Error("Missing approval");
+    let checked = 0;
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      // The second check is P1's, after the approval was accepted.
+      preflight: async () => {
+        checked += 1;
+        if (checked === 2)
+          saveDecision(s.repo, s.key, {
+            question: "Trailing newline?",
+            state: "decided",
+            source: "discussion",
+            options: [],
+            decision: "Never",
+          });
+      },
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key, {
+      approval: outcome.approval,
+    });
+    expect(await loop.done).toMatchObject({
+      done: [],
+      reason: expect.stringContaining(
+        "The objective changed after the build was approved, so nothing was built",
+      ),
+      level: "warning",
+    });
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P1")).toBeUndefined();
+    expect(calls("implement")).toHaveLength(0);
+  });
+
   it("retries a blocked phase of the generation before in a fresh attempt on the current settings", async () => {
     const { agent, calls } = scripted({
       review: (_key, n) => (n < 2 ? [high()] : []),
@@ -4202,7 +4632,7 @@ describe("the rows an attempt freezes", () => {
           "utf8",
         ),
       ).generation,
-    ).toBe(4);
+    ).toBe(5);
     expect(frozen(s, "P1")).toEqual({
       implement: pi("fake/other", "high"),
       review: scriptedLarge,
@@ -4248,12 +4678,12 @@ describe("the rows an attempt freezes", () => {
     };
     await refused(
       { version: 1 },
-      /manifest\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
+      /manifest\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
     );
     // Labeled this version around an older brief: named as that, too.
     await refused(
       { brief: { ...saved.brief, version: 1 } },
-      /manifest\.json is a version 1 record; this Orca reads version 3 only/,
+      /manifest\.json is a version 1 record; this Orca reads version 4 only/,
     );
     await refused(
       {
@@ -4523,12 +4953,18 @@ describe("the rows an attempt freezes", () => {
     );
     const final = path.join(loopDir(s.repo, s.key), "final");
     const directory = path.join(final, fs.readdirSync(final)[0] ?? "");
-    // The generation was durable before the manifest; the spec is not yet.
+    // The whole contract was durable before the manifest: the spec, and
+    // the intent it was frozen from beside the manifest's brief.
     expect(
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toEqual({ generation: 4 });
+    ).toEqual({
+      generation: 5,
+      spec: expect.anything(),
+      item: null,
+      intent: expect.any(String),
+    });
     expect(fs.existsSync(path.join(directory, "manifest.json"))).toBe(true);
     expect(calls("verify")).toHaveLength(0);
 
@@ -4541,7 +4977,55 @@ describe("the rows an attempt freezes", () => {
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toMatchObject({ generation: 4, spec: expect.anything() });
+    ).toMatchObject({ generation: 5, spec: expect.anything() });
+    expect(fs.readdirSync(final)).toHaveLength(1);
+  }, 30000);
+
+  it("does not resume a final acceptance interrupted in its provisioning once the spec changed", async () => {
+    const flags = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
+    cleanups.push(() => fs.rmSync(flags, { recursive: true, force: true }));
+    const block = path.join(flags, "block");
+    const started = path.join(flags, "started");
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (
+          request.stage === "implement" &&
+          (context.item as { id: string }).id === "P2"
+        )
+          fs.writeFileSync(block, "");
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    fs.mkdirSync(path.join(s.repo.root, ".orca"), { recursive: true });
+    fs.writeFileSync(
+      path.join(s.repo.root, ".orca", "setup"),
+      `#!/bin/sh\nif [ -f "${block}" ]; then : > "${started}"; while [ -f "${block}" ]; do sleep 0.05; done; fi\n`,
+      { mode: 0o755 },
+    );
+    const loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
+      timeout: 20000,
+      interval: 50,
+    });
+    loop.stop("now");
+    await loop.done;
+    updateObjective(s.repo, s.key, {
+      design: [
+        { id: "G7", title: "Own name", text: "Each file names its path" },
+      ],
+    });
+    fs.rmSync(block);
+    expect((await run(s, { resume: true })).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    // A new attempt: brief and spec are both of the design as it is.
+    expect(
+      fs.readdirSync(path.join(loopDir(s.repo, s.key), "final")),
+    ).toHaveLength(2);
+    expect(calls("verify")).toHaveLength(1);
+    expect(calls("verify")[0].prompt).toContain("Each file names its path");
+    expect(calls("verify")[0].prompt).not.toContain("Each file names itself");
   }, 30000);
 
   it.each(["phase", "final"] as const)(

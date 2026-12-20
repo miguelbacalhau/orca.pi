@@ -2,10 +2,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
-import type {
-  InstalledPlan,
-  ReportPhase,
+import {
+  citedDigests,
+  type InstalledPlan,
+  type ReportPhase,
+  staleDesign,
 } from "../../../src/workflows/orca/objective.ts";
 import {
   addAdHocPhase,
@@ -40,6 +43,7 @@ import {
   stateOf,
   updateObjective,
   updatePhase,
+  withRecords,
 } from "../../../src/workflows/orca/objective-store.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
@@ -271,6 +275,82 @@ describe("objective storage", () => {
       { id: "P2", from: "active", to: "blocked", blockedOn: "D1" },
     ]);
     expect(read(r, "report.md")).toContain("- P2 Create b: waits on D1");
+  });
+  it("records each phase's design digests when a plan is installed or a phase added, and a done phase keeps its own", () => {
+    const r = discussed();
+    const design = () => loadObjective(r, KEY).design;
+    updateObjective(r, KEY, {
+      design: [{ id: "G1", title: "Own name", text: "Each names itself" }],
+    });
+    const cites = { design: ["G1"] };
+    saveProposal(r, KEY, draft([phase(1, cites), phase(2, cites)]));
+    const first = installPlan(r, KEY, 1);
+    const planned = citedDigests(cites, design());
+    expect(first.designDigests).toEqual({ P1: planned, P2: planned });
+    expect(staleDesign(first, design())).toEqual([]);
+    updatePhase(r, KEY, "P1", { state: "active", executor: { kind: "loop" } });
+    const done = updatePhase(r, KEY, "P1", { state: "done", commit: SHA });
+    // The point changes: P2, still to build, was planned for the old text.
+    updateObjective(r, KEY, {
+      design: [{ id: "G1", title: "Own name", text: "Each names its path" }],
+    });
+    expect(staleDesign(loadPlan(r, KEY) as InstalledPlan, design())).toEqual([
+      { phase: "P2", changed: ["G1"], removed: [] },
+    ]);
+    const added = addAdHocPhase(r, KEY, {
+      title: "Fix the typo",
+      goal: "README spells Orca right",
+      design: ["G1"],
+      acceptance: [{ id: "typo", command: "true", args: [], timeout: 1000 }],
+    });
+    const now = citedDigests(cites, design());
+    expect(loadPlan(r, KEY)?.designDigests).toEqual({
+      P1: planned,
+      P2: planned,
+      [added.id]: now,
+    });
+    // Replanning acknowledges the change for what is still to build; what
+    // is done keeps the digests it was built under, and a dropped phase's go.
+    saveProposal(r, KEY, draft([done, phase(2, cites)]));
+    const second = installPlan(r, KEY, 2);
+    expect(second.designDigests).toEqual({ P1: planned, P2: now });
+    expect(staleDesign(second, design())).toEqual([]);
+  });
+  it("serializes the objective's writers with whoever reads and then acts, across processes", () => {
+    const r = discussed();
+    // Reentrant: a section's own writes go through.
+    const outcome = withRecords(r, KEY, () => {
+      const before = loadObjective(r, KEY).outcome;
+      updateObjective(r, KEY, { outcome: `${before}, signed` });
+      return withRecords(r, KEY, () => loadObjective(r, KEY).outcome);
+    });
+    expect(outcome).toBe("Deliver two independent files, signed");
+    // Released, error or not.
+    expect(() =>
+      withRecords(r, KEY, () => {
+        throw new Error("no");
+      }),
+    ).toThrow("no");
+    expect(fs.existsSync(path.join(objectiveDir(r, KEY), "records"))).toBe(
+      false,
+    );
+    // Held by another session: a writer waits, then says who is in the way.
+    const other = acquireOwnership(path.join(objectiveDir(r, KEY), "records"));
+    try {
+      expect(() => withRecords(r, KEY, () => 1, 60)).toThrow(
+        `Objective ${KEY} is being written by another session. Try again.`,
+      );
+    } finally {
+      other.release();
+    }
+    expect(withRecords(r, KEY, () => 1)).toBe(1);
+    // No such objective: what is read says so, and no directory appears.
+    expect(() =>
+      withRecords(r, "20260101-000000-none", () =>
+        loadObjective(r, "20260101-000000-none"),
+      ),
+    ).toThrow();
+    expect(fs.existsSync(objectiveDir(r, "20260101-000000-none"))).toBe(false);
   });
   it("replans: a dropped id is never given again", () => {
     const r = discussed();
@@ -562,7 +642,7 @@ describe("objective storage", () => {
     expect(() => loadRecords(r, KEY)).toThrow("Corrupt or unreadable");
     fs.appendFileSync(
       path.join(objectiveDir(r, KEY), "journal.jsonl"),
-      '{"version":3,"at":"x","type":"bogus","data":{}}\n',
+      '{"version":4,"at":"x","type":"bogus","data":{}}\n',
     );
     expect(() => journalEvents(r, KEY)).toThrow("Corrupt objective event type");
   });
@@ -579,14 +659,14 @@ describe("objective storage", () => {
     const old = { ...rest, version: 1, direction: ["Keep it small"] };
     fs.writeFileSync(objectiveFile, JSON.stringify(old));
     expect(() => loadObjective(r, KEY)).toThrow(
-      /objective\.json is a version 1 record; this Orca reads version 3 only and does not migrate/,
+      /objective\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
     );
     expect(() => loadRecords(r, KEY)).toThrow("version 1 record");
     expect(() => updateObjective(r, KEY, { outcome: "x" })).toThrow(
       "version 1 record",
     );
     // Nothing reads the old shape leniently, whatever version it claims.
-    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 3 }));
+    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 4 }));
     expect(() => loadObjective(r, KEY)).toThrow("Corrupt or unreadable");
     // A design id, once given, is never given again, even after it is gone.
     const g = discussed(repo());
@@ -695,7 +775,7 @@ describe("objective storage", () => {
       ["proposed-1.json", loadProposal(p, KEY, 1)],
       [
         "review-1.json",
-        { version: 3, number: 1, createdAt: "x", findings: [] },
+        { version: 4, number: 1, createdAt: "x", findings: [] },
       ],
     ] as const) {
       const target = path.join(objectiveDir(p, KEY), "plan", name);
@@ -778,7 +858,7 @@ describe("research, investigations and provisioning", () => {
       at: "2026-11-06T12:30:00.000Z",
     });
     expect(research).toEqual({
-      version: 3,
+      version: 4,
       at: "2026-11-06T12:30:00.000Z",
       status: "completed",
       commit: BASE,

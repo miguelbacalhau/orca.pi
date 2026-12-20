@@ -13,6 +13,7 @@ import type {
   Phase,
   PlanDraft,
 } from "../../../src/workflows/orca/objective.ts";
+import { staleDesign } from "../../../src/workflows/orca/objective.ts";
 import {
   approvalDocument,
   approvalSummary,
@@ -415,6 +416,12 @@ describe("planObjective", () => {
     } finally {
       executor.release();
     }
+    const { outcome } = loadRecords(s.repo, s.key).objective;
+    updateObjective(s.repo, s.key, { outcome: "" });
+    await expect(planObjective(s.gate, s.key)).rejects.toThrow(
+      "The objective has no outcome yet: write it before planning",
+    );
+    updateObjective(s.repo, s.key, { outcome });
     updateObjective(s.repo, s.key, { requirements: [] });
     await expect(planObjective(s.gate, s.key)).rejects.toThrow(
       "no requirements yet",
@@ -466,6 +473,7 @@ describe("planResidue", () => {
       proposal: 1,
       installedAt: "now",
       sequence: 3,
+      designDigests: { P1: {}, P2: {}, P3: {} },
     };
     expect(
       [...(await planResidue(exec, s.repo, s.objective, plan))].sort(),
@@ -527,6 +535,66 @@ describe("approvalDocument", () => {
         approvalDocument({ number: 3, plan }, [], { status: "none" }),
       ),
     ).not.toContain("In the spec");
+  });
+  it("installs nothing when the design is edited while the approved tip is resolved", async () => {
+    const { agent } = scripted({
+      plans: [draft([phase(1, { design: ["G1"] }), phase(2)])],
+    });
+    const s = await setup(agent);
+    const point = (text: string) => ({
+      design: [{ id: "G1", title: "Own name", text }],
+    });
+    updateObjective(s.repo, s.key, point("Each file names itself"));
+    let approved = false;
+    s.approve.mockImplementation(async () => {
+      approved = true;
+      return "save";
+    });
+    const gate: PlanningGate = {
+      ...s.gate,
+      exec: {
+        exec: (...args) => {
+          if (approved) {
+            approved = false;
+            updateObjective(s.repo, s.key, point("Each file names its path"));
+          }
+          return s.gate.exec.exec(...args);
+        },
+      },
+    };
+    await expect(planObjective(gate, s.key)).rejects.toThrow(
+      "The tip or objective changed during approval",
+    );
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
+  });
+  it("tells the planner which pending phases were planned for a design that changed, and replanning clears it", async () => {
+    const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);
+    const { agent, calls } = scripted({ plans: [bound, bound] });
+    const s = await setup(agent);
+    const point = (text: string) => ({
+      design: [{ id: "G1", title: "Own name", text }],
+    });
+    updateObjective(s.repo, s.key, point("Each file names itself"));
+    await planObjective(s.gate, s.key);
+    const first = JSON.parse(calls("planner")[0].prompt);
+    expect(first.changedDesign).toBeUndefined();
+    updateObjective(s.repo, s.key, point("Each file names its path"));
+    const stale = () => {
+      const records = loadRecords(s.repo, s.key);
+      if (!records.plan) throw new Error("No plan");
+      return staleDesign(records.plan, records.objective.design);
+    };
+    expect(stale().map((x) => x.phase)).toEqual(["P1"]);
+    expect((await planObjective(s.gate, s.key)).status).toBe("installed");
+    for (const stage of ["planner", "reconcile"]) {
+      const asked = JSON.parse(calls(stage).at(-1)?.prompt ?? "");
+      expect(asked.changedDesign).toEqual(["G1 changed under P1"]);
+      // The digests are the store's, not the planner's to copy.
+      expect(asked.installed.designDigests).toBeUndefined();
+      expect(asked.installed.phases).toHaveLength(2);
+    }
+    // The same phase, planned again for the point as it reads now.
+    expect(stale()).toEqual([]);
   });
   it("shows the user the design points a validated plan leaves uncited, and installs it all the same", async () => {
     const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);

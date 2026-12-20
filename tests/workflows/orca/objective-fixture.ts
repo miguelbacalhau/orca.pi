@@ -10,6 +10,7 @@ import type {
   Phase,
   PlanDraft,
 } from "../../../src/workflows/orca/objective.ts";
+import { citedDigests } from "../../../src/workflows/orca/objective.ts";
 import {
   createObjective,
   installPlan,
@@ -119,6 +120,10 @@ export function installed(
     proposal: 1,
     installedAt: "2026-11-06T13:00:00.000Z",
     sequence: Math.max(...phases.map((p) => Number(p.id.slice(1)))),
+    // Planned against the fixture objective's design.
+    designDigests: Object.fromEntries(
+      phases.map((p) => [p.id, citedDigests(p, objective().design)]),
+    ),
     ...draft(phases),
     ...overrides,
   };

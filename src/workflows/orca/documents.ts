@@ -11,6 +11,8 @@ import {
   type Phase,
   type PlanDraft,
   type ReportPhase,
+  staleDesign,
+  staleDesignLine,
   takenFollowUps,
   type Verification,
   verdict,
@@ -308,6 +310,9 @@ export function renderDigest(
       : "Phases: no plan installed",
     ...phases.map(
       (p) => `  ${p.id} ${p.title} · ${marks?.get(p.id) ?? phaseMark(p)}`,
+    ),
+    ...(plan ? staleDesign(plan, objective.design) : []).map(
+      (s) => `  ${staleDesignLine(s)}: replan`,
     ),
     ...(verification && phases.length > 0 && done === phases.length
       ? [`Final acceptance: ${verificationLine(verification)}`]

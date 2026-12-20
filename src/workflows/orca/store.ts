@@ -225,6 +225,8 @@ const payloadSchemas: Record<string, TSchema> = {
   // A loop's final acceptance attempt was settled, and how: the next one on
   // the same tip runs afresh.
   "final-concluded": Type.Object({ outcome: string }),
+  /** The decision that records the ruling a final attempt was settled with. */
+  "final-ruling": Type.Object({ decision: string }),
   // A loop phase resumed over an interrupted implementation's dirty tree.
   revalidated: Type.Object({ key: string }),
   "review-accepted": Type.Object({

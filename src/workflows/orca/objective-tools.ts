@@ -20,6 +20,7 @@ import {
   type ObjectiveContent,
   saveDecision,
   updateObjective,
+  withRecords,
 } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
@@ -122,40 +123,46 @@ export function writeObjective(
   key: string,
   write: ObjectiveWrite,
 ): Objective {
-  const prior = loadObjective(repo, key);
-  if (prior.archive) throw new Error(`Objective ${key} is archived`);
-  const change: Partial<ObjectiveContent> = {
-    ...(write.title !== undefined ? { title: write.title } : {}),
-    ...(write.outcome !== undefined ? { outcome: write.outcome } : {}),
-    ...(write.requirements !== undefined
-      ? {
-          requirements: numberEntries(
-            "R",
-            prior.requirements,
-            write.requirements,
-          ),
-        }
-      : {}),
-    ...(write.nonGoals !== undefined ? { nonGoals: write.nonGoals } : {}),
-    ...(write.constraints !== undefined
-      ? {
-          constraints: numberEntries("C", prior.constraints, write.constraints),
-        }
-      : {}),
-    ...(write.design !== undefined
-      ? {
-          design: numberEntries(
-            "G",
-            prior.design,
-            write.design,
-            prior.designSequence,
-          ),
-        }
-      : {}),
-  };
-  if (Object.keys(change).length === 0)
-    throw new Error("Nothing to write: give at least one field");
-  return updateObjective(repo, key, change);
+  return withRecords(repo, key, () => {
+    const prior = loadObjective(repo, key);
+    if (prior.archive) throw new Error(`Objective ${key} is archived`);
+    const change: Partial<ObjectiveContent> = {
+      ...(write.title !== undefined ? { title: write.title } : {}),
+      ...(write.outcome !== undefined ? { outcome: write.outcome } : {}),
+      ...(write.requirements !== undefined
+        ? {
+            requirements: numberEntries(
+              "R",
+              prior.requirements,
+              write.requirements,
+            ),
+          }
+        : {}),
+      ...(write.nonGoals !== undefined ? { nonGoals: write.nonGoals } : {}),
+      ...(write.constraints !== undefined
+        ? {
+            constraints: numberEntries(
+              "C",
+              prior.constraints,
+              write.constraints,
+            ),
+          }
+        : {}),
+      ...(write.design !== undefined
+        ? {
+            design: numberEntries(
+              "G",
+              prior.design,
+              write.design,
+              prior.designSequence,
+            ),
+          }
+        : {}),
+    };
+    if (Object.keys(change).length === 0)
+      throw new Error("Nothing to write: give at least one field");
+    return updateObjective(repo, key, change);
+  });
 }
 
 /** One section of the objective, as the conversation reads it. */
@@ -221,30 +228,33 @@ export function decide(
   key: string,
   input: DecideInput,
 ): Decision {
-  if (loadObjective(repo, key).archive)
-    throw new Error(`Objective ${key} is archived`);
-  const prior =
-    input.id === undefined
-      ? undefined
-      : loadDecisions(repo, key).find((d) => d.id === input.id);
-  if (input.id !== undefined && !prior)
-    throw new Error(`Unknown decision ${input.id}`);
-  const question = input.question ?? prior?.question;
-  if (!question) throw new Error("A new decision needs its question");
-  const decision =
-    input.decision ?? (input.state === "decided" ? prior?.decision : undefined);
-  if (input.state === "decided" && !decision)
-    throw new Error("A decided decision needs its decision");
-  const next: DecisionInput = {
-    ...(input.id !== undefined ? { id: input.id } : {}),
-    question,
-    state: input.state,
-    source: input.source ?? prior?.source ?? "discussion",
-    options: input.options ?? prior?.options ?? [],
-    ...(decision !== undefined ? { decision } : {}),
-    ...((input.why ?? prior?.why) !== undefined
-      ? { why: input.why ?? prior?.why }
-      : {}),
-  };
-  return saveDecision(repo, key, next);
+  return withRecords(repo, key, () => {
+    if (loadObjective(repo, key).archive)
+      throw new Error(`Objective ${key} is archived`);
+    const prior =
+      input.id === undefined
+        ? undefined
+        : loadDecisions(repo, key).find((d) => d.id === input.id);
+    if (input.id !== undefined && !prior)
+      throw new Error(`Unknown decision ${input.id}`);
+    const question = input.question ?? prior?.question;
+    if (!question) throw new Error("A new decision needs its question");
+    const decision =
+      input.decision ??
+      (input.state === "decided" ? prior?.decision : undefined);
+    if (input.state === "decided" && !decision)
+      throw new Error("A decided decision needs its decision");
+    const next: DecisionInput = {
+      ...(input.id !== undefined ? { id: input.id } : {}),
+      question,
+      state: input.state,
+      source: input.source ?? prior?.source ?? "discussion",
+      options: input.options ?? prior?.options ?? [],
+      ...(decision !== undefined ? { decision } : {}),
+      ...((input.why ?? prior?.why) !== undefined
+        ? { why: input.why ?? prior?.why }
+        : {}),
+    };
+    return saveDecision(repo, key, next);
+  });
 }
