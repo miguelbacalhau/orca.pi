@@ -394,7 +394,7 @@ What a Claude Code stage sees:
 
 Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
 map by name. `off` was run once against each offered model (Opus 5.5, Sonnet 5.5, Haiku 5.5
-and Fable 5.2, on Claude Code 2.1.347): each accepted it, answered, and returned no thinking.
+and Fable 5.2 on Claude Code 2.1.347, Opus 5.6 and Sonnet 5.6 on 2.1.355): each accepted it, answered, and returned no thinking.
 What a model does without showing it cannot be seen from outside. The implementer's fix turns
 continue its one Claude Code session.
 

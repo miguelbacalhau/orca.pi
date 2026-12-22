@@ -16,6 +16,23 @@ export type {
   TokenUsage,
 } from "./events.ts";
 export {
+  type ClaudeDeps,
+  type ClaudeQuery,
+  type ClaudeSdk,
+  type ClaudeSpawnOptions,
+  ClaudeUnavailable,
+  prepareClaude,
+  spawnClaude,
+  thinkingOptions as claudeThinking,
+} from "./harness/claude.ts";
+export {
+  createProcessHost,
+  type HostSystem,
+  hostSystem,
+  LaunchCancelled,
+  type OwnedHost,
+} from "./harness/host.ts";
+export {
   DEFAULT_HARNESS,
   type Harness,
   harnessAdapter,

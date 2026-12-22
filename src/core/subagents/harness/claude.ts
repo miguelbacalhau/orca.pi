@@ -464,10 +464,14 @@ function sdkProcess(hosted: HostedProcess, signal: AbortSignal) {
   };
 }
 
-export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
+/**
+ * What every Claude Code this extension starts goes through, a subagent's
+ * and the main session's alike: the checks before it, and the one way its
+ * process is spawned.
+ */
+function claudeRuntime(deps: ClaudeDeps) {
   const loadSdk = deps.loadSdk ?? loadRealSdk;
   const sdkLocation = deps.sdkLocation ?? realSdkLocation;
-  const exitGrace = deps.exitGraceMs ?? EXIT_GRACE_MS;
   const launchEnv = (): NodeJS.ProcessEnv => deps.env ?? process.env;
 
   /**
@@ -528,6 +532,76 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
   }
 
   /**
+   * The checked executable, absolute, and the SDK, for a launch on `host`.
+   * Throws `LaunchCancelled` once `signal` aborts, and otherwise why Claude
+   * Code cannot be launched.
+   */
+  async function prepare(
+    host: ProcessHost,
+    signal: AbortSignal,
+  ): Promise<{ executable: string; sdk: ClaudeSdk }> {
+    const env = launchEnv();
+    const checked = await check(env, (file) =>
+      deps.version
+        ? deps.version(file, env)
+        : launchVersion(file, host, signal),
+    );
+    if (signal.aborted) throw new LaunchCancelled();
+    if (!checked.ok) throw new ClaudeUnavailable(checked.reason);
+    // The very file that was checked: the child starts in another
+    // directory, where a relative path could name another executable.
+    const sdk = await loadSdk();
+    // A kill during the import must leave nothing to start.
+    if (signal.aborted) throw new LaunchCancelled();
+    return { executable: checked.file, sdk };
+  }
+
+  return { available, prepare, launchEnv };
+}
+
+/** Why Claude Code cannot be launched at all. */
+export class ClaudeUnavailable extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`the claude harness is unavailable: ${reason}`);
+    this.name = "ClaudeUnavailable";
+    this.reason = reason;
+  }
+}
+
+/** `prepare` of the real runtime, or of what a test stands in for. */
+export function prepareClaude(
+  host: ProcessHost,
+  signal: AbortSignal,
+  deps: ClaudeDeps = {},
+): Promise<{ executable: string; sdk: ClaudeSdk }> {
+  return claudeRuntime(deps).prepare(host, signal);
+}
+
+/** Starts the `claude` the SDK asks for on `host`, as its `SpawnedProcess`. */
+export function spawnClaude(host: ProcessHost, spawn: ClaudeSpawnOptions) {
+  // The host refuses a cwd that is not the target worktree; one the SDK
+  // left out could be anything.
+  if (spawn.cwd === undefined)
+    throw new Error("the Agent SDK named no cwd for Claude Code");
+  const hosted = host.spawn({
+    command: spawn.command,
+    args: spawn.args,
+    cwd: spawn.cwd,
+    // The SDK's: this process's environment, credentials included.
+    env: spawn.env as NodeJS.ProcessEnv,
+    duplex: true,
+  });
+  if (hosted.stdin === null)
+    throw new Error("the process host gave Claude Code no stdin");
+  return { hosted, process: sdkProcess(hosted, spawn.signal) };
+}
+
+export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
+  const { available, prepare, launchEnv } = claudeRuntime(deps);
+  const exitGrace = deps.exitGraceMs ?? EXIT_GRACE_MS;
+
+  /**
    * Starts Claude Code for `request` and returns once it initialized. A
    * launch that cannot be exactly what the stage asked for fails here or
    * on its first turn, never quietly as something else.
@@ -550,23 +624,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         "the output schema is too large for Claude Code: it is passed as one command-line argument, which must stay under 128 KiB",
       );
 
-    const env = launchEnv();
     // The probe is a process of this launch: it runs on the launch's host.
-    const availability = await check(env, (file) =>
-      deps.version
-        ? deps.version(file, env)
-        : launchVersion(file, context.host, context.signal),
-    );
-    if (!availability.ok)
-      throw new Error(
-        `the claude harness is unavailable: ${availability.reason}`,
-      );
-    // The very file that was checked, absolute: the child starts in another
-    // directory, where a relative path could name another executable.
-    const executable = availability.file;
-    const sdk = await loadSdk();
-    // A kill during the import must leave nothing to start.
-    if (context.signal.aborted) throw new LaunchCancelled();
+    const { executable, sdk } = await prepare(context.host, context.signal);
+    const env = launchEnv();
 
     const instructions =
       request.projectInstructions ?? readProjectInstructions(request.cwd);
@@ -653,23 +713,10 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         : { outputFormat: { type: "json_schema", schema } }),
       spawnClaudeCodeProcess(spawn: ClaudeSpawnOptions) {
         try {
-          // The host refuses a cwd that is not the target worktree; one
-          // the SDK left out could be anything.
-          if (spawn.cwd === undefined)
-            throw new Error("the Agent SDK named no cwd for Claude Code");
-          const child = context.host.spawn({
-            command: spawn.command,
-            args: spawn.args,
-            cwd: spawn.cwd,
-            // The SDK's: this process's environment, credentials included.
-            env: spawn.env as NodeJS.ProcessEnv,
-            duplex: true,
-          });
-          if (child.stdin === null)
-            throw new Error("the process host gave Claude Code no stdin");
-          hosted = child;
-          void child.closed.then(reportClosed);
-          return sdkProcess(child, spawn.signal);
+          const started = spawnClaude(context.host, spawn);
+          hosted = started.hosted;
+          void started.hosted.closed.then(reportClosed);
+          return started.process;
         } catch (error) {
           spawnFailure = { error };
           refuseLaunch(error);
@@ -946,7 +993,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
   return {
     // Concrete ids only: an alias would let a frozen row drift.
     models: [
+      "claude-opus-5-6",
       "claude-opus-5-5",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
       "claude-fable-5-2",

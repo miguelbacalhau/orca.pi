@@ -75,8 +75,8 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and four leaf registrars that hold no read
-  model (`footer`, `header`, `mentions`, `rules`).
+  and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
+  model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `state`, `workflow`,
   `execution`, `provision`, `subagents`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
@@ -241,6 +241,17 @@ the loaded objective and are named `obj_*`. Where things live:
   reads once per launch and records on the first `session.input`. A project file is read
   only through `projectFile`: a regular file that resolves inside the worktree. Never write
   or read workspace trust in `~/.claude.json`.
+- `core/claude-provider` offers Claude Code as the model of Pi's own session, and registers
+  nothing unless `ORCA_CLAUDE_PROVIDER=1`. Pi owns the history and runs every tool: Claude Code
+  gets no tool, setting or memory of its own, and a call waits in an in-process MCP server
+  (`live.ts`) for Pi's result. The main conversation continues its one process only while Pi's
+  history is exactly what that process holds (`continuation` in `stream.ts`) and is otherwise
+  rebuilt from it (`history.ts`); any other request, told apart by its session id and cache
+  retention, gets a process that ends with its answer. A rebuild resumes a private file that is
+  deleted once read; never use the SDK's `sessionStore`, which copies the user's login to a
+  temporary directory. Never put a proxy between `claude` and its API. Processes start through
+  `core/subagents`' `prepareClaude`, `spawnClaude` and process host, and `session_shutdown`
+  waits until all are gone.
 - Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
   directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
   there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,

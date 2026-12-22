@@ -6,7 +6,7 @@ import type {
   ExtensionContext,
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { modeByName } from "../src/core/modal/api.ts";
 import { readRecordings } from "../src/core/subagents/api.ts";
 import orcaExtension from "../src/index.ts";
@@ -15,6 +15,10 @@ import { spawnScripted } from "./core/subagents/fixtures/children.ts";
 import { createConventionalRepo, exec, git } from "./core/worktree/fixture.ts";
 
 describe("orca.pi extension root entry", () => {
+  // Off, whatever the shell the tests run in says.
+  beforeEach(() => vi.stubEnv("ORCA_CLAUDE_PROVIDER", ""));
+  afterEach(() => vi.unstubAllEnvs());
+
   it("wires footer, header, mentions, rules, then worktrees, github, agents, orca, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
@@ -113,6 +117,29 @@ describe("orca.pi extension root entry", () => {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
+  });
+
+  it("wires the Claude Code provider between rules and worktrees when it is turned on", () => {
+    vi.stubEnv("ORCA_CLAUDE_PROVIDER", "1");
+    const calls: string[] = [];
+    const record =
+      (kind: string) =>
+      (named: string | { name: string }): void => {
+        calls.push(`${kind} ${typeof named === "string" ? named : named.name}`);
+      };
+    orcaExtension(
+      new Proxy({} as ExtensionAPI, {
+        get: (_target, kind) => record(String(kind)),
+      }),
+    );
+    const at = calls.indexOf("registerProvider claude-code");
+    expect(calls.slice(at - 1, at + 4)).toEqual([
+      "on session_tree",
+      "registerProvider claude-code",
+      "on session_start",
+      "on session_shutdown",
+      "registerCommand worktree",
+    ]);
   });
 
   it("keeps the session's children recording when /worktree init moves the log root and the switch is declined", async () => {
