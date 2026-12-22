@@ -14,8 +14,8 @@ import {
 /** One record of the protocol, as it was parsed. */
 export type RpcRecord = Record<string, unknown>;
 
-/** The longest record read, in characters: a whole conversation fits. */
-const RECORD_LIMIT = 64 * 1024 * 1024;
+/** The longest record read, in characters: a whole conversation, images included. */
+const RECORD_LIMIT = 256 * 1024 * 1024;
 /** How much may wait for a child that does not read, in bytes. */
 const WRITE_LIMIT = 16 * 1024 * 1024;
 /** How many of the last lines of stderr are kept, and how much of each. */
@@ -59,6 +59,20 @@ export interface RpcChildOptions {
   args: string[];
   cwd: string;
   listener: RpcChildListener;
+}
+
+/** What a session says of itself, as its footer would. */
+export interface RpcFacts {
+  /** Undefined when none is selected. */
+  model?: string;
+  /** Undefined for a model that does not reason. */
+  thinking?: string;
+  /** `percent` is null until the first reply after a compaction. */
+  context?: { percent: number | null; window: number };
+  running: boolean;
+  compacting: boolean;
+  /** How many messages wait for the run in progress. */
+  pending: number;
 }
 
 interface Pending {
@@ -290,6 +304,35 @@ export class RpcChild {
       type: "get_entries",
       ...(since === undefined ? {} : { since }),
     })) as { entries: RpcRecord[]; leafId: string | null };
+  }
+
+  /** Its model, its context use, and whether it is at work. */
+  async facts(): Promise<RpcFacts> {
+    const [state, stats] = (await Promise.all([
+      this.request({ type: "get_state" }),
+      this.request({ type: "get_session_stats" }),
+    ])) as [
+      {
+        model?: { id: string; reasoning?: boolean };
+        thinkingLevel: string;
+        isStreaming: boolean;
+        isCompacting: boolean;
+        pendingMessageCount: number;
+      },
+      { contextUsage?: { percent: number | null; contextWindow: number } },
+    ];
+    const { model } = state;
+    const use = stats.contextUsage;
+    return {
+      ...(model ? { model: model.id } : {}),
+      ...(model?.reasoning ? { thinking: state.thinkingLevel } : {}),
+      ...(use
+        ? { context: { percent: use.percent, window: use.contextWindow } }
+        : {}),
+      running: state.isStreaming,
+      compacting: state.isCompacting,
+      pending: state.pendingMessageCount,
+    };
   }
 
   /**

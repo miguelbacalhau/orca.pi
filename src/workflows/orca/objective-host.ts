@@ -361,6 +361,11 @@ export class ObjectiveSession {
     return this.running.entries(since);
   }
 
+  /** Its model, its context use, and whether it is at work. */
+  async facts(): ReturnType<RpcChild["facts"]> {
+    return this.running.facts();
+  }
+
   /**
    * Ends it in order, a build in it stopped and recorded; killed after
    * `deadline` ms with every process it started (`RpcChild.stop`).

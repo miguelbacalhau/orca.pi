@@ -5,12 +5,14 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
   SessionStartEvent,
+  ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { modeByName } from "../src/core/modal/api.ts";
 import { readRecordings } from "../src/core/subagents/api.ts";
 import orcaExtension from "../src/index.ts";
 import { spawnOptions } from "../src/session/agents/api.ts";
+import { objectiveRenderers } from "../src/workflows/orca/api.ts";
 import { spawnScripted } from "./core/subagents/fixtures/children.ts";
 import { createConventionalRepo, exec, git } from "./core/worktree/fixture.ts";
 
@@ -18,6 +20,28 @@ describe("orca.pi extension root entry", () => {
   // Off, whatever the shell the tests run in says.
   beforeEach(() => vi.stubEnv("ORCA_CLAUDE_PROVIDER", ""));
   afterEach(() => vi.unstubAllEnvs());
+
+  it("draws nothing in Pi's chat that a view of an objective's session cannot", () => {
+    const messages: string[] = [];
+    const entries: string[] = [];
+    const tools: string[] = [];
+    const known: Record<string, unknown> = {
+      registerMessageRenderer: (type: string) => messages.push(type),
+      registerEntryRenderer: (type: string) => entries.push(type),
+      registerTool: (tool: ToolDefinition) => {
+        if (tool.renderCall || tool.renderResult) tools.push(tool.name);
+      },
+    };
+    orcaExtension(
+      new Proxy(known, {
+        get: (target, name) => target[name as string] ?? (() => {}),
+      }) as unknown as ExtensionAPI,
+    );
+    const renderers = objectiveRenderers();
+    expect([...renderers.messages.keys()].sort()).toEqual(messages.sort());
+    expect([...renderers.entries.keys()].sort()).toEqual(entries.sort());
+    expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
+  });
 
   it("wires discuss, footer, header, mentions, rules, then worktrees, github, agents, origin, orca, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
@@ -90,12 +114,13 @@ describe("orca.pi extension root entry", () => {
       ["on", "tool_execution_end"],
       ["on", "agent_settled"],
       ["registerMessageRenderer", "orca:context"],
-      ["registerFlag", "orca-objective"],
-      ["on", "input"],
-      ["on", "session_shutdown"],
+      ["registerMessageRenderer", "orca:hub"],
       ["registerEntryRenderer", "orca:notice"],
       ["registerEntryRenderer", "obj:notice"],
       ["registerEntryRenderer", "orca:document"],
+      ["registerFlag", "orca-objective"],
+      ["on", "input"],
+      ["on", "session_shutdown"],
       ["registerCommand", "orca"],
       ["registerCommand", "obj"],
       ["registerTool", "obj_investigate"],

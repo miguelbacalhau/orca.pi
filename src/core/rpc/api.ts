@@ -11,6 +11,7 @@ export {
   type RpcChildListener,
   type RpcChildOptions,
   type RpcExit,
+  type RpcFacts,
   type RpcRecord,
 } from "./client.ts";
 export { surviveClosedOutput } from "./output.ts";

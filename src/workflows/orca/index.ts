@@ -2,10 +2,8 @@ import * as fs from "node:fs";
 import type {
   ExtensionAPI,
   ExtensionContext,
-  Theme,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Text } from "@earendil-works/pi-tui";
 import { type TSchema, Type } from "typebox";
 import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
@@ -15,12 +13,7 @@ import {
   registerSlashAlias,
   runCommand,
 } from "../../core/modal/api.ts";
-import {
-  ChipLines,
-  chip,
-  errorMessage,
-  registerNotices,
-} from "../../core/notice/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
 import {
   allowInDiscussion,
@@ -38,21 +31,14 @@ import {
   registerRemovalClaim,
   worktrees,
 } from "../../session/worktrees/api.ts";
-import { decideDocument, registerDocuments } from "./approval.ts";
+import { decideDocument } from "./approval.ts";
 import { createObjCommand, createOrcaCommand, requireUI } from "./commands.ts";
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { CheckDecisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { askStopMode, LoopExecutor, notRunning } from "./loop.ts";
-import {
-  OBJ_NOTICE,
-  OBJECTIVE,
-  ORCA,
-  ORCA_NOTICE,
-  objectiveLines,
-  objNotice,
-} from "./notice.ts";
+import { objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
   designId,
@@ -116,6 +102,13 @@ import {
 import { refreshObjectives, resetObjectives } from "./objective-view.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
+  type ObjectiveTool,
+  registerRenderers,
+  TOOL_LABELS,
+  type ToolDetails,
+  toolPresentation,
+} from "./renderers.ts";
+import {
   clearSelection,
   loadedObjective,
   requireObjective,
@@ -134,73 +127,9 @@ const result = (value: unknown, summary: string) => ({
 const NOT_ASKED =
   "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_loop without asking again.";
 
-/** What an objective tool's result carries for its rows. */
-interface ToolDetails {
-  summary?: string;
-  /** The models that did the call's work, `provider/id`. */
-  models?: string[];
-}
-
 /** The session's own model, `provider/id`, as a spawn from it inherits it. */
 const sessionModel = (ctx: ExtensionContext) =>
   ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-
-/** The models named as the footer names the session's: their ids alone. */
-const modelNames = (models: readonly string[]) =>
-  models.map((model) => model.slice(model.indexOf("/") + 1)).join(", ");
-
-/**
- * The title row: the chip, the tool's label, then the models that did its
- * work. pi draws the call before the result, so the models the result
- * renderer stores in the row's state are read when the row is drawn.
- */
-class ToolTitle implements Component {
-  constructor(
-    private readonly theme: Theme,
-    private readonly label: string,
-    private readonly state: { models?: string[] } | undefined,
-  ) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    const models = this.state?.models ?? [];
-    return new ChipLines(
-      `${chip(this.theme, OBJECTIVE)} `,
-      this.theme.fg("toolTitle", this.theme.bold(this.label)) +
-        (models.length ? this.theme.fg("dim", ` · ${modelNames(models)}`) : ""),
-    ).render(width);
-  }
-}
-
-function toolPresentation(
-  label: string,
-): Pick<ToolDefinition, "renderCall" | "renderResult"> {
-  return {
-    renderCall: (_args, theme, context) =>
-      new ToolTitle(theme, label, context?.state),
-    renderResult: (output, { isPartial }, theme, context) => {
-      const details = output.details as ToolDetails | undefined;
-      if (details?.models?.length && context?.state)
-        context.state.models = details.models;
-      const content = () =>
-        output.content
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("\n");
-      const text = context.isError
-        ? content()
-        : isPartial
-          ? "Working…"
-          : (details?.summary ?? content());
-      return new Text(
-        theme.fg(context.isError ? "error" : "muted", text),
-        0,
-        0,
-      );
-    },
-  };
-}
 
 /**
  * Registers the `/orca` and `/obj` commands and the conversation tools; execution stays
@@ -331,19 +260,19 @@ export default function orcaExtension(
    * owner of the loaded objective, which it must name, or not at all.
    */
   const objTool = <P extends TSchema>(
-    label: string,
     tool: Omit<
       ToolDefinition<P>,
-      "label" | "renderCall" | "renderResult" | "execute"
+      "name" | "label" | "renderCall" | "renderResult" | "execute"
     > & {
+      name: ObjectiveTool;
       execute(
         ...args: [...Parameters<ToolDefinition<P>["execute"]>, Repository]
       ): ReturnType<ToolDefinition<P>["execute"]>;
     },
   ): ToolDefinition<P> => ({
     ...tool,
-    label,
-    ...toolPresentation(label),
+    label: TOOL_LABELS[tool.name],
+    ...toolPresentation(TOOL_LABELS[tool.name]),
     execute: async (id, params, given, update, ctx) => {
       const models: string[] = [];
       workers.set(id, (model) => {
@@ -641,28 +570,13 @@ export default function orcaExtension(
     }
     return outcome;
   };
-  // Padded as pi pads its own messages; expanded, it says what was asked.
-  pi.registerMessageRenderer<{ summary: string; request?: string }>(
-    "orca:context",
-    (message, options, theme) =>
-      new ChipLines(
-        `${chip(theme, OBJECTIVE)} `,
-        theme.fg("text", message.details?.summary ?? "Context loaded"),
-        options.expanded && message.details?.request
-          ? [theme.fg("muted", message.details.request)]
-          : [],
-        options.outputPad,
-      ),
-  );
+  registerRenderers(pi);
   pi.registerFlag(OBJECTIVE_FLAG, {
     description:
       "Set by Orca for the background session of an objective, by its key",
     type: "string",
   });
   receiveHubMessages(pi);
-  registerNotices(pi, ORCA_NOTICE, ORCA);
-  registerNotices(pi, OBJ_NOTICE, OBJECTIVE);
-  registerDocuments(pi);
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
   const orca = createOrcaCommand({
@@ -720,7 +634,7 @@ export default function orcaExtension(
     verbs: { names: obj.verbs },
   });
   pi.registerTool(
-    objTool("Investigate", {
+    objTool({
       name: "obj_investigate",
       description:
         "Run a read-only research agent for codebase questions or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Findings are saved with the objective.",
@@ -748,7 +662,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Spike", {
+    objTool({
       name: "obj_spike",
       description:
         "Start a spike for the loaded objective (pass `objective`, its key): one question answered by experiment, by a writing agent in a scratch worktree at the objective branch's tip, within a timebox of `minutes` (default 20, at most 120). The worktree is removed when it ends and no code is kept; the findings are saved with the objective as S<n>. Returns at launch; the findings arrive when it ends.",
@@ -791,7 +705,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Interview", {
+    objTool({
       name: "obj_interview",
       description:
         "Start a spec interview of the loaded objective (pass `objective`, its key): returns the interview's instructions with the spec as it stands, for the whole spec or one `section` (outcome, requirements, non-goals, constraints, design, decisions, or a design point's G<n>). Refused while a phase is being built and before an outcome is written. It writes nothing: answers go through obj_update and obj_decide.",
@@ -816,7 +730,7 @@ export default function orcaExtension(
   );
   pi.registerTool(
     allowInDiscussion(
-      objTool("Ask", {
+      objTool({
         name: "obj_ask",
         description:
           "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
@@ -862,7 +776,7 @@ export default function orcaExtension(
   );
   pi.registerTool(
     allowInDiscussion(
-      objTool("Context", {
+      objTool({
         name: "obj_context",
         description:
           "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
@@ -874,7 +788,7 @@ export default function orcaExtension(
     ),
   );
   pi.registerTool(
-    objTool("Research", {
+    objTool({
       name: "obj_research",
       description:
         "Research the loaded objective (pass `objective`, its key) in an isolated snapshot of its base commit, once, before discussing; it then reports the objective worktree's provisioning. Failure is disclosed and saved.",
@@ -910,7 +824,7 @@ export default function orcaExtension(
   );
   pi.registerTool(
     allowInDiscussion(
-      objTool("Update", {
+      objTool({
         name: "obj_update",
         description:
           "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point, and pass in `revisions` what the read of the list returned for it (`read: objective`, obj_context, or the write before). A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
@@ -951,7 +865,7 @@ export default function orcaExtension(
     ),
   );
   pi.registerTool(
-    objTool("Decision", {
+    objTool({
       name: "obj_decide",
       description:
         "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. `evidence` names the spikes (S<n>) the decision rests on. Pass `objective`, the loaded objective's key.",
@@ -969,7 +883,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Plan", {
+    objTool({
       name: "obj_plan",
       executionMode: "sequential",
       description:
@@ -996,7 +910,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Loop", {
+    objTool({
       name: "obj_loop",
       executionMode: "sequential",
       description:
@@ -1044,7 +958,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Choose", {
+    objTool({
       name: "obj_choose",
       executionMode: "sequential",
       description:
@@ -1073,7 +987,7 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Stop", {
+    objTool({
       name: "obj_stop",
       executionMode: "sequential",
       description:

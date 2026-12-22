@@ -16,39 +16,51 @@ import {
 import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { plainText } from "../layout/api.ts";
+import { clipRows } from "../notice/api.ts";
 import type {
   AssistantReply,
+  EntryBase,
   NoticeEntry,
   ToolEntry,
   ToolResult,
-  Transcript,
   TranscriptEntry,
   UserEntry,
 } from "./transcript.ts";
 
+/** An entry only its owner knows how to draw, through `TranscriptViewOptions.draw`. */
+export interface OwnEntry extends EntryBase {
+  kind: "own";
+}
+
+type Entry = TranscriptEntry | OwnEntry;
+
 /**
- * What a view draws: a live agent, or a recording replayed into the same
- * reducer. `cwd` is where the session's tools resolved their paths.
+ * What a view draws: a live agent, a recording replayed into the same
+ * reducer, or another conversation in the same shape (`core/conversation`).
+ * `cwd` is where the session's tools resolved their paths.
  */
-export interface TranscriptSource {
+export interface TranscriptSource<Own extends OwnEntry = never> {
   readonly cwd: string;
-  readonly transcript: Transcript;
+  readonly transcript: { readonly entries: readonly (TranscriptEntry | Own)[] };
 }
 
 /**
  * A session's transcript drawn with pi's own chat components, so a pane
  * reads like the chat: markdown replies, thinking, and tool calls with
- * their results. Components are made lazily, for the entries a frame
+ * their results. The one scrolled drawing of a session: a subagent's here,
+ * another Pi's in `core/conversation`, which brings its own entries. Components are made lazily, for the entries a frame
  * reaches, and each is brought up to date by replaying what moved in its
  * entry since the view last applied it.
  */
 export interface TranscriptView {
-  /** Exactly `height` rows (or fewer when the transcript is shorter). */
+  /** `height` rows, or fewer when the transcript is shorter; none is wider than `width`. */
   render(width: number, height: number, theme: Theme): string[];
   /** Scrolls by `rows`, negative up; past the bottom follows again. */
   scrollBy(rows: number): void;
   /** Anchors the view to the bottom again. */
   follow(): void;
+  /** Scrolls to the first row. */
+  toStart(): void;
   /** Whether new rows scroll the view; false once scrolled up. */
   readonly following: boolean;
   setToolsExpanded(expanded: boolean): void;
@@ -59,15 +71,31 @@ export interface TranscriptView {
   dispose(): void;
 }
 
-export interface TranscriptViewOptions {
+export interface TranscriptViewOptions<Own extends OwnEntry = never> {
   /** Asks for a frame: a component finished something asynchronously. */
   requestRender(): void;
   toolsExpanded?: boolean;
   /** Collapsed by default: panes are narrow. */
   hideThinking?: boolean;
+  /** Pi's `outputPad` setting. Default: 1, as Pi's. */
+  outputPad?: number;
+  /**
+   * Draws a streaming reply whole, as the chat does, and not only the end a
+   * pane can show: whoever scrolls up in it finds all of it, and stays put.
+   */
+  wholeReplies?: boolean;
+  /** How a tool draws that is none of Pi's built-in ones. */
+  tool?(name: string): ToolRenderers | undefined;
+  /** An entry of the source's own; undefined draws nothing. Made again for a new `rev`, theme or `expanded`. */
+  draw?(entry: Own, expanded: boolean, theme: Theme): Component | undefined;
 }
 
 type ToolDefinition = ConstructorParameters<typeof ToolExecutionComponent>[4];
+/** How a tool draws, without the tool. */
+export type ToolRenderers = Pick<
+  NonNullable<ToolDefinition>,
+  "renderShell" | "renderCall" | "renderResult"
+>;
 
 /**
  * Pi's built-in tools, whose renderers a tool component no longer looks up
@@ -97,6 +125,20 @@ const PROMPT_COLLAPSE_BYTES = 2 * 1024;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 133 is exactly ESC ] 133 ; X BEL.
 const OSC133 = /\x1b\]133;[ABC]\x07/g;
 
+/**
+ * What `theme` draws with. Pi hands out one object for every theme, so its
+ * identity does not tell when the user changed it.
+ */
+const inks = (theme: Theme) =>
+  theme.fg("text", ".") +
+  theme.fg("accent", ".") +
+  theme.fg("muted", ".") +
+  theme.fg("mdHeading", ".") +
+  theme.bg("userMessageBg", ".") +
+  theme.bg("toolSuccessBg", ".");
+
+const NOTHING: Component = { render: () => [], invalidate() {} };
+
 /** What a tool slot last told its component. */
 interface ToolApplied {
   args: unknown;
@@ -108,13 +150,13 @@ interface ToolApplied {
 }
 
 interface Slot {
-  entry: TranscriptEntry;
+  entry: Entry;
   component: Component;
   /** The entry rev last applied to the component. */
   rev: number;
   tool?: ToolApplied;
-  /** Cached row count, valid for `width` at `epoch` while not dirty. */
-  rows?: { width: number; epoch: number; count: number };
+  /** Its rows, valid for `width` at `epoch` while not dirty. */
+  rows?: { width: number; epoch: number; lines: readonly string[] };
   /** A component re-laid itself out of band (an edit preview landed). */
   dirty: boolean;
   /** A tool drawn with the generic renderer, pi's own having failed. */
@@ -224,18 +266,20 @@ function interruptedResult(entry: ToolEntry): ToolResult {
   };
 }
 
-export function createTranscriptView(
-  agent: TranscriptSource,
-  options: TranscriptViewOptions,
+export function createTranscriptView<Own extends OwnEntry = never>(
+  agent: TranscriptSource<Own>,
+  options: TranscriptViewOptions<Own>,
 ): TranscriptView {
   const slots = new Map<number, Slot>();
   const definitions = builtinDefinitions(agent.cwd);
+  const outputPad = options.outputPad ?? 1;
   let toolsExpanded = options.toolsExpanded ?? false;
   let hideThinking = options.hideThinking ?? true;
   let anchor: Anchor | undefined;
   /** Moves whenever every cached row count is stale at once. */
   let epoch = 0;
   let theme: Theme | undefined;
+  let themeInks = "";
   let lastWidth: number | undefined;
   let lastHeight = 0;
   let disposed = false;
@@ -244,7 +288,7 @@ export function createTranscriptView(
 
   /** What a streaming reply is drawn from: enough text to overfill the pane. */
   function drawn(message: AssistantReply, streaming: boolean) {
-    if (!streaming) return chatMessage(message);
+    if (!streaming || options.wholeReplies) return chatMessage(message);
     const chars = Math.max(
       STREAMING_MIN_CHARS,
       (lastWidth ?? 80) * Math.max(lastHeight, 1) * 2,
@@ -291,6 +335,7 @@ export function createTranscriptView(
    */
   function misfit(entry: ToolEntry): boolean {
     const definition = definitions[entry.name];
+    if (options.tool?.(entry.name) !== undefined) return false;
     if (definition === undefined || !("parameters" in definition)) return false;
     const { parameters } = definition;
     if (!entry.argsComplete && entry.result === undefined) return false;
@@ -311,8 +356,10 @@ export function createTranscriptView(
       entry.name,
       entry.callId,
       entry.args,
-      { showImages: false },
-      generic ? undefined : definitions[entry.name],
+      { showImages: false, outputPad },
+      generic
+        ? undefined
+        : (options.tool?.(entry.name) ?? definitions[entry.name]),
       uiFor(() => slot),
       agent.cwd,
     );
@@ -343,11 +390,31 @@ export function createTranscriptView(
     return slot;
   }
 
+  function ownComponent(entry: Own): Component {
+    if (theme === undefined) return NOTHING;
+    return options.draw?.(entry, toolsExpanded, theme) ?? NOTHING;
+  }
+
+  /** The component of an entry that is made anew whenever it changes. */
+  function remade(entry: Entry): Component | undefined {
+    if (entry.kind === "user") return userComponent(entry);
+    if (entry.kind === "notice") return noticeComponent(entry);
+    if (entry.kind === "own") return ownComponent(entry as Own);
+    return undefined;
+  }
+
   /** A component for an entry the view has not drawn before. */
-  function hydrate(entry: TranscriptEntry): Slot {
+  function hydrate(entry: Entry): Slot {
     syncing = true;
     try {
       switch (entry.kind) {
+        case "own":
+          return {
+            entry,
+            component: ownComponent(entry as Own),
+            rev: entry.rev,
+            dirty: false,
+          };
         case "user":
           return {
             entry,
@@ -367,6 +434,8 @@ export function createTranscriptView(
             undefined,
             hideThinking,
             markdownTheme(),
+            undefined,
+            outputPad,
           );
           component.updateContent(
             drawn(entry.message, entry.streaming),
@@ -428,14 +497,16 @@ export function createTranscriptView(
   }
 
   /** The entry's slot, brought up to its current rev. */
-  function slotFor(entry: TranscriptEntry): Slot {
+  function slotFor(entry: Entry): Slot {
     let slot = slots.get(entry.id);
     if (slot === undefined) {
       slot = hydrate(entry);
       slots.set(entry.id, slot);
       return slot;
     }
-    if (slot.rev === entry.rev) return slot;
+    // An entry can take the place of another under its id.
+    if (slot.entry === entry && slot.rev === entry.rev) return slot;
+    slot.entry = entry;
     syncing = true;
     try {
       if (entry.kind === "assistant") {
@@ -457,11 +528,7 @@ export function createTranscriptView(
             if (slot.generic) throw error;
             Object.assign(slot, toolSlot(entry, true));
           }
-      } else if (entry.kind === "notice") {
-        slot.component = noticeComponent(entry);
-      } else if (entry.kind === "user") {
-        slot.component = userComponent(entry);
-      }
+      } else slot.component = remade(entry) ?? slot.component;
     } finally {
       syncing = false;
     }
@@ -487,15 +554,8 @@ export function createTranscriptView(
     }
   }
 
-  function linesOf(slot: Slot, width: number): string[] {
-    const lines = draw(slot, width).map((line) => line.replace(OSC133, ""));
-    slot.rows = { width, epoch, count: lines.length };
-    slot.dirty = false;
-    return lines;
-  }
-
-  function rowsOf(entry: TranscriptEntry, width: number): number {
-    const slot = slotFor(entry);
+  /** The slot's rows, none wider than `width`, drawn only when something changed. */
+  function linesOf(slot: Slot, width: number): readonly string[] {
     const cached = slot.rows;
     if (
       cached !== undefined &&
@@ -503,11 +563,50 @@ export function createTranscriptView(
       cached.width === width &&
       cached.epoch === epoch
     )
-      return cached.count;
-    return linesOf(slot, width).length;
+      return cached.lines;
+    // Pi's components let a wide character or a long link stick out of the
+    // narrowest widths.
+    const lines = clipRows(
+      draw(slot, width).map((line) => line.replace(OSC133, "")),
+      width,
+    );
+    slot.rows = { width, epoch, lines };
+    slot.dirty = false;
+    return lines;
   }
 
-  const entries = () => agent.transcript.entries;
+  const rowsOf = (entry: Entry, width: number): number =>
+    linesOf(slotFor(entry), width).length;
+
+  /** Whether Pi's row of a command counts its seconds, until a final result. */
+  const counts = ({ tool }: Slot): boolean =>
+    tool?.started === true && (tool.result === undefined || tool.partial);
+
+  /** Lets go of a slot. */
+  function release(slot: Slot): void {
+    if (counts(slot))
+      (slot.component as ToolExecutionComponent).updateResult({
+        content: [],
+        isError: true,
+      });
+  }
+
+  /**
+   * Drops the slots of entries the source no longer has, and tells those that
+   * count of their result, which may have come out of view.
+   */
+  function sweep(list: readonly Entry[]): void {
+    const there = new Map(list.map((entry) => [entry.id, entry]));
+    for (const [id, slot] of slots) {
+      const entry = there.get(id);
+      if (entry === undefined) {
+        release(slot);
+        slots.delete(id);
+      } else if (counts(slot)) slotFor(entry);
+    }
+  }
+
+  const entries = (): readonly Entry[] => agent.transcript.entries;
 
   /** The anchor of the top row while following, for a viewport `height` tall. */
   function followAnchor(width: number, height: number): Anchor | undefined {
@@ -542,14 +641,15 @@ export function createTranscriptView(
 
   function render(width: number, height: number, frameTheme: Theme): string[] {
     if (disposed || width <= 0 || height <= 0) return [];
-    if (theme !== undefined && theme !== frameTheme) {
-      theme = frameTheme;
-      invalidate();
-    }
+    const drawnWith = inks(frameTheme);
+    const changed = theme !== undefined && themeInks !== drawnWith;
     theme = frameTheme;
+    themeInks = drawnWith;
+    if (changed) invalidate();
     lastWidth = width;
     lastHeight = height;
     const list = entries();
+    sweep(list);
 
     if (anchor !== undefined) {
       const start = list.findIndex((entry) => entry.id === anchor?.entryId);
@@ -566,14 +666,18 @@ export function createTranscriptView(
     }
 
     if (anchor === undefined) {
-      const out: string[] = [];
+      const parts: (readonly string[])[] = [];
+      let count = 0;
       for (let index = list.length - 1; index >= 0; index--) {
         const entry = list[index];
         if (entry === undefined) continue;
-        out.unshift(...linesOf(slotFor(entry), width));
-        if (out.length >= height) break;
+        // Never more than a frame: a row can be tens of thousands of lines.
+        const lines = linesOf(slotFor(entry), width).slice(-height);
+        parts.unshift(lines);
+        count += lines.length;
+        if (count >= height) break;
       }
-      return out.slice(-height);
+      return parts.flat().slice(-height);
     }
 
     const start = list.findIndex((entry) => entry.id === anchor?.entryId);
@@ -582,7 +686,8 @@ export function createTranscriptView(
       const entry = list[index];
       if (entry === undefined) continue;
       const lines = linesOf(slotFor(entry), width);
-      out.push(...(index === start ? lines.slice(anchor.rowOffset) : lines));
+      const from = index === start ? anchor.rowOffset : 0;
+      out.push(...lines.slice(from, from + height));
       if (out.length >= height) break;
     }
     return out.slice(0, height);
@@ -627,10 +732,8 @@ export function createTranscriptView(
     syncing = true;
     try {
       for (const slot of slots.values()) {
-        const { entry } = slot;
-        if (entry.kind === "user") slot.component = userComponent(entry);
-        else if (entry.kind === "notice")
-          slot.component = noticeComponent(entry);
+        const made = remade(slot.entry);
+        if (made !== undefined) slot.component = made;
         else slot.component.invalidate();
       }
     } finally {
@@ -644,6 +747,11 @@ export function createTranscriptView(
     follow() {
       anchor = undefined;
     },
+    toStart() {
+      const first = entries()[0];
+      if (first !== undefined && !disposed)
+        anchor = { entryId: first.id, rowOffset: 0 };
+    },
     get following() {
       return anchor === undefined;
     },
@@ -656,8 +764,7 @@ export function createTranscriptView(
         for (const slot of slots.values()) {
           if (slot.component instanceof ToolExecutionComponent)
             slot.component.setExpanded(expanded);
-          else if (slot.entry.kind === "user")
-            slot.component = userComponent(slot.entry);
+          else slot.component = remade(slot.entry) ?? slot.component;
         }
       } finally {
         syncing = false;
@@ -675,6 +782,7 @@ export function createTranscriptView(
     invalidate,
     dispose() {
       disposed = true;
+      for (const slot of slots.values()) release(slot);
       slots.clear();
       anchor = undefined;
     },

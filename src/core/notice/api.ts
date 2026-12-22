@@ -157,7 +157,7 @@ function isNoticeData(data: unknown): data is NoticeData {
  * `/resume` without ever reaching the model.
  */
 export function registerNotices(
-  pi: ExtensionAPI,
+  pi: Pick<ExtensionAPI, "registerEntryRenderer">,
   customType: string,
   source: NoticeSource,
 ): void {

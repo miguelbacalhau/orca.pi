@@ -72,7 +72,12 @@ export {
   replayRecording,
 } from "./recording.ts";
 export { withSpawnScope } from "./scope.ts";
-export type { Transcript, TranscriptEntry } from "./transcript.ts";
+export {
+  capText,
+  type ToolResult,
+  type Transcript,
+  type TranscriptEntry,
+} from "./transcript.ts";
 export type {
   AgentDefinition,
   SessionTurnResult,
@@ -99,6 +104,8 @@ export {
 } from "./usage.ts";
 export {
   createTranscriptView,
+  type OwnEntry,
+  type ToolRenderers,
   type TranscriptSource,
   type TranscriptView,
   type TranscriptViewOptions,

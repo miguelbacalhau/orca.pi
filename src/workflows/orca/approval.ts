@@ -112,7 +112,9 @@ export function renderDocument(
 }
 
 /** Registers how document entries draw in the chat. */
-export function registerDocuments(pi: ExtensionAPI): void {
+export function registerDocuments(
+  pi: Pick<ExtensionAPI, "registerEntryRenderer">,
+): void {
   pi.registerEntryRenderer<DocumentData>(
     ORCA_DOCUMENT,
     (entry, options, theme) =>

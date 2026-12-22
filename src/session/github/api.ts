@@ -12,6 +12,7 @@ export {
   registerPullRequestContext,
 } from "./context.ts";
 export { checkGlyph, hiddenThreadCount } from "./display.ts";
+export { GITHUB_NOTICE } from "./notice.ts";
 export {
   currentPullRequest,
   ensureCapability,

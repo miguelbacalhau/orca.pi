@@ -59,7 +59,7 @@ under `modes/`; nothing under `core/` imports `session/`, `workflows/`, or `agen
    everything it reads as an argument: an `Exec`, paths, commits, a snapshot, a `signal`, a
    session id. It never reads a store, never takes an `ExtensionContext` or an `ExtensionAPI`
    beyond the `Exec` capability, and never touches `ctx.ui`. UI libraries (`picker`, `menu`,
-   `layout`, `subagents`' transcript view) may use pi's component types and theme. The
+   `layout`, `subagents`' transcript view, `conversation`) may use pi's component types and theme. The
    process-state registries anchored on `globalThis` (see Rules) are the documented exceptions.
 2. **`defineStore` is called only by** session modules (domain read models), workflows (their
    own runs), and modes (view state, if a mode ever needs a store).
@@ -80,7 +80,7 @@ A core module is one of two kinds:
   and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `questions`, `rpc`, `state`,
-  `workflow`, `execution`, `provision`, `subagents`, `notice`, `theme`,
+  `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
 
@@ -164,6 +164,16 @@ the loaded objective and are named `obj_*`. Where things live:
   A hub holds the `launch` lock until that claim, so two never start on one conversation, and
   sends nothing before the session owns its objective and its Pi has answered a request.
   Nothing restarts a session, and reopening one starts nothing.
+- `core/conversation` is what another Pi's chat would show: a model (`Conversation`) and its view.
+  The saved entries are the record: a row of one is made from it alone, and after a refresh the
+  model equals one attached afresh. An event only fills in what no response holds yet, by the
+  order in which Pi saves and sends (top of `model.ts`). Prefer a row gone for a moment to code
+  that matches harder.
+  Everything it keeps is cleaned and bounded as it comes in (`retain.ts`), so nothing that draws
+  it has to be careful. It draws through `core/subagents`' transcript view, the one scrolled
+  drawing of a session, with Pi's components, and knows none of Orca's types: those come from
+  `objectiveRenderers()` in `renderers.ts`. Whatever a session of ours writes into its chat must
+  have its renderer there too, since Pi lets nobody ask for the registered ones.
 - `objective-launch.ts` gives a session its whole extension list (`--no-extensions` and one `-e`
   each): the hub's own Orca by real path, then whatever else Pi would load there, without any
   other package named `orca.pi`. Finding them only reads files: it installs and runs nothing, and never

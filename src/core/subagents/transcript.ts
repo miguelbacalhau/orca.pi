@@ -32,6 +32,8 @@ export interface ToolResult {
   content: TextBlock[];
   details?: unknown;
   isError: boolean;
+  /** How long the call took, when that is known. */
+  durationMs?: number;
 }
 
 export type TranscriptEntry = EntryBase &

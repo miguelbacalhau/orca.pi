@@ -11,6 +11,7 @@ export {
   type PhaseRow,
   phaseDetails,
 } from "./objective-view.ts";
+export { objectiveRenderers } from "./renderers.ts";
 export { loadedObjective } from "./selection.ts";
 export { recordedAgents } from "./sessions.ts";
 export { phaseName } from "./status.ts";

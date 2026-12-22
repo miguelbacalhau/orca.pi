@@ -25,6 +25,9 @@ export const OBJECTIVE: NoticeSource = {
   color: ORCA.color,
 };
 
+/** The voice of the hub, in the conversation of an objective it writes to. */
+export const HUB: NoticeSource = { name: "hub", color: ORCA.color };
+
 /**
  * The entry type of Orca's repository-level outcomes in the transcript. Kept
  * registered as it is: sessions persist its entries, objective ones

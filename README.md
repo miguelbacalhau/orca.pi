@@ -766,9 +766,9 @@ pick the change up. [`demo/README.md`](demo/README.md) lists the demo harnesses,
 
 Everything that ships is under `src/`, in four layers that import only downward:
 
-- `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, picker, menu,
-  layout, command, policy, questions, state, theme, workflow, execution, provision, and
-  notice. It also holds the modal editor and the footer, header, mentions, and rules
+- `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
+  picker, menu, layout, command, policy, questions, state, theme, workflow, execution,
+  provision, and notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
   read models, `/worktree`, `/commit`, `/pr`, `/discuss`, the agents' notices, and

@@ -4,7 +4,7 @@
  * `setDefault`), what may refuse a worktree's removal (`registerRemovalClaim`),
  * and the git voice every git-speaking notice uses.
  */
-export { announceWorktreeAdded, GIT } from "./notice.ts";
+export { announceWorktreeAdded, GIT, WORKTREE_NOTICE } from "./notice.ts";
 export { registerRemovalClaim } from "./removal.ts";
 export { sessionDirFor } from "./session.ts";
 export { refreshWorktrees, setDefault, worktrees } from "./store.ts";

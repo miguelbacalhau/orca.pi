@@ -1,0 +1,390 @@
+import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { Text, visibleWidth } from "@earendil-works/pi-tui";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  type Conversation,
+  type ConversationView,
+  type ConversationViewOptions,
+  collectRenderers,
+  createConversationView,
+} from "../../../src/core/conversation/api.ts";
+import { FakeSession, follow, plain, settle, theme } from "./fixture.ts";
+
+beforeAll(() => initTheme("dark"));
+
+const views: ConversationView[] = [];
+afterEach(() => {
+  for (const view of views.splice(0)) view.dispose();
+  vi.useRealTimers();
+});
+function viewOf(
+  conversation: Conversation,
+  options: Partial<ConversationViewOptions> = {},
+) {
+  const view = createConversationView(conversation, {
+    requestRender: () => {},
+    ...options,
+  });
+  views.push(view);
+  return view;
+}
+const text = (view: ConversationView, width = 80, height = 60) =>
+  plain(view.render(width, height, theme)).join("\n");
+
+/** One of everything, with something odd in each. */
+async function everything() {
+  const s = new FakeSession();
+  const c = follow(s);
+  await c.attach(s);
+  const odd =
+    "\x1b[2J\x1b[31mred\x1b[0m \x1b]0;title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ 漢字 👩‍👩‍👧 \x9b5A\r\x08\ttab";
+  s.user(`Question ${odd}`);
+  s.user(
+    `<skill name="review" location="/s/SKILL.md">\nReferences are relative to /s.\n\nBody\n</skill>\n\nAlso this`,
+  );
+  s.reply(
+    `# Title ${odd}\n\n| a | b |\n|---|---|\n| 漢字漢字 | ${"w".repeat(90)} |\n\n\`\`\`ts\nconst a = 1;\n\`\`\``,
+    ["c1", "bash", { command: `ls ${odd}`, timeout: 5 }],
+    ["c2", "own", { path: odd }],
+    ["c3", "edit", { path: 5, edits: "no" }],
+    ["c4", "constructor", {}],
+  );
+  s.result("c1", "bash", `output ${odd}\n${"y".repeat(300)}`);
+  s.result("c2", "own", `result ${odd}`);
+  s.result("c3", "edit", odd);
+  s.result("c4", "constructor", "fine");
+  s.save("message", {
+    message: {
+      role: "bashExecution",
+      command: `echo ${odd}`,
+      output: `ran ${odd}`,
+      exitCode: 2,
+      timestamp: 77,
+    },
+  });
+  s.message({ role: "custom", customType: "x", content: odd, display: true });
+  s.save("custom", { customType: "mine", data: { text: "My entry" } });
+  s.save("custom", { customType: "nobody's", data: { text: "Not drawn" } });
+  s.save("branch_summary", { summary: `Left ${odd}`, fromId: "e1" });
+  s.emit("extension_ui_request", {
+    method: "notify",
+    message: `Said ${odd}`,
+    notifyType: "warning",
+  });
+  s.emit("queue_update", { steering: [`Later ${odd}`], followUp: ["Then"] });
+  await c.refresh();
+  return { s, c };
+}
+const renderers = collectRenderers(
+  (pi) => {
+    pi.registerEntryRenderer<{ text: string }>(
+      "mine",
+      (entry) => new Text(entry.data?.text ?? "", 1, 0),
+    );
+  },
+  { own: { renderCall: () => new Text("OWN CALL", 0, 0) } },
+);
+
+describe("the view of a conversation", () => {
+  it("draws one of everything", async () => {
+    const { c } = await everything();
+    const out = text(viewOf(c, { renderers }), 80, 200);
+    for (const part of [
+      "Question red link",
+      "[skill] review",
+      "Also this",
+      "Title red",
+      "$ ls red",
+      "OWN CALL",
+      "constructor",
+      "$ echo red",
+      "(exit 2)",
+      "My entry",
+      "Warning: Said red",
+      "Steering: Later red",
+      "Follow-up: Then",
+      "scripted",
+    ])
+      expect(out).toContain(part);
+    expect(out).not.toContain("Not drawn");
+    // As in Pi: opened, a call shows what it hides.
+    const view = viewOf(c, { renderers, toolsExpanded: true });
+    expect(text(view, 80, 300)).toContain("Left red");
+  });
+
+  it.each([1, 2, 3, 7, 20, 41, 80, 200])(
+    "fits %i columns and any height, and lets no sequence through",
+    async (width) => {
+      const { c } = await everything();
+      for (const toolsExpanded of [false, true]) {
+        const view = viewOf(c, { renderers, toolsExpanded });
+        for (const height of [1, 2, 9, 400]) {
+          const lines = view.render(width, height, theme);
+          expect(lines).toHaveLength(height);
+          for (const line of lines) {
+            expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+            // Colors are all that is left, and links Pi made itself.
+            const rest = line
+              // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point.
+              .replace(/\x1b\[[\d;:]*m|\x1b\]8;[^\x07\x1b]*(\x07|\x1b\\)/g, "");
+            // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point.
+            expect(rest).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+          }
+        }
+      }
+    },
+  );
+
+  it("draws an entry whose renderer throws as that error", async () => {
+    const { c } = await everything();
+    const view = viewOf(c, {
+      renderers: collectRenderers((pi) =>
+        pi.registerEntryRenderer("mine", () => {
+          throw new Error("Bad \x1b[2Jdata");
+        }),
+      ),
+    });
+    expect(text(view, 80, 200)).toContain("[mine] renderer failed: Bad data");
+  });
+
+  it("follows the end, and stays in place once scrolled up", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    for (let n = 0; n < 40; n++) s.user(`Message ${n}.`);
+    const view = viewOf(c);
+    expect(text(view, 60, 12)).toContain("Message 39.");
+    view.scrollBy(-30);
+    const before = text(view, 60, 12);
+    expect(view.following).toBe(false);
+    expect(before).not.toContain("Message 39.");
+    // A reply that streams, its end, and its entry move nothing.
+    const reply = s.assistant("a\n\n".repeat(50));
+    s.emit("message_start", { message: { ...reply, content: [] } });
+    s.delta("text_start", 0);
+    const rows = () => text(view, 60, 12).split("\n").slice(0, 9);
+    for (let n = 0; n < 5; n++) {
+      s.delta("text_delta", 0, { delta: "a\n\n".repeat(10) });
+      expect(rows()).toEqual(before.split("\n").slice(0, 9));
+    }
+    s.end(reply);
+    s.emit("turn_end");
+    await settle();
+    expect(rows()).toEqual(before.split("\n").slice(0, 9));
+    view.toStart();
+    expect(text(view, 60, 12)).toContain("Message 0.");
+    view.scrollBy(100_000);
+    expect(view.following).toBe(true);
+    s.user("The last.");
+    expect(text(view, 60, 12)).toContain("The last.");
+  });
+
+  it("keeps a reader in place inside a reply that streams", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    s.emit("message_start", { message: { role: "assistant", content: [] } });
+    s.delta("text_start", 0);
+    const lines = (from: number) =>
+      Array.from({ length: 100 }, (_, n) => `Line ${from + n}.\n\n`).join("");
+    s.delta("text_delta", 0, { delta: lines(0) });
+    const view = viewOf(c);
+    view.render(60, 20, theme);
+    view.scrollBy(-100);
+    const before = text(view, 60, 20);
+    s.delta("text_delta", 0, { delta: lines(100) });
+    expect(text(view, 60, 20)).toBe(before);
+    view.toStart();
+    expect(text(view, 60, 20)).toContain("Line 0.");
+  });
+
+  it("draws again only what changed, and all of it in another theme", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    for (let n = 0; n < 5; n++)
+      s.save("custom", { customType: "mine", data: { text: `${n}` } });
+    await c.refresh();
+    let drawn = 0;
+    let made = 0;
+    const view = viewOf(c, {
+      renderers: collectRenderers((pi) =>
+        pi.registerEntryRenderer("mine", () => {
+          made++;
+          return {
+            invalidate() {},
+            render: () => {
+              drawn++;
+              return ["x"];
+            },
+          };
+        }),
+      ),
+    });
+    // As Pi has it: one object, whatever the theme is.
+    let red = "31";
+    const inks = {
+      ...theme,
+      fg: (_: string, s: string) => `\x1b[${red}m${s}\x1b[39m`,
+    } as unknown as Theme;
+    view.render(60, 40, inks);
+    expect([made, drawn]).toEqual([5, 5]);
+    s.emit("message_start", { message: { role: "assistant", content: [] } });
+    s.delta("text_start", 0);
+    s.delta("text_delta", 0, { delta: "Hi" });
+    view.render(60, 40, inks);
+    expect([made, drawn]).toEqual([5, 5]);
+    view.render(50, 40, inks);
+    expect([made, drawn]).toEqual([5, 10]);
+    red = "32";
+    view.render(50, 40, inks);
+    expect([made, drawn]).toEqual([10, 15]);
+  });
+
+  it("hides thinking as the hub does", async () => {
+    const s = new FakeSession();
+    s.message({
+      role: "assistant",
+      stopReason: "stop",
+      content: [
+        { type: "thinking", thinking: "Hmm, sixteen" },
+        { type: "text", text: "16" },
+      ],
+    });
+    const c = follow(s);
+    await c.attach(s);
+    const view = viewOf(c);
+    expect(text(view)).toContain("Hmm, sixteen");
+    view.setHideThinking(true);
+    expect(text(view)).not.toContain("Hmm, sixteen");
+    expect(text(view)).toContain("Thinking...");
+  });
+
+  it("spins only while the session works and someone looks, and leaves no timer", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"],
+    });
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    const frames = vi.fn();
+    const view = viewOf(c, { requestRender: frames });
+    view.render(60, 20, theme);
+    expect(vi.getTimerCount()).toBe(0);
+    s.run(true);
+    s.reply("", ["c1", "bash", { command: "sleep 9" }]);
+    const call = { toolCallId: "c1", toolName: "bash", args: {} };
+    s.emit("tool_execution_start", call);
+    s.emit("tool_execution_update", {
+      ...call,
+      partialResult: { content: [{ type: "text", text: "zz" }] },
+    });
+    expect(text(view)).toMatch(/Working · bash/);
+    vi.advanceTimersByTime(100);
+    expect(frames).toHaveBeenCalled();
+    text(view);
+    // The command's row counts its seconds: that ends with the view too.
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    view.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(view.render(10, 3, theme).map((l) => l.trim())).toEqual([
+      "",
+      "",
+      "",
+    ]);
+  });
+
+  it("ends the timer of a command that is over out of view", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"],
+    });
+    const s = new FakeSession();
+    const c = follow(s);
+    for (let n = 0; n < 40; n++) s.user(`Message ${n}`);
+    await c.attach(s);
+    s.running = true;
+    const view = viewOf(c);
+    s.reply("", ["c1", "bash", { command: "sleep 9" }]);
+    const call = { toolCallId: "c1", toolName: "bash", args: {} };
+    s.emit("tool_execution_start", call);
+    s.emit("tool_execution_update", {
+      ...call,
+      partialResult: { content: [{ type: "text", text: "zz" }] },
+    });
+    view.render(60, 20, theme);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    view.toStart();
+    s.result("c1", "bash", "done");
+    expect(text(view, 60, 20)).not.toContain("sleep");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("says what waits and what runs in one row each", async () => {
+    const s = new FakeSession();
+    s.pending = 3;
+    const c = follow(s);
+    await c.attach(s);
+    s.run(true);
+    s.emit("tool_execution_start", { toolCallId: "a", toolName: "read\nxx" });
+    const view = viewOf(c);
+    expect(text(view)).toContain("3 queued");
+    expect(text(view)).toContain("Working · read xx");
+    s.emit("queue_update", { steering: [], followUp: [] });
+    expect(text(view)).not.toContain("queued");
+  });
+
+  it("stays quick in a long conversation", async () => {
+    const s = new FakeSession();
+    for (let n = 0; n < 500; n++) {
+      s.user(`Question ${n}`);
+      s.reply(`Some **words** about \`${n}\`.\n\n- one\n- two`, [
+        `c${n}`,
+        "read",
+        { path: "a.ts" },
+      ]);
+      s.result(`c${n}`, "read", "line\n".repeat(50));
+      s.reply("Done");
+    }
+    const c = follow(s);
+    await c.attach(s);
+    const view = viewOf(c);
+    const timed = (act: () => void) => {
+      const start = performance.now();
+      act();
+      return performance.now() - start;
+    };
+    const frame = () => view.render(120, 50, theme);
+    const first = timed(frame);
+    s.emit("message_start", { message: { role: "assistant", content: [] } });
+    s.delta("text_start", 0);
+    const updates = Array.from({ length: 50 }, () =>
+      timed(() => {
+        s.delta("text_delta", 0, { delta: "some more words " });
+        frame();
+      }),
+    ).sort((a, b) => a - b);
+    // A regression to drawing all of it takes hundreds.
+    expect(first).toBeLessThan(250);
+    expect(updates[25]).toBeLessThan(25);
+    if (process.env.MEASURE) {
+      const top = timed(() => {
+        view.toStart();
+        frame();
+      });
+      const all = timed(() => {
+        for (let n = 0; n < 400; n++) {
+          view.scrollBy(25);
+          frame();
+        }
+      });
+      console.log({
+        first,
+        update: updates[25],
+        worst: updates[49],
+        top,
+        all,
+        saved: s.entriesSaved.length,
+      });
+    }
+  });
+});

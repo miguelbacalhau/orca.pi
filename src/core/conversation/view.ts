@@ -1,0 +1,336 @@
+import {
+  BashExecutionComponent,
+  BranchSummaryMessageComponent,
+  CompactionSummaryMessageComponent,
+  CustomMessageComponent,
+  getMarkdownTheme,
+  keyHint,
+  keyText,
+  parseSkillBlock,
+  SkillInvocationMessageComponent,
+  type Theme,
+  UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  Container,
+  Spacer,
+  Text,
+  type TUI,
+  truncateToWidth,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { fill, shape } from "../layout/api.ts";
+import { clipRows, errorMessage } from "../notice/api.ts";
+import { createTranscriptView } from "../subagents/api.ts";
+import type { Conversation, OwnItem } from "./model.ts";
+import type { ConversationRenderers } from "./renderers.ts";
+import { clean } from "./retain.ts";
+
+/**
+ * A conversation drawn as Pi's chat draws its own: Pi's components for what
+ * Pi writes, `renderers` for what extensions do, and below them, where Pi has
+ * its dock, the queued messages and a row that says what the session does and
+ * which model it runs. The rows of the conversation scroll; the dock stays.
+ */
+export interface ConversationView {
+  /** Exactly `height` rows, none wider than `width`. */
+  render(width: number, height: number, theme: Theme): string[];
+  /** Scrolls by `rows`, negative up; past the bottom follows again. */
+  scrollBy(rows: number): void;
+  toStart(): void;
+  /** Goes to the end, and stays there as more comes. */
+  follow(): void;
+  /** False once scrolled up: then what is on screen stays in its place. */
+  readonly following: boolean;
+  setToolsExpanded(expanded: boolean): void;
+  setHideThinking(hide: boolean): void;
+  /** Lets go of every row. The conversation goes on without it. */
+  dispose(): void;
+}
+
+export interface ConversationViewOptions {
+  /** Asks for a frame. The conversation's `onChange` asks on its own. */
+  requestRender(): void;
+  renderers?: ConversationRenderers;
+  toolsExpanded?: boolean;
+  /** Pi's settings `hideThinkingBlock` and `outputPad`. Default: false and 1, as Pi's. */
+  hideThinking?: boolean;
+  outputPad?: number;
+}
+
+const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPIN_MS = 80;
+/** Queued messages shown; the others are counted. */
+const QUEUED = 5;
+
+/** `text` as part of one row. */
+const flat = (text: string) => text.replace(/\s+/g, " ");
+
+export function createConversationView(
+  conversation: Conversation,
+  options: ConversationViewOptions,
+): ConversationView {
+  const { renderers, outputPad = 1 } = options;
+  let spin: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  /** What Pi's chat puts in its column for `item`. */
+  function draw(
+    { shown }: OwnItem,
+    expanded: boolean,
+    theme: Theme,
+  ): Component | undefined {
+    const markdown = getMarkdownTheme();
+    const spaced = (...parts: Component[]) => {
+      const box = new Container();
+      for (const part of parts) {
+        box.addChild(new Spacer(1));
+        box.addChild(part);
+      }
+      return box;
+    };
+    const opened = <C extends { setExpanded(expanded: boolean): void }>(
+      component: C,
+    ): C => {
+      component.setExpanded(expanded);
+      return component;
+    };
+    switch (shown.type) {
+      case "user": {
+        const skill = parseSkillBlock(shown.text);
+        if (!skill)
+          return spaced(
+            new UserMessageComponent(shown.text, markdown, outputPad),
+          );
+        const block = opened(
+          new SkillInvocationMessageComponent(skill, markdown, outputPad),
+        );
+        return skill.userMessage
+          ? spaced(
+              block,
+              new UserMessageComponent(skill.userMessage, markdown, outputPad),
+            )
+          : spaced(block);
+      }
+      case "custom":
+        return opened(
+          new CustomMessageComponent(
+            shown.message,
+            renderers?.messages.get(shown.message.customType),
+            markdown,
+            outputPad,
+          ),
+        );
+      case "entry": {
+        const { entry } = shown;
+        const render = renderers?.entries.get(entry.customType);
+        if (!render) return undefined;
+        try {
+          const component = render(
+            entry,
+            { expanded, keyText, keyHint },
+            theme,
+          );
+          return component && spaced(component);
+        } catch (error) {
+          const why = `[${entry.customType}] renderer failed: ${clean(errorMessage(error))}`;
+          return spaced(new Text(theme.fg("error", why), outputPad, 0));
+        }
+      }
+      case "bash": {
+        const component = new BashExecutionComponent(
+          shown.command,
+          { requestRender() {} } as unknown as TUI,
+          shown.excluded,
+          outputPad,
+        );
+        if (shown.output) component.appendOutput(shown.output);
+        // Also ends the timer its spinner started with.
+        component.setComplete(
+          shown.exitCode,
+          shown.cancelled,
+          shown.truncated
+            ? ({ truncated: true } as Parameters<
+                BashExecutionComponent["setComplete"]
+              >[2])
+            : undefined,
+          shown.fullOutputPath,
+        );
+        return opened(component);
+      }
+      case "compaction":
+        return spaced(
+          opened(
+            new CompactionSummaryMessageComponent(
+              {
+                role: "compactionSummary",
+                summary: shown.summary,
+                tokensBefore: shown.tokensBefore,
+                timestamp: 0,
+              },
+              markdown,
+              outputPad,
+            ),
+          ),
+        );
+      case "branch":
+        return spaced(
+          opened(
+            new BranchSummaryMessageComponent(
+              {
+                role: "branchSummary",
+                summary: shown.summary,
+                fromId: "",
+                timestamp: 0,
+              },
+              markdown,
+              outputPad,
+            ),
+          ),
+        );
+      case "note": {
+        const [color, lead] = (
+          {
+            info: ["dim", ""],
+            warning: ["warning", "Warning: "],
+            error: ["error", "Error: "],
+          } as const
+        )[shown.level];
+        return spaced(new Text(theme.fg(color, lead + shown.text), 1, 0));
+      }
+    }
+  }
+
+  const transcript = createTranscriptView<OwnItem>(
+    {
+      cwd: conversation.cwd,
+      transcript: {
+        get entries() {
+          return conversation.items;
+        },
+      },
+    },
+    {
+      requestRender: options.requestRender,
+      toolsExpanded: options.toolsExpanded ?? false,
+      hideThinking: options.hideThinking ?? false,
+      outputPad,
+      wholeReplies: true,
+      tool: (name) =>
+        renderers && Object.hasOwn(renderers.tools, name)
+          ? renderers.tools[name]
+          : undefined,
+      draw,
+    },
+  );
+
+  /** What the session does, with a spinner that asks for its next frame. */
+  function activity(theme: Theme): string {
+    const now = conversation.activity;
+    if (!now) return "";
+    spin ??= setTimeout(() => {
+      spin = undefined;
+      options.requestRender();
+    }, SPIN_MS);
+    spin.unref();
+    const at = Date.now();
+    const glyph = SPINNER[Math.floor(at / SPIN_MS) % SPINNER.length] ?? "";
+    const text =
+      now.kind === "retrying"
+        ? `Retrying (${now.attempt}/${now.of}) in ${Math.max(0, Math.ceil((now.until - at) / 1000))}s`
+        : now.kind === "compacting"
+          ? "Compacting context"
+          : `Working${now.doing === undefined ? "" : ` · ${flat(now.doing)}`}`;
+    return `${theme.fg(now.kind === "retrying" ? "warning" : "accent", glyph)} ${theme.fg("muted", text)}`;
+  }
+
+  function facts(theme: Theme): string {
+    const { model, thinking, context } = conversation.facts ?? {};
+    const percent = context?.percent;
+    return [
+      context &&
+        theme.fg(
+          percent != null && percent > 90
+            ? "error"
+            : percent != null && percent > 70
+              ? "warning"
+              : "muted",
+          percent == null ? "?%" : `${percent.toFixed(1)}%`,
+        ),
+      model && theme.fg("accent", flat(clean(model))),
+      thinking && theme.fg("muted", flat(clean(thinking))),
+    ]
+      .filter(Boolean)
+      .join(theme.fg("dim", " · "));
+  }
+
+  /** The rows below the conversation, the last of them always there. */
+  function dock(width: number, theme: Theme): string[] {
+    const { queue, facts: { pending = 0 } = {} } = conversation;
+    const queued = [
+      ...(queue?.steering ?? []).map((text) => `Steering: ${text}`),
+      ...(queue?.followUp ?? []).map((text) => `Follow-up: ${text}`),
+    ];
+    const rows = queued.slice(0, QUEUED);
+    if (!queue && pending > 0) rows.push(`${pending} queued`);
+    if (queued.length > QUEUED)
+      rows.push(`… ${queued.length - QUEUED} more queued`);
+    const lines = rows.map((row) =>
+      truncateToWidth(theme.fg("dim", ` ${flat(row)}`), width),
+    );
+    if (conversation.problem !== undefined)
+      lines.push(
+        truncateToWidth(
+          theme.fg(
+            "error",
+            ` The conversation cannot be read: ${flat(conversation.problem)}`,
+          ),
+          width,
+        ),
+      );
+    const right = facts(theme);
+    const room = width - 2 - (right ? visibleWidth(right) + 2 : 0);
+    const said = [
+      activity(theme),
+      ...[...conversation.statuses.values()].map((s) => theme.fg("muted", s)),
+    ]
+      .filter(Boolean)
+      .join(theme.fg("dim", " · "));
+    // The narrower it is, the less it says of the model.
+    const left = truncateToWidth(said, Math.max(0, room >= 12 ? room : width));
+    const gap = width - 2 - visibleWidth(left) - visibleWidth(right);
+    lines.push(
+      "",
+      right && gap >= 0 ? ` ${left}${" ".repeat(gap)}${right}` : ` ${left}`,
+    );
+    return clipRows(lines, width);
+  }
+
+  return {
+    render(outerWidth, outerHeight, theme) {
+      const [width, height] = shape(outerWidth, outerHeight);
+      if (disposed || width === 0 || height === 0)
+        return fill([], width, height);
+      const below = dock(width, theme).slice(-Math.ceil(height / 2));
+      const room = height - below.length;
+      return [
+        ...fill(transcript.render(width, room, theme), width, room),
+        ...fill(below, width, below.length),
+      ];
+    },
+    scrollBy: transcript.scrollBy,
+    toStart: transcript.toStart,
+    follow: transcript.follow,
+    get following() {
+      return transcript.following;
+    },
+    setToolsExpanded: transcript.setToolsExpanded,
+    setHideThinking: transcript.setHideThinking,
+    dispose() {
+      disposed = true;
+      clearTimeout(spin);
+      transcript.dispose();
+    },
+  };
+}
