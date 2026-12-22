@@ -22,6 +22,11 @@ import {
   trackCall,
 } from "../../session/discuss/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
+import {
+  expectAnswer,
+  fromUser,
+  userBehind,
+} from "../../session/origin/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { decideDocument, registerDocuments } from "./approval.ts";
 import { createObjCommand, createOrcaCommand, requireUI } from "./commands.ts";
@@ -98,6 +103,10 @@ const result = (value: unknown, summary: string) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
   details: { summary },
 });
+
+/** What the model is told when it starts a build nobody asked for. */
+const NOT_ASKED =
+  "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_loop without asking again.";
 
 /** What an objective tool's result carries for its rows. */
 interface ToolDetails {
@@ -408,14 +417,17 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean,
+    triggerTurn: boolean | "for-user",
     summary?: string,
     deliverAs: "followUp" | "nextTurn" = "followUp",
   ) => {
     const key = loadedObjective(repo);
     const message = await contextMessage(ctx, repo, request, summary);
     if (!ended && key === loadedObjective(repo))
-      pi.sendMessage(message, { triggerTurn, deliverAs });
+      pi.sendMessage(triggerTurn === "for-user" ? fromUser(message) : message, {
+        triggerTurn: triggerTurn !== false,
+        deliverAs,
+      });
   };
   /**
    * Each new objective's provisioning, by key, while this session instance
@@ -728,11 +740,13 @@ export default function orcaExtension(
         ),
         execute: async (_id, params, signal, _update, ctx, repo) => {
           requireObjective(repo, params.objective);
+          const answered = expectAnswer();
           const answer = await askFork(
             ctx,
             { question: params.question, options: params.options },
             signal,
           );
+          if (answer.status !== "dismissed") answered();
           return result(
             answer,
             answer.status === "dismissed"
@@ -865,7 +879,7 @@ export default function orcaExtension(
     objTool("Loop", {
       name: "obj_loop",
       description:
-        "Start or resume an explicitly authorized build of the loaded objective. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the loop then builds that phase and stops, unless until names a later phase to go on to; refused while a phase is active. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
+        "Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the loop then builds that phase and stops, unless until names a later phase to go on to; refused while a phase is active. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -888,6 +902,7 @@ export default function orcaExtension(
         { additionalProperties: false },
       ),
       execute: async (_id, params, _signal, _update, ctx, repo) => {
+        if (!userBehind()) throw new Error(NOT_ASKED);
         requireUI(ctx);
         const key = requireObjective(repo, params.objective);
         const loop = await loops.start(ctx, repo, key, {

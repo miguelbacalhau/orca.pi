@@ -18,6 +18,7 @@ import {
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
+import * as origin from "../../../src/session/origin/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
@@ -1533,6 +1534,7 @@ describe("Orca objectives", () => {
       }
     };
     const h = await harness(building);
+    vi.spyOn(origin, "userBehind").mockReturnValue(true);
     try {
       await h.obj("loop");
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(

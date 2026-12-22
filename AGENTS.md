@@ -28,7 +28,7 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in
-  the chat, and its commands (`discuss`, `worktrees`, `github`, `agents`). State that lives as long as a
+  the chat, and its commands (`discuss`, `worktrees`, `github`, `agents`, `origin`). State that lives as long as a
   session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -182,6 +182,11 @@ the loaded objective and are named `obj_*`. Where things live:
   run on the frozen rows, never on the settings as they are since.
 - Planning can install a plan alone or launch one approved build. Bind approval to the plan,
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
+- `obj_loop` starts a build only while the user is behind the run (`userBehind`), and never
+  asks them to confirm one. Of our commands, only `/obj loop <instructions>` sends the model
+  a turn for that (`loadContext`'s `for-user`); `/obj loop` and **Approve and build** start
+  the loop themselves. Everything else that triggers a turn (`/obj new`, `/obj interview`, a
+  spike's end, a check decision) may not.
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The
   `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
   its effect. No conversation decision grants a waiver or permission to publish.
@@ -219,6 +224,12 @@ the loaded objective and are named `obj_*`. Where things live:
   its own stop, as a build and an objective's provisioning have. Never refuse `/obj stop`. The mode is an entry in pi's session,
   the last one in the file counting, so code that opens a session in place of this one without
   copying it calls `carryDiscussion`.
+- `session/origin` alone answers whether the user is behind the current run: from a message of
+  theirs until the reply that answers it. Whatever only the user may start checks
+  `userBehind()` where it starts. A command that sends a message for the user marks it with
+  `fromUser`; a tool that asks them something takes `expectAnswer()` before it asks. Every user
+  message counts as theirs, over RPC too, so never send a notice of ours with
+  `sendUserMessage`: it only relays a command line.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the

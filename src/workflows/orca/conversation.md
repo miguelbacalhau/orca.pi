@@ -85,8 +85,9 @@ changed.
   kept and the objective is `planning`) or `invalid` (no plan validated; its
   `refusals` say why, nothing was saved). It refuses while a decision is open, a
   phase is active, or an executor runs.
-- `obj_loop {objective, until?, phase?}` starts or resumes an authorized build in the
-  objective worktree. Only one loop can run. It stops after `until`, on a block or
+- `obj_loop {objective, until?, phase?}` starts or resumes the build the user asked
+  for, in the objective worktree. It is refused in a turn that did not come from the
+  user (see Building). Only one loop can run. It stops after `until`, on a block or
   when stopped. The approved plan supplies the implementer's instructions. Each
   phase gets checks and independent review. The fifth review is the limit.
   A repeated check failure may request one decision through `obj_choose`. A user
@@ -94,8 +95,8 @@ changed.
   A baseline requires proof against the recorded base each time it is used.
   A phase-only exception never waives final acceptance. Hooks stay enabled.
   A phase with no changes needs a prior objective commit and passing checks.
-  When a phase blocks, settle the decision and resume the unchanged phase with
-  `obj_loop`. A changed contract requires replanning. Preserve partial work.
+  When a phase blocks, settle the decision and, once the user asks, resume the
+  unchanged phase with `obj_loop`. A changed contract requires replanning. Preserve partial work.
   After two execution errors an explicit resume grants two further attempts
   to the exhausted step. Never resume on your own initiative.
   Final acceptance checks the committed tip against all phases, decisions and
@@ -103,7 +104,7 @@ changed.
   Accepted defects stay visible. A stale or unverified delivery cannot go ready.
   For ad hoc work, `phase` takes a title, goal and 1–3 `acceptance` commands
   (`id`, `command`, `args`, `timeout` in ms), and `design`: the ids of the design
-  points it realizes, which bind it, or `[]` when it realizes none. It starts without another approval,
+  points it realizes, which bind it, or `[]` when it realizes none. It starts without an approval,
   builds that one phase and stops: the phases planned before it stay pending, unless
   `until` names a later phase to go on to. It is refused while a phase is active:
   resume that one and let it finish first.
@@ -174,7 +175,7 @@ is relayed as what stands in the way, never worked around.
   already there: a change that needs one changed is the discussion's to settle first.
 - **Go**: the records meet the bar (no decision open, nothing the research raised
   left silent). `obj_plan` when there is no plan or the user wants it changed,
-  `obj_loop` when pending phases are planned and the user authorizes the build.
+  `obj_loop` when pending phases are planned and the user asks for the build.
 
 A result is written into the records like any answer. A spike's verdict or an
 investigation's finding settles nothing by itself: what the user takes from it
@@ -212,10 +213,10 @@ The context's `state`, derived from the records:
 - `planning`: a proposed plan was declined (or its gate interrupted) and is kept,
   not installed. Ask what should change, record it (objective, decisions), and plan
   again when the user says go.
-- `ready` means pending phases can be built with `obj_loop` on user approval.
+- `ready` means pending phases can be built with `obj_loop` when the user asks for it.
 - `active` means a phase is in progress. If interrupted, offer to resume with `obj_loop` from its last checkpoint.
 - `blocked`: a phase waits on an open decision. Discuss that decision here like any
-  other; once decided, resume with `obj_loop` when authorized. A changed scope requires `obj_plan` first. Until then the loop starts
+  other; once decided, resume with `obj_loop` when the user asks. A changed scope requires `obj_plan` first. Until then the loop starts
   no phase, not even one independent of the blocked one; do not offer it.
 - `verify`: every phase is done and no final acceptance was settled since the last
   one: it never ran (a stopped loop), was stopped, or
@@ -256,8 +257,18 @@ again when they say go). The user can run the same gate with `/obj plan`.
 
 ## Building
 
-Once the user authorizes a build, call `obj_loop`. For “build up to P4” use `until: P4`. Never implement
-phases yourself. While it runs, answer from the digest; the user rules on stop points in the
+When the user tells you to build, call `obj_loop` at once. An explicit request ("build
+it", "go on with P3", "resume") is enough: never ask them to confirm it, in prose or
+with `obj_ask`. A question about building ("could we build this now?", "what would P3
+change?") is not a request, and neither is talk of a build: answer it and start nothing.
+For “build up to P4” use `until: P4`.
+
+Never start a build on your own. A spike's findings, a loop's end, a check decision or
+any other message the user did not write asks for none, and `obj_loop` refuses in the
+turn it starts. When it refuses, do not call it again in that turn and ask nothing in a
+pick: say in a line or two what you would build, and wait. Once the user says so, build.
+
+Never implement phases yourself. While it runs, answer from the digest; the user rules on stop points in the
 pick, not in chat. When the user says to stop, call `obj_stop` (with `mode` when they
 said now or after this phase, and `after: P<n>` for "stop after P4"). When the user
 asks for a small piece of work outside the plan (`/obj loop <instructions>` sends

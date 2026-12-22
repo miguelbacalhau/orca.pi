@@ -91,13 +91,15 @@ export interface OrcaCommandDeps {
   getRepo(ctx: ExtensionContext): Promise<Repository>;
   /**
    * Send the loaded objective's context message into this session, as a
-   * follow-up: the conversation's instructions and the objective.
+   * follow-up: the conversation's instructions and the objective. A turn it
+   * triggers `for-user` may start a build: only a command that asks for one
+   * sends it so.
    */
   loadContext(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean,
+    triggerTurn: boolean | "for-user",
     summary?: string,
   ): void | Promise<void>;
   /**
@@ -721,7 +723,7 @@ export function createObjCommand(
               ctx,
               repo,
               `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_loop with it${until ? ` and until ${until}` : ""}.`,
-              true,
+              "for-user",
               "Loop · writing the ad-hoc phase",
             );
             return;

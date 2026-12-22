@@ -22,6 +22,8 @@ export interface PiOptions {
   after?: (pi: ExtensionAPI) => void;
   session?: SessionManager;
   mode?: "rpc" | "tui";
+  /** Pi's settings, over those that keep it from compacting on its own. */
+  settings?: Parameters<typeof SettingsManager.inMemory>[0];
 }
 
 /**
@@ -93,6 +95,7 @@ export async function startPi(options: PiOptions) {
         agentDir,
         settingsManager: SettingsManager.inMemory({
           compaction: { enabled: false, keepRecentTokens: 1 },
+          ...options.settings,
         }),
         resourceLoaderOptions: {
           extensionFactories: factories,

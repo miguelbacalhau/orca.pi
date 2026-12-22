@@ -492,8 +492,10 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_loop` | starts or resumes the loop (`/obj loop`) |
 | `obj_stop` | stops the running loop (`/obj stop`) |
 
-The conversation starts planning or execution only when you say go. It never approves a plan in
-chat, and never runs `/pr create` or `/obj archive`.
+The conversation starts planning or execution only when you say go. Telling it to build is
+enough: the build starts without a confirmation. In a turn that did not come from you, such as
+one a spike's findings began, it cannot start one: it says what it would build and waits. It
+never approves a plan in chat, and never runs `/pr create` or `/obj archive`.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
 you can always choose another:
@@ -504,7 +506,7 @@ you can always choose another:
 | Spike (`obj_spike`) | only building or running something gives the evidence |
 | Interview (`obj_interview`) | a spec draft exists and may have gaps |
 | A small change (`obj_loop` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
-| Go (`obj_plan` or `obj_loop`) | no decision is open: plan, or build the pending phases you authorize |
+| Go (`obj_plan` or `obj_loop`) | no decision is open: plan, or build the pending phases you ask for |
 
 What a route finds is written as decisions and design points, never left in chat. `obj_ask`
 needs an interactive session and fails with a clear error without one. Its answer is not
@@ -755,7 +757,8 @@ Everything that ships is under `src/`, in four layers that import only downward:
   notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, `/discuss`, and the agents' notices.
+  read models, `/worktree`, `/commit`, `/pr`, `/discuss`, the agents' notices, and
+  whether you are behind the current run.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds three modes, which own only their view.
 
