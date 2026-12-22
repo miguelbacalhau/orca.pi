@@ -56,6 +56,7 @@ const REFUSED = [
   "/obj interview",
   "/obj plan",
   "/obj loop",
+  "/obj sync",
   "/obj spike stop S1",
   "/obj archive",
   "/obj archive --undo",

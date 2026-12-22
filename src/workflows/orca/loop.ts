@@ -104,6 +104,7 @@ import {
   saveDecision,
   saveReport,
   settleFinalAcceptance,
+  syncMarked,
   updatePhase,
   withRecords,
 } from "./objective-store.ts";
@@ -906,6 +907,7 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
   try {
     const waitsFor = checksAwaited(repo, key);
     const now = { ...silent, ...(waitsFor === undefined ? {} : { waitsFor }) };
+    if (syncMarked(repo, key)) return { total: 0, sync: true, ...now };
     phases = loadPlan(repo, key)?.phases ?? [];
     // An archive holds the lock too, for a moment, with nothing to build.
     if (phases.length === 0) return undefined;
@@ -2578,6 +2580,10 @@ export class LoopExecutor {
     try {
       records = loadRecords(repo, key);
       if (planDigest(records.plan) !== asked) throw new Error(PLAN_CHANGED);
+      if (records.sync?.open)
+        throw new Error(
+          "A sync of this objective with its base was interrupted: /obj sync finishes it first",
+        );
       refuse();
       const currentChecks = readChecks(repo.root);
       /** What a build approval was given for (`planObjective`), as of `at`. */

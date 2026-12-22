@@ -9,12 +9,18 @@ import {
 } from "../../core/provision/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
-import { type Objective, type ObjectiveState, verdict } from "./objective.ts";
+import {
+  type Objective,
+  type ObjectiveState,
+  syncLine,
+  verdict,
+} from "./objective.ts";
 import {
   executorRefusal,
   type ObjectiveOwner,
   ObjectiveUnavailable,
   REMOVAL,
+  syncing,
 } from "./objective-owner.ts";
 import {
   createObjective,
@@ -265,6 +271,53 @@ export async function objectiveTip(
   }
 }
 
+/**
+ * How many commits the base of `objective` has, as its ref is in this
+ * repository now, that its branch lacks: what `/obj sync` would merge.
+ * Undefined when that cannot be told, or matters no more.
+ */
+export async function behindBase(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+  state: ObjectiveState,
+): Promise<number | undefined> {
+  if (objective.archive || state === "landed") return undefined;
+  try {
+    const { code, stdout } = await exec.exec(
+      "git",
+      [
+        "rev-list",
+        "--count",
+        "--end-of-options",
+        `refs/heads/${objective.branch}..${objective.base.ref}`,
+      ],
+      { cwd: repo.commonDir },
+    );
+    return code === 0 ? Number(stdout.trim()) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** What a digest says of the objective and its base, when there is something. */
+export function syncNotes(
+  repo: Repository,
+  { objective, sync }: Pick<ObjectiveRecords, "objective" | "sync">,
+  behind: number | undefined,
+): string[] {
+  if (syncing(repo, objective.key))
+    return [`Sync: ${objective.base.ref} is being merged in and checked now`];
+  const line = syncLine(sync, objective.base.ref);
+  return [
+    ...(behind
+      ? [
+          `Behind ${objective.base.ref}: ${behind} commit${behind === 1 ? "" : "s"}; /obj sync merges ${behind === 1 ? "it" : "them"} in`,
+        ]
+      : []),
+    ...(line ? [`Sync: ${line}`] : []),
+  ];
+}
+
 /** The digest of objective `key`, with its derived state. */
 export async function objectiveDigest(
   exec: Exec,
@@ -284,6 +337,11 @@ export async function objectiveDigest(
     digest: [
       renderDigest(records, state),
       `Deliverable: ${verdict(records.report, records.verification, tip)}`,
+      ...syncNotes(
+        repo,
+        records,
+        await behindBase(exec, repo, records.objective, state),
+      ),
     ].join("\n"),
   };
 }

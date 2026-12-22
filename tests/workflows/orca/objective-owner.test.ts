@@ -339,6 +339,7 @@ describe("a session that does not own it", () => {
       "plan",
       "loop",
       "loop add a file",
+      "sync",
       "stop",
       "spike stop S1",
       "archive",
@@ -396,7 +397,7 @@ describe("a session that does not own it", () => {
 });
 
 describe("a command that waits for the model", () => {
-  it.each(["draft", "interview", "plan", "loop"])(
+  it.each(["draft", "interview", "plan", "loop", "sync"])(
     "decides /obj %s's objective, and its owner, once it acts",
     async (verb) => {
       const owner = await other();

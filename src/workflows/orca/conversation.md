@@ -252,7 +252,9 @@ example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<
 takes it off the list. Building it is then a replanning (`obj_plan` when the user
 says go) or an ad-hoc phase (`/obj loop <instructions>`).
 
-You never run `/pr create` or `/obj archive` yourself: they are the user's commands.
+You never run `/pr create`, `/obj sync` or `/obj archive` yourself: they are the user's
+commands. `/obj sync` merges the trunk into the branch; offer it when the digest says the
+objective is behind, and never merge or rebase the branch in its place.
 
 When the user says go and no decision is open, take the route the state names:
 `obj_plan` when no plan is installed, a proposed one was declined, or the user wants

@@ -10,6 +10,7 @@ import { logRoot } from "../../session/agents/api.ts";
 import {
   commandLine,
   executorLabel,
+  few,
   phaseMark,
   renderDigest,
 } from "./documents.ts";
@@ -20,11 +21,23 @@ import {
   type ObjectiveState,
   type Phase,
   spikeMark,
+  syncLine,
   verdict,
 } from "./objective.ts";
 import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
-import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
-import { deriveState, objectiveTip, STATE_ORDER } from "./objective-session.ts";
+import {
+  otherOwner,
+  runningBuild,
+  sessionLock,
+  syncing,
+} from "./objective-owner.ts";
+import {
+  behindBase,
+  deriveState,
+  objectiveTip,
+  STATE_ORDER,
+  syncNotes,
+} from "./objective-session.ts";
 import {
   executorLock,
   journalEvents,
@@ -34,6 +47,7 @@ import {
   type ObjectiveRecords,
   objectiveDir,
   objectiveKeys,
+  syncMarked,
   unreadableObjective,
 } from "./objective-store.ts";
 import { loadedObjective } from "./selection.ts";
@@ -116,6 +130,12 @@ export interface ObjectiveView {
   branch: string;
   base: string;
   worktree: string;
+  /** How many commits its base has that it lacks, as the ref is here. */
+  behind?: number;
+  /** What there is to know of its last sync (`syncLine`). */
+  sync?: string;
+  /** The other objectives whose phases plan files of its own to come. */
+  overlaps: Overlap[];
   /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
   deliverable: string;
   planned: boolean;
@@ -141,6 +161,72 @@ export interface ObjectiveView {
   sessions: string[];
 }
 
+/** Another objective in progress that plans some of the same files. */
+export interface Overlap {
+  key: string;
+  slug: string;
+  title: string;
+  files: string[];
+}
+
+/** The files the phases of `plan` still to be done were planned to change. */
+const plannedFiles = (plan: InstalledPlan | undefined): string[] => [
+  ...new Set(
+    (plan?.phases ?? [])
+      .filter((phase) => phase.state !== "done")
+      .flatMap((phase) => phase.files.map((f) => path.posix.normalize(f))),
+  ),
+];
+
+/**
+ * The objectives in progress whose phases still to be done plan files that
+ * those of `key` plan too. Advice: `files` is what the planner expected, and
+ * an ad-hoc phase names none.
+ */
+export function overlapsOf(
+  repo: Repository,
+  key: string,
+  plan: InstalledPlan | undefined,
+): Overlap[] {
+  const mine = plannedFiles(plan);
+  if (!mine.length) return [];
+  return objectiveKeys(repo).flatMap((other) => {
+    if (other === key) return [];
+    try {
+      const { archive, slug, title } = loadObjective(repo, other);
+      if (archive) return [];
+      const theirs = plannedFiles(loadPlan(repo, other));
+      // One of the two may name the directory the other's file is in.
+      const files = mine.flatMap((a) =>
+        theirs.flatMap((b) =>
+          a === b || a.startsWith(`${b}/`)
+            ? [a]
+            : b.startsWith(`${a}/`)
+              ? [b]
+              : [],
+        ),
+      );
+      return files.length
+        ? [{ key: other, slug, title, files: [...new Set(files)].sort() }]
+        : [];
+    } catch {
+      // One that does not read is said to be so in the list.
+      return [];
+    }
+  });
+}
+/** The overlaps in a line each, bounded: `<title> (<slug>): a.ts, b.ts and 2 more`. */
+export function overlapLines(overlaps: readonly Overlap[]): string[] {
+  const shown = overlaps.slice(0, 3).map(({ title, slug, files }) => {
+    const name = plainText(title);
+    return `${name.length > 60 ? `${name.slice(0, 59)}…` : name} (${slug}): ${few(files, 4)}`;
+  });
+  const more = overlaps.length - shown.length;
+  return more
+    ? [...shown, `${more} more objective${more === 1 ? "" : "s"}`]
+    : shown;
+}
+
 /** The newest final-acceptance directory of the loop, if any. */
 function latestFinal(repo: Repository, key: string): string | undefined {
   const root = path.join(loopDir(repo, key), "final");
@@ -164,6 +250,7 @@ function currentExecutor(
   key: string,
   plan: InstalledPlan | undefined,
 ): ExecutorView | undefined {
+  if (syncMarked(repo, key)) return undefined;
   const probe = probeOwnership(executorLock(repo, key));
   const running = runningBuild(repo, key) !== undefined;
   const active = plan?.phases.find(
@@ -248,12 +335,14 @@ export async function objectiveView(
   key: string,
 ): Promise<ObjectiveView> {
   const records = loadRecords(repo, key);
+  const state = await deriveState(exec, repo, records);
   return buildView(
     repo,
     key,
     records,
-    await deriveState(exec, repo, records),
+    state,
     await objectiveTip(exec, repo, records),
+    await behindBase(exec, repo, records.objective, state),
   );
 }
 
@@ -263,10 +352,14 @@ function buildView(
   records: ObjectiveRecords,
   state: ObjectiveState,
   tip?: string,
+  behind?: number,
 ): ObjectiveView {
   const { objective, plan, report, decisions } = records;
   const executor = currentExecutor(repo, key, plan);
   const owned = probeOwnership(sessionLock(repo, key));
+  const sync = syncing(repo, key)
+    ? undefined
+    : syncLine(records.sync, objective.base.ref);
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
     const worktree = objective.worktree;
@@ -297,6 +390,9 @@ function buildView(
     branch: objective.branch,
     base: `${objective.base.ref} (${objective.base.commit.slice(0, 7)})`,
     worktree: objective.worktree,
+    ...(behind ? { behind } : {}),
+    ...(sync ? { sync } : {}),
+    overlaps: objective.archive ? [] : overlapsOf(repo, key, plan),
     deliverable: verdict(report, records.verification, tip, executor?.running),
     planned: plan !== undefined,
     phases,
@@ -338,6 +434,7 @@ export async function liveDigest(
     records,
     state,
     await objectiveTip(exec, repo, records),
+    await behindBase(exec, repo, records.objective, state),
   );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
   const executor = shown.executor;
@@ -357,6 +454,10 @@ export async function liveDigest(
     renderDigest(records, state, marks),
     `Deliverable: ${shown.deliverable}`,
     ...(executor ? [`Executor: ${words.join(" · ")}`] : []),
+    ...syncNotes(repo, records, shown.behind),
+    ...overlapLines(shown.overlaps).map(
+      (line) => `Plans the same files as ${line}`,
+    ),
   ].join("\n");
 }
 
@@ -552,6 +653,15 @@ export function objectiveSignature(
   return digest(parts);
 }
 
+/** The ref objective `key` started from. */
+function baseRef(repo: Repository, key: string): string | undefined {
+  try {
+    return loadObjective(repo, key).base.ref;
+  } catch {
+    return undefined;
+  }
+}
+
 function detailSignature(
   repo: Repository,
   key: string,
@@ -569,12 +679,20 @@ function detailSignature(
     const attempt = latestAttempt(repo, key, phase.id);
     if (attempt) watched.add(attempt);
   }
+  const base = baseRef(repo, key);
+  // Git moves a ref in a file of its own, or packs it with the others.
+  const refs = [
+    "packed-refs",
+    ...(base === undefined
+      ? []
+      : ["heads", "remotes", "tags"].map((kind) => `refs/${kind}/${base}`)),
+  ].map((ref) => mtime(path.join(repo.commonDir, ref)));
   const final = latestFinal(repo, key);
   if (final) watched.add(final);
   // The discussion's agents are referenced by the objective's journal,
   // watched with the records.
   const sessions = new Set(discussionSessions(repo, key));
-  const parts: unknown[] = [];
+  const parts: unknown[] = [refs];
   for (const dir of watched) {
     const journals = attemptJournals(dir);
     parts.push(

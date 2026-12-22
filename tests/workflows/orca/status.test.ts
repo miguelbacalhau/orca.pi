@@ -104,6 +104,11 @@ describe("what an objective does", () => {
     [{ session: { ...up, busy: true }, build }, 1, "building P3/6 review r2"],
     [{ session: up, build: { total: 6 } }, 1, "building final acceptance"],
     [
+      { session: up, build: { total: 0, sync: true, waitsFor: "Two files" } },
+      1,
+      "syncing with its base, waits for the checks of Two files",
+    ],
+    [
       { session: up, build: { ...build, waitsFor: "Two files" } },
       1,
       "building P3/6, waits for the checks of Two files",

@@ -37,7 +37,7 @@ import {
   objectiveKeys,
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
-import { git } from "../../core/worktree/fixture.ts";
+import { commitFile, git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
 import { ENTRY, type HostFixture, hostFixture, PI } from "./host-fixture.ts";
 
@@ -578,6 +578,40 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     );
     expect(runningBuild(f.repo, planned)).toBeDefined();
     await session(planned).stop();
+  });
+
+  it("leave a sync to the user, whose /obj sync runs where the objective's session is", async () => {
+    const own = await f.objective("Merge often", true);
+    const commit = commitFile(f.bare.main, "t.txt", "t\n");
+    const baseOf = (key: string) =>
+      loadObjective(f.repo, key).base.commit === commit;
+    // None runs of this one: the hub does it.
+    await pi.say("/obj sync sort-list");
+    expect(baseOf(bare)).toBe(true);
+    expect(lines()).toContain("Synced Sort the list");
+
+    // This one's session owns it, and answers.
+    await data("hub_send", { objective: own, message: "Hi" });
+    await vi.waitFor(() => expect(session(own).busy).toBe(false), wait);
+    await session(own).fromUser("/discuss");
+    await expect(session(own).sync()).rejects.toThrow(
+      "In its session, /obj sync is refused in discuss mode",
+    );
+    await session(own).fromUser("/discuss off");
+    expect((await data("hub_look", { objective: own })).digest).toContain(
+      "Behind main: 1 commit",
+    );
+    await pi.say("/obj sync merge-often");
+    expect(baseOf(own)).toBe(true);
+    expect(lines()).toContain("Synced Merge often");
+    expect(f.journal(own).at(-1)).toBe("sync-checked");
+    await session(own).stop();
+
+    await pi.say("/discuss");
+    commitFile(f.bare.main, "u.txt", "u\n");
+    await pi.say("/obj sync sort-list");
+    expect(loadObjective(f.repo, bare).base.commit).toBe(commit);
+    await pi.say("/discuss off");
   });
 
   it("say why a session did not start, or whose it is, and send nothing", async () => {

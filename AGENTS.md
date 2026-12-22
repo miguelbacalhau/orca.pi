@@ -306,6 +306,10 @@ the loaded objective and are named `obj_*`. Where things live:
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The
   `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
   its effect. No conversation decision grants a waiver or permission to publish.
+- `/obj sync` (`objective-sync.ts`) merges the base ref under the executor lock, marked with
+  `markSync` so that nothing shows it as a build. `syncing` is journaled before the merge and
+  `synced` after, with `base.commit` moved: whatever is bound to the tip or the base must hold
+  over that, and `LoopExecutor.start` refuses while a merge is announced and not recorded.
 - Final acceptance covers the whole delivery. Use `verdict` from `objective.ts` across surfaces
   and recheck the previewed tip through the session GitHub provider before ready publication.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,

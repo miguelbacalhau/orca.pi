@@ -58,6 +58,7 @@ export const objectiveView = (
   branch: "feature/two-files",
   base: "main (aaaaaaa)",
   worktree: "/r/orca-two-files",
+  overlaps: [],
   deliverable: "verified",
   planned: true,
   phases: [

@@ -263,7 +263,8 @@ export function hubTools(
   const standing = (key: string) =>
     line(standingText(objectiveStanding(repo, key)), 300);
   const build = (key: string) => {
-    const token = buildOf(repo, key) && runningBuild(repo, key);
+    const shown = buildOf(repo, key);
+    const token = shown && !shown.sync && runningBuild(repo, key);
     return token ? { build: buildId(token) } : {};
   };
 

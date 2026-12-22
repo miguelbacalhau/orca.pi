@@ -757,6 +757,17 @@ export function recordPhase(
   return { ...report, phases };
 }
 
+/** A check that failed after a sync. */
+const syncRedSchema = Type.Object(
+  {
+    check: identifier,
+    /** Whether it fails on the trunk alone too; absent when that is not known. */
+    trunk: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+export type SyncRed = Static<typeof syncRedSchema>;
+
 /** `journal.jsonl`'s line: one objective event. */
 export const journalEventSchema = Type.Object(
   {
@@ -871,6 +882,23 @@ export const journalPayloads = {
   }),
   "final-acceptance": Type.Object(
     { commit: sha, passed: Type.Boolean(), intent: text },
+    { additionalProperties: false },
+  ),
+  /** `/obj sync` is about to merge `commit` of the trunk into the tip `tip`. */
+  syncing: Type.Object(
+    { tip: sha, commit: sha },
+    { additionalProperties: false },
+  ),
+  /** `commit` is in the branch, at `tip`, and is the objective's base now. */
+  synced: Type.Object(
+    { tip: sha, commit: sha },
+    { additionalProperties: false },
+  ),
+  /** The merge announced last did not happen: the branch is as it was. */
+  "sync-undone": Type.Object({}, { additionalProperties: false }),
+  /** The phase checks ran on what was synced last; `red` has those that failed. */
+  "sync-checked": Type.Object(
+    { red: Type.Array(syncRedSchema), evidence: text },
     { additionalProperties: false },
   ),
   archived: Type.Object(
@@ -1191,10 +1219,61 @@ export function intentDigest(
       .map((d) => [d.id, d.decision]),
   ]);
 }
+/** Where `/obj sync` stands, read off the journal. Never stored. */
+export interface SyncState {
+  /** A merge that was announced and whose end nobody recorded. */
+  open?: { tip: string; commit: string };
+  /**
+   * The last sync, until a phase or a final acceptance ran the checks again.
+   * `red` is absent while its own checks have not finished.
+   */
+  last?: { tip: string; commit: string; red?: SyncRed[] };
+}
+export function syncOf(
+  history: readonly { type: string; data: unknown }[],
+): SyncState | undefined {
+  const state: SyncState = {};
+  for (const { type, data } of history) {
+    if (type === "syncing") state.open = data as SyncState["open"];
+    else if (type === "sync-undone") delete state.open;
+    else if (type === "synced") {
+      delete state.open;
+      state.last = data as SyncState["last"];
+    } else if (type === "sync-checked" && state.last)
+      state.last = { ...state.last, red: (data as { red: SyncRed[] }).red };
+    else if (
+      type === "final-acceptance" ||
+      (type === "phase" && (data as { to: string }).to === "done")
+    )
+      delete state.last;
+  }
+  return state.open || state.last ? state : undefined;
+}
+/** The checks that failed after a sync, each with how it does on `ref` alone. */
+export const redLine = (red: readonly SyncRed[], ref: string): string =>
+  red
+    .map(
+      ({ check, trunk }) =>
+        `${check} failed${trunk === undefined ? "" : trunk ? ` (it fails on ${ref} alone too)` : ` (it passes on ${ref} alone)`}`,
+    )
+    .join(", ");
+/** What the user should know of the last sync; undefined when all is good. */
+export function syncLine(
+  sync: SyncState | undefined,
+  ref: string,
+): string | undefined {
+  if (sync?.open) return "interrupted; /obj sync finishes it";
+  if (!sync?.last) return undefined;
+  const { commit, red } = sync.last;
+  const merged = `${ref} (${commit.slice(0, 7)}) is merged`;
+  if (!red) return `${merged}; its checks did not finish, /obj sync runs them`;
+  return red.length ? `${merged}; then ${redLine(red, ref)}` : undefined;
+}
+
 /**
  * Where the final acceptance stands, read off the journal: `pending` while
- * every phase is done and none was settled since the last phase changed,
- * and the last one settled, if any. Never stored.
+ * every phase is done and none was settled since the last phase changed or
+ * the trunk was merged in, and the last one settled, if any. Never stored.
  */
 export interface Verification {
   pending: boolean;
@@ -1217,12 +1296,20 @@ export function verificationOf(
   const outputs = history
     .filter((e) => e.type === "check-output")
     .map((e) => e.data as { check: string; directory: string });
-  const lastPhase = history.findLastIndex((e) => e.type === "phase");
+  let lastChange = -1;
+  // An announced merge counts until it was undone: it may have happened.
+  let announced = -1;
+  history.forEach(({ type }, at) => {
+    if (type === "syncing") announced = at;
+    else if (type === "sync-undone") announced = -1;
+    else if (type === "phase" || type === "synced") lastChange = at;
+  });
+  lastChange = Math.max(lastChange, announced);
   const lastFinal = history.findLastIndex((e) => e.type === "final-acceptance");
   const assessment = history.findLastIndex(
     (e) => e.type === "final-assessment",
   );
-  const failed = assessment > Math.max(lastPhase, lastFinal);
+  const failed = assessment > Math.max(lastChange, lastFinal);
   const last =
     lastFinal < 0
       ? undefined
@@ -1238,7 +1325,7 @@ export function verificationOf(
   return {
     ...(outputs.length ? { outputs } : {}),
     pending:
-      settled && (failed || lastFinal < 0 || lastFinal < lastPhase || changed),
+      settled && (failed || lastFinal < 0 || lastFinal < lastChange || changed),
     ...(changed ? { changed } : {}),
     ...(failed
       ? {

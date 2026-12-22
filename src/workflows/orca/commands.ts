@@ -95,6 +95,7 @@ import {
 } from "./objective-session.ts";
 import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
+import type { Synced } from "./objective-sync.ts";
 import { liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
@@ -146,6 +147,10 @@ export interface OrcaCommandDeps {
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
+  /** Syncs objective `key` here, as its owner, and says so in this chat. */
+  sync(ctx: ExtensionContext, repo: Repository, key: string): Promise<Synced>;
+  /** Ends the sync of objective `key`, or any without one, that this session runs. */
+  stopSync(key?: string): boolean;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
   /** The objectives' sessions as the user goes in and out of them; none outside a terminal. */
@@ -158,7 +163,7 @@ export interface OrcaCommandDeps {
   session(
     repo: Repository,
     key: string,
-  ): Pick<ObjectiveSession, "stop" | "work"> | undefined;
+  ): Pick<ObjectiveSession, "stop" | "work" | "sync"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
@@ -234,6 +239,8 @@ export function createObjCommand(
     visits,
     refused,
     session,
+    sync,
+    stopSync,
     loadedKey,
   } = deps;
 
@@ -705,7 +712,12 @@ export function createObjCommand(
     const build = runningBuild(repo, key);
     if (build !== undefined) {
       const shown = buildOf(repo, key);
-      ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
+      ends.set(
+        build,
+        shown?.sync
+          ? "its sync"
+          : `its build${shown ? ` (${buildLabel(shown)})` : ""}`,
+      );
     }
     for (const { id, state } of loadSpikes(repo, key))
       if (state === "running") ends.set(id, `spike ${id}`);
@@ -766,7 +778,7 @@ export function createObjCommand(
           !(await confirm(
             ctx,
             `Stop the session of ${title}?`,
-            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : ", and /obj loop goes on with the build"}.`,
+            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : buildOf(repo, key)?.sync ? ", and /obj sync goes on with the sync" : ", and /obj loop goes on with the build"}.`,
             { objective: key },
           ))
         )
@@ -861,6 +873,61 @@ export function createObjCommand(
         return;
       }
       ctx.ui.notify(NO_OBJECTIVE, "info");
+    },
+  };
+
+  /**
+   * `/obj sync`: the loaded objective here; one that is named where its
+   * session is, which owns it, or here when none runs.
+   */
+  const syncBase: Verb<ObjContext> = {
+    usage: "[slug]",
+    description:
+      "merge the trunk (the ref the objective started from) into the objective's branch between phases, and run the checks",
+    changes: true,
+    run: async (rest, ctx) => {
+      if (rest.length > 1) throw new UsageError("takes at most a slug");
+      const repo = await getRepo(ctx);
+      const objective =
+        rest[0] === undefined ? undefined : named(ctx, repo, rest[0]);
+      if (rest[0] !== undefined && !objective) return;
+      // What is loaded counts once the model is done, which may be writing.
+      if (!objective) await ctx.waitForIdle();
+      const key = objective?.key ?? loadedObjective(repo);
+      if (!key) {
+        ctx.ui.notify(
+          hosted() === undefined
+            ? "Name the objective to sync: /obj sync <slug>. The o view lists them."
+            : NO_OBJECTIVE,
+          "info",
+        );
+        return;
+      }
+      if (hosted() !== undefined && key !== hosted()) {
+        ctx.ui.notify(HOSTED_REFUSAL, "warning");
+        return;
+      }
+      try {
+        const there = session(repo, key);
+        if (there) {
+          ctx.ui.notify(
+            `Syncing ${loadObjective(repo, key).title} in its session…`,
+            "info",
+          );
+          const { said, level } = await there.sync();
+          objNotice(pi, said, level);
+          return;
+        }
+        if (key === loadedObjective(repo)) await ctx.waitForIdle();
+        await owner.during(repo, key, "/obj sync", () => sync(ctx, repo, key));
+      } catch (error) {
+        ctx.ui.notify(
+          error instanceof ObjectiveUnavailable
+            ? error.message
+            : `Orca could not sync it: ${errorMessage(error)}`,
+          "error",
+        );
+      }
     },
   };
 
@@ -1041,15 +1108,20 @@ export function createObjCommand(
           });
         },
       },
+      sync: syncBase,
       stop: noArgs({
         usage: "",
         description:
-          "stop the objective's build: now, or after the work in flight",
+          "stop the objective's build, now or after the work in flight, or its sync",
         // Stopping a running build is always possible.
         changes: false,
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
+          if (stopSync(key)) {
+            ctx.ui.notify("The sync stops at its next step", "info");
+            return;
+          }
           if (!key) {
             ctx.ui.notify(NO_OBJECTIVE, "info");
             return;

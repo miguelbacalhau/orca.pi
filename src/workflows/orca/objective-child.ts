@@ -115,7 +115,9 @@ export type HubRequest =
   /** Start or resume the build of the installed plan, if it is still this one (`planDigest`). */
   | { build: { plan: string; until?: string } }
   /** Stop the build whose lock has this token after its current phase. */
-  | { stop: string };
+  | { stop: string }
+  /** Merge the objective's base into its branch, as the user asked in the hub. */
+  | { sync: true };
 
 /** The prompt that carries `what` as `id`: encoded, so nothing on the way reads it. */
 export const hubPrompt = (

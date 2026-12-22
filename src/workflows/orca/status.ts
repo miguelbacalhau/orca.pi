@@ -123,14 +123,16 @@ export interface Build extends PhaseActivity {
   silent?: boolean;
   /** Whose checks it waits for, to run its own. */
   waitsFor?: string;
+  /** No build: `/obj sync` holds the objective as one would. */
+  sync?: boolean;
 }
 
-/** Where a build stands, the same words everywhere: `P3/6 review r2`. */
+/** Where a build stands, the same words everywhere: `P3/6 review r2`, or `syncing with its base`. */
 export function buildLabel(build: Build): string {
-  const { phase, total, stage, round, silent, waitsFor } = build;
+  const { phase, total, stage, round, silent, waitsFor, sync } = build;
   const at =
     phase === undefined
-      ? ["final acceptance"]
+      ? [sync ? "syncing with its base" : "final acceptance"]
       : [
           `${phase}/${total}`,
           // The last stage is over while it waits.
@@ -229,7 +231,7 @@ export function standingOf(facts: StandingFacts): Standing {
   if (build)
     return {
       ...{ rank: 1, symbol: "●", color: "accent" },
-      word: `building ${buildLabel(build)}`,
+      word: `${build.sync ? "" : "building "}${buildLabel(build)}`,
       ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
     };
   if (owner !== undefined)

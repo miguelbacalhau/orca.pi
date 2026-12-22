@@ -599,7 +599,11 @@ export class Visits {
       const [verb, ...rest] = words(args);
       // Those choose or make an objective, or end this session: the hub does
       // them, called with what was read here.
-      if (["open", "new", "close", "archive"].includes(verb ?? "")) {
+      if (
+        ["open", "new", "close", "archive"].includes(verb ?? "") ||
+        // This one syncs itself; another is the hub's to reach.
+        (verb === "sync" && rest.length > 0)
+      ) {
         this.deps.obj(
           (verb === "archive" || verb === "close") && rest.length === 0
             ? `${verb} ${slug}`

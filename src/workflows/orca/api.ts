@@ -9,6 +9,7 @@ export {
   type ObjectiveView,
   objectiveListing,
   objectiveView,
+  overlapLines,
   type PhaseRow,
   phaseDetails,
   type Shown,

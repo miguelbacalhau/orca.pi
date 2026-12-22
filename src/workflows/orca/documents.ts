@@ -21,6 +21,12 @@ import {
   verificationLine,
 } from "./objective.ts";
 
+/** At most `most` of `names`, and how many more there are. */
+export const few = (names: readonly string[], most: number): string =>
+  names.length > most
+    ? `${names.slice(0, most).join(", ")} and ${names.length - most} more`
+    : names.join(", ");
+
 /**
  * The objective's Markdown documents, rendered from its records on every
  * write and only ever read. Pure: each takes the records it shows.

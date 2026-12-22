@@ -527,6 +527,17 @@ describe("actions", () => {
     expect(own.mode.switchTo).toHaveBeenLastCalledWith("normal");
   });
 
+  it("syncs the one under the cursor with s, and the one in detail", async () => {
+    for (const panel of [objectiveList(), objectivePanel()]) {
+      const t = setup(panel);
+      await t.enter();
+      if (panel.objectives) t.send("j");
+      t.send("s");
+      expect(t.dispatch).toHaveBeenLastCalledWith(`/obj sync ${OBJECTIVE_KEY}`);
+      expect(t.mode.switchTo).toHaveBeenLastCalledWith("normal");
+    }
+  });
+
   it("stops a session with x from the list, which is back as it was after a question", async () => {
     const t = setup(objectiveList());
     await t.enter();

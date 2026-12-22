@@ -110,6 +110,7 @@ import {
   loadResearch,
   provisioningOutcome,
 } from "./objective-store.ts";
+import { type Synced, SyncRunner } from "./objective-sync.ts";
 import {
   decide,
   decideParameters,
@@ -609,6 +610,22 @@ export default function orcaExtension(
     }
     return outcome;
   };
+  const syncs = new SyncRunner();
+  const syncHere = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+  ): Promise<Synced> => {
+    const synced = await syncs.run(
+      {
+        ...snapshotAgent(ctx, repo, undefined),
+        tell: (said) => tell(ctx, said, "info"),
+      },
+      key,
+    );
+    if (!ended) objNotice(pi, synced.said, synced.level);
+    return synced;
+  };
   registerRenderers(pi);
   pi.registerFlag(OBJECTIVE_FLAG, {
     description:
@@ -634,6 +651,18 @@ export default function orcaExtension(
   receiveHubMessages(pi, async (ctx, asked: HubRequest) => {
     const repo = await getRepo(ctx);
     const key = requireObjective(repo, hostedObjective(pi) ?? "");
+    if ("sync" in asked) {
+      if (!ctx.isIdle())
+        throw new Error("Its session is at work: sync it once that is done");
+      let synced: Synced | undefined;
+      const refusal = await runChange("/obj sync", () =>
+        owner.during(repo, key, "/obj sync", async () => {
+          synced = await syncHere(ctx, repo, key);
+        }),
+      );
+      if (refusal !== undefined) throw new Error(`In its session, ${refusal}`);
+      return synced;
+    }
     if ("stop" in asked) {
       const loop = loops.active.get(key);
       if (!loop || runningBuild(repo, key) !== asked.stop)
@@ -703,6 +732,8 @@ export default function orcaExtension(
     refused: (repo, worktree) =>
       hostingRefused(pi, repo, worktree, deps.sessions?.entry),
     session: hostedSession,
+    sync: syncHere,
+    stopSync: (key) => syncs.stop(key),
     loadedKey: () =>
       currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
@@ -736,7 +767,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|draft|open|close|interview|plan|loop|stop|spike|status|archive] …",
+      "Objectives: :obj [new|draft|open|close|interview|plan|loop|sync|stop|spike|status|archive] …",
     verbs: { names: obj.verbs },
     run: (args) => void runObj(args),
   });

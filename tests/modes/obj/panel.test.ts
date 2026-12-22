@@ -251,6 +251,26 @@ describe("objective screens", () => {
     expect(
       draw({}, objectivePanel({ spikes: ["S1 yes", "S2 running"] })),
     ).toContain("spikes S1 yes, S2 running");
+    const behind = draw(
+      {},
+      objectivePanel({
+        behind: 3,
+        sync: "main (abc1234) is merged; then test failed",
+        overlaps: [
+          {
+            key: "k",
+            slug: "sort-list",
+            title: "Sort",
+            files: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"],
+          },
+        ],
+      }),
+    );
+    expect(behind).toContain("base main (aaaaaaa) · 3 behind, s syncs");
+    expect(behind).toContain("sync main (abc1234) is merged; then test failed");
+    expect(behind).toContain(
+      "plans the same files as Sort (sort-list): a.ts, b.ts, c.ts, d.ts and 1 more",
+    );
     expect(fresh).not.toContain("Open decisions");
     expect(fresh).not.toContain("runs ");
     expect(fresh).toContain("┌ Agents ");

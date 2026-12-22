@@ -599,6 +599,25 @@ describe("verificationOf", () => {
       "pending (last failed on bbbbbbb); /obj loop runs it",
     );
   });
+  it("is pending again from the moment a sync is announced, unless it was undone", () => {
+    const at = (type: string) => ({ type, data: { tip: SHA, commit: SHA } });
+    const pending = (...since: string[]) =>
+      verificationOf(
+        installed([done]),
+        [moved, settled(true), ...since.map(at)],
+        "i1",
+      ).pending;
+    expect(pending("syncing")).toBe(true);
+    expect(pending("syncing", "synced")).toBe(true);
+    expect(pending("syncing", "sync-undone")).toBe(false);
+    expect(pending("synced", "syncing", "sync-undone")).toBe(true);
+    // One that died, and one after it that did too.
+    expect(pending("syncing", "syncing")).toBe(true);
+    expect(pending("syncing", "syncing", "sync-undone")).toBe(false);
+    expect(pending("synced", "syncing", "syncing", "sync-undone")).toBe(true);
+    // Undoing a merge undoes no phase.
+    expect(pending("syncing", "phase", "sync-undone")).toBe(true);
+  });
   it("is pending again once the intent is no longer the one last judged", () => {
     const history = [moved, settled(true)];
     const changed = verificationOf(installed([done]), history, "i2");
