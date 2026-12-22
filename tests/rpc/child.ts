@@ -58,6 +58,8 @@ export default function child(pi: ExtensionAPI): void {
     send: () =>
       new Promise((_resolve, reject) => {
         const signal = currentExecutionScope()?.signal;
+        // Stopped before it got here, it hears of no abort any more.
+        if (signal?.aborted) reject(signal.reason);
         signal?.addEventListener("abort", () => reject(signal.reason));
       }),
     close: async () => {},

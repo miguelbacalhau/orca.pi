@@ -40,6 +40,7 @@ import type { OpenQuestion } from "../../../src/core/rpc/api.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
   type HostEvent,
+  type Notes,
   type ObjectiveHost,
   type ObjectiveSession,
   objectiveHost,
@@ -137,7 +138,14 @@ class FakeSession {
   readonly statuses = new Map<string, string>();
   busy = false;
   stopped = false;
-  readonly told = { questions: new Set<string>(), build: "", end: false };
+  readonly generation = 1;
+  readonly notes: Notes = {
+    news: [],
+    told: 0,
+    questions: new Set(),
+    build: "",
+    ended: 0,
+  };
   owned: { from?: string; to?: string } = { from: new Date().toISOString() };
   constructor(readonly key: string) {}
   get over() {
@@ -562,7 +570,7 @@ describe("what the user is told of an objective they are not in", () => {
     expect(h.told).toEqual(asks);
     h.told.length = 0;
     const stopped = (cause: "completed" | "cancelled" | "failed") => {
-      h.session(a).told.build = "";
+      h.session(a).notes.build = "";
       journal(f.repo, a, "executor-stopped", {
         executor: { kind: "loop" },
         reason: `Because ${cause}`,

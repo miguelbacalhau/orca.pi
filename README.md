@@ -321,6 +321,31 @@ Inside, the input talks to the objective and to nothing else:
   repository, whose code an objective may change. Start Pi with another Orca, or work in the
   worktree itself: `cd orca-<slug> && pi` loads the objective as its own conversation.
 
+### Managing objectives by chatting in the hub
+
+You can also stay in the hub and tell its model what you want:
+
+- **Ask where things stand.** It reads every objective, and of one its spec, plan, decisions, report,
+  last answer and what it waits for. Reading starts nothing.
+- **Have an objective created** from what you discussed. It writes down what was settled, and the
+  objective's session starts with the research. You stay where you are.
+- **Pass something on** to an objective, whose session starts when it does not run (when its
+  worktree is missing, `/obj open` adds it back first). The message
+  arrives as the hub's, not as yours, and waits until the session is done with what it does. One still
+  waiting when Pi quits is lost.
+- **Have an approved plan built.** It starts at once, without asking back, and only when you asked
+  for it in the hub.
+- **Have a build stop** after its current phase.
+
+What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
+publishing and archiving. The hub says what waits and how to go in. It hears of what it asked for
+(a question, the end of a build) with your next message, and never starts to talk by itself.
+
+For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
+refused in the worktree of an objective and in Orca's records; `bash` is only told to keep out. In
+discuss mode the hub's model can only read objectives. All of this is there only in a Pi with a
+terminal that can host sessions and was not started in an objective's worktree.
+
 ### Objective verbs
 
 - `/obj new [--base <ref>] <idea>` creates an objective: the branch `feature/<slug>` from the
@@ -412,7 +437,8 @@ Inside, the input talks to the objective and to nothing else:
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
 `new`, `draft`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
-`stop` and `spike` are said to the objective itself: go in first.
+`stop` and `spike` are said to the objective itself: go in first, or
+[ask the hub](#managing-objectives-by-chatting-in-the-hub) to build or stop.
 
 ### Repository verbs
 

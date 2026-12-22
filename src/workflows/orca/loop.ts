@@ -97,6 +97,7 @@ import {
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
+  planDigest,
   readableRecords,
   recordFinalFailure,
   restoreDeliverable,
@@ -2289,8 +2290,16 @@ function committedAnyway(
 }
 
 export type StopMode = "now" | "after";
+const PLAN_CHANGED =
+  "Not started: the plan changed since this build was asked for. Ask again to build the plan as it is now.";
+
 export interface LoopStartOptions {
   resume?: boolean;
+  /**
+   * The installed plan the build is asked for, by `planDigest`: the one
+   * installed as `start` is called unless given. Another one is not built.
+   */
+  plan?: string | null;
   approval?: string;
   finalOnly?: boolean;
   /** Stop once this phase is done. */
@@ -2371,6 +2380,8 @@ export class LoopExecutor {
     const { pi } = this;
     if (this.active.has(key))
       throw new Error("A loop is already running for this objective here");
+    const { plan: asked = planDigest(loadPlan(repo, key)) } = options;
+    // This may take minutes, in which another plan may be installed.
     await this.deps.prepared?.(key);
     let records = readableRecords(repo, key);
     // `until` may name the ad-hoc phase about to be added: the id it would
@@ -2566,6 +2577,7 @@ export class LoopExecutor {
     });
     try {
       records = loadRecords(repo, key);
+      if (planDigest(records.plan) !== asked) throw new Error(PLAN_CHANGED);
       refuse();
       const currentChecks = readChecks(repo.root);
       /** What a build approval was given for (`planObjective`), as of `at`. */

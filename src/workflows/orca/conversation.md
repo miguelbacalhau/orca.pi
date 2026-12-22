@@ -121,8 +121,10 @@ session has ended, the next change made here takes it over: read the records aga
 
 - `obj_stop {objective, mode?, after?}`: stops the running loop. For a loop,
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
-  later phase is done); `now` stops at the next checkpoint and leaves the phase
-  `active` for the next loop to resume. Without `mode` the user is asked.
+  later phase is done); `now` cancels: it stops at the next checkpoint and leaves the
+  phase `active` for the next loop to resume. Only the user may have that done, so `now`
+  is refused in a turn that did not come from them. Without `mode` they are asked. A build
+  that started after you decided to stop one is not stopped.
 
 ## A new objective
 

@@ -160,6 +160,23 @@ export async function hostingRefused(
 }
 
 /**
+ * Whether the Orca at `entry` lies in `repo`, so that `hostingRefused` would
+ * refuse it. Told without the list of worktrees, whose readers wait for one
+ * that is being added: for a session that starts.
+ */
+export async function liesIn(
+  exec: Exec,
+  repo: Repository,
+  entry: string = ORCA_ENTRY,
+): Promise<boolean> {
+  const directory = path.dirname(fs.realpathSync(entry));
+  return repository(exec, directory).then(
+    ({ commonDir }) => commonDir === repo.commonDir,
+    () => false,
+  );
+}
+
+/**
  * Pi's arguments for the session of `objective`, which loads the Orca at
  * `entry` and no other. Throws when no session can (`hostingRefused`), and
  * once `scope`, which its git commands run in, is cancelled.

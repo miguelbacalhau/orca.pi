@@ -8,7 +8,7 @@ import {
   probeOwnership,
 } from "../../core/execution/api.ts";
 import type { RoomInput } from "../../core/modal/api.ts";
-import { errorMessage } from "../../core/notice/api.ts";
+import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { QUESTION_STATUS } from "../../core/questions/api.ts";
 import {
   type OpenQuestion,
@@ -20,6 +20,7 @@ import { findOnPath } from "../../core/subagents/api.ts";
 import type { Objective } from "./objective.ts";
 import {
   type Announcement,
+  type HubRequest,
   hubPrompt,
   isHubPrompt,
   readAnnouncement,
@@ -107,11 +108,52 @@ export interface Work {
   what: string;
 }
 
+/** One thing that is new of an objective, once. */
+export interface News {
+  /** What happened. */
+  what: string;
+  /** What was asked, or why it ended, in the session's own words. */
+  says?: string;
+  level: NoticeLevel;
+  /** Its standing does not show this. */
+  unseen?: boolean;
+  /** The question it is about: news for as long as that waits. */
+  request?: string;
+  /** The launch whose end it is. */
+  launch?: number;
+  /** The hub's model has it already, from the tool that failed over it. */
+  heard?: boolean;
+}
+
+/**
+ * What the hub noted of one objective, over every launch of its session and
+ * every reload of the hub. `newsOf` alone adds what the sessions show, `lose`
+ * what was asked of them in vain.
+ */
+export interface Notes {
+  readonly news: News[];
+  /** How much of it the user was told. */
+  told: number;
+  /**
+   * How much of it the hub's model was; undefined until a tool of its
+   * conversation asks something of the objective.
+   */
+  heard?: number;
+  /** What is in `news` already: the questions, */
+  readonly questions: Set<string>;
+  /** when the last build that was looked at ended, */
+  build: string;
+  /** and the last launch whose end was. */
+  ended: number;
+}
+
 /** One launch of an objective's session. */
 export class ObjectiveSession {
   state: SessionState = { name: "launching" };
   /** Resolves once it is ready; rejects with why it failed or ended before. */
   readonly ready: Promise<void>;
+  /** The same, once it can be talked to: its worktree may still be set up. */
+  readonly reached: Promise<void>;
   /** Resolves once nothing of it runs. */
   readonly ended: Promise<void>;
   private child: RpcChild | undefined;
@@ -122,13 +164,6 @@ export class ObjectiveSession {
   readonly statuses = new Map<string, string>();
   /** What it does now, oldest first. */
   private readonly doing: Work[] = [];
-  /** What the user was told of it already, by the hub of now or one before. */
-  readonly told = {
-    questions: new Set<string>(),
-    /** When the last of its builds that was looked at ended. */
-    build: "",
-    end: false,
-  };
   /**
    * When it took the objective, and when it was stopped or gone. It owns the
    * objective in between, so what was built then it built.
@@ -136,6 +171,13 @@ export class ObjectiveSession {
   readonly owned: { from?: string; to?: string } = {};
   /** The hub's messages it gave up, until their responses, which come after. */
   private readonly undelivered = new Set<string>();
+  /** The hub's messages that are not in the conversation yet, by id. */
+  private readonly sending = new Map<string, string>();
+  /** What it answered to the hub's requests, until their responses. */
+  private readonly answered = new Map<
+    string,
+    Extract<Announcement, { state: "answered" }>
+  >();
   private launchLock: Ownership | undefined;
   private starting: ReturnType<typeof setTimeout> | undefined;
   /** Whether it owns the objective and its Pi answered a request. */
@@ -147,10 +189,11 @@ export class ObjectiveSession {
   private held = "";
   /** The last it said of its start, which counts once it is reachable. */
   private said: SessionState | undefined;
-  private settle: { resolve(): void; reject(error: Error): void } = {
-    resolve() {},
-    reject() {},
-  };
+  private settle: {
+    reach(): void;
+    resolve(): void;
+    reject(error: Error): void;
+  } = { reach() {}, resolve() {}, reject() {} };
 
   constructor(
     private readonly request: OpenObjective & {
@@ -159,13 +202,25 @@ export class ObjectiveSession {
     },
     /** Which launch of the host's it is: a later one of an objective replaces it. */
     readonly generation: number,
+    /** Of its objective, which this shares with every other launch. */
+    readonly notes: Notes,
     private readonly tell: (event: HostEvent) => void,
     previous: Promise<void> | undefined,
   ) {
-    this.ready = new Promise<void>((resolve, reject) => {
-      this.settle = { resolve, reject };
-    });
+    const reached = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    this.reached = reached.promise;
+    this.ready = ready.promise;
+    this.settle = {
+      reach: reached.resolve,
+      resolve: ready.resolve,
+      reject: (error) => {
+        reached.reject(error);
+        ready.reject(error);
+      },
+    };
     // Whoever opened it hears of it; a state has the reason too.
+    this.reached.catch(() => {});
     this.ready.catch(() => {});
     this.ended = this.run(previous);
   }
@@ -217,6 +272,7 @@ export class ObjectiveSession {
     this.state = state;
     if (state.name === "owned") this.owned.from = new Date().toISOString();
     if ("reason" in state) this.owned.to ??= new Date().toISOString();
+    if (this.up) this.settle.reach();
     if (state.name === "ready") this.settle.resolve();
     else if ("reason" in state) this.settle.reject(new Error(state.reason));
     this.tell({ session: this, type: "state" });
@@ -318,6 +374,7 @@ export class ObjectiveSession {
         record: (record) => {
           const said = readAnnouncement(record);
           if (said?.state === "undelivered") this.undelivered.add(said.id);
+          else if (said?.state === "answered") this.answered.set(said.id, said);
           else if (said) this.hear(said);
           else {
             const changed = this.keepStatus(record) || this.keepRun(record);
@@ -387,7 +444,9 @@ export class ObjectiveSession {
     }
   }
 
-  private hear(said: Exclude<Announcement, { state: "undelivered" }>): void {
+  private hear(
+    said: Exclude<Announcement, { state: "undelivered" | "answered" }>,
+  ): void {
     const { repo, key } = this.request;
     if (said.state === "provisioning" || said.state === "ready") {
       const { state: name, ...rest } = said;
@@ -480,7 +539,9 @@ export class ObjectiveSession {
   async fromHub(text: string): Promise<void> {
     const id = randomUUID();
     try {
-      const taken = await this.running.prompt(hubPrompt(id, text));
+      const { running } = this;
+      this.sending.set(id, text);
+      const taken = await running.prompt(hubPrompt(id, { said: text }));
       if (taken !== "handled")
         throw new Error("The session did not take the hub's message");
       if (this.undelivered.has(id))
@@ -489,7 +550,57 @@ export class ObjectiveSession {
         );
     } finally {
       this.undelivered.delete(id);
+      this.sending.delete(id);
     }
+  }
+  /** The hub's messages it has not read yet, oldest first. */
+  get queued(): string[] {
+    return [...this.sending.values()];
+  }
+
+  /** Asks the session itself; rejects with why it refused. */
+  private async ask(asked: HubRequest): Promise<unknown> {
+    const id = randomUUID();
+    try {
+      await this.running.prompt(hubPrompt(id, { asked }));
+      const answer = this.answered.get(id);
+      if (!answer)
+        throw new Error("The session ended or was reloaded before it answered");
+      if (answer.refused !== undefined) throw new Error(answer.refused);
+      return answer.result;
+    } finally {
+      this.answered.delete(id);
+    }
+  }
+
+  /**
+   * Starts or resumes the build of the installed plan, with every check of the
+   * session's own; resolves once it runs, which its worktree's setup may
+   * delay. `plan` is the one that is meant: no other is built. Only for a run
+   * of the hub the user is behind, which the caller has checked: nothing here
+   * can.
+   */
+  async build(
+    plan: string,
+    until?: string,
+  ): Promise<{ phases: string[]; build: string }> {
+    return (await this.ask({
+      build: { plan, ...(until === undefined ? {} : { until }) },
+    })) as { phases: string[]; build: string };
+  }
+
+  /**
+   * Stops build `token` once its current phase is done, which it resolves
+   * with, if there is one. Rejects when that build is over, whatever runs then.
+   */
+  async stopBuild(token: string): Promise<{ after?: string }> {
+    return (await this.ask({ stop: token })) as { after?: string };
+  }
+
+  /** Has the user, and the hub's model, told that something was asked in vain. */
+  lose(what: string, says: string): void {
+    this.notes.news.push({ what, says, level: "error", unseen: true });
+    this.tell({ session: this, type: "activity" });
   }
 
   /** The user's answer to a question; see `RpcChild.answer`. */
@@ -541,6 +652,9 @@ export class ObjectiveHost {
    * the first turn while there is none, however the launch before went.
    */
   private readonly beginning = new Set<string>();
+  /** The last entry of the conversation the hub had, as it left it. */
+  left: string | null = null;
+  private readonly noted = new Map<string, Notes>();
   private launches = 0;
   private listener: ((event: HostEvent) => void) | undefined;
 
@@ -569,6 +683,7 @@ export class ObjectiveHost {
     const session = new ObjectiveSession(
       { ...request, begin: this.beginning.has(at) },
       ++this.launches,
+      this.notes(request.repo, request.key),
       (event) => {
         try {
           this.listener?.(event);
@@ -580,6 +695,24 @@ export class ObjectiveHost {
     );
     this.sessions.set(at, session);
     return session;
+  }
+
+  /** What is noted of objective `key`, whether or not a session of it ran. */
+  notes(repo: Repository, key: string): Notes {
+    const at = objectiveDir(repo, key);
+    const notes = this.noted.get(at) ?? {
+      news: [],
+      told: 0,
+      questions: new Set(),
+      build: "",
+      ended: 0,
+    };
+    this.noted.set(at, notes);
+    return notes;
+  }
+  /** Another conversation is the hub's: it asked nothing of any objective yet. */
+  forget(): void {
+    for (const notes of this.noted.values()) notes.heard = undefined;
   }
 
   /** The last launch for objective `key`, running or not. */

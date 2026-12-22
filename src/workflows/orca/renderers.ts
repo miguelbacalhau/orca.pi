@@ -35,6 +35,15 @@ export const TOOL_LABELS = {
   obj_choose: "Choose",
   obj_stop: "Stop",
 } as const;
+/** The hub's own tools (`hub-tools.ts`). */
+export const HUB_TOOL_LABELS = {
+  hub_look: "Look",
+  hub_new: "New",
+  hub_send: "Message",
+  hub_build: "Build",
+  hub_stop: "Stop",
+} as const;
+export type HubTool = keyof typeof HUB_TOOL_LABELS;
 export type ObjectiveTool = keyof typeof TOOL_LABELS;
 
 /** What an objective tool's result carries for its rows. */
@@ -43,6 +52,12 @@ export interface ToolDetails {
   /** The models that did the call's work, `provider/id`. */
   models?: string[];
 }
+
+/** A tool's result: `value` for the model, `summary` for its row. */
+export const toolResult = (value: unknown, summary: string) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  details: { summary },
+});
 
 /** The models named as the footer names the session's: their ids alone. */
 const modelNames = (models: readonly string[]) =>

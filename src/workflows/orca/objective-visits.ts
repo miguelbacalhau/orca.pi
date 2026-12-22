@@ -45,6 +45,7 @@ import { OBJECTIVE } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import type {
   HostEvent,
+  News,
   ObjectiveHost,
   ObjectiveSession,
   OpenObjective,
@@ -212,11 +213,23 @@ export class Visits {
     void this.launch(visit, options);
   }
 
+  /**
+   * The session of objective `key`, launched when none runs, for who stays
+   * where they are. Its worktree is there.
+   */
+  run(repo: Repository, key: string): ObjectiveSession {
+    const { host, ctx, launch } = this.deps;
+    const session = host.open({ repo, key, hub: ctx.cwd, ...launch });
+    const visit = this.visits.get(objectiveDir(repo, key));
+    if (visit && visit.session !== session) this.follow(visit, session);
+    return session;
+  }
+
   private async launch(
     visit: Visit,
     { prepare }: { prepare?(): Promise<void> },
   ): Promise<void> {
-    const { host, ctx, launch } = this.deps;
+    const { host } = this.deps;
     const { repo, objective } = visit;
     const running = host.get(repo, objective.key);
     if (running && !running.over) {
@@ -229,10 +242,7 @@ export class Visits {
     try {
       if (!fs.existsSync(objective.worktree)) await prepare?.();
       if (this.closed) return;
-      this.follow(
-        visit,
-        host.open({ repo, key: objective.key, hub: ctx.cwd, ...launch }),
-      );
+      this.run(repo, objective.key);
     } catch (error) {
       if (this.closed) return;
       visit.session = undefined;
@@ -354,40 +364,21 @@ export class Visits {
   }
 
   /**
-   * Says once, in a line, that `session` needs the user, that a build it ran
-   * ended or that it did. Who is in its room, or has its standing on screen,
-   * knows.
+   * Says once, in a line, what is new of `session`. Who is in its room, or has
+   * its standing on screen, knows what that shows.
    */
   private tellNews(session: ObjectiveSession): void {
-    const { told, state } = session;
-    const news: [text: string, level: NoticeLevel][] = [];
+    const { notes } = session;
+    const news = newsOf(session).slice(notes.told);
+    notes.told += news.length;
+    const shown = session === this.here?.session || standingShown(session.key);
     const { title, slug } = named(session);
-    for (const question of waiting(session)) {
-      if (told.questions.has(question.request)) continue;
-      told.questions.add(question.request);
-      news.push([`needs you: ${questionTitle(question)}`, "warning"]);
-    }
-    const ended = buildEnd(session);
-    if (ended) {
-      told.build = ended.at;
-      if (ended.news) news.push(ended.news);
-    }
-    if ("reason" in state && !told.end) {
-      told.end = true;
-      if (!session.stopped)
-        news.push([
-          state.name === "failed"
-            ? `its session did not start: ${state.reason}`
-            : `its session ended: ${state.reason}`,
-          "error",
-        ]);
-    }
-    if (session === this.here?.session || standingShown(session.key)) return;
-    for (const [text, level] of news)
-      this.deps.notice(
-        `${title} · ${text.replace(/\s+/g, " ").trim()} · /obj open ${slug}`,
-        level,
-      );
+    for (const { what, says, level, unseen } of news)
+      if (unseen || !shown)
+        this.deps.notice(
+          `${title} · ${what}${says ? `: ${says.replace(/\s+/g, " ").trim()}` : ""} · /obj open ${slug}`,
+          level,
+        );
   }
 
   /** Brings `visit` up to where its session is. */
@@ -916,20 +907,59 @@ function readCommand(text: string): { name?: string; args: string } {
     : { name: text.slice(1, space), args: text.slice(space + 1).trim() };
 }
 
-/** How the last build that `session` ran ended, unless that was told. */
+/**
+ * The news of the objective of `session` so far, with what is new by now: that
+ * it needs the user, how a build it ran ended, and that it did.
+ */
+export function newsOf(session: ObjectiveSession): News[] {
+  const { state, notes, generation } = session;
+  const { news } = notes;
+  for (const question of waiting(session)) {
+    const { request } = question;
+    if (notes.questions.has(request)) continue;
+    notes.questions.add(request);
+    news.push({
+      what: "needs you",
+      says: questionTitle(question),
+      level: "warning",
+      request,
+    });
+  }
+  const ended = buildEnd(session);
+  if (ended) {
+    notes.build = ended.at;
+    if (ended.news) news.push(ended.news);
+  }
+  if ("reason" in state && generation > notes.ended) {
+    notes.ended = generation;
+    if (!session.stopped)
+      news.push({
+        what:
+          state.name === "failed"
+            ? "its session did not start"
+            : "its session ended",
+        says: state.reason,
+        level: "error",
+        launch: generation,
+      });
+  }
+  return news;
+}
+
+/** How the last build that `session` ran ended, unless that was looked at. */
 function buildEnd({
   repo,
   key,
   owned: { from, to },
-  told,
-}: ObjectiveSession): { at: string; news?: [string, NoticeLevel] } | undefined {
+  notes,
+}: ObjectiveSession): { at: string; news?: News } | undefined {
   if (from === undefined) return undefined;
   try {
     const end = journalEvents(repo, key).findLast(
       ({ type, at }) =>
         type === "executor-stopped" &&
         at >= from &&
-        at > told.build &&
+        at > notes.build &&
         (to === undefined || at <= to),
     );
     if (!end) return undefined;
@@ -944,7 +974,10 @@ function buildEnd({
     // Who cancelled it knows.
     if (cause === "cancelled") return { at: end.at };
     const [word, level] = how[cause ?? ""] ?? ["stopped", "warning"];
-    return { at: end.at, news: [`its build ${word}: ${reason}`, level] };
+    return {
+      at: end.at,
+      news: { what: `its build ${word}`, says: reason, level },
+    };
   } catch {
     // Its records do not read: the list says so.
     return undefined;
@@ -962,7 +995,10 @@ export const building = (
     return build === undefined ? [] : [{ build, title: titleOf(session) }];
   });
 
-function named(session: ObjectiveSession): { title: string; slug: string } {
+export function named(session: ObjectiveSession): {
+  title: string;
+  slug: string;
+} {
   try {
     return loadObjective(session.repo, session.key);
   } catch {

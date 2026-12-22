@@ -21,6 +21,7 @@ import {
   allowInDiscussion,
   discussing,
   mayChange,
+  runChange,
   trackCall,
 } from "../../session/discuss/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
@@ -44,7 +45,13 @@ import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { CheckDecisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
-import { askStopMode, LoopExecutor, notRunning } from "./loop.ts";
+import { registerHub } from "./hub.ts";
+import {
+  type ActiveLoop,
+  askStopMode,
+  LoopExecutor,
+  notRunning,
+} from "./loop.ts";
 import { objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
@@ -60,6 +67,7 @@ import {
   BEGIN_FLAG,
   beginsObjective,
   HOSTED_REFUSAL,
+  type HubRequest,
   hostedObjective,
   OBJECTIVE_FLAG,
   receiveHubMessages,
@@ -70,11 +78,12 @@ import {
   interviewBrief,
   interviewMessage,
 } from "./objective-interview.ts";
-import { hostingRefused } from "./objective-launch.ts";
+import { hostingRefused, liesIn } from "./objective-launch.ts";
 import {
   ObjectiveOwner,
   ObjectiveUnavailable,
   ownerLine,
+  runningBuild,
   sessionLock,
 } from "./objective-owner.ts";
 import {
@@ -122,6 +131,7 @@ import {
   TOOL_LABELS,
   type ToolDetails,
   toolPresentation,
+  toolResult,
 } from "./renderers.ts";
 import {
   clearSelection,
@@ -132,11 +142,6 @@ import {
 import { stageRunner } from "./stage-runner.ts";
 import { indicatorColor } from "./status.ts";
 import { NotBareLayout, type Repository, repository } from "./store.ts";
-
-const result = (value: unknown, summary: string) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
-  details: { summary },
-});
 
 /** What the model is told when it starts a build nobody asked for. */
 const NOT_ASKED =
@@ -622,7 +627,36 @@ export default function orcaExtension(
     // Pi goes on with its own start first.
     if (start) setImmediate(() => void start());
   });
-  receiveHubMessages(pi);
+  /**
+   * What the hub asks of this session itself. The user is behind a build it
+   * asks for, as the hub saw to; that it may run is decided here.
+   */
+  receiveHubMessages(pi, async (ctx, asked: HubRequest) => {
+    const repo = await getRepo(ctx);
+    const key = requireObjective(repo, hostedObjective(pi) ?? "");
+    if ("stop" in asked) {
+      const loop = loops.active.get(key);
+      if (!loop || runningBuild(repo, key) !== asked.stop)
+        throw new Error("That build is over");
+      loop.stop("after");
+      const after = loop.current();
+      return after === undefined ? {} : { after };
+    }
+    const { plan, until } = asked.build;
+    let phases: string[] = [];
+    const refusal = await runChange("a build", () =>
+      owner.during(repo, key, "a build", async () => {
+        requireUI(ctx);
+        ({ phases } = await loops.start(ctx, repo, key, {
+          resume: true,
+          plan,
+          ...(until === undefined ? {} : { until }),
+        }));
+      }),
+    );
+    if (refusal !== undefined) throw new Error(`In its session, ${refusal}`);
+    return { phases, build: runningBuild(repo, key) ?? "" };
+  });
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
   setStatusColor("objectives", indicatorColor);
@@ -727,7 +761,7 @@ export default function orcaExtension(
           key,
           { kind, question },
         );
-        return result(
+        return toolResult(
           investigation,
           `${kind === "audit" ? "Audit" : "Research"} ${investigation.status} · findings saved with the objective`,
         );
@@ -764,7 +798,7 @@ export default function orcaExtension(
         // The row names the spike's model, not the session's.
         const model = row.model ?? sessionModel(ctx);
         if (model !== undefined) workers.get(id)?.(canonicalModel(model));
-        return result(
+        return toolResult(
           {
             objective: key,
             status: "started",
@@ -837,7 +871,7 @@ export default function orcaExtension(
             signal,
           );
           if (answer.status !== "dismissed") answered();
-          return result(
+          return toolResult(
             answer,
             answer.status === "dismissed"
               ? "Question dismissed"
@@ -855,7 +889,10 @@ export default function orcaExtension(
           "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
         parameters: Type.Object({}),
         execute: async (_id, _params, _signal, _update, ctx, repo) => {
-          return result(await objectiveContext(ctx, repo), "Context refreshed");
+          return toolResult(
+            await objectiveContext(ctx, repo),
+            "Context refreshed",
+          );
         },
       }),
     ),
@@ -881,7 +918,7 @@ export default function orcaExtension(
           provisioningWarning(repo, key),
           readinessSummary(pi, repo.root, objective.base.ref),
         ]);
-        return result(
+        return toolResult(
           {
             objective: key,
             research,
@@ -916,13 +953,13 @@ export default function orcaExtension(
           const section = params.read ?? "digest";
           if (section === "digest") {
             const { state, digest } = await objectiveDigest(pi, repo, key);
-            return result(
+            return toolResult(
               { objective: key, state, digest, ...revisions },
               params.write ? "Objective saved" : digest.split("\n")[0],
             );
           }
           const read = readSection(repo, key, section);
-          return result(
+          return toolResult(
             {
               objective: key,
               [section]: read,
@@ -948,7 +985,7 @@ export default function orcaExtension(
         const { objective, ...input } = params;
         const key = requireObjective(repo, objective);
         const decision = decide(repo, key, input);
-        return result(
+        return toolResult(
           { objective: key, decision },
           `${decision.id} ${decision.state} · ${decision.question}`,
         );
@@ -975,7 +1012,7 @@ export default function orcaExtension(
           outcome.status === "invalid"
             ? { ...outcome, plan: undefined }
             : outcome;
-        return result(
+        return toolResult(
           { objective: key, ...told, state, digest },
           planningSummary(outcome).split("\n")[0],
         );
@@ -1018,7 +1055,7 @@ export default function orcaExtension(
           ...(params.until ? { until: params.until } : {}),
           ...(params.phase ? { adHoc: params.phase } : {}),
         });
-        return result(
+        return toolResult(
           {
             objective: key,
             status: "started",
@@ -1055,16 +1092,21 @@ export default function orcaExtension(
       ) => {
         const key = requireObjective(repo, objective);
         await decisions.reply(ctx, key, reply);
-        return result({ status: "recorded" }, "Check decision recorded");
+        return toolResult({ status: "recorded" }, "Check decision recorded");
       },
     }),
   );
+  /** The builds that ran as the model was last asked for a reply: all it can mean. */
+  let known: Set<ActiveLoop> | undefined;
+  pi.on("turn_start", () => {
+    known = new Set(loops.active.values());
+  });
   pi.registerTool(
     objTool({
       name: "obj_stop",
       executionMode: "sequential",
       description:
-        "Stop the loaded objective loop now, after the current phase, or after a named phase. Without mode the user is asked.",
+        "Stop the loaded objective loop after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1078,10 +1120,19 @@ export default function orcaExtension(
       execute: async (_id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const loop = loops.active.get(key);
+        if (loop && known && !known.has(loop))
+          throw new Error(
+            "Not stopped: the build you meant is over, and another one started since. Leave it alone unless the user asks to stop that one.",
+          );
+        // Without a mode they are asked, and answer for themselves.
+        if (loop && params.mode === "now" && !userBehind())
+          throw new Error(
+            "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
+          );
         if (!loop) {
           const plan = loadPlan(repo, key);
           const message = notRunning(plan);
-          return result(
+          return toolResult(
             { objective: key, status: "not-running", message },
             message,
           );
@@ -1091,18 +1142,18 @@ export default function orcaExtension(
           requireUI(ctx);
           ({ mode, after } = (await askStopMode(ctx, loop, signal)) ?? {});
           if (loops.active.get(key) !== loop)
-            return result(
+            return toolResult(
               { objective: key, status: "not-running" },
               "The loop has ended already",
             );
         }
         if (!mode)
-          return result(
+          return toolResult(
             { objective: key, status: "running" },
             "Loop keeps running",
           );
         loop.stop(mode, after);
-        return result(
+        return toolResult(
           {
             objective: key,
             status: "stopping",
@@ -1137,7 +1188,7 @@ export default function orcaExtension(
     if (!ended)
       announce(ctx, { state: "ready", ...(warning ? { warning } : {}) });
   };
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     const hosted = hostedObjective(pi);
     if (hosted !== undefined) surviveClosedOutput();
     // Pi ends once every extension has started, and would still run what it
@@ -1157,6 +1208,15 @@ export default function orcaExtension(
     resetObjectives();
     ctx.ui.setStatus("orca", undefined);
     if (ctx.mode === "tui") {
+      // What another conversation asked for is no news to this one. A worktree
+      // switch resumes a copy of the one it leaves, which ends where that did.
+      const host = objectiveHost();
+      const goesOn =
+        event?.reason === "reload" ||
+        (event?.reason === "resume" &&
+          host.left !== null &&
+          ctx.sessionManager.getLeafId() === host.left);
+      if (!goesOn) host.forget();
       visits?.close();
       visits = new Visits({
         ctx,
@@ -1244,7 +1304,22 @@ export default function orcaExtension(
             if (!ended) failed(errorMessage(error));
           });
         }
-      }
+      } else if (
+        visits &&
+        !(await liesIn(pi, repo, deps.sessions?.entry)) &&
+        !ended
+      )
+        // Only here: an objective's own conversation has its own tools, and
+        // where no session can run there is nothing to oversee.
+        registerHub(pi, repo, ctx.cwd, {
+          owner,
+          created: (repo, key) => objectiveHost().created(repo, key),
+          run: (repo, key) => {
+            assertLive();
+            if (!visits) throw new Error("This session has ended");
+            return visits.run(repo, key);
+          },
+        });
     } catch (error) {
       failed(errorMessage(error));
       // An ordinary checkout is simply not Orca's place; say nothing there.
@@ -1288,7 +1363,8 @@ export default function orcaExtension(
   };
   pi.on("session_before_switch", guard);
   pi.on("session_before_fork", guard);
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (visits) objectiveHost().left = ctx.sessionManager.getLeafId();
     // The objective sessions outlive every end of this one but the process's.
     // Where the user is in one stays known, for the session after a reload.
     visits?.close();

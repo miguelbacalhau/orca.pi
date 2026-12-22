@@ -77,6 +77,7 @@ async function harness(agent: StageScript | StageRunner = research) {
     (event: never, ctx: ExtensionContext) => Promise<void>
   >();
   f.ctx.sessionManager = {
+    getLeafId: () => null,
     getSessionFile: () => undefined,
     getSessionId: () => "test-session",
   } as unknown as ExtensionContext["sessionManager"];

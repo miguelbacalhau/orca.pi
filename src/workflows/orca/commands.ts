@@ -40,13 +40,11 @@ import {
   announceWorktreeAdded,
   refreshWorktrees,
   setDefault,
-  worktrees,
 } from "../../session/worktrees/api.ts";
 import { approveDocument } from "./approval.ts";
 import {
   type ConfigRow,
   configDefinition,
-  defaultBase,
   defaultKeys,
   renderModels,
   resolveModels,
@@ -74,6 +72,7 @@ import {
   reattachWorktree,
   restoreArchived,
 } from "./objective-archive.ts";
+import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
 import { draftIdea, draftSpec, saveSpecDraft } from "./objective-draft.ts";
 import type { ObjectiveSession } from "./objective-host.ts";
@@ -90,7 +89,6 @@ import {
 } from "./objective-owner.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
-  createObjectiveWorktree,
   findObjective,
   objectiveDigest,
   parseNew,
@@ -234,7 +232,6 @@ export function createObjCommand(
     spikes,
     hosted,
     visits,
-    created,
     refused,
     session,
     loadedKey,
@@ -477,11 +474,7 @@ export function createObjCommand(
     const from = whenGiven();
     let objective: Objective;
     try {
-      objective = await createObjectiveWorktree(pi, repo, {
-        idea,
-        base: base ?? defaultBase(worktrees.get()),
-        cwd: ctx.cwd,
-      });
+      objective = await newObjective(deps, ctx, repo, idea, base);
     } catch (error) {
       ctx.ui.notify(
         `Orca could not create the objective: ${errorMessage(error)}`,
@@ -489,12 +482,6 @@ export function createObjCommand(
       );
       return;
     }
-    created(repo, objective.key);
-    announceWorktreeAdded(pi, {
-      name: `orca-${objective.slug}`,
-      branch: objective.branch,
-    });
-    await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const why = await goIn(ctx, repo, objective, from, {
       told: `Objective created · ${objective.branch}`,
     });

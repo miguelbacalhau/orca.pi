@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
-import { LoopExecutor } from "../../../src/workflows/orca/loop.ts";
+import {
+  type ActiveLoop,
+  LoopExecutor,
+} from "../../../src/workflows/orca/loop.ts";
 import {
   BEGIN_FLAG,
   OBJECTIVE_FLAG,
@@ -215,6 +218,51 @@ describe("starting a build with obj_loop", () => {
     await settled();
     expect(refusals()).toHaveLength(2);
     expect(start).toHaveBeenCalledOnce();
+  });
+});
+
+describe("stopping a build with obj_stop", () => {
+  const stop = vi.fn();
+  /** A build that runs, as the executor keeps it. */
+  const running = () => {
+    const [executor] = start.mock.contexts as LoopExecutor[];
+    const loop = { key, stop } as unknown as ActiveLoop;
+    executor.active.set(key, loop);
+    return executor.active;
+  };
+  beforeEach(async () => {
+    stop.mockReset();
+    pi.script(build(), say());
+    await pi.say("build it");
+  });
+
+  it("cancels one only for the user, and lets the model stop one after its phase", async () => {
+    running();
+    pi.script(call("obj_stop", { mode: "now" }), say());
+    await trigger();
+    expect(pi.results().at(-1)).toContain("only the user cancels a build");
+    expect(stop).not.toHaveBeenCalled();
+    pi.script(call("obj_stop", { mode: "after" }), say());
+    await trigger();
+    expect(stop.mock.calls).toEqual([["after", undefined]]);
+    pi.script(call("obj_stop", { mode: "now" }), say());
+    await pi.say("Cancel it");
+    expect(stop.mock.calls.at(-1)).toEqual(["now", undefined]);
+  });
+
+  it("stops none that started after the model decided it", async () => {
+    const active = running();
+    for (const mode of ["now", "after"]) {
+      pi.script(() => {
+        // The one it knows of ends, and another begins.
+        active.delete(key);
+        running();
+        return call("obj_stop", { mode });
+      }, say());
+      await pi.say("Stop it");
+      expect(pi.results().at(-1)).toContain("another one started since");
+    }
+    expect(stop).not.toHaveBeenCalled();
   });
 });
 

@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { errorMessage } from "../../core/notice/api.ts";
 
 /**
  * What a hub and the objective sessions it hosts say to each other beside
@@ -64,7 +65,9 @@ export type Announcement =
   | { state: "ready"; warning?: string }
   | { state: "failed"; reason: string }
   /** Not of its start: the hub's message `id` will not be delivered. */
-  | { state: "undelivered"; id: string };
+  | { state: "undelivered"; id: string }
+  /** Nor this: what came of the hub's request `id`, or why it was refused. */
+  | { state: "answered"; id: string; result?: unknown; refused?: string };
 
 /** Tells the hub; the key is cleared at once, so nobody draws it. */
 export function announce(ctx: ExtensionContext, said: Announcement): void {
@@ -103,9 +106,23 @@ const HUB_PROMPT = "\0orca.pi/hub ";
 export const isHubPrompt = (text: string): boolean =>
   text.startsWith(HUB_PROMPT);
 
-/** The prompt that carries message `id`: encoded, so nothing on the way reads it. */
-export const hubPrompt = (id: string, said: string): string =>
-  HUB_PROMPT + Buffer.from(JSON.stringify({ id, said })).toString("base64");
+/**
+ * What a hub asks of the session itself, and not of its model: things of their
+ * own kind, so that no words of a message are ever taken for one. The hub asks
+ * for a build only while the user is behind its run.
+ */
+export type HubRequest =
+  /** Start or resume the build of the installed plan, if it is still this one (`planDigest`). */
+  | { build: { plan: string; until?: string } }
+  /** Stop the build whose lock has this token after its current phase. */
+  | { stop: string };
+
+/** The prompt that carries `what` as `id`: encoded, so nothing on the way reads it. */
+export const hubPrompt = (
+  id: string,
+  what: { said: string } | { asked: HubRequest },
+): string =>
+  HUB_PROMPT + Buffer.from(JSON.stringify({ id, ...what })).toString("base64");
 
 /** The type of a message of the hub's in the conversation. */
 export const HUB_MESSAGE = "orca:hub";
@@ -123,9 +140,14 @@ const HELD_MS = 50;
  * The handler, and with it Pi's response, waits until the message is in the
  * conversation; Pi takes other input meanwhile. One still held when this
  * instance shuts down, for a reload too, is announced as undelivered before
- * Pi's response, which can only say that it was handled.
+ * Pi's response, which can only say that it was handled. A request goes to
+ * `answer` at once, whatever the session does, and is no part of the
+ * conversation.
  */
-export function receiveHubMessages(pi: ExtensionAPI): void {
+export function receiveHubMessages(
+  pi: ExtensionAPI,
+  answer: (ctx: ExtensionContext, asked: HubRequest) => Promise<unknown>,
+): void {
   const held: { id: string; said: string; sent: boolean; done(): void }[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Lets go of the first message once it is in the conversation. */
@@ -168,9 +190,21 @@ export function receiveHubMessages(pi: ExtensionAPI): void {
   };
   pi.on("input", async ({ text }, ctx) => {
     if (!isHubPrompt(text) || hostedObjective(pi) === undefined) return;
-    const { id, said } = JSON.parse(
+    const { id, said, asked } = JSON.parse(
       Buffer.from(text.slice(HUB_PROMPT.length), "base64").toString("utf8"),
     );
+    if (asked !== undefined) {
+      const answered = await answer(ctx, asked).then(
+        (result) => ({ result }),
+        (error) => ({ refused: errorMessage(error) }),
+      );
+      try {
+        announce(ctx, { state: "answered", id, ...answered });
+      } catch {
+        // This instance ended meanwhile: the hub hears that nothing came.
+      }
+      return { action: "handled" };
+    }
     await new Promise<void>((done) => {
       held.push({ id, said, sent: false, done });
       deliver(ctx);

@@ -837,6 +837,27 @@ describe("loop choice and refusals", () => {
 });
 
 describe("LoopExecutor", () => {
+  it("builds the plan it was asked for, or none when another was installed meanwhile", async () => {
+    const s = await setup(scripted().agent);
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(scripted().agent),
+      preflight: async () => {},
+      // As the worktree is set up, the user saves another plan.
+      prepared: async () => {
+        const { number } = saveProposal(s.repo, s.key, draft());
+        installPlan(s.repo, s.key, number);
+      },
+    });
+    await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "the plan changed since this build was asked for",
+    );
+    expect(executor.active.size).toBe(0);
+    expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
+    expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
+      "executor-started",
+    );
+  });
+
   it("binds one build approval to the plan, gate assignments and tip", async () => {
     const { agent, trace } = scripted();
     const s = await setup(agent, { plan: false });

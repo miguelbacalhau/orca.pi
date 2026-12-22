@@ -196,7 +196,7 @@ the loaded objective and are named `obj_*`. Where things live:
   one-second tick and the host's events compare `objectiveSignature`, only while somebody follows.
   What the view comes to show is added there, as a stat or a cached read, never as a poll of its own.
 - `Visits.tellNews` leaves the one line about an objective the user is not in. What was told is kept
-  on the hosted session (`told`), so a reload repeats nothing, and what is on screen
+  in the host (`Notes`), so a reload repeats nothing, and what is on screen
   (`standingShown`: a row in view or the details, not a transcript over them) counts as told. A build
   is news only when the hosted session ran it (`owned`).
 - A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
@@ -226,6 +226,20 @@ the loaded objective and are named `obj_*`. Where things live:
   command of that kind the check. What the hub itself says goes through `fromHub`, never
   `fromUser`: only what the user typed counts as theirs, and may run a command. The session holds
   a hub's message until it is idle, so it never joins a run the user is behind.
+- The hub's model has the `hub_*` tools (`hub-tools.ts`), `hub.md` as a section of the system prompt,
+  which Pi sends once, and the limits of its `edit` and `write` (`editRefusal`). `registerHub`
+  registers all three as a session starts, only where it is a hub: a terminal that can host sessions,
+  outside every objective's worktree. The tools read the records and, but for `hub_new`, never write
+  them: a build and a stop are asked of the session (`HubRequest`), a kind of their own that no
+  message can become, and it makes every check. The session cannot know who is behind the hub's
+  run, so `hub_build` checks `userBehind` right before it asks. A stop names its build by the
+  lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
+  publishing, archiving. What a session says reaches the model as bounded JSON fields only.
+  What is new of an objective is one list in the host (`Notes`), over every launch of its session:
+  `newsOf` adds to it, and `lose` what failed after a tool returned. The user is told up to `told`,
+  and the model, with the user's next message and never by a turn of its own, up to `heard`: from
+  when a tool of this conversation asked something of the objective, over a reload and a worktree
+  switch, until another conversation takes its place.
 - `obj_update` replaces a list only with the `revisions` its read returned (`listRevisions`), so
   whatever returns a whole list returns them too. The tools that write the spec, the decisions
   or the plan, and those that steer a loop, run `sequential`.
@@ -280,6 +294,10 @@ the loaded objective and are named `obj_*`. Where things live:
   write (`changeSettings`): decide on what is stored inside it.
 - Planning can install a plan alone or launch one approved build. Bind approval to the plan,
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
+- A build is of the plan installed when it was asked for (`LoopStartOptions.plan`): `start` may
+  wait for the worktree, and refuses another plan under the executor lock.
+- `obj_stop` cancels at once only while the user is behind the run, and stops no build that
+  started since the model was asked for its reply.
 - `obj_loop` starts a build only while the user is behind the run (`userBehind`), and never
   asks them to confirm one. Of our commands, only `/obj loop <instructions>` sends the model
   a turn for that (`loadContext`'s `for-user`); `/obj loop` and **Approve and build** start

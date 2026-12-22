@@ -491,9 +491,7 @@ export function unreadableObjective(
     }
     return {
       branch:
-        typeof raw.branch === "string"
-          ? raw.branch
-          : `feature/${key.slice(KEY_STAMP)}`,
+        typeof raw.branch === "string" ? raw.branch : `feature/${slugOf(key)}`,
       archived: raw.archive !== undefined && raw.archive !== null,
       refusal: error instanceof Error ? error.message : String(error),
     };
@@ -501,9 +499,11 @@ export function unreadableObjective(
 }
 /** Where a key's slug starts, past `<YYYYMMDD-HHMMSS>-`. */
 const KEY_STAMP = 16;
+/** The slug in an objective's key, which also names its branch and worktree. */
+export const slugOf = (key: string): string => key.slice(KEY_STAMP);
 /** Whether `ref` names the objective `key`: its key, or its slug. */
 export function namesObjective(key: string, ref: string): boolean {
-  return key === ref || key.slice(KEY_STAMP) === ref;
+  return key === ref || slugOf(key) === ref;
 }
 
 /** What the discussion writes: everything but identity, the idea and archive. */
