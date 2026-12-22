@@ -233,11 +233,32 @@ export function questionsEnded(ctx: ExtensionContext): boolean {
   return ended;
 }
 
+/** Whether Pi refuses `ctx`, whose session was replaced or reloaded. */
+function replaced(ctx: ExtensionContext): boolean {
+  try {
+    return ctx.ui === undefined;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Tells the user in `ctx`, unless its session was replaced: for what nobody
+ * waits for, which must not fail because it outlived the session.
+ */
+export function tell(
+  ctx: ExtensionContext,
+  text: string,
+  level: "info" | "warning" | "error",
+): void {
+  if (!replaced(ctx)) ctx.ui.notify(text, level);
+}
+
 /**
  * Runs `run`, a slash command in `ctx`. One whose question went with its
- * session has nothing left to do or to say: it ends, without an error, where
- * it next turns to the UI. Pi itself refuses a context only once every
- * extension has shut down.
+ * session, or that outlived it, has nothing left to do or to say: it ends,
+ * without an error, where it next turns to the UI. Pi itself refuses a context
+ * only once every extension has shut down.
  */
 export async function runCommand<C extends ExtensionContext>(
   ctx: C,
@@ -255,7 +276,8 @@ export async function runCommand<C extends ExtensionContext>(
   try {
     await run(own);
   } catch (error) {
-    if (!cut.has(own) || !questionsEnded(ctx)) throw error;
+    if (replaced(ctx) || (cut.has(own) && questionsEnded(ctx))) return;
+    throw error;
   }
 }
 

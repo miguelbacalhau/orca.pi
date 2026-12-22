@@ -94,9 +94,18 @@ const CONTROLS = [
 export type HostEvent = { session: ObjectiveSession } & (
   | { type: "state" }
   | { type: "questions" }
+  /** It went to work, or is done with it; or its build began or ended. */
+  | { type: "activity" }
   | { type: "record"; record: RpcRecord }
   | { type: "problem"; message: string }
 );
+
+/** One thing a session does: it is that thing by identity, not by its name. */
+export interface Work {
+  kind: "agent" | "compaction" | "command";
+  /** In a few words, for the user. */
+  what: string;
+}
 
 /** One launch of an objective's session. */
 export class ObjectiveSession {
@@ -111,6 +120,20 @@ export class ObjectiveSession {
   private preparing: ExecutionScope | undefined;
   /** What its extensions say in the footer, by key, as it stands. */
   readonly statuses = new Map<string, string>();
+  /** What it does now, oldest first. */
+  private readonly doing: Work[] = [];
+  /** What the user was told of it already, by the hub of now or one before. */
+  readonly told = {
+    questions: new Set<string>(),
+    /** When the last of its builds that was looked at ended. */
+    build: "",
+    end: false,
+  };
+  /**
+   * When it took the objective, and when it was stopped or gone. It owns the
+   * objective in between, so what was built then it built.
+   */
+  readonly owned: { from?: string; to?: string } = {};
   /** The hub's messages it gave up, until their responses, which come after. */
   private readonly undelivered = new Set<string>();
   private launchLock: Ownership | undefined;
@@ -170,10 +193,30 @@ export class ObjectiveSession {
     );
   }
 
+  /** Whether it ended because it was asked to. */
+  get stopped(): boolean {
+    return this.stopping && this.state.name === "exited";
+  }
+
+  /** What it does now, oldest first. */
+  get work(): readonly Work[] {
+    return this.doing;
+  }
+  /** Whether it is at work: anything but waiting for a prompt. */
+  get busy(): boolean {
+    return this.doing.length > 0;
+  }
+  /** The command of the user's that runs, if one does. */
+  get command(): string | undefined {
+    return this.doing.find(({ kind }) => kind === "command")?.what;
+  }
+
   private enter(state: SessionState): void {
     // How it ended stays, whatever is still heard of it.
     if (this.state.name === "failed" || this.state.name === "exited") return;
     this.state = state;
+    if (state.name === "owned") this.owned.from = new Date().toISOString();
+    if ("reason" in state) this.owned.to ??= new Date().toISOString();
     if (state.name === "ready") this.settle.resolve();
     else if ("reason" in state) this.settle.reject(new Error(state.reason));
     this.tell({ session: this, type: "state" });
@@ -261,7 +304,7 @@ export class ObjectiveSession {
     if (holderOf(sessionLock(repo, key)))
       throw new Error(
         ownedElsewhere(repo, key) ??
-          `Objective ${key} is loaded in this conversation, which owns it: load another, or start a new one, first`,
+          `Objective ${key} is this conversation's own: it needs no other session`,
       );
     const pi = this.request.pi ?? findOnPath("pi", process.env);
     if (!pi) throw new Error('"pi" is not on PATH');
@@ -277,8 +320,9 @@ export class ObjectiveSession {
           if (said?.state === "undelivered") this.undelivered.add(said.id);
           else if (said) this.hear(said);
           else {
-            this.keepStatus(record);
+            const changed = this.keepStatus(record) || this.keepRun(record);
             this.tell({ session: this, type: "record", record });
+            if (changed) this.tell({ session: this, type: "activity" });
           }
         },
         questions: () => {
@@ -294,13 +338,53 @@ export class ObjectiveSession {
 
   /**
    * It says a status only as it changes, and whoever draws it may come later,
-   * after a reload of the hub. This hears every record from the first.
+   * after a reload of the hub. This hears every record from the first. Returns
+   * whether its build began or ended by it.
    */
-  private keepStatus({ method, statusKey, statusText }: RpcRecord): void {
-    if (method !== "setStatus" || statusKey === QUESTION_STATUS) return;
+  private keepStatus({ method, statusKey, statusText }: RpcRecord): boolean {
+    if (method !== "setStatus" || statusKey === QUESTION_STATUS) return false;
+    const key = String(statusKey);
+    const had = this.statuses.has(key);
     if (typeof statusText === "string")
-      this.statuses.set(String(statusKey), statusText.slice(0, 1024));
-    else this.statuses.delete(String(statusKey));
+      this.statuses.set(key, statusText.slice(0, 1024));
+    else this.statuses.delete(key);
+    return key === "orca" && had !== this.statuses.has(key);
+  }
+
+  /** Whether it went to work or stopped by `record`. */
+  private keepRun({ type }: RpcRecord): boolean {
+    const { busy } = this;
+    if (type === "agent_start") this.begin("agent", "the turn it is in");
+    else if (type === "agent_settled") this.finish("agent");
+    else if (type === "compaction_start")
+      this.begin("compaction", "its compaction");
+    else if (type === "compaction_end") this.finish("compaction");
+    return busy !== this.busy;
+  }
+  private begin(kind: Work["kind"], what: string): Work {
+    // One at a time, but for the commands.
+    if (kind !== "command") this.finish(kind);
+    const work = { kind, what };
+    this.doing.push(work);
+    return work;
+  }
+  private finish(done: Work | Work["kind"]): void {
+    const at = this.doing.findIndex(
+      (work) => work === done || work.kind === done,
+    );
+    if (at >= 0) this.doing.splice(at, 1);
+  }
+
+  /** `work`, during which it is at work on `command`. */
+  private async working<T>(command: string, work: Promise<T>): Promise<T> {
+    const mine = this.begin("command", command);
+    this.tell({ session: this, type: "activity" });
+    try {
+      return await work;
+    } finally {
+      this.finish(mine);
+      this.tell({ session: this, type: "activity" });
+    }
   }
 
   private hear(said: Exclude<Announcement, { state: "undelivered" }>): void {
@@ -370,7 +454,8 @@ export class ObjectiveSession {
     how?: Parameters<RpcChild["prompt"]>[1],
   ): ReturnType<RpcChild["prompt"]> {
     if (isHubPrompt(text)) throw new Error("Not a message a user can type");
-    return this.running.prompt(text, how);
+    const taken = this.running.prompt(text, how);
+    return text.startsWith("/") ? this.working(text, taken) : taken;
   }
 
   /**
@@ -381,7 +466,8 @@ export class ObjectiveSession {
     type: (typeof CONTROLS)[number],
     options: Record<string, unknown> = {},
   ): Promise<unknown> {
-    return this.running.request({ ...options, type });
+    const done = this.running.request({ ...options, type });
+    return type === "bash" ? this.working(`!${options.command}`, done) : done;
   }
 
   /**
@@ -432,7 +518,9 @@ export class ObjectiveSession {
    */
   async stop(deadline = STOP_MS): Promise<void> {
     this.stopping = true;
+    this.owned.to ??= new Date().toISOString();
     this.preparing?.cancel();
+    this.tell({ session: this, type: "activity" });
     await this.child?.stop(deadline);
     await this.ended;
   }

@@ -129,7 +129,7 @@ describe("discuss mode over the whole extension", () => {
       worktree: ["switch", "help"],
       pr: ["show", "comments", "checks", "web", "refresh", "help"],
       orca: ["help"],
-      obj: ["draft", "open", "stop", "status", "help"],
+      obj: ["draft", "open", "close", "stop", "status", "help"],
     };
     for (const [name, verbs] of Object.entries(reads)) {
       const all = modalCommand(name).verbs?.()?.names ?? [];

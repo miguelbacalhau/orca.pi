@@ -5,7 +5,11 @@
 
 import type { RecordingSummary } from "../../../src/core/subagents/api.ts";
 import type { OrcaPanel } from "../../../src/modes/obj/mode.ts";
-import type { ObjectiveView } from "../../../src/workflows/orca/api.ts";
+import type {
+  ObjectiveRow,
+  ObjectiveView,
+} from "../../../src/workflows/orca/api.ts";
+import { standingOf } from "../../../src/workflows/orca/status.ts";
 
 export const NOW = Date.parse("2026-09-01T10:03:12.000Z");
 
@@ -98,6 +102,14 @@ export const objectiveView = (
     running: true,
     agents: ["20260901-100000-implement-abc123"],
   },
+  standing: standingOf({
+    build: { phase: "P2", total: 4, stage: "review", round: 2 },
+    here: true,
+  }),
+  loaded: true,
+  hosted: false,
+  discussed: [],
+  ownedSince: "2026-09-01T09:00:00.000Z",
   sessions: ["20260901-100000-implement-abc123"],
   ...over,
 });
@@ -115,38 +127,46 @@ export const objectivePanel = (
   },
 });
 
-/** Two objectives in two states, one archived, and a legacy run. */
-export const objectiveList = (): OrcaPanel => ({
-  objectives: {
-    groups: [
-      {
-        state: "active",
-        objectives: [
-          {
-            key: OBJECTIVE_KEY,
-            title: "Two files",
-            branch: "feature/two-files",
-            progress: "1/4 phases done",
-            loaded: false,
-          },
-        ],
-      },
-      {
-        state: "discussing",
-        objectives: [
-          {
-            key: "20261106-130000-retry",
-            title: "Retry",
-            branch: "feature/retry",
-            progress: "no plan",
-            loaded: false,
-          },
-        ],
-      },
-    ],
-    archived: 2,
-  },
+export const RETRY_KEY = "20261106-130000-retry";
+const up = { state: { name: "ready" }, over: false, up: true } as const;
+export const row = (over: Partial<ObjectiveRow> = {}): ObjectiveRow => ({
+  key: OBJECTIVE_KEY,
+  title: "Two files",
+  state: "active",
+  progress: "1/4",
+  standing: standingOf({
+    session: { ...up, busy: false },
+    build: { phase: "P2", total: 4, stage: "implement" },
+  }),
+  current: false,
+  loaded: false,
+  hosted: true,
+  ...over,
 });
+/** One that asks, one that builds and one that does not run; two archived. */
+export const objectiveList = (
+  objectives: ObjectiveRow[] = [
+    row({
+      key: RETRY_KEY,
+      title: "Retry",
+      state: "discussing",
+      progress: undefined,
+      standing: standingOf({
+        session: { ...up, busy: true },
+        question: "Which format?",
+      }),
+    }),
+    row(),
+    row({
+      key: "20261106-140000-idle",
+      title: "Idle",
+      state: "ready",
+      progress: "0/2",
+      standing: standingOf({}),
+      hosted: false,
+    }),
+  ],
+): OrcaPanel => ({ objectives: { objectives, archived: 2, unreadable: 0 } });
 
 export const panel = (
   over: { agents?: RecordingSummary[]; worktree?: string } = {},

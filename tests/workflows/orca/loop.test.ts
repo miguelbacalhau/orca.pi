@@ -5658,20 +5658,37 @@ describe("a phase's implementer session", () => {
     );
   });
 
-  it("opens a session of its own for the fix phase a failed final acceptance adds", async () => {
-    const f = await sessions((turn) => {
-      if (turn.phase === "P2") {
-        // P2 deletes what P1 delivered.
-        fs.rmSync(path.join(turn.cwd, "a.txt"));
-        fs.writeFileSync(path.join(turn.cwd, "b.txt"), "P2\n");
-        return {};
-      }
-      if (turn.phase === "P3") {
-        fs.writeFileSync(path.join(turn.cwd, "a.txt"), "restored\n");
-        return {};
-      }
-      return undefined;
-    });
+  it("opens a session of its own for the fix phase a failed final acceptance adds, which the footer counts", async () => {
+    let footer = "";
+    const f = await sessions(
+      (turn) => {
+        if (turn.phase === "P2") {
+          // P2 deletes what P1 delivered.
+          fs.rmSync(path.join(turn.cwd, "a.txt"));
+          fs.writeFileSync(path.join(turn.cwd, "b.txt"), "P2\n");
+          return {};
+        }
+        if (turn.phase === "P3") {
+          fs.writeFileSync(path.join(turn.cwd, "a.txt"), "restored\n");
+          return {};
+        }
+        return undefined;
+      },
+      {
+        // The review of P3 lasts until the footer was drawn in it.
+        hook: async (request, { item }) => {
+          if (
+            request.stage === "review" &&
+            (item as { id: string }).id === "P3"
+          )
+            await vi.waitFor(() => expect(footer).toContain("P3/3 review r1"));
+          return undefined;
+        },
+      },
+    );
+    f.s.ctx.ui.setStatus = (key, text) => {
+      if (key === "orca" && text) footer = text;
+    };
     const { outcome } = await start(f);
     expect(outcome).toMatchObject({ done: ["P1", "P2", "P3"] });
     expect(f.s.state("P3")).toMatchObject({ state: "done", source: "verify" });

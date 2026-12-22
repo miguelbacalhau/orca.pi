@@ -117,8 +117,8 @@ stub; extend it whenever a wiring line is added.
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `draft`, `open`, `interview`, `plan`,
-`loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `draft`, `open`, `close`, `interview`,
+`plan`, `loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
 the loaded objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
@@ -178,6 +178,27 @@ the loaded objective and are named `obj_*`. Where things live:
 - `objective-visits.ts` is the policy of an objective's room: where each kind of input goes, its
   questions, and what the screen says. The host keeps only what a reload must bring back: the
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.
+- What an objective does is said by `standingOf` (`status.ts`) alone, from facts that
+  `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
+  build is `buildLabel` in the footer too. Only an open question needs the user. A new surface or
+  state goes through it.
+- Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
+  not it beats. A question about ending something names it by identity (the lock's token, the `Work`
+  of a session), and a Yes covers that alone: when anything else runs by then, ask anew.
+- `:obj` and the `o` mode's keys call the `/obj` handler (`SlashAlias.run`), never through Pi's queue,
+  which loses the key that `movable` compares with. Nobody awaits such a call, and it may outlive its
+  session: `runCommand` ends it quietly, `tell` reports what nobody waits for, and `assertLive`
+  keeps it from beginning anything on the objectives, which are its successor's.
+- The `o` mode decides nothing: a key that acts gives an `/obj` line with the objective's key to
+  `mode.target`, and the verb refuses what may not be. A key acts only on what is selected on
+  screen: a selection that vanished is not replaced, and while another screen is read none acts.
+  `followObjectives` drives it: the session's
+  one-second tick and the host's events compare `objectiveSignature`, only while somebody follows.
+  What the view comes to show is added there, as a stat or a cached read, never as a poll of its own.
+- `Visits.tellNews` leaves the one line about an objective the user is not in. What was told is kept
+  on the hosted session (`told`), so a reload repeats nothing, and what is on screen
+  (`standingShown`: a row in view or the details, not a transcript over them) counts as told. A build
+  is news only when the hosted session ran it (`owned`).
 - A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
   editor holding the keys: whatever they press until then goes on to the draft it came over, or
   nowhere.

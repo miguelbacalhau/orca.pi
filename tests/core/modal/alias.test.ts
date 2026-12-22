@@ -3,13 +3,20 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import { dispatch, registerSlashAlias } from "../../../src/core/modal/alias.ts";
 import type { VerbTable } from "../../../src/core/modal/api.ts";
 import {
   commandByName,
   registerCommand,
 } from "../../../src/core/modal/registry.ts";
-import { type Target, targetOf } from "../../../src/core/modal/room.ts";
+import {
+  inRoom,
+  keyPressed,
+  type Target,
+  targetOf,
+  typedSince,
+  whenGiven,
+} from "../../../src/core/modal/room.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const anchor = (name: string) => Symbol.for(`orca.pi/alias/${name}`);
@@ -46,6 +53,36 @@ beforeEach(() => {
 });
 
 describe("registerSlashAlias", () => {
+  it("calls a `run` in the hub while the key that gave the line is known, and hands a room the line", async () => {
+    const { pi, sendUserMessage } = fakePi();
+    const ran: unknown[] = [];
+    registerSlashAlias(pi, {
+      name: "wt",
+      target: "worktree",
+      description: "Worktrees",
+      run: (args) => ran.push([args, typedSince(whenGiven())]),
+    });
+    inRoom(() => {
+      // The next key came in the same batch.
+      keyPressed();
+      void alias("wt").execute(" open  a ", ctx, hub);
+      dispatch("wt", "/worktree", hub);
+    });
+    expect(ran).toEqual([
+      ["open  a", true],
+      ["", true],
+    ]);
+    const deliver = vi.fn(async () => true);
+    dispatch("wt", "/worktree open a", { deliver });
+    expect(deliver).toHaveBeenCalledWith(
+      "/worktree open a",
+      "prompt",
+      expect.anything(),
+    );
+    expect(ran).toHaveLength(2);
+    expect(sendUserMessage).not.toHaveBeenCalled();
+  });
+
   it("registers the : command once, under the given description", () => {
     const { pi } = fakePi();
     registerSlashAlias(pi, { name: "pr", description: "Pull requests" });

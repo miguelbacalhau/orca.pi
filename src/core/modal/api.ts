@@ -27,7 +27,7 @@
  * `leaveRoom` goes back. `guardQuit` has quitting asked about first.
  */
 export type { SlashAlias } from "./alias.ts";
-export { registerSlashAlias } from "./alias.ts";
+export { dispatch, registerSlashAlias } from "./alias.ts";
 export { hubWaits } from "./held.ts";
 export {
   confirm,
@@ -40,6 +40,7 @@ export {
   pickPending,
   questionsEnded,
   runCommand,
+  tell,
   withdrawQuestions,
 } from "./pick.ts";
 export { guardQuit } from "./quit.ts";

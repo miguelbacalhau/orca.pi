@@ -11,6 +11,8 @@ export interface ScreenModeSpec {
   name: string;
   entryKey?: string;
   color?: ModeColor;
+  /** See `ModeDefinition.inRoom`. */
+  inRoom?: boolean;
   /** A fresh root screen, made on every entry into the mode. */
   root: () => Screen;
   /** Runs before the root is entered. */
@@ -99,5 +101,6 @@ export function createScreenMode(
   };
   if (spec.entryKey !== undefined) definition.entryKey = spec.entryKey;
   if (spec.color !== undefined) definition.color = spec.color;
+  if (spec.inRoom !== undefined) definition.inRoom = spec.inRoom;
   return definition;
 }

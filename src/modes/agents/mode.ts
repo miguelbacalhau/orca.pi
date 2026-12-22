@@ -298,7 +298,15 @@ export function createAgentsMode(
     if (agents.length === 0) {
       tiling = undefined;
       closePanes();
-      return centred(["(no subagents in this session)"], width, height, theme);
+      return centred(
+        [
+          "(no subagents in this session)",
+          "(an objective's are in its details: o)",
+        ],
+        width,
+        height,
+        theme,
+      );
     }
 
     const shown = shownOf(agents);

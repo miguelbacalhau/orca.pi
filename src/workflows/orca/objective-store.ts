@@ -90,7 +90,7 @@ import {
  * (`objective-owner.ts`), nothing here does.
  */
 
-export function objectivesRoot(repo: Repository): string {
+function objectivesRoot(repo: Repository): string {
   return path.join(repo.storage, "objectives");
 }
 export function objectiveDir(repo: Repository, key: string): string {

@@ -442,7 +442,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     );
     owner.claim(f.repo, loaded);
     await expect(hub.open(loaded).ready).rejects.toThrow(
-      "is loaded in this conversation, which owns it",
+      "is this conversation's own",
     );
     needed = false;
     owner.settle();

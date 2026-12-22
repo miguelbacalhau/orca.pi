@@ -190,7 +190,7 @@ export async function loadedObjectiveBuilding(exec: Exec, cwd: string) {
       );
     },
     /** What the surfaces watch to know the objective changed. */
-    signature: () => objectiveSignature(repo, key),
+    signature: () => objectiveSignature(repo, [key]),
     unload: clearSelection,
   };
 }

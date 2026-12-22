@@ -13,6 +13,7 @@ import {
   questionsEnded,
   registerSlashAlias,
   runCommand,
+  tell,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
@@ -108,7 +109,11 @@ import {
   readSection,
   writeObjective,
 } from "./objective-tools.ts";
-import { refreshObjectives, resetObjectives } from "./objective-view.ts";
+import {
+  hostedSession,
+  refreshObjectives,
+  resetObjectives,
+} from "./objective-view.ts";
 import { building, type VisitDeps, Visits } from "./objective-visits.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
@@ -161,8 +166,7 @@ export default function orcaExtension(
     () => discussing.get() !== undefined,
   );
   // A question the conversation was asked goes to the user when it may no
-  // longer answer. One of an objective that is not the loaded one can go to
-  // nobody: it keeps its time, in which the user may load that one again.
+  // longer answer.
   discussing.subscribe((discussion) => {
     const key = currentRepo && loadedObjective(currentRepo);
     if (discussion !== undefined && key && decisions.pending(key))
@@ -173,6 +177,7 @@ export default function orcaExtension(
     live: (repo, key) => !ended && loadedObjective(repo) === key,
     prepared: async (key) => {
       await provisioning.get(key);
+      assertLive();
     },
     ...(deps.agent ? { agent: deps.agent } : {}),
     // The ended loop's state rides along with the next message.
@@ -186,7 +191,8 @@ export default function orcaExtension(
         `Loop stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
       ).catch((error) =>
         // The loop's end is recorded; only telling the conversation failed.
-        ctx.ui.notify(
+        tell(
+          ctx,
           `The loop stopped (${outcome.reason}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
           "warning",
         ),
@@ -200,7 +206,8 @@ export default function orcaExtension(
     // stopped (an archive, the session's end) answers nobody.
     onEnd: (ctx, repo, key, spike, outcome) => {
       if (outcome.problem)
-        ctx.ui.notify(
+        tell(
+          ctx,
           outcome.undrained
             ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept: remove it once they are gone`
             : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive removes it`,
@@ -215,7 +222,8 @@ export default function orcaExtension(
         `Spike ${spikeMark(spike)}`,
       ).catch((error) =>
         // The spike is recorded; only telling the conversation failed.
-        ctx.ui.notify(
+        tell(
+          ctx,
           `Spike ${spike.id} ended (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
           "warning",
         ),
@@ -223,7 +231,8 @@ export default function orcaExtension(
     },
     // Also while the session shuts down: a lost end is never silent.
     onLost: (ctx, _repo, _key, spike, error) =>
-      ctx.ui.notify(
+      tell(
+        ctx,
         `Spike ${spike.id} ended but its end could not be recorded: ${errorMessage(error)}`,
         "error",
       ),
@@ -247,11 +256,19 @@ export default function orcaExtension(
     },
   );
   /**
+   * Refuses what a command that outlived its session would begin: the
+   * objectives are its successor's.
+   */
+  const assertLive = () => {
+    if (ended) throw new Error("The session that ran this command has ended");
+  };
+  /**
    * Loads objective `key` (null: none) and takes its lease, then releases
    * those of objectives this session is done with. Returns why it is read-only
    * here, when another session owns it.
    */
   const load = (repo: Repository, key: string | null): string | undefined => {
+    assertLive();
     selectObjective(repo, key);
     try {
       if (key !== null) owner.claim(repo, key);
@@ -461,6 +478,7 @@ export default function orcaExtension(
    */
   const provisioning = new Map<string, Promise<string | undefined>>();
   const provision = (repo: Repository, objective: Objective) => {
+    assertLive();
     const release = owner.hold(repo, objective.key, "provisioning");
     const scope = new ExecutionScope();
     researchScopes.add(scope);
@@ -632,7 +650,12 @@ export default function orcaExtension(
   const obj = createObjCommand({
     pi,
     getRepo,
-    owner,
+    owner: {
+      during: async (...action) => {
+        assertLive();
+        return owner.during(...action);
+      },
+    },
     load,
     loadContext,
     provision,
@@ -645,13 +668,25 @@ export default function orcaExtension(
     created: (repo, key) => objectiveHost().created(repo, key),
     refused: (repo, worktree) =>
       hostingRefused(pi, repo, worktree, deps.sessions?.entry),
-    session: (repo, key) => {
-      const session = objectiveHost().get(repo, key);
-      return session?.over === false ? session : undefined;
-    },
+    session: hostedSession,
     loadedKey: () =>
       currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
+  /**
+   * Runs `/obj` for who gave it in this Pi: typed, by a key of the `o` view, or
+   * in a room. Called at once and not through Pi's queue, which would forget
+   * which key it was, and so whether the user went on since (`movable`).
+   */
+  const runObj = async (args: string): Promise<void> => {
+    const ctx = currentCtx;
+    if (!ctx) return;
+    // Nobody waits for it, and it may outlive its session.
+    try {
+      await runCommand(asObjContext(ctx), (c) => obj.handler(args, c));
+    } catch (error) {
+      tell(ctx, errorMessage(error), "error");
+    }
+  };
   for (const command of [orca, obj])
     pi.registerCommand(command.name, {
       description: command.description,
@@ -667,8 +702,9 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|draft|open|interview|plan|loop|stop|spike|status|archive] …",
+      "Objectives: :obj [new|draft|open|close|interview|plan|loop|stop|spike|status|archive] …",
     verbs: { names: obj.verbs },
+    run: (args) => void runObj(args),
   });
   pi.registerTool(
     objTool({
@@ -1125,20 +1161,26 @@ export default function orcaExtension(
       visits = new Visits({
         ctx,
         host: objectiveHost(),
-        obj: (args) =>
-          runCommand(asObjContext(ctx), (c) => obj.handler(args, c)),
+        obj: (args) => void runObj(args),
+        notice: (text, level) => objNotice(pi, text, level),
         completeObj: obj.getArgumentCompletions,
         launch: deps.sessions,
       });
       visits.resume();
       guardQuit(() => {
-        const titles = [
+        const builds = [
           ...building(objectiveHost()),
-          ...[...loops.active.values()].map((executor) => executor.title),
+          ...[...loops.active.values()].map((build) => ({
+            build,
+            title: build.title,
+          })),
         ];
-        return titles.length === 0
+        return builds.length === 0
           ? undefined
-          : `It stops the build of ${titles.join(", ")}. What it has done is kept, and /obj loop goes on with it.`;
+          : {
+              what: builds.map(({ build }) => build),
+              message: `It stops the build of ${builds.map(({ title }) => title).join(", ")}. What it has done is kept, and /obj loop goes on with it.`,
+            };
       });
     }
     try {
@@ -1147,7 +1189,7 @@ export default function orcaExtension(
       const tick = () => {
         try {
           owner.settle();
-          refreshObjectives(repo, loadedObjective(repo));
+          refreshObjectives(repo);
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;
         } catch {
@@ -1185,7 +1227,7 @@ export default function orcaExtension(
               "New objective: call obj_research with its key, then discuss it in this conversation.",
               true,
               `Objective created · ${branch}`,
-            ).catch((error) => ctx.ui.notify(errorMessage(error), "error"));
+            ).catch((error) => tell(ctx, errorMessage(error), "error"));
         else
           await loadContext(
             ctx,

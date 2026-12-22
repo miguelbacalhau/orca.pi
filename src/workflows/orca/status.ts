@@ -1,4 +1,5 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { SessionState } from "./objective-host.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -31,7 +32,7 @@ const TABLE: Record<
   Exclude<RunStatusKind, "running">,
   Omit<RunStatus, "kind">
 > = {
-  "needs-input": { symbol: "!", word: "needs input", color: "warning" },
+  "needs-input": { symbol: "!", word: "needs you", color: "warning" },
   unobserved: { symbol: "?", word: "unobserved", color: "warning" },
   interrupted: { symbol: "■", word: "interrupted", color: "warning" },
   cancelling: { symbol: "■", word: "cancelling", color: "warning" },
@@ -80,36 +81,169 @@ export function phaseName(phase: string): string {
   return PHASES[phase] ?? phase.toLowerCase();
 }
 
-/** What the footer says about an objective's executor running in this session. */
-export type ExecutorIndicator = {
-  kind: "loop";
-  /** A ruling waits on the user. */
-  waiting?: boolean;
-  stopping?: boolean;
-  /** The phase it works on; none while final acceptance runs. */
+/** What an active phase is doing now, read off its stage events. */
+export interface PhaseActivity {
+  /** The stage it is in: `plan`, `implement`, `review`, `repair`, … */
+  stage?: string;
+  /** The review round it reached, counted from 1. */
+  round?: number;
+}
+
+/**
+ * `phase`'s activity in a stage journal: its stage events are keyed
+ * `<phase>/…`, or `<phase>-conflict-<n>/…` for a run's conflict repair;
+ * a review's key ends `review/round-<n>`, counted from 0.
+ */
+export function phaseActivity(
+  history: readonly { type: string; data: unknown }[],
+  phase: string,
+): PhaseActivity {
+  let stage: string | undefined;
+  let round = 0;
+  for (const entry of history) {
+    if (entry.type !== "stage") continue;
+    const { key, stage: named } = entry.data as { key: string; stage: string };
+    if (key.split("/")[0]?.split("-conflict-")[0] !== phase) continue;
+    stage = named;
+    const review = /\/review\/round-([0-9]+)$/.exec(key);
+    if (review) round = Math.max(round, Number(review[1]) + 1);
+  }
+  return {
+    ...(stage === undefined ? {} : { stage }),
+    ...(round ? { round } : {}),
+  };
+}
+
+/** A build under way: a loop on a phase, or on final acceptance without one. */
+export interface Build extends PhaseActivity {
   phase?: string;
   /** How many phases the plan holds. */
   total: number;
-  /** The stage the phase is in, as its last stage event named it. */
-  stage?: string;
-};
+  /** Its process lives, but its lock has not beaten for a while. */
+  silent?: boolean;
+}
+
+/** Where a build stands, the same words everywhere: `P3/6 review r2`. */
+export function buildLabel(build: Build): string {
+  const { phase, total, stage, round, silent } = build;
+  const at =
+    phase === undefined
+      ? ["final acceptance"]
+      : [
+          `${phase}/${total}`,
+          stage,
+          stage === "review" && round && `r${round}`,
+        ];
+  return `${at.filter(Boolean).join(" ")}${silent ? ", does not answer" : ""}`;
+}
+
+/** What the footer says about an objective's executor running in this session. */
+export interface ExecutorIndicator extends Build {
+  /** A question waits on the user. */
+  waiting?: boolean;
+  stopping?: boolean;
+}
 
 /**
  * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
- * for a loop, `⠋ orca run 2/4` for a run, `! orca needs input` while a
- * ruling waits, `■ orca stopping` once asked to stop.
+ * for a loop, `! orca needs you` while a ruling waits, `■ orca stopping` once
+ * asked to stop.
  */
 export function executorIndicator(
   indicator: ExecutorIndicator,
   frame: number,
 ): string {
-  if (indicator.kind === "loop" && indicator.waiting) {
+  if (indicator.waiting) {
     const row = statusRow("needs-input");
     return `${row.symbol} orca ${row.word}`;
   }
   if (indicator.stopping)
     return `${statusRow("cancelling").symbol} orca stopping`;
-  const spinner = statusRow("running", frame).symbol;
-  if (indicator.phase === undefined) return `${spinner} orca final acceptance`;
-  return `${spinner} orca ${indicator.phase}/${indicator.total}${indicator.stage ? ` ${indicator.stage}` : ""}`;
+  return `${statusRow("running", frame).symbol} orca ${buildLabel(indicator)}`;
 }
+
+/** What is known of an objective beside its records, for `standingOf`. */
+export interface StandingFacts {
+  /** The session this Pi hosts for it, the last one launched. */
+  session?: {
+    state: SessionState;
+    over: boolean;
+    up: boolean;
+    /** Ended because it was asked to. */
+    stopped?: boolean;
+    /** Whether it is at work, and on which command of the user's. */
+    busy: boolean;
+    command?: string;
+  };
+  /** The title of the first question of that session the user can answer. */
+  question?: string;
+  build?: Build;
+  /** This very conversation is the objective's. */
+  here?: boolean;
+  /** Which other Pi owns it. */
+  owner?: string;
+}
+
+/** What an objective's session does, as every surface says it. */
+export interface Standing {
+  /** What comes first in a list: who needs the user, then what runs. */
+  rank: 0 | 1 | 2 | 3;
+  symbol: string;
+  word: string;
+  color: ThemeColor;
+  /** The question, the command, why it ended, or who owns it. */
+  detail?: string;
+}
+
+/**
+ * What an objective's session does. The first row of the objective, the
+ * footer, the `o` view, the picker and the notices all ask this. Only an open
+ * question needs the user, and a build that runs is what counts beside it: the
+ * conversation takes prompts meanwhile.
+ */
+export function standingOf(facts: StandingFacts): Standing {
+  const { session, question, build, here, owner } = facts;
+  const { symbol, word, color } = statusRow("needs-input");
+  if (question !== undefined)
+    return { rank: 0, symbol, word, color, detail: question };
+  if (session && !session.up) {
+    const { state } = session;
+    if ("reason" in state) {
+      if (!session.stopped && owner === undefined)
+        return {
+          ...{ rank: 3, symbol: "✕", color: "error" },
+          word: state.name === "failed" ? "did not start" : "ended",
+          detail: state.reason,
+        };
+    } else
+      return session.over
+        ? { rank: 1, symbol: "■", word: "stopping", color: "warning" }
+        : { rank: 1, symbol: "●", word: "starting", color: "accent" };
+  }
+  if (build)
+    return {
+      ...{ rank: 1, symbol: "●", color: "accent" },
+      word: `building ${buildLabel(build)}`,
+      ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
+    };
+  if (owner !== undefined)
+    return {
+      ...{ rank: 2, symbol: "◇", color: "muted" },
+      word: "in another Pi",
+      detail: owner,
+    };
+  if (session?.up)
+    return session.busy
+      ? {
+          ...{ rank: 1, symbol: "●", word: "working", color: "accent" },
+          ...(session.command === undefined ? {} : { detail: session.command }),
+        }
+      : { rank: 2, symbol: "○", word: "waits for a prompt", color: "muted" };
+  if (here)
+    return { rank: 2, symbol: "○", word: "this conversation", color: "muted" };
+  return { rank: 3, symbol: "·", word: "not running", color: "dim" };
+}
+
+/** `standing` in one line, with its detail. */
+export const standingText = ({ word, detail }: Standing): string =>
+  detail === undefined ? word : `${word}: ${detail}`;

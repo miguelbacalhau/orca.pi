@@ -5,7 +5,9 @@ import {
   type PanelView,
   renderOverview,
   renderTranscript,
+  visibleRows,
 } from "../../../src/modes/obj/panel.ts";
+import { standingOf } from "../../../src/workflows/orca/status.ts";
 import { styleThrough } from "../../core/theme/stub.ts";
 import {
   agent,
@@ -14,6 +16,7 @@ import {
   objectiveList,
   objectivePanel,
   panel,
+  row,
 } from "./fixture.ts";
 
 function themeWithSpies(ansi = false) {
@@ -158,7 +161,7 @@ describe("objective screens", () => {
     const text = draw({}, objectivePanel());
     const order = [
       "┌ Objective",
-      "Two files  ·  active",
+      "Two files  ·  active  ·  building P2/4 review r2",
       "branch feature/two-files  ·  base main (aaaaaaa)",
       "worktree /r/orca-two-files",
       "tokens ",
@@ -221,7 +224,7 @@ describe("objective screens", () => {
           kind: "loop",
           label: "loop",
           running: false,
-          agents: [],
+          agents: [agent().id],
         },
         deliverable: "unverified — P2 (bbbbbbbbbbbb) committed anyway",
       }),
@@ -253,24 +256,67 @@ describe("objective screens", () => {
     expect(fresh).toContain("┌ Agents ");
   });
 
-  it("lists the objectives under their state, counts the archived", () => {
-    const text = draw(
-      { focus: "runs", selectedRun: `objective:${OBJECTIVE_KEY}` },
-      objectiveList(),
+  it("shows an agent as running only for the Pi that has the objective now", () => {
+    const research = agent({ id: "r", name: "research" });
+    const shown = (over: Parameters<typeof objectivePanel>[0]) => {
+      const panel = objectivePanel(over);
+      panel.objective?.agents.push(research);
+      return draw({}, panel);
+    };
+    const live = /research +running/;
+    expect(shown({ executor: undefined })).toMatch(live);
+    expect(shown({ ownedSince: "2026-09-01T10:01:00.000Z" })).not.toMatch(live);
+    expect(shown({ ownedSince: undefined })).not.toMatch(live);
+  });
+
+  it.each([80, 200])(
+    "lists each objective with what it does at %i columns",
+    (width) => {
+      const text = draw(
+        { focus: "objectives", selectedObjective: OBJECTIVE_KEY },
+        objectiveList(),
+        width,
+      );
+      const lines = text
+        .split("\n")
+        .map((line) => line.replace(/^│ ?|\s*│$/g, ""));
+      expect(lines[0]).toContain("Objectives · 1 needs you");
+      expect(lines.slice(1, 6).map((line) => line.trimEnd())).toEqual([
+        "  Retry      ! needs you: Which format?  discussing",
+        "› Two files  ● building P2/4 implement   active      1/4",
+        "  Idle       · not running               ready       0/2",
+        "2 archived · /obj archive --undo restores one",
+        "",
+      ]);
+      expect(text).toContain("enter go in · d details · x stop");
+    },
+  );
+
+  it("cuts what is long, never the state, and scrolls to the cursor", () => {
+    const rows = Array.from({ length: 30 }, (_, i) =>
+      row({
+        key: `k${i}`,
+        title: `Objective ${i} ${"long ".repeat(20)}`,
+        standing: standingOf({ owner: `pid 1, in /${"deep/".repeat(20)}` }),
+      }),
     );
-    const lines = text
-      .split("\n")
-      .map((line) => line.replace(/^│ ?|\s*│$/g, ""));
-    const rows = lines.slice(1, 8);
-    expect(rows).toEqual([
-      "active",
-      "› Two files  feature/two-files · 1/4 phases done",
-      "discussing",
-      "  Retry  feature/retry · no plan",
-      "2 archived · /obj archive --undo restores one",
-      "",
-      "",
-    ]);
-    expect(lines[0]).toContain("Orca objectives");
+    const view = {
+      ...overview,
+      focus: "objectives",
+      selectedObjective: "k20",
+    } as const;
+    const text = draw(view, objectiveList(rows), 80, 12);
+    for (const line of text.split("\n"))
+      expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+    expect(text).toMatch(
+      /› Objective 20 .*… +◇ in another Pi.*… +active +1\/4/,
+    );
+    // Just what is on screen is known to the user.
+    const keys = visibleRows(objectiveList(rows), view, 80, 12);
+    expect(keys).toContain("k20");
+    expect(
+      keys.map((key) => text.includes(`Objective ${key.slice(1)} `)),
+    ).toEqual(keys.map(() => true));
+    expect(text.match(/Objective \d+/g)).toHaveLength(keys.length);
   });
 });

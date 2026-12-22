@@ -10,10 +10,14 @@ import {
 } from "@earendil-works/pi-tui";
 import {
   createScreenMode,
+  currentRoom,
+  dispatch,
+  leaveRoom,
   type ModeContext,
   type ModeDefinition,
   type Screen,
   type ScreenStack,
+  tell,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
@@ -31,39 +35,37 @@ import {
   type TranscriptView,
   type TranscriptViewOptions,
 } from "../../core/subagents/api.ts";
-import { locateRepo } from "../../core/worktree/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import {
+  followObjectives,
   loadedObjective,
+  NotBareLayout,
   type ObjectiveListing,
+  type ObjectiveRow,
   type ObjectiveView,
   objectiveListing,
-  objectiveSignal,
   objectiveView,
   phaseDetails,
+  type Repository,
   recordedAgents,
   repository,
+  type Shown,
 } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
-  executorState,
   type Focus,
-  listValues,
-  OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
   renderOverview,
   renderTranscript,
+  visibleRows,
 } from "./panel.ts";
 
 export { elapsed } from "../../session/agents/api.ts";
 export {
-  executorState,
   type Focus,
   type Liveness,
-  listValues,
   liveness,
-  OBJECTIVE_ROW,
   orderedAgents,
   type PanelView,
   renderOverview,
@@ -71,10 +73,10 @@ export {
   runTotal,
 } from "./panel.ts";
 
-/** The loaded objective: its view, its executor's agents, and everything it spent. */
+/** One objective in detail: its view, its agents, and everything it spent. */
 export interface ObjectivePanel {
   view: ObjectiveView;
-  /** The executor's agents, newest first, each naming its recording. */
+  /** Those of its executor and of its discussion, newest first, by their recordings. */
   agents: RecordingSummary[];
   /** Every agent the objective ran, whichever stage or executor: its tokens. */
   spent: RecordingSummary[];
@@ -82,9 +84,9 @@ export interface ObjectivePanel {
 
 /** Everything the panel draws, read in one go when the mode opens or refreshes. */
 export interface OrcaPanel {
-  /** The objective loaded in this session; it takes the screen when there is one. */
+  /** The objective shown in detail; it takes the screen when there is one. */
   objective?: ObjectivePanel;
-  /** The objectives, drawn while neither an objective nor a run is up. */
+  /** Every objective, drawn while none is shown in detail. */
   objectives?: ObjectiveListing;
   /**
    * The session is in a conventional checkout rather than the bare layout,
@@ -95,21 +97,28 @@ export interface OrcaPanel {
 
 /**
  * What the mode needs from the world: the reader, a recording's replay,
- * the live run states, the live agents registry for
- * an agent still streaming, and a way to send an `/obj …` or
- * `/worktree …` line into the session. The registered mode
+ * and the live agents registry for an agent still streaming. The registered mode
  * reads a live host from a `globalThis` anchor rather than closing over a
- * `pi` that a session replacement leaves stale; the `progress` store is
- * recreated by every replacement too, so it is reached through the host and
- * subscribed to per visit, never held across sessions.
+ * `pi` that a session replacement leaves stale; what the objectives' signal
+ * lives in is recreated by every replacement too, so it is reached through the
+ * host and followed per visit, never held across sessions.
  */
 export interface ObjModeHost {
   readPhase?(ctx: ExtensionContext, key: string, id: string): Promise<string[]>;
-  readPanel(ctx: ExtensionContext): Promise<OrcaPanel>;
+  /**
+   * What to show: objective `detail`, or for null all of them. Undefined is
+   * the first look: the objective this Pi was started for, else all. `moved`
+   * reads of the list only what changed.
+   */
+  readPanel(
+    ctx: ExtensionContext,
+    detail?: string | null,
+    moved?: boolean,
+  ): Promise<OrcaPanel>;
   /** A recording replayed into a transcript; undefined when it cannot be read. */
   replay(file: string): Promise<ReplayedSession | undefined>;
   /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
-  subscribeObjectives(listener: () => void): () => void;
+  subscribeObjectives(listener: () => void, shown: () => Shown): () => void;
   /** The agent's live transcript, while `core/subagents` still holds it. */
   liveAgent(id: string): LiveAgent | undefined;
   /** Observes a session's live agents; returns the unsubscribe. */
@@ -120,7 +129,6 @@ export interface ObjModeHost {
     agent: TranscriptSource,
     options: TranscriptViewOptions,
   ): TranscriptView;
-  dispatch(line: string): void;
 }
 
 // The key keeps the value it had while the mode was named `orca`.
@@ -129,18 +137,15 @@ const HOST_KEY: unique symbol = Symbol.for("orca.pi/orca-host");
 export function installObjModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, ObjModeHost | undefined>;
   holder[HOST_KEY] = {
-    readPanel: (ctx) => readPanel(pi, ctx),
+    readPanel: (ctx, detail, moved) => readPanel(pi, ctx, detail, moved),
     readPhase: async (ctx, key, id) =>
       phaseDetails(pi, await repository(pi, ctx.cwd), key, id),
     replay: replayRecording,
-    subscribeObjectives: (listener) => objectiveSignal.subscribe(listener),
+    subscribeObjectives: followObjectives,
     liveAgent,
     subscribeLive: subscribeLiveAgents,
     retainLive: retainLiveAgent,
     createTranscriptView,
-    dispatch: (line) => {
-      pi.sendUserMessage(line, { expandPromptTemplates: true });
-    },
   };
 }
 
@@ -154,71 +159,87 @@ export function objModeHost(): ObjModeHost {
   return host;
 }
 
-/**
- * Reads what the mode shows through the workflow's api: the loaded
- * objective's view, its agents and spend, or the objectives grouped by state.
- */
+/** Reads what the mode shows through the workflow's api; see `ObjModeHost`. */
 export async function readPanel(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
+  detail?: string | null,
+  moved = false,
 ): Promise<OrcaPanel> {
-  const location = await locateRepo(pi, ctx.cwd);
-  if (location.kind === "none" && location.convertible) {
-    return { convertible: true };
+  let repo: Repository;
+  try {
+    repo = await repository(pi, ctx.cwd);
+  } catch (error) {
+    if (error instanceof NotBareLayout) return { convertible: true };
+    throw error;
   }
-  const repo = await repository(pi, ctx.cwd);
-  const key = loadedObjective(repo);
-  if (key !== undefined)
-    return { objective: await readObjective(pi, repo, key) };
-  return {
-    objectives: await objectiveListing(pi, repo),
-  };
+  // In a room the user is elsewhere than at the objective of this Pi.
+  const key =
+    detail === undefined && !currentRoom() ? loadedObjective(repo) : detail;
+  if (key != null) return { objective: await readObjective(pi, repo, key) };
+  return { objectives: await objectiveListing(pi, repo, { moved }) };
 }
 
 /**
- * The loaded objective's view, with its executor's agents and every agent
+ * Objective `key`'s view, with its agents and every agent
  * its tokens count: the sessions its journals refer to, each resolved once
  * under the session's log root. A recording's first and last record are
  * read, and only when its size or mtime moved.
  */
 async function readObjective(
   pi: ExtensionAPI,
-  repo: Awaited<ReturnType<typeof repository>>,
+  repo: Repository,
   key: string,
 ): Promise<ObjectivePanel> {
   const shown = await objectiveView(pi, repo, key);
   const logs = logRoot();
   return {
     view: shown,
-    agents: recordedAgents(logs, shown.executor?.agents ?? []),
+    agents: recordedAgents(logs, [
+      ...(shown.executor?.agents ?? []),
+      ...shown.discussed,
+    ]),
     spent: recordedAgents(logs, shown.sessions),
   };
 }
 
 /**
- * The `obj` mode: entered with `o` from normal mode, it fills the screen
- * with the loaded objective or the list. Enter opens an agent transcript or an objective.
- * `i` only moves a cursor over the phases or items, and reaching a worktree
- * is `/worktree switch`'s alone.
- * A live agent
- * live streams its transcript with pi's chat components as its child
- * writes; once it is dismissed or evicted, or for one that never was
- * live, its recording is replayed through the same reducer and drawn the
- * same way. In a conventional checkout it
- * sends `/worktree init` and leaves, so the verb's confirm is the offer to
- * convert. Keys that act turn into `/obj …` and `/orca …` lines sent
- * through the host, and the mode pops back to normal so the command's own
- * dialogs and notifications are visible. It never runs git, reads a
- * directory on a timer, or calls an executor.
+ * The `obj` mode: entered with `o` from normal mode, in the hub or in an
+ * objective, it fills the screen with every objective, and `d` with one of
+ * them in detail; a Pi started in an objective's worktree starts on that one.
+ * `i` moves a cursor over the phases, j and k over the agents, and Enter opens
+ * the one it is on. A live agent of this process streams its transcript with
+ * pi's chat components as its child writes; any other is drawn the same way
+ * from its recording. In a conventional checkout it sends `/worktree init` and
+ * leaves, so the verb's confirm is the offer to convert.
+ *
+ * It decides nothing: a key that acts gives an `/obj …` line that names its
+ * objective to the conversation the user is in, as `:obj …` does, and the
+ * command refuses what may not be. Such a key acts on what was selected on
+ * screen when it was pressed, never on what took its place. It never runs git,
+ * reads a directory on a timer, or calls an executor.
  */
 export function createObjMode(
   getHost: () => ObjModeHost = objModeHost,
 ): ModeDefinition & { screens: ScreenStack; reset(): void } {
   let panel: OrcaPanel | undefined;
+  /** What `readPanel` is asked for. */
+  let detail: string | null | undefined;
+  /**
+   * The objectives in the order they have for this visit, by key: whatever
+   * changes, no row moves under the cursor. New ones come last.
+   */
+  let order: string[] = [];
+  /** The objectives whose standing is on screen, by key, as drawn last. */
+  let visible: string[] = [];
+  /** Where the cursor was when a question of ours took the screen. */
+  let kept:
+    | { order: string[]; selected?: string; detail: typeof detail }
+    | undefined;
   let focus: Focus | undefined;
   let selectedItem: string | undefined;
   let selectedAgent: string | undefined;
-  let selectedRun: string | undefined;
+  let selectedObjective: string | undefined;
   /**
    * The selected agent's recording, replayed: its view, or none when the
    * recording could not be read. `stamp` is the listing it was read at.
@@ -229,6 +250,10 @@ export function createObjMode(
   let tailPending = false;
   /** Whether a publish-driven re-read of the panel is in flight. */
   let rereading = false;
+  /** Whether something changed since that began: it is read once more then. */
+  let again = false;
+  /** Whether the list had its cursor put on its first row, once a visit. */
+  let pointed = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
   let request = 0;
@@ -263,13 +288,18 @@ export function createObjMode(
     unsubscribe?.();
     unsubscribe = undefined;
     panel = undefined;
+    detail = undefined;
+    order = [];
+    visible = [];
     focus = undefined;
     selectedItem = undefined;
     selectedAgent = undefined;
-    selectedRun = undefined;
+    selectedObjective = undefined;
     closeReplay();
     tailPending = false;
     rereading = false;
+    again = false;
+    pointed = false;
   };
 
   /** Only the newest read in this visit and session may touch the view. */
@@ -282,16 +312,49 @@ export function createObjMode(
     };
   };
 
-  /** The rows `i` focuses: a run's items, an objective's phases. */
+  /** The rows `i` focuses: the objective's phases. */
   const items = (): { id: string }[] => panel?.objective?.view.phases ?? [];
   const agents = () =>
-    panel?.objective !== undefined
-      ? orderedAgents(panel.objective.agents, executorState(panel.objective))
-      : [];
-  /** The listing's selectable values, while neither an objective nor a run is up. */
-  const runs = () => listValues(panel);
-  /** Whether the screen is the listing rather than an objective or a run. */
+    panel?.objective !== undefined ? orderedAgents(panel.objective) : [];
+  /** The listed objectives, in the order of this visit. */
+  const rows = (): ObjectiveRow[] => panel?.objectives?.objectives ?? [];
+  const selected = () => rows().find(({ key }) => key === selectedObjective);
+  /** Puts what was read on screen, the list in the order it has. */
+  const take = (next: OrcaPanel): void => {
+    panel = next;
+    if (next.objectives) {
+      const { objectives } = next.objectives;
+      const keys = objectives.map(({ key }) => key);
+      order = [
+        ...order.filter((key) => keys.includes(key)),
+        ...keys.filter((key) => !order.includes(key)),
+      ];
+      const at = (row: ObjectiveRow) => order.indexOf(row.key);
+      panel = {
+        objectives: {
+          ...next.objectives,
+          objectives: [...objectives].sort((a, b) => at(a) - at(b)),
+        },
+      };
+    }
+    detail = next.objective?.view.key ?? null;
+  };
+  /**
+   * The list has a cursor from the start, on its first row. Only the user
+   * moves it: when its row is gone, there is none until they do.
+   */
+  const point = (): void => {
+    if (!pointed) selectedObjective ??= rows()[0]?.key;
+    pointed = true;
+    focus = "objectives";
+  };
+  /** Whether the screen is the list rather than one objective. */
   const listing = () => panel !== undefined && panel.objective === undefined;
+  /**
+   * Whether something else than what is on screen was asked for and is still
+   * read. What is on screen takes no key then, but Escape, which leaves.
+   */
+  const opening = () => detail !== (panel?.objective?.view.key ?? null);
   /** What a replay was read at: a recording that grew or ended is read again. */
   const stampOf = (agent: RecordingSummary): string =>
     `${agent.status}:${agent.endedAt ?? ""}`;
@@ -312,7 +375,7 @@ export function createObjMode(
     focus,
     selectedItem,
     selectedAgent,
-    selectedRun,
+    selectedObjective,
     now: Date.now(),
     liveUsage: liveUsage(),
   });
@@ -409,45 +472,47 @@ export function createObjMode(
   };
 
   /**
-   * A selection whose row vanished is cleared, never moved to a neighbour;
-   * a transcript whose agent vanished is popped, back to the overview.
+   * A selection whose row vanished is cleared, never moved to a neighbour, and
+   * the focus stays: Enter was not meant for what it does without one. A
+   * transcript whose agent vanished is popped, back to the overview.
    */
   const settle = (mode: ModeContext): void => {
     if (!items().some((item) => item.id === selectedItem)) {
       selectedItem = undefined;
-      if (focus === "items") focus = undefined;
     }
     if (!agents().some((agent) => agent.id === selectedAgent)) {
       selectedAgent = undefined;
       closeReplay();
-      if (focus === "agents") focus = undefined;
       if (tailOpen) definition.screens.pop(mode);
     }
-    if (!runs().includes(selectedRun ?? "")) {
-      selectedRun = undefined;
-      if (focus === "runs") focus = undefined;
+    if (listing() && !selected()) {
+      selectedObjective = undefined;
     }
   };
 
   /**
-   * Reads the panel again without blanking it, one read at a time: a
-   * publish said the run list changed, or the selected run left it. A run
-   * that is gone or broken drops back to the list, on the overview.
+   * Reads the panel again without blanking it, one read at a time: what is
+   * shown changed, or something else is to be shown.
    */
   const reread = (mode: ModeContext): void => {
-    if (rereading) return;
+    if (rereading) {
+      again = true;
+      return;
+    }
     const { host, isCurrent } = guard();
+    const asked = detail;
     rereading = true;
+    again = false;
     host
-      .readPanel(mode.ctx)
+      .readPanel(mode.ctx, asked, true)
       .then((next) => {
         if (!isCurrent()) return;
         rereading = false;
+        // The user went on meanwhile.
+        if (asked !== detail) return reread(mode);
         if (next.convertible) return;
-        const identity = (read: OrcaPanel | undefined) =>
-          read?.objective?.view.key;
-        const changed = identity(next) !== identity(panel);
-        panel = next;
+        const changed = next.objective?.view.key !== panel?.objective?.view.key;
+        take(next);
         if (changed) {
           definition.screens.reset(mode);
           focus = undefined;
@@ -456,68 +521,86 @@ export function createObjMode(
           closeReplay();
         }
         settle(mode);
-        if (listing()) {
-          if (selectedRun === undefined) selectedRun = runs()[0];
-          focus = selectedRun === undefined ? undefined : "runs";
-        } else syncTranscript(mode);
+        if (listing()) point();
+        else syncTranscript(mode);
         mode.requestRender();
+        if (again) reread(mode);
       })
-      .catch(() => {
-        // The next publish tries again; `r` reports a failure.
-        if (isCurrent()) rereading = false;
+      .catch((error: unknown) => {
+        if (!isCurrent()) return;
+        rereading = false;
+        // The next publish tries again; `r` reports a failure. What was asked
+        // for and does not read leaves what is on screen.
+        if (opening()) {
+          detail = panel?.objective?.view.key ?? null;
+          tell(mode.ctx, errorMessage(error), "error");
+        }
+        if (again) reread(mode);
       });
   };
 
+  /** Shows objective `next`, or for null all of them. */
+  const show = (next: string | null, mode: ModeContext): void => {
+    detail = next;
+    reread(mode);
+  };
+
   /**
-   * Follows the workflow's publishes, for this visit: a run's states, and
-   * the signal that what an objective surface reads changed, on which the
-   * listing and an objective are read again.
+   * What the user has on screen. A phase and a transcript cover the standing
+   * of their objective.
    */
+  const shown = (): Shown => ({
+    standing: definition.screens.depth > 1 ? [] : visible,
+    ...(detail == null ? {} : { detail }),
+  });
+
+  /** Follows, for this visit, whether anything that is shown changed. */
   const observe = (mode: ModeContext): void => {
     unsubscribe?.();
     const { host, isCurrent } = guard();
-    const objectives = host.subscribeObjectives(() => {
+    unsubscribe = host.subscribeObjectives(() => {
       if (!isCurrent() || panel === undefined) return;
       reread(mode);
-    });
-    unsubscribe = objectives;
+    }, shown);
   };
 
-  /** Reads everything; the store takes over once the panel is up. */
+  /** Reads everything, and the list in its order anew. */
   const load = (mode: ModeContext): void => {
     request++;
     unsubscribe?.();
     unsubscribe = undefined;
     const { host, isCurrent } = guard();
+    // Taken at the key: what comes of it goes where that was pressed.
+    const { target } = mode;
     panel = undefined;
+    order = kept?.order ?? [];
+    kept = undefined;
     closeReplay();
     tailPending = false;
     rereading = false;
+    again = false;
     mode.requestRender();
     host
-      .readPanel(mode.ctx)
+      .readPanel(mode.ctx, detail)
       .then((next) => {
         if (!isCurrent()) return;
         if (next.convertible) {
           // The verb's own before/after confirm is the prompt: consent stays
           // in one place, and declining leaves the checkout untouched.
-          host.dispatch("/worktree init");
           mode.switchTo("normal");
+          void target.deliver("/worktree init");
           return;
         }
-        panel = next;
+        take(next);
         settle(mode);
-        if (listing()) {
-          // The list is all there is: the cursor starts on its first row.
-          if (selectedRun === undefined) selectedRun = runs()[0];
-          focus = selectedRun === undefined ? undefined : "runs";
-        } else loadTail(mode);
+        if (listing()) point();
+        else loadTail(mode);
         observe(mode);
         mode.requestRender();
       })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
-        mode.ctx.ui.notify(errorMessage(error), "error");
+        tell(mode.ctx, errorMessage(error), "error");
         mode.switchTo("normal");
       });
   };
@@ -552,17 +635,20 @@ export function createObjMode(
   };
 
   /**
-   * Moves the cursor in whichever list can take it: the run list while no
-   * run is selected, the items table while it has focus, otherwise the
-   * agents.
+   * Moves the cursor in whichever list can take it: the objectives, the
+   * phases while they have focus, otherwise the agents.
    */
   const move = (delta: 1 | -1, mode: ModeContext): void => {
     if (panel === undefined) return;
     if (listing()) {
-      const next = step(runs(), selectedRun, delta);
+      const next = step(
+        rows().map(({ key }) => key),
+        selectedObjective,
+        delta,
+      );
       if (next === undefined) return;
-      focus = "runs";
-      selectedRun = next;
+      focus = "objectives";
+      selectedObjective = next;
       mode.requestRender();
     } else if (focus === "items") {
       selectedItem = step(
@@ -671,10 +757,51 @@ export function createObjMode(
     },
   });
 
+  /**
+   * Does what a key asks for by an `/obj` line, as `:obj` does where the user
+   * is. The view closes, for what comes of it is said in the chat.
+   */
+  const act = (line: string, mode: ModeContext): void => {
+    const { target } = mode;
+    mode.switchTo("normal");
+    dispatch("obj", line, target);
+  };
+  const goIn = (key: string, loaded: boolean, mode: ModeContext): void => {
+    if (!loaded) {
+      act(`/obj open ${key}`, mode);
+      return;
+    }
+    // This Pi's own conversation is the objective's.
+    mode.switchTo("normal");
+    leaveRoom();
+  };
+  const stop = (key: string, hosted: boolean, mode: ModeContext): void => {
+    const line = `/obj close ${key}`;
+    if (!hosted) {
+      act(line, mode);
+      return;
+    }
+    // It may ask first, over this view, which is back once it is answered.
+    kept = {
+      order,
+      detail,
+      ...(selectedObjective === undefined
+        ? {}
+        : { selected: selectedObjective }),
+    };
+    dispatch("obj", line, mode.target);
+  };
+
   const overview = (): Screen => ({
     onEscape(mode) {
-      // The run list is the whole empty state: Escape leaves the mode.
-      if (focus === undefined || focus === "runs") return false;
+      // From the list Escape leaves the mode.
+      kept = undefined;
+      if (panel === undefined || opening() || listing()) return false;
+      if (focus === undefined) {
+        selectedObjective ??= panel.objective?.view.key;
+        show(null, mode);
+        return true;
+      }
       if (focus === "items") selectedItem = undefined;
       if (focus === "agents") selectedAgent = undefined;
       focus = undefined;
@@ -682,72 +809,57 @@ export function createObjMode(
       return true;
     },
     handleInput(data, mode) {
-      if (isDown(data)) {
-        move(1, mode);
+      // No question came after all.
+      kept = undefined;
+      // A read that hangs can be begun anew; nothing else is there to act on.
+      if (panel === undefined && data === "r") return load(mode);
+      if (panel === undefined || opening()) return;
+      if (isDown(data)) return move(1, mode);
+      if (isUp(data)) return move(-1, mode);
+      if (data === "r") return load(mode);
+      if (data === "c") {
+        const { target } = mode;
+        mode.switchTo("normal");
+        void target.deliver("/orca config");
         return;
       }
-      if (isUp(data)) {
-        move(-1, mode);
-        return;
-      }
-      if (data === "r") {
-        load(mode);
+      const view = panel.objective?.view;
+      const on = view ?? selected();
+      if (on === undefined) return;
+      if (data === "x") return stop(on.key, on.hosted, mode);
+      if (data === "a") return act(`/obj archive ${on.key}`, mode);
+      if (view === undefined) {
+        if (matchesKey(data, "enter")) goIn(on.key, on.loaded, mode);
+        else if (data === "d") show(on.key, mode);
         return;
       }
       if (data === "i") {
-        const rows = items();
-        if (rows.length === 0) return;
+        const phases = items();
+        if (phases.length === 0) return;
         focus = "items";
-        if (!rows.some((item) => item.id === selectedItem)) {
-          selectedItem = rows[0]?.id;
-        }
+        if (!phases.some((item) => item.id === selectedItem))
+          selectedItem = phases[0]?.id;
         mode.requestRender();
         return;
       }
-      const act = (line: string): void => {
-        getHost().dispatch(line);
-        mode.switchTo("normal");
-      };
-      if (data === "l") {
-        act("/obj open");
-        return;
-      }
-      if (data === "a") {
-        if (panel !== undefined && !listing()) act("/obj archive");
-        return;
-      }
-      if (data === "c") {
-        act("/orca config");
-        return;
-      }
-      if (!matchesKey(data, "enter") || panel === undefined) return;
-      if (listing()) {
-        // `/obj open`'s, the key or id given.
-        if (focus === "runs" && selectedRun !== undefined) {
-          act(
-            `/obj open ${selectedRun.startsWith(OBJECTIVE_ROW) ? selectedRun.slice(OBJECTIVE_ROW.length) : selectedRun}`,
-          );
-        }
-        return;
-      }
-      if (focus === "items" && panel.objective) {
-        const phase = panel.objective.view.phases.find(
-          (p) => p.id === selectedItem,
-        );
-        if (phase)
-          definition.screens.push(
-            phaseScreen(panel.objective.view.key, phase),
-            mode,
-          );
-        return;
-      }
-      if (focus === "agents" && selectedAgent !== undefined) {
+      if (!matchesKey(data, "enter")) return;
+      if (focus === undefined) goIn(on.key, on.loaded, mode);
+      else if (focus === "items") {
+        const phase = view.phases.find((p) => p.id === selectedItem);
+        if (phase) definition.screens.push(phaseScreen(view.key, phase), mode);
+      } else if (selectedAgent !== undefined)
         definition.screens.push(transcriptScreen(), mode);
-      }
-      // Anything else is swallowed; Escape uses the separate modal hook.
     },
     render(width, height, theme) {
-      return renderOverview(panel, view(), width, height, theme);
+      const lines = renderOverview(panel, view(), width, height, theme);
+      const one = panel?.objective?.view;
+      // A short screen has no header, and a long title pushes the word out.
+      if (one)
+        visible = lines.some((l) => l.includes(one.standing.word))
+          ? [one.key]
+          : [];
+      else visible = visibleRows(panel, view(), width, height);
+      return lines;
     },
   });
 
@@ -755,9 +867,14 @@ export function createObjMode(
     name: "obj",
     entryKey: "o",
     color: ACCENT,
+    inRoom: true,
     root: overview,
     onEnter: (mode) => {
       reset();
+      // Back from the question that stopping one asks: as it was left.
+      detail = kept?.detail;
+      selectedObjective = kept?.selected;
+      pointed = kept !== undefined;
       load(mode);
     },
     onExit: reset,

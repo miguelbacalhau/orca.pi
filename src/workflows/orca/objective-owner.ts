@@ -95,6 +95,20 @@ export function executorRefusal(
 }
 
 /**
+ * The build that runs on objective `key`, by the token of its lock, which no
+ * other build has: its process lives, whether or not its lock beats. Whatever
+ * would end a build asks this, and names the build it found. No timer does:
+ * `holderOf` may spawn.
+ */
+export function runningBuild(
+  repo: Repository,
+  key: string,
+): string | undefined {
+  const holder = holderOf(executorLock(repo, key));
+  return holder?.recoversIn === undefined ? holder?.owner.token : undefined;
+}
+
+/**
  * What a hub holds while it starts an objective's session, until that session
  * owns the objective: two that started at once would both write to its one
  * conversation, as Pi does before any extension runs. Throws, with who holds
@@ -131,8 +145,18 @@ export function ownedElsewhere(
   if (!holder || held(lock)) return undefined;
   return (
     recovering(lock, `objective ${key}`) ??
-    `Objective ${key} is owned by another Pi session (${ownerName(lock, holder)}): it is read-only here until that session ends or loads another`
+    `Objective ${key} is owned by another Pi session (${ownerName(lock, holder)}): it is read-only here until that session ends`
   );
+}
+
+/** Which other Pi owns objective `key` and lives, in a few words. */
+export function otherOwner(repo: Repository, key: string): string | undefined {
+  const lock = sessionLock(repo, key);
+  if (held(lock)) return undefined;
+  const holder = holderOf(lock);
+  return holder && holder.recoversIn === undefined
+    ? ownerName(lock, holder)
+    : undefined;
 }
 
 /** Who owns objective `key`, as the model is told. */

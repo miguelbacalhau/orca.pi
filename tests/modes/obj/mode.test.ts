@@ -16,7 +16,17 @@ import {
   it,
   vi,
 } from "vitest";
-import type { ModeContext } from "../../../src/core/modal/api.ts";
+import {
+  type ModeContext,
+  registerSlashAlias,
+} from "../../../src/core/modal/api.ts";
+import {
+  inRoom,
+  keyPressed,
+  targetOf,
+  typedSince,
+  whenGiven,
+} from "../../../src/core/modal/room.ts";
 import {
   createTranscriptView,
   type LiveAgent,
@@ -32,6 +42,7 @@ import {
 } from "../../../src/modes/obj/mode.ts";
 import { runTotal } from "../../../src/modes/obj/panel.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
+import type { ObjectiveRow, Shown } from "../../../src/workflows/orca/api.ts";
 import { recordChild } from "../../core/subagents/fixtures/children.ts";
 import {
   createBareRepo,
@@ -47,6 +58,8 @@ import {
   objectiveList,
   objectivePanel,
   panel,
+  RETRY_KEY,
+  row,
 } from "./fixture.ts";
 
 const theme = {
@@ -158,6 +171,7 @@ function replayed(file: string, lines: string[]): ReplayedSession {
 
 beforeAll(() => {
   initTheme("dark");
+  registerSlashAlias({} as ExtensionAPI, { name: "obj", description: "" });
 });
 function deferred() {
   let resolve!: (panel: OrcaPanel) => void;
@@ -169,19 +183,26 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function setup(initial: OrcaPanel = panel()) {
-  const dispatch = vi.fn();
-  const readPanel = vi.fn(async (_ctx: ExtensionContext) => initial);
+  const dispatch = vi.fn(async (_line: string) => true);
+  const readPanel = vi.fn(
+    async (_ctx: ExtensionContext, _detail?: string | null, _moved?: boolean) =>
+      initial,
+  );
   const replay = vi.fn(
     async (file: string): Promise<ReplayedSession | undefined> =>
       replayed(file, ["line one", "line two"]),
   );
   const objectiveListeners = new Set<() => void>();
-  const subscribeObjectives = vi.fn((listener: () => void) => {
-    objectiveListeners.add(listener);
-    return () => {
-      objectiveListeners.delete(listener);
-    };
-  });
+  let shown: (() => Shown) | undefined;
+  const subscribeObjectives = vi.fn(
+    (listener: () => void, now: () => Shown) => {
+      shown = now;
+      objectiveListeners.add(listener);
+      return () => {
+        objectiveListeners.delete(listener);
+      };
+    },
+  );
   const live = new FakeLive();
   const liveHost = {
     subscribeObjectives,
@@ -191,7 +212,6 @@ function setup(initial: OrcaPanel = panel()) {
     createTranscriptView,
   };
   let host: ObjModeHost = {
-    dispatch,
     readPanel,
     replay,
     ...liveHost,
@@ -203,7 +223,7 @@ function setup(initial: OrcaPanel = panel()) {
     switchTo: vi.fn(() => def.onExit?.(mode)),
     passthrough: vi.fn(),
     requestRender: vi.fn(),
-    target: { deliver: vi.fn() },
+    target: { deliver: (line) => dispatch(line) },
     autocomplete: undefined,
   };
   const send = (key: string) => def.handleInput(key, mode);
@@ -233,9 +253,9 @@ function setup(initial: OrcaPanel = panel()) {
     subscribe: subscribeObjectives,
     notify,
     live,
+    shown: () => shown?.(),
     replaceHost: () => {
       host = {
-        dispatch,
         readPanel,
         replay,
         ...liveHost,
@@ -243,6 +263,14 @@ function setup(initial: OrcaPanel = panel()) {
     },
   };
 }
+const rowsOf = ({ objectives }: OrcaPanel) =>
+  objectives?.objectives as [ObjectiveRow, ObjectiveRow, ObjectiveRow];
+/** The first words of the list's rows, with the cursor. */
+const titles = (screen: string) =>
+  screen
+    .split("\n")
+    .filter((line) => / {2}[!●·] /.test(line) && line.startsWith("│"))
+    .map((line) => /^│ (. (?:Two files|\S+))/.exec(line)?.[1]);
 const implementFile =
   "/r/.bare/orca/logs/20260901-100000-implement-abc123.jsonl";
 const planFile = "/r/.bare/orca/logs/20260901-095000-plan-def456.jsonl";
@@ -258,9 +286,9 @@ afterEach(() => {
 });
 
 describe("obj mode cursor and screens", () => {
-  it("opens on the run without a cursor, subscribed to the store", async () => {
+  it("opens on the objective of this Pi without a cursor, following it", async () => {
     const t = setup();
-    expect(t.def.entryKey).toBe("o");
+    expect([t.def.entryKey, t.def.inRoom]).toEqual(["o", true]);
     await t.enter();
     const drawn = t.render();
     expect(drawn).toContain("Two files");
@@ -268,14 +296,14 @@ describe("obj mode cursor and screens", () => {
     expect(drawn).toContain("Agents");
     expect(drawn).toContain("running    3m12s");
     expect(drawn).not.toContain("›");
-    expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx);
+    expect(t.readPanel).toHaveBeenCalledExactlyOnceWith(t.mode.ctx, undefined);
     expect(t.subscribe).toHaveBeenCalledOnce();
-    for (const key of ["\r", "x", "q", "z", "d"]) t.send(key);
+    for (const key of ["q", "z", "d", "l"]) t.send(key);
     expect(t.dispatch).not.toHaveBeenCalled();
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
-  it("moves the agent cursor with j/k and arrows, i focuses items, Escape clears then leaves", async () => {
+  it("moves the agent cursor with j/k and arrows, i focuses items, Escape clears", async () => {
     const t = setup();
     await t.enter();
     t.send("j");
@@ -297,7 +325,6 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).toContain("› P1");
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
     // The agent selection was kept behind the items focus; i returns to W1.
     t.send("i");
     expect(t.render()).toContain("› P1");
@@ -321,10 +348,9 @@ describe("obj mode cursor and screens", () => {
     expect(t.def.screens.depth).toBe(1);
     expect(t.render()).toContain("Agents");
     expect(t.render()).toContain("› implement");
-    // The next Escape clears the cursor on the overview, the one after leaves.
+    // The next Escape clears the cursor on the overview.
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
   it("streams a live agent's transcript on its own events, with no publish", async () => {
@@ -469,28 +495,155 @@ describe("actions", () => {
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
-  it("opens the objective picker with l and the config with c anywhere, and archives with a only on a run or objective", async () => {
-    const t = setup();
+  it("sends each action with the key of its objective to where the user is, and leaves for its answer", async () => {
+    const t = setup(objectiveList());
+    for (const [key, line] of [
+      ["\r", `/obj open ${RETRY_KEY}`],
+      ["a", `/obj archive ${RETRY_KEY}`],
+      ["c", "/orca config"],
+    ] as const) {
+      await t.enter();
+      t.send(key);
+      expect(t.dispatch).toHaveBeenLastCalledWith(line);
+      expect(t.mode.switchTo).toHaveBeenLastCalledWith("normal");
+    }
+    expect(t.dispatch).toHaveBeenCalledTimes(3);
+    const detail = setup(objectivePanel({ loaded: false }));
+    await detail.enter();
+    detail.send("a");
+    expect(detail.dispatch).toHaveBeenLastCalledWith(
+      `/obj archive ${OBJECTIVE_KEY}`,
+    );
+    await detail.enter();
+    detail.send("\r");
+    expect(detail.dispatch).toHaveBeenLastCalledWith(
+      `/obj open ${OBJECTIVE_KEY}`,
+    );
+    // This Pi's own is no session to go into: the view just closes.
+    const own = setup(objectivePanel());
+    await own.enter();
+    own.send("\r");
+    expect(own.dispatch).not.toHaveBeenCalled();
+    expect(own.mode.switchTo).toHaveBeenLastCalledWith("normal");
+  });
+
+  it("stops a session with x from the list, which is back as it was after a question", async () => {
+    const t = setup(objectiveList());
     await t.enter();
-    t.send("l");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/obj open");
+    t.send("j");
+    t.send("x");
+    expect(t.dispatch).toHaveBeenLastCalledWith(`/obj close ${OBJECTIVE_KEY}`);
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
+    // The question takes the screen; meanwhile the order would be another.
+    t.def.onExit?.(t.mode);
+    const [first, second, third] = rowsOf(objectiveList());
+    t.readPanel.mockResolvedValue(objectiveList([third, second, first]));
     await t.enter();
-    t.send("a");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/obj archive");
+    expect(titles(t.render())).toEqual(["  Retry", "› Two files", "  Idle"]);
+    // Where nothing runs the command says so, in the chat.
+    t.send("j");
+    t.send("x");
+    expect(t.mode.switchTo).toHaveBeenLastCalledWith("normal");
+    // A new visit starts anew.
     await t.enter();
-    t.send("c");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/orca config");
-    expect(t.mode.switchTo).toHaveBeenCalledTimes(3);
-    const list = setup(objectiveList());
-    await list.enter();
-    list.send("a");
-    expect(list.dispatch).not.toHaveBeenCalled();
-    list.send("l");
-    expect(list.dispatch).toHaveBeenLastCalledWith("/obj open");
-    await list.enter();
-    list.send("c");
-    expect(list.dispatch).toHaveBeenLastCalledWith("/orca config");
-    expect(list.dispatch).toHaveBeenCalledTimes(2);
+    expect(titles(t.render())).toEqual(["› Idle", "  Two files", "  Retry"]);
+  });
+
+  it("calls the command in the hub with the key that asked for it, not through Pi", async () => {
+    const t = setup(objectiveList());
+    const ran: unknown[] = [];
+    registerSlashAlias({} as ExtensionAPI, {
+      name: "obj",
+      description: "",
+      run: (args) => ran.push([args, typedSince(whenGiven())]),
+    });
+    try {
+      Object.assign(t.mode, {
+        target: targetOf(undefined, () => ran.push("Pi's queue")),
+      });
+      for (const key of ["\r", "a", "x"]) {
+        await t.enter();
+        inRoom(() => {
+          t.send(key);
+        });
+        // A command that looks later sees that one more key came.
+        inRoom(() => {
+          keyPressed();
+        });
+      }
+      expect(ran).toEqual([
+        [`open ${RETRY_KEY}`, false],
+        [`archive ${RETRY_KEY}`, false],
+        [`close ${RETRY_KEY}`, false],
+      ]);
+    } finally {
+      registerSlashAlias({} as ExtensionAPI, { name: "obj", description: "" });
+    }
+  });
+
+  it("acts on nothing once the selected objective is gone, until the cursor moves", async () => {
+    const t = setup(objectiveList());
+    await t.enter();
+    t.send("j");
+    const [first, , third] = rowsOf(objectiveList());
+    t.readPanel.mockResolvedValue(objectiveList([first, third]));
+    t.signal();
+    await flush();
+    expect(titles(t.render())).toEqual(["  Retry", "  Idle"]);
+    const reads = t.readPanel.mock.calls.length;
+    for (const key of ["x", "a", "\r", "d"]) t.send(key);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.readPanel).toHaveBeenCalledTimes(reads);
+    // Nor does reading the list anew choose one.
+    t.send("r");
+    await flush();
+    expect(titles(t.render())).toEqual(["  Retry", "  Idle"]);
+    t.send("j");
+    t.send("x");
+    expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(
+      `/obj close ${RETRY_KEY}`,
+    );
+  });
+
+  it("does not go into the objective by an Enter meant for an agent that is gone", async () => {
+    const t = setup(objectivePanel({ loaded: false }));
+    await t.enter();
+    t.send("j");
+    const gone = objectivePanel({ loaded: false });
+    if (gone.objective) gone.objective.agents = [];
+    t.readPanel.mockResolvedValue(gone);
+    t.signal();
+    await flush();
+    t.send("\r");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.def.onEscape?.(t.mode);
+    t.send("\r");
+    expect(t.dispatch).toHaveBeenCalledWith(`/obj open ${OBJECTIVE_KEY}`);
+  });
+
+  it("drops what is typed while another screen is opened, but for the key that closes the view", async () => {
+    const t = setup(objectiveList());
+    const opened = deferred();
+    await t.enter();
+    t.readPanel.mockReturnValueOnce(opened.promise);
+    t.send("d");
+    for (const key of ["j", "\r", "x", "a", "c", "r"]) t.send(key);
+    expect(titles(t.render())[0]).toBe("› Retry");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+    opened.resolve(objectivePanel({ key: RETRY_KEY, title: "Retry" }));
+    await flush();
+    expect(t.render()).toContain("┌ Phases");
+    expect(t.render()).not.toContain("›");
+    // On the way back too.
+    const back = deferred();
+    t.readPanel.mockReturnValueOnce(back.promise);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    for (const key of ["x", "\r", "i"]) t.send(key);
+    back.resolve(objectiveList());
+    await flush();
+    expect(titles(t.render())[0]).toBe("› Retry");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
   it("ignores Enter while loading", async () => {
@@ -583,7 +736,6 @@ describe("live updates", () => {
     expect(t.render()).toContain("Agents");
     expect(t.render()).toContain("(no agents yet)");
     expect(t.render()).not.toContain("›");
-    expect(t.def.onEscape?.(t.mode)).toBe(false);
   });
 
   it("re-reads the tail on a publish while the transcript is up, one read at a time", async () => {
@@ -593,7 +745,6 @@ describe("live updates", () => {
     t.send("\r");
     await flush();
     expect(t.replay).toHaveBeenCalledTimes(1);
-    t.signal();
     t.signal();
     await flush();
     expect(t.replay).toHaveBeenCalledTimes(2);
@@ -753,7 +904,7 @@ describe("objectives", () => {
     expect(t.mode.switchTo).not.toHaveBeenCalled();
   });
 
-  it("opens an executor agent's transcript from its own file, and archives the objective with a", async () => {
+  it("opens an executor agent's transcript from its own file", async () => {
     const t = setup(objectivePanel());
     await t.enter();
     t.send("j");
@@ -762,11 +913,6 @@ describe("objectives", () => {
     expect(t.replay).toHaveBeenCalledWith(implementFile);
     expect(t.render()).toContain("Transcript · implement");
     t.def.onEscape?.(t.mode);
-    // The events belong to a legacy run only.
-    t.send("e");
-    expect(t.def.screens.depth).toBe(1);
-    t.send("a");
-    expect(t.dispatch).toHaveBeenLastCalledWith("/obj archive");
   });
 
   it("reads the objective again on the objectives signal, keeping the cursor", async () => {
@@ -777,7 +923,6 @@ describe("objectives", () => {
       objectivePanel({ state: "blocked", executor: undefined }),
     );
     t.signal();
-    t.signal();
     expect(t.readPanel).toHaveBeenCalledTimes(2);
     await flush();
     expect(t.render()).toContain("Two files  ·  blocked");
@@ -787,21 +932,107 @@ describe("objectives", () => {
     expect(t.objectiveListeners.size).toBe(0);
   });
 
-  it("lists the objectives and opens one with Enter", async () => {
+  it("reads once more when something changed while it read", async () => {
     const t = setup(objectiveList());
     await t.enter();
-    expect(t.render()).toContain("› Two files  feature/two-files");
-    t.send("\r");
-    expect(t.dispatch).toHaveBeenLastCalledWith(`/obj open ${OBJECTIVE_KEY}`);
+    const [first, second, third] = rowsOf(objectiveList());
+    const old = deferred();
+    t.readPanel.mockReturnValueOnce(old.promise);
+    t.signal();
+    t.readPanel.mockResolvedValue(
+      objectiveList([first, second, { ...third, title: "Asks" }]),
+    );
+    t.signal();
+    t.signal();
+    expect(t.readPanel).toHaveBeenCalledTimes(2);
+    old.resolve(objectiveList());
+    await flush();
+    expect(titles(t.render())[2]).toBe("  Asks");
+    expect(t.readPanel).toHaveBeenCalledTimes(3);
+  });
+
+  it("follows what changed without moving a row, new ones last", async () => {
+    const t = setup(objectiveList());
     await t.enter();
-    // Nothing to archive from the list.
-    t.send("a");
-    expect(t.dispatch).toHaveBeenCalledTimes(1);
-    // The list follows the objectives signal too.
-    t.readPanel.mockResolvedValue(objectivePanel());
+    t.send("j");
+    const [first, second, third] = rowsOf(objectiveList());
+    const added = row({ key: "new", title: "New" });
+    t.readPanel.mockResolvedValue(
+      objectiveList([added, { ...third }, { ...first }, { ...second }]),
+    );
     t.signal();
     await flush();
+    expect(t.readPanel).toHaveBeenLastCalledWith(t.mode.ctx, null, true);
+    expect(titles(t.render())).toEqual([
+      "  Retry",
+      "› Two files",
+      "  Idle",
+      "  New",
+    ]);
+    // Asked to, it sorts again, the cursor still on the same one.
+    t.send("r");
+    await flush();
+    expect(titles(t.render())).toEqual([
+      "  New",
+      "  Idle",
+      "  Retry",
+      "› Two files",
+    ]);
+  });
+
+  it("shows one in detail with d, and is back at the list with Escape, telling what is on screen", async () => {
+    const t = setup(objectiveList());
+    t.readPanel.mockImplementation(async (_ctx, detail) =>
+      detail ? objectivePanel() : objectiveList(),
+    );
+    await t.enter();
+    t.render();
+    expect(t.shown()).toEqual({
+      standing: rowsOf(objectiveList()).map(({ key }) => key),
+    });
+    t.send("j");
+    t.send("d");
+    await flush();
+    expect(t.readPanel).toHaveBeenLastCalledWith(
+      t.mode.ctx,
+      OBJECTIVE_KEY,
+      true,
+    );
     expect(t.render()).toContain("┌ Phases");
+    expect(t.shown()).toEqual({
+      standing: [OBJECTIVE_KEY],
+      detail: OBJECTIVE_KEY,
+    });
+    // A phase and a transcript cover it.
+    for (const key of ["i", "j"]) {
+      t.send(key);
+      t.send("\r");
+      t.render();
+      expect(t.def.screens.depth).toBe(2);
+      expect(t.shown()).toEqual({ standing: [], detail: OBJECTIVE_KEY });
+      t.def.onEscape?.(t.mode);
+      t.def.onEscape?.(t.mode);
+    }
+    // So does a screen too short for it.
+    t.def.renderScreen?.(100, 6, theme);
+    expect(t.shown()?.standing).toEqual([]);
+    expect(t.def.onEscape?.(t.mode)).toBe(true);
+    await flush();
+    expect(titles(t.render())[1]).toBe("› Two files");
+    expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+
+  it("stays at the list when one does not read, and says why", async () => {
+    const t = setup(objectiveList());
+    t.readPanel.mockImplementation(async (_ctx, detail) => {
+      if (detail) throw new Error("Corrupt plan");
+      return objectiveList();
+    });
+    await t.enter();
+    t.send("d");
+    await flush();
+    expect(t.notify).toHaveBeenCalledExactlyOnceWith("Corrupt plan", "error");
+    expect(t.render()).toContain("┌ Objectives");
   });
 });
 
@@ -879,10 +1110,10 @@ describe("readPanel with a loaded objective", () => {
       journalOf("2", "20261106-120200-loop-cccccc", [implement.id, main.id]);
 
       const read = await readPanel(pi, ctx);
-      // The executor's agents are the latest attempt's, each once; the
+      // The latest attempt's and the discussion's, each once; the
       // session's own recording is nobody's agent.
       expect(read.objective?.agents.map((a) => a.id).sort()).toEqual(
-        [implement.id, review.id].sort(),
+        [research.id, implement.id, review.id].sort(),
       );
       expect(read.objective?.spent.map((a) => a.id).sort()).toEqual(
         [research.id, implement.id, review.id, earlier.id].sort(),

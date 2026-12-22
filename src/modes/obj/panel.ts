@@ -1,5 +1,15 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { fill, grid, section, shape, windowed } from "../../core/layout/api.ts";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  columnWidths,
+  fill,
+  fitColumns,
+  grid,
+  plainText,
+  section,
+  shape,
+  windowed,
+} from "../../core/layout/api.ts";
 import {
   addUsage,
   emptyUsage,
@@ -18,10 +28,11 @@ import {
 import { elapsed } from "../../session/agents/api.ts";
 import {
   OBJECTIVE,
-  type ObjectiveListing,
+  type ObjectiveRow,
   type ObjectiveState,
   type PhaseRow,
   phaseName,
+  standingText,
 } from "../../workflows/orca/api.ts";
 import type { ObjectivePanel, OrcaPanel } from "./mode.ts";
 
@@ -36,20 +47,15 @@ function accent(theme: Theme): Ink {
   return themeColor(theme, ACCENT);
 }
 
-/**
- * The phases, agents or objective list.
- */
-export type Focus = "items" | "agents" | "runs";
-
-/** A listing row's value for an objective: its key behind this prefix. */
-export const OBJECTIVE_ROW = "objective:";
+/** The phases, the agents, or the list of objectives. */
+export type Focus = "items" | "agents" | "objectives";
 
 /** What the mode, rather than the world, decides about the drawing. */
 export interface PanelView {
   focus?: Focus;
   selectedItem?: string;
   selectedAgent?: string;
-  selectedRun?: string;
+  selectedObjective?: string;
   /** The selected agent's recording replayed, already drawn to fit. */
   transcript?: { agent: string; lines: string[] };
   /** The selected agent's live transcript, already drawn to fit. */
@@ -64,26 +70,27 @@ export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
 
 /**
  * A recording without its `session.end` is not trusted on its own: it reads
- * `running` forever when the host died. An agent is running only while the
- * run is owned and its owner lock beats; otherwise the same recording is
- * stale.
+ * `running` forever when the Pi that ran the agent died. An agent runs only
+ * while the Pi that has the objective now had it when the agent started, and
+ * one of the executor's only while that runs; otherwise it is stale.
  */
 export function liveness(
   agent: RecordingSummary,
-  state: { status: string },
+  { view: { executor, ownedSince } }: ObjectivePanel,
 ): Liveness {
   if (agent.status !== "running") return agent.status;
-  return state.status === "running-recently-observed" ? "running" : "stale";
+  const owned = ownedSince !== undefined && agent.startedAt >= ownedSince;
+  const runs = !executor?.agents.includes(agent.id) || executor.running;
+  return owned && runs ? "running" : "stale";
 }
 
-/** Running agents first, then the rest newest first, as `listRecordings` orders them. */
-export function orderedAgents(
-  agents: readonly RecordingSummary[],
-  state: { status: string },
-): RecordingSummary[] {
+/** Running agents first, then the rest newest first, as recordings are ordered. */
+export function orderedAgents(objective: ObjectivePanel): RecordingSummary[] {
+  const runs = (agent: RecordingSummary) =>
+    liveness(agent, objective) === "running";
   return [
-    ...agents.filter((agent) => liveness(agent, state) === "running"),
-    ...agents.filter((agent) => liveness(agent, state) !== "running"),
+    ...objective.agents.filter(runs),
+    ...objective.agents.filter((agent) => !runs(agent)),
   ];
 }
 
@@ -121,16 +128,14 @@ function usageCell(usage: TokenUsage | undefined): string {
  * either side is counted on a row of its own inside that depth.
  */
 function agentRows(
-  listed: readonly RecordingSummary[],
-  state: { status: string },
+  objective: ObjectivePanel,
   view: PanelView,
   depth: number,
   theme: Theme,
-  empty = "(no agents yet)",
 ): { rows: string[]; selected: number } {
-  const agents = orderedAgents(listed, state);
+  const agents = orderedAgents(objective);
   if (agents.length === 0) {
-    return { rows: [theme.fg("dim", empty)], selected: -1 };
+    return { rows: [theme.fg("dim", "(no agents yet)")], selected: -1 };
   }
   const focused = view.focus === "agents";
   const colors: Record<Liveness, ThemeColor> = {
@@ -142,7 +147,7 @@ function agentRows(
   };
   const all = grid(
     agents.map((agent) => {
-      const live = liveness(agent, state);
+      const live = liveness(agent, objective);
       const started = Date.parse(agent.startedAt);
       const ended =
         agent.endedAt === undefined ? view.now : Date.parse(agent.endedAt);
@@ -222,77 +227,115 @@ export function stateColor(state: ObjectiveState, theme: Theme): Ink {
   }
 }
 
-/** The values the listing's cursor moves over, in order: objectives, then runs. */
-export function listValues(panel: OrcaPanel | undefined): string[] {
-  return [
-    ...(panel?.objectives?.groups ?? []).flatMap((group) =>
-      group.objectives.map((entry) => `${OBJECTIVE_ROW}${entry.key}`),
-    ),
-  ];
-}
+/** Text from outside, on one line. */
+const line = (text: string) => plainText(text).replace(/\s+/g, " ");
 
-/** One row of a listing: what it draws, and the value a cursor on it selects. */
-interface ListingRow {
-  text: string;
-  value?: string;
-}
+/** At least this much of the title, and of what its session does, stays. */
+const TITLE_FLOOR = 16;
+const STANDING_FLOOR = 24;
 
-/** Objectives grouped by state, with archived objectives counted.
+/**
+ * One line per objective: its title, what its session does, its state and how
+ * many phases are done. What does not fit in `width` is cut from the longest.
  */
-function listingRows(
-  panel: OrcaPanel,
+function objectiveRows(
+  listed: readonly ObjectiveRow[],
   view: PanelView,
+  width: number,
   theme: Theme,
-): ListingRow[] {
-  const focused = view.focus === "runs";
-  const row = (value: string, label: string, description?: string) => ({
-    value,
-    text: `${focused && value === view.selectedRun ? paint(theme, accent(theme), "›") : " "} ${theme.fg("text", label)}${description === undefined ? "" : `  ${theme.fg("muted", description)}`}`,
-  });
-  const listing: ObjectiveListing = panel.objectives ?? {
-    groups: [],
-    archived: 0,
-  };
-  const rows: ListingRow[] = [];
-  for (const group of listing.groups) {
-    rows.push({
-      text: paint(theme, stateColor(group.state, theme), group.state),
-    });
-    for (const entry of group.objectives)
-      rows.push(
-        row(
-          `${OBJECTIVE_ROW}${entry.key}`,
-          entry.title,
-          `${entry.branch} · ${entry.progress}`,
-        ),
+): string[] {
+  const texts = listed.map(({ title, current, standing, state, progress }) => [
+    line(`${current ? "◆ " : ""}${title}`),
+    line(`${standing.symbol} ${standingText(standing)}`),
+    state,
+    progress ?? "",
+  ]);
+  const full = columnWidths(texts);
+  const caps = full.map((of, column) =>
+    column > 1 ? of : Math.min(of, column ? STANDING_FLOOR : TITLE_FLOOR),
+  );
+  // The cursor's column, and two between the others.
+  const widths = fitColumns(full, caps, width - 8) ?? caps;
+  return grid(
+    listed.map(({ key, standing, state }, index) => {
+      const [title, does, , progress] = (texts[index] ?? []).map((text, i) =>
+        visibleWidth(text) > (widths[i] ?? 0)
+          ? // Without the reset it ends with, which would end the row's colors.
+            plainText(truncateToWidth(text, widths[i] ?? 0, "…"))
+          : text,
       );
-  }
-  if (listing.archived > 0)
-    rows.push({
-      text: theme.fg(
-        "dim",
-        `${listing.archived} archived · /obj archive --undo restores one`,
-      ),
-    });
-  if (rows.length === 0)
-    rows.push({
-      text: theme.fg("dim", "(no objectives · /obj new <idea> starts one)"),
-    });
-  return rows;
+      const cursor =
+        key === view.selectedObjective ? paint(theme, accent(theme), "›") : " ";
+      return [
+        `${cursor} ${theme.fg("text", title ?? "")}`,
+        theme.fg(standing.color, does ?? ""),
+        paint(theme, stateColor(state, theme), state),
+        theme.fg("muted", progress ?? ""),
+      ];
+    }),
+  );
 }
 
-/** The objective's identity, state, branch, spend, deliverable, executor and runs. */
+/** What the list says below the objectives: those it does not show. */
+function unlisted(panel: OrcaPanel, theme: Theme): string[] {
+  const {
+    objectives = [],
+    archived = 0,
+    unreadable = 0,
+  } = panel.objectives ?? {};
+  return [
+    ...(objectives.length
+      ? []
+      : ["(no objectives · /obj new <idea> starts one)"]),
+    ...(unreadable ? [`${unreadable} with records that do not read`] : []),
+    ...(archived
+      ? [`${archived} archived · /obj archive --undo restores one`]
+      : []),
+  ].map((text) => theme.fg("dim", text));
+}
+
+/** The rows the list has for objectives, in a view `height` rows high. */
+const listDepth = (panel: OrcaPanel, height: number) =>
+  Math.max(1, height - 3 - unlistedCount(panel));
+const unlistedCount = ({ objectives: listed }: OrcaPanel): number =>
+  [
+    !listed?.objectives.length,
+    (listed?.unreadable ?? 0) > 0,
+    (listed?.archived ?? 0) > 0,
+  ].filter(Boolean).length;
+
+/** The objectives, by key, that are on screen when the list is drawn so. */
+export function visibleRows(
+  panel: OrcaPanel | undefined,
+  view: PanelView,
+  width: number,
+  height: number,
+): string[] {
+  if (!panel) return [];
+  [, height] = shape(width, height);
+  const keys = (panel.objectives?.objectives ?? []).map(({ key }) => key);
+  return windowed(
+    keys,
+    keys.indexOf(view.selectedObjective ?? ""),
+    listDepth(panel, height),
+    () => "",
+  ).rows.filter((key) => key !== "");
+}
+
+/** The objective's identity, state, what its session does, branch, spend, deliverable and executor. */
 function objectiveHeader(
   objective: ObjectivePanel,
   view: PanelView,
   theme: Theme,
 ): string[] {
   const shown = objective.view;
+  const { word, detail, color } = shown.standing;
   const dot = theme.fg("dim", "  ·  ");
   const rows = [
     [
       theme.fg("text", shown.title),
       paint(theme, stateColor(shown.state, theme), shown.state),
+      theme.fg(color, word),
     ].join(dot),
     [
       `${theme.fg("muted", "branch")} ${paint(theme, themeColor(theme, GIT_COLOR), shown.branch)}`,
@@ -300,6 +343,10 @@ function objectiveHeader(
     ].join(dot),
     `${theme.fg("muted", "worktree")} ${shown.worktree}`,
   ];
+  if (detail !== undefined)
+    rows.push(
+      `${theme.fg("muted", "session")} ${theme.fg(color, line(`${word}: ${detail}`))}`,
+    );
   const spent = runTotal(objective.spent, view);
   rows.push(
     `${theme.fg("muted", "tokens")} ${formatUsage(spent.total)}${spent.unreported ? theme.fg("muted", ` · ${spent.unreported} unreported`) : ""}`,
@@ -360,18 +407,9 @@ function phaseRows(
   );
 }
 
-/** Whether `objective`'s executor is running, in the shape agent liveness reads. */
-export function executorState(objective: ObjectivePanel): { status: string } {
-  return {
-    status: objective.view.executor?.running
-      ? "running-recently-observed"
-      : "interrupted",
-  };
-}
-
 /**
- * A loaded objective: its header, the phases, the open decisions when there
- * are any, and the agents of its executor taking the rows that are left.
+ * One objective: its header, the phases, the open decisions when there
+ * are any, and its agents taking the rows that are left.
  * Exactly `height` rows of `width` columns.
  */
 function renderObjective(
@@ -428,12 +466,10 @@ function renderObjective(
   );
   const executor = objective.view.executor;
   const { rows, selected } = agentRows(
-    objective.agents,
-    executorState(objective),
+    objective,
     view,
     agentsHeight - 2,
     theme,
-    executor === undefined ? "(no executor running)" : "(no agents yet)",
   );
   return fill(
     [
@@ -478,29 +514,52 @@ export function renderOverview(
 ): string[] {
   [width, height] = shape(width, height);
   if (panel === undefined) return fill(["loading…"], width, height);
-  const more = (count: number) => theme.fg("dim", `… ${count} more`);
+  const hints = (text: string) =>
+    truncateToWidth(theme.fg("dim", ` ${text}`), width);
   if (panel.objective !== undefined)
-    return renderObjective(panel.objective, view, width, height, theme);
-  const listed = listingRows(panel, view, theme);
-  const selected =
-    view.focus === "runs"
-      ? listed.findIndex((row) => row.value === view.selectedRun)
-      : -1;
+    return fill(
+      [
+        ...renderObjective(
+          panel.objective,
+          view,
+          width,
+          Math.max(0, height - 1),
+          theme,
+        ),
+        hints(
+          "enter go in · i phases · j/k agents · x stop · a archive · esc list",
+        ),
+      ],
+      width,
+      height,
+    );
+  const listed = panel.objectives?.objectives ?? [];
+  const needing = listed.filter(({ standing }) => standing.rank === 0).length;
   const shown = windowed(
-    listed.map((row) => row.text),
-    selected,
-    height - 2,
-    more,
+    objectiveRows(listed, view, width - 4, theme),
+    listed.findIndex(({ key }) => key === view.selectedObjective),
+    listDepth(panel, height),
+    (count) => theme.fg("dim", `… ${count} more`),
   );
   return fill(
-    // The list is the screen's only box, so it always wears the accent;
-    // focus still decides the cursor and the selected row.
-    section("Orca objectives", shown.rows, width, theme, {
-      accent: accent(theme),
-      focused: true,
-      selected: shown.selected,
-      height,
-    }),
+    [
+      // The list is the screen's only box, so it always wears the accent.
+      ...section(
+        `Objectives${needing ? ` · ${needing} need${needing === 1 ? "s" : ""} you` : ""}`,
+        [...shown.rows, ...unlisted(panel, theme)],
+        width,
+        theme,
+        {
+          accent: accent(theme),
+          focused: true,
+          selected: shown.selected,
+          height: Math.max(0, height - 1),
+        },
+      ),
+      hints(
+        "enter go in · d details · x stop · a archive · r sort again · esc close",
+      ),
+    ],
     width,
     height,
   );

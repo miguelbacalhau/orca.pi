@@ -17,6 +17,7 @@ import {
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import {
   currentRoom,
+  dispatch,
   enterRoom,
   leaveRoom,
   type Room,
@@ -33,21 +34,28 @@ import {
   detachRoomHost,
   inRoom,
   keyPressed,
+  targetOf,
 } from "../../../src/core/modal/room.ts";
 import type { OpenQuestion } from "../../../src/core/rpc/api.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
   type HostEvent,
   type ObjectiveHost,
+  type ObjectiveSession,
   objectiveHost,
   type SessionState,
 } from "../../../src/workflows/orca/objective-host.ts";
 import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
 import {
   executorLock,
+  journal,
   loadObjective,
+  objectiveKeys,
+  updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { followObjectives } from "../../../src/workflows/orca/objective-view.ts";
 import {
+  building,
   type VisitDeps,
   Visits,
 } from "../../../src/workflows/orca/objective-visits.ts";
@@ -114,7 +122,8 @@ function terminal() {
   } as unknown as ExtensionContext;
   holdHubUI(ctx.ui);
   attachPickHost(picks);
-  return { ctx, told, input, waiting: () => waiting };
+  const notice = (text: string) => void told.push(text);
+  return { ctx, told, notice, input, waiting: () => waiting };
 }
 
 /** A hosted session as a hub sees it, without a process. */
@@ -126,6 +135,10 @@ class FakeSession {
   readonly calls: string[] = [];
   refuse: string | undefined;
   readonly statuses = new Map<string, string>();
+  busy = false;
+  stopped = false;
+  readonly told = { questions: new Set<string>(), build: "", end: false };
+  owned: { from?: string; to?: string } = { from: new Date().toISOString() };
   constructor(readonly key: string) {}
   get over() {
     return this.state.name === "failed" || this.state.name === "exited";
@@ -187,6 +200,12 @@ function fakeHost() {
       session.state = state;
       tell(session, { type: "state" });
     },
+    /** It does something else now. */
+    act(key: string, over: Partial<FakeSession> = {}) {
+      const session = sessions.get(key) as FakeSession;
+      Object.assign(session, over);
+      tell(session, { type: "activity" });
+    },
     ask(key: string, ...questions: OpenQuestion[]) {
       const session = sessions.get(key) as FakeSession;
       session.questions = questions;
@@ -225,7 +244,13 @@ function start(deps: Partial<VisitDeps> = {}) {
   const fake = fakeHost();
   /** What the hub was called to do. */
   const obj = vi.fn(async (_args: string) => {});
-  visits = new Visits({ ctx: t.ctx, host: fake.host, obj, ...deps });
+  visits = new Visits({
+    ctx: t.ctx,
+    notice: t.notice,
+    host: fake.host,
+    obj,
+    ...deps,
+  });
   return { ...t, ...fake, obj, visits };
 }
 /** In objective `key`, whose session is ready. */
@@ -252,7 +277,7 @@ describe("an objective the user is in", () => {
     expect(screen()).toContain("still being set up");
     h.change(a, { name: "ready", warning: "Setup failed: no bun" });
     expect(h.session(a).calls).toEqual([]);
-    expect(screen()).toContain("waits for you");
+    expect(screen()).toContain("· waits for a prompt");
     expect(screen()).toContain("Setup failed: no bun");
     expect(h.told).toEqual([]);
   });
@@ -290,6 +315,8 @@ describe("an objective the user is in", () => {
       ["/obj open b", "open b"],
       ["/obj new /my  idea", "new /my  idea"],
       ["/obj archive", "archive stream-export"],
+      ["/obj close", "close stream-export"],
+      ["/obj close b", "close b"],
       ["/obj archive --undo b", "archive --undo b"],
     ] as const) {
       expect(await to(line), line).toEqual([]);
@@ -358,7 +385,7 @@ describe("an objective the user is in", () => {
     const before = h.session(a);
     await inside(h, a);
     expect(h.session(a)).not.toBe(before);
-    expect(screen()).toContain("waits for you");
+    expect(screen()).toContain("· waits for a prompt");
     // It is where the user is: the hub is not told as well.
     expect(h.told).toEqual([]);
   });
@@ -381,16 +408,21 @@ describe("an objective the user is in", () => {
     h.session(b).statuses.set("discuss", "discuss");
     h.ask(a, select("q1", "Of a?"));
     const said = [
-      ["discuss", "discuss"],
       ["objectives", "! stream-export needs you"],
+      ["discuss", "discuss"],
     ];
     expect([...room().statuses]).toEqual(said);
     h.visits.close();
-    visits = new Visits({ ctx: h.ctx, host: h.host, obj: h.obj });
+    visits = new Visits({
+      ctx: h.ctx,
+      notice: h.notice,
+      host: h.host,
+      obj: h.obj,
+    });
     visits.resume();
     expect([...room().statuses]).toEqual(said);
     h.change(b, { name: "exited", reason: "Killed" });
-    expect([...room().statuses]).toEqual(said.slice(1));
+    expect([...room().statuses]).toEqual(said.slice(0, 1));
   });
 
   it("tells why its worktree could not be prepared, and launches nothing", async () => {
@@ -503,6 +535,144 @@ describe("the questions of the objectives", () => {
   });
 });
 
+describe("what the user is told of an objective they are not in", () => {
+  it("says once that it needs them, how its build ended and that its session did, naming how to go in", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    h.ask(a, select("q1", "Which\nformat?"));
+    h.ask(a, select("q1", "Which\nformat?"), select("q2", "Which size?"));
+    const asks = ["Which format?", "Which size?"].map(
+      (question) =>
+        `Stream the export · needs you: ${question} · /obj open stream-export`,
+    );
+    expect(h.told).toEqual(asks);
+    // Going there and out again is no news, nor is a reload of the hub.
+    h.visits.enter(f.repo, a);
+    leaveRoom();
+    h.visits.close();
+    visits = new Visits({
+      ctx: h.ctx,
+      notice: h.notice,
+      host: h.host,
+      obj: h.obj,
+    });
+    visits.resume();
+    h.act(a);
+    expect(h.told).toEqual(asks);
+    h.told.length = 0;
+    const stopped = (cause: "completed" | "cancelled" | "failed") => {
+      h.session(a).told.build = "";
+      journal(f.repo, a, "executor-stopped", {
+        executor: { kind: "loop" },
+        reason: `Because ${cause}`,
+        cause,
+      });
+      h.act(a);
+      h.act(a);
+    };
+    stopped("completed");
+    // The user stopped that one.
+    stopped("cancelled");
+    stopped("failed");
+    h.change(a, { name: "exited", reason: "The session was killed" });
+    h.act(a);
+    expect(h.told).toEqual(
+      [
+        "its build finished: Because completed",
+        "its build failed: Because failed",
+        "its session ended: The session was killed",
+      ].map((text) => `Stream the export · ${text} · /obj open stream-export`),
+    );
+  });
+
+  it("tells of no build that its session did not run", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    const session = h.session(a);
+    const build = () =>
+      journal(f.repo, a, "executor-stopped", {
+        executor: { kind: "loop" },
+        reason: "In another Pi",
+        cause: "completed",
+      });
+    // Before it took the objective, and after it was gone.
+    build();
+    session.owned = {};
+    h.act(a);
+    await settled();
+    session.owned = { from: new Date().toISOString() };
+    h.act(a);
+    session.owned.to = new Date().toISOString();
+    await settled();
+    build();
+    h.act(a, { stopped: true });
+    h.visits.close();
+    visits = new Visits({
+      ctx: h.ctx,
+      notice: h.notice,
+      host: h.host,
+      obj: h.obj,
+    });
+    visits.resume();
+    expect(h.told).toEqual([]);
+  });
+
+  it("says nothing of what is on screen, nor of a session that was stopped", async () => {
+    const h = start();
+    await inside(h, a);
+    h.ask(a, select("q1", "Of a?"));
+    leaveRoom();
+    const stop = followObjectives(
+      () => {},
+      () => ({ standing: [a] }),
+    );
+    h.ask(a, select("q2", "In the list?"));
+    stop();
+    // One of whose agents they read a transcript.
+    const covered = followObjectives(
+      () => {},
+      () => ({ standing: [], detail: b }),
+    );
+    h.visits.enter(f.repo, b);
+    leaveRoom();
+    h.change(b, { name: "ready" });
+    h.ask(b, select("q3", "Behind it?"));
+    covered();
+    expect(h.told.splice(0)).toEqual([
+      "Sort the list · needs you: Behind it? · /obj open sort-list",
+    ]);
+    // Later either: they have seen it.
+    h.act(a);
+    h.act(a, { stopped: true });
+    h.change(a, { name: "exited", reason: "Stopped" });
+    expect(h.told).toEqual([]);
+  });
+});
+
+it("says in the first row that a build runs, not that prompts are taken, and that a question needs the user", async () => {
+  const c = await f.objective("Two files", true);
+  const h = start();
+  await inside(h, c);
+  expect(screen()).toContain("Two files · waits for a prompt");
+  h.act(c, { busy: true });
+  expect(screen()).toContain("Two files · working");
+  const build = acquireOwnership(executorLock(f.repo, c));
+  try {
+    updatePhase(f.repo, c, "P1", {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    h.act(c, { busy: false });
+    expect(screen()).toContain("Two files · building P1/2");
+    h.ask(c, select("q1", "Waive it?"));
+    expect(screen()).toContain("Two files · ! needs you");
+  } finally {
+    build.release();
+  }
+});
+
 it("opens no line to type in once the user is out, and closes one they left open", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -564,7 +734,12 @@ it("comes back to the same objective after a reload, its session, draft and ques
   detachPickHost(picks);
   const dialog = vi.fn();
   Object.assign(t.ctx.ui, { select: dialog });
-  visits = new Visits({ ctx: t.ctx, host: h.host, obj: h.obj });
+  visits = new Visits({
+    ctx: t.ctx,
+    notice: t.notice,
+    host: h.host,
+    obj: h.obj,
+  });
   visits.resume();
   await settled();
   expect(dialog).not.toHaveBeenCalled();
@@ -575,7 +750,12 @@ it("comes back to the same objective after a reload, its session, draft and ques
   leaveRoom();
   visits.close();
   // Out of it, a reload stays in the hub.
-  visits = new Visits({ ctx: t.ctx, host: h.host, obj: h.obj });
+  visits = new Visits({
+    ctx: t.ctx,
+    notice: t.notice,
+    host: h.host,
+    obj: h.obj,
+  });
   visits.resume();
   expect(currentRoom()).toBeUndefined();
 });
@@ -584,7 +764,13 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   const t = terminal();
   const { host } = f.hub();
   const launch = { entry: ENTRY, pi: "/nowhere/pi" };
-  visits = new Visits({ ctx: t.ctx, host, launch, obj: async () => {} });
+  visits = new Visits({
+    ctx: t.ctx,
+    notice: t.notice,
+    host,
+    launch,
+    obj: async () => {},
+  });
   host.created(f.repo, a);
   visits.enter(f.repo, a);
   const own = room();
@@ -661,10 +847,11 @@ describe("/obj in a hub", () => {
       await pi.say(`/obj open ${slug}`);
       expect(room().id).toBe(id);
       expect(f.pid(key)).toBe(pid);
-      // A build that starts while it asks is not stopped.
+      // A build that starts while it asks is not stopped, however slow it is.
       let build: { release(): void } | undefined;
       pi.ui.confirm.mockImplementationOnce(async () => {
         build = acquireOwnership(executorLock(f.repo, key));
+        f.expire(executorLock(f.repo, key));
         return true;
       });
       expect(room().send("/obj archive", "prompt")).toBeUndefined();
@@ -682,6 +869,184 @@ describe("/obj in a hub", () => {
       expect(alive(pid)).toBe(false);
       expect(pi.errors).toEqual([]);
     } finally {
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 40_000);
+
+  it("stops a session only once the user knows what stops with it, and goes into none that another Pi has", async () => {
+    const key = await f.objective("Build two files", true);
+    const pi = await hub(ENTRY);
+    try {
+      await pi.say(`/obj open ${key}`);
+      await vi.waitFor(
+        () => expect(screen()).toContain("· waits for a prompt"),
+        { timeout: 20_000, interval: 50 },
+      );
+      const inside = room();
+      await vi.waitFor(async () =>
+        expect(await inside.send("/obj loop", "prompt")).toBeUndefined(),
+      );
+      await vi.waitFor(() => expect(screen()).toContain("· building P1/2"), {
+        timeout: 20_000,
+        interval: 100,
+      });
+      const pid = f.pid(key);
+      leaveRoom();
+      pi.ui.confirm.mockResolvedValueOnce(false);
+      await pi.say(`/obj close ${key}`);
+      expect(
+        String((pi.ui.confirm.mock.calls as unknown[][]).at(-1)?.[1]),
+      ).toMatch(/^This stops its build \(P1\/2.*\)\. .*\/obj loop goes on/);
+      expect(alive(pid)).toBe(true);
+      pi.ui.confirm.mockResolvedValueOnce(true);
+      await pi.say(`/obj close ${key}`);
+      expect(alive(pid)).toBe(false);
+      expect(pi.said().at(-1)).toBe(
+        "The session of Build two files is stopped",
+      );
+      expect(f.journal(key).at(-1)).toBe("executor-stopped");
+      await pi.say(`/obj close ${key}`);
+      expect(pi.said().at(-1)).toBe("No session of Build two files runs");
+      // The verbs that need an objective say where they work; status names one.
+      await pi.say("/obj status build-two-files");
+      expect(pi.said().at(-1)).toContain("Build two files");
+      await pi.say("/obj plan");
+      expect(pi.said().at(-1)).toContain("Go into one with /obj open");
+      const other = f.hub().open(key);
+      await other.ready;
+      await pi.say(`/obj open ${key}`);
+      expect(pi.said().at(-1)).toContain(`pid ${f.pid(key)}`);
+      expect(currentRoom()).toBeUndefined();
+      await other.stop();
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 60_000);
+
+  it("asks about each build and turn that closing would stop, by which one it is, whether or not its lock beats", async () => {
+    const pi = await hub(ENTRY);
+    const lock = executorLock(f.repo, a);
+    let build = acquireOwnership(lock);
+    // Its process lives and is only slow.
+    f.expire(lock);
+    const messages = () =>
+      (pi.ui.confirm.mock.calls as unknown[][]).map(([, text]) => String(text));
+    try {
+      await pi.say(`/obj open ${a}`);
+      const session = objectiveHost().get(f.repo, a) as ObjectiveSession;
+      await session.ready;
+      leaveRoom();
+      pi.ui.confirm
+        .mockImplementationOnce(async () => {
+          build.release();
+          build = acquireOwnership(lock);
+          return true;
+        })
+        .mockResolvedValueOnce(false);
+      await pi.say(`/obj close ${a}`);
+      expect(messages()).toHaveLength(2);
+      for (const message of messages())
+        expect(message).toContain("This stops its build");
+      expect(session.over).toBe(false);
+      expect(building(objectiveHost())).toEqual([
+        { build: build.token, title: "Stream the export" },
+      ]);
+      // So for one command after another of the same name.
+      build.release();
+      const sleep = () => {
+        const command = session.control("bash", { command: "sleep 300" });
+        command.catch(() => {});
+        return command;
+      };
+      const first = sleep();
+      pi.ui.confirm
+        .mockImplementationOnce(async () => {
+          await session.control("abort_bash");
+          await first;
+          void sleep();
+          return true;
+        })
+        .mockResolvedValueOnce(true);
+      await pi.say(`/obj close ${a}`);
+      expect(messages()).toHaveLength(4);
+      expect(messages().at(-1)).toContain("This stops !sleep 300.");
+      expect(session.over).toBe(true);
+    } finally {
+      build.release();
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 40_000);
+
+  it("ends a command quietly that a reload overtook, and the other sessions go on", async () => {
+    const c = await f.objective("Go on");
+    const pi = await hub(ENTRY);
+    const lost: unknown[] = [];
+    const lose = (error: unknown) => lost.push(error);
+    process.on("unhandledRejection", lose);
+    const give = (line: string) =>
+      dispatch(
+        "obj",
+        line,
+        targetOf(undefined, () => {}),
+      );
+    const hook = path.join(f.bare.commonDir, "hooks", "post-checkout");
+    const gate = path.join(f.bare.root, "gate");
+    try {
+      for (const key of [a, c]) await pi.say(`/obj open ${key}`);
+      leaveRoom();
+      const [closed, other] = [a, c].map(
+        (key) => objectiveHost().get(f.repo, key) as ObjectiveSession,
+      );
+      await Promise.all([closed.ready, other.ready]);
+      const pid = f.pid(a);
+      // It takes its time to end.
+      process.kill(pid, "SIGSTOP");
+      give(`/obj close ${a}`);
+      await vi.waitFor(() => expect(closed.over).toBe(true));
+      await pi.runtime.session.reload();
+      expect(alive(pid)).toBe(true);
+      process.kill(pid, "SIGCONT");
+      await closed.ended;
+      // The worktree of a new one is still being added.
+      const before = objectiveKeys(f.repo);
+      fs.mkdirSync(path.dirname(hook), { recursive: true });
+      fs.writeFileSync(
+        hook,
+        `#!/bin/sh\ntouch '${gate}.at'\nuntil test -e '${gate}'; do sleep 0.02; done\n`,
+        { mode: 0o755 },
+      );
+      give("/obj new Survive a reload");
+      await vi.waitFor(() => expect(fs.existsSync(`${gate}.at`)).toBe(true));
+      await pi.runtime.session.reload();
+      fs.writeFileSync(gate, "");
+      const added = await vi.waitFor(() => {
+        const [key] = objectiveKeys(f.repo).filter((k) => !before.includes(k));
+        expect(key).toBeDefined();
+        return key;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(lost).toEqual([]);
+      expect(pi.errors).toEqual([]);
+      // What was made stays, and nothing was begun on it for a session gone.
+      expect(currentRoom()).toBeUndefined();
+      expect(fs.existsSync(sessionLock(f.repo, added))).toBe(false);
+      expect(other.up).toBe(true);
+      // The hub that took over works on.
+      give(`/obj close ${c}`);
+      await vi.waitFor(
+        () => expect(pi.said().at(-1)).toBe("The session of Go on is stopped"),
+        10_000,
+      );
+    } finally {
+      process.off("unhandledRejection", lose);
+      fs.writeFileSync(gate, "");
+      fs.rmSync(hook, { force: true });
+      leaveRoom();
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }

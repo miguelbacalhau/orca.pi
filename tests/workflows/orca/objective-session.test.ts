@@ -9,7 +9,6 @@ import {
   findObjective,
   mergedIntoTrunk,
   objectiveAtPath,
-  objectiveChoices,
   objectiveDigest,
   objectiveWorktree,
   parseNew,
@@ -23,7 +22,6 @@ import {
   loadRecords,
   objectiveDir,
   provisioningOutcome,
-  saveDecision,
   saveProposal,
   settleFinalAcceptance,
   updateObjective,
@@ -288,58 +286,6 @@ describe("finding objectives", () => {
     });
     expect(objectiveAtPath(f.repo, first.worktree)).toBeUndefined();
     expect(findObjective(f.repo, "same-idea")?.key).toBe(first.key);
-  });
-  it("lists every objective not archived, by state, the loaded one marked", async () => {
-    const f = await setup();
-    const discussing = await createObjectiveWorktree(exec, f.repo, {
-      idea: "Discussing one",
-      base: "main",
-      cwd: f.bare.main,
-    });
-    const planned = await createObjectiveWorktree(exec, f.repo, {
-      idea: "Planned one",
-      base: "main",
-      cwd: f.bare.main,
-    });
-    const archived = await createObjectiveWorktree(exec, f.repo, {
-      idea: "Archived one",
-      base: "main",
-      cwd: f.bare.main,
-    });
-    archiveObjective(f.repo, archived.key, {
-      outcome: "set-aside",
-      at: new Date().toISOString(),
-    });
-    updateObjective(f.repo, planned.key, {
-      requirements: [
-        { id: "R1", text: "a" },
-        { id: "R2", text: "b" },
-      ],
-      constraints: [{ id: "C1", text: "c" }],
-    });
-    saveDecision(f.repo, planned.key, {
-      id: undefined,
-      question: "Line endings?",
-      state: "decided",
-      source: "discussion",
-      options: [],
-      decision: "LF",
-    });
-    saveProposal(f.repo, planned.key, draft());
-    installPlan(f.repo, planned.key, 1);
-    const choices = await objectiveChoices(exec, f.repo, discussing.key);
-    expect(choices).toEqual([
-      {
-        value: discussing.key,
-        label: "● Discussing one",
-        description: "discussing · feature/discussing-one",
-      },
-      {
-        value: planned.key,
-        label: "Planned one",
-        description: "ready · feature/planned-one",
-      },
-    ]);
   });
 });
 

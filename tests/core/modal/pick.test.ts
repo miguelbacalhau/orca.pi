@@ -27,6 +27,7 @@ import {
   pickPending,
   questionsEnded,
   runCommand,
+  tell,
   withdrawQuestions,
 } from "../../../src/core/modal/pick.ts";
 import { registerMode } from "../../../src/core/modal/registry.ts";
@@ -541,6 +542,14 @@ describe("a question over RPC", () => {
     endQuestions(c.ctx);
     await expect(run).resolves.toBeUndefined();
     expect(said).toHaveBeenCalledExactlyOnceWith("Asking");
+    // So does one that outlived its session, whatever it asked.
+    const gone = {
+      get ui(): never {
+        throw new Error("This extension ctx is stale");
+      },
+    } as unknown as ExtensionContext;
+    await expect(runCommand(gone, fail)).resolves.toBeUndefined();
+    expect(() => tell(gone, "Nobody reads it", "error")).not.toThrow();
     // One that asked nothing failed on its own.
     const other = { ...c.ctx } as ExtensionContext;
     await expect(runCommand(other, fail)).rejects.toThrow("stale");

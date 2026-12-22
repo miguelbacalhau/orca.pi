@@ -17,6 +17,7 @@ import { openMenu, setSettings } from "../../core/menu/api.ts";
 import {
   confirm,
   EXIT_KEY,
+  inRoom,
   leaveRoom,
   movable,
   now,
@@ -55,6 +56,7 @@ import {
 import { canonicalModel, stages } from "./contracts.ts";
 import {
   askStopMode,
+  buildOf,
   type LoopExecutor,
   notRunning,
   parseLoop,
@@ -84,21 +86,22 @@ import {
   type ObjectiveOwner,
   ObjectiveUnavailable,
   ownedElsewhere,
+  runningBuild,
 } from "./objective-owner.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
   createObjectiveWorktree,
   findObjective,
-  objectiveChoices,
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
 import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
-import { liveDigest } from "./objective-view.ts";
+import { liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
 import type { StageRunner } from "./stage-runner.ts";
+import { buildLabel, standingText } from "./status.ts";
 import type { Repository } from "./store.ts";
 
 /** What the verbs need from the wiring function's locals. */
@@ -157,7 +160,7 @@ export interface OrcaCommandDeps {
   session(
     repo: Repository,
     key: string,
-  ): Pick<ObjectiveSession, "stop"> | undefined;
+  ): Pick<ObjectiveSession, "stop" | "work"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
@@ -601,6 +604,12 @@ export function createObjCommand(
     from: ReturnType<typeof now>,
   ): Promise<void> => {
     const objective = loadObjective(repo, key);
+    // It would only fail there, in a conversation this Pi cannot open.
+    const owned = session(repo, key) ? undefined : ownedElsewhere(repo, key);
+    if (owned !== undefined) {
+      ctx.ui.notify(owned, "warning");
+      return;
+    }
     const why = await goIn(ctx, repo, objective, from, {
       told: `You went on meanwhile, so ${objective.title} was not opened`,
       prepare: async () => {
@@ -623,11 +632,12 @@ export function createObjCommand(
       const repo = await getRepo(ctx);
       let key = rest[0] ?? hosted();
       if (key === undefined) {
-        const choices = await objectiveChoices(
-          pi,
-          repo,
-          visits()?.current ?? loadedObjective(repo),
-        );
+        const { objectives } = await objectiveListing(pi, repo);
+        const choices = objectives.map((o) => ({
+          value: o.key,
+          label: `${o.current ? "◆ " : ""}${o.title}`,
+          description: `${standingText(o.standing)} · ${o.state}`,
+        }));
         if (!choices.length) {
           ctx.ui.notify(
             "No objectives. Use /obj new <idea> to start one.",
@@ -696,6 +706,97 @@ export function createObjCommand(
     },
   };
   /**
+   * What ending the session of objective `key` stops, in a few words each,
+   * by what it is: the next build or turn is another one.
+   */
+  const stops = (
+    repo: Repository,
+    key: string,
+    session: Pick<ObjectiveSession, "work">,
+  ): Map<unknown, string> => {
+    const ends = new Map<unknown, string>();
+    const build = runningBuild(repo, key);
+    if (build !== undefined) {
+      const shown = buildOf(repo, key);
+      ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
+    }
+    for (const { id, state } of loadSpikes(repo, key))
+      if (state === "running") ends.set(id, `spike ${id}`);
+    for (const work of session.work) ends.set(work, work.what);
+    return ends;
+  };
+
+  /**
+   * `/obj close`: ends the session this Pi hosts for an objective, and asks
+   * first when something stops with it.
+   */
+  const close: Verb<ObjContext> = {
+    usage: "[slug]",
+    description:
+      "stop the background session of an objective (inside one: of this one); its conversation and its records stay",
+    // Stopping is always possible, and changes no record by itself.
+    changes: false,
+    run: async (rest, ctx) => {
+      if (rest.length > 1) throw new UsageError("takes at most a slug");
+      if (hosted() !== undefined) {
+        ctx.ui.notify(HOSTED_REFUSAL, "warning");
+        return;
+      }
+      const repo = await getRepo(ctx);
+      if (rest[0] === undefined) {
+        ctx.ui.notify(
+          "Name the objective whose session to stop: /obj close <slug>. The o view lists them.",
+          "info",
+        );
+        return;
+      }
+      const objective = named(ctx, repo, rest[0]);
+      if (!objective) return;
+      const { key, title } = objective;
+      const running = session(repo, key);
+      if (!running) {
+        ctx.ui.notify(
+          key === loadedObjective(repo)
+            ? `${title} is this conversation's own: :quit ends it`
+            : (ownedElsewhere(repo, key) ?? `No session of ${title} runs`),
+          "info",
+        );
+        return;
+      }
+      /** `agreed` is what a Yes was given for: nothing that began since. */
+      const end = async (agreed: ReadonlyMap<unknown, string>) => {
+        const ends = stops(repo, key, running);
+        if ([...ends.keys()].every((what) => agreed.has(what))) {
+          await running.stop();
+          // Inside it, the conversation says that it ended.
+          if (visits()?.current !== key)
+            ctx.ui.notify(`The session of ${title} is stopped`, "info");
+          return;
+        }
+        requireUI(ctx);
+        const build = runningBuild(repo, key);
+        if (
+          !(await confirm(
+            ctx,
+            `Stop the session of ${title}?`,
+            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : ", and /obj loop goes on with the build"}.`,
+            { objective: key },
+          ))
+        )
+          return;
+        if (session(repo, key) !== running) {
+          ctx.ui.notify(`That session of ${title} has ended already`, "info");
+          return;
+        }
+        // What is asked or said next comes of this answer: it goes where the
+        // user gave it, wherever they were in between.
+        await inRoom(() => end(ends));
+      };
+      await end(new Map());
+    },
+  };
+
+  /**
    * `/obj spike stop <S<n>>`: ends one spike this session runs, through the
    * runner's own stop, so it is recorded as abandoned and its worktree goes
    * as any ended spike's does. The conversation, which waits for its
@@ -741,14 +842,19 @@ export function createObjCommand(
       `Spike ${id} stopped`,
     );
   };
-  const status = noArgs<ObjContext>({
-    usage: "",
+  const status: Verb<ObjContext> = {
+    usage: "[slug]",
     description:
-      "report the loaded objective's state, phases and open decisions",
+      "report an objective's state, phases and open decisions: this conversation's, or the one named",
     changes: false,
-    run: async (_rest, ctx) => {
+    run: async (rest, ctx) => {
+      if (rest.length > 1) throw new UsageError("takes at most a slug");
       const repo = await getRepo(ctx);
-      const key = loadedObjective(repo);
+      const key =
+        rest[0] === undefined
+          ? loadedObjective(repo)
+          : named(ctx, repo, rest[0])?.key;
+      if (rest[0] !== undefined && key === undefined) return;
       if (key) {
         // What the disk cannot say: a stop asked of, or a ruling
         // awaited by, an executor this session runs.
@@ -757,7 +863,10 @@ export function createObjCommand(
           stopping: loop?.stopping() !== undefined,
           waiting: loop?.waiting() ?? false,
         });
-        const readOnly = ownedElsewhere(repo, key);
+        // One this Pi hosts is not somebody else's.
+        const readOnly = session(repo, key)
+          ? undefined
+          : ownedElsewhere(repo, key);
         ctx.ui.notify(
           readOnly === undefined ? digest : `${digest}\n${readOnly}`,
           "info",
@@ -766,7 +875,7 @@ export function createObjCommand(
       }
       ctx.ui.notify(NO_OBJECTIVE, "info");
     },
-  });
+  };
 
   const command: DefinedCommand<ObjContext> = defineCommand({
     name: "obj",
@@ -778,7 +887,7 @@ export function createObjCommand(
     guard: runChange,
     bare: {
       description:
-        "the loaded objective's status; with none loaded, pick one to go into",
+        "inside an objective, its status; in the hub, pick one to go into",
       run: async (ctx) => {
         const repo = await getRepo(ctx);
         if (loadedObjective(repo)) await status.run([], ctx, "");
@@ -806,7 +915,7 @@ export function createObjCommand(
       draft: noArgs({
         usage: "",
         description:
-          "write up this conversation for your approval: edits to the loaded objective's spec, or with none loaded a new objective",
+          "write up this conversation for your approval: inside an objective as edits to its spec, in the hub as a new objective",
         // The way out of discuss mode with an idea: it writes only what the
         // user has seen and confirmed.
         changes: false,
@@ -823,10 +932,11 @@ export function createObjCommand(
         },
       }),
       open,
+      close,
       interview: {
         usage: "[section]",
         description:
-          "stress-test the loaded objective's spec section by section (or one: outcome, requirements, non-goals, constraints, design, decisions, G<n>), writing each answer as it is given",
+          "stress-test the objective's spec section by section (or one: outcome, requirements, non-goals, constraints, design, decisions, G<n>), writing each answer as it is given",
         changes: true,
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a section");
@@ -864,7 +974,7 @@ export function createObjCommand(
       plan: noArgs({
         usage: "",
         description:
-          "plan the loaded objective: phases, plan review and one revision, then your approval",
+          "plan the objective: phases, plan review and one revision, then your approval",
         changes: true,
         run: async (_rest, ctx) => {
           await ctx.waitForIdle();
@@ -901,7 +1011,7 @@ export function createObjCommand(
       loop: {
         usage: "[--until P<n>] [instructions]",
         description:
-          "build the loaded objective's pending phases in order, one commit each; instructions first add one ad-hoc phase",
+          "build the objective's pending phases in order, one commit each; instructions first add one ad-hoc phase",
         changes: true,
         run: async (rest, ctx) => {
           let parsed: ReturnType<typeof parseLoop>;
@@ -947,7 +1057,7 @@ export function createObjCommand(
       stop: noArgs({
         usage: "",
         description:
-          "stop the loaded objective's loop: now, or after the work in flight",
+          "stop the objective's build: now, or after the work in flight",
         // Stopping a running build is always possible.
         changes: false,
         run: async (_rest, ctx) => {
@@ -1018,7 +1128,7 @@ export function createObjCommand(
       archive: {
         usage: "[slug] | --undo [slug]",
         description:
-          "archive the loaded objective or the one named (landed: remove its worktree and branch; else set it aside), --undo restores one",
+          "archive this objective or the one named (landed: remove its worktree and branch; else set it aside), --undo restores one",
         changes: true,
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);

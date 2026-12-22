@@ -21,7 +21,6 @@ import {
   type ConversationView,
   createConversationView,
 } from "../../core/conversation/api.ts";
-import { holderOf } from "../../core/execution/api.ts";
 import {
   currentRoom,
   EXIT_KEY,
@@ -39,7 +38,7 @@ import {
   type Sent,
   typedSince,
 } from "../../core/modal/api.ts";
-import { chip, errorMessage } from "../../core/notice/api.ts";
+import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { OBJECTIVE } from "./notice.ts";
@@ -50,14 +49,20 @@ import type {
   ObjectiveSession,
   OpenObjective,
 } from "./objective-host.ts";
-import { ownedElsewhere } from "./objective-owner.ts";
+import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
 import {
-  executorLock,
+  journalEvents,
   loadObjective,
   objectiveDir,
 } from "./objective-store.ts";
+import {
+  objectiveStanding,
+  questionTitle,
+  refreshObjectives,
+  standingShown,
+} from "./objective-view.ts";
 import { objectiveRenderers } from "./renderers.ts";
-import { statusRow } from "./status.ts";
+import { type Standing, standingOf, statusRow } from "./status.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -103,7 +108,9 @@ interface Visit {
   /** When the user last answered one here, and after which key. */
   answered: { at: number; key: ReturnType<typeof now> };
   /** Why there is no session yet, or none any more. */
-  standing?: string;
+  why?: string;
+  /** What it does, as it was looked up last. */
+  standing?: { at: number; is: Standing };
   /** The `!` command that runs. */
   shell?: string;
   /** Those of its session, and ours; ours alone until it told. */
@@ -120,8 +127,13 @@ const waiting = (session: ObjectiveSession): OpenQuestion[] =>
 export interface VisitDeps {
   ctx: ExtensionContext;
   host: ObjectiveHost;
-  /** Runs `/obj` with these arguments in the hub, from where the user is. */
-  obj(args: string): Promise<void>;
+  /** Leaves one line in the hub's chat, and in the room the user is in. */
+  notice(text: string, level: NoticeLevel): void;
+  /**
+   * Runs `/obj` with these arguments in the hub, from where the user is, who
+   * is told there when it fails.
+   */
+  obj(args: string): void;
   /** Completes the arguments of `/obj`. */
   completeObj?(prefix: string): Promise<AutocompleteItem[]>;
   /** For tests, how sessions are launched. */
@@ -174,10 +186,13 @@ export class Visits {
     const session = host
       .all()
       .find((s) => objectiveDir(s.repo, s.key) === host.visiting);
-    if (!session) return;
-    const visit = this.visit(session.repo, session.key);
-    this.follow(visit, session);
-    enterRoom(visit.room);
+    if (session) {
+      const visit = this.visit(session.repo, session.key);
+      this.follow(visit, session);
+      enterRoom(visit.room);
+    }
+    // What nobody heard while the hub was reloading.
+    for (const session of host.all()) this.tellNews(session);
   }
 
   /**
@@ -190,6 +205,7 @@ export class Visits {
     key: string,
     options: { prepare?(): Promise<void> } = {},
   ): void {
+    if (this.closed) return;
     const visit = this.visit(repo, key);
     visit.objective = loadObjective(repo, key);
     enterRoom(visit.room);
@@ -207,6 +223,7 @@ export class Visits {
       this.follow(visit, running);
       return;
     }
+    visit.why = undefined;
     visit.standing = undefined;
     this.recovery = undefined;
     try {
@@ -217,6 +234,7 @@ export class Visits {
         host.open({ repo, key: objective.key, hub: ctx.cwd, ...launch }),
       );
     } catch (error) {
+      if (this.closed) return;
       visit.session = undefined;
       this.over(visit, `The session did not start: ${errorMessage(error)}`);
     }
@@ -225,6 +243,7 @@ export class Visits {
   /** Follows `session` as the one of `visit`. */
   private follow(visit: Visit, session: ObjectiveSession): void {
     visit.session = session;
+    visit.why = undefined;
     visit.standing = undefined;
     this.settle(visit);
   }
@@ -327,20 +346,48 @@ export class Visits {
       return;
     }
     if (mine) this.settle(mine);
-    if (event.type === "state") this.tellEnd(session, mine);
+    if (visit) visit.standing = undefined;
+    this.tellNews(session);
     this.tellWaiting();
     renderRoom();
+    refreshObjectives(session.repo);
   }
 
-  /** Says in the hub that a session ended which the user is not in. */
-  private tellEnd(session: ObjectiveSession, visit: Visit | undefined): void {
-    const { state } = session;
-    if (!("reason" in state) || (visit && visit === this.here)) return;
-    if (state.reason === "Stopped") return;
-    this.deps.ctx.ui.notify(
-      `The session of ${titleOf(session)} ended: ${state.reason}\n/obj open ${slugOf(session)} opens it again`,
-      "warning",
-    );
+  /**
+   * Says once, in a line, that `session` needs the user, that a build it ran
+   * ended or that it did. Who is in its room, or has its standing on screen,
+   * knows.
+   */
+  private tellNews(session: ObjectiveSession): void {
+    const { told, state } = session;
+    const news: [text: string, level: NoticeLevel][] = [];
+    const { title, slug } = named(session);
+    for (const question of waiting(session)) {
+      if (told.questions.has(question.request)) continue;
+      told.questions.add(question.request);
+      news.push([`needs you: ${questionTitle(question)}`, "warning"]);
+    }
+    const ended = buildEnd(session);
+    if (ended) {
+      told.build = ended.at;
+      if (ended.news) news.push(ended.news);
+    }
+    if ("reason" in state && !told.end) {
+      told.end = true;
+      if (!session.stopped)
+        news.push([
+          state.name === "failed"
+            ? `its session did not start: ${state.reason}`
+            : `its session ended: ${state.reason}`,
+          "error",
+        ]);
+    }
+    if (session === this.here?.session || standingShown(session.key)) return;
+    for (const [text, level] of news)
+      this.deps.notice(
+        `${title} · ${text.replace(/\s+/g, " ").trim()} · /obj open ${slug}`,
+        level,
+      );
   }
 
   /** Brings `visit` up to where its session is. */
@@ -356,8 +403,8 @@ export class Visits {
       });
       void this.readCommands(visit, session);
     }
-    if (state.name === "ready" && state.warning && !visit.standing)
-      visit.standing = state.warning;
+    if (state.name === "ready" && state.warning && !visit.why)
+      visit.why = state.warning;
     if ("reason" in state)
       this.over(
         visit,
@@ -367,12 +414,17 @@ export class Visits {
   }
 
   private over(visit: Visit, why: string): void {
-    if (visit.standing === why) return;
-    visit.standing = why;
+    if (visit.why === why) return;
+    visit.why = why;
+    visit.standing = undefined;
     visit.shell = undefined;
     visit.attached = undefined;
     visit.conversation.end();
-    visit.conversation.say("error", why, true);
+    visit.conversation.say(
+      visit.session?.stopped ? "info" : "error",
+      why,
+      true,
+    );
     this.ask(visit);
     renderRoom();
   }
@@ -380,8 +432,9 @@ export class Visits {
   /** What the footer says in the room: of its session, and who else waits. */
   private statuses({ session }: Visit): ReadonlyMap<string, string> {
     return new Map([
-      ...(session && !session.over ? session.statuses : []),
+      // Who waits comes first: a narrow footer cuts the end.
       ...(this.others === undefined ? [] : [[WAITING, this.others] as const]),
+      ...(session && !session.over ? session.statuses : []),
     ]);
   }
 
@@ -555,14 +608,12 @@ export class Visits {
       const [verb, ...rest] = words(args);
       // Those choose or make an objective, or end this session: the hub does
       // them, called with what was read here.
-      if (verb === "open" || verb === "new" || verb === "archive") {
-        this.deps
-          .obj(
-            verb === "archive" && rest.length === 0 ? `${verb} ${slug}` : args,
-          )
-          .catch((error) =>
-            visit.conversation.say("error", errorMessage(error)),
-          );
+      if (["open", "new", "close", "archive"].includes(verb ?? "")) {
+        this.deps.obj(
+          (verb === "archive" || verb === "close") && rest.length === 0
+            ? `${verb} ${slug}`
+            : args,
+        );
         return undefined;
       }
     }
@@ -750,21 +801,10 @@ export class Visits {
 
   /** Which objective it is, how it stands, and the way out. */
   private title(visit: Visit, width: number, theme: Theme): string {
-    const { objective, session, conversation } = visit;
+    const { objective } = visit;
     const dim = (text: string) => theme.fg("dim", text);
-    const state =
-      session && waiting(session).length > 0
-        ? theme.fg("warning", "! needs you")
-        : visit.shell !== undefined ||
-            (usable(session) && conversation.activity)
-          ? theme.fg("accent", "running")
-          : usable(session)
-            ? theme.fg("muted", "waits for you")
-            : !session || session.over
-              ? visit.standing === undefined
-                ? theme.fg("accent", "starting")
-                : theme.fg("error", "ended")
-              : theme.fg("accent", "starting");
+    const { rank, symbol, word, color } = this.standing(visit);
+    const state = theme.fg(color, rank === 0 ? `${symbol} ${word}` : word);
     const out = [
       ...(hubWaits() ? [theme.fg("warning", "! the hub needs you")] : []),
       `${theme.fg("accent", EXIT_KEY)} ${dim("back to the hub")}`,
@@ -781,16 +821,40 @@ export class Visits {
     return `${left}${" ".repeat(gap)}${out}`;
   }
 
+  /**
+   * What the objective does, looked up again when its session tells something
+   * and once a second: this is asked for every frame.
+   */
+  private standing(visit: Visit): Standing {
+    const { repo, objective, session, why } = visit;
+    const known = visit.standing;
+    if (known && Date.now() - known.at < 1000) return known.is;
+    const is = session
+      ? objectiveStanding(repo, objective.key, session)
+      : // It is about to be launched, or could not be.
+        standingOf({
+          session: {
+            ...{ over: false, up: false, busy: false },
+            state:
+              why === undefined
+                ? { name: "launching" }
+                : { name: "failed", reason: why },
+          },
+        });
+    visit.standing = { at: Date.now(), is };
+    return is;
+  }
+
   /** Between the conversation and the input: what holds the session up. */
   private below(visit: Visit, theme: Theme): string[] {
-    const { session, objective, standing } = visit;
+    const { session, objective, why } = visit;
     if (visit.shell !== undefined)
       return [
         `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· esc stops it")}`,
       ];
     if (session && !session.over) {
       if (session.state.name === "ready")
-        return standing === undefined ? [] : [theme.fg("warning", standing)];
+        return why === undefined ? [] : [theme.fg("warning", why)];
       return [
         theme.fg(
           "muted",
@@ -800,8 +864,7 @@ export class Visits {
         ),
       ];
     }
-    if (standing === undefined)
-      return [theme.fg("muted", "Starting the session…")];
+    if (why === undefined) return [theme.fg("muted", "Starting the session…")];
     const recovering = this.recovering(visit);
     return [
       ...(recovering === undefined ? [] : [theme.fg("warning", recovering)]),
@@ -853,12 +916,51 @@ function readCommand(text: string): { name?: string; args: string } {
     : { name: text.slice(1, space), args: text.slice(space + 1).trim() };
 }
 
-/** The objectives whose build quitting would stop, by title. */
-export const building = (host: ObjectiveHost): string[] =>
-  host
-    .all()
-    .filter((s) => !s.over && holderOf(executorLock(s.repo, s.key)))
-    .map(titleOf);
+/** How the last build that `session` ran ended, unless that was told. */
+function buildEnd({
+  repo,
+  key,
+  owned: { from, to },
+  told,
+}: ObjectiveSession): { at: string; news?: [string, NoticeLevel] } | undefined {
+  if (from === undefined) return undefined;
+  try {
+    const end = journalEvents(repo, key).findLast(
+      ({ type, at }) =>
+        type === "executor-stopped" &&
+        at >= from &&
+        at > told.build &&
+        (to === undefined || at <= to),
+    );
+    if (!end) return undefined;
+    const { reason, cause } = end.data as { reason: string; cause?: string };
+    const how: Record<string, [string, NoticeLevel]> = {
+      completed: ["finished", "success"],
+      until: ["finished", "success"],
+      blocked: ["is blocked", "warning"],
+      unverified: ["ended unverified", "warning"],
+      failed: ["failed", "error"],
+    };
+    // Who cancelled it knows.
+    if (cause === "cancelled") return { at: end.at };
+    const [word, level] = how[cause ?? ""] ?? ["stopped", "warning"];
+    return { at: end.at, news: [`its build ${word}: ${reason}`, level] };
+  } catch {
+    // Its records do not read: the list says so.
+    return undefined;
+  }
+}
+
+/** The builds that ending the sessions of `host` would stop: which, and the title. */
+export const building = (
+  host: ObjectiveHost,
+): { build: string; title: string }[] =>
+  host.all().flatMap((session) => {
+    const build = session.over
+      ? undefined
+      : runningBuild(session.repo, session.key);
+    return build === undefined ? [] : [{ build, title: titleOf(session) }];
+  });
 
 function named(session: ObjectiveSession): { title: string; slug: string } {
   try {

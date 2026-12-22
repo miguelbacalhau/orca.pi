@@ -16,6 +16,7 @@ import {
   paint,
   themeColor,
 } from "../theme/api.ts";
+import { tell } from "./pick.ts";
 import { quit } from "./quit.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
 import { currentRoom, EXIT_KEY, giveBack, leaveRoom } from "./room.ts";
@@ -36,7 +37,7 @@ function isPrintable(data: string): boolean {
 
 /** Report either failure path of a fire-and-forget dispatch as a notification. */
 function reportFailure(mode: ModeContext, error: unknown): void {
-  mode.ctx.ui.notify(errorMessage(error), "error");
+  tell(mode.ctx, errorMessage(error), "error");
 }
 
 /** Whether `typed` is pi's bash line rather than a command line. */
@@ -153,7 +154,7 @@ function executeLine(buffer: string, mode: ModeContext): void {
   }
 
   const unknown = () => {
-    mode.ctx.ui.notify(`unknown command: ${name}`, "error");
+    tell(mode.ctx, `unknown command: ${name}`, "error");
   };
   const provider = mode.autocomplete;
   if (provider === undefined) {

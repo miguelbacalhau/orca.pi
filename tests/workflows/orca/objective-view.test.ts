@@ -9,6 +9,10 @@ import {
 import { openMainRecording } from "../../../src/core/subagents/api.ts";
 import { loopDir } from "../../../src/workflows/orca/loop.ts";
 import {
+  runningBuild,
+  sessionLock,
+} from "../../../src/workflows/orca/objective-owner.ts";
+import {
   archiveObjective,
   createObjective,
   executorLock,
@@ -21,15 +25,16 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
+  followObjectives,
   liveDigest,
   objectiveListing,
-  objectiveSignal,
   objectiveSignature,
+  objectiveStanding,
   objectiveView,
-  phaseActivity,
   phaseRowMark,
   refreshObjectives,
   resetObjectives,
+  standingShown,
 } from "../../../src/workflows/orca/objective-view.ts";
 import {
   attemptSessions,
@@ -130,32 +135,6 @@ const tokens = (input: number) => ({
   output: 1,
   cacheRead: 0,
   cacheWrite: 0,
-});
-const stage = (key: string, name: string) => ({
-  type: "stage",
-  data: { key, stage: name, cwd: "/w" },
-});
-
-describe("phase activity", () => {
-  it("takes the phase's last stage and its highest review round, counted from 1", () => {
-    const history = [
-      stage("P1/plan", "plan"),
-      stage("P1/implement", "implement"),
-      stage("P2/implement", "implement"),
-      stage("P1/review/round-0", "review"),
-      stage("P1/repair/round-1", "repair"),
-      stage("P1/review/round-1", "review"),
-      { type: "review", data: { key: "P1" } },
-      stage("P10/implement", "implement"),
-    ];
-    expect(phaseActivity(history, "P1")).toEqual({ stage: "review", round: 2 });
-    expect(phaseActivity(history, "P2")).toEqual({ stage: "implement" });
-    expect(phaseActivity(history, "P3")).toEqual({});
-    // A run's conflict repair belongs to its phase.
-    expect(
-      phaseActivity([stage("P2-conflict-1/repair", "repair")], "P2"),
-    ).toEqual({ stage: "repair" });
-  });
 });
 
 describe("phase row marks", () => {
@@ -369,44 +348,66 @@ describe("objective view", () => {
 });
 
 describe("objective listing", () => {
-  it("groups the objectives by state, attention first, and counts the archived", async () => {
+  it("puts what runs before the rest, then by state, and counts the archived and the unreadable", async () => {
     const repo = repository();
     const ready = objective(repo, "ready-one");
     const discussing = objective(repo, "discussing-one", false);
+    const building = objective(repo, "building-one");
     const archived = objective(repo, "archived-one", false);
     archiveObjective(repo, archived, {
       outcome: "set-aside",
       at: new Date().toISOString(),
     });
-    expect(await objectiveListing(exec, repo, ready)).toEqual({
-      groups: [
-        {
-          state: "discussing",
-          objectives: [
-            {
-              key: discussing,
-              title: "discussing-one",
-              branch: "feature/discussing-one",
-              progress: "no plan",
-              loaded: false,
-            },
-          ],
-        },
-        {
-          state: "ready",
-          objectives: [
-            {
-              key: ready,
-              title: "ready-one",
-              branch: "feature/ready-one",
-              progress: "0/2 phases done",
-              loaded: true,
-            },
-          ],
-        },
-      ],
-      archived: 1,
-    });
+    const broken = objective(repo, "broken-one");
+    fs.writeFileSync(path.join(objectiveDir(repo, broken), "plan.json"), "{");
+    const session = acquireOwnership(sessionLock(repo, building));
+    const executor = acquireOwnership(executorLock(repo, building));
+    try {
+      const listed = await objectiveListing(exec, repo);
+      expect(
+        listed.objectives.map(({ key, state, progress, standing }) => [
+          key,
+          state,
+          progress,
+          standing.word,
+        ]),
+      ).toEqual([
+        [building, "ready", "0/2", "building final acceptance"],
+        [discussing, "discussing", undefined, "not running"],
+        [ready, "ready", "0/2", "not running"],
+      ]);
+      expect([listed.archived, listed.unreadable]).toEqual([1, 1]);
+      expect(listed.objectives[0]?.standing.detail).toContain(
+        `pid ${process.pid}`,
+      );
+      // Followed, it reads again what moved, and that alone.
+      updatePhase(repo, building, "P1", {
+        state: "active",
+        executor: { kind: "loop" },
+      });
+      event(path.join(loopDir(repo, building), "P1", "1"), "stage", {
+        key: "P1/plan",
+        stage: "plan",
+        cwd: "/w",
+      });
+      const again = await objectiveListing(exec, repo, { moved: true });
+      expect(again.objectives[0]).toMatchObject({
+        state: "active",
+        standing: { word: "building P1/2 plan" },
+      });
+      // Its process lives, so it is still built, whatever its lock says.
+      const old = new Date(Date.now() - 60_000);
+      const lock = executorLock(repo, building);
+      fs.utimesSync(path.join(lock, "owner.json"), old, old);
+      expect(objectiveStanding(repo, building).word).toBe(
+        "building P1/2 plan, does not answer",
+      );
+      expect(runningBuild(repo, building)).toBe(executor.token);
+    } finally {
+      executor.release();
+      session.release();
+    }
+    expect(objectiveStanding(repo, building).word).toBe("not running");
   });
 });
 
@@ -416,17 +417,23 @@ describe("objective signal", () => {
     const key = objective(repo);
     resetObjectives();
     const seen: string[] = [];
-    const stop = objectiveSignal.subscribe((value) => seen.push(value));
+    refreshObjectives(repo);
+    let detail: string | undefined = key;
+    const stop = followObjectives(
+      () => seen.push("moved"),
+      () => ({ standing: [key], ...(detail ? { detail } : {}) }),
+    );
+    expect([standingShown(key), standingShown("other")]).toEqual([true, false]);
     try {
-      refreshObjectives(repo, key);
-      refreshObjectives(repo, key);
+      refreshObjectives(repo);
+      refreshObjectives(repo);
       expect(seen).toHaveLength(1);
-      const before = objectiveSignature(repo, key);
+      const before = objectiveSignature(repo, [key]);
       updatePhase(repo, key, "P1", {
         state: "active",
         executor: { kind: "loop" },
       });
-      const active = objectiveSignature(repo, key);
+      const active = objectiveSignature(repo, [key]);
       expect(active).not.toBe(before);
       // The active phase's attempt journal is watched too.
       event(path.join(loopDir(repo, key), "P1", "1"), "stage", {
@@ -434,49 +441,55 @@ describe("objective signal", () => {
         stage: "plan",
         cwd: "/w",
       });
-      expect(objectiveSignature(repo, key)).not.toBe(active);
-      refreshObjectives(repo, key);
+      expect(objectiveSignature(repo, [key])).not.toBe(active);
+      refreshObjectives(repo);
       expect(seen).toHaveLength(2);
       // So are the references its workflow journals hold, and the
       // recordings they name under the log root: each append to one that
       // has not ended, which moves no journal.
       const logs = logsOf(repo);
       const attempt = path.join(loopDir(repo, key), "P1", "1");
-      const idle = objectiveSignature(repo, key, logs);
+      const idle = objectiveSignature(repo, [key], logs);
       const journalFile = workflowJournal(attempt, []);
       const child = recording(repo);
       // Recorded but not yet referred to: nothing the surfaces show.
-      const unreferenced = objectiveSignature(repo, key, logs);
+      const unreferenced = objectiveSignature(repo, [key], logs);
       refer(journalFile, child.id);
-      const started = objectiveSignature(repo, key, logs);
+      const started = objectiveSignature(repo, [key], logs);
       expect(started).not.toBe(unreferenced);
       expect(started).not.toBe(idle);
       child.write({ type: "notice", level: "stderr", lines: ["working"] });
-      const grown = objectiveSignature(repo, key, logs);
+      const grown = objectiveSignature(repo, [key], logs);
       expect(grown).not.toBe(started);
       child.end({ status: "completed", exitCode: 0 });
-      const ended = objectiveSignature(repo, key, logs);
+      const ended = objectiveSignature(repo, [key], logs);
       expect(ended).not.toBe(grown);
-      expect(objectiveSignature(repo, key, logs)).toBe(ended);
+      expect(objectiveSignature(repo, [key], logs)).toBe(ended);
       // A discussion agent's recording is watched through the objective's journal.
       const research = recording(repo, "research");
       objectiveSpawns(repo, key, "research").onSpawn(
         { id: research.id, sessionFile: research.file } as never,
         { name: "research", description: "", systemPrompt: "" },
       );
-      const researching = objectiveSignature(repo, key, logs);
+      const researching = objectiveSignature(repo, [key], logs);
       expect(researching).not.toBe(ended);
       research.write({ type: "notice", level: "stderr", lines: ["reading"] });
-      expect(objectiveSignature(repo, key, logs)).not.toBe(researching);
+      expect(objectiveSignature(repo, [key], logs)).not.toBe(researching);
       research.end({ status: "completed", exitCode: 0 });
       // The log root moved (`/worktree init`): the surfaces read again.
-      expect(objectiveSignature(repo, key, `${logs}-moved`)).not.toBe(
-        objectiveSignature(repo, key, logs),
+      expect(objectiveSignature(repo, [key], `${logs}-moved`)).not.toBe(
+        objectiveSignature(repo, [key], logs),
       );
-      // Without a loaded objective, every objective's records count.
-      expect(objectiveSignature(repo)).not.toBe(objectiveSignature(repo, key));
+      // Another one's records count, whichever is in detail.
+      const alone = objectiveSignature(repo, [key], logs);
+      objective(repo, "another");
+      expect(objectiveSignature(repo, [key], logs)).not.toBe(alone);
+      detail = undefined;
+      refreshObjectives(repo);
+      expect(seen).toHaveLength(3);
     } finally {
       stop();
     }
+    expect(standingShown(key)).toBe(false);
   });
 });

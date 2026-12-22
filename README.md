@@ -24,7 +24,7 @@ changes and gets an independent review.
 /obj interview [<section>]        # walk the spec with you, section by section
 /obj plan                         # propose a reviewed phase plan for you to approve
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
-/obj status | stop | archive      # inspect, stop, or retire the loaded objective
+/obj status | stop | archive      # inspect, stop, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
 /discuss [off]                    # talk ideas through with every change refused
 ```
@@ -79,7 +79,8 @@ TypeScript directly.
    the code and starts the discussion. `ctrl+r` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj plan`. Review the proposal and choose **Approve
    and build** to start immediately, or **Save plan** and run `/obj loop` later.
-6. **Watch.** Press `o` for progress, open decisions and agent transcripts.
+6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
+   progress, open decisions and agent transcripts.
 7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
    its report. Merge it yourself, then `/obj archive`.
 
@@ -96,7 +97,7 @@ The extension takes over Pi's editor with four modes:
 - **shell** (`!`, labelled SH), which runs Pi's `!` bash lines and completes `@` file
   references.
 
-From normal mode, `g` opens the git view, `a` the live agents, and `o` the objective view (the
+From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives (the
 obj mode).
 
 When a command asks for a decision, the input switches to pick mode (labelled PICK). The input
@@ -142,7 +143,7 @@ missing.
 `/discuss` (`:discuss`) lets you talk ideas and problems through with nothing changing under
 you. `/discuss off` ends it. The footer says `◆ discussing` for as long as it is on.
 
-- The model can read and search files and, with an objective loaded, read its records and ask you
+- The model can read and search files and, inside an objective, read its records and ask you
   a closed question. Every other tool is refused, whichever extension or MCP server it comes
   from, and hidden from the model. When the mode ends, the tools are as they were before.
 - `!` and `!!` lines are refused, and so is every command here that changes something:
@@ -154,7 +155,7 @@ you. `/discuss off` ends it. The footer says `◆ discussing` for as long as it 
   and names the command. A loop already building goes on, and its questions come to you instead of
   the conversation; running spikes go on too.
 - `/obj draft` keeps what came out of it: it drafts the idea of a new objective, or edits to the
-  loaded one's spec, and writes them only once you approve what it shows.
+  spec of the one you are in, and writes them only once you approve what it shows.
 - It belongs to the Pi session. `/reload`, `/resume`, `/fork` and a worktree switch keep it; a new
   session starts without it. A session that is not saved yet cannot be forked while it is on.
   Resuming right after `/discuss off` restores the earlier tools over a `--tools +name,-name` option.
@@ -230,7 +231,7 @@ When an objective you are not in asks you something, the footer names it:
 `! add-rate-limiting needs you`.
 
 While this session executes an Orca loop, the footer also shows a short indicator in its
-status color: `⠋ orca P3/6 review`, `! orca needs input`, or
+status color: `⠋ orca P3/6 review`, `! orca needs you`, or
 `■ orca stopping`.
 
 ### Chat lines that say who spoke
@@ -264,13 +265,13 @@ Two commands split the work: **`/orca` is about the repository, `/obj` is about 
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
 - `/obj` creates, drafts, opens, interviews, plans, builds, inspects and archives objectives: `new`,
-  `draft`, `open`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
+  `draft`, `open`, `close`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
 
 - A bare `/orca` prints its verbs.
-- A bare `/obj` prints the loaded objective's status. When no objective is loaded it opens the
+- A bare `/obj` prints the objective's status inside one. In the hub it opens the
   picker; outside the TUI it prints the verbs. `/obj help` prints the verbs.
 - A mistyped verb gets a one-line list of the verbs. Wrong arguments get only that verb's
   usage, as with `/worktree` and `/pr`.
@@ -280,9 +281,9 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 The Pi you start is the hub: a conversation of its own, tied to no objective. Each objective has
 its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
-place of the chat. The first row says which objective it is, whether it runs, waits or needs you,
+place of the chat. The first row says which objective it is, what it does (needs you, building, working, waits for a prompt),
 and the way out: **`ctrl+r`** in any mode, or **`:hub`**. Going out stops nothing and answers
-nothing. `:obj open <slug>` goes straight from one objective to another.
+nothing. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
 
 Inside, the input talks to the objective and to nothing else:
 
@@ -295,16 +296,18 @@ Inside, the input talks to the objective and to nothing else:
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `!command`, `!!command` | a shell in the objective's worktree |
 | `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
-| `/obj open`, `/obj new`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
+| `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
 | `:quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
-| `/orca`, `/worktree`, the `g`, `a` and `o` modes, Pi's other commands and pickers | refused with a line: go out first |
+| `o` | the list of [all objectives](#the-o-view) |
+| `/orca`, `/worktree`, the `g` and `a` modes, Pi's other commands and pickers | refused with a line: go out first |
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
 - The footer says what the objective's session has to say, such as discuss mode, not the hub.
 - A question of the objective you are in comes up in the input, as in any Pi. It
   takes no key until you have paused: what you type meanwhile goes on into the draft. Those
-  of other objectives wait for you, named in the footer. What the hub asks meanwhile waits until
+  of other objectives wait for you, named in the footer. While one is on screen it has the keys:
+  `ctrl+r` leaves it open and goes out, and `o` works from there. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
 - When a session ends or crashes, its conversation stays on screen with the reason, and
   `:obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can
@@ -334,19 +337,23 @@ Inside, the input talks to the objective and to nothing else:
   - A removed design point's id is never given again.
   - When you say go and no decision is open, it plans (below), or builds when an installed
     plan still has phases to build.
-- `/obj draft` writes up the conversation so far. With an objective loaded it drafts edits to the
-  spec and shows each entry added, changed, removed or reordered; with none it drafts the idea of a new
+- `/obj draft` writes up the conversation so far. Inside an objective it drafts edits to the
+  spec and shows each entry added, changed, removed or reordered; in the hub it drafts the idea of a new
   objective. Nothing is written until you confirm, and edits are refused if the objective changed
   since they were drafted. It works in [discuss mode](#discuss-mode).
 - `/obj open [<slug>]` [goes into an objective](#going-in-and-out-of-an-objective). Without a
-  slug it opens a picker.
+  slug it opens a picker. One that another Pi owns is not gone into: the refusal names the owner.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective into that session
     instead. `/new`, `/resume`, `/fork`, `/reload`, or a switch elsewhere unloads it.
   - The session that has an objective loaded owns it, and keeps it while its loop or a spike
     still runs there. A second session can load the same objective to read it: the digest, the
     records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
-    has ended or loaded another, the next change or `/obj open` in the second session takes it.
+    has ended, the next change or `/obj open` in the second session takes it.
   - Opening never authorizes planning or execution.
+- `/obj close [<slug>]` stops the background session of the objective you are in, or of the one you name.
+  When that would stop a build, a spike or a turn at work, it says so and asks first, and again
+  if something else began before you answered. The conversation
+  and the records stay, `/obj open` starts the session again, and `/obj loop` goes on with the build.
 - `/obj interview [<section>]` starts a walk through the spec in the conversation, one
   section at a time, each answer written at once as a spec edit or a decision. A choice
   between known options comes as a pick; open questions come two or three a round at most.
@@ -389,9 +396,9 @@ Inside, the input talks to the objective and to nothing else:
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
   scratch worktree is removed, and the conversation is told its question is still open. Only
   you can stop a spike; the conversation cannot.
-- `/obj status` prints the loaded objective's digest: its state, each phase's live row, open
+- `/obj status [<slug>]` prints the digest of the objective you are in, or of the one you name: its state, each phase's live row, open
   decisions and the executor, without a model turn.
-- `/obj archive [<slug>]` lands or sets aside the loaded objective, the one you are in, or the
+- `/obj archive [<slug>]` lands or sets aside the objective you are in, or the
   one you name, and ends its session, but never a build: stop that first. It first asks a
   Yes/No naming what goes and what is kept.
   - An objective that landed loses its worktree and branch. Landed means every phase is done,
@@ -403,6 +410,9 @@ Inside, the input talks to the objective and to nothing else:
     session's spikes are stopped once you confirm, and what interrupted spikes left behind is removed.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
+
+`new`, `draft`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
+`stop` and `spike` are said to the objective itself: go in first.
 
 ### Repository verbs
 
@@ -642,38 +652,53 @@ stale, you can start final acceptance first. Check the preview again if the bran
 
 ### The `o` view
 
-The obj mode: a screen in place of the chat. With an objective loaded, it shows the objective
-live:
+A screen in place of the chat with every objective of the repository, whoever runs it, archived ones
+counted. `o` opens it from normal mode, in the hub and inside an objective, where it is the way
+straight to another one. `esc` closes it and leaves you where you were, your draft untouched.
 
-- a header: title, state, branch, spend, deliverable, executor
-- one row per phase: `✓ done <sha>`, `● implement · review r2`, `◌ pending`,
-  `✕ blocked on D7`
-- the open decisions
-- the agents of the running (or interrupted) loop
+Each row has the title (`◆` marks the one you are in), what its session does, its
+[state](#objective-states) and how many phases are done:
 
-The view never moves the session. It stays where Pi was opened, the agents run in the
-objective's worktrees, and `/worktree switch` is the way into one. With no objective loaded, the
-view lists the objectives grouped by state, with archived ones counted.
-
-| Key | Action |
+| The row says | Meaning |
 |---|---|
-| `i` | Focus the phases |
-| `j` / `k` | Move the agent cursor |
-| `enter` | Inspect phase evidence and diff, open the selected agent transcript or go into the selected objective |
-| `l` / `a` / `c` | Send `/obj open`, `/obj archive`, `/orca config` |
-| `esc` | Pop back, then leave |
+| `! needs you: <question>` | it asked something and waits for the answer |
+| `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
+| `● working` | the model has the turn, or a command of yours runs, which is named |
+| `● starting`, `■ stopping` | its session comes up or goes down |
+| `○ waits for a prompt` | its session runs and does nothing |
+| `◇ in another Pi: …` | another Pi owns it; the row says which |
+| `○ this conversation` | this Pi was started in its worktree |
+| `✕ ended: …`, `✕ did not start: …` | why its session is gone |
+| `· not running` | it has no session |
 
-The transcript follows the cursor. A running agent streams live, drawn like the chat. One that
-has finished is replayed from its `.jsonl` recording and drawn the same way. Tokens are in the
-agents pane's `↑in ↓out` form.
+The first row inside an objective and the footer use the same words. Those that need you come first,
+then what runs, then the rest by state. While the view is open no row moves: a change shows in its
+place, a new objective comes last, and `r` sorts again. When the objective under the cursor is
+gone, no key acts until you move it.
 
-The footer says what an objective's executor in this session is doing:
+| Key | In the list | In the details of one |
+|---|---|---|
+| `enter` | go into it, starting its session when none runs | the same, or open the phase or agent the cursor is on |
+| `d` | show its details | |
+| `x` | stop its session (`/obj close`) | the same |
+| `a` | archive it (`/obj archive`) | the same |
+| `j` / `k` | move | move over the agents; after `i`, over the phases |
+| `c` / `r` | `/orca config` / read and sort again | the same |
+| `esc` | close the view | drop the cursor, then back to the list |
 
-- `⠋ orca P3/6 review` for a loop
-- `⠋ orca final acceptance`
-- `! orca needs input` while a ruling waits
-- `■ orca stopping` once asked to stop
+The details have the title, state, branch, spend, deliverable and executor, one row per phase
+(`✓ done <sha>`, `● implement · review r2`, `◌ pending`, `✕ blocked on D7`) with its evidence and
+diff, the open decisions, and the agents: those of the latest build and those of the discussion
+(research, planning, spikes). A Pi started in an objective's worktree opens on that objective's.
 
+You can read the transcript of each agent, also of a session in the background or in another Pi. Those are read from their `.jsonl` recordings, about once a second, so a reply
+shows once it is finished and not as it is written. An agent of the Pi you are in streams live. The
+[`a` mode](#live-agents-on-a) has only the latter: it cannot show, hide or dismiss an agent of a
+background session.
+
+A line in the chat, wherever you are, says once when an objective you are not in asks you something,
+when its build finishes, blocks or fails, and when its session ends by itself, with how to go in. Nothing is said of
+what you stopped, of a build another Pi ran, or of an objective whose row or details are on screen.
 
 ### Stopping and recovery
 

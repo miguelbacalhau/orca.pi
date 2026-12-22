@@ -21,6 +21,7 @@ import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { targetOf } from "../../../src/core/modal/room.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
+import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
@@ -280,6 +281,7 @@ describe("Orca commands and conversation tools", () => {
         "new",
         "draft",
         "open",
+        "close",
         "interview",
         "plan",
         "loop",
@@ -293,7 +295,7 @@ describe("Orca commands and conversation tools", () => {
       for (const verb of ["bogus", "init", "doctor", "config"]) {
         await h.obj(verb);
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: new, draft, open, interview, plan, loop, stop, spike, status, archive, help`,
+          `Unknown verb "${verb}". Verbs: new, draft, open, close, interview, plan, loop, stop, spike, status, archive, help`,
           "error",
         );
       }
@@ -322,6 +324,7 @@ describe("Orca commands and conversation tools", () => {
         "new",
         "draft",
         "open",
+        "close",
         "interview",
         "plan",
         "loop",
@@ -448,6 +451,7 @@ describe("Orca commands and conversation tools", () => {
   it("hands :orca and :obj their commands' verb tables, help included, and dispatches through the session", async () => {
     const h = await harness();
     try {
+      await h.start();
       for (const name of ["orca", "obj"])
         expect(modalCommand(name).verbs?.()?.leadingArgument).toBeUndefined();
       expect(modalCommand("orca").verbs?.()?.names).toEqual([
@@ -460,6 +464,7 @@ describe("Orca commands and conversation tools", () => {
         "new",
         "draft",
         "open",
+        "close",
         "interview",
         "plan",
         "loop",
@@ -480,9 +485,12 @@ describe("Orca commands and conversation tools", () => {
         targetOf(undefined, () => {}),
       );
       expect(h.sendUserMessage.mock.calls).toEqual([
-        ["/obj status", { expandPromptTemplates: true }],
         ["/orca doctor", { expandPromptTemplates: true }],
       ]);
+      // That one is called, with the key that gave it.
+      await vi.waitFor(() =>
+        expect(h.ctx.ui.notify).toHaveBeenCalledWith(NO_OBJECTIVE, "info"),
+      );
     } finally {
       await h.stop();
     }

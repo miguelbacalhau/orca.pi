@@ -3,17 +3,19 @@ export { OBJECTIVE } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
 export {
   type ExecutorView,
+  followObjectives,
   type ObjectiveListing,
+  type ObjectiveRow,
   type ObjectiveView,
   objectiveListing,
-  objectiveSignal,
   objectiveView,
   type PhaseRow,
   phaseDetails,
+  type Shown,
 } from "./objective-view.ts";
 export { objectiveRenderers } from "./renderers.ts";
 export { loadedObjective } from "./selection.ts";
 export { recordedAgents } from "./sessions.ts";
-export { phaseName } from "./status.ts";
+export { phaseName, type Standing, standingText } from "./status.ts";
 export type { Repository } from "./store.ts";
-export { repository } from "./store.ts";
+export { NotBareLayout, repository } from "./store.ts";

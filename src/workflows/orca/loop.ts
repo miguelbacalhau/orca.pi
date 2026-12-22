@@ -11,8 +11,14 @@ import {
   type Exec,
   type Ownership,
   OwnershipUnavailable,
+  probeOwnership,
 } from "../../core/execution/api.ts";
-import { input, type PickChoice, pick } from "../../core/modal/api.ts";
+import {
+  input,
+  type PickChoice,
+  pick,
+  pickPending,
+} from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
 import {
@@ -85,6 +91,7 @@ import {
   journalEvents,
   loadBaseline,
   loadDecisions,
+  loadPlan,
   loadRecords,
   loadReport,
   type ObjectiveRecords,
@@ -117,7 +124,7 @@ import {
 import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
 import { attemptSessions, recordedAgents } from "./sessions.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
-import { executorIndicator } from "./status.ts";
+import { type Build, executorIndicator, phaseActivity } from "./status.ts";
 import {
   briefDigest,
   digest,
@@ -881,6 +888,36 @@ export function latestAttempt(
   return last === undefined
     ? undefined
     : path.join(loopDir(repo, key), phase, String(last));
+}
+
+/**
+ * The build that runs on objective `key`, whichever Pi runs it, to be shown:
+ * its phase, the phases of the plan and the stage, read from the records and
+ * nowhere else. For up to 15 seconds after its Pi died it still counts as one;
+ * what must know asks `runningBuild`.
+ */
+export function buildOf(repo: Repository, key: string): Build | undefined {
+  const { verdict, beating } = probeOwnership(executorLock(repo, key));
+  if (verdict !== "held") return undefined;
+  const silent = beating ? {} : { silent: true };
+  let phases: Phase[] = [];
+  try {
+    phases = loadPlan(repo, key)?.phases ?? [];
+    // An archive holds the lock too, for a moment, with nothing to build.
+    if (phases.length === 0) return undefined;
+    const phase = phases.find((p) => p.state === "active")?.id;
+    if (phase === undefined) return { total: phases.length, ...silent };
+    const attempt = latestAttempt(repo, key, phase);
+    return {
+      phase,
+      total: phases.length,
+      ...(attempt ? phaseActivity(events(attempt), phase) : {}),
+      ...silent,
+    };
+  } catch {
+    // What does not read is still being built.
+    return { total: phases.length, ...silent };
+  }
 }
 
 /**
@@ -2700,6 +2737,8 @@ export class LoopExecutor {
     let current: string | undefined;
     let handle: WorkflowHandle<unknown> | undefined;
     let asking = false;
+    // A ruling is asked for only once what it is about was looked at again.
+    const waiting = () => asking && pickPending();
     let frame = 0;
     const started = Date.now();
     const atStart = new Set(records.decisions.map((d) => d.id));
@@ -2710,31 +2749,23 @@ export class LoopExecutor {
         /* observer only */
       }
     };
+    let build: Build = { total: plan.phases.length };
     const indicator = setInterval(() => {
-      let activity: { stage: string; key?: string } | undefined;
-      try {
-        const latest = current ? latestAttempt(repo, key, current) : undefined;
-        if (latest)
-          activity = events(latest).findLast((e) => e.type === "stage")
-            ?.data as typeof activity;
-      } catch {
-        /* observer only */
-      }
+      build = buildOf(repo, key) ?? build;
       const elapsed = Math.floor((Date.now() - started) / 1000);
-      const stage = activity?.stage;
-      const round = activity?.key?.match(/round-(\d+)/)?.[1];
       status(
         `${executorIndicator(
           {
-            kind: "loop",
-            waiting: asking,
-            stopping: stopping !== undefined,
+            ...build,
+            // It answers: it draws this.
+            silent: false,
+            // One about to start is not active on disk yet.
             ...(current ? { phase: current } : {}),
-            total: plan.phases.length,
-            ...(stage ? { stage } : {}),
+            waiting: waiting(),
+            stopping: stopping !== undefined,
           },
           frame++,
-        )}${round ? ` r${Number(round) + 1}` : ""} · ${elapsed}s`,
+        )} · ${elapsed}s`,
       );
     }, 250);
     indicator.unref?.();
@@ -3248,7 +3279,6 @@ export class LoopExecutor {
         level = "error";
       } finally {
         clearInterval(indicator);
-        status(undefined);
         try {
           journal(repo, key, "executor-stopped", {
             executor: LOOP,
@@ -3274,6 +3304,8 @@ export class LoopExecutor {
         } finally {
           lock.release();
           this.active.delete(key);
+          // Last: a hub that hosts this session reads by it how the build ended.
+          status(undefined);
         }
       }
       const outcome = { reason, done, level };
@@ -3315,7 +3347,7 @@ export class LoopExecutor {
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
       stopping: () => stopping,
-      waiting: () => asking,
+      waiting,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
           // A stop shortens what this loop was started to build, never

@@ -586,6 +586,8 @@ class ModalEditor extends CustomEditor {
         const room = currentRoom();
         if (!room || event.type !== "wheel" || !event.wheelDelta)
           return undefined;
+        // A mode's screen covers the conversation.
+        if (this.covering()) return undefined;
         room.scroll(event.wheelDelta);
         this.tui.requestRender();
         return { handled: true };
@@ -836,7 +838,8 @@ class ModalEditor extends CustomEditor {
       }
     };
     const report = (error: unknown) => {
-      this.ctx.ui.notify(errorMessage(error), "error");
+      // Pi refuses the context once a reload replaced the session.
+      this.ui.notify(errorMessage(error), "error");
     };
     let outcome: unknown;
     try {
@@ -942,9 +945,7 @@ class ModalEditor extends CustomEditor {
    * already up is hidden and shown again above a newly shown screen.
    */
   private syncScreen(): void {
-    const wanted =
-      currentRoom() !== undefined ||
-      modeByName(this.modeName)?.renderScreen !== undefined;
+    const wanted = currentRoom() !== undefined || this.covering();
     if (wanted === (this.screenOverlay !== undefined)) {
       return;
     }
@@ -1073,7 +1074,7 @@ class ModalEditor extends CustomEditor {
         if (text) giveBack(room, text);
         this.tui.requestRender();
       },
-      (error) => this.ctx.ui.notify(errorMessage(error), "error"),
+      (error) => this.ui.notify(errorMessage(error), "error"),
     );
   }
 
@@ -1157,13 +1158,21 @@ class ModalEditor extends CustomEditor {
     });
   }
 
+  /** Whether the active mode draws a screen of its own. */
+  private covering(): boolean {
+    return modeByName(this.modeName)?.renderScreen !== undefined;
+  }
+
   /** The keys a room has in every mode, a question on screen included. */
   private handleRoomKey(room: Room, data: string): boolean {
     if (matchesKey(data, EXIT_KEY)) {
       leaveRoom();
       return true;
     }
-    if (this.modeName === "insert" && this.isShowingAutocomplete())
+    if (
+      this.covering() ||
+      (this.modeName === "insert" && this.isShowingAutocomplete())
+    )
       return false;
     const scroll = SCROLL_KEYS.find(([id]) => this.kb.matches(data, id));
     if (scroll) {

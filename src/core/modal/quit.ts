@@ -2,8 +2,13 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { pick } from "./pick.ts";
 import { onRoomChange } from "./room.ts";
 
+/** What quitting would stop: each thing as itself, and all in words. */
+interface Stops {
+  what: unknown[];
+  message: string;
+}
 /** Says what quitting now would stop; undefined when nothing. */
-let stops: (() => string | undefined) | undefined;
+let stops: (() => Stops | undefined) | undefined;
 let asking = false;
 
 /** Has the user asked before Pi quits, while `why` names something. */
@@ -22,32 +27,45 @@ const QUIT = "Quit";
  * the others: a signal, or another extension's `ctx.shutdown()`.
  */
 export function quit(ctx: ExtensionContext, leave: () => void): void {
-  let message: string | undefined;
-  try {
-    message = stops?.();
-  } catch {
-    // What cannot be told must not keep the user from quitting.
-  }
-  if (message === undefined) {
+  if (asking) return;
+  const now = stopped();
+  if (now === undefined) {
     leave();
     return;
   }
-  if (asking) return;
+  ask(ctx, leave, now);
+}
+
+function stopped(): Stops | undefined {
+  try {
+    return stops?.();
+  } catch {
+    // What cannot be told must not keep the user from quitting.
+    return undefined;
+  }
+}
+
+/** Asks about `named`, and again when by the answer something else would stop. */
+function ask(ctx: ExtensionContext, leave: () => void, named: Stops): void {
   asking = true;
   // It was asked where the user was: elsewhere it would wait unseen.
   const moved = new AbortController();
   const unlisten = onRoomChange(() => moved.abort());
   pick(ctx, {
     title: "Quit Pi?",
-    message,
+    message: named.message,
     choices: [{ label: "Stay" }, { label: QUIT }],
     signal: moved.signal,
   })
-    .then((choice) => {
-      if (choice === QUIT) leave();
-    })
     .finally(() => {
       asking = false;
       unlisten();
+    })
+    .then((choice) => {
+      if (choice !== QUIT) return;
+      const now = stopped();
+      if (now?.what.some((one) => !named.what.includes(one)))
+        ask(ctx, leave, now);
+      else leave();
     });
 }

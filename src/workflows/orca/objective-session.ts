@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec, ExecutionScope } from "../../core/execution/api.ts";
 import { holderOf, scopedExec } from "../../core/execution/api.ts";
-import type { PickItem } from "../../core/picker/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
@@ -392,8 +391,8 @@ export function holdCheckout(
   return release;
 }
 
-/** The order the picker groups states in: what wants attention first. */
-const STATE_ORDER: ObjectiveState[] = [
+/** The order objectives are listed in by state: what wants attention first. */
+export const STATE_ORDER: ObjectiveState[] = [
   "active",
   "blocked",
   "planning",
@@ -403,51 +402,3 @@ const STATE_ORDER: ObjectiveState[] = [
   "idle",
   "landed",
 ];
-/** An objective not archived, with its derived state. */
-export interface ListedObjective {
-  objective: Objective;
-  state: ObjectiveState;
-  records: ObjectiveRecords;
-}
-/**
- * Every objective not archived whose records read, with its derived state,
- * grouped by state in the order that wants attention first, newest first
- * within a state.
- */
-export async function listedObjectives(
-  exec: Exec,
-  repo: Repository,
-): Promise<ListedObjective[]> {
-  const rows: ListedObjective[] = [];
-  for (const objective of readable(repo)) {
-    if (objective.archive) continue;
-    try {
-      const records = loadRecords(repo, objective.key);
-      rows.push({
-        objective,
-        records,
-        state: await deriveState(exec, repo, records),
-      });
-    } catch {
-      // Records that do not read are not offered.
-    }
-  }
-  return rows.sort(
-    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state),
-  );
-}
-/**
- * The `/obj open` picker's rows: every objective not archived, grouped by
- * state, newest first within a state; the loaded one marked `●`.
- */
-export async function objectiveChoices(
-  exec: Exec,
-  repo: Repository,
-  loaded?: string,
-): Promise<PickItem[]> {
-  return (await listedObjectives(exec, repo)).map(({ objective, state }) => ({
-    value: objective.key,
-    label: `${objective.key === loaded ? "● " : ""}${objective.title}`,
-    description: `${state} · ${objective.branch}`,
-  }));
-}

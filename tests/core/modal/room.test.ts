@@ -43,6 +43,7 @@ import {
 } from "../../../src/core/modal/room.ts";
 
 const ESC = "\x1b";
+const PAGE_UP = "\x1b[5~";
 const ENTER = "\r";
 const ALT_ENTER = "\x1b\r";
 const UP = "\x1b[A";
@@ -293,6 +294,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** What quitting would stop: the build of `title`. */
+const stopping = (title: string, build: unknown = title) => ({
+  what: [build],
+  message: `It stops the build of ${title}`,
+});
+
 describe("what is typed in a room", () => {
   it.each<[string, string[], string[]]>([
     ["a prompt", ["i", "h", "i", ENTER], ["hi"]],
@@ -315,6 +322,31 @@ describe("what is typed in a room", () => {
     await flush();
     expect(a.sent).toEqual(expected);
     expect(h.hub).toEqual([]);
+  });
+
+  it("scrolls the conversation only while no mode's screen covers it", () => {
+    registerMode({
+      name: "list",
+      entryKey: "o",
+      inRoom: true,
+      handleInput: (data) => void h.hub.push(data),
+      renderScreen: () => ["LIST"],
+    });
+    const { room } = fakeRoom("a");
+    enterRoom(room);
+    const wheel = () =>
+      h.overlays[0]?.component.handleMouse?.({
+        type: "wheel",
+        wheelDelta: 3,
+      } as never);
+    h.send(PAGE_UP, "o");
+    wheel();
+    h.send(PAGE_UP);
+    expect(room.scroll).toHaveBeenCalledOnce();
+    expect(h.hub).toEqual([PAGE_UP]);
+    h.send(ESC);
+    wheel();
+    expect(room.scroll).toHaveBeenLastCalledWith(3);
   });
 
   it("sends the same keys to the hub alone once out of it", async () => {
@@ -884,7 +916,7 @@ describe("quitting", () => {
     async (_, id) => {
       const a = id && fakeRoom(id);
       if (a) enterRoom(a.room);
-      guardQuit(() => "It stops the build of A");
+      guardQuit(() => stopping("A"));
       h.send("i", ctrl("c"), ctrl("c"), ctrl("c"), ctrl("d"));
       expect(h.screen()).toContain("It stops the build of A");
       pause();
@@ -910,7 +942,7 @@ describe("quitting", () => {
       h.send(...keys);
       expect(h.hub).toEqual([done]);
       h.hub.length = 0;
-      guardQuit(() => "It stops the build of A");
+      guardQuit(() => stopping("A"));
       h.send(...keys);
       expect(h.screen()).toContain("It stops the build of A");
       pause();
@@ -925,4 +957,20 @@ describe("quitting", () => {
       expect(h.hub).toEqual([done]);
     },
   );
+
+  it("asks again before it stops what began while it asked", async () => {
+    let build = "first";
+    guardQuit(() => stopping("A", build));
+    h.send(ctrl("d"));
+    pause();
+    build = "second";
+    h.send(TAB, ENTER);
+    await flush();
+    expect(h.hub).toEqual([]);
+    expect(h.screen()).toContain("It stops the build of A");
+    pause();
+    h.send(TAB, ENTER);
+    await flush();
+    expect(h.hub).toEqual(["exit"]);
+  });
 });

@@ -20,8 +20,7 @@ changed.
 The context's `owner` says who may change the objective. When it is another session, this
 one only reads: `obj_context` and `obj_update` with `read` work, and every tool that changes
 something refuses, naming the owner. Tell the user, and do not work around it. Once that
-session has ended or loaded another objective, the next change made here takes it over: read
-the records again first.
+session has ended, the next change made here takes it over: read the records again first.
 
 - `obj_research {objective}`: the objective's one research pass, in an isolated
   snapshot of its base commit. Call it first after `/obj new`, even for a detailed

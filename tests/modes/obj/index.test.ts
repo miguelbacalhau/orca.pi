@@ -23,9 +23,8 @@ beforeEach(() => {
 });
 
 function wire() {
-  const sendUserMessage = vi.fn();
   const on = vi.fn();
-  objModeExtension({ on, sendUserMessage } as unknown as ExtensionAPI);
+  objModeExtension({ on } as unknown as ExtensionAPI);
   expect(on).toHaveBeenCalledExactlyOnceWith(
     "session_start",
     expect.any(Function),
@@ -35,7 +34,6 @@ function wire() {
     ctx: ExtensionContext,
   ) => void;
   return {
-    sendUserMessage,
     start: (reason: SessionStartEvent["reason"], mode = "tui") =>
       start({ type: "session_start", reason }, { mode } as ExtensionContext),
   };
@@ -59,13 +57,13 @@ describe("obj mode wiring", () => {
   });
 
   it("keeps the mode reading the live host after every session replacement", async () => {
-    const first = wire();
-    first.start("startup");
+    wire().start("startup");
     const mode = modeByName("obj");
     const ctx = {
       ctx: { cwd: "/r", ui: { notify: vi.fn() } },
       switchTo: vi.fn(),
       requestRender: vi.fn(),
+      target: { deliver: vi.fn() },
     } as unknown as ModeContext;
     for (const reason of ["reload", "new", "resume", "fork"] as const) {
       const next = wire();
@@ -84,14 +82,8 @@ describe("obj mode wiring", () => {
       expect(mode?.renderScreen?.(100, 40, theme).join("\n")).toContain(
         "Two files",
       );
-      mode?.handleInput("l", ctx);
-      expect(next.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-        "/obj open",
-        { expandPromptTemplates: true },
-      );
+      mode?.onExit?.(ctx);
     }
-    expect(first.sendUserMessage).not.toHaveBeenCalled();
-    expect(ctx.switchTo).toHaveBeenCalledWith("normal");
   });
 
   it("reports a conflicting mode instead of silently leaving orca unavailable", () => {
@@ -139,7 +131,7 @@ describe("obj mode wiring", () => {
       const obj = modeByName("obj") as ModeDefinition & { reset(): void };
       const reset = vi.spyOn(obj, "reset");
       const on = vi.fn();
-      orcaBuild({ on, sendUserMessage: vi.fn() } as unknown as ExtensionAPI);
+      orcaBuild({ on } as unknown as ExtensionAPI);
       const start = on.mock.calls[0]?.[1] as (
         event: SessionStartEvent,
         ctx: ExtensionContext,

@@ -12,6 +12,12 @@ export interface SlashAlias {
   description: string;
   /** The verbs the cmd-line renderer highlights after `:name`; omit for none. */
   verbs?: VerbTable;
+  /**
+   * Does in the hub what the command does, called with its arguments while the
+   * key that gave it is known (`whenGiven`), in place of a line sent to Pi. It
+   * reports its own failures.
+   */
+  run?(args: string): void;
 }
 
 type Dispatch = (line: string, target: Target) => void;
@@ -40,7 +46,11 @@ function anchor(name: string): AliasAnchor | undefined {
   return holder[anchorKey(name)];
 }
 
-function dispatch(name: string, line: string, target: Target): void {
+/**
+ * Gives `line`, a line of the command that `:<name>` stands for, to the
+ * conversation `target` as the alias does: for a key that acts by a command.
+ */
+export function dispatch(name: string, line: string, target: Target): void {
   const send = anchor(name);
   if (send === undefined) {
     throw new Error(`alias ":${name}" has no dispatcher`);
@@ -58,6 +68,7 @@ function verbsOf(name: string): VerbTable | undefined {
  * `/target args` into the conversation the input talks to as a user message,
  * and a bare `:name` sends `/target`. Which conversation that is comes with
  * the line: this module may be another extension's copy, which knows no room.
+ * In the hub an alias with a `run` calls that instead.
  *
  * The modal registry outlives this module's evaluation — it is anchored on
  * `globalThis`, and a worktree switch re-imports the whole extension — so a
@@ -80,9 +91,10 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
   const send: AliasAnchor = (line, to) => {
     // A definition of an older build knows no conversation, and none is guessed.
     if (!to) throw new Error(`:${name} is of an older Orca: restart Pi`);
-    void to.deliver(line, "prompt", (line) =>
-      pi.sendUserMessage(line, { expandPromptTemplates: true }),
-    );
+    void to.deliver(line, "prompt", (line) => {
+      if (alias.run) alias.run(line.slice(target.length + 1).trim());
+      else pi.sendUserMessage(line, { expandPromptTemplates: true });
+    });
   };
   send.verbs = alias.verbs;
   holder[anchorKey(name)] = send;

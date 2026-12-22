@@ -1,8 +1,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
-import { holderOf, probeOwnership } from "../../core/execution/api.ts";
-import { defineStore, readonly } from "../../core/state/api.ts";
+import { probeOwnership } from "../../core/execution/api.ts";
+import { plainText } from "../../core/layout/api.ts";
+import type { OpenQuestion } from "../../core/rpc/api.ts";
+import { defineStore } from "../../core/state/api.ts";
 import { recordingsSignature } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import {
@@ -11,7 +13,7 @@ import {
   phaseMark,
   renderDigest,
 } from "./documents.ts";
-import { latestAttempt, loopDir } from "./loop.ts";
+import { buildOf, latestAttempt, loopDir } from "./loop.ts";
 import {
   type Executor,
   type InstalledPlan,
@@ -20,27 +22,34 @@ import {
   spikeMark,
   verdict,
 } from "./objective.ts";
-import {
-  deriveState,
-  listedObjectives,
-  objectiveTip,
-} from "./objective-session.ts";
+import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
+import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
+import { deriveState, objectiveTip, STATE_ORDER } from "./objective-session.ts";
 import {
   executorLock,
   journalEvents,
+  loadObjective,
   loadPlan,
   loadRecords,
   type ObjectiveRecords,
   objectiveDir,
   objectiveKeys,
-  objectivesRoot,
+  unreadableObjective,
 } from "./objective-store.ts";
+import { loadedObjective } from "./selection.ts";
 import {
   attemptJournals,
   attemptSessions,
   discussionSessions,
   objectiveSessions,
 } from "./sessions.ts";
+import {
+  type PhaseActivity,
+  phaseActivity,
+  type Standing,
+  standingOf,
+  statusRow,
+} from "./status.ts";
 import { digest, events, type Repository } from "./store.ts";
 
 /**
@@ -51,41 +60,6 @@ import { digest, events, type Repository } from "./store.ts";
  * recordings are under the log root. Read from disk only, so another
  * session's executor reads the same as this one's.
  */
-
-/** What an active phase is doing now, read off its stage events. */
-export interface PhaseActivity {
-  /** The stage it is in: `plan`, `implement`, `review`, `repair`, … */
-  stage?: string;
-  /** The review round it reached, counted from 1. */
-  round?: number;
-}
-
-/**
- * `phase`'s activity in a stage journal: its stage events are keyed
- * `<phase>/…`, or `<phase>-conflict-<n>/…` for a run's conflict repair;
- * a review's key ends `review/round-<n>`, counted from 0.
- */
-export function phaseActivity(
-  history: readonly { type: string; data: unknown }[],
-  phase: string,
-): PhaseActivity {
-  let stage: string | undefined;
-  let round = 0;
-  for (const entry of history) {
-    if (entry.type !== "stage") continue;
-    const { key, stage: named } = entry.data as { key: string; stage: string };
-    if (key.split("/")[0]?.split("-conflict-")[0] !== phase) continue;
-    stage = named;
-    const review = /\/review\/round-([0-9]+)$/.exec(key);
-    if (review) round = Math.max(round, Number(review[1]) + 1);
-  }
-  return {
-    ...(stage === undefined ? {} : { stage }),
-    ...(round ? { round } : {}),
-  };
-}
-
-/** A run item's stage as a phase row says it. */
 
 /**
  * A phase's row mark: `✓ done <sha>`, `◌ pending`, `✕ blocked on D7`, and
@@ -128,7 +102,7 @@ export interface ExecutorView {
   kind: Executor["kind"];
   /** Current executor. */
   label: string;
-  /** Its lock is held and beating: a session is running it now. */
+  /** A live process holds its lock: it runs now. */
   running: boolean;
   /** The sessions of the agents it runs (or ran, when interrupted), by id. */
   agents: string[];
@@ -150,6 +124,19 @@ export interface ObjectiveView {
   /** Each spike's mark, oldest first: `S1 yes`, `S2 running`. */
   spikes: string[];
   executor?: ExecutorView;
+  /** What its session does. */
+  standing: Standing;
+  /** This Pi was started in its worktree. */
+  loaded: boolean;
+  /** This Pi hosts a session of it that runs. */
+  hosted: boolean;
+  /** The sessions of the agents that ran outside a loop: research, planning, spikes. */
+  discussed: string[];
+  /**
+   * Since when a Pi has it: an agent that started before, and whose recording
+   * has no end, died with the Pi that ran it.
+   */
+  ownedSince?: string;
   /** Every session the objective ran, by id and each once, for its spend. */
   sessions: string[];
 }
@@ -178,9 +165,7 @@ function currentExecutor(
   plan: InstalledPlan | undefined,
 ): ExecutorView | undefined {
   const probe = probeOwnership(executorLock(repo, key));
-  const running =
-    probe.beating &&
-    holderOf(executorLock(repo, key))?.recoversIn === undefined;
+  const running = runningBuild(repo, key) !== undefined;
   const active = plan?.phases.find(
     (p) => p.state === "active" && p.executor !== undefined,
   );
@@ -202,6 +187,59 @@ function currentExecutor(
     agents: attempt === undefined ? [] : attemptSessions(attempt),
   };
 }
+
+/** What the session of objective `key` does, seen from this Pi, which may host it. */
+export function objectiveStanding(
+  repo: Repository,
+  key: string,
+  session = objectiveHost().get(repo, key),
+): Standing {
+  if (session && !("reason" in session.state))
+    return standingOf({
+      session,
+      question: openQuestion(session),
+      build: buildOf(repo, key),
+    });
+  const here = loadedObjective(repo) === key;
+  const owner = otherOwner(repo, key);
+  const running =
+    (here || owner !== undefined) && runningBuild(repo, key) !== undefined;
+  return standingOf({
+    session,
+    build: running ? buildOf(repo, key) : undefined,
+    here: here && owner === undefined,
+    owner,
+  });
+}
+
+/** The session of objective `key` that this Pi hosts, if it runs. */
+export const hostedSession = (
+  repo: Repository,
+  key: string,
+): ObjectiveSession | undefined => {
+  const session = objectiveHost().get(repo, key);
+  return session?.over === false ? session : undefined;
+};
+
+/** What a question of a session asks, in a line. */
+export const questionTitle = ({
+  question,
+  record,
+}: Pick<OpenQuestion, "question" | "record">): string => {
+  // The title of what the conversation asks names nobody's question.
+  const asks =
+    question?.kind === "ask" ? question.message?.split("\n")[0] : undefined;
+  const title = typeof record.title === "string" ? record.title : "";
+  return plainText(asks || question?.title || title || "A question");
+};
+
+/** The first question `session` can be answered, by its title. */
+export const openQuestion = (
+  session: Pick<ObjectiveSession, "up" | "questions">,
+): string | undefined => {
+  const [first] = session.up ? session.questions : [];
+  return first && questionTitle(first);
+};
 
 /** The objective's view, from its records and the journals its executors write. */
 export async function objectiveView(
@@ -228,6 +266,7 @@ function buildView(
 ): ObjectiveView {
   const { objective, plan, report, decisions } = records;
   const executor = currentExecutor(repo, key, plan);
+  const owned = probeOwnership(sessionLock(repo, key));
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
     const worktree = objective.worktree;
@@ -266,6 +305,11 @@ function buildView(
       .map((d) => ({ id: d.id, question: d.question })),
     spikes: records.spikes.map(spikeMark),
     ...(executor ? { executor } : {}),
+    standing: objectiveStanding(repo, key),
+    loaded: loadedObjective(repo) === key,
+    hosted: hostedSession(repo, key) !== undefined,
+    discussed: discussionSessions(repo, key),
+    ...(owned.beating && owned.owner ? { ownedSince: owned.owner.at } : {}),
     sessions: objectiveSessions(repo, key),
   };
 }
@@ -301,7 +345,7 @@ export async function liveDigest(
     ? [
         executor.label,
         executor.running ? "running" : "interrupted",
-        ...(live.waiting ? ["needs input"] : []),
+        ...(live.waiting ? [statusRow("needs-input").word] : []),
         ...(live.stopping ? ["stopping"] : []),
       ]
     : [];
@@ -312,62 +356,153 @@ export async function liveDigest(
   ].join("\n");
 }
 
-/** The `o` view's list of objectives: grouped by derived state, archived ones counted. */
-export interface ObjectiveListing {
-  groups: {
-    state: ObjectiveState;
-    objectives: {
-      key: string;
-      title: string;
-      branch: string;
-      /** `2/5 phases done`, or `no plan`. */
-      progress: string;
-      loaded: boolean;
-    }[];
-  }[];
-  archived: number;
+/** One objective as the `o` view and the picker list it. */
+export interface ObjectiveRow {
+  key: string;
+  title: string;
+  /** Its state from the records. */
+  state: ObjectiveState;
+  /** `2/5` phases done; none without a plan. */
+  progress?: string;
+  /** What its session does. */
+  standing: Standing;
+  /** The objective of the conversation the user is in. */
+  current: boolean;
+  /** This Pi was started in its worktree. */
+  loaded: boolean;
+  /** This Pi hosts a session of it that runs. */
+  hosted: boolean;
 }
 
+export interface ObjectiveListing {
+  /** Who needs the user first, then what runs, then the rest by state. */
+  objectives: ObjectiveRow[];
+  archived: number;
+  /** How many have records that do not read. */
+  unreadable: number;
+}
+
+/** What was read of an objective, good while none of its records moved. */
+interface Read {
+  stamp: string;
+  row?: Omit<ObjectiveRow, "standing" | "current" | "loaded" | "hosted">;
+  archived?: boolean;
+}
+const read = new Map<string, Read>();
+
+const RECORDS = [
+  "objective.json",
+  "decisions.json",
+  "plan.json",
+  "report.json",
+  // Every write is journaled, those of the other files too.
+  "journal.jsonl",
+];
+/** When the records of `key` last moved. */
+const recordsStamp = (repo: Repository, key: string): string =>
+  RECORDS.map((name) => mtime(path.join(objectiveDir(repo, key), name))).join();
+
+/**
+ * Every objective of the repository, whoever runs it. `moved`: reads again
+ * only the records that moved since; what git alone knows, whether a branch
+ * landed, is then as it was.
+ */
 export async function objectiveListing(
   exec: Exec,
   repo: Repository,
-  loaded?: string,
+  { moved = false }: { moved?: boolean } = {},
 ): Promise<ObjectiveListing> {
-  const groups: ObjectiveListing["groups"] = [];
-  for (const { objective, state, records } of await listedObjectives(
-    exec,
-    repo,
-  )) {
-    let group = groups.at(-1);
-    if (group?.state !== state) {
-      group = { state, objectives: [] };
-      groups.push(group);
+  const loaded = loadedObjective(repo);
+  const { visiting } = objectiveHost();
+  const listing: ObjectiveListing = {
+    objectives: [],
+    archived: 0,
+    unreadable: 0,
+  };
+  for (const key of objectiveKeys(repo).reverse()) {
+    const at = objectiveDir(repo, key);
+    const stamp = recordsStamp(repo, key);
+    let known = moved ? read.get(at) : undefined;
+    if (known?.stamp !== stamp) {
+      known = { stamp, ...(await readRow(exec, repo, key)) };
+      read.set(at, known);
     }
-    const phases = records.plan?.phases ?? [];
-    group.objectives.push({
-      key: objective.key,
-      title: objective.title,
-      branch: objective.branch,
-      progress: records.plan
-        ? `${phases.filter((p) => p.state === "done").length}/${phases.length} phases done`
-        : "no plan",
-      loaded: objective.key === loaded,
-    });
+    if (known.row)
+      listing.objectives.push({
+        ...known.row,
+        standing: objectiveStanding(repo, key),
+        current: visiting === undefined ? key === loaded : at === visiting,
+        loaded: key === loaded,
+        hosted: hostedSession(repo, key) !== undefined,
+      });
+    else if (known.archived) listing.archived++;
+    else listing.unreadable++;
   }
-  let archived = 0;
-  for (const key of objectiveKeys(repo)) {
-    try {
-      if (loadRecords(repo, key).objective.archive) archived++;
-    } catch {
-      // Unreadable records are neither listed nor counted.
-    }
-  }
-  return { groups, archived };
+  const order = ({ standing, state }: ObjectiveRow) =>
+    standing.rank * STATE_ORDER.length + STATE_ORDER.indexOf(state);
+  listing.objectives.sort((a, b) => order(a) - order(b));
+  return listing;
 }
 
-/** What every objective surface shows, hashed; the session's tick publishes it. */
+async function readRow(
+  exec: Exec,
+  repo: Repository,
+  key: string,
+): Promise<Pick<Read, "row" | "archived">> {
+  try {
+    if (loadObjective(repo, key).archive) return { archived: true };
+    const records = loadRecords(repo, key);
+    const phases = records.plan?.phases;
+    return {
+      row: {
+        key,
+        title: records.objective.title,
+        state: await deriveState(exec, repo, records),
+        ...(phases
+          ? {
+              progress: `${phases.filter((p) => p.state === "done").length}/${phases.length}`,
+            }
+          : {}),
+      },
+    };
+  } catch {
+    return { archived: unreadableObjective(repo, key)?.archived === true };
+  }
+}
+
+/** What a surface that follows the objectives shows now. */
+export interface Shown {
+  /** The objectives whose standing is drawn on screen: no notice tells of those. */
+  standing: readonly string[];
+  /** The one it shows in detail, whose agents' recordings count too. */
+  detail?: string;
+}
+const followers = new Set<() => Shown>();
+/** What the surfaces read, hashed; the session's tick publishes it. */
 const signal = defineStore<string>("");
-export const objectiveSignal = readonly(signal);
+
+/**
+ * Calls `listener` whenever something changed that an objective surface
+ * reads, for as long as it is open; returns how to stop that. Nothing is
+ * looked at while nobody follows.
+ */
+export function followObjectives(
+  listener: () => void,
+  shown: () => Shown,
+): () => void {
+  // What changed since somebody last looked counts as a change.
+  if (followers.size === 0) signal.set("");
+  followers.add(shown);
+  const stop = signal.subscribe(listener);
+  return () => {
+    followers.delete(shown);
+    stop();
+  };
+}
+
+/** Whether the user has the standing of objective `key` on screen. */
+export const standingShown = (key: string): boolean =>
+  [...followers].some((shown) => shown().standing.includes(key));
 
 /** The modification time of `file`, or null without one. */
 function mtime(file: string): number | null {
@@ -379,84 +514,96 @@ function mtime(file: string): number | null {
 }
 
 /**
- * A digest of what the objective surfaces read: the loaded objective's
- * records, its executor lock, the journals of its active phases, which
- * hold the references to their agents' sessions, and each referenced
- * recording under the log root `logs` that has not ended; without a loaded
- * objective, every objective's records. Cheap: stats only, the records of
- * the loaded objective, and a journal only when it moved.
+ * A digest of what the objective surfaces read: of every objective when its
+ * records moved, who holds its locks and where its build is, of the sessions
+ * this Pi hosts what they do, and of those in `details` the journals
+ * of the active phases, which hold the references to their agents' sessions,
+ * and each referenced recording under the log root `logs` that has not ended.
+ * Stats only, and a plan or a journal only for what is built or in detail.
  */
 export function objectiveSignature(
   repo: Repository,
-  loaded?: string,
+  details: readonly string[] = [],
   logs: string | undefined = logRoot(),
 ): string {
-  const files = [
-    "objective.json",
-    "decisions.json",
-    "plan.json",
-    "report.json",
-  ];
-  const keys = loaded ? [loaded] : objectiveKeys(repo);
-  const parts: unknown[] = [loaded ?? null, mtime(objectivesRoot(repo))];
-  for (const key of keys) {
-    const dir = objectiveDir(repo, key);
-    parts.push(key, ...files.map((name) => mtime(path.join(dir, name))));
-    const lock = probeOwnership(executorLock(repo, key));
-    parts.push(lock.verdict, lock.beating);
+  const parts: unknown[] = objectiveHost()
+    .all()
+    .map((session) => [
+      session.key,
+      session.generation,
+      session.state,
+      session.over,
+      session.command ?? session.busy,
+      openQuestion(session),
+    ]);
+  for (const key of objectiveKeys(repo)) {
+    parts.push(key, recordsStamp(repo, key));
+    for (const lock of [sessionLock(repo, key), executorLock(repo, key)]) {
+      const { verdict, beating, owner } = probeOwnership(lock);
+      parts.push(verdict, beating, owner?.token);
+    }
+    parts.push(buildOf(repo, key));
   }
-  if (loaded) {
-    parts.push(mtime(path.join(objectiveDir(repo, loaded), "journal.jsonl")));
-    let plan: InstalledPlan | undefined;
-    try {
-      plan = loadPlan(repo, loaded);
-    } catch {
-      plan = undefined;
-    }
-    const watched = new Set<string>();
-    for (const phase of plan?.phases ?? []) {
-      if (phase.state !== "active") continue;
-      const attempt = latestAttempt(repo, loaded, phase.id);
-      if (attempt) watched.add(attempt);
-    }
-    const final = latestFinal(repo, loaded);
-    if (final) watched.add(final);
-    // The discussion's agents are referenced by the objective's journal,
-    // watched above.
-    const sessions = new Set(discussionSessions(repo, loaded));
-    for (const dir of watched) {
-      const journals = attemptJournals(dir);
-      parts.push(
-        dir,
-        mtime(path.join(dir, "events.jsonl")),
-        // A new reference is a line appended to a workflow journal.
-        journals.map((file) => [path.basename(file), mtime(file)]),
-      );
-      for (const session of attemptSessions(dir)) sessions.add(session);
-    }
-    // The size and mtime of each referenced recording that has not ended:
-    // nothing else moves when a running agent writes.
-    parts.push(
-      logs ?? null,
-      logs === undefined ? [] : recordingsSignature(logs, sessions),
-    );
-  }
+  for (const key of details) parts.push(detailSignature(repo, key, logs));
   return digest(parts);
 }
 
-/** Publishes the objective surfaces' signature when it changed. */
-export function refreshObjectives(
+function detailSignature(
   repo: Repository,
-  loaded?: string,
-  logs: string | undefined = logRoot(),
-): void {
-  const next = objectiveSignature(repo, loaded, logs);
-  if (next !== signal.get()) signal.set(next);
+  key: string,
+  logs: string | undefined,
+): unknown[] {
+  let plan: InstalledPlan | undefined;
+  try {
+    plan = loadPlan(repo, key);
+  } catch {
+    plan = undefined;
+  }
+  const watched = new Set<string>();
+  for (const phase of plan?.phases ?? []) {
+    if (phase.state !== "active") continue;
+    const attempt = latestAttempt(repo, key, phase.id);
+    if (attempt) watched.add(attempt);
+  }
+  const final = latestFinal(repo, key);
+  if (final) watched.add(final);
+  // The discussion's agents are referenced by the objective's journal,
+  // watched with the records.
+  const sessions = new Set(discussionSessions(repo, key));
+  const parts: unknown[] = [];
+  for (const dir of watched) {
+    const journals = attemptJournals(dir);
+    parts.push(
+      dir,
+      mtime(path.join(dir, "events.jsonl")),
+      // A new reference is a line appended to a workflow journal.
+      journals.map((file) => [path.basename(file), mtime(file)]),
+    );
+    for (const session of attemptSessions(dir)) sessions.add(session);
+  }
+  // The size and mtime of each referenced recording that has not ended:
+  // nothing else moves when a running agent writes.
+  parts.push(
+    logs ?? null,
+    logs === undefined ? [] : recordingsSignature(logs, sessions),
+  );
+  return parts;
 }
 
-/** Forgets the signature: a new session publishes from scratch. */
+/** Tells who follows the objectives when something changed. */
+export function refreshObjectives(
+  repo: Repository,
+  logs: string | undefined = logRoot(),
+): void {
+  if (followers.size === 0) return;
+  const details = [...followers].flatMap((shown) => shown().detail ?? []);
+  signal.set(objectiveSignature(repo, details, logs));
+}
+
+/** Forgets what was read: a new session starts from scratch. */
 export function resetObjectives(): void {
   signal.set("");
+  read.clear();
 }
 
 /** Read large evidence only when the user opens a phase. */
