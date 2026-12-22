@@ -52,7 +52,7 @@ export function requireObjective(repo: Repository, key: string): string {
     throw new Error(
       loaded
         ? `Objective ${key} is not the one loaded in this session (${loaded}); refresh with obj_context`
-        : `Objective ${key} is not loaded in this session; load it with /obj open`,
+        : `Objective ${key} is not loaded in this session; the user works on it in its own, with /obj open`,
     );
   return loaded;
 }

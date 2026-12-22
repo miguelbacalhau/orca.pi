@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCommand } from "./registry.ts";
+import type { Target } from "./room.ts";
 import type { VerbTable } from "./types.ts";
 
 /** What a `:` alias of a slash command needs to know. */
@@ -13,7 +14,7 @@ export interface SlashAlias {
   verbs?: VerbTable;
 }
 
-type Dispatch = (line: string) => void;
+type Dispatch = (line: string, target: Target) => void;
 
 /**
  * What sits at an alias's anchor: the dispatcher itself, still a plain
@@ -39,12 +40,12 @@ function anchor(name: string): AliasAnchor | undefined {
   return holder[anchorKey(name)];
 }
 
-function dispatch(name: string, line: string): void {
+function dispatch(name: string, line: string, target: Target): void {
   const send = anchor(name);
   if (send === undefined) {
     throw new Error(`alias ":${name}" has no dispatcher`);
   }
-  send(line);
+  send(line, target);
 }
 
 /** The verb table the newest registration of `name` installed, if any. */
@@ -54,8 +55,9 @@ function verbsOf(name: string): VerbTable | undefined {
 
 /**
  * Registers `:<name>` as an alias of `/<target>`: `:name args` sends the line
- * `/target args` into the current session as a user message, and a bare
- * `:name` sends `/target`.
+ * `/target args` into the conversation the input talks to as a user message,
+ * and a bare `:name` sends `/target`. Which conversation that is comes with
+ * the line: this module may be another extension's copy, which knows no room.
  *
  * The modal registry outlives this module's evaluation — it is anchored on
  * `globalThis`, and a worktree switch re-imports the whole extension — so a
@@ -75,8 +77,12 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
   const { name, description } = alias;
   const target = alias.target ?? name;
   const holder = globalThis as Record<symbol, AliasAnchor | undefined>;
-  const send: AliasAnchor = (line) => {
-    pi.sendUserMessage(line, { expandPromptTemplates: true });
+  const send: AliasAnchor = (line, to) => {
+    // A definition of an older build knows no conversation, and none is guessed.
+    if (!to) throw new Error(`:${name} is of an older Orca: restart Pi`);
+    void to.deliver(line, "prompt", (line) =>
+      pi.sendUserMessage(line, { expandPromptTemplates: true }),
+    );
   };
   send.verbs = alias.verbs;
   holder[anchorKey(name)] = send;
@@ -84,9 +90,10 @@ export function registerSlashAlias(pi: ExtensionAPI, alias: SlashAlias): void {
     registerCommand({
       name,
       description,
-      execute: (args) => {
+      inRoom: true,
+      execute: (args, _ctx, to) => {
         const rest = args.trim();
-        dispatch(name, rest === "" ? `/${target}` : `/${target} ${rest}`);
+        dispatch(name, rest === "" ? `/${target}` : `/${target} ${rest}`, to);
       },
       verbs: () => verbsOf(name),
     });

@@ -33,7 +33,7 @@ describe("session selection and archive", () => {
     });
     expect(loadedObjective(f.repo)).toBeUndefined();
     expect(() => requireObjective(f.repo, objective.key)).toThrow(
-      "not loaded in this session; load it with /obj open",
+      "not loaded in this session; the user works on it in its own",
     );
     expect(() => selectObjective(f.repo, "20261106-120000-missing")).toThrow();
     selectObjective(f.repo, objective.key);

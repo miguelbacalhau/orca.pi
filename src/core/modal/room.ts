@@ -1,0 +1,229 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { AutocompleteProvider } from "@earendil-works/pi-tui";
+import { errorMessage } from "../notice/api.ts";
+
+/**
+ * The conversation the input talks to. Without a room it is Pi's own, the
+ * hub's; in one it is the room's, which the editor draws over Pi's chat, with
+ * a draft and a history of its own. Whoever hosts the other conversation makes
+ * the room and decides what each line does there. That nothing typed reaches
+ * the wrong one is decided here, by `Target`, and nowhere else.
+ */
+
+/** The key that goes out of a room, whatever mode the editor is in. */
+export const EXIT_KEY = "ctrl+r";
+
+/** What a room keeps of its input: plain data, so it can outlive a reload. */
+export interface RoomInput {
+  draft: string;
+  /** Oldest first. */
+  history: string[];
+}
+/** How many lines of a room's history are kept. */
+const HISTORY = 100;
+
+export type RoomLevel = "info" | "warning" | "error";
+
+/** What became of a line: taken, or refused with why. */
+export type Sent = { refused: string } | undefined;
+
+export interface Room {
+  readonly id: string;
+  readonly input: RoomInput;
+  /** Where it works, for the footer. */
+  readonly place: { cwd: string; branch?: string };
+  /** What completes its input; Pi's own completes the hub's. */
+  readonly autocomplete: AutocompleteProvider;
+  /**
+   * Takes what the user typed: a prompt, a `/` line, or a `!` line. A refused
+   * one goes back into the input, or is dropped when it was not typed there.
+   * What only the hub can do the room calls by itself, with what it parsed: no
+   * line typed here is ever Pi's to read.
+   */
+  send(text: string, how: "prompt" | "followUp"): Sent | Promise<Sent>;
+  /**
+   * Does what the key of Pi's action `id` does here; undefined when it does
+   * nothing here, which the user is told. A text it resolves with is put in
+   * the input.
+   */
+  act(id: string): Promise<string | undefined> | undefined;
+  /** What its extensions say in the footer, by key, in place of the hub's. */
+  readonly statuses: ReadonlyMap<string, string>;
+  /** Exactly the rows above the input, `height` of them. */
+  render(width: number, height: number, theme: Theme): string[];
+  /** Scrolls by rows, negative up, or to an end. */
+  scroll(by: number | "start" | "end"): void;
+  /** Shows a line the user must see. `hub`: it is the hub's, not the room's. */
+  say(level: RoomLevel, text: string, hub: boolean): void;
+}
+
+let room: Room | undefined;
+/** One stay in a room or the hub: what the user started in it belongs there. */
+let stay: object = {};
+/** How many keys the editor was given. */
+let keys = 0;
+/** What a key started: where the user was, and which key it was. */
+interface Press {
+  stay: object;
+  key: number;
+}
+const listeners = new Set<() => void>();
+const lineage = new AsyncLocalStorage<Press>();
+
+/** The room the user is in; undefined in the hub. */
+export function currentRoom(): Room | undefined {
+  return room;
+}
+
+function move(next: Room | undefined): void {
+  if (next === room) return;
+  room = next;
+  stay = {};
+  for (const listener of [...listeners]) listener();
+}
+export function enterRoom(next: Room): void {
+  move(next);
+}
+/** Back to the hub. It stops and answers nothing. */
+export function leaveRoom(): void {
+  move(undefined);
+}
+/** Hears of every move; returns how to stop that. */
+export function onRoomChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/**
+ * Runs what a key pressed where the user is does. What one in a room asks and
+ * says, however much later, is shown there while the user stays; everything
+ * else is the hub's.
+ */
+export function inRoom<T>(run: () => T): T {
+  return lineage.run(now(), run);
+}
+/** The room this code was started from by the user, who is still in it. */
+export function askingRoom(): Room | undefined {
+  return lineage.getStore()?.stay === stay ? room : undefined;
+}
+
+/** Counts a key the editor was given. */
+export function keyPressed(): void {
+  keys++;
+}
+/** Where the user is now, and the last key they pressed. */
+export const now = (): Press => ({ stay, key: keys });
+/** As it was when the command that runs was given. */
+export const whenGiven = (): Press => lineage.getStore() ?? now();
+/** Whether a key was pressed after `from`. */
+export const typedSince = (from: Press): boolean => keys > from.key;
+/**
+ * Whether the user may be moved by what they asked for at `from`: they are
+ * where they were, and typing nothing since. Every move but the one a key makes
+ * at once asks this first: what they type would go to the wrong conversation.
+ */
+export const movable = (from: Press): boolean =>
+  from.stay === stay &&
+  !host?.covered() &&
+  (host === undefined || host.atRest() || !typedSince(from));
+
+/**
+ * A conversation as the destination of what a key started in its input. It is
+ * taken when the key is pressed: whatever comes of it later, a line that had to
+ * be checked or a text to put back, goes there, wherever the user is by then.
+ */
+export interface Target {
+  /**
+   * Hands it a line; in the hub through `toHub`, by default Pi's own way.
+   * Resolves with whether it was taken; if not, it said why.
+   */
+  deliver(
+    text: string,
+    how?: "prompt" | "followUp",
+    toHub?: (text: string) => void,
+  ): Promise<boolean>;
+}
+
+/** `to` as a target, the hub without one; `submit` is how that takes a line. */
+export function targetOf(
+  to: Room | undefined,
+  submit: (text: string) => void,
+): Target {
+  return {
+    deliver(text, how = "prompt", toHub = submit) {
+      if (to) return hand(to, text, how);
+      toHub(text);
+      return Promise.resolve(true);
+    },
+  };
+}
+
+async function hand(
+  to: Room,
+  text: string,
+  how: "prompt" | "followUp",
+): Promise<boolean> {
+  try {
+    const sent = await to.send(text, how);
+    if (sent === undefined) return true;
+    to.say("warning", sent.refused, false);
+  } catch (error) {
+    to.say("error", errorMessage(error), false);
+  }
+  return false;
+}
+
+/** Keeps `text` in the history of `input`, as an editor keeps its own. */
+export function remember(input: RoomInput, text: string): void {
+  input.history = [
+    ...input.history.filter((line) => line !== text),
+    text,
+  ].slice(-HISTORY);
+}
+
+/** `text` in front of what is in the input already, as Pi puts back a queue. */
+export const inFront = (text: string, draft: string): string =>
+  [text, draft].filter((part) => part.trim() !== "").join("\n\n");
+
+/** What the editor lends a room's owner; none before there is one. */
+interface RoomHost {
+  /** Puts `text` in the input of `to`, in front of the draft. */
+  insert(to: Room, text: string): void;
+  requestRender(): void;
+  /** Whether nobody is typing: the editor is in normal mode. */
+  atRest(): boolean;
+  /** Whether a dialog or another program has the keys in its place. */
+  covered(): boolean;
+  /** Why Pi must not replace its editor now; see `inputBusy`. */
+  busy(): string | undefined;
+  reload(): void;
+}
+let host: RoomHost | undefined;
+export function attachRoomHost(next: RoomHost): void {
+  host = next;
+}
+export function detachRoomHost(last: RoomHost): void {
+  if (host === last) host = undefined;
+}
+/** Puts `text` back in the input of `to`: to be sent again. */
+export function giveBack(to: Room, text: string): void {
+  if (host) host.insert(to, text);
+  else to.input.draft = inFront(text, to.input.draft);
+}
+/**
+ * Why Pi must not replace its editor now, as a reload and another session do:
+ * a room's paste or external editor is under way, and Pi would write what comes
+ * of it to the editor it finds, whose text becomes the hub's.
+ */
+export const inputBusy = (): string | undefined => host?.busy();
+/** Reloads Pi, as `/reload` in the hub does; returns why it cannot. */
+export function reloadPi(): string | undefined {
+  const busy = inputBusy();
+  if (busy === undefined) host?.reload();
+  return busy;
+}
+/** Asks for a frame: what a room draws changed. */
+export function renderRoom(): void {
+  host?.requestRender();
+}

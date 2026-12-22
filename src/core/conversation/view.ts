@@ -291,14 +291,11 @@ export function createConversationView(
       );
     const right = facts(theme);
     const room = width - 2 - (right ? visibleWidth(right) + 2 : 0);
-    const said = [
-      activity(theme),
-      ...[...conversation.statuses.values()].map((s) => theme.fg("muted", s)),
-    ]
-      .filter(Boolean)
-      .join(theme.fg("dim", " · "));
     // The narrower it is, the less it says of the model.
-    const left = truncateToWidth(said, Math.max(0, room >= 12 ? room : width));
+    const left = truncateToWidth(
+      activity(theme),
+      Math.max(0, room >= 12 ? room : width),
+    );
     const gap = width - 2 - visibleWidth(left) - visibleWidth(right);
     lines.push(
       "",

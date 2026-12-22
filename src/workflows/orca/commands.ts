@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout } from "node:timers/promises";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -13,7 +14,14 @@ import {
   type Verb,
 } from "../../core/command/api.ts";
 import { openMenu, setSettings } from "../../core/menu/api.ts";
-import { confirm } from "../../core/modal/api.ts";
+import {
+  confirm,
+  EXIT_KEY,
+  leaveRoom,
+  movable,
+  now,
+  whenGiven,
+} from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
@@ -26,7 +34,7 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
-import { discussing, runChange } from "../../session/discuss/api.ts";
+import { runChange } from "../../session/discuss/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -66,6 +74,7 @@ import {
 } from "./objective-archive.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
 import { draftIdea, draftSpec, saveSpecDraft } from "./objective-draft.ts";
+import type { ObjectiveSession } from "./objective-host.ts";
 import {
   type InterviewBrief,
   interviewBrief,
@@ -87,6 +96,7 @@ import {
 import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
+import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
 import type { StageRunner } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
@@ -137,6 +147,17 @@ export interface OrcaCommandDeps {
   spikes: Pick<SpikeRunner, "active" | "stop">;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
+  /** The objectives' sessions as the user goes in and out of them; none outside a terminal. */
+  visits(): Pick<Visits, "enter" | "current"> | undefined;
+  /** Tells the host of a new objective, for whenever its session starts. */
+  created(repo: Repository, key: string): void;
+  /** Why this Pi runs no objective's session, the one in `worktree`. */
+  refused(repo: Repository, worktree: string): Promise<string | undefined>;
+  /** The running session of objective `key`, which this Pi hosts. */
+  session(
+    repo: Repository,
+    key: string,
+  ): Pick<ObjectiveSession, "stop"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
@@ -153,7 +174,24 @@ export interface OrcaCommandDeps {
 }
 
 export const NO_OBJECTIVE =
-  "No objective loaded. Load one with /obj open, or start one with /obj new <idea>.";
+  "No objective in this conversation. Go into one with /obj open, or start one with /obj new <idea>.";
+
+/** What `/obj` needs of a context: a command's has it, and so can any other. */
+export type ObjContext = ExtensionContext &
+  Pick<ExtensionCommandContext, "waitForIdle">;
+
+/** How often a wait for the model looks: an ended compaction has no event. */
+const IDLE_MS = 50;
+
+/** `ctx` for a `/obj` that is called, by a room, and that nobody typed to Pi. */
+export const asObjContext = (ctx: ExtensionContext): ObjContext =>
+  Object.create(ctx, {
+    waitForIdle: {
+      value: async () => {
+        while (!ctx.isIdle()) await setTimeout(IDLE_MS);
+      },
+    },
+  });
 
 export function requireUI(ctx: ExtensionContext): void {
   if (!ctx.hasUI)
@@ -179,7 +217,7 @@ function configRows(target: ConfigTarget): Array<{
 
 export function createObjCommand(
   deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices">,
-): DefinedCommand<ExtensionCommandContext> {
+): DefinedCommand<ObjContext> {
   const {
     pi,
     getRepo,
@@ -192,6 +230,10 @@ export function createObjCommand(
     loops,
     spikes,
     hosted,
+    visits,
+    created,
+    refused,
+    session,
     loadedKey,
   } = deps;
 
@@ -202,7 +244,7 @@ export function createObjCommand(
    * claimed, only once it acts.
    */
   const onLoaded = async (
-    ctx: ExtensionCommandContext,
+    ctx: ObjContext,
     what: string,
     act: (repo: Repository, key: string) => Promise<void>,
   ): Promise<void> => {
@@ -221,15 +263,18 @@ export function createObjCommand(
   };
 
   /**
-   * `/obj archive` on the loaded objective: refused while an executor runs
-   * it here or holds its lock; asks, naming what goes and what is kept;
-   * then archives it and clears the session pointer.
+   * `/obj archive` on the loaded objective or the one named: refused while an
+   * executor runs it here or holds its lock; asks, naming what goes and what
+   * is kept; then, once no build can start any more, ends the session this Pi
+   * hosts for it, which owns it, archives it and clears the session pointer.
+   * One that started while it asked refuses the archive, and goes on.
    */
-  const archiveLoaded = async (
-    ctx: ExtensionCommandContext,
+  const archive = async (
+    ctx: ObjContext,
     repo: Repository,
     key: string,
   ): Promise<void> => {
+    const from = whenGiven();
     if (loops.active.has(key)) {
       ctx.ui.notify(
         "A loop of this objective is running here; stop it first (/obj stop).",
@@ -253,11 +298,19 @@ export function createObjCommand(
       !(await confirm(ctx, question.title, question.body, { objective: key }))
     )
       return;
-    await ctx.waitForIdle();
     let archived: Archived;
     try {
-      await spikes.stop(key, "The objective was archived");
-      archived = await archiveObjectiveWorktree(pi, repo, inspection);
+      archived = await archiveObjectiveWorktree(pi, repo, inspection, {
+        within: async (archive) => {
+          const hosting = session(repo, key);
+          if (hosting) await hosting.stop();
+          else await ctx.waitForIdle();
+          return owner.during(repo, key, "/obj archive", async () => {
+            await spikes.stop(key, "The objective was archived");
+            return archive();
+          });
+        },
+      });
     } catch (error) {
       ctx.ui.notify(
         `Orca could not archive it: ${errorMessage(error)}`,
@@ -266,8 +319,16 @@ export function createObjCommand(
       return;
     }
     if (loadedObjective(repo) === key) load(repo, null);
-    await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const { objective } = inspection;
+    if (visits()?.current === key) {
+      if (movable(from)) leaveRoom();
+      else
+        ctx.ui.notify(
+          `${objective.title} is archived: ${EXIT_KEY} goes to the hub`,
+          "info",
+        );
+    }
+    await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const { archive } = archived;
     objNotice(
       pi,
@@ -282,7 +343,7 @@ export function createObjCommand(
    * its branch recreated; the next `/obj open` adds the worktree back.
    */
   const undoArchive = async (
-    ctx: ExtensionCommandContext,
+    ctx: ObjContext,
     repo: Repository,
     ref: string | undefined,
   ): Promise<void> => {
@@ -343,9 +404,65 @@ export function createObjCommand(
     );
   };
 
-  /** Creates objective `idea` and loads it into this session. */
+  /** The objective `ref` names, unless it is archived; else says why not. */
+  const named = (
+    ctx: ExtensionContext,
+    repo: Repository,
+    ref: string,
+  ): Objective | undefined => {
+    let found: Objective | undefined;
+    try {
+      found = findObjective(repo, ref);
+    } catch (error) {
+      ctx.ui.notify(errorMessage(error), "error");
+      return undefined;
+    }
+    if (!found)
+      ctx.ui.notify(
+        `No objective named ${ref}. Open /obj open to pick one.`,
+        "info",
+      );
+    else if (found.archive)
+      ctx.ui.notify(
+        `Objective ${found.title} is archived (${found.archive.outcome}).`,
+        "info",
+      );
+    else return found;
+    return undefined;
+  };
+
+  /**
+   * Goes into the session of `objective`, which the user asked for at `from`:
+   * one who went on with something else meanwhile stays there, and reads what
+   * was `told` and how to go in. Returns why this Pi cannot run it, if so.
+   */
+  const goIn = async (
+    ctx: ObjContext,
+    repo: Repository,
+    objective: Objective,
+    from: ReturnType<typeof now>,
+    { told, prepare }: { told: string; prepare?(): Promise<void> },
+  ): Promise<string | undefined> => {
+    const rooms = visits();
+    if (!rooms)
+      return `Objectives are opened in the terminal; here, start Pi in the worktree: cd ${objective.worktree} && pi`;
+    const why = await refused(repo, objective.worktree);
+    if (why !== undefined) return why;
+    if (movable(from)) rooms.enter(repo, objective.key, { prepare });
+    else
+      ctx.ui.notify(
+        `${told}\n/obj open ${objective.slug} goes into it`,
+        "info",
+      );
+    return undefined;
+  };
+
+  /**
+   * Creates objective `idea` and goes into its session, which starts with its
+   * research. Nothing of it enters this conversation.
+   */
   const create = async (
-    ctx: ExtensionCommandContext,
+    ctx: ObjContext,
     repo: Repository,
     idea: string,
     base: string | undefined,
@@ -354,6 +471,7 @@ export function createObjCommand(
       ctx.ui.notify(HOSTED_REFUSAL, "warning");
       return;
     }
+    const from = whenGiven();
     let objective: Objective;
     try {
       objective = await createObjectiveWorktree(pi, repo, {
@@ -368,34 +486,26 @@ export function createObjCommand(
       );
       return;
     }
-    load(repo, objective.key);
-    provision(repo, objective);
+    created(repo, objective.key);
     announceWorktreeAdded(pi, {
       name: `orca-${objective.slug}`,
       branch: objective.branch,
     });
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-    // Research is refused while discussing, so no turn is started for it.
-    const held = discussing.get() !== undefined;
-    await loadContext(
-      ctx,
-      repo,
-      held
-        ? "New objective, created from this discussion. Once discuss mode ends: call obj_research with its key, then go on discussing it in this conversation."
-        : "New objective: call obj_research with its key, then discuss it in this conversation.",
-      !held,
-      `Objective created · ${objective.branch}`,
-    );
+    const why = await goIn(ctx, repo, objective, from, {
+      told: `Objective created · ${objective.branch}`,
+    });
+    if (why === undefined) return;
+    // Whoever opens it finds its worktree set up.
+    provision(repo, objective);
+    ctx.ui.notify(`Objective created · ${objective.branch}\n${why}`, "warning");
   };
   /**
    * `/obj draft`: what the conversation arrived at, as edits to the loaded
    * objective's spec or as a new objective's idea. The user sees the draft
    * and confirms it; nothing is written before.
    */
-  const writeUp = async (
-    ctx: ExtensionCommandContext,
-    repo: Repository,
-  ): Promise<void> => {
+  const writeUp = async (ctx: ObjContext, repo: Repository): Promise<void> => {
     requireUI(ctx);
     await ctx.waitForIdle();
     const drafting = { exec: pi, ctx, agent: agent(ctx) };
@@ -455,19 +565,69 @@ export function createObjCommand(
     });
   };
 
-  const open: Verb<ExtensionCommandContext> = {
+  /**
+   * Adds back the worktree of `objective`, which `/obj archive --undo` left
+   * without one, or which was removed by hand. Not in discuss mode.
+   */
+  const addWorktree = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    objective: Objective,
+  ): Promise<boolean> => {
+    let added = false;
+    const refusal = await runChange("/obj open", async () => {
+      added = await owner.during(repo, objective.key, "/obj open", () =>
+        reattachWorktree(pi, repo, objective),
+      );
+      if (!added) return;
+      announceWorktreeAdded(pi, {
+        name: path.basename(objective.worktree),
+        branch: objective.branch,
+      });
+      await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+    });
+    if (refusal !== undefined && !fs.existsSync(objective.worktree))
+      throw new Error(
+        "Its worktree is missing and discuss mode adds none: open it again after /discuss off",
+      );
+    return added;
+  };
+
+  /** Goes into the session of objective `key`, if this Pi can run it. */
+  const visit = async (
+    ctx: ObjContext,
+    repo: Repository,
+    key: string,
+    from: ReturnType<typeof now>,
+  ): Promise<void> => {
+    const objective = loadObjective(repo, key);
+    const why = await goIn(ctx, repo, objective, from, {
+      told: `You went on meanwhile, so ${objective.title} was not opened`,
+      prepare: async () => {
+        await addWorktree(ctx, repo, objective);
+      },
+    });
+    if (why !== undefined) ctx.ui.notify(why, "warning");
+  };
+
+  const open: Verb<ObjContext> = {
     usage: "[slug]",
     description:
-      "pick an objective (or name its slug) and load it into this session",
-    // Loading writes nothing; a missing worktree is added back only outside
+      "pick an objective (or name its slug) and go into its session, starting it when none runs",
+    // It writes nothing; a missing worktree is added back only outside
     // discuss mode.
     changes: false,
     run: async (rest, ctx) => {
       if (rest.length > 1) throw new UsageError("takes at most a slug");
+      let from = whenGiven();
       const repo = await getRepo(ctx);
       let key = rest[0] ?? hosted();
       if (key === undefined) {
-        const choices = await objectiveChoices(pi, repo, loadedObjective(repo));
+        const choices = await objectiveChoices(
+          pi,
+          repo,
+          visits()?.current ?? loadedObjective(repo),
+        );
         if (!choices.length) {
           ctx.ui.notify(
             "No objectives. Use /obj new <idea> to start one.",
@@ -482,6 +642,8 @@ export function createObjCommand(
           )
         )
           return;
+        // Whoever picks one means it, whatever they did until it came up.
+        from = now();
         const picked = await pick(ctx, {
           title: "Orca objectives",
           options: choices,
@@ -489,31 +651,16 @@ export function createObjCommand(
         if (!picked) return;
         key = picked.value;
       } else {
-        let found: Objective | undefined;
-        try {
-          found = findObjective(repo, key);
-        } catch (error) {
-          ctx.ui.notify(errorMessage(error), "error");
-          return;
-        }
-        if (!found) {
-          ctx.ui.notify(
-            `No objective named ${key}. Open /obj open to pick one.`,
-            "info",
-          );
-          return;
-        }
-        if (found.archive) {
-          ctx.ui.notify(
-            `Objective ${found.title} is archived (${found.archive.outcome}).`,
-            "info",
-          );
-          return;
-        }
+        const found = named(ctx, repo, key);
+        if (!found) return;
         key = found.key;
       }
       if (hosted() !== undefined && key !== hosted()) {
         ctx.ui.notify(HOSTED_REFUSAL, "warning");
+        return;
+      }
+      if (key !== loadedObjective(repo)) {
+        await visit(ctx, repo, key, from);
         return;
       }
       await ctx.waitForIdle();
@@ -527,30 +674,9 @@ export function createObjCommand(
         return;
       }
       const objective = loadObjective(repo, key);
-      // Restored by `/obj archive --undo` (or removed by hand): the
-      // worktree comes back on its branch, provisioned as when created.
       try {
-        const refusal = await runChange("/obj open", async () => {
-          if (readOnly !== undefined) return;
-          const added = await owner.during(
-            repo,
-            objective.key,
-            "/obj open",
-            () => reattachWorktree(pi, repo, objective),
-          );
-          if (!added) return;
+        if (readOnly === undefined && (await addWorktree(ctx, repo, objective)))
           provision(repo, objective);
-          announceWorktreeAdded(pi, {
-            name: path.basename(objective.worktree),
-            branch: objective.branch,
-          });
-          await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-        });
-        if (refusal !== undefined && !fs.existsSync(objective.worktree))
-          ctx.ui.notify(
-            "Its worktree is missing and discuss mode adds none: open it again after /discuss off.",
-            "warning",
-          );
       } catch (error) {
         ctx.ui.notify(
           `Orca could not add the worktree back: ${errorMessage(error)}`,
@@ -576,7 +702,7 @@ export function createObjCommand(
    * findings, learns there are none.
    */
   const stopSpike = async (
-    ctx: ExtensionCommandContext,
+    ctx: ObjContext,
     repo: Repository,
     key: string,
     id: string,
@@ -615,7 +741,7 @@ export function createObjCommand(
       `Spike ${id} stopped`,
     );
   };
-  const status = noArgs<ExtensionCommandContext>({
+  const status = noArgs<ObjContext>({
     usage: "",
     description:
       "report the loaded objective's state, phases and open decisions",
@@ -642,7 +768,7 @@ export function createObjCommand(
     },
   });
 
-  const command: DefinedCommand<ExtensionCommandContext> = defineCommand({
+  const command: DefinedCommand<ObjContext> = defineCommand({
     name: "obj",
     description:
       "Create, open, plan, build, inspect and archive objectives: /obj <verb>",
@@ -652,7 +778,7 @@ export function createObjCommand(
     guard: runChange,
     bare: {
       description:
-        "the loaded objective's status; with none loaded, pick one to open",
+        "the loaded objective's status; with none loaded, pick one to go into",
       run: async (ctx) => {
         const repo = await getRepo(ctx);
         if (loadedObjective(repo)) await status.run([], ctx, "");
@@ -890,9 +1016,9 @@ export function createObjCommand(
       },
       status,
       archive: {
-        usage: "[--undo [slug]]",
+        usage: "[slug] | --undo [slug]",
         description:
-          "archive the loaded objective (landed: remove its worktree and branch; else set it aside), --undo restores one",
+          "archive the loaded objective or the one named (landed: remove its worktree and branch; else set it aside), --undo restores one",
         changes: true,
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
@@ -902,15 +1028,19 @@ export function createObjCommand(
             await undoArchive(ctx, repo, rest[1]);
             return;
           }
-          if (rest.length)
-            throw new UsageError("takes no arguments but --undo [slug]");
+          if (rest.length > 1) throw new UsageError("takes at most a slug");
           // Its worktree is where this session is.
           if (hosted() !== undefined) {
             ctx.ui.notify(HOSTED_REFUSAL, "warning");
             return;
           }
+          if (rest[0] !== undefined) {
+            const objective = named(ctx, repo, rest[0]);
+            if (objective) await archive(ctx, repo, objective.key);
+            return;
+          }
           await onLoaded(ctx, "/obj archive", (at, key) =>
-            archiveLoaded(ctx, at, key),
+            archive(ctx, at, key),
           );
         },
         complete: (done, word) =>

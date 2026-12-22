@@ -17,6 +17,7 @@ import {
 } from "../questions/api.ts";
 import { ONE_DARK } from "../theme/api.ts";
 import { modeByName } from "./registry.ts";
+import { askingRoom, currentRoom } from "./room.ts";
 import type { ModeDefinition } from "./types.ts";
 
 /** The built-in mode a pending pick holds the input in. */
@@ -51,13 +52,19 @@ export interface PickRequest {
   until?: Promise<unknown>;
   /** Called when it resolves without the user: on abort, or the session's end. */
   onWithdraw?(): void;
+  /**
+   * The id of the room whose conversation asks: it waits until the user is
+   * there. Otherwise the hub asks, or the room the user asked for it from.
+   */
+  room?: string;
 }
 
 /** A pick waiting in the queue, and the way to resolve it. */
 interface Pending {
   request: Pick<PickRequest, "title" | "message" | "choices" | "signal">;
   selected: number;
-  guardUntil?: number;
+  /** The id of the room it is asked in; undefined for the hub. */
+  room?: string;
   /** With a `reason` it is withdrawn, not answered. */
   settle(choice: string | undefined, reason?: WithdrawalReason): void;
 }
@@ -67,8 +74,8 @@ interface Pending {
  * `open` remembers the mode it leaves; `close` returns to it.
  */
 export interface PickHost {
-  open(): void;
-  hasFocus?(): boolean;
+  /** False when it cannot now; `syncPicks` is called once it can. */
+  open(): boolean;
   close(): void;
   requestRender(): void;
 }
@@ -78,6 +85,10 @@ interface PickState {
   /** Withdraws each question open in one of pi's own dialogs, as its session ends. */
   dialogs?: Set<() => void>;
   host: PickHost | undefined;
+  /** The pick on screen. */
+  shown?: Pending;
+  /** Until then a key counts as typed before it was read. */
+  guardUntil?: number;
   /** The UIs of sessions that ended: each session has its own object. */
   ended?: WeakSet<object>;
 }
@@ -99,21 +110,70 @@ function state(): PickState {
   return picks;
 }
 
-/** The pick the input shows: the oldest still waiting. */
-function current(): Pending | undefined {
-  return state().queue[0];
+/** How long the user has to have paused before a question takes a key. */
+const GUARD_MS = 350;
+
+/**
+ * Starts that pause anew. It counts only while the question is on screen and
+ * the editor has the keys, so this is called whenever that begins: the question
+ * comes up, the editor gets the focus back, or Pi the terminal.
+ */
+export function guardPick(): void {
+  state().guardUntil = Date.now() + GUARD_MS;
+}
+/**
+ * Whether the pick on screen takes the key that was just pressed, whatever key
+ * it is. It does once the user has paused since it came up; until then they
+ * are still typing for what was there before, and this key says so again.
+ */
+export function pickTakesKeys(): boolean {
+  if (Date.now() >= (state().guardUntil ?? 0)) return true;
+  guardPick();
+  return false;
 }
 
-/** Whether a question waits for the user: a pick, or any question over RPC. */
+/** What is asked where the user is, oldest first: the others wait. */
+function here(): Pending[] {
+  const at = currentRoom()?.id;
+  return state().queue.filter((pending) => pending.room === at);
+}
+
+/** The pick the input shows: the oldest still waiting. */
+function current(): Pending | undefined {
+  return here()[0];
+}
+
+/**
+ * Whether a question of this session waits for the user: a pick, or any
+ * question over RPC. A room's questions are another session's.
+ */
 export function pickPending(): boolean {
-  return current() !== undefined;
+  return hubPickWaits();
+}
+export function hubPickWaits(): boolean {
+  return state().queue.some((pending) => pending.room === undefined);
+}
+
+/** Brings up what is asked where the user is now, or takes the pick away. */
+export function syncPicks(): void {
+  const picks = state();
+  const next = current();
+  const last = picks.shown;
+  picks.shown = undefined;
+  if (!next) picks.host?.close();
+  else if (picks.host?.open()) {
+    picks.shown = next;
+    if (next !== last) guardPick();
+  }
+  picks.host?.requestRender();
 }
 
 /** Lends the queue to `host`, opening pick mode in it if picks wait already. */
 export function attachPickHost(host: PickHost): void {
   const picks = state();
   picks.host = host;
-  if (picks.queue.length > 0) host.open();
+  picks.shown = undefined;
+  if (current()) syncPicks();
 }
 
 /**
@@ -368,10 +428,11 @@ export function pick(
     return Promise.resolve(undefined);
   }
   const picks = state();
-  const host = pickAvailable() ? picks.host : undefined;
-  if (host === undefined && ctx.mode === "rpc")
-    return pickOverRpc(ctx, request);
-  if (host === undefined)
+  // A room is drawn by the editor alone: while there is none yet, as in a
+  // reload, what it asks waits for it.
+  const queued = pickAvailable() || request.room !== undefined;
+  if (!queued && ctx.mode === "rpc") return pickOverRpc(ctx, request);
+  if (!queued)
     return askInDialog(ctx, request, (options) =>
       ctx.ui.select(
         request.message
@@ -381,10 +442,11 @@ export function pick(
         options,
       ),
     );
+  const room = request.room ?? askingRoom()?.id;
   return new Promise((resolve) => {
     const pending: Pending = {
       request,
-      guardUntil: host.hasFocus?.() ? Date.now() + 350 : 0,
+      room,
       selected: Math.max(
         0,
         Math.min(request.initial ?? 0, request.choices.length - 1),
@@ -394,12 +456,7 @@ export function pick(
         if (index === -1) return;
         picks.queue.splice(index, 1);
         unlisten();
-        if (picks.queue.length === 0) picks.host?.close();
-        else {
-          if (index === 0 && picks.host?.hasFocus?.())
-            picks.queue[0].guardUntil = Date.now() + 350;
-          picks.host?.requestRender();
-        }
+        syncPicks();
         if (reason !== undefined) {
           cut.add(ctx);
           request.onWithdraw?.();
@@ -411,8 +468,7 @@ export function pick(
       pending.settle(undefined, reason),
     );
     picks.queue.push(pending);
-    if (picks.queue.length === 1) host.open();
-    else host.requestRender();
+    syncPicks();
   });
 }
 
@@ -490,7 +546,8 @@ export async function input(
  * floating over the chat, whose last lines are often what the pick is
  * about. ↑↓, j/k, or Tab move,
  * Enter picks, and Esc or Ctrl+C cancel. Every other key is swallowed, so a
- * waiting draft is kept as it was.
+ * waiting draft is kept as it was. The editor gives it no key before
+ * `pickTakesKeys`.
  */
 export function createPickMode(): ModeDefinition {
   return {
@@ -509,11 +566,9 @@ export function createPickMode(): ModeDefinition {
       }
       const count = pending.request.choices.length;
       if (matchesKey(data, Key.enter)) {
-        if (Date.now() < (pending.guardUntil ?? 0)) return;
         pending.settle(pending.request.choices[pending.selected]?.label);
         return;
       }
-      pending.guardUntil = 0;
       if (matchesKey(data, Key.ctrl("c"))) {
         pending.settle(undefined);
         return;
@@ -535,7 +590,7 @@ export function createPickMode(): ModeDefinition {
     render(width, theme) {
       const pending = current();
       if (pending === undefined) return [""];
-      const waiting = state().queue.length - 1;
+      const waiting = here().length - 1;
       const hint = theme.fg(
         "dim",
         `  ↑↓ choose · enter pick · esc cancel${waiting > 0 ? ` · ${waiting} more waiting` : ""}`,

@@ -15,6 +15,7 @@ import {
 } from "vitest";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { registerCommand } from "../../../src/core/modal/api.ts";
+import { targetOf } from "../../../src/core/modal/room.ts";
 import worktreeExtension from "../../../src/session/worktrees/index.ts";
 import { store as worktrees } from "../../../src/session/worktrees/store.ts";
 import {
@@ -109,7 +110,11 @@ describe("worktree wiring", () => {
         /already registered/,
       );
     }
-    modalCommand("worktree").execute("switch main", ctxAt("/x"));
+    modalCommand("worktree").execute(
+      "switch main",
+      ctxAt("/x"),
+      targetOf(undefined, () => {}),
+    );
     expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
       "/worktree switch main",
       { expandPromptTemplates: true },
@@ -130,7 +135,11 @@ describe("worktree wiring", () => {
       ]);
       expect(table?.leadingArgument).toBeUndefined();
     }
-    modalCommand("wt").execute("switch main", ctxAt("/x"));
+    modalCommand("wt").execute(
+      "switch main",
+      ctxAt("/x"),
+      targetOf(undefined, () => {}),
+    );
     expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
       "/worktree switch main",
       { expandPromptTemplates: true },

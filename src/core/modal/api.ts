@@ -21,9 +21,14 @@
  * mode; `confirm` is its yes-or-no form and `input` asks for a line of text.
  * Every question of ours goes through these three, which is where asking in
  * the terminal and asking a client over RPC part.
+ *
+ * A `Room` is another conversation the input talks to in place of Pi's own,
+ * the hub's: `enterRoom` draws it over Pi's chat and sends it what is typed,
+ * `leaveRoom` goes back. `guardQuit` has quitting asked about first.
  */
 export type { SlashAlias } from "./alias.ts";
 export { registerSlashAlias } from "./alias.ts";
+export { hubWaits } from "./held.ts";
 export {
   confirm,
   endQuestions,
@@ -37,6 +42,7 @@ export {
   runCommand,
   withdrawQuestions,
 } from "./pick.ts";
+export { guardQuit } from "./quit.ts";
 export {
   findMode,
   modeByName,
@@ -44,6 +50,25 @@ export {
   registerMode,
   unregisterMode,
 } from "./registry.ts";
+export {
+  currentRoom,
+  EXIT_KEY,
+  enterRoom,
+  giveBack,
+  inRoom,
+  leaveRoom,
+  movable,
+  now,
+  onRoomChange,
+  type Room,
+  type RoomInput,
+  reloadPi,
+  renderRoom,
+  type Sent,
+  type Target,
+  typedSince,
+  whenGiven,
+} from "./room.ts";
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
 export type {
   CommandDefinition,

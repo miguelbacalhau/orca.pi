@@ -9,6 +9,7 @@ import {
   commandByName,
   registerCommand,
 } from "../../../src/core/modal/registry.ts";
+import { type Target, targetOf } from "../../../src/core/modal/room.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
 const anchor = (name: string) => Symbol.for(`orca.pi/alias/${name}`);
@@ -23,6 +24,10 @@ function fakePi() {
 }
 
 const ctx = {} as ExtensionContext;
+/** The line was typed in the hub. */
+const hub = targetOf(undefined, () => {
+  throw new Error("The alias has its own way there");
+});
 
 const holder = globalThis as Record<symbol, unknown>;
 const WT_VERBS: VerbTable = { names: ["switch", "merge", "plain", "help"] };
@@ -60,8 +65,8 @@ describe("registerSlashAlias", () => {
       description: "Worktrees",
     });
     for (const name of ["pr", "wt"]) {
-      alias(name).execute("", ctx);
-      alias(name).execute("  comments --all ", ctx);
+      alias(name).execute("", ctx, hub);
+      alias(name).execute("  comments --all ", ctx, hub);
     }
     expect(pr.sendUserMessage.mock.calls).toEqual([
       ["/pr", { expandPromptTemplates: true }],
@@ -85,12 +90,20 @@ describe("registerSlashAlias", () => {
     ).not.toThrow();
     const third = fakePi();
     registerSlashAlias(third.pi, { name: "pr", description: "Pull requests" });
-    alias("pr").execute("web", ctx);
+    alias("pr").execute("web", ctx, hub);
     expect(third.sendUserMessage).toHaveBeenCalledExactlyOnceWith("/pr web", {
       expandPromptTemplates: true,
     });
     expect(first.sendUserMessage).not.toHaveBeenCalled();
     expect(second.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("guesses no conversation for a definition of an earlier build, which names none", () => {
+    const { pi, sendUserMessage } = fakePi();
+    registerSlashAlias(pi, { name: "pr", description: "Pull requests" });
+    const send = holder[anchor("pr")] as (line: string) => void;
+    expect(() => send("/pr")).toThrow("restart Pi");
+    expect(sendUserMessage).not.toHaveBeenCalled();
   });
 
   it("fails loudly when the alias runs with no dispatcher installed", () => {
@@ -101,7 +114,7 @@ describe("registerSlashAlias", () => {
       verbs: WT_VERBS,
     });
     delete holder[anchor("pr")];
-    expect(() => alias("pr").execute("", ctx)).toThrow(
+    expect(() => alias("pr").execute("", ctx, hub)).toThrow(
       'alias ":pr" has no dispatcher',
     );
     expect(alias("pr").verbs?.()).toBeUndefined();
@@ -115,7 +128,7 @@ describe("registerSlashAlias", () => {
       verbs: WT_VERBS,
     });
     delete holder[anchor("wt")];
-    expect(() => alias("wt").execute("switch main", ctx)).toThrow(
+    expect(() => alias("wt").execute("switch main", ctx, hub)).toThrow(
       'alias ":wt" has no dispatcher',
     );
     expect(alias("wt").verbs?.()).toBeUndefined();
@@ -163,8 +176,8 @@ describe("registerSlashAlias", () => {
       });
     }
     expect(typeof holder[anchor("wt")]).toBe("function");
-    const send = holder[anchor("wt")] as (line: string) => void;
-    send("/worktree web");
+    const send = holder[anchor("wt")] as (line: string, target: Target) => void;
+    send("/worktree web", hub);
     expect(second.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
       "/worktree web",
       { expandPromptTemplates: true },
@@ -181,8 +194,8 @@ describe("registerSlashAlias", () => {
     });
     const bare = vi.fn();
     holder[anchor("wt")] = bare;
-    alias("wt").execute("switch main", ctx);
-    expect(bare).toHaveBeenCalledExactlyOnceWith("/worktree switch main");
+    alias("wt").execute("switch main", ctx, hub);
+    expect(bare).toHaveBeenCalledExactlyOnceWith("/worktree switch main", hub);
     expect(alias("wt").verbs?.()).toBeUndefined();
   });
 });

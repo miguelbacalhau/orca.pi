@@ -1,0 +1,928 @@
+import type {
+  CustomEditor,
+  ExtensionContext,
+  KeybindingsManager,
+  Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type AutocompleteProvider,
+  type Component,
+  Editor,
+  type EditorTheme,
+  type OverlayHandle,
+  type OverlayOptions,
+  type TUI,
+  TUI_KEYBINDINGS,
+  KeybindingsManager as TuiKeybindingsManager,
+} from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
+import {
+  builtinCommands,
+  createCmdMode,
+  createShellMode,
+} from "../../../src/core/modal/cmdline.ts";
+import {
+  createInsertMode,
+  modalEditorFactory,
+} from "../../../src/core/modal/editor.ts";
+import { dropHeld, holdHubUI, hubWaits } from "../../../src/core/modal/held.ts";
+import { createPickMode, pick } from "../../../src/core/modal/pick.ts";
+import { guardQuit } from "../../../src/core/modal/quit.ts";
+import {
+  registerCommand,
+  registerMode,
+} from "../../../src/core/modal/registry.ts";
+import {
+  currentRoom,
+  enterRoom,
+  leaveRoom,
+  type Room,
+  reloadPi,
+  type Sent,
+} from "../../../src/core/modal/room.ts";
+
+const ESC = "\x1b";
+const ENTER = "\r";
+const ALT_ENTER = "\x1b\r";
+const UP = "\x1b[A";
+const TAB = "\t";
+const ctrl = (key: string) => String.fromCharCode(key.charCodeAt(0) - 96);
+const EXIT = ctrl("r");
+const paste = (text: string) => `${ESC}[200~${text}${ESC}[201~`;
+/** The user has read what is on screen. */
+const pause = () => {
+  const now = Date.now() + 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+};
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Pi's own keys of its chat, by action. */
+const PI_KEYS = {
+  "app.interrupt": "escape",
+  "app.clear": "ctrl+c",
+  "app.exit": "ctrl+d",
+  "app.suspend": "ctrl+z",
+  "app.thinking.cycle": "shift+tab",
+  "app.model.cycleForward": "ctrl+p",
+  "app.model.select": "ctrl+l",
+  "app.tools.expand": "ctrl+o",
+  "app.thinking.toggle": "ctrl+t",
+  "app.editor.external": "ctrl+g",
+  "app.message.copy": "ctrl+x",
+  "app.message.followUp": "alt+enter",
+  "app.message.dequeue": "alt+up",
+  "app.clipboard.pasteImage": "ctrl+v",
+} as const;
+const keybindings = () =>
+  new TuiKeybindingsManager({
+    ...TUI_KEYBINDINGS,
+    ...Object.fromEntries(
+      Object.entries(PI_KEYS).map(([action, defaultKeys]) => [
+        action,
+        { defaultKeys, description: action },
+      ]),
+    ),
+  }) as unknown as KeybindingsManager;
+
+const provider = (value: string): AutocompleteProvider => ({
+  getSuggestions: async () => ({
+    items: [{ value, label: value }],
+    prefix: "",
+  }),
+  applyCompletion: (lines, cursorLine, cursorCol) => ({
+    lines,
+    cursorLine,
+    cursorCol,
+  }),
+});
+
+/** A room that records what reaches it. */
+function fakeRoom(id: string) {
+  const sent: string[] = [];
+  const acts: string[] = [];
+  const said: string[] = [];
+  const state = { answer: undefined as Sent, back: undefined as unknown };
+  const room: Room = {
+    id,
+    input: { draft: "", history: [] },
+    place: { cwd: `/${id}` },
+    statuses: new Map(),
+    autocomplete: provider(`${id}-command`),
+    send(text, how) {
+      sent.push(how === "prompt" ? text : `${how}: ${text}`);
+      return state.answer;
+    },
+    act(action) {
+      acts.push(action);
+      return action === "app.model.select"
+        ? undefined
+        : Promise.resolve(state.back as string | undefined);
+    },
+    render: (_width, height) => [
+      `ROOM ${id}`,
+      ...Array.from({ length: height - 1 }, () => "~"),
+    ],
+    scroll: vi.fn(),
+    say: (level, text, hub) =>
+      said.push(`${level}: ${hub ? "hub " : ""}${text}`),
+  };
+  return { room, sent, acts, said, state };
+}
+
+/** Pi around the modal editor, with everything of the hub's recorded. */
+function setup(base?: Parameters<typeof modalEditorFactory>[1]) {
+  const overlays: { component: Component; options?: OverlayOptions }[] = [];
+  const children: unknown[] = [];
+  const tui = {
+    requestRender: vi.fn(),
+    terminal: { rows: 30, columns: 80, write: vi.fn(), start: vi.fn() },
+    getShowHardwareCursor: () => false,
+    setShowHardwareCursor: vi.fn(),
+    mode: "regular",
+    children,
+    showOverlay: (component: Component, options?: OverlayOptions) => {
+      const entry = { component, options };
+      overlays.push(entry);
+      return {
+        hide: () => overlays.splice(overlays.indexOf(entry), 1),
+      } as unknown as OverlayHandle;
+    },
+  } as unknown as TUI;
+  const identity = (text: string) => text;
+  const theme = {
+    fg: (_color: string, text: string) => text,
+    bold: identity,
+    inverse: identity,
+    style: identity,
+  } as unknown as Theme;
+  const editorTheme = {
+    borderColor: identity,
+    selectList: {
+      selectedPrefix: identity,
+      selectedText: identity,
+      description: identity,
+      scrollInfo: identity,
+      noMatch: identity,
+    },
+  } as unknown as EditorTheme;
+  /** What reached the hub: its model, its commands, its keys. */
+  const hub: string[] = [];
+  const notes: string[] = [];
+  const answers: ((value: unknown) => void)[] = [];
+  const dialog = (name: string) =>
+    vi.fn((title: string) => {
+      hub.push(`${name} ${title}`);
+      return new Promise((resolve) => answers.push(resolve));
+    });
+  /** Who hears what the terminal sends, as Pi tells them before the editor. */
+  const hearing = new Set<(data: string) => unknown>();
+  const ui = {
+    theme,
+    onTerminalInput: (listener: (data: string) => unknown) => {
+      hearing.add(listener);
+      return () => hearing.delete(listener);
+    },
+    notify: (text: string) => void notes.push(text),
+    select: dialog("select"),
+    confirm: dialog("confirm"),
+    input: dialog("input"),
+    editor: dialog("editor"),
+    setEditorText: (text: string) => editor.setText(text),
+    getEditorText: () => editor.getText(),
+    pasteToEditor: (text: string) => editor.handleInput(paste(text)),
+  };
+  const ctx = {
+    ui,
+    abort: () => hub.push("abort"),
+    shutdown: () => hub.push("shutdown"),
+  } as unknown as ExtensionContext;
+  holdHubUI(ui as unknown as ExtensionContext["ui"]);
+  const factory = modalEditorFactory(ctx, base);
+  const make = () => {
+    const made = factory(tui, editorTheme, keybindings()) as CustomEditor;
+    children.splice(
+      0,
+      children.length,
+      { render: () => [] },
+      { children: [made], render: (width: number) => made.render(width) },
+    );
+    made.focused = true;
+    made.onSubmit = (text) => {
+      hub.push(`submit ${text}`);
+      made.setText("");
+    };
+    made.onExtensionShortcut = (data) =>
+      data === ctrl("y") && hub.push("shortcut") > 0;
+    made.onCtrlD = () => void hub.push("exit");
+    for (const action of Object.keys(PI_KEYS) as (keyof typeof PI_KEYS)[])
+      made.onAction(action, () => void hub.push(action));
+    made.setAutocompleteProvider(provider("hub-command"));
+    return made;
+  };
+  let editor = make();
+  registerSlashAlias(
+    { sendUserMessage: (text: string) => hub.push(`alias ${text}`) } as never,
+    { name: "obj", description: "Objectives" },
+  );
+  return {
+    ctx,
+    ui,
+    tui: tui as unknown as {
+      stopped?: boolean;
+      terminal: { start(): void };
+    },
+    hub,
+    notes,
+    answers,
+    overlays,
+    children,
+    get editor() {
+      return editor;
+    },
+    /** What Pi does on a reload: it hands the draft to a new editor. */
+    reload() {
+      const draft = editor.getExpandedText();
+      factory.dispose();
+      editor = make();
+      editor.setText(draft);
+    },
+    send(...keys: string[]) {
+      for (const key of keys) {
+        for (const listener of hearing) listener(key);
+        editor.handleInput(key);
+      }
+    },
+    /** The rows over the chat, and the input's. */
+    screen() {
+      const input = editor.render(80).join("\n");
+      const shown = overlays.filter(
+        ({ options }) => options?.visible?.(80, 30) !== false,
+      );
+      return `${shown.flatMap(({ component }) => component.render(80)).join("\n")}\n${input}`;
+    },
+    dispose: () => factory.dispose(),
+  };
+}
+
+let h: ReturnType<typeof setup>;
+beforeEach(() => {
+  const holder = globalThis as Record<symbol, unknown>;
+  delete holder[Symbol.for("orca.pi/modal-registry")];
+  delete holder[Symbol.for("orca.pi/modal-picks")];
+  for (const mode of [
+    createInsertMode(),
+    createPickMode(),
+    createCmdMode(),
+    createShellMode(),
+  ])
+    registerMode(mode);
+  registerMode({ name: "git", entryKey: "g", handleInput() {} });
+  for (const command of builtinCommands()) registerCommand(command);
+  registerCommand({
+    name: "foreign",
+    execute: () => void h.hub.push("foreign"),
+  });
+  h = setup();
+});
+afterEach(() => {
+  leaveRoom();
+  dropHeld();
+  guardQuit(undefined);
+  h.dispose();
+  vi.restoreAllMocks();
+});
+
+describe("what is typed in a room", () => {
+  it.each<[string, string[], string[]]>([
+    ["a prompt", ["i", "h", "i", ENTER], ["hi"]],
+    ["a follow-up", ["i", "h", "i", ALT_ENTER], ["followUp: hi"]],
+    ["a pasted prompt", ["i", paste("two\nlines"), ENTER], ["two\nlines"]],
+    ["a file mention", ["i", "@", "a", ESC, "i", ENTER], ["@a"]],
+    [
+      "an alias of a slash command",
+      [":", ..."obj status", ENTER],
+      ["/obj status"],
+    ],
+    ["a slash command", [":", ..."compact now", ENTER], ["/compact now"]],
+    ["a name nobody knows", [":", ..."nope", ENTER], ["/nope"]],
+    ["a shell command", ["!", ..."ls", ENTER], ["!ls"]],
+    ["a hidden shell command", [":", ..."!!ls", ENTER], ["!!ls"]],
+  ])("sends %s there, and nothing to the hub", async (_, keys, expected) => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send(...keys);
+    await flush();
+    expect(a.sent).toEqual(expected);
+    expect(h.hub).toEqual([]);
+  });
+
+  it("sends the same keys to the hub alone once out of it", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send(EXIT);
+    h.send("i", "h", "i", ENTER);
+    h.send(":", ..."obj status", ENTER);
+    h.send("!", ..."ls", ENTER);
+    await flush();
+    expect(h.hub).toEqual(["submit hi", "alias /obj status", "submit !ls"]);
+    expect(a.sent).toEqual([]);
+  });
+
+  it("refuses with a line what is about the hub: its modes, its commands", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("g");
+    h.send(":", ..."foreign", ENTER);
+    h.send(ctrl("l"));
+    await flush();
+    expect(a.said).toEqual([
+      "warning: GIT mode is about the hub: ctrl+r goes there",
+      "warning: :foreign works in the hub only: ctrl+r goes there",
+      'warning: "app.model.select" works in the hub only: ctrl+r goes there',
+    ]);
+    expect([h.hub, a.sent]).toEqual([[], []]);
+  });
+
+  it("does Pi's keys in the room, and never runs a shortcut of the hub's", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send(ESC, ctrl("p"), ctrl("o"), ctrl("t"), ctrl("x"), `${ESC}[Z`);
+    h.send(`${ESC}[1;3A`, ctrl("y"));
+    await flush();
+    expect(a.acts).toEqual([
+      "app.interrupt",
+      "app.model.cycleForward",
+      "app.tools.expand",
+      "app.thinking.toggle",
+      "app.message.copy",
+      "app.thinking.cycle",
+      "app.message.dequeue",
+    ]);
+    expect(h.hub).toEqual([]);
+  });
+
+  it("aborts the room's run with :abort and Esc, and puts what was queued back", async () => {
+    const a = fakeRoom("a");
+    a.state.back = "queued";
+    enterRoom(a.room);
+    h.send("i", ..."new", ESC);
+    // The first Esc only leaves insert mode, as in the hub.
+    expect(a.acts).toEqual([]);
+    h.send(":", ..."abort", ENTER);
+    await flush();
+    expect(a.acts).toEqual(["app.interrupt"]);
+    expect(a.room.input.draft).toBe("queued\n\nnew");
+    expect(h.hub).toEqual([]);
+  });
+
+  it("gives a refused prompt back, in front of what was typed since", async () => {
+    const a = fakeRoom("a");
+    a.state.answer = { refused: "Not now" };
+    enterRoom(a.room);
+    h.send("i", ..."one", ENTER, "i", ..."two");
+    await flush();
+    expect(a.said).toEqual(["warning: Not now"]);
+    expect(a.room.input.draft).toBe("one\n\ntwo");
+  });
+
+  /** The two conversations, each as where a key is pressed and as elsewhere. */
+  const both = [
+    ["the hub", "a room"],
+    ["a room", "the hub"],
+    ["a room", "another room"],
+  ];
+  const draftIn = (
+    where: string,
+    rooms: Record<string, ReturnType<typeof fakeRoom>>,
+  ) =>
+    where === "the hub" ? h.editor.getText() : rooms[where]?.room.input.draft;
+  const go = (
+    where: string,
+    rooms: Record<string, ReturnType<typeof fakeRoom>>,
+  ) => {
+    const to = rooms[where];
+    if (to) enterRoom(to.room);
+    else leaveRoom();
+  };
+  const twoRooms = () => ({
+    "a room": fakeRoom("a"),
+    "another room": fakeRoom("b"),
+  });
+
+  it.each(both)(
+    "puts a paste that comes late where it was asked for: from %s to %s",
+    async (from, to) => {
+      const rooms = twoRooms();
+      const reads: ((text: string) => void)[] = [];
+      // As Pi does it: it reads the clipboard, then writes to its editor.
+      h.editor.onPasteImage = () => {
+        void (async () => {
+          const text = await new Promise<string>((read) => reads.push(read));
+          const { line, col } = h.editor.getCursor?.() ?? { line: 0, col: 0 };
+          const before = h.editor.getText().split("\n")[line]?.[col - 1];
+          h.editor.insertTextAtCursor?.(`${before ? " " : ""}${text}`);
+        })();
+      };
+      go(from, rooms);
+      h.send("i", "x", ctrl("v"));
+      go(to, rooms);
+      // Two at once, and the later read is over first.
+      h.send("i", ctrl("v"));
+      reads[1]?.("second");
+      await flush();
+      reads[0]?.("first");
+      await flush();
+      expect([draftIn(from, rooms), draftIn(to, rooms)]).toEqual([
+        "x first",
+        "second",
+      ]);
+    },
+  );
+
+  it.each(both)(
+    "gives the external editor's text back where it was opened: from %s to %s",
+    async (from, to) => {
+      const rooms = twoRooms();
+      let save = () => {};
+      h.editor.onAction("app.editor.external", () => {
+        const text = h.editor.getExpandedText();
+        void new Promise<void>((done) => {
+          save = done;
+        }).then(() => h.editor.setText(`${text}, edited`));
+      });
+      go(from, rooms);
+      h.send("i", "x", ctrl("g"));
+      go(to, rooms);
+      h.send("i", "y");
+      save();
+      await flush();
+      expect([draftIn(from, rooms), draftIn(to, rooms)]).toEqual([
+        "x, edited",
+        "y",
+      ]);
+    },
+  );
+
+  it("runs a line that had to be checked where it was typed", async () => {
+    const [a, b] = [fakeRoom("a"), fakeRoom("b")];
+    let list = () => {};
+    const slow = provider("compact");
+    slow.getSuggestions = async () => {
+      await new Promise<void>((done) => {
+        list = done;
+      });
+      return { items: [{ value: "compact", label: "" }], prefix: "" };
+    };
+    h.editor.setAutocompleteProvider?.(slow);
+    h.send(":", ..."compact secret", ENTER);
+    enterRoom(a.room);
+    list();
+    await flush();
+    expect([h.hub, a.sent]).toEqual([["submit /compact secret"], []]);
+    // A room takes its own at once, and says what became of it there.
+    const answered: ((sent: Sent) => void)[] = [];
+    a.room.send = () => new Promise((resolve) => answered.push(resolve));
+    h.send(":", ..."compact", ENTER, "i", ..."line", ENTER);
+    enterRoom(b.room);
+    for (const answer of answered) answer({ refused: "Not now" });
+    await flush();
+    expect(a.said).toEqual(["warning: Not now", "warning: Not now"]);
+    expect([a.room.input.draft, b.room.input.draft]).toEqual(["line", ""]);
+    expect([b.sent, b.said, h.hub.length]).toEqual([[], [], 1]);
+  });
+
+  it("takes an alias of another extension's copy of these modules there", async () => {
+    vi.resetModules();
+    const copy = await import("../../../src/core/modal/alias.ts");
+    expect(copy.registerSlashAlias).not.toBe(registerSlashAlias);
+    copy.registerSlashAlias(
+      { sendUserMessage: (text: string) => h.hub.push(text) } as never,
+      { name: "summary", description: "Theirs" },
+    );
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send(":", ..."summary private", ENTER);
+    await flush();
+    expect([a.sent, h.hub]).toEqual([["/summary private"], []]);
+    leaveRoom();
+    h.send(":", ..."summary", ENTER);
+    await flush();
+    expect([a.sent.length, h.hub]).toEqual([1, ["/summary"]]);
+  });
+
+  it("sends the hub a prompt its editor took its time over, wherever the user is", async () => {
+    h.dispose();
+    let checked = () => {};
+    h = setup((tui, theme) => {
+      const base = new Editor(tui, theme);
+      let next: ((text: string) => void) | undefined;
+      Object.defineProperty(base, "onSubmit", {
+        get: () => (text: string) =>
+          void new Promise<void>((done) => {
+            checked = done;
+          }).then(() => next?.(text)),
+        set: (to) => {
+          next = to;
+        },
+      });
+      return base;
+    });
+    const a = fakeRoom("a");
+    h.send("i", ..."private", ENTER);
+    enterRoom(a.room);
+    h.send("i", "x");
+    checked();
+    await flush();
+    expect(h.hub).toEqual(["submit private"]);
+    // Nor does it take the user out of the line they type by now.
+    h.send("y");
+    expect([a.sent, a.room.input]).toEqual([[], { draft: "xy", history: [] }]);
+  });
+
+  it("puts what was queued back where it was taken from", async () => {
+    const [a, b] = [fakeRoom("a"), fakeRoom("b")];
+    a.state.back = "queued";
+    enterRoom(a.room);
+    h.send(`${ESC}[1;3A`);
+    enterRoom(b.room);
+    await flush();
+    expect([a.room.input.draft, b.room.input.draft]).toEqual(["queued", ""]);
+  });
+
+  it("drops, with a line, what comes for an editor that is gone", async () => {
+    let read = () => {};
+    h.editor.onPasteImage = () => {
+      void new Promise<void>((done) => {
+        read = done;
+      }).then(() => h.editor.insertTextAtCursor?.("late"));
+    };
+    let list = () => {};
+    h.editor.setAutocompleteProvider?.({
+      ...provider("compact"),
+      getSuggestions: async () => {
+        await new Promise<void>((done) => {
+          list = done;
+        });
+        return { items: [{ value: "compact", label: "" }], prefix: "" };
+      },
+    });
+    h.send("i", ctrl("v"), ESC, ":", ..."compact", ENTER);
+    h.reload();
+    read();
+    list();
+    await flush();
+    expect([h.editor.getText(), h.hub]).toEqual(["", []]);
+    expect(h.notes).toEqual([
+      "The input it was pasted in is gone: paste it again",
+      "Not sent, for the conversation it was typed in is over: /compact",
+    ]);
+  });
+});
+
+describe("going in and out", () => {
+  it("keeps the draft and the history of each conversation", async () => {
+    const [a, b] = [fakeRoom("a"), fakeRoom("b")];
+    h.send("i", ..."of the hub");
+    enterRoom(a.room);
+    h.send("i", ..."sent in a", ENTER, "i", ..."of a");
+    enterRoom(b.room);
+    expect(h.screen()).toContain("NORMAL");
+    h.send("i", ..."of b");
+    expect(h.screen()).toContain("of b");
+    enterRoom(a.room);
+    expect(h.screen()).toContain("of a");
+    h.send("i", ctrl("c"), UP);
+    expect(a.room.input.draft).toBe("sent in a");
+    h.send(EXIT);
+    expect(h.screen()).toContain("of the hub");
+    h.send("i", ctrl("c"), UP);
+    expect(h.editor.getText()).not.toContain("sent in a");
+  });
+
+  it("goes out with the key in every mode, and with :hub", () => {
+    const a = fakeRoom("a");
+    for (const keys of [[], ["i"], [":"], ["!"]]) {
+      enterRoom(a.room);
+      h.send(...keys, EXIT);
+      expect(currentRoom()).toBeUndefined();
+    }
+    enterRoom(a.room);
+    h.send(":", ..."hub", ENTER);
+    expect(currentRoom()).toBeUndefined();
+    expect([a.sent, a.acts, h.hub]).toEqual([[], [], []]);
+  });
+
+  it("draws the room over the chat in every mode, but not over a dialog of Pi's", () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    expect(h.screen()).toContain("ROOM a");
+    h.send("i");
+    expect(h.screen()).toContain("ROOM a");
+    // Pi puts a dialog in the editor's place.
+    const [, held] = h.children as { children: unknown[] }[];
+    held?.children.splice(0, 1, { render: () => ["dialog"] });
+    expect(h.screen()).not.toContain("ROOM a");
+    held?.children.splice(0, 1, h.editor);
+    expect(h.screen()).toContain("ROOM a");
+    h.send(EXIT);
+    expect(h.screen()).not.toContain("ROOM a");
+  });
+
+  it("puts the input at the bottom while a short chat would hide it, a question too", () => {
+    const [chat, held] = h.children as { render(width: number): string[] }[];
+    if (!chat || !held) throw new Error();
+    chat.render = () => ["one", "two"];
+    h.children.push({ render: () => ["footer"] });
+    const rows = () => {
+      const input = h.editor.render(80);
+      const above = h.overlays.flatMap(({ component }) => component.render(80));
+      return { input, above };
+    };
+    expect(rows().input.length).toBeLessThan(10);
+    enterRoom(fakeRoom("a").room);
+    void pick(h.ctx, { title: "Which?", choices, room: "a" });
+    for (const _ of [1, 2]) {
+      const { input, above } = rows();
+      // The chat, the input and the footer fill the terminal's 30 rows.
+      expect(2 + input.length + 1).toBe(30);
+      // What the room does not cover is the input, and all of it.
+      expect(input.slice(above.length - 2).join("\n")).toMatch(/^.*╭/);
+      expect(input.slice(0, above.length - 2).join("")).toBe("");
+      h.send(ESC);
+    }
+    leaveRoom();
+    expect(rows().input.length).toBeLessThan(10);
+  });
+
+  it("keeps the draft and the history of a room and the hub's draft over a reload", () => {
+    const a = fakeRoom("a");
+    h.editor.setText("of the hub");
+    enterRoom(a.room);
+    h.send("i", ..."sent", ENTER, "i", ..."of a");
+    leaveRoom();
+    h.reload();
+    enterRoom({ ...fakeRoom("a").room, input: a.room.input });
+    expect(h.screen()).toContain("of a");
+    expect(h.editor.getText()).toBe("of the hub");
+    h.send("i", ctrl("c"), UP);
+    expect(a.room.input.draft).toBe("sent");
+  });
+});
+
+const choices = [{ label: "First" }, { label: "Second" }];
+
+describe("questions and dialogs beside a room", () => {
+  it("shows a room's question only there, and leaves it open on the way out", async () => {
+    const a = fakeRoom("a");
+    const answered = vi.fn();
+    h.send("i", "x");
+    const answer = pick(h.ctx, { title: "Which?", choices, room: "a" });
+    void answer.then(answered);
+    expect(h.screen()).toContain("INSERT");
+    h.send(ENTER);
+    expect(h.hub).toEqual(["submit x"]);
+    enterRoom(a.room);
+    expect(h.screen()).toContain("Which?");
+    h.send(EXIT);
+    await flush();
+    expect(answered).not.toHaveBeenCalled();
+    expect(h.screen()).toContain("NORMAL");
+    enterRoom(a.room);
+    pause();
+    h.send(TAB, ENTER);
+    await expect(answer).resolves.toBe("Second");
+  });
+
+  it("goes on with the draft when a question comes up under the typing", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("i", ..."ab");
+    const answer = pick(h.ctx, { title: "Which?", choices, room: "a" });
+    h.send("c", TAB, "d");
+    expect(h.screen()).toContain("Which?");
+    expect(a.room.input.draft).toBe("abcd");
+    // The line was meant to be sent, and is, in the room.
+    h.send(ENTER, "e");
+    expect([a.sent, h.hub]).toEqual([["abcd"], []]);
+    pause();
+    h.send(TAB, ENTER);
+    await expect(answer).resolves.toBe("Second");
+    expect(h.screen()).toContain("NORMAL");
+  });
+
+  it("takes no key until the user has seen a question, whatever hid it", async () => {
+    const answers: (string | undefined)[] = [];
+    // The external editor has the terminal while it is asked.
+    h.tui.stopped = true;
+    void pick(h.ctx, { title: "Archive it?", choices }).then((answer) =>
+      answers.push(answer),
+    );
+    pause();
+    h.tui.stopped = false;
+    h.tui.terminal.start();
+    h.send(ENTER);
+    // A dialog of Pi's has the keys.
+    pause();
+    h.editor.focused = false;
+    pause();
+    h.editor.focused = true;
+    h.send(ENTER);
+    await flush();
+    expect(answers).toEqual([]);
+    pause();
+    h.send(ENTER);
+    await flush();
+    expect(answers).toHaveLength(1);
+  });
+
+  it("waits for the editor when a room asks before there is one", async () => {
+    const a = fakeRoom("a");
+    h.dispose();
+    enterRoom(a.room);
+    const answer = pick(h.ctx, { title: "Which?", choices, room: "a" });
+    expect(h.hub).toEqual([]);
+    h.reload();
+    expect(h.screen()).toContain("Which?");
+    h.send(ENTER);
+    pause();
+    h.send(TAB, ENTER);
+    await expect(answer).resolves.toBe("Second");
+  });
+
+  it("keeps the hub's pick for the hub, and says that it waits", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    const answer = pick(h.ctx, { title: "Of the hub?", choices });
+    expect(h.screen()).not.toContain("Of the hub?");
+    expect(hubWaits()).toBe(true);
+    h.send("i", "x", ENTER);
+    await flush();
+    expect(a.sent).toEqual(["x"]);
+    h.send(EXIT);
+    expect(h.screen()).toContain("Of the hub?");
+    pause();
+    h.send(TAB, ENTER);
+    await expect(answer).resolves.toBe("Second");
+  });
+
+  it("holds the dialogs of other extensions until the user is out", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    const answer = h.ctx.ui.confirm("Delete?", "it all");
+    const stopping = new AbortController();
+    const dropped = h.ctx.ui.select("Pick", ["1"], { signal: stopping.signal });
+    const late = h.ctx.ui.input("Name", "", { timeout: 1 });
+    await expect(late).resolves.toBeUndefined();
+    stopping.abort();
+    await expect(dropped).resolves.toBeUndefined();
+    expect([h.hub, hubWaits()]).toEqual([[], true]);
+    h.send(EXIT);
+    await flush();
+    expect(h.hub).toEqual(["confirm Delete?"]);
+    h.answers[0]?.(true);
+    await expect(answer).resolves.toBe(true);
+  });
+
+  it("shows a dialog at once that the user opened from the room", async () => {
+    const a = fakeRoom("a");
+    registerCommand({
+      name: "ask",
+      inRoom: true,
+      execute: async (_args, ctx) => {
+        await flush();
+        void ctx.ui.input("From here");
+      },
+    });
+    enterRoom(a.room);
+    h.send(":", ..."ask", ENTER);
+    await flush();
+    await flush();
+    expect(h.hub).toEqual(["input From here"]);
+  });
+
+  it("shows the hub's notices in the room as well", () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.ctx.ui.notify("Something ended", "warning");
+    expect(a.said).toEqual(["warning: hub Something ended"]);
+  });
+
+  it("puts what another extension pastes into the hub's draft, a shortcut's too", async () => {
+    const a = fakeRoom("a");
+    let formatted = () => {};
+    h.editor.onExtensionShortcut = (data) => {
+      if (data !== ctrl("y")) return false;
+      void new Promise<void>((done) => {
+        formatted = done;
+      }).then(() => h.ctx.ui.pasteToEditor(", formatted"));
+      return true;
+    };
+    h.send("i", "x", ctrl("y"));
+    enterRoom(a.room);
+    h.send("i", "y");
+    h.ctx.ui.pasteToEditor(", theirs");
+    formatted();
+    await flush();
+    expect([h.editor.getText(), a.room.input.draft]).toEqual([
+      "x, theirs, formatted",
+      "y",
+    ]);
+  });
+});
+
+describe("a reload", () => {
+  const WAIT =
+    "What you paste or edit elsewhere is still on its way: try again in a moment";
+  it("waits for what is pasted into a room, for a few seconds", async () => {
+    let read = () => {};
+    h.editor.onPasteImage = () => {
+      void new Promise<void>((done) => {
+        read = done;
+      }).then(() => h.editor.insertTextAtCursor?.("late"));
+    };
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("i", ctrl("v"));
+    expect([reloadPi(), h.hub]).toEqual([WAIT, []]);
+    // From the hub as well, whose draft would get it.
+    leaveRoom();
+    h.editor.setAutocompleteProvider?.(provider("reload"));
+    h.send(":", ..."reload", ENTER);
+    await flush();
+    expect([h.notes, h.hub]).toEqual([[WAIT], []]);
+    read();
+    await flush();
+    expect(a.room.input.draft).toBe("late");
+    expect(reloadPi()).toBeUndefined();
+    expect(h.hub).toEqual(["submit /reload"]);
+    // A read that never ends holds nothing for long.
+    enterRoom(a.room);
+    h.send("i", ctrl("v"));
+    expect(reloadPi()).toBe(WAIT);
+    const now = Date.now() + 5000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    expect(reloadPi()).toBeUndefined();
+    expect(h.hub).toHaveLength(2);
+  });
+
+  it("waits while the external editor has the terminal", () => {
+    enterRoom(fakeRoom("a").room);
+    h.tui.stopped = true;
+    expect(reloadPi()).toBe(WAIT);
+    h.tui.stopped = false;
+    expect(reloadPi()).toBeUndefined();
+  });
+});
+
+describe("quitting", () => {
+  it.each([
+    ["the hub", undefined],
+    ["a room", "a"],
+  ])(
+    "hides from Pi, in %s, every ctrl+c and ctrl+d but the last",
+    async (_, id) => {
+      const a = id && fakeRoom(id);
+      if (a) enterRoom(a.room);
+      guardQuit(() => "It stops the build of A");
+      h.send("i", ctrl("c"), ctrl("c"), ctrl("c"), ctrl("d"));
+      expect(h.screen()).toContain("It stops the build of A");
+      pause();
+      // Nor does one more answer it.
+      h.send(ctrl("c"), ctrl("d"));
+      await flush();
+      expect(h.screen()).toContain("It stops the build of A");
+      expect(h.hub).toEqual([]);
+      h.send(TAB, ENTER);
+      await flush();
+      expect(h.hub).toEqual(["exit"]);
+    },
+  );
+
+  it.each<[string, string[], string]>([
+    [":quit", [":", ..."quit", ENTER], "shutdown"],
+    ["ctrl+d", [ctrl("d")], "exit"],
+    ["ctrl+c twice", [ctrl("c"), ctrl("c")], "exit"],
+  ])(
+    "with %s works from a room, and asks once when it would stop something",
+    async (_, keys, done) => {
+      enterRoom(fakeRoom("a").room);
+      h.send(...keys);
+      expect(h.hub).toEqual([done]);
+      h.hub.length = 0;
+      guardQuit(() => "It stops the build of A");
+      h.send(...keys);
+      expect(h.screen()).toContain("It stops the build of A");
+      pause();
+      h.send(ENTER);
+      await flush();
+      // Staying is what Enter does.
+      expect(h.hub).toEqual([]);
+      h.send(...keys);
+      pause();
+      h.send(TAB, ENTER);
+      await flush();
+      expect(h.hub).toEqual([done]);
+    },
+  );
+});

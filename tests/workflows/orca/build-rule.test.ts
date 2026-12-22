@@ -5,8 +5,14 @@ import wireOrigin from "../../../src/session/origin/index.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import { LoopExecutor } from "../../../src/workflows/orca/loop.ts";
+import {
+  BEGIN_FLAG,
+  OBJECTIVE_FLAG,
+} from "../../../src/workflows/orca/objective-child.ts";
 import { OTHER } from "../../../src/workflows/orca/objective-interview.ts";
-import { loadedObjective } from "../../../src/workflows/orca/selection.ts";
+import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
+import { loadObjective } from "../../../src/workflows/orca/objective-store.ts";
+import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import type { AgentRequest } from "../../../src/workflows/orca/stage-runner.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
@@ -75,13 +81,18 @@ beforeEach(async () => {
       });
     },
   });
-  // Creating one starts a turn, which may build no more than any other.
-  pi.script(() => {
-    key = loadedObjective(repo) as string;
-    return build();
-  }, say());
-  await pi.say("/obj new Stream the export");
-  await settled();
+  key = (
+    await createObjectiveWorktree(pi.api, repo, {
+      idea: "Stream the export",
+      base: "main",
+      cwd: f.bare.main,
+    })
+  ).key;
+  selectObjective(repo, key);
+  await pi.say(`/obj open ${key}`);
+  // A turn nobody asked for, which may build nothing.
+  pi.script(build(), say());
+  await trigger();
   expect(refusals()).toHaveLength(1);
   expect(start).not.toHaveBeenCalled();
 });
@@ -205,4 +216,35 @@ describe("starting a build with obj_loop", () => {
     expect(refusals()).toHaveLength(2);
     expect(start).toHaveBeenCalledOnce();
   });
+});
+
+it("refuses one in the turn a new objective's session starts by itself, until the user asks", async () => {
+  await pi.dispose();
+  selectObjective(repo, null);
+  start.mockClear();
+  pi = await startPi({
+    cwd: loadObjective(repo, key).worktree,
+    // As its hub launches it.
+    wire: (api) => {
+      const hosted = Object.assign(Object.create(api), {
+        getFlag: (name: string) =>
+          ({ [OBJECTIVE_FLAG]: key, [BEGIN_FLAG]: true })[name],
+      });
+      wireOrigin(hosted);
+      wireOrca(hosted);
+    },
+  });
+  pi.script(build(), say());
+  await vi.waitFor(() => expect(refusals()).toHaveLength(1));
+  await settled();
+  expect(start).not.toHaveBeenCalled();
+  // It is the research that was asked for, and it came once.
+  const asked = pi.session.messages.filter((message) =>
+    ["user", "custom"].includes(message.role),
+  );
+  expect(asked.map(({ role }) => role)).toEqual(["custom"]);
+  expect(JSON.stringify(asked)).toContain("call obj_research with its key");
+  pi.script(build(), say());
+  await pi.say("Build it");
+  expect(start).toHaveBeenCalledTimes(1);
 });

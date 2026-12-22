@@ -6,6 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 
 // The ESM namespace is read-only; patch the CommonJS object and re-sync it.
@@ -16,6 +17,11 @@ const fs = createRequire(import.meta.url)(
 fs.fsyncSync = () => {};
 fs.fdatasyncSync = () => {};
 syncBuiltinESMExports();
+
+// Never the user's own Pi: no test reads their settings, nor could a session
+// one starts by mistake log in with their accounts. A test that needs an agent
+// directory stubs its own.
+process.env.PI_CODING_AGENT_DIR = path.join(tmpdir(), "orca-pi-no-agent");
 
 // Git's own switch for its test suite; it outranks `-c core.fsync=all`.
 process.env.GIT_TEST_FSYNC = "0";

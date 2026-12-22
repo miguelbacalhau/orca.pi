@@ -25,6 +25,27 @@ export function hostedObjective(
   return typeof key === "string" && key !== "" ? key : undefined;
 }
 
+/**
+ * The flag of a session whose objective was just created: it starts the first
+ * turn itself, the research. Nobody asked for a build, so the turn is no
+ * message of the user's.
+ */
+export const BEGIN_FLAG = "orca-objective-begin";
+
+/** Whether this session is to start its objective, and has not yet. */
+export function beginsObjective(
+  pi: Pick<ExtensionAPI, "getFlag">,
+  ctx: ExtensionContext,
+): boolean {
+  return (
+    hostedObjective(pi) !== undefined &&
+    pi.getFlag(BEGIN_FLAG) === true &&
+    !ctx.sessionManager
+      .getEntries()
+      .some(({ type }) => type === "message" || type === "custom_message")
+  );
+}
+
 /** Why an objective session does not do what would take it away from its objective. */
 export const HOSTED_REFUSAL =
   "This session belongs to its objective and stays on it: do that in the main session.";

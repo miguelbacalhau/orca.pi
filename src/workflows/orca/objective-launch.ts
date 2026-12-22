@@ -17,7 +17,7 @@ import {
 } from "../../core/execution/api.ts";
 import { readSnapshot } from "../../core/worktree/api.ts";
 import type { Objective } from "./objective.ts";
-import { OBJECTIVE_FLAG } from "./objective-child.ts";
+import { BEGIN_FLAG, OBJECTIVE_FLAG } from "./objective-child.ts";
 import { conversationFile } from "./objective-store.ts";
 import { type Repository, repository } from "./store.ts";
 
@@ -137,10 +137,32 @@ function conversation(repo: Repository, { key, worktree }: Objective): string {
 }
 
 /**
+ * Why no objective's session can run the Orca at `entry`; undefined when one
+ * can. In a worktree of the repository itself it would run code that it, or
+ * another session, is changing.
+ */
+export async function hostingRefused(
+  exec: Exec,
+  repo: Repository,
+  worktree: string,
+  entry: string = ORCA_ENTRY,
+): Promise<string | undefined> {
+  const file = fs.realpathSync(entry);
+  const snapshot = await readSnapshot(exec, repo.root);
+  if (!snapshot) return `${repo.root} is no bare-repo layout`;
+  const home = [...snapshot.entries, ...snapshot.scratch].find((worktree) =>
+    within(real(worktree.path), file),
+  );
+  return (
+    home &&
+    `This Pi runs Orca from ${home.name}, a worktree of this repository, whose code an objective may change, so it runs no objective's session. Either start Pi with an Orca installed elsewhere (--no-approve leaves the project's own out), or work on this objective in a Pi of its own: cd ${worktree} && pi`
+  );
+}
+
+/**
  * Pi's arguments for the session of `objective`, which loads the Orca at
- * `entry` and no other. Throws when that lies in a worktree of the repository
- * itself: the session would run code that it, or another one, is changing. It
- * throws too once `scope`, which its git commands run in, is cancelled.
+ * `entry` and no other. Throws when no session can (`hostingRefused`), and
+ * once `scope`, which its git commands run in, is cancelled.
  */
 export async function sessionArgs(
   repo: Repository,
@@ -149,6 +171,8 @@ export async function sessionArgs(
     entry: string;
     /** The directory the hub runs in. */
     hub: string;
+    /** The objective is new: an empty conversation starts with its research. */
+    begin?: boolean;
     scope: ExecutionScope;
     problem(message: string): void;
   },
@@ -156,17 +180,10 @@ export async function sessionArgs(
   const { scope } = options;
   const exec: Exec = { exec: scopedExec(scope) };
   const entry = fs.realpathSync(options.entry);
-  const snapshot = await readSnapshot(exec, repo.root);
-  scope.assertOpen();
-  if (!snapshot) throw new Error(`${repo.root} is no bare-repo layout`);
-  const home = [...snapshot.entries, ...snapshot.scratch].find((worktree) =>
-    within(real(worktree.path), entry),
-  );
-  if (home)
-    throw new Error(
-      `This Pi runs Orca from ${home.name}, a worktree of this repository, whose code an objective may change: start Pi with an Orca installed elsewhere (--no-approve leaves the project's own out)`,
-    );
   const { worktree } = objective;
+  const refused = await hostingRefused(exec, repo, worktree, entry);
+  scope.assertOpen();
+  if (refused !== undefined) throw new Error(refused);
   const trusted = await trusts(exec, repo, worktree, options.hub);
   scope.assertOpen();
   if (!trusted && hasTrustRequiringProjectResources(worktree))
@@ -184,6 +201,7 @@ export async function sessionArgs(
     ...[entry, ...others].flatMap((file) => ["-e", file]),
     `--${OBJECTIVE_FLAG}`,
     objective.key,
+    ...(options.begin ? [`--${BEGIN_FLAG}`] : []),
     "--session",
     conversation(repo, objective),
   ];

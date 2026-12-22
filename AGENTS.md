@@ -163,7 +163,26 @@ the loaded objective and are named `obj_*`. Where things live:
   is `conversation.jsonl` in the records directory (`conversationFile`), which Pi alone writes.
   A hub holds the `launch` lock until that claim, so two never start on one conversation, and
   sends nothing before the session owns its objective and its Pi has answered a request.
-  Nothing restarts a session, and reopening one starts nothing.
+  Nothing restarts a session, and opening one starts nothing but the research of an objective
+  this hub created (`ObjectiveHost.created`), while its conversation is empty (`beginsObjective`).
+- The input talks to one conversation: the hub's, or that of the room the user is in
+  (`core/modal/room.ts`, which knows nothing of objectives). What is typed leaves the input only
+  through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever
+  the user is by then. A mode uses `mode.target`, a `:` command the `target` it is run with, and
+  never `pi.sendUserMessage`: `room.ts` holds the room of this copy of the modules only. What was
+  typed in a room is never handed back to Pi as a line: what the hub does for it is a call. A mode
+  or `:` command heeds rooms by declaring `inRoom`; any other is refused in one. The editor runs
+  every key it passes on in the context of its conversation (`press`), so a late submit, paste or
+  `setText` finds it; what comes with no context is the hub's. What the hub
+  asks waits until the user is out (`held.ts`), unless they started it from the room (`inRoom()`).
+- `objective-visits.ts` is the policy of an objective's room: where each kind of input goes, its
+  questions, and what the screen says. The host keeps only what a reload must bring back: the
+  drafts, the histories, where the user is and what the sessions' extensions say in the footer.
+- A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
+  editor holding the keys: whatever they press until then goes on to the draft it came over, or
+  nowhere.
+- What moves the user into or out of a room later than the key that asked for it checks
+  `movable(whenGiven())` first: whoever moved or types since stays, and reads which command goes in.
 - `core/conversation` is what another Pi's chat would show: a model (`Conversation`) and its view.
   The saved entries are the record: a row of one is made from it alone, and after a refresh the
   model equals one attached afresh. An event only fills in what no response holds yet, by the
@@ -295,7 +314,7 @@ the loaded objective and are named `obj_*`. Where things live:
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
   editor factory the substrate found in the slot, the git and obj mode hosts,
   `core/subagents`'s live agents, Orca's table of held objective leases, and its host of
-  objective sessions. None of them holds a fact:
+  objective sessions with the drafts typed to them. None of them holds a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
   for an answer, those over RPC included, and a session that ends declines them; a mode host holds the current instance's

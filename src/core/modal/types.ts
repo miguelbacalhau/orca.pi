@@ -1,6 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import type { ModeColor } from "../theme/api.ts";
+import type { Target } from "./room.ts";
 
 /**
  * What a mode is handed on every keypress: the session context plus the
@@ -14,14 +15,15 @@ export interface ModeContext {
   passthrough(data: string): void;
   requestRender(): void;
   /**
-   * Hand `text` to pi's submit handler, past the insert-mode gate that
-   * refuses `/` and `!` lines there. The editor preserves the insert draft
-   * around the call: pi empties the buffer on its way through, and the draft
-   * is put back once pi's promise settles, unless a newer draft was typed in
-   * the meantime.
+   * The conversation the input talks to: take it at the key press, and hand it
+   * the line once there is one. In the hub that is pi's submit handler, past
+   * the insert-mode gate that refuses `/` and `!` lines there. The editor
+   * preserves the insert draft around the call: pi empties the buffer on its
+   * way through, and the draft is put back once pi's promise settles, unless a
+   * newer draft was typed in the meantime.
    */
-  submit(text: string): void;
-  /** The autocomplete provider pi installed, undefined until it has. */
+  readonly target: Target;
+  /** What completes here: the room's, else what pi installed, undefined until it has. */
   readonly autocomplete: AutocompleteProvider | undefined;
 }
 
@@ -43,6 +45,9 @@ export interface ModeDefinition {
   name: string;
   /** Single printable char that enters this mode from normal mode. */
   entryKey?: string;
+  /** It works in a room too (`room.ts`): it acts on the conversation the input
+   *  talks to. Any other mode is about the hub, and refused in a room. */
+  inRoom?: boolean;
   /** This mode accepts text in the input; enables a blinking caret when focused. */
   textInput?: boolean;
   /** Semantic theme color for the mode-box label (e.g. "accent", "error"),
@@ -101,7 +106,20 @@ export interface CommandDefinition {
    * table from its anchor. Commands without verbs omit it.
    */
   verbs?(): VerbTable | undefined;
-  execute(args: string, ctx: ExtensionContext): void | Promise<void>;
+  /**
+   * It heeds the room the user is in; any other command is refused in one.
+   * One that is for rooms `only` is not listed in the hub.
+   */
+  inRoom?: boolean | "only";
+  /**
+   * `target` is the conversation the line was typed in. What the command sends
+   * goes there: a module of another extension has no other way to know it.
+   */
+  execute(
+    args: string,
+    ctx: ExtensionContext,
+    target: Target,
+  ): void | Promise<void>;
 }
 
 /**

@@ -8,6 +8,7 @@ import { type TSchema, Type } from "typebox";
 import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
 import {
+  guardQuit,
   input,
   questionsEnded,
   registerSlashAlias,
@@ -32,7 +33,12 @@ import {
   worktrees,
 } from "../../session/worktrees/api.ts";
 import { decideDocument } from "./approval.ts";
-import { createObjCommand, createOrcaCommand, requireUI } from "./commands.ts";
+import {
+  asObjContext,
+  createObjCommand,
+  createOrcaCommand,
+  requireUI,
+} from "./commands.ts";
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { CheckDecisions } from "./decisions.ts";
@@ -50,6 +56,8 @@ import {
 } from "./objective.ts";
 import {
   announce,
+  BEGIN_FLAG,
+  beginsObjective,
   HOSTED_REFUSAL,
   hostedObjective,
   OBJECTIVE_FLAG,
@@ -61,6 +69,7 @@ import {
   interviewBrief,
   interviewMessage,
 } from "./objective-interview.ts";
+import { hostingRefused } from "./objective-launch.ts";
 import {
   ObjectiveOwner,
   ObjectiveUnavailable,
@@ -100,6 +109,7 @@ import {
   writeObjective,
 } from "./objective-tools.ts";
 import { refreshObjectives, resetObjectives } from "./objective-view.ts";
+import { building, type VisitDeps, Visits } from "./objective-visits.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
   type ObjectiveTool,
@@ -139,7 +149,11 @@ const sessionModel = (ctx: ExtensionContext) =>
  */
 export default function orcaExtension(
   pi: ExtensionAPI,
-  deps: { agent?: import("./stage-runner.ts").StageRunner } = {},
+  deps: {
+    agent?: import("./stage-runner.ts").StageRunner;
+    /** For tests, how the objectives' sessions are launched. */
+    sessions?: VisitDeps["launch"];
+  } = {},
 ): void {
   let ended = false;
   const decisions = new CheckDecisions(
@@ -311,6 +325,8 @@ export default function orcaExtension(
     },
   });
   let currentRepo: Repository | undefined;
+  /** The way in and out of the objectives' sessions, in a hub's terminal. */
+  let visits: Visits | undefined;
   // Completion has no context of its own; the session's last one stands in.
   let currentCtx: ExtensionContext | undefined;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -576,9 +592,22 @@ export default function orcaExtension(
       "Set by Orca for the background session of an objective, by its key",
     type: "string",
   });
+  pi.registerFlag(BEGIN_FLAG, {
+    description: "Set by Orca beside it for an objective just created",
+    type: "boolean",
+  });
+  /** The first turn of a new objective's session, once every extension is up. */
+  let begin: (() => Promise<void>) | undefined;
+  pi.on("resources_discover", () => {
+    const start = begin;
+    begin = undefined;
+    // Pi goes on with its own start first.
+    if (start) setImmediate(() => void start());
+  });
   receiveHubMessages(pi);
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
+  setStatusColor("objectives", indicatorColor);
   const orca = createOrcaCommand({
     pi,
     getRepo,
@@ -612,6 +641,14 @@ export default function orcaExtension(
     loops,
     spikes,
     hosted: () => hostedObjective(pi),
+    visits: () => visits,
+    created: (repo, key) => objectiveHost().created(repo, key),
+    refused: (repo, worktree) =>
+      hostingRefused(pi, repo, worktree, deps.sessions?.entry),
+    session: (repo, key) => {
+      const session = objectiveHost().get(repo, key);
+      return session?.over === false ? session : undefined;
+    },
     loadedKey: () =>
       currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
@@ -1083,6 +1120,27 @@ export default function orcaExtension(
     clearSelection();
     resetObjectives();
     ctx.ui.setStatus("orca", undefined);
+    if (ctx.mode === "tui") {
+      visits?.close();
+      visits = new Visits({
+        ctx,
+        host: objectiveHost(),
+        obj: (args) =>
+          runCommand(asObjContext(ctx), (c) => obj.handler(args, c)),
+        completeObj: obj.getArgumentCompletions,
+        launch: deps.sessions,
+      });
+      visits.resume();
+      guardQuit(() => {
+        const titles = [
+          ...building(objectiveHost()),
+          ...[...loops.active.values()].map((executor) => executor.title),
+        ];
+        return titles.length === 0
+          ? undefined
+          : `It stops the build of ${titles.join(", ")}. What it has done is kept, and /obj loop goes on with it.`;
+      });
+    }
     try {
       const repo = await getRepo(ctx);
       let unavailable = false;
@@ -1118,14 +1176,25 @@ export default function orcaExtension(
             return;
           }
         }
-        await loadContext(
-          ctx,
-          repo,
-          "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
-          false,
-          `Objective loaded · ${loadObjective(repo, key).title}`,
-          "nextTurn",
-        );
+        const { title, branch } = loadObjective(repo, key);
+        if (beginsObjective(pi, ctx))
+          begin = () =>
+            loadContext(
+              ctx,
+              repo,
+              "New objective: call obj_research with its key, then discuss it in this conversation.",
+              true,
+              `Objective created · ${branch}`,
+            ).catch((error) => ctx.ui.notify(errorMessage(error), "error"));
+        else
+          await loadContext(
+            ctx,
+            repo,
+            "This session is in the objective's worktree, so the objective is loaded. Continue where it stands; loading does not authorize planning or execution.",
+            false,
+            `Objective loaded · ${title}`,
+            "nextTurn",
+          );
         if (hosted !== undefined) {
           const { owner: lease } = probeOwnership(sessionLock(repo, key));
           announce(ctx, { state: "owned", token: lease?.token ?? "" });
@@ -1179,6 +1248,10 @@ export default function orcaExtension(
   pi.on("session_before_fork", guard);
   pi.on("session_shutdown", async (event) => {
     // The objective sessions outlive every end of this one but the process's.
+    // Where the user is in one stays known, for the session after a reload.
+    visits?.close();
+    visits = undefined;
+    guardQuit(undefined);
     const host = objectiveHost();
     host.listen(undefined);
     await Promise.all([stop(), event.reason === "quit" && host.stopAll()]);

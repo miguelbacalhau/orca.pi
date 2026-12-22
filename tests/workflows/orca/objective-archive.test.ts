@@ -91,7 +91,7 @@ describe("archiving an objective", () => {
       exec,
       f.repo,
       inspection,
-      new Date("2026-11-07T00:00:00Z"),
+      { now: new Date("2026-11-07T00:00:00Z") },
     );
     expect(wip).toBeUndefined();
     expect(archive).toEqual({

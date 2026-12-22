@@ -11,6 +11,11 @@ import { describe, expect, it, vi } from "vitest";
 import { setStatusColor } from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
 import wireFooter from "../../../src/core/footer/index.ts";
+import {
+  enterRoom,
+  leaveRoom,
+  type Room,
+} from "../../../src/core/modal/api.ts";
 import { styleThrough } from "../theme/stub.ts";
 
 function fixture() {
@@ -132,6 +137,26 @@ describe("single-line footer", () => {
     expect(text).not.toContain("↑");
     expect(text).toContain("42.0% · test-model · high");
     footer.dispose();
+  });
+
+  it("says in a room where that one works and its statuses, none of the hub's", () => {
+    const f = fixture();
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const row = () => stripTerminalSequences(footer.render(120)[0] ?? "");
+    const statuses = new Map<string, string>();
+    enterRoom({
+      place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
+      statuses,
+    } as unknown as Room);
+    try {
+      expect(row().trim()).toBe("/repo/orca-stream · feature/stream");
+      statuses.set("discuss", "discuss: changes refused");
+      expect(row()).toContain("discuss: changes refused");
+      expect(row()).not.toContain("Running job");
+    } finally {
+      leaveRoom();
+    }
+    expect(row()).toContain("Running job");
   });
 
   it("draws a status in the color its extension registered, else muted", () => {

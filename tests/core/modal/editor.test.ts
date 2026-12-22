@@ -1145,13 +1145,19 @@ describe("wrapping a previously installed editor", () => {
     const outer = editor as unknown as {
       getExpandedText(): string;
       insertTextAtCursor(text: string): void;
+      onExtensionShortcut(): boolean;
       addToHistory(text: string): void;
     };
 
     editor.setText("draft");
     expect(base.getText()).toBe("draft");
     expect(editor.getText()).toBe("draft");
-    outer.insertTextAtCursor("!");
+    // Pi pastes for a key.
+    outer.onExtensionShortcut = () => {
+      outer.insertTextAtCursor("!");
+      return true;
+    };
+    send(editor, "\x16");
     outer.addToHistory("sent");
 
     expect(outer.getExpandedText()).toBe("draft! (expanded)");
@@ -1421,7 +1427,7 @@ describe("the submit gate", () => {
   });
 });
 
-describe("submit on the mode context", () => {
+describe("a line a mode delivers", () => {
   it("bypasses the gate", () => {
     const context = captureContext();
     const { editor, notify } = createEditor();
@@ -1429,24 +1435,28 @@ describe("submit on the mode context", () => {
     editor.onSubmit = onSubmit;
     send(editor, "f");
 
-    context().submit("/reload");
+    context().target.deliver("/reload");
 
     expect(onSubmit).toHaveBeenCalledWith("/reload");
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("restores a non-empty draft once pi's promise settles", async () => {
+  it("keeps the draft while pi takes the line, which a reload carries over", async () => {
     const context = captureContext();
     const { editor } = createEditor();
     editor.onSubmit = vi.fn(async () => {
+      editor.setText("");
+      expect(editor.getExpandedText?.()).toBe("draft");
+      await flush();
       editor.setText("");
     });
     editor.setText("draft");
     send(editor, "f");
 
-    context().submit("/reload");
+    context().target.deliver("/reload");
 
-    expect(editor.getText()).toBe("");
+    expect(editor.getText()).toBe("draft");
+    await flush();
     await flush();
     expect(editor.getText()).toBe("draft");
   });
@@ -1462,7 +1472,7 @@ describe("submit on the mode context", () => {
     editor.setText("draft");
     send(editor, "f");
 
-    context().submit("/reload");
+    context().target.deliver("/reload");
     await flush();
     await flush();
 
@@ -1479,7 +1489,7 @@ describe("submit on the mode context", () => {
     editor.setText("draft");
     send(editor, "f");
 
-    context().submit("/reload");
+    context().target.deliver("/reload");
     await flush();
 
     expect(notify).toHaveBeenCalledWith(
@@ -1497,7 +1507,7 @@ describe("submit on the mode context", () => {
     };
     send(editor, "f");
 
-    expect(() => context().submit("/reload")).not.toThrow();
+    expect(() => context().target.deliver("/reload")).not.toThrow();
     // Bare: pi's error display adds the `Error: ` itself.
     expect(notify).toHaveBeenCalledWith("boom", "error");
   });
@@ -1507,7 +1517,7 @@ describe("submit on the mode context", () => {
     const { editor, notify } = createEditor();
     send(editor, "f");
 
-    context().submit("/reload");
+    context().target.deliver("/reload");
 
     expect(notify).toHaveBeenCalledWith(expect.any(String), "error");
   });

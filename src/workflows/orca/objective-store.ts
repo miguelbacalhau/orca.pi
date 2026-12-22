@@ -1286,14 +1286,17 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 /**
  * How the objective worktree's provisioning ended, from the journal: its
  * warning, null when it succeeded, undefined when it has not ended (still
- * running, or cut off by a session that ended first).
+ * running, or cut off by a session that ended first) or its worktree was
+ * added back since.
  */
 export function provisioningOutcome(
   repo: Repository,
   key: string,
 ): string | null | undefined {
   const last = journalEvents(repo, key).findLast(
-    (e) => e.type === "provisioned",
+    (e) => e.type === "provisioned" || e.type === "reattached",
   );
-  return last ? (last.data as { warning: string | null }).warning : undefined;
+  return last?.type === "provisioned"
+    ? (last.data as { warning: string | null }).warning
+    : undefined;
 }

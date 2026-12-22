@@ -1,0 +1,877 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  copyToClipboard,
+  type ExtensionContext,
+  getAgentDir,
+  SettingsManager,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+  type AutocompleteItem,
+  CombinedAutocompleteProvider,
+  type SlashCommand,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { words } from "../../core/command/api.ts";
+import {
+  Conversation,
+  type ConversationView,
+  createConversationView,
+} from "../../core/conversation/api.ts";
+import { holderOf } from "../../core/execution/api.ts";
+import {
+  currentRoom,
+  EXIT_KEY,
+  enterRoom,
+  hubWaits,
+  inRoom,
+  leaveRoom,
+  now,
+  onRoomChange,
+  pick,
+  type Room,
+  type RoomInput,
+  reloadPi,
+  renderRoom,
+  type Sent,
+  typedSince,
+} from "../../core/modal/api.ts";
+import { chip, errorMessage } from "../../core/notice/api.ts";
+import type { OpenQuestion } from "../../core/rpc/api.ts";
+import { findOnPath } from "../../core/subagents/api.ts";
+import { OBJECTIVE } from "./notice.ts";
+import type { Objective } from "./objective.ts";
+import type {
+  HostEvent,
+  ObjectiveHost,
+  ObjectiveSession,
+  OpenObjective,
+} from "./objective-host.ts";
+import { ownedElsewhere } from "./objective-owner.ts";
+import {
+  executorLock,
+  loadObjective,
+  objectiveDir,
+} from "./objective-store.ts";
+import { objectiveRenderers } from "./renderers.ts";
+import { statusRow } from "./status.ts";
+import type { Repository } from "./store.ts";
+
+/**
+ * Going in and out of the objectives' sessions. Each one the user was in is a
+ * `Visit`: its conversation as the host's events tell it, the view of it, which
+ * keeps its place, and the room that `core/modal` lends the input to. They
+ * belong to the hub's session: after a reload each is made anew from what its
+ * session saved, with the draft and the history the host kept.
+ */
+
+/** Pi's own commands that a room runs, on the objective's session or the hub. */
+const BUILTINS: SlashCommand[] = [
+  { name: "compact", description: "Compact this conversation" },
+  { name: "model", description: "Use another model here: <provider>/<id>" },
+  { name: "reload", description: "Reload the hub; the sessions go on" },
+];
+/** What is the repository's, not an objective's: the hub's to do. */
+const REPOSITORY = ["orca", "worktree"];
+
+/** The status of who waits for the user. */
+const WAITING = "objectives";
+
+const ANSWER = "Answer";
+const DISMISS = "Dismiss";
+/**
+ * A line asked for this soon after an answer, with no key pressed since, is
+ * what that answer led to.
+ */
+const FOLLOWS_MS = 1000;
+
+interface Visit {
+  readonly at: string;
+  readonly repo: Repository;
+  objective: Objective;
+  session?: ObjectiveSession;
+  /** The session its conversation was attached to. */
+  attached?: ObjectiveSession;
+  readonly conversation: Conversation;
+  readonly view: ConversationView;
+  readonly room: Room;
+  /** The questions that are asked here, by Pi's request, and how to withdraw them. */
+  readonly asked: Map<string, AbortController>;
+  /** When the user last answered one here, and after which key. */
+  answered: { at: number; key: ReturnType<typeof now> };
+  /** Why there is no session yet, or none any more. */
+  standing?: string;
+  /** The `!` command that runs. */
+  shell?: string;
+  /** Those of its session, and ours; ours alone until it told. */
+  commands: SlashCommand[];
+}
+
+/** Whether a session can be talked to. */
+const usable = (session: ObjectiveSession | undefined) => session?.up === true;
+
+/** The questions of `session` that can be answered. */
+const waiting = (session: ObjectiveSession): OpenQuestion[] =>
+  usable(session) ? session.questions : [];
+
+export interface VisitDeps {
+  ctx: ExtensionContext;
+  host: ObjectiveHost;
+  /** Runs `/obj` with these arguments in the hub, from where the user is. */
+  obj(args: string): Promise<void>;
+  /** Completes the arguments of `/obj`. */
+  completeObj?(prefix: string): Promise<AutocompleteItem[]>;
+  /** For tests, how sessions are launched. */
+  launch?: Pick<OpenObjective, "entry" | "pi" | "startMs">;
+}
+
+export class Visits {
+  private readonly visits = new Map<string, Visit>();
+  private readonly unlisten: () => void;
+  private readonly settings: { hideThinking: boolean; outputPad: number };
+  private hideThinking: boolean;
+  private expanded: boolean;
+  private closed = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Who of the others waits for the user, for the footer. */
+  private others: string | undefined;
+  /** What was last found out about a lock that is being recovered. */
+  private recovery: { until: number; text: string | undefined } | undefined;
+
+  constructor(private readonly deps: VisitDeps) {
+    const { ctx, host } = deps;
+    const settings = SettingsManager.create(ctx.cwd);
+    this.settings = {
+      hideThinking: settings.getHideThinkingBlock(),
+      outputPad: settings.getOutputPad(),
+    };
+    this.hideThinking = this.settings.hideThinking;
+    this.expanded = ctx.ui.getToolsExpanded?.() ?? false;
+    host.listen((event) => this.hear(event));
+    this.unlisten = onRoomChange(() => {
+      host.visiting = this.here?.at;
+      this.tellWaiting();
+    });
+    this.tellWaiting();
+  }
+
+  /** The visit the user is in. */
+  private get here(): Visit | undefined {
+    const id = currentRoom()?.id;
+    return id === undefined ? undefined : this.visits.get(id);
+  }
+  /** The key of the objective the user is in. */
+  get current(): string | undefined {
+    return this.here?.objective.key;
+  }
+
+  /** Back in the objective the user was in when the hub was reloaded. */
+  resume(): void {
+    const { host } = this.deps;
+    const session = host
+      .all()
+      .find((s) => objectiveDir(s.repo, s.key) === host.visiting);
+    if (!session) return;
+    const visit = this.visit(session.repo, session.key);
+    this.follow(visit, session);
+    enterRoom(visit.room);
+  }
+
+  /**
+   * Goes into the session of objective `key`, launching it when none runs.
+   * `prepare` comes first, when it has to: its worktree may have to be added
+   * back.
+   */
+  enter(
+    repo: Repository,
+    key: string,
+    options: { prepare?(): Promise<void> } = {},
+  ): void {
+    const visit = this.visit(repo, key);
+    visit.objective = loadObjective(repo, key);
+    enterRoom(visit.room);
+    void this.launch(visit, options);
+  }
+
+  private async launch(
+    visit: Visit,
+    { prepare }: { prepare?(): Promise<void> },
+  ): Promise<void> {
+    const { host, ctx, launch } = this.deps;
+    const { repo, objective } = visit;
+    const running = host.get(repo, objective.key);
+    if (running && !running.over) {
+      this.follow(visit, running);
+      return;
+    }
+    visit.standing = undefined;
+    this.recovery = undefined;
+    try {
+      if (!fs.existsSync(objective.worktree)) await prepare?.();
+      if (this.closed) return;
+      this.follow(
+        visit,
+        host.open({ repo, key: objective.key, hub: ctx.cwd, ...launch }),
+      );
+    } catch (error) {
+      visit.session = undefined;
+      this.over(visit, `The session did not start: ${errorMessage(error)}`);
+    }
+  }
+
+  /** Follows `session` as the one of `visit`. */
+  private follow(visit: Visit, session: ObjectiveSession): void {
+    visit.session = session;
+    visit.standing = undefined;
+    this.settle(visit);
+  }
+
+  private visit(repo: Repository, key: string): Visit {
+    const at = objectiveDir(repo, key);
+    const known = this.visits.get(at);
+    if (known) return known;
+    const { host } = this.deps;
+    const objective = loadObjective(repo, key);
+    const input: RoomInput = host.inputs.get(at) ?? { draft: "", history: [] };
+    host.inputs.set(at, input);
+    const redraw = () => {
+      if (currentRoom()?.id === at) renderRoom();
+    };
+    const conversation = new Conversation({
+      cwd: objective.worktree,
+      onChange: redraw,
+    });
+    const view = createConversationView(conversation, {
+      requestRender: redraw,
+      renderers: objectiveRenderers(),
+      toolsExpanded: this.expanded,
+      ...this.settings,
+      hideThinking: this.hideThinking,
+    });
+    // Asked for on every key, and made again as the commands become known.
+    let completer: { of: SlashCommand[]; by: CombinedAutocompleteProvider };
+    const complete = () => {
+      if (completer?.of !== visit.commands)
+        completer = {
+          of: visit.commands,
+          by: new CombinedAutocompleteProvider(
+            visit.commands,
+            objective.worktree,
+            fd(),
+          ),
+        };
+      return completer.by;
+    };
+    const visits = this;
+    const visit: Visit = {
+      at,
+      repo,
+      objective,
+      conversation,
+      view,
+      asked: new Map(),
+      answered: { at: 0, key: now() },
+      commands: BUILTINS,
+      room: {
+        id: at,
+        input,
+        place: { cwd: objective.worktree, branch: objective.branch },
+        autocomplete: {
+          getSuggestions: (...args) => complete().getSuggestions(...args),
+          applyCompletion: (...args) => complete().applyCompletion(...args),
+          shouldTriggerFileCompletion: (...args) =>
+            complete().shouldTriggerFileCompletion(...args),
+        },
+        send: (text, how) => this.send(visit, text, how),
+        act: (id) => this.act(visit, id),
+        get statuses() {
+          return visits.statuses(visit);
+        },
+        render: (width, height, theme) =>
+          this.render(visit, width, height, theme),
+        scroll(by) {
+          if (by === "start") view.toStart();
+          else if (by === "end") view.follow();
+          else view.scrollBy(by);
+        },
+        say: (level, text, hub) =>
+          conversation.say(level, hub ? `Hub: ${text}` : text, hub),
+      },
+    };
+    this.visits.set(at, visit);
+    return visit;
+  }
+
+  // What the sessions do.
+
+  private hear(event: HostEvent): void {
+    const { session } = event;
+    const visit = this.visits.get(objectiveDir(session.repo, session.key));
+    const mine = visit?.session === session ? visit : undefined;
+    if (event.type === "record") {
+      mine?.conversation.read(event.record);
+      // The footer draws it.
+      if (event.record.method === "setStatus" && mine === this.here)
+        renderRoom();
+      return;
+    }
+    if (event.type === "problem") {
+      const text = mine
+        ? event.message
+        : `${titleOf(session)}: ${event.message}`;
+      if (mine) mine.conversation.say("warning", text, true);
+      else this.deps.ctx.ui.notify(text, "warning");
+      return;
+    }
+    if (mine) this.settle(mine);
+    if (event.type === "state") this.tellEnd(session, mine);
+    this.tellWaiting();
+    renderRoom();
+  }
+
+  /** Says in the hub that a session ended which the user is not in. */
+  private tellEnd(session: ObjectiveSession, visit: Visit | undefined): void {
+    const { state } = session;
+    if (!("reason" in state) || (visit && visit === this.here)) return;
+    if (state.reason === "Stopped") return;
+    this.deps.ctx.ui.notify(
+      `The session of ${titleOf(session)} ended: ${state.reason}\n/obj open ${slugOf(session)} opens it again`,
+      "warning",
+    );
+  }
+
+  /** Brings `visit` up to where its session is. */
+  private settle(visit: Visit): void {
+    const { session, conversation } = visit;
+    if (!session) return;
+    const { state } = session;
+    if (usable(session) && visit.attached !== session) {
+      visit.attached = session;
+      void conversation.attach({
+        entries: (since) => session.entries(since),
+        facts: () => session.facts(),
+      });
+      void this.readCommands(visit, session);
+    }
+    if (state.name === "ready" && state.warning && !visit.standing)
+      visit.standing = state.warning;
+    if ("reason" in state)
+      this.over(
+        visit,
+        `${state.name === "failed" ? "The session did not start" : "The session ended"}: ${state.reason}`,
+      );
+    this.ask(visit);
+  }
+
+  private over(visit: Visit, why: string): void {
+    if (visit.standing === why) return;
+    visit.standing = why;
+    visit.shell = undefined;
+    visit.attached = undefined;
+    visit.conversation.end();
+    visit.conversation.say("error", why, true);
+    this.ask(visit);
+    renderRoom();
+  }
+
+  /** What the footer says in the room: of its session, and who else waits. */
+  private statuses({ session }: Visit): ReadonlyMap<string, string> {
+    return new Map([
+      ...(session && !session.over ? session.statuses : []),
+      ...(this.others === undefined ? [] : [[WAITING, this.others] as const]),
+    ]);
+  }
+
+  private async readCommands(
+    visit: Visit,
+    session: ObjectiveSession,
+  ): Promise<void> {
+    try {
+      const { commands } = (await session.control("get_commands")) as {
+        commands: SlashCommand[];
+      };
+      visit.commands = [
+        ...BUILTINS,
+        ...commands
+          .filter(({ name }) => !REPOSITORY.includes(name))
+          .map(({ name, description }) => ({
+            name,
+            description,
+            ...(name === "obj" && this.deps.completeObj
+              ? { getArgumentCompletions: this.deps.completeObj }
+              : {}),
+          })),
+      ];
+    } catch {
+      // It ended meanwhile: its end is told.
+    }
+  }
+
+  // Questions.
+
+  /** Asks here what the session asks, and withdraws what it no longer does. */
+  private ask(visit: Visit): void {
+    const { session, asked } = visit;
+    const open = session ? waiting(session) : [];
+    for (const [request, controller] of asked)
+      if (!open.some((question) => question.request === request)) {
+        asked.delete(request);
+        controller.abort();
+      }
+    if (!session) return;
+    for (const question of open) {
+      if (asked.has(question.request)) continue;
+      const controller = new AbortController();
+      asked.set(question.request, controller);
+      this.put(visit, question, controller.signal)
+        .then((answer) => {
+          // Withdrawn, or this hub's session ended: it is still asked there.
+          if (
+            answer === "withdrawn" ||
+            asked.get(question.request) !== controller
+          )
+            return;
+          asked.delete(question.request);
+          visit.answered = { at: Date.now(), key: now() };
+          session.answer(question.request, answer.value);
+        })
+        .catch((error) => visit.conversation.say("error", errorMessage(error)));
+    }
+  }
+
+  /** Puts one question to the user; what they answer is what its method takes. */
+  private async put(
+    visit: Visit,
+    { method, question, record }: OpenQuestion,
+    signal: AbortSignal,
+  ): Promise<{ value: string | boolean | undefined } | "withdrawn"> {
+    const { ctx } = this.deps;
+    const text = (value: unknown) =>
+      typeof value === "string" && value !== "" ? value : undefined;
+    const title = question?.title ?? text(record.title) ?? "A question";
+    let withdrawn = false;
+    const choose = (
+      choices: { label: string; description?: string }[],
+      first?: string,
+    ) =>
+      pick(ctx, {
+        room: visit.at,
+        title,
+        // A document is in the conversation, right above.
+        message: question
+          ? question.document
+            ? undefined
+            : question.message
+          : text(record.message),
+        choices,
+        initial: Math.max(
+          0,
+          choices.findIndex(({ label }) => label === first),
+        ),
+        signal,
+        onWithdraw: () => {
+          withdrawn = true;
+        },
+      });
+    if (method === "select" || method === "confirm") {
+      const labels =
+        method === "confirm" ? ["Yes", "No"] : (record.options as string[]);
+      const answer = await choose(
+        question?.choices ?? labels.map((label) => ({ label })),
+        question?.default,
+      );
+      if (withdrawn) return "withdrawn";
+      return {
+        value:
+          method === "confirm" && answer !== undefined
+            ? answer === "Yes"
+            : answer,
+      };
+    }
+    // Pi's own dialog has the keys at once, so it comes only when asked for:
+    // here, or by the answer just given, as "Other…" does.
+    let wanted =
+      visit === this.here &&
+      Date.now() - visit.answered.at < FOLLOWS_MS &&
+      !typedSince(visit.answered.key);
+    for (;;) {
+      if (!wanted) {
+        const choice = await choose([
+          { label: ANSWER, description: "opens a line to type it in" },
+          { label: DISMISS, description: "leaves it without an answer" },
+        ]);
+        if (withdrawn) return "withdrawn";
+        if (choice !== ANSWER) return { value: undefined };
+      }
+      wanted = false;
+      // The next key may have gone out already: then it is asked again when
+      // the user is back. Pi's editor takes no signal, but nothing that takes
+      // the user out runs while a dialog has the keys (`movable`).
+      if (visit !== this.here) continue;
+      const out = new AbortController();
+      const unlisten = onRoomChange(() => out.abort());
+      const value = await inRoom(() =>
+        method === "input"
+          ? ctx.ui.input(
+              title,
+              question?.placeholder ?? text(record.placeholder),
+              { signal: AbortSignal.any([signal, out.signal]) },
+            )
+          : ctx.ui.editor(title, text(record.prefill)),
+      ).finally(unlisten);
+      if (signal.aborted) return "withdrawn";
+      if (value !== undefined) return { value };
+    }
+  }
+
+  /** Says in the footer who waits for the user: any but where they are. */
+  private tellWaiting(): void {
+    const here = this.here?.session;
+    const names = this.deps.host
+      .all()
+      .filter((session) => session !== here && waiting(session).length > 0)
+      .map(slugOf);
+    const { symbol } = statusRow("needs-input");
+    this.others =
+      names.length === 0
+        ? undefined
+        : `${symbol} ${names.join(", ")} need${names.length === 1 ? "s" : ""} you`;
+    this.deps.ctx.ui.setStatus(WAITING, this.others);
+  }
+
+  // What the user types.
+
+  private send(
+    visit: Visit,
+    text: string,
+    how: "prompt" | "followUp",
+  ): Sent | Promise<Sent> {
+    const { name, args } = readCommand(text);
+    const { slug } = visit.objective;
+    if (name === "obj") {
+      const [verb, ...rest] = words(args);
+      // Those choose or make an objective, or end this session: the hub does
+      // them, called with what was read here.
+      if (verb === "open" || verb === "new" || verb === "archive") {
+        this.deps
+          .obj(
+            verb === "archive" && rest.length === 0 ? `${verb} ${slug}` : args,
+          )
+          .catch((error) =>
+            visit.conversation.say("error", errorMessage(error)),
+          );
+        return undefined;
+      }
+    }
+    if (name === "reload") {
+      if (!this.deps.ctx.isIdle())
+        return {
+          refused: "The hub is at work, and reloads only once it is done",
+        };
+      const refused = reloadPi();
+      return refused === undefined ? undefined : { refused };
+    }
+    if (name !== undefined && REPOSITORY.includes(name))
+      return {
+        refused: `/${name} is about the repository, not this objective: ${EXIT_KEY} goes to the hub, which runs it`,
+      };
+    const { session } = visit;
+    if (!session || session.over)
+      return {
+        refused: `The session is not running: :obj open ${slug} opens it again`,
+      };
+    if (!usable(session))
+      return {
+        refused: "The session is still starting: send it once it is up",
+      };
+    // What comes of it is at the end.
+    visit.view.follow();
+    if (text.startsWith("!")) return this.runShell(visit, session, text);
+    if (name !== undefined)
+      return this.command(visit, session, text, name, args);
+    return session
+      .fromUser(text, how === "followUp" ? "followUp" : "steer")
+      .then(() => undefined);
+  }
+
+  /** Runs `!command`, or `!!command`, which the model is not told of. */
+  private runShell(
+    visit: Visit,
+    session: ObjectiveSession,
+    text: string,
+  ): Sent {
+    if (visit.shell !== undefined)
+      return { refused: `Still running ${visit.shell}: esc stops it` };
+    const excludeFromContext = text.startsWith("!!");
+    const command = text.slice(excludeFromContext ? 2 : 1).trim();
+    if (command === "") return undefined;
+    visit.shell = command;
+    session
+      .control("bash", { command, excludeFromContext })
+      .catch((error) => visit.conversation.say("error", errorMessage(error)))
+      .finally(() => {
+        visit.shell = undefined;
+        // Pi tells of no entry of its.
+        void visit.conversation.refresh();
+        renderRoom();
+      });
+    renderRoom();
+    return undefined;
+  }
+
+  private command(
+    visit: Visit,
+    session: ObjectiveSession,
+    text: string,
+    name: string,
+    args: string,
+  ): Sent {
+    const { conversation } = visit;
+    /** It ends whenever it does: only its failure is news. */
+    const run = (work: Promise<unknown>) => {
+      work.then(
+        () => conversation.refresh(),
+        (error) => conversation.say("error", errorMessage(error)),
+      );
+      return undefined;
+    };
+    if (name === "compact")
+      return run(
+        session.control(
+          "compact",
+          args === "" ? {} : { customInstructions: args },
+        ),
+      );
+    if (name === "model") {
+      const [, provider, modelId] = /^([^/\s]+)\/(\S+)$/.exec(args) ?? [];
+      if (!modelId)
+        return { refused: "Name it in full: :model <provider>/<id>" };
+      return run(session.control("set_model", { provider, modelId }));
+    }
+    if (visit.commands === BUILTINS)
+      return {
+        refused: "The session has not told its commands yet: once more, please",
+      };
+    if (visit.commands.some((command) => command.name === name))
+      return run(session.fromUser(text));
+    return {
+      refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and :quit are; the others work in the hub: ${EXIT_KEY} goes there`,
+    };
+  }
+
+  private act(
+    visit: Visit,
+    id: string,
+  ): Promise<string | undefined> | undefined {
+    const { session, conversation, view } = visit;
+    if (id === "app.tools.expand") {
+      this.expanded = !this.expanded;
+      for (const { view } of this.visits.values())
+        view.setToolsExpanded(this.expanded);
+      return Promise.resolve(undefined);
+    }
+    if (id === "app.thinking.toggle") {
+      this.hideThinking = !this.hideThinking;
+      view.setHideThinking(this.hideThinking);
+      return Promise.resolve(undefined);
+    }
+    const known = [
+      "app.interrupt",
+      "app.message.dequeue",
+      "app.message.copy",
+      "app.model.cycleForward",
+      "app.thinking.cycle",
+    ];
+    if (!known.includes(id)) return undefined;
+    // There is nothing to interrupt, to take back or to change.
+    if (!session || !usable(session)) return Promise.resolve(undefined);
+    const again = ({ steering, followUp }: Record<string, string[]>) =>
+      [...(steering ?? []), ...(followUp ?? [])].join("\n\n") || undefined;
+    const say = (text: string) => {
+      conversation.say("info", text);
+      return undefined;
+    };
+    return (async () => {
+      switch (id) {
+        case "app.interrupt": {
+          if (visit.shell !== undefined) await session.control("abort_bash");
+          if (!conversation.activity && !conversation.queue?.steering.length)
+            return undefined;
+          return again(await session.abort());
+        }
+        case "app.message.dequeue":
+          return (
+            again(
+              (await session.control("clear_queue")) as Record<
+                string,
+                string[]
+              >,
+            ) ?? say("No queued messages to restore")
+          );
+        case "app.message.copy": {
+          const { text } = (await session.control(
+            "get_last_assistant_text",
+          )) as { text?: string | null };
+          if (!text) return say("No agent messages to copy yet.");
+          await copyToClipboard(text);
+          return say("Copied last agent message to clipboard");
+        }
+        default: {
+          const changed = await session.control(
+            id === "app.thinking.cycle"
+              ? "cycle_thinking_level"
+              : "cycle_model",
+          );
+          void conversation.refresh();
+          return changed ? undefined : say("There is no other to choose from");
+        }
+      }
+    })();
+  }
+
+  // What the screen says.
+
+  private render(
+    visit: Visit,
+    width: number,
+    height: number,
+    theme: Theme,
+  ): string[] {
+    const head = [this.title(visit, width, theme), ""];
+    const below = this.below(visit, theme).flatMap((line) =>
+      wrapTextWithAnsi(line, Math.max(1, width - 2)).map((row) => ` ${row}`),
+    );
+    const room = Math.max(0, height - head.length - below.length);
+    return [...head, ...visit.view.render(width, room, theme), ...below];
+  }
+
+  /** Which objective it is, how it stands, and the way out. */
+  private title(visit: Visit, width: number, theme: Theme): string {
+    const { objective, session, conversation } = visit;
+    const dim = (text: string) => theme.fg("dim", text);
+    const state =
+      session && waiting(session).length > 0
+        ? theme.fg("warning", "! needs you")
+        : visit.shell !== undefined ||
+            (usable(session) && conversation.activity)
+          ? theme.fg("accent", "running")
+          : usable(session)
+            ? theme.fg("muted", "waits for you")
+            : !session || session.over
+              ? visit.standing === undefined
+                ? theme.fg("accent", "starting")
+                : theme.fg("error", "ended")
+              : theme.fg("accent", "starting");
+    const out = [
+      ...(hubWaits() ? [theme.fg("warning", "! the hub needs you")] : []),
+      `${theme.fg("accent", EXIT_KEY)} ${dim("back to the hub")}`,
+    ].join(dim(" · "));
+    const lead = ` ${chip(theme, OBJECTIVE)} `;
+    const tail = `${dim(" · ")}${state}`;
+    const room =
+      width - visibleWidth(lead) - visibleWidth(tail) - visibleWidth(out) - 3;
+    // The way out stays, however narrow it is.
+    if (room < 8) return truncateToWidth(` ${out}${tail}`, width);
+    const name = truncateToWidth(objective.title, room);
+    const left = `${lead}${theme.bold(name)}${tail}`;
+    const gap = width - visibleWidth(left) - visibleWidth(out) - 1;
+    return `${left}${" ".repeat(gap)}${out}`;
+  }
+
+  /** Between the conversation and the input: what holds the session up. */
+  private below(visit: Visit, theme: Theme): string[] {
+    const { session, objective, standing } = visit;
+    if (visit.shell !== undefined)
+      return [
+        `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· esc stops it")}`,
+      ];
+    if (session && !session.over) {
+      if (session.state.name === "ready")
+        return standing === undefined ? [] : [theme.fg("warning", standing)];
+      return [
+        theme.fg(
+          "muted",
+          session.state.name === "provisioning"
+            ? "The worktree is still being set up. You can talk already."
+            : "Starting the session…",
+        ),
+      ];
+    }
+    if (standing === undefined)
+      return [theme.fg("muted", "Starting the session…")];
+    const recovering = this.recovering(visit);
+    return [
+      ...(recovering === undefined ? [] : [theme.fg("warning", recovering)]),
+      `${theme.fg("accent", `:obj open ${objective.slug}`)} ${theme.fg("dim", "opens it again; the conversation is saved")}`,
+    ];
+  }
+
+  /** What still holds the objective of a session that is gone, looked up once a second. */
+  private recovering(visit: Visit): string | undefined {
+    const now = Date.now();
+    if (!this.recovery || this.recovery.until <= now) {
+      this.recovery = {
+        until: now + 1000,
+        text: ownedElsewhere(visit.repo, visit.objective.key),
+      };
+      if (this.recovery.text !== undefined) {
+        clearTimeout(this.timer);
+        this.timer = setTimeout(renderRoom, 1000);
+        this.timer.unref();
+      }
+    }
+    return this.recovery.text;
+  }
+
+  /** Forgets what it draws. The sessions, the drafts and where the user is stay. */
+  close(): void {
+    const { host } = this.deps;
+    this.closed = true;
+    this.unlisten();
+    clearTimeout(this.timer);
+    host.listen(undefined);
+    for (const visit of this.visits.values()) {
+      visit.asked.clear();
+      visit.view.dispose();
+    }
+    leaveRoom();
+  }
+}
+
+/**
+ * The command that `text` is, read as Pi does: whatever starts with a slash is
+ * one, and its name ends at the first space, no other blank. None in a prompt.
+ */
+function readCommand(text: string): { name?: string; args: string } {
+  if (!text.startsWith("/")) return { args: "" };
+  const space = text.indexOf(" ");
+  return space === -1
+    ? { name: text.slice(1), args: "" }
+    : { name: text.slice(1, space), args: text.slice(space + 1).trim() };
+}
+
+/** The objectives whose build quitting would stop, by title. */
+export const building = (host: ObjectiveHost): string[] =>
+  host
+    .all()
+    .filter((s) => !s.over && holderOf(executorLock(s.repo, s.key)))
+    .map(titleOf);
+
+function named(session: ObjectiveSession): { title: string; slug: string } {
+  try {
+    return loadObjective(session.repo, session.key);
+  } catch {
+    return { title: session.key, slug: session.key };
+  }
+}
+const titleOf = (session: ObjectiveSession) => named(session).title;
+const slugOf = (session: ObjectiveSession) => named(session).slug;
+
+/** `fd`, which Pi completes file names with: on the path, or where Pi puts it. */
+function fd(): string | null {
+  const own = path.join(getAgentDir(), "bin", "fd");
+  return findOnPath("fd", process.env) ?? (fs.existsSync(own) ? own : null);
+}

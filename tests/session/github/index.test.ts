@@ -5,6 +5,7 @@ import type {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { registerCommand } from "../../../src/core/modal/api.ts";
+import { targetOf } from "../../../src/core/modal/room.ts";
 import githubExtension from "../../../src/session/github/index.ts";
 
 const REGISTRY_KEY = Symbol.for("orca.pi/modal-registry");
@@ -79,7 +80,11 @@ describe("github wiring", () => {
     expect(table?.leadingArgument?.("#123")).toBe(true);
     expect(table?.leadingArgument?.("123")).toBe(true);
     expect(table?.leadingArgument?.("show")).toBe(false);
-    modalCommand("pr").execute("#123 show", {} as ExtensionContext);
+    modalCommand("pr").execute(
+      "#123 show",
+      {} as ExtensionContext,
+      targetOf(undefined, () => {}),
+    );
     expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith("/pr #123 show", {
       expandPromptTemplates: true,
     });

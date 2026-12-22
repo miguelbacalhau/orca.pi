@@ -444,7 +444,7 @@ describe("what a conversation shows", () => {
     ]);
   });
 
-  it("knows what the session does, and keeps its statuses but a question's", async () => {
+  it("knows what the session does", async () => {
     const s = new FakeSession();
     const c = follow(s);
     s.running = true;
@@ -457,17 +457,6 @@ describe("what a conversation shows", () => {
     s.emit("tool_execution_start", { toolCallId: "a", toolName: "grep" });
     s.emit("tool_execution_start", { toolCallId: "b", toolName: "read" });
     expect(c.activity).toEqual({ kind: "working", doing: "grep, read" });
-    const status = (statusKey: string, statusText?: string) =>
-      s.emit("extension_ui_request", {
-        method: "setStatus",
-        statusKey,
-        statusText,
-      });
-    status("orca", "build\nP1");
-    status("orca.pi/question", "{}");
-    expect([...c.statuses]).toEqual([["orca", "build P1"]]);
-    status("orca");
-    expect(c.statuses.size).toBe(0);
   });
 
   it("shows a command the user ran once it is asked to look", async () => {

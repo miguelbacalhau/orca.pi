@@ -133,10 +133,10 @@ function mount(source: FakeSource, width = 160, height = 40) {
   const editor = factory?.(tui, editorTheme, keybindings());
   if (editor === undefined)
     throw new Error("the modal editor was not installed");
-  const clear = vi.fn();
+  const exit = vi.fn();
   (
     editor as unknown as { onAction(id: string, fn: () => void): void }
-  ).onAction("app.clear", clear);
+  ).onAction("app.exit", exit);
   const send = (...keys: string[]) => {
     for (const key of keys) editor.handleInput(key);
   };
@@ -148,7 +148,7 @@ function mount(source: FakeSource, width = 160, height = 40) {
   /** The mode the editor's box names, read off its frame. */
   const active = () =>
     /AGENTS/.test(editor.render(width).join("")) ? "agents" : "other";
-  return { mode, editor, send, screen, text, active, clear, requestRender };
+  return { mode, editor, send, screen, text, active, exit, requestRender };
 }
 
 /** Pane titles in the frame, left to right, top to bottom. */
@@ -380,10 +380,14 @@ describe("agents mode pane keys", () => {
     expect(view.requestRender).toHaveBeenCalled();
   });
 
-  it("forwards ctrl-c to pi so abort and exit stay reachable", () => {
+  it("leaves ctrl-c to the editor, so clearing and quitting stay reachable", () => {
     const view = mount(new FakeSource());
+    view.editor.setText("draft");
     view.send("a", CTRL_C);
-    expect(view.clear).toHaveBeenCalledOnce();
+    expect(view.editor.getText()).toBe("");
+    expect(view.exit).not.toHaveBeenCalled();
+    view.send(CTRL_C);
+    expect(view.exit).toHaveBeenCalledOnce();
   });
 
   it("redraws when the source says an agent changed", () => {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CustomEditor,
   type ExtensionContext,
@@ -8,19 +9,47 @@ import {
   type Component,
   type Container,
   CURSOR_MARKER,
+  Editor,
   type EditorComponent,
   type EditorTheme,
+  matchesKey,
   type OverlayHandle,
   type OverlayOptions,
   stripTerminalSequences,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
-import { attachPickHost, detachPickHost, PICK, type PickHost } from "./pick.ts";
+import {
+  attachPickHost,
+  detachPickHost,
+  guardPick,
+  PICK,
+  type PickHost,
+  pickTakesKeys,
+  syncPicks,
+} from "./pick.ts";
+import { askingToQuit, quit } from "./quit.ts";
 import { modeByEntryKey, modeByName } from "./registry.ts";
+import {
+  attachRoomHost,
+  currentRoom,
+  detachRoomHost,
+  EXIT_KEY,
+  giveBack,
+  inFront,
+  inRoom,
+  keyPressed,
+  leaveRoom,
+  onRoomChange,
+  type Room,
+  remember,
+  targetOf,
+} from "./room.ts";
 import { routeNormal } from "./router.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 
@@ -192,6 +221,22 @@ function floatsPopup(def: ModeDefinition | undefined): boolean {
   );
 }
 
+const guarded = Symbol.for("orca.pi/guarded-terminal");
+/**
+ * Pi stops its terminal while another program has it, and tells no extension
+ * when it starts it again: only then can the user read what was asked.
+ */
+function guardAtStart(terminal: TUI["terminal"]): void {
+  const marked = terminal as typeof terminal & { [guarded]?: true };
+  if (marked[guarded] || typeof terminal.start !== "function") return;
+  marked[guarded] = true;
+  const { start } = terminal;
+  terminal.start = (...args) => {
+    guardPick();
+    start.apply(terminal, args);
+  };
+}
+
 /** Whether a mounted component holds children of its own, as pi's containers do. */
 function isContainer(component: Component): component is Container {
   return Array.isArray((component as Partial<Container>).children);
@@ -294,13 +339,52 @@ interface EditorLayout {
   inputWidth: number;
   /** Rows the editor rendered. */
   height: number;
+  /** The blank ones among them, at the top: see `padding`. */
+  pad: number;
 }
+
+/** A draft and what edits it: Pi's own for the hub, one more for each room. */
+type Surface = Pick<
+  Editor,
+  | "handleInput"
+  | "render"
+  | "getText"
+  | "setText"
+  | "getExpandedText"
+  | "getCursor"
+  | "insertTextAtCursor"
+  | "isShowingAutocomplete"
+>;
+
+/** The conversation something was started in: no room is the hub's. */
+interface Origin {
+  draft: Surface;
+  room?: Room;
+}
+
+/** How long a room's paste holds off a reload; Pi does not say that it ended. */
+const PASTE_MS = 5000;
+/** Pi's: a second Ctrl+C within this time quits. */
+const DOUBLE_MS = 500;
+
+/** What the keys that scroll Pi's chat do to a room's, as `by` of a page. */
+const SCROLL_KEYS = [
+  ["tui.altScreen.pageUp", -1],
+  ["tui.altScreen.pageDown", 1],
+  ["tui.altScreen.halfPageUp", -0.5],
+  ["tui.altScreen.halfPageDown", 0.5],
+  ["tui.altScreen.lineUp", 0],
+  ["tui.altScreen.lineDown", 0],
+  ["tui.altScreen.top", "start"],
+  ["tui.altScreen.bottom", "end"],
+] as const;
 
 /** Insert mode: the stock editor, reached from normal with `i`. */
 export function createInsertMode(): ModeDefinition {
   return {
     name: "insert",
     textInput: true,
+    inRoom: true,
     entryKey: "i",
     // Blue, else pi's link blue: pi's own accent is violet in its built-in
     // themes, orca's color.
@@ -324,6 +408,8 @@ class ModalEditor extends CustomEditor {
   /** `CustomEditor.keybindings` is TS-private, so keep our own reference. */
   private readonly kb: KeybindingsManager;
   private readonly ctx: ExtensionContext;
+  /** Kept: the context is stale once its session is over. */
+  private readonly ui: ExtensionContext["ui"];
   /** `Editor.theme` is TS-private too; the menu rows are styled from it. */
   private readonly editorTheme: EditorTheme;
   /** A previously installed editor; when present it supplies stock behavior. */
@@ -360,6 +446,7 @@ class ModalEditor extends CustomEditor {
     inputLeft: 0,
     inputWidth: 0,
     height: 0,
+    pad: 0,
   };
   private placement: { frame: number; editorTop: number } | undefined;
   private dock: { frame: number; value: Dock } | undefined;
@@ -367,16 +454,51 @@ class ModalEditor extends CustomEditor {
   private inputPadding = MIN_INPUT_PADDING;
   /** The mode a pick interrupted, which its end returns to. */
   private pickReturn: string | undefined;
+  /** The hub's draft, which Pi reads and writes. */
+  private readonly hub: Surface;
+  /** The drafts of the rooms the user was in, by their id. */
+  private readonly drafts = new Map<string, Editor>();
+  /**
+   * Where the key was pressed that Pi, its editor, another extension's or a
+   * shortcut acts on. What comes of it, a line to submit, a text to insert or
+   * an input made up for this editor, may come much later, when the user has
+   * moved: it is for that conversation. What comes with none is the hub's.
+   */
+  private readonly pressed = new AsyncLocalStorage<Origin>();
+  /** Until when each paste into a room may still come. */
+  private readonly arriving = new Map<Origin, number>();
+  /** Whether what comes next is from the terminal; undefined if none can tell. */
+  private fromTerminal: boolean | undefined;
+  private readonly unhear: (() => void) | undefined;
+  private lastClear = 0;
+  private retired = false;
+  /** While Pi is handed a line that is not the draft. */
+  private submitting = false;
+  private seen = false;
+  private readonly unlisten: () => void;
+  private readonly roomHost = {
+    insert: (room: Room, text: string) => {
+      const draft = this.draftOf(room);
+      draft.setText(inFront(text, draft.getExpandedText()));
+      this.tui.requestRender();
+    },
+    requestRender: () => this.tui.requestRender(),
+    atRest: () => this.modeName === NORMAL,
+    covered: () => this.suspended || !this.mounted(),
+    // Pi has no function for it but in a command's context. This is no line of
+    // the user's: Pi compares it whole, before it reads anything as a prompt.
+    busy: () => this.busy(),
+    reload: () => this.submitToPi("/reload"),
+  };
   /** How the pick queue switches this editor into pick mode and back. */
   readonly pickHost: PickHost = {
-    hasFocus: () => this.modeName !== NORMAL,
     open: () => {
-      if (this.modeName === PICK) {
-        this.tui.requestRender();
-        return;
-      }
+      if (this.modeName === PICK) return true;
+      // A line half typed in another mode would be lost: it comes after that.
+      if (this.modeName !== "insert" && this.typing) return false;
       this.pickReturn = this.modeName;
       this.switchTo(PICK);
+      return true;
     },
     close: () => {
       if (this.modeName !== PICK) return;
@@ -397,8 +519,32 @@ class ModalEditor extends CustomEditor {
     super(tui, theme, keybindings);
     this.kb = keybindings;
     this.ctx = ctx;
+    this.ui = ctx.ui;
     this.editorTheme = theme;
     this.base = base;
+    this.hub =
+      base === undefined
+        ? {
+            handleInput: (data) => super.handleInput(data),
+            render: (width) => super.render(width),
+            getText: () => super.getText(),
+            setText: (text) => super.setText(text),
+            getExpandedText: () => super.getExpandedText(),
+            getCursor: () => super.getCursor(),
+            insertTextAtCursor: (text) => super.insertTextAtCursor(text),
+            isShowingAutocomplete: () => super.isShowingAutocomplete(),
+          }
+        : {
+            handleInput: (data) => base.handleInput(data),
+            render: (width) => [...base.render(width)],
+            getText: () => base.getText(),
+            setText: (text) => base.setText(text),
+            getExpandedText: () => base.getExpandedText?.() ?? base.getText(),
+            getCursor: () =>
+              (base as Partial<Editor>).getCursor?.() ?? { line: 0, col: 0 },
+            insertTextAtCursor: (text) => base.insertTextAtCursor?.(text),
+            isShowingAutocomplete: () => showsAutocomplete(base),
+          };
     this.setPaddingX(MIN_INPUT_PADDING);
     // Focus follows Pi's dialogs/overlays and editor replacement. Use the
     // terminal's blinking block only for active text input, restoring its
@@ -408,8 +554,10 @@ class ModalEditor extends CustomEditor {
       configurable: true,
       get: () => focused,
       set: (value: boolean) => {
+        if (value && !focused) guardPick();
         focused = value;
         if (base && "focused" in base) base.focused = value;
+        for (const draft of this.drafts.values()) draft.focused = value;
         this.syncCursor();
       },
     });
@@ -421,9 +569,11 @@ class ModalEditor extends CustomEditor {
       switchTo: (name) => this.switchTo(name),
       passthrough: (data) => this.passthroughInput(data),
       requestRender: () => this.tui.requestRender(),
-      submit: (text) => this.submitToPi(text),
+      get target() {
+        return targetOf(currentRoom(), (text) => editor.submitToPi(text));
+      },
       get autocomplete() {
-        return editor.provider;
+        return currentRoom()?.autocomplete ?? editor.provider;
       },
     };
     this.menuComponent = {
@@ -432,6 +582,14 @@ class ModalEditor extends CustomEditor {
     };
     this.screenComponent = {
       render: (width) => this.renderScreen(width),
+      handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+        const room = currentRoom();
+        if (!room || event.type !== "wheel" || !event.wheelDelta)
+          return undefined;
+        room.scroll(event.wheelDelta);
+        this.tui.requestRender();
+        return { handled: true };
+      },
       invalidate: () => {},
     };
     // Evaluated by the compositor on every frame, after this editor's own
@@ -441,6 +599,8 @@ class ModalEditor extends CustomEditor {
       col: 0,
       width: "100%",
       nonCapturing: true,
+      // Pi's own dialogs take the editor's place, below any overlay.
+      visible: () => editor.mounted(),
       get maxHeight() {
         return Math.max(0, editor.screenHeight());
       },
@@ -491,7 +651,100 @@ class ModalEditor extends CustomEditor {
       // box was drawing before any assignment.
       this.forwardProperty("borderColor", base, this.borderColor);
     }
+    this.unlisten = onRoomChange(() => this.moved());
+    // Under test, and wherever else no one tells, every key counts as one.
+    const { onTerminalInput } = ctx.ui as Partial<ExtensionContext["ui"]>;
+    if (onTerminalInput) this.fromTerminal = false;
+    this.unhear = onTerminalInput?.(() => {
+      this.fromTerminal = true;
+      // It may be for a dialog; this editor hears of it at once or never.
+      queueMicrotask(() => {
+        this.fromTerminal = false;
+      });
+      return undefined;
+    });
+    guardAtStart(tui.terminal);
+    attachRoomHost(this.roomHost);
+    this.syncScreen();
     attachPickHost(this.pickHost);
+  }
+
+  /** The draft of `room`, made from what it kept. */
+  private draftOf(room: Room): Editor {
+    const known = this.drafts.get(room.id);
+    if (known) return known;
+    const draft = new Editor(this.tui, this.editorTheme, {
+      paddingX: this.inputPadding,
+      autocompleteMaxVisible: this.menuMaxVisible,
+    });
+    for (const line of room.input.history) draft.addToHistory(line);
+    draft.setText(room.input.draft);
+    draft.onChange = () => {
+      room.input.draft = draft.getExpandedText();
+    };
+    draft.onSubmit = this.submitGate;
+    draft.setAutocompleteProvider(gateSlashCommands(room.autocomplete));
+    draft.focused = this.focused;
+    this.drafts.set(room.id, draft);
+    return draft;
+  }
+
+  /** The draft on screen: that of the conversation the input talks to. */
+  private get draft(): Surface {
+    const room = currentRoom();
+    return room ? this.draftOf(room) : this.hub;
+  }
+
+  /** The conversation the input talks to. */
+  private get origin(): Origin {
+    const room = currentRoom();
+    return room ? { room, draft: this.draftOf(room) } : { draft: this.hub };
+  }
+  /** Where what happens now was started. */
+  private get started(): Origin {
+    return this.pressed.getStore() ?? { draft: this.hub };
+  }
+  /** Runs what a key pressed in the draft on screen does. */
+  private press<T>(run: () => T): T {
+    return this.pressed.run(this.origin, run);
+  }
+
+  /** Whether another program, such as the external editor, has the terminal. */
+  private get suspended(): boolean {
+    return (this.tui as { stopped?: boolean }).stopped === true;
+  }
+
+  private busy(): string | undefined {
+    const now = Date.now();
+    for (const [paste, until] of this.arriving)
+      if (until <= now) this.arriving.delete(paste);
+    return this.arriving.size > 0 || this.suspended
+      ? "What you paste or edit elsewhere is still on its way: try again in a moment"
+      : undefined;
+  }
+
+  /** The user went into a room, or out: nothing half typed goes along. */
+  private moved(): void {
+    this.pickReturn = undefined;
+    if (this.modeName !== NORMAL) this.switchTo(NORMAL);
+    this.syncScreen();
+    syncPicks();
+    this.tui.requestRender();
+  }
+
+  /** Whether Pi shows this editor, and not a dialog of its own in its place. */
+  private mounted(): boolean {
+    const found = this.tui.children.some(
+      (child) => isContainer(child) && child.children.includes(this),
+    );
+    this.seen ||= found;
+    // One that another extension wrapped is never found.
+    return found || !this.seen;
+  }
+
+  /** In a room Pi leaves it the keys that would scroll the chat beneath. */
+  get capturesViewportInput(): boolean {
+    return currentRoom() !== undefined || super.capturesViewportInput;
   }
 
   /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
@@ -512,26 +765,44 @@ class ModalEditor extends CustomEditor {
 
   /**
    * Every submit goes through here, wherever it originates: the stock editor
-   * on Enter in insert or normal mode, a wrapped base, or pi's own Alt+Enter
-   * call. A line pi would dispatch as a `/` or `!` command is refused and put
-   * back — both callers emptied the buffer before calling — with a hint at
-   * its cmd- or shell-mode spelling; anything else reaches pi's handler untouched, and
-   * a submit from insert mode drops back to normal mode.
+   * on Enter in insert or normal mode, a wrapped base, a room's draft, or pi's
+   * own Alt+Enter call. A line pi would dispatch as a `/` or `!` command is
+   * refused and put back — the callers emptied the buffer before calling —
+   * with a hint at its cmd- or shell-mode spelling; anything else goes to the
+   * conversation the input talks to, and a submit from insert mode drops back
+   * to normal mode.
    */
-  private readonly submitGate = (text: string): void => {
+  private readonly submitGate = (text: string): void =>
+    this.submitText(text, "prompt");
+
+  private submitText(text: string, how: "prompt" | "followUp"): void {
+    const { room, draft } = this.started;
     if (isCommandLine(text)) {
-      this.setText(text);
+      draft.setText(text);
       this.ctx.ui.notify(
         `"/" commands run from cmd mode and "!" from shell mode: press esc, then ${cmdHint(text)}`,
         "warning",
       );
       return;
     }
-    if (this.modeName === "insert") {
-      this.switchTo(NORMAL);
+    // The user may be elsewhere by now, and typing there.
+    if (room === currentRoom()) {
+      if (this.modeName === "insert") this.switchTo(NORMAL);
+      else if (this.modeName === PICK) this.pickReturn = NORMAL;
     }
-    this.submitHandler?.(text);
-  };
+    if (room) {
+      if (text.trim() === "") return;
+      this.draftOf(room).addToHistory(text);
+      remember(room.input, text);
+    }
+    void targetOf(room, (text) => {
+      if (!this.isOver(text)) this.submitHandler?.(text);
+    })
+      .deliver(text, how)
+      .then((taken) => {
+        if (!taken && room) giveBack(room, text);
+      });
+  }
 
   /**
    * Hand `text` to pi's handler past the gate, preserving the insert draft.
@@ -541,6 +812,12 @@ class ModalEditor extends CustomEditor {
    * an editor pi has already discarded, which is harmless.
    */
   private submitToPi(text: string): void {
+    if (this.isOver(text)) return;
+    const busy = text === "/reload" ? this.busy() : undefined;
+    if (busy !== undefined) {
+      this.ui.notify(busy, "warning");
+      return;
+    }
     const handler = this.submitHandler;
     if (handler === undefined) {
       this.ctx.ui.notify(
@@ -549,10 +826,13 @@ class ModalEditor extends CustomEditor {
       );
       return;
     }
-    const draft = this.getText();
+    // Pi empties the editor first, and on a reload hands what is in it to the
+    // next one: the draft was not submitted, so it stays.
+    this.submitting = true;
+    const draft = this.hub.getText();
     const restore = () => {
-      if (draft !== "" && this.getText() === "") {
-        this.setText(draft);
+      if (draft !== "" && this.hub.getText() === "") {
+        this.hub.setText(draft);
       }
     };
     const report = (error: unknown) => {
@@ -560,11 +840,13 @@ class ModalEditor extends CustomEditor {
     };
     let outcome: unknown;
     try {
-      outcome = handler(text);
+      outcome = this.pressed.run({ draft: this.hub }, () => handler(text));
     } catch (error) {
       report(error);
       restore();
       return;
+    } finally {
+      this.submitting = false;
     }
     // Promise.resolve adopts any thenable, including one from another realm.
     Promise.resolve(outcome).then(restore, (error: unknown) => {
@@ -573,11 +855,22 @@ class ModalEditor extends CustomEditor {
     });
   }
 
+  /** Whether the hub's session that `text` was typed in is over, and says so. */
+  private isOver(text: string): boolean {
+    if (this.retired)
+      this.ui.notify(
+        `Not sent, for the conversation it was typed in is over: ${text}`,
+        "warning",
+      );
+    return this.retired;
+  }
+
   private switchTo(name: string): void {
     const def = name === NORMAL ? undefined : modeByName(name);
     if (name !== NORMAL && def === undefined) {
       throw new Error(`unknown mode "${name}"`);
     }
+    const typed = this.typing;
     modeByName(this.modeName)?.onExit?.(this.modeContext);
     // The screen syncs before the menu, so a newly shown menu stacks above it.
     if (name === NORMAL) {
@@ -592,11 +885,16 @@ class ModalEditor extends CustomEditor {
       this.syncScreen();
       this.syncMenu();
     }
+    // What was asked while a line was typed there.
+    if (typed && name === NORMAL) queueMicrotask(syncPicks);
     this.tui.requestRender();
   }
 
+  private get typing(): boolean {
+    return modeByName(this.modeName)?.textInput === true;
+  }
   private get inputActive(): boolean {
-    return this.focused && modeByName(this.modeName)?.textInput === true;
+    return this.focused && this.typing;
   }
 
   private syncCursor(): void {
@@ -637,13 +935,16 @@ class ModalEditor extends CustomEditor {
   }
 
   /**
-   * Show the screen overlay iff the active mode declares `renderScreen`,
+   * Show the screen overlay iff the active mode declares `renderScreen` or
+   * the user is in a room, whose conversation is drawn while no mode is,
    * under the same never-from-`render()` rule as `syncMenu`. The menu has to
    * stay on top, and a handle's `focus()` would reorder the stack, so a menu
    * already up is hidden and shown again above a newly shown screen.
    */
   private syncScreen(): void {
-    const wanted = modeByName(this.modeName)?.renderScreen !== undefined;
+    const wanted =
+      currentRoom() !== undefined ||
+      modeByName(this.modeName)?.renderScreen !== undefined;
     if (wanted === (this.screenOverlay !== undefined)) {
       return;
     }
@@ -665,8 +966,12 @@ class ModalEditor extends CustomEditor {
     }
   }
 
-  /** Hide both overlays, so a replaced editor leaves nothing on screen. */
-  hideOverlays(): void {
+  /** Lets go of the screen and the room, for the editor that replaces it. */
+  retire(): void {
+    this.retired = true;
+    this.unlisten();
+    this.unhear?.();
+    detachRoomHost(this.roomHost);
     this.screenOverlay?.hide();
     this.screenOverlay = undefined;
     this.menuOverlay?.hide();
@@ -675,15 +980,101 @@ class ModalEditor extends CustomEditor {
 
   /** Hand `data` to the stock editor path: the wrapped base, else `super`. */
   private passthroughInput(data: string): void {
-    if (this.base === undefined) {
-      // `super` is CustomEditor: it runs the app-action layer itself.
-      super.handleInput(data);
+    if (this.handleQuit(data)) return;
+    this.press(() => {
+      const room = currentRoom();
+      // Without a base the hub's draft is CustomEditor's, which runs the
+      // app-action layer itself.
+      const done = room
+        ? this.handleRoomAction(room, data)
+        : this.base !== undefined && this.handleAppAction(data);
+      if (!done) this.draft.handleInput(data);
+    });
+  }
+
+  /**
+   * The keys that clear the draft and quit. Pi never sees one that would do
+   * either: it counts them too, and quits by its own count without asking.
+   */
+  private handleQuit(data: string): boolean {
+    const clear = this.kb.matches(data, "app.clear");
+    if (!clear && !this.kb.matches(data, "app.exit")) return false;
+    if (!clear) {
+      if (this.draft.getText().length > 0) return false;
+      this.quit();
+      return true;
+    }
+    const last = this.lastClear;
+    this.lastClear = Date.now();
+    if (this.lastClear - last < DOUBLE_MS) {
+      this.lastClear = 0;
+      this.quit();
+    } else {
+      this.draft.setText("");
+      this.tui.requestRender();
+    }
+    return true;
+  }
+  private quit(): void {
+    quit(this.ctx, () => {
+      const exit = this.onCtrlD ?? this.actionHandlers.get("app.exit");
+      if (exit) exit();
+      else this.ctx.shutdown();
+    });
+  }
+
+  /**
+   * Pi's keys in a room, each decided here: Pi would run them on the hub. What
+   * is about the terminal or the draft is done as in the hub, the rest is the
+   * room's to do (`Room.act`), and what neither does is refused. The shortcuts
+   * of other extensions, which act on the hub, do nothing.
+   */
+  private handleRoomAction(room: Room, data: string): boolean {
+    const draft = this.draftOf(room);
+    if (this.kb.matches(data, "app.clipboard.pasteImage")) {
+      const paste = this.origin;
+      this.arriving.set(paste, Date.now() + PASTE_MS);
+      this.pressed.run(paste, () => this.onPasteImage?.());
+      return true;
+    }
+    if (
+      this.kb.matches(data, "tui.editor.historyPrevious") ||
+      this.kb.matches(data, "tui.editor.historyNext")
+    )
+      return false;
+    for (const [action, handler] of this.actionHandlers) {
+      if (action === "app.interrupt" || action === "app.exit") continue;
+      if (!this.kb.matches(data, action)) continue;
+      if (action === "app.suspend" || action === "app.editor.external")
+        handler();
+      else if (action === "app.message.followUp") {
+        const text = draft.getExpandedText().trim();
+        draft.setText("");
+        if (text) this.submitText(text, "followUp");
+      } else this.act(room, action);
+      return true;
+    }
+    return false;
+  }
+
+  /** Has `room` do Pi's action `id`; a text that comes back is to be sent again. */
+  private act(room: Room, id: string): void {
+    const done = room.act(id);
+    if (!done) {
+      const what = this.kb.getDefinition(id as never)?.description ?? id;
+      this.ctx.ui.notify(
+        `"${what}" works in the hub only: ${EXIT_KEY} goes there`,
+        "warning",
+      );
       return;
     }
-    if (this.handleAppAction(data)) {
-      return;
-    }
-    this.forwardToStockEditor(data);
+    done.then(
+      (text) => {
+        if (text) giveBack(room, text);
+        this.tui.requestRender();
+      },
+      (error) => this.ctx.ui.notify(errorMessage(error), "error"),
+    );
   }
 
   /**
@@ -693,7 +1084,8 @@ class ModalEditor extends CustomEditor {
    * fall-through edits this component's own buffer rather than the base's.
    * Returns true when a handler consumed the keystroke.
    *
-   * The `app.interrupt` branch is deliberately absent — Esc belongs to the
+   * `app.clear` and `app.exit` never get here (`handleQuit`), and the
+   * `app.interrupt` branch is deliberately absent — Esc belongs to the
    * mode contract and must never reach an abort handler.
    */
   private handleAppAction(data: string): boolean {
@@ -702,12 +1094,6 @@ class ModalEditor extends CustomEditor {
     }
     if (this.kb.matches(data, "app.clipboard.pasteImage")) {
       this.onPasteImage?.();
-      return true;
-    }
-    // Ctrl+D exits only on an empty editor; otherwise it deletes forward.
-    if (this.kb.matches(data, "app.exit") && this.getText().length === 0) {
-      const exit = this.onCtrlD ?? this.actionHandlers.get("app.exit");
-      exit?.();
       return true;
     }
     // Explicit history bindings outrank app actions while the editor is
@@ -744,22 +1130,93 @@ class ModalEditor extends CustomEditor {
       this.passthroughInput(data);
       return;
     }
-    this.handleAppAction(data);
+    if (this.handleQuit(data)) return;
+    const room = currentRoom();
+    this.press(() =>
+      room ? this.handleRoomAction(room, data) : this.handleAppAction(data),
+    );
   }
 
   /** Hand `data` straight to the stock editor, past the app-action layer. */
   private forwardToStockEditor(data: string): void {
-    if (this.base !== undefined) {
-      this.base.handleInput(data);
-      return;
-    }
-    super.handleInput(data);
+    this.press(() => this.draft.handleInput(data));
   }
 
   handleInput(data: string): void {
+    const madeUp = this.fromTerminal === false;
+    if (this.fromTerminal) this.fromTerminal = false;
+    const room = currentRoom();
+    const { started } = this;
+    if (madeUp && started.room !== room) {
+      this.pressed.run(started, () => started.draft.handleInput(data));
+      return;
+    }
+    if (!madeUp) keyPressed();
+    inRoom(() => {
+      if (!room || !this.handleRoomKey(room, data)) this.route(data);
+    });
+  }
+
+  /** The keys a room has in every mode, a question on screen included. */
+  private handleRoomKey(room: Room, data: string): boolean {
+    if (matchesKey(data, EXIT_KEY)) {
+      leaveRoom();
+      return true;
+    }
+    if (this.modeName === "insert" && this.isShowingAutocomplete())
+      return false;
+    const scroll = SCROLL_KEYS.find(([id]) => this.kb.matches(data, id));
+    if (scroll) {
+      const [id, by] = scroll;
+      const page = Math.max(1, this.screenHeight() - 4);
+      room.scroll(
+        typeof by === "string"
+          ? by
+          : by === 0
+            ? id.endsWith("Up")
+              ? -1
+              : 1
+            : Math.trunc(by * page) || Math.sign(by),
+      );
+    } else if (
+      this.modeName === PICK &&
+      this.kb.matches(data, "app.tools.expand")
+    )
+      // What the question is about may be folded.
+      this.act(room, "app.tools.expand");
+    else return false;
+    this.tui.requestRender();
+    return true;
+  }
+
+  /**
+   * A key typed before the user could read the question on screen: it is for
+   * the draft the question came over, and lost if it came over none.
+   */
+  private typeOn(data: string): void {
+    if (this.pickReturn !== "insert") return;
+    if (!this.kb.matches(data, "app.interrupt")) this.passthroughInput(data);
+    else {
+      if (this.draft.isShowingAutocomplete()) this.forwardToStockEditor(data);
+      this.pickReturn = NORMAL;
+    }
+  }
+
+  private route(data: string): void {
+    // One press too many is no answer to whether to quit.
+    if (
+      askingToQuit() &&
+      (this.kb.matches(data, "app.clear") || this.kb.matches(data, "app.exit"))
+    )
+      return;
+    if (this.modeName === PICK && !pickTakesKeys()) {
+      this.typeOn(data);
+      return;
+    }
     // The Esc contract is the editor's, applied before any mode handler sees
     // the keystroke: a mode may consume Esc; otherwise it pops to normal.
-    // Neither path ever aborts an agent.
+    // Neither path ever aborts an agent of the hub's. In a room Esc in normal
+    // mode interrupts what runs there.
     if (this.kb.matches(data, "app.interrupt")) {
       if (modeByName(this.modeName)?.onEscape?.(this.modeContext) === true) {
         this.tui.requestRender();
@@ -772,6 +1229,8 @@ class ModalEditor extends CustomEditor {
         // Esc of ours may ever reach an abort handler.
         this.forwardToStockEditor(data);
       }
+      const room = currentRoom();
+      if (room && this.modeName === NORMAL) this.act(room, "app.interrupt");
       this.switchTo(NORMAL);
       return;
     }
@@ -779,7 +1238,12 @@ class ModalEditor extends CustomEditor {
     if (this.modeName === NORMAL) {
       const action = routeNormal(data, modeByEntryKey);
       if (action.kind === "enter") {
-        this.switchTo(action.mode);
+        if (currentRoom() && !modeByName(action.mode)?.inRoom)
+          this.ctx.ui.notify(
+            `${action.mode.toUpperCase()} mode is about the hub: ${EXIT_KEY} goes there`,
+            "warning",
+          );
+        else this.switchTo(action.mode);
       } else if (action.kind === "passthrough") {
         this.passthroughNormal(data);
       }
@@ -793,7 +1257,7 @@ class ModalEditor extends CustomEditor {
       this.modeName = NORMAL;
       this.syncScreen();
       this.syncMenu();
-      this.handleInput(data);
+      this.route(data);
       return;
     }
     def.handleInput(data, this.modeContext);
@@ -834,7 +1298,29 @@ class ModalEditor extends CustomEditor {
         )
       : frame.map((line) => line.replaceAll(CURSOR_MARKER, ""));
     this.layout.height = out.length;
-    return out;
+    this.layout.pad = 0;
+    const pad = this.padding();
+    if (pad === 0) return out;
+    this.layout.pad = pad;
+    this.layout.height += pad;
+    this.layout.inputTop += pad;
+    return [...Array.from({ length: pad }, () => ""), ...out];
+  }
+
+  /**
+   * The blank rows that put this editor at the bottom while a screen covers
+   * what is above it. In regular mode Pi writes from the top, so with a short
+   * chat the editor would be up there, under the screen.
+   */
+  private padding(): number {
+    if (this.screenOverlay === undefined || this.tui.mode === "fullscreen")
+      return 0;
+    const { found, below } = this.dockRows();
+    if (!found) return 0;
+    return Math.max(
+      0,
+      this.tui.terminal.rows - this.editorTop() - this.layout.height - below,
+    );
   }
 
   private renderFrame(width: number): string[] {
@@ -859,26 +1345,33 @@ class ModalEditor extends CustomEditor {
 
   /**
    * Rows the screen overlay covers: everything above pi's dock and this
-   * editor's frame, the chat included. Read while the compositor runs, after
+   * editor's frame, the chat included. In a room the dock above goes too: it
+   * says what the hub does; and so it does where this editor had to be
+   * moved down to the bottom, away from it. Read while the compositor runs, after
    * this frame's `render()` has recorded the editor's height.
    */
   private screenHeight(): number {
     const { above, below } = this.dockRows();
-    return this.tui.terminal.rows - above - this.layout.height - below;
+    return (
+      this.tui.terminal.rows -
+      (currentRoom() || this.layout.pad > 0 ? 0 : above) -
+      (this.layout.height - this.layout.pad) -
+      below
+    );
   }
 
-  /** The active mode's screen rows, fitted to the screen overlay's height. */
+  /** The active mode's screen rows, else the room's, fitted to the overlay's height. */
   private renderScreen(width: number): string[] {
     const def = modeByName(this.modeName);
     const height = this.screenHeight();
-    if (def?.renderScreen === undefined || height <= 0) {
-      return [];
-    }
-    return fitScreen(
-      def.renderScreen(width, height, this.ctx.ui.theme),
-      width,
-      height,
-    );
+    const { theme } = this.ctx.ui;
+    const rows =
+      height <= 0
+        ? undefined
+        : def?.renderScreen !== undefined
+          ? def.renderScreen(width, height, theme)
+          : currentRoom()?.render(width, height, theme);
+    return rows === undefined ? [] : fitScreen(rows, width, height);
   }
 
   /**
@@ -909,12 +1402,7 @@ class ModalEditor extends CustomEditor {
             innerWidth,
             padding,
           )
-        : this.boxAround(
-            this.base !== undefined
-              ? this.base.render(innerWidth)
-              : super.render(innerWidth),
-            floatsPopup(def),
-          );
+        : this.boxAround(this.draft.render(innerWidth), floatsPopup(def));
 
     if (boxWidth === 0) {
       // Never hand back `input` itself: a wrapped editor may hand back an
@@ -1324,6 +1812,8 @@ class ModalEditor extends CustomEditor {
 
   setAutocompleteMaxVisible(maxVisible: number): void {
     this.menuMaxVisible = maxVisible;
+    for (const draft of this.drafts.values())
+      draft.setAutocompleteMaxVisible(maxVisible);
     if (this.base !== undefined) {
       this.base.setAutocompleteMaxVisible?.(maxVisible);
       return;
@@ -1332,43 +1822,55 @@ class ModalEditor extends CustomEditor {
   }
 
   isShowingAutocomplete(): boolean {
-    return this.base !== undefined
-      ? showsAutocomplete(this.base)
-      : super.isShowingAutocomplete();
-  }
-
-  getText(): string {
-    return this.base !== undefined ? this.base.getText() : super.getText();
-  }
-
-  setText(text: string): void {
-    if (this.base !== undefined) {
-      this.base.setText(text);
-      return;
-    }
-    super.setText(text);
+    // `Editor` asks this of itself while it is still being constructed.
+    return this.hub === undefined
+      ? super.isShowingAutocomplete()
+      : this.draft.isShowingAutocomplete();
   }
 
   /**
-   * Pi reads the text it submits through `getExpandedText()` and writes file
-   * mentions and pasted paths through `insertTextAtCursor()`
+   * Pi reads the text it submits, and what it carries over a reload, through
+   * `getExpandedText()` and writes file mentions and pasted paths through
+   * `insertTextAtCursor()`
    * (`interactive-mode.js` lines 2348-2354, 3351, 3466), both on the component
    * the factory returned. `Editor` implements them, so without these overrides
    * a wrapped base would hold the text the user sees while pi read and wrote
    * this component's own empty buffer.
+   *
+   * What Pi and other extensions read and write here is the hub's draft, in a
+   * room too: only what a key pressed in a room's draft started gets to that
+   * one.
    */
+  getText(): string {
+    return this.started.draft.getText();
+  }
+
+  setText(text: string): void {
+    // Pi's constructor chain sets the text before there is a hub.
+    if (this.hub === undefined) super.setText(text);
+    else if (this.submitting && text === "") return;
+    else this.started.draft.setText(text);
+  }
+
   getExpandedText(): string {
-    return this.base !== undefined
-      ? (this.base.getExpandedText?.() ?? this.base.getText())
-      : super.getExpandedText();
+    return this.started.draft.getExpandedText();
+  }
+
+  getCursor(): { line: number; col: number } {
+    return this.started.draft.getCursor();
   }
 
   insertTextAtCursor(text: string): void {
-    if (this.base !== undefined) {
-      this.base.insertTextAtCursor?.(text);
-      return;
-    }
-    super.insertTextAtCursor(text);
+    // Only Pi's paste writes through here.
+    const paste = this.pressed.getStore();
+    if (paste) {
+      this.arriving.delete(paste);
+      paste.draft.insertTextAtCursor(text);
+    } else
+      this.ui.notify(
+        "The input it was pasted in is gone: paste it again",
+        "warning",
+      );
   }
 
   /**
@@ -1380,6 +1882,8 @@ class ModalEditor extends CustomEditor {
    */
   setPaddingX(padding: number): void {
     this.inputPadding = Math.max(MIN_INPUT_PADDING, Math.floor(padding));
+    for (const draft of this.drafts.values())
+      draft.setPaddingX(this.inputPadding);
     if (this.base !== undefined) {
       this.base.setPaddingX?.(this.inputPadding);
       return;
@@ -1413,7 +1917,7 @@ export function modalEditorFactory(
   const retire = (decline: boolean) => {
     if (editor) {
       editor.focused = false;
-      editor.hideOverlays();
+      editor.retire();
       detachPickHost(editor.pickHost, decline);
     }
   };

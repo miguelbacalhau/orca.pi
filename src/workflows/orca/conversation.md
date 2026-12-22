@@ -128,7 +128,7 @@ the records again first.
 ## A new objective
 
 `/obj new <idea>` has already created the branch, the worktree and the records, and
-loaded the objective; provisioning the worktree (secrets, then `.orca/setup`) runs in
+started this session in the worktree, with the objective loaded; provisioning the worktree (secrets, then `.orca/setup`) runs in
 the background. Call `obj_research` first. Its result carries `provisioning`: when
 `worktree` is a warning, or `readiness` starts with `!`, mention it once, early, in
 one line (the worktree may lack dependencies, or `.orca/setup` / `.orca/checks.json`
@@ -292,9 +292,9 @@ objective where it stands; `/obj open` resumes it.
 
 ## The session
 
-One objective is loaded per session, and the session that has it loaded owns it. `/obj open` loads one
-(or picks from a list) and prints its digest; `/obj status` prints it again without
-a model turn; `/obj interview [section]` starts a spec interview. Starting Pi or switching into an objective's worktree
-(`/worktree switch orca-<slug>`) loads that objective. `/new`, `/resume`, `/fork`,
+Each objective has a session of its own, in its worktree, which has it loaded and owns it.
+The user goes into another one with `/obj open` (or picks from a list); `/obj status` prints
+this one's digest without a model turn; `/obj interview [section]` starts a spec interview. Starting Pi or switching into an objective's worktree
+(`/worktree switch orca-<slug>`) loads that objective too. `/new`, `/resume`, `/fork`,
 `/reload` or a switch elsewhere unloads it; its records stay on disk. Loading never moves the session: the objective's worktree is reached only by
 explicit navigation. Do not load objectives conversationally; point to `/obj open`.

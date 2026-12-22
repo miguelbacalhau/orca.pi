@@ -16,7 +16,9 @@ import {
   paint,
   themeColor,
 } from "../theme/api.ts";
+import { quit } from "./quit.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
+import { currentRoom, EXIT_KEY, giveBack, leaveRoom } from "./room.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -90,40 +92,51 @@ function askProvider(
 }
 
 /**
- * Parse `name[ args]` and dispatch, then pop to normal. In order: an empty
+ * Pop to normal, then parse `name[ args]` and dispatch. In order: an empty
  * line just pops; a `!` line is pi's bash line and goes to pi verbatim, so
  * `:!!cmd` keeps its excluded-from-context meaning; a name in the `:` registry
  * runs from there, shadowing any pi command of the same name (the seeded
  * `:quit` and `:abort` rely on this); any other name is validated against pi's
  * autocomplete provider — the only source that lists builtins — and sent to
- * pi as `/name args` when it lists the name exactly. Dispatch is
- * fire-and-forget: an async command keeps running after the mode pops, and
+ * pi as `/name args` when it lists the name exactly. In a room
+ * (`room.ts`) such a line is the room's, and a registry command that does not
+ * heed rooms is refused. Dispatch is
+ * fire-and-forget: an async command keeps running, and
  * either failure path surfaces as an error notification rather than an
  * unhandled rejection.
  */
 function executeLine(buffer: string, mode: ModeContext): void {
   const line = buffer.trim();
-  if (line === "" || line === "!") {
-    mode.switchTo("normal");
-    return;
-  }
+  // Checking the line takes its time, and the user may be elsewhere by then.
+  const { target } = mode;
+  // First, so what the line opens stays open.
+  mode.switchTo("normal");
+  if (line === "" || line === "!") return;
 
   if (line.startsWith("!")) {
-    mode.submit(line);
-    mode.switchTo("normal");
+    void target.deliver(line);
     return;
   }
 
   const space = line.indexOf(" ");
   const name = space === -1 ? line : line.slice(0, space);
   const args = space === -1 ? "" : line.slice(space + 1).trim();
+  const slash = args === "" ? `/${name}` : `/${name} ${args}`;
+  const room = currentRoom();
 
   const command = commandByName(name);
   if (command !== undefined) {
+    if (room && !command.inRoom) {
+      mode.ctx.ui.notify(
+        `:${name} works in the hub only: ${EXIT_KEY} goes there`,
+        "warning",
+      );
+      return;
+    }
     try {
       // Promise.resolve adopts any thenable, including promises from another
       // realm that `instanceof Promise` would miss and leave unhandled.
-      Promise.resolve(command.execute(args, mode.ctx)).catch(
+      Promise.resolve(command.execute(args, mode.ctx, target)).catch(
         (error: unknown) => {
           reportFailure(mode, error);
         },
@@ -131,7 +144,11 @@ function executeLine(buffer: string, mode: ModeContext): void {
     } catch (error) {
       reportFailure(mode, error);
     }
-    mode.switchTo("normal");
+    return;
+  }
+  if (room) {
+    // It knows its own commands, and says why it takes no other.
+    void target.deliver(slash);
     return;
   }
 
@@ -141,13 +158,12 @@ function executeLine(buffer: string, mode: ModeContext): void {
   const provider = mode.autocomplete;
   if (provider === undefined) {
     unknown();
-    mode.switchTo("normal");
     return;
   }
   askProvider(provider, name, new AbortController().signal).then(
     (result) => {
       if (result?.items.some((item) => item.value === name) === true) {
-        mode.submit(args === "" ? `/${name}` : `/${name} ${args}`);
+        void target.deliver(slash);
       } else {
         unknown();
       }
@@ -156,7 +172,6 @@ function executeLine(buffer: string, mode: ModeContext): void {
       reportFailure(mode, error);
     },
   );
-  mode.switchTo("normal");
 }
 
 /**
@@ -288,13 +303,17 @@ function styleTail(
 
 /** The `:` registry as completion items, in registration order. */
 function registryItems(): AutocompleteItem[] {
-  return [...modalRegistry().commands.values()].map((command) => ({
-    value: command.name,
-    label: command.name,
-    ...(command.description !== undefined && {
-      description: command.description,
-    }),
-  }));
+  return [...modalRegistry().commands.values()]
+    .filter((command) =>
+      currentRoom() ? command.inRoom : command.inRoom !== "only",
+    )
+    .map((command) => ({
+      value: command.name,
+      label: command.name,
+      ...(command.description !== undefined && {
+        description: command.description,
+      }),
+    }));
 }
 
 /** What the provider last answered, merged with the `:` registry. */
@@ -597,6 +616,7 @@ function createLineMode(spec: LineModeSpec): ModeDefinition {
   return {
     name: spec.name,
     textInput: true,
+    inRoom: true,
     entryKey: spec.entryKey,
     color: spec.color,
     onEnter(mode) {
@@ -692,12 +712,31 @@ export function builtinCommands(): CommandDefinition[] {
     {
       name: "abort",
       description: "Abort the current agent operation",
-      execute: (_args, ctx) => ctx.abort(),
+      inRoom: true,
+      execute: async (_args, ctx) => {
+        const room = currentRoom();
+        if (!room) {
+          ctx.abort();
+          return;
+        }
+        const text = await room.act("app.interrupt");
+        if (text) giveBack(room, text);
+      },
     },
     {
       name: "quit",
       description: "Gracefully shut down pi",
-      execute: (_args, ctx) => ctx.shutdown(),
+      inRoom: true,
+      execute: (_args, ctx) => quit(ctx, () => ctx.shutdown()),
+    },
+    {
+      name: "hub",
+      description: `Go out to the hub, Pi's own conversation (${EXIT_KEY})`,
+      inRoom: "only",
+      execute: (_args, ctx) => {
+        if (currentRoom()) leaveRoom();
+        else ctx.ui.notify("This is the hub", "info");
+      },
     },
   ];
 }

@@ -1,0 +1,794 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+  type ExtensionContext,
+  initTheme,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  currentRoom,
+  enterRoom,
+  leaveRoom,
+  type Room,
+} from "../../../src/core/modal/api.ts";
+import { holdHubUI } from "../../../src/core/modal/held.ts";
+import {
+  attachPickHost,
+  createPickMode,
+  detachPickHost,
+} from "../../../src/core/modal/pick.ts";
+import { registerMode } from "../../../src/core/modal/registry.ts";
+import {
+  attachRoomHost,
+  detachRoomHost,
+  inRoom,
+  keyPressed,
+} from "../../../src/core/modal/room.ts";
+import type { OpenQuestion } from "../../../src/core/rpc/api.ts";
+import wireOrca from "../../../src/workflows/orca/index.ts";
+import {
+  type HostEvent,
+  type ObjectiveHost,
+  objectiveHost,
+  type SessionState,
+} from "../../../src/workflows/orca/objective-host.ts";
+import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
+import {
+  executorLock,
+  loadObjective,
+} from "../../../src/workflows/orca/objective-store.ts";
+import {
+  type VisitDeps,
+  Visits,
+} from "../../../src/workflows/orca/objective-visits.ts";
+import { loadedObjective } from "../../../src/workflows/orca/selection.ts";
+import { startPi } from "../../session/discuss/fixture.ts";
+import {
+  alive,
+  ENTRY,
+  type HostFixture,
+  hostFixture,
+  PI,
+} from "./host-fixture.ts";
+
+const theme = new Proxy({} as Theme, {
+  get: (_target, name) =>
+    name === "fg" || name === "bg"
+      ? (_color: string, text: string) => text
+      : (text: string) => text,
+});
+const mode = createPickMode();
+const modeContext = { requestRender() {}, passthrough() {} } as never;
+
+let f: HostFixture;
+/** Two objectives, by key. */
+let a: string;
+let b: string;
+beforeAll(async () => {
+  initTheme("dark");
+  registerMode(mode);
+  f = await hostFixture();
+  a = await f.objective("Stream the export");
+  b = await f.objective("Sort the list");
+}, 60_000);
+afterAll(() => f.cleanup());
+
+const picks = { open: () => true, close() {}, requestRender() {} };
+let visits: Visits | undefined;
+afterEach(() => {
+  visits?.close();
+  visits = undefined;
+  leaveRoom();
+  detachPickHost(picks, true);
+});
+
+/** What the hub's terminal is told, beside the room. */
+function terminal() {
+  const told: string[] = [];
+  let waiting: string | undefined;
+  const input = vi.fn(async (): Promise<string | undefined> => "typed");
+  const ctx = {
+    cwd: f.bare.main,
+    mode: "tui",
+    hasUI: true,
+    isIdle: () => true,
+    ui: {
+      theme,
+      notify: (text: string) => told.push(text),
+      setStatus: (_key: string, text: string | undefined) => {
+        waiting = text;
+      },
+      input,
+      editor: input,
+    },
+  } as unknown as ExtensionContext;
+  holdHubUI(ctx.ui);
+  attachPickHost(picks);
+  return { ctx, told, input, waiting: () => waiting };
+}
+
+/** A hosted session as a hub sees it, without a process. */
+class FakeSession {
+  state: SessionState = { name: "launching" };
+  questions: OpenQuestion[] = [];
+  readonly repo = f.repo;
+  /** What reached it. */
+  readonly calls: string[] = [];
+  refuse: string | undefined;
+  readonly statuses = new Map<string, string>();
+  constructor(readonly key: string) {}
+  get over() {
+    return this.state.name === "failed" || this.state.name === "exited";
+  }
+  get up() {
+    return this.state.name === "provisioning" || this.state.name === "ready";
+  }
+  private async took<T>(call: string, result: T): Promise<T> {
+    this.calls.push(call);
+    if (this.refuse) throw new Error(this.refuse);
+    return result;
+  }
+  fromUser = (text: string, how?: string) =>
+    this.took(`${how ?? "prompt"}: ${text}`, "handled");
+  control = (type: string, options: object = {}) =>
+    type === "get_commands"
+      ? Promise.resolve({
+          commands: [{ name: "obj" }, { name: "discuss" }, { name: "orca" }],
+        })
+      : this.took(
+          `${type} ${JSON.stringify(options)}`,
+          type === "clear_queue" ? { steering: ["s"], followUp: ["f"] } : {},
+        );
+  abort = () => this.took("abort", { steering: [], followUp: [] });
+  answer = (request: string, value: unknown) => {
+    this.calls.push(`answer ${request} ${value}`);
+    this.questions = this.questions.filter((q) => q.request !== request);
+    return true;
+  };
+  entries = async () => ({ entries: [], leafId: null });
+  facts = async () => ({ pending: 0, streaming: false });
+}
+
+/** A host of fakes: `sessions` is what runs, `change` what a child would do. */
+function fakeHost() {
+  const sessions = new Map<string, FakeSession>();
+  let listener: ((event: HostEvent) => void) | undefined;
+  const tell = (session: FakeSession, event: object) =>
+    listener?.({ session, ...event } as unknown as HostEvent);
+  const host = {
+    inputs: new Map(),
+    visiting: undefined,
+    listen: (next: typeof listener) => {
+      listener = next;
+    },
+    all: () => [...sessions.values()],
+    get: (_repo: unknown, key: string) => sessions.get(key),
+    open: ({ key }: { key: string }) => {
+      const session = new FakeSession(key);
+      sessions.set(key, session);
+      return session;
+    },
+  } as unknown as ObjectiveHost;
+  return {
+    host,
+    session: (key: string) => sessions.get(key) as FakeSession,
+    change(key: string, state: SessionState) {
+      const session = sessions.get(key) as FakeSession;
+      session.state = state;
+      tell(session, { type: "state" });
+    },
+    ask(key: string, ...questions: OpenQuestion[]) {
+      const session = sessions.get(key) as FakeSession;
+      session.questions = questions;
+      tell(session, { type: "questions" });
+    },
+  };
+}
+
+const select = (request: string, title: string): OpenQuestion => ({
+  request,
+  method: "select",
+  question: {
+    id: request,
+    kind: "pick",
+    title,
+    choices: [
+      { label: "Now", description: "at once" },
+      { label: "Later", description: "leaves it" },
+    ],
+    default: "Later",
+  },
+  record: { type: "extension_ui_request" },
+});
+
+const room = () => currentRoom() as Room;
+const screen = () => room().render(100, 24, theme).join("\n");
+const choose = (...keys: string[]) => {
+  for (const key of keys) mode.handleInput?.(key, modeContext);
+};
+/** The question on screen, past the time it takes no answer. */
+const asked = () => mode.render?.(90, theme).join("\n") ?? "";
+const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+function start(deps: Partial<VisitDeps> = {}) {
+  const t = terminal();
+  const fake = fakeHost();
+  /** What the hub was called to do. */
+  const obj = vi.fn(async (_args: string) => {});
+  visits = new Visits({ ctx: t.ctx, host: fake.host, obj, ...deps });
+  return { ...t, ...fake, obj, visits };
+}
+/** In objective `key`, whose session is ready. */
+async function inside(h: ReturnType<typeof start>, key: string) {
+  h.visits.enter(f.repo, key);
+  await settled();
+  h.change(key, { name: "ready" });
+  await settled();
+}
+
+describe("an objective the user is in", () => {
+  it("launches it, says how it stands, and sends nothing of its own", async () => {
+    const h = start();
+    h.visits.enter(f.repo, a);
+    await settled();
+    expect(screen()).toContain("Stream the export · starting");
+    expect(screen()).toContain("ctrl+r back to the hub");
+    expect(screen()).toContain("Starting the session…");
+    expect(room().send("early", "prompt")).toEqual({
+      refused: expect.stringContaining("still starting"),
+    });
+    h.change(a, { name: "owned" });
+    h.change(a, { name: "provisioning" });
+    expect(screen()).toContain("still being set up");
+    h.change(a, { name: "ready", warning: "Setup failed: no bun" });
+    expect(h.session(a).calls).toEqual([]);
+    expect(screen()).toContain("waits for you");
+    expect(screen()).toContain("Setup failed: no bun");
+    expect(h.told).toEqual([]);
+  });
+
+  it("decides for every kind of input where it goes", async () => {
+    const h = start();
+    await inside(h, a);
+    const { calls } = h.session(a);
+    const to = async (text: string, how: "prompt" | "followUp" = "prompt") => {
+      calls.length = 0;
+      const sent = await room().send(text, how);
+      return sent ?? [...calls];
+    };
+    // The objective's session.
+    expect(await to("hi")).toEqual(["steer: hi"]);
+    expect(await to("then", "followUp")).toEqual(["followUp: then"]);
+    expect(await to("/obj plan")).toEqual(["prompt: /obj plan"]);
+    expect(await to("/discuss")).toEqual(["prompt: /discuss"]);
+    expect(await to("/compact keep it")).toEqual([
+      'compact {"customInstructions":"keep it"}',
+    ]);
+    expect(await to("/model faux/other")).toEqual([
+      'set_model {"provider":"faux","modelId":"other"}',
+    ]);
+    expect(await to("!ls")).toEqual([
+      'bash {"command":"ls","excludeFromContext":false}',
+    ]);
+    await settled();
+    expect(await to("!!ls")).toEqual([
+      'bash {"command":"ls","excludeFromContext":true}',
+    ]);
+    // The hub, which moves between objectives or ends this one: it is called,
+    // with what was read, and no line of it is Pi's to read again.
+    for (const [line, args] of [
+      ["/obj open b", "open b"],
+      ["/obj new /my  idea", "new /my  idea"],
+      ["/obj archive", "archive stream-export"],
+      ["/obj archive --undo b", "archive --undo b"],
+    ] as const) {
+      expect(await to(line), line).toEqual([]);
+      expect(h.obj).toHaveBeenLastCalledWith(args);
+    }
+    h.obj.mockClear();
+    const editor = {
+      insert() {},
+      requestRender() {},
+      atRest: () => true,
+      covered: () => false,
+      busy: () => busy,
+      reload: vi.fn(),
+    };
+    let busy: string | undefined = "A paste is on its way";
+    attachRoomHost(editor);
+    expect(room().send("/reload", "prompt")).toEqual({ refused: busy });
+    expect(editor.reload).not.toHaveBeenCalled();
+    busy = undefined;
+    expect(await to("/reload")).toEqual([]);
+    expect(editor.reload).toHaveBeenCalledOnce();
+    detachRoomHost(editor);
+    // Neither.
+    for (const line of [
+      "/orca config",
+      "/worktree switch main",
+      "/new",
+      "/settings",
+      "/model",
+      "/nope",
+      // Pi ends a name at a space only: to it these are no commands.
+      "/obj\u00a0new private idea",
+      "/obj\tnew private idea",
+      "/obj\nnew private idea",
+      "/",
+      "/ obj new idea",
+      "/Users/me/notes",
+    ])
+      expect(await to(line), line).toEqual({ refused: expect.any(String) });
+    expect([calls, h.obj.mock.calls]).toEqual([[], []]);
+  });
+
+  it("interrupts it, and takes back what was queued", async () => {
+    const h = start();
+    await inside(h, a);
+    await expect(room().act("app.message.dequeue")).resolves.toBe("s\n\nf");
+    // Nothing runs: there is nothing to interrupt.
+    await room().act("app.interrupt");
+    expect(h.session(a).calls).toEqual(["clear_queue {}"]);
+    expect(room().act("app.model.select")).toBeUndefined();
+  });
+
+  it("keeps the conversation when its session ends, says why, and opens it again only when asked", async () => {
+    const h = start();
+    await inside(h, a);
+    room().say("info", "Something said", false);
+    h.change(a, { name: "exited", reason: "The session was killed" });
+    expect(screen()).toContain("Something said");
+    expect(screen()).toContain("The session ended: The session was killed");
+    expect(screen()).toContain(":obj open stream-export opens it again");
+    expect(screen()).toContain("· ended");
+    expect(room().send("hi", "prompt")).toEqual({
+      refused: expect.stringContaining("not running"),
+    });
+    expect(h.host.all()).toHaveLength(1);
+    const before = h.session(a);
+    await inside(h, a);
+    expect(h.session(a)).not.toBe(before);
+    expect(screen()).toContain("waits for you");
+    // It is where the user is: the hub is not told as well.
+    expect(h.told).toEqual([]);
+  });
+
+  it("tells a failed launch, and how to try again", async () => {
+    const h = start();
+    h.visits.enter(f.repo, a);
+    await settled();
+    h.change(a, { name: "failed", reason: '"pi" is not on PATH' });
+    expect(screen()).toContain(
+      'The session did not start: "pi" is not on PATH',
+    );
+    expect(screen()).toContain(":obj open stream-export");
+  });
+
+  it("gives the footer the statuses of its session, and who else waits, over a reload too", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    h.session(b).statuses.set("discuss", "discuss");
+    h.ask(a, select("q1", "Of a?"));
+    const said = [
+      ["discuss", "discuss"],
+      ["objectives", "! stream-export needs you"],
+    ];
+    expect([...room().statuses]).toEqual(said);
+    h.visits.close();
+    visits = new Visits({ ctx: h.ctx, host: h.host, obj: h.obj });
+    visits.resume();
+    expect([...room().statuses]).toEqual(said);
+    h.change(b, { name: "exited", reason: "Killed" });
+    expect([...room().statuses]).toEqual(said.slice(1));
+  });
+
+  it("tells why its worktree could not be prepared, and launches nothing", async () => {
+    const { worktree } = loadObjective(f.repo, a);
+    fs.renameSync(worktree, `${worktree}.gone`);
+    try {
+      const h = start();
+      h.visits.enter(f.repo, a, {
+        prepare: async () => {
+          throw new Error("discuss mode adds none");
+        },
+      });
+      await settled();
+      expect(screen()).toContain("discuss mode adds none");
+      expect(h.host.all()).toEqual([]);
+    } finally {
+      fs.renameSync(`${worktree}.gone`, worktree);
+    }
+  });
+});
+
+describe("the questions of the objectives", () => {
+  it("asks here with the default of the record, and answers that request only", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const h = start();
+      await inside(h, a);
+      h.ask(a, select("q1", "Which format?"), select("q2", "Which size?"));
+      expect(asked()).toContain("Which format?");
+      expect(asked()).toContain("at once");
+      expect(asked()).toContain("→ Later");
+      expect(screen()).toContain("! needs you");
+      vi.setSystemTime(Date.now() + 1000);
+      choose("\r");
+      await settled();
+      expect(h.session(a).calls).toEqual(["answer q1 Later"]);
+      expect(asked()).toContain("Which size?");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves those of other sessions waiting, named in the footer, over going in and out", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    h.ask(a, select("q1", "Of a?"));
+    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(asked()).not.toContain("Of a?");
+    h.ask(b, select("q2", "Of b?"));
+    expect(asked()).toContain("Of b?");
+    leaveRoom();
+    expect(asked()).not.toMatch(/Of [ab]/);
+    expect(h.waiting()).toBe("! stream-export, sort-list need you");
+    h.visits.enter(f.repo, a);
+    expect(asked()).toContain("Of a?");
+    expect(h.waiting()).toBe("! sort-list needs you");
+    expect([h.session(a).calls, h.session(b).calls]).toEqual([[], []]);
+  });
+
+  it("closes one that is withdrawn, or whose session ends, without an answer", async () => {
+    const h = start();
+    await inside(h, a);
+    h.ask(a, select("q1", "Which format?"));
+    h.ask(a);
+    expect(asked()).not.toContain("Which format?");
+    h.ask(a, select("q2", "Which size?"));
+    h.change(a, { name: "exited", reason: "Killed" });
+    await settled();
+    expect(asked()).not.toContain("Which size?");
+    expect(h.session(a).calls).toEqual([]);
+    expect(h.waiting()).toBeUndefined();
+  });
+
+  it("opens a line to type in only once asked for", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const h = start();
+      await inside(h, a);
+      h.ask(a, {
+        request: "q1",
+        method: "input",
+        record: { type: "extension_ui_request", title: "Your name?" },
+      });
+      await settled();
+      expect(asked()).toContain("Your name?");
+      expect(h.input).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 1000);
+      choose("\r");
+      await settled();
+      expect(h.session(a).calls).toEqual(["answer q1 typed"]);
+      // One that follows an answer is what it led to, unless a key came since.
+      const line = (request: string) => ({
+        request,
+        method: "input" as const,
+        record: { type: "extension_ui_request", title: "Its name?" },
+      });
+      h.ask(a, line("q2"));
+      await settled();
+      expect(h.input).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(Date.now() + 100);
+      keyPressed();
+      h.ask(a, line("q3"));
+      await settled();
+      expect(h.input).toHaveBeenCalledTimes(2);
+      expect(asked()).toContain("Its name?");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it("opens no line to type in once the user is out, and closes one they left open", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const h = start();
+    await inside(h, a);
+    h.ask(a, {
+      request: "q1",
+      method: "input",
+      record: { type: "extension_ui_request", title: "Your name?" },
+    });
+    vi.setSystemTime(Date.now() + 1000);
+    // Both keys in one read of the terminal.
+    choose("\r");
+    leaveRoom();
+    await settled();
+    expect(h.input).not.toHaveBeenCalled();
+    expect(h.waiting()).toBe("! stream-export needs you");
+    h.visits.enter(f.repo, a);
+    await settled();
+    expect(asked()).toContain("Your name?");
+    let signal: AbortSignal | undefined;
+    h.input.mockImplementationOnce((...args: unknown[]) => {
+      ({ signal } = args[2] as { signal: AbortSignal });
+      return new Promise((resolve) =>
+        signal?.addEventListener("abort", () => resolve(undefined)),
+      );
+    });
+    choose("\r");
+    await settled();
+    expect(signal?.aborted).toBe(false);
+    leaveRoom();
+    await settled();
+    expect(signal?.aborted).toBe(true);
+    h.visits.enter(f.repo, a);
+    await settled();
+    expect(asked()).toContain("Your name?");
+    expect(h.session(a).calls).toEqual([]);
+    choose("\r");
+    await settled();
+    expect(h.session(a).calls).toEqual(["answer q1 typed"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("comes back to the same objective after a reload, its session, draft and questions with it", async () => {
+  const h = start();
+  await inside(h, a);
+  room().input.draft = "half a line";
+  h.ask(a, select("q1", "Which format?"));
+  h.visits.close();
+  expect(currentRoom()).toBeUndefined();
+  detachPickHost(picks, true);
+  await settled();
+  expect(h.session(a).calls).toEqual([]);
+
+  const t = terminal();
+  // The editor comes after it.
+  detachPickHost(picks);
+  const dialog = vi.fn();
+  Object.assign(t.ctx.ui, { select: dialog });
+  visits = new Visits({ ctx: t.ctx, host: h.host, obj: h.obj });
+  visits.resume();
+  await settled();
+  expect(dialog).not.toHaveBeenCalled();
+  attachPickHost(picks);
+  expect(visits.current).toBe(a);
+  expect(room().input.draft).toBe("half a line");
+  expect(asked()).toContain("Which format?");
+  leaveRoom();
+  visits.close();
+  // Out of it, a reload stays in the hub.
+  visits = new Visits({ ctx: t.ctx, host: h.host, obj: h.obj });
+  visits.resume();
+  expect(currentRoom()).toBeUndefined();
+});
+
+it("talks to a real session, which starts a new objective by itself, outlives going out and says how it was killed", async () => {
+  const t = terminal();
+  const { host } = f.hub();
+  const launch = { entry: ENTRY, pi: "/nowhere/pi" };
+  visits = new Visits({ ctx: t.ctx, host, launch, obj: async () => {} });
+  host.created(f.repo, a);
+  visits.enter(f.repo, a);
+  const own = room();
+  await vi.waitFor(() => expect(screen()).toContain("did not start"), 10_000);
+  // A launch that failed does not lose it.
+  launch.pi = PI;
+  visits.enter(f.repo, a);
+  await vi.waitFor(
+    () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+    { timeout: 20_000, interval: 50 },
+  );
+  await own.send(
+    JSON.stringify([
+      [
+        "obj_ask",
+        {
+          objective: a,
+          question: "Which format?",
+          options: [
+            { label: "CSV", description: "plain" },
+            { label: "Parquet", description: "typed" },
+          ],
+        },
+      ],
+    ]),
+    "prompt",
+  );
+  await vi.waitFor(() => expect(asked()).toContain("Which format?"), 10_000);
+  leaveRoom();
+  expect(t.waiting()).toBe("! stream-export needs you");
+  enterRoom(own);
+  expect(asked()).toContain("Which format?");
+  process.kill(f.pid(a), "SIGKILL");
+  await vi.waitFor(
+    () => expect(screen()).toContain("The session ended: "),
+    10_000,
+  );
+  expect(asked()).not.toContain("Which format?");
+  // The conversation stays.
+  expect(screen()).toContain("obj_ask");
+  expect(screen()).toMatch(/being\s+recovered: try again in about/);
+  f.expire(sessionLock(f.repo, a));
+}, 40_000);
+
+describe("/obj in a hub", () => {
+  const hub = (entry: string) =>
+    startPi({
+      cwd: f.bare.main,
+      mode: "tui",
+      wire: (api) => wireOrca(api, { sessions: { entry, pi: PI } }),
+    });
+
+  it("creates an objective and goes into its session, and no word of it enters the hub", async () => {
+    const pi = await hub(ENTRY);
+    try {
+      await pi.say("/obj new Cache the answers");
+      const { id } = room();
+      const key = path.basename(id);
+      const { idea, slug } = loadObjective(f.repo, key);
+      expect(idea).toBe("Cache the answers");
+      // Nothing of its start is the hub's to lose.
+      await pi.runtime.session.reload();
+      expect(room().id).toBe(id);
+      await vi.waitFor(
+        () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+        { timeout: 20_000, interval: 50 },
+      );
+      expect(pi.requests).toEqual([]);
+      expect(JSON.stringify(pi.session.messages)).not.toContain("Cache");
+      expect(loadedObjective(f.repo)).toBeUndefined();
+      // Out, and in again by its name: the same session.
+      const pid = f.pid(key);
+      leaveRoom();
+      await pi.say(`/obj open ${slug}`);
+      expect(room().id).toBe(id);
+      expect(f.pid(key)).toBe(pid);
+      // A build that starts while it asks is not stopped.
+      let build: { release(): void } | undefined;
+      pi.ui.confirm.mockImplementationOnce(async () => {
+        build = acquireOwnership(executorLock(f.repo, key));
+        return true;
+      });
+      expect(room().send("/obj archive", "prompt")).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(pi.said().at(-1)).toContain("A loop holds Cache the answers"),
+      );
+      expect([room().id, alive(pid)]).toEqual([id, true]);
+      expect(loadObjective(f.repo, key).archive).toBeUndefined();
+      build?.release();
+      // Archiving ends the session, which owns it, and leaves the room.
+      pi.ui.confirm.mockResolvedValueOnce(true);
+      await pi.say(`/obj archive ${slug}`);
+      expect(currentRoom()).toBeUndefined();
+      expect(loadObjective(f.repo, key).archive).toBeDefined();
+      expect(alive(pid)).toBe(false);
+      expect(pi.errors).toEqual([]);
+    } finally {
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 40_000);
+
+  it("starts a new objective whenever it is first gone into", async () => {
+    // Nobody goes into the first: that Orca hosts none.
+    const entry = path.join(f.bare.main, "orca.ts");
+    fs.writeFileSync(entry, "export default () => {};\n");
+    let pi = await hub(entry);
+    // Nor into the second: the user is typing by then.
+    const editor = {
+      insert() {},
+      requestRender() {},
+      atRest: () => false,
+      covered: () => false,
+      busy: () => undefined,
+      reload() {},
+    };
+    try {
+      await pi.say("/obj new Cache answers");
+      await pi.dispose();
+      fs.rmSync(entry);
+      pi = await hub(ENTRY);
+      attachRoomHost(editor);
+      const create = inRoom(() => pi.say("/obj new Retry uploads"));
+      keyPressed();
+      await create;
+      expect(currentRoom()).toBeUndefined();
+      detachRoomHost(editor);
+      for (const slug of ["cache-answers", "retry-uploads"]) {
+        await pi.say(`/obj open ${slug}`);
+        await vi.waitFor(
+          () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
+          { timeout: 20_000, interval: 50 },
+        );
+      }
+    } finally {
+      detachRoomHost(editor);
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+      fs.rmSync(entry, { force: true });
+    }
+  }, 40_000);
+
+  it("moves nobody who went on since they gave the command", async () => {
+    const pi = await hub(ENTRY);
+    const editor = {
+      insert() {},
+      requestRender() {},
+      atRest: () => false,
+      covered: () => false,
+      busy: () => undefined,
+      reload() {},
+    };
+    attachRoomHost(editor);
+    const give = async (command: string, then: () => void) => {
+      const done = inRoom(() => pi.say(command));
+      then();
+      await done;
+    };
+    const missed =
+      "You went on meanwhile, so Sort the list was not opened\n/obj open sort-list goes into it";
+    try {
+      // They typed, or went out of the objective they were in.
+      await give("/obj open sort-list", keyPressed);
+      expect([currentRoom(), pi.said().at(-1)]).toEqual([undefined, missed]);
+      await give("/obj open stream-export", () => {});
+      const { id } = room();
+      await give("/obj open sort-list", leaveRoom);
+      expect([currentRoom(), pi.said().at(-1)]).toEqual([undefined, missed]);
+      expect(objectiveHost().get(f.repo, b)).toBeUndefined();
+      // Nor is who types on taken out of one that is archived.
+      await give("/obj new Drop it later", () => {});
+      expect(room().id).not.toBe(id);
+      const key = path.basename(room().id);
+      pi.ui.confirm.mockResolvedValueOnce(true);
+      await give(`/obj archive ${key}`, keyPressed);
+      expect(loadObjective(f.repo, key).archive).toBeDefined();
+      expect(path.basename(room().id)).toBe(key);
+      expect(pi.said().join("\n")).toContain(
+        "is archived: ctrl+r goes to the hub",
+      );
+    } finally {
+      detachRoomHost(editor);
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 40_000);
+
+  it("says both ways forward where it can host none, and goes nowhere", async () => {
+    // An Orca that an objective may change.
+    const entry = path.join(f.bare.main, "orca.ts");
+    fs.writeFileSync(entry, "export default () => {};\n");
+    const pi = await hub(entry);
+    try {
+      await pi.say("/obj open sort-list");
+      expect(currentRoom()).toBeUndefined();
+      const said = pi.said().at(-1) ?? "";
+      expect(said).toContain("start Pi with an Orca installed elsewhere");
+      expect(said).toContain(`cd ${loadObjective(f.repo, b).worktree} && pi`);
+      expect(objectiveHost().get(f.repo, b)).toBeUndefined();
+    } finally {
+      await pi.dispose();
+      fs.rmSync(entry);
+    }
+  });
+});

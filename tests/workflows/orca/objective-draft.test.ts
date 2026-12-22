@@ -99,7 +99,9 @@ async function loaded() {
   answer = { idea: "Limit requests per key" };
   pi.ui.select.mockResolvedValueOnce("Create objective");
   await pi.say("/obj draft");
-  const key = loadedObjective(repo) as string;
+  const [key] = objectiveKeys(repo);
+  selectObjective(repo, key);
+  await pi.say(`/obj open ${key}`);
   const { title, outcome, requirements, constraints, design, nonGoals } =
     objective();
   updateObjective(repo, key, {
@@ -131,7 +133,9 @@ describe("/obj draft", () => {
     const requests = pi.requests.length;
     pi.ui.select.mockResolvedValueOnce("Create objective");
     await pi.say("/obj draft");
-    const key = loadedObjective(repo) as string;
+    const [key] = objectiveKeys(repo);
+    // It has a session of its own: nothing is loaded here.
+    expect(loadedObjective(repo)).toBeUndefined();
     expect(loadObjective(repo, key).idea).toBe("Limit requests per key");
     expect(git(repo.commonDir, "branch", "--list", "feature/*")).toContain(
       "feature/limit-requests-per-key",

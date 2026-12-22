@@ -14,6 +14,7 @@ import {
   archiveLock,
   archiveObjective,
   executorLock,
+  journal,
   loadObjective,
   loadPlan,
   namesObjective,
@@ -198,8 +199,9 @@ export interface Archived {
 
 /**
  * Archives objective `key` as `inspection` found it. Holds the executor lock
- * throughout, so no loop starts meanwhile, and re-checks that the
- * branch has not moved since the question. Git first, the record last: an
+ * throughout, so no loop runs or starts meanwhile, and re-checks that the
+ * branch has not moved since the question. `within` runs under that lock and
+ * calls what archives: whatever else has to end first. Git first, the record last: an
  * interrupted archive leaves the objective listed, and archiving again
  * finishes it.
  */
@@ -207,7 +209,13 @@ export async function archiveObjectiveWorktree(
   exec: Exec,
   repo: Repository,
   inspection: ArchiveInspection,
-  now: Date = new Date(),
+  {
+    now = new Date(),
+    within = (archive) => archive(),
+  }: {
+    now?: Date;
+    within?(archive: () => Promise<Archived>): Promise<Archived>;
+  } = {},
 ): Promise<Archived> {
   const { objective } = inspection;
   // Before the first Git operation: the archive record is written last.
@@ -226,6 +234,20 @@ export async function archiveObjectiveWorktree(
       );
     throw error;
   }
+  try {
+    return await within(() => remove(exec, repo, inspection, now));
+  } finally {
+    lock.release();
+  }
+}
+
+async function remove(
+  exec: Exec,
+  repo: Repository,
+  inspection: ArchiveInspection,
+  now: Date,
+): Promise<Archived> {
+  const { objective } = inspection;
   // Under the records lock, as a spike's start reads it: from here to the
   // archive record no spike starts, in this session or another.
   let archiving: ReturnType<typeof acquireOwnership> | undefined;
@@ -279,7 +301,6 @@ export async function archiveObjectiveWorktree(
     return { archive, ...(wip ? { wip } : {}) };
   } finally {
     archiving?.release();
-    lock.release();
   }
 }
 
@@ -376,5 +397,6 @@ export async function reattachWorktree(
     path: objective.worktree,
     branch: objective.branch,
   });
+  journal(repo, objective.key, "reattached", {});
   return true;
 }

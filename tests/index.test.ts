@@ -119,6 +119,8 @@ describe("orca.pi extension root entry", () => {
       ["registerEntryRenderer", "obj:notice"],
       ["registerEntryRenderer", "orca:document"],
       ["registerFlag", "orca-objective"],
+      ["registerFlag", "orca-objective-begin"],
+      ["on", "resources_discover"],
       ["on", "input"],
       ["on", "session_shutdown"],
       ["registerCommand", "orca"],
@@ -143,6 +145,8 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "session_start"],
+      ["on", "session_before_switch"],
+      ["on", "session_before_fork"],
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.

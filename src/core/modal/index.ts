@@ -8,6 +8,7 @@ import {
   type EditorFactory,
   modalEditorFactory,
 } from "./editor.ts";
+import { dropHeld, hearNotices, holdHubUI } from "./held.ts";
 import { createPickMode, endQuestions } from "./pick.ts";
 import {
   commandByName,
@@ -17,6 +18,7 @@ import {
   registerCommand,
   registerMode,
 } from "./registry.ts";
+import { inputBusy } from "./room.ts";
 import type { CommandDefinition, ModeDefinition } from "./types.ts";
 
 /** Brand on the factory this substrate installs in the editor slot. */
@@ -219,12 +221,25 @@ export default function modalExtension(pi: ExtensionAPI): void {
     // Seeding first, and before any write of its own: its throw must leave the
     // registry, the editor slot, and the remembered base all untouched.
     seedRegistry();
+    holdHubUI(ctx.ui);
+    hearNotices();
     disposeEditor?.();
     disposeEditor = installEditor(ctx);
   });
+  // Another session replaces the editor; what a reload does is refused where it
+  // is typed, since Pi asks no extension about one.
+  const hold = (_event: unknown, ctx: ExtensionContext) => {
+    const busy = inputBusy();
+    if (busy === undefined) return;
+    ctx.ui.notify(busy, "warning");
+    return { cancel: true };
+  };
+  pi.on("session_before_switch", hold);
+  pi.on("session_before_fork", hold);
   pi.on("session_shutdown", (_event, ctx) => {
     disposeEditor?.();
     disposeEditor = undefined;
+    dropHeld();
     endQuestions(ctx);
   });
 }

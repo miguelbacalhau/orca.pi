@@ -7,7 +7,9 @@ import {
   type Ownership,
   probeOwnership,
 } from "../../core/execution/api.ts";
+import type { RoomInput } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
+import { QUESTION_STATUS } from "../../core/questions/api.ts";
 import {
   type OpenQuestion,
   RpcChild,
@@ -75,6 +77,19 @@ export interface OpenObjective {
   startMs?: number;
 }
 
+/** Pi's own controls a user has over a session (`control`). */
+const CONTROLS = [
+  "clear_queue",
+  "bash",
+  "abort_bash",
+  "compact",
+  "set_model",
+  "cycle_model",
+  "cycle_thinking_level",
+  "get_commands",
+  "get_last_assistant_text",
+] as const;
+
 /** Something about `session` changed, or it said something. */
 export type HostEvent = { session: ObjectiveSession } & (
   | { type: "state" }
@@ -94,6 +109,8 @@ export class ObjectiveSession {
   private stopping = false;
   /** What makes the arguments runs in it, and nothing else. */
   private preparing: ExecutionScope | undefined;
+  /** What its extensions say in the footer, by key, as it stands. */
+  readonly statuses = new Map<string, string>();
   /** The hub's messages it gave up, until their responses, which come after. */
   private readonly undelivered = new Set<string>();
   private launchLock: Ownership | undefined;
@@ -113,7 +130,10 @@ export class ObjectiveSession {
   };
 
   constructor(
-    private readonly request: OpenObjective,
+    private readonly request: OpenObjective & {
+      /** It starts with the research while it is empty (`sessionArgs`). */
+      begin: boolean;
+    },
     /** Which launch of the host's it is: a later one of an objective replaces it. */
     readonly generation: number,
     private readonly tell: (event: HostEvent) => void,
@@ -130,12 +150,23 @@ export class ObjectiveSession {
   get key(): string {
     return this.request.key;
   }
+  get repo(): Repository {
+    return this.request.repo;
+  }
   /** Whether it failed or exited, or is about to. */
   get over(): boolean {
     return (
       this.stopping ||
       this.state.name === "failed" ||
       this.state.name === "exited"
+    );
+  }
+
+  /** Whether it can be talked to. */
+  get up(): boolean {
+    return (
+      !this.over &&
+      (this.state.name === "provisioning" || this.state.name === "ready")
     );
   }
 
@@ -197,13 +228,14 @@ export class ObjectiveSession {
 
   /** The arguments of its Pi. What this ran is gone once it returns or throws. */
   private async arguments(objective: Objective): Promise<string[]> {
-    const { repo, hub, entry = ORCA_ENTRY } = this.request;
+    const { repo, hub, begin, entry = ORCA_ENTRY } = this.request;
     const scope = new ExecutionScope();
     this.preparing = scope;
     try {
       return await sessionArgs(repo, objective, {
         entry,
         hub,
+        begin,
         scope,
         problem: (message) => this.problem(message),
       });
@@ -244,7 +276,10 @@ export class ObjectiveSession {
           const said = readAnnouncement(record);
           if (said?.state === "undelivered") this.undelivered.add(said.id);
           else if (said) this.hear(said);
-          else this.tell({ session: this, type: "record", record });
+          else {
+            this.keepStatus(record);
+            this.tell({ session: this, type: "record", record });
+          }
         },
         questions: () => {
           const asked = this.questions[0];
@@ -255,6 +290,17 @@ export class ObjectiveSession {
         problem: (message) => this.problem(message),
       },
     });
+  }
+
+  /**
+   * It says a status only as it changes, and whoever draws it may come later,
+   * after a reload of the hub. This hears every record from the first.
+   */
+  private keepStatus({ method, statusKey, statusText }: RpcRecord): void {
+    if (method !== "setStatus" || statusKey === QUESTION_STATUS) return;
+    if (typeof statusText === "string")
+      this.statuses.set(String(statusKey), statusText.slice(0, 1024));
+    else this.statuses.delete(String(statusKey));
   }
 
   private hear(said: Exclude<Announcement, { state: "undelivered" }>): void {
@@ -319,9 +365,23 @@ export class ObjectiveSession {
    * progress, or a slash command, which ends when its handler does and rejects
    * when that failed. Never for anything a model wrote.
    */
-  async fromUser(text: string): ReturnType<RpcChild["prompt"]> {
+  async fromUser(
+    text: string,
+    how?: Parameters<RpcChild["prompt"]>[1],
+  ): ReturnType<RpcChild["prompt"]> {
     if (isHubPrompt(text)) throw new Error("Not a message a user can type");
-    return this.running.prompt(text);
+    return this.running.prompt(text, how);
+  }
+
+  /**
+   * What a key or a command of Pi's own does to its session, by the name RPC
+   * has for it. Never a prompt: what the user says goes through `fromUser`.
+   */
+  async control(
+    type: (typeof CONTROLS)[number],
+    options: Record<string, unknown> = {},
+  ): Promise<unknown> {
+    return this.running.request({ ...options, type });
   }
 
   /**
@@ -382,6 +442,17 @@ export class ObjectiveSession {
 export class ObjectiveHost {
   /** The last launch of each objective, by its records directory. */
   private readonly sessions = new Map<string, ObjectiveSession>();
+  /**
+   * What the user left in the input of each objective's session, by its
+   * records directory, and the one they are in: a reload brings them back.
+   */
+  readonly inputs = new Map<string, RoomInput>();
+  visiting: string | undefined;
+  /**
+   * The objectives created here. Every launch of one is told so, and starts
+   * the first turn while there is none, however the launch before went.
+   */
+  private readonly beginning = new Set<string>();
   private launches = 0;
   private listener: ((event: HostEvent) => void) | undefined;
 
@@ -391,6 +462,11 @@ export class ObjectiveHost {
    */
   listen(listener: ((event: HostEvent) => void) | undefined): void {
     this.listener = listener;
+  }
+
+  /** Objective `key` was just created: its session has the first turn to start. */
+  created(repo: Repository, key: string): void {
+    this.beginning.add(objectiveDir(repo, key));
   }
 
   /**
@@ -403,7 +479,7 @@ export class ObjectiveHost {
     const last = this.sessions.get(at);
     if (last && !last.over) return last;
     const session = new ObjectiveSession(
-      request,
+      { ...request, begin: this.beginning.has(at) },
       ++this.launches,
       (event) => {
         try {

@@ -238,7 +238,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")).not.toBe(seededInsert);
     expect(modalRegistry().modes.get("insert")?.color).toEqual(INSERT_COLOR);
     expect(modalRegistry().modes.size).toBe(4);
-    expect(modalRegistry().commands.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(3);
   });
 
   it("replaces stale branded seeds with the current definitions", () => {
@@ -272,7 +272,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().commands.get("abort")).not.toBe(staleAbort);
     expect(modalRegistry().commands.get("quit")).not.toBe(staleQuit);
     expect(modalRegistry().modes.size).toBe(4);
-    expect(modalRegistry().commands.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(3);
     expect(slot.factory).toBeTypeOf("function");
   });
 
@@ -296,7 +296,7 @@ describe("session_start wiring", () => {
     expect(modalRegistry().modes.get("insert")?.color).toEqual(INSERT_COLOR);
     expect(modalRegistry().modes.get("cmd")?.color).toEqual(CMD_COLOR);
     expect(modalRegistry().modes.size).toBe(4);
-    expect(modalRegistry().commands.size).toBe(2);
+    expect(modalRegistry().commands.size).toBe(3);
     expect(slot.factory).toBeTypeOf("function");
   });
 

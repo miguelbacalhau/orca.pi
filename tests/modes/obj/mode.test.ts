@@ -203,7 +203,7 @@ function setup(initial: OrcaPanel = panel()) {
     switchTo: vi.fn(() => def.onExit?.(mode)),
     passthrough: vi.fn(),
     requestRender: vi.fn(),
-    submit: vi.fn(),
+    target: { deliver: vi.fn() },
     autocomplete: undefined,
   };
   const send = (key: string) => def.handleInput(key, mode);

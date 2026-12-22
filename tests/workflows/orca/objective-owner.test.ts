@@ -124,6 +124,11 @@ const start = async (cwd: string) => {
   });
   return pi;
 };
+/** Loads objective `of` in `session`, as one in its worktree does. */
+const load = (session: PiSession, of: string) => {
+  selectObjective(repo, of);
+  return session.say(`/obj open ${of}`);
+};
 /** The result of one tool call the model makes. */
 const use = async (name: string, args: object = {}) => {
   pi?.script(call(name, args), fauxAssistantMessage("ok"));
@@ -209,13 +214,13 @@ describe("the owner of an objective", () => {
     expect(
       await use("obj_update", { write: { outcome: "It streams" } }),
     ).toContain("Outcome: It streams");
-    await session.say(`/obj open ${next}`);
+    await load(session, next);
     expect([ownerPid(), ownerPid(next)]).toEqual([undefined, process.pid]);
   });
 
   it("stays while a replaced session waits for an answer that writes", async () => {
     const session = await start(f.bare.main);
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     session.script(fauxAssistantMessage("Let us stream it."));
     await session.say("what now?");
     let confirm: (choice: string) => void = () => {};
@@ -254,9 +259,9 @@ describe("the owner of an objective", () => {
     );
     const next = await create("Sort the list");
     const session = await start(f.bare.main);
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     await session.say("/obj loop");
-    await session.say(`/obj open ${next}`);
+    await load(session, next);
     // Past the tick that releases what nothing needs.
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect([ownerPid(), ownerPid(next)]).toEqual([process.pid, process.pid]);
@@ -275,16 +280,16 @@ describe("the owner of an objective", () => {
   it("moves with /obj open, but stays where this session's work still runs", async () => {
     const next = await create("Sort the list");
     const session = await start(f.bare.main);
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     expect(ownerPid()).toBe(process.pid);
-    await session.say(`/obj open ${next}`);
+    await load(session, next);
     expect([ownerPid(), ownerPid(next)]).toEqual([undefined, process.pid]);
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     expect(await use("obj_spike", { question: "Streams?" })).toContain(
       "started",
     );
     await vi.waitFor(() => expect(endSpike).toBeDefined());
-    await session.say(`/obj open ${next}`);
+    await load(session, next);
     expect(loadedObjective(repo)).toBe(next);
     expect([ownerPid(), ownerPid(next)]).toEqual([process.pid, process.pid]);
     expect((await other()).said).toContain(
@@ -364,14 +369,14 @@ describe("a session that does not own it", () => {
     const owner = await other();
     await owner.crash();
     const session = await start(f.bare.main);
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     expect(session.said().at(-1)).toMatch(
       new RegExp(
         `^The previous session \\(pid ${owner.pid}\\) ended while it held objective ${key}, which is being recovered: try again in about 1?\\d s$`,
       ),
     );
     age(sessionLock(repo, key));
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     expect(ownerPid()).toBe(process.pid);
     expect(await use("obj_update", { write: { outcome: "Mine" } })).toContain(
       "Outcome: Mine",
@@ -426,7 +431,7 @@ describe("/worktree remove", () => {
     const session = await start(f.bare.main);
     const at = worktree();
     const remove = `/worktree remove ${path.basename(at)}`;
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     await use("obj_spike", { question: "Streams?" });
     await vi.waitFor(() => expect(endSpike).toBeDefined());
     await session.say(remove);
@@ -452,7 +457,7 @@ describe("/worktree remove", () => {
     const session = await start(f.bare.main);
     const at = worktree();
     fs.writeFileSync(path.join(at, "wip.txt"), "wip");
-    await session.say(`/obj open ${key}`);
+    await load(session, key);
     let answer: (discard: boolean) => void = () => {};
     session.ui.confirm.mockImplementationOnce(
       () =>

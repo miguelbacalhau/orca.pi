@@ -12,7 +12,7 @@ import {
   TUI_KEYBINDINGS,
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createInsertMode,
   modalEditorFactory,
@@ -41,7 +41,9 @@ beforeEach(() => {
   delete holder[Symbol.for("orca.pi/modal-picks")];
   registerMode(createInsertMode());
   registerMode(createPickMode());
+  vi.useFakeTimers({ toFake: ["Date"] });
 });
+afterEach(() => void vi.useRealTimers());
 
 /** A modal editor on a stub TUI; `menu()` renders the choice rows of the input. */
 function setup() {
@@ -96,6 +98,11 @@ function setup() {
   const send = (...keys: string[]) => {
     for (const key of keys) editor.handleInput(key);
   };
+  /** The same once the user has read what is asked. */
+  const answer = (...keys: string[]) => {
+    vi.setSystemTime(Date.now() + 1000);
+    send(...keys);
+  };
   // The choices are rows of the input itself, never an overlay.
   const menu = () => {
     const frame = editor.render(80);
@@ -103,7 +110,7 @@ function setup() {
     expect(overlays).toEqual([]);
     return frame.filter((row) => /│ +(→ | {2})\S/.test(row)).join("\n");
   };
-  return { ctx, ui, editor, factory, create, send, menu };
+  return { ctx, ui, editor, factory, create, send, answer, menu };
 }
 
 const choices = [
@@ -112,15 +119,54 @@ const choices = [
 ];
 
 describe("pick mode", () => {
-  it("does not accept an arriving question with the draft's Enter", async () => {
+  it.each<[string, string[], string]>([
+    ["characters", ["o", "e"], "doe"],
+    ["the keys of a completion", [TAB, "\x1b[B", "\x1b[A"], "d"],
+    ["Enter and what comes after it", [ENTER, "j", TAB, ENTER], ""],
+    ["Esc and what comes after it", [ESC, "j", TAB, ENTER], "d"],
+    ["Ctrl+C", ["\x03", "j", TAB, ENTER], ""],
+  ])(
+    "takes no key before the user paused: %s goes on where it was typed",
+    async (_, keys, draft) => {
+      const h = setup();
+      const settled = vi.fn();
+      h.editor.onSubmit = vi.fn();
+      h.send("i", "d");
+      const result = pick(h.ctx, { title: "Unexpected question", choices });
+      void result.then(settled);
+      // However long they go on: each key says that they still type.
+      for (const key of keys) {
+        vi.setSystemTime(Date.now() + 300);
+        h.send(key);
+      }
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      expect(h.menu()).toContain("→ Install");
+      h.answer(TAB, ENTER);
+      await expect(result).resolves.toBe("Decline");
+      if (keys[0] === "\x03") return;
+      expect(h.editor.getText()).toBe(draft);
+    },
+  );
+  it("swallows them where nothing was being typed", async () => {
     const h = setup();
-    h.send("i", "d");
-    const result = pick(h.ctx, { title: "Unexpected question", choices });
-    h.send(ENTER);
-    expect(h.editor.render(80).join("\n")).toContain("PICK");
-    h.send(TAB, ENTER);
-    await expect(result).resolves.toBe("Decline");
-    expect(h.editor.getText()).toBe("d");
+    const result = pick(h.ctx, { title: "Build it?", choices });
+    h.send(TAB, ENTER, ESC, "\x03");
+    expect(h.menu()).toContain("→ Install");
+    h.answer(ENTER);
+    await expect(result).resolves.toBe("Install");
+    expect(h.editor.getText()).toBe("");
+  });
+  it("starts the pause anew when a dialog of Pi's that hid it is gone", async () => {
+    const h = setup();
+    const editor = h.editor as unknown as { focused: boolean };
+    editor.focused = true;
+    void pick(h.ctx, { title: "Under it", choices });
+    editor.focused = false;
+    vi.setSystemTime(Date.now() + 5000);
+    editor.focused = true;
+    h.send(TAB);
+    expect(h.menu()).toContain("→ Install");
   });
   it("holds the input with the question, shows the choices, and returns to the mode it left", async () => {
     const h = setup();
@@ -132,14 +178,38 @@ describe("pick mode", () => {
     expect(frame).toContain("enter pick · esc cancel");
     expect(h.menu()).toContain("→ Install");
     expect(h.menu()).toContain("write .orca/setup");
-    // Typing reaches neither the draft nor the choice.
-    h.send("x", TAB);
+    // What was still being typed goes on into the draft.
+    h.send("y");
+    h.answer(TAB);
+    // From here typing reaches neither the draft nor the choice.
+    h.send("x");
     expect(h.menu()).toContain("→ Decline");
     h.send(ENTER);
     await expect(answer).resolves.toBe("Decline");
     expect(h.editor.render(80).join("\n")).toContain("INSERT");
-    expect(h.editor.getText()).toBe("draft");
+    expect(h.editor.getText()).toBe("drafty");
     expect(h.menu()).toBe("");
+  });
+
+  it("waits until a line half typed in another mode is done", async () => {
+    const h = setup();
+    registerMode({
+      name: "line",
+      textInput: true,
+      entryKey: ":",
+      handleInput() {},
+    });
+    h.send(":", "a");
+    const answer = pick(h.ctx, { title: "Which?", choices });
+    expect(h.menu()).toBe("");
+    h.send(ESC);
+    await Promise.resolve();
+    expect(h.menu()).toContain("→ Install");
+    // Nor is the next key of the line an answer.
+    h.send(ENTER);
+    expect(h.menu()).toContain("→ Install");
+    h.answer(TAB, ENTER);
+    await expect(answer).resolves.toBe("Decline");
   });
 
   it("lists the choices in the input under the question, the chat left uncovered", () => {
@@ -169,7 +239,7 @@ describe("pick mode", () => {
     const frame = h.editor.render(80).join("\n");
     expect(frame).toContain("feat: one");
     expect(frame).toContain("body line");
-    h.send("j");
+    h.answer("j");
     expect(h.menu()).toContain("→ Install");
     h.send("k", "k", ENTER);
     await expect(answer).resolves.toBe("Install");
@@ -179,10 +249,10 @@ describe("pick mode", () => {
   it("cancels on Esc, Ctrl+C, or abort", async () => {
     const h = setup();
     const escaped = pick(h.ctx, { title: "A", choices });
-    h.send(ESC);
+    h.answer(ESC);
     await expect(escaped).resolves.toBeUndefined();
     const interrupted = pick(h.ctx, { title: "B", choices });
-    h.send("\x03");
+    h.answer("\x03");
     await expect(interrupted).resolves.toBeUndefined();
     const abort = new AbortController();
     const aborted = pick(h.ctx, { title: "C", choices, signal: abort.signal });
@@ -199,12 +269,12 @@ describe("pick mode", () => {
     const first = pick(h.ctx, { title: "First", choices });
     const second = pick(h.ctx, { title: "Second", choices });
     expect(h.editor.render(80).join("\n")).toContain("1 more waiting");
-    h.send(ENTER);
+    h.answer(ENTER);
     await expect(first).resolves.toBe("Install");
     const frame = h.editor.render(80).join("\n");
     expect(frame).toContain("Second");
     expect(frame).not.toContain("waiting");
-    h.send(TAB, ENTER);
+    h.answer(TAB, ENTER);
     await expect(second).resolves.toBe("Decline");
   });
 
@@ -213,6 +283,7 @@ describe("pick mode", () => {
     const answer = pick(h.ctx, { title: "Carry", choices });
     const replacement = h.create();
     expect(replacement.render(80).join("\n")).toContain("PICK");
+    vi.setSystemTime(Date.now() + 1000);
     replacement.handleInput(ENTER);
     await expect(answer).resolves.toBe("Install");
     const ended = pick(h.ctx, { title: "End", choices });
@@ -225,10 +296,10 @@ describe("pick mode", () => {
     const h = setup();
     const yes = confirm(h.ctx, "Switch worktree", "Switch into feat?");
     expect(h.menu()).toContain("→ Yes");
-    h.send(ENTER);
+    h.answer(ENTER);
     await expect(yes).resolves.toBe(true);
     const no = confirm(h.ctx, "Delete branch");
-    h.send(TAB, ENTER);
+    h.answer(TAB, ENTER);
     await expect(no).resolves.toBe(false);
     h.factory.dispose();
     await expect(
@@ -265,7 +336,7 @@ describe("a question of a session that ended", () => {
     await expect(confirm(stale, "Old")).resolves.toBe(false);
     expect(h.menu()).toBe("");
     const mine = pick(h.ctx, { title: "New", choices });
-    h.send(ENTER);
+    h.answer(ENTER);
     await expect(mine).resolves.toBe("Install");
   });
 });

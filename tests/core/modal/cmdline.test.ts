@@ -108,8 +108,11 @@ function modeContext(provider?: AutocompleteProvider): ModeContext & {
     requestRender: () => {
       renders++;
     },
-    submit: (text) => {
-      submitted.push(text);
+    target: {
+      deliver: async (text) => {
+        submitted.push(text);
+        return true;
+      },
     },
     autocomplete: provider,
   };
@@ -894,9 +897,9 @@ describe("cmd mode execution", () => {
     }
 
     expect(execute.mock.calls).toEqual([
-      ["hello world", mc.ctx],
-      ["", mc.ctx],
-      ["hi", mc.ctx],
+      ["hello world", mc.ctx, mc.target],
+      ["", mc.ctx, mc.target],
+      ["hi", mc.ctx, mc.target],
     ]);
     expect(mc.switched).toEqual(["normal", "normal", "normal"]);
   });
@@ -1016,7 +1019,7 @@ describe("builtinCommands", () => {
       const spy = spiedCtx();
       builtinCommands()
         .find((command) => command.name === name)
-        ?.execute("", spy as unknown as ExtensionContext);
+        ?.execute("", spy as unknown as ExtensionContext, modeContext().target);
       return spy;
     };
 
@@ -1119,7 +1122,7 @@ describe("cmd mode falling through to pi", () => {
     mode.handleInput(ENTER, mc);
     await flush();
 
-    expect(execute).toHaveBeenCalledWith("now", mc.ctx);
+    expect(execute).toHaveBeenCalledWith("now", mc.ctx, mc.target);
     expect(mc.submitted).toEqual([]);
   });
 });

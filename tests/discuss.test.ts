@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandDefinition } from "../src/core/modal/api.ts";
+import { targetOf } from "../src/core/modal/room.ts";
 import wireEntry from "../src/index.ts";
 import { discussing } from "../src/session/discuss/api.ts";
 import { type BareRepo, createBareRepo, git } from "./core/worktree/fixture.ts";
@@ -154,7 +155,11 @@ describe("discuss mode over the whole extension", () => {
       ["obj", "new an idea"],
     ] as const) {
       const from = pi.said().length;
-      modalCommand(alias).execute(args, {} as never);
+      modalCommand(alias).execute(
+        args,
+        {} as never,
+        targetOf(undefined, () => {}),
+      );
       await vi.waitFor(() =>
         expect(pi.said().slice(from)).toEqual([
           expect.stringMatching(/ is refused in discuss mode/),
@@ -170,7 +175,11 @@ describe("discuss mode over the whole extension", () => {
       ]),
     );
     expect(state()).toEqual(before);
-    modalCommand("discuss").execute("off", {} as never);
+    modalCommand("discuss").execute(
+      "off",
+      {} as never,
+      targetOf(undefined, () => {}),
+    );
     await vi.waitFor(() => expect(discussing.get()).toBeUndefined());
   });
 

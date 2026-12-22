@@ -10,6 +10,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { currentRoom } from "../modal/api.ts";
 import { formatCount } from "../subagents/api.ts";
 import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
 import { statusColor } from "./status.ts";
@@ -38,7 +39,11 @@ export function createFooter(
       const width = outerWidth - gutter.length * 2;
       const divider = theme.fg("dim", " · ");
       const join = (parts: string[]) => parts.filter(Boolean).join(divider);
-      const cwd = ctx.sessionManager.getCwd();
+      // In a room it says where that one works and what its extensions say;
+      // its model is the room's to say.
+      const room = currentRoom();
+      const place = room?.place;
+      const cwd = place?.cwd ?? ctx.sessionManager.getCwd();
       const home = homedir();
       const path =
         cwd === home
@@ -46,7 +51,7 @@ export function createFooter(
           : cwd.startsWith(home + sep)
             ? `~${cwd.slice(home.length)}`
             : cwd;
-      const branch = data.getGitBranch();
+      const branch = place ? place.branch : data.getGitBranch();
       const location = (short: boolean) =>
         join([
           theme.fg("accent", singleLine(short ? basename(cwd) || cwd : path)),
@@ -54,12 +59,15 @@ export function createFooter(
             ? paint(theme, themeColor(theme, GIT_COLOR), singleLine(branch))
             : "",
         ]);
-      const session = ctx.sessionManager.getSessionName();
+      const session = place ? undefined : ctx.sessionManager.getSessionName();
       const statuses = join(
-        Array.from(data.getExtensionStatuses(), ([key, status]) => {
-          const text = singleLine(status);
-          return theme.fg(statusColor(key, text), text);
-        }),
+        Array.from(
+          room?.statuses ?? data.getExtensionStatuses(),
+          ([key, status]) => {
+            const text = singleLine(status);
+            return theme.fg(statusColor(key, text), text);
+          },
+        ),
       );
       const extras = join([
         session ? theme.fg("muted", singleLine(session)) : "",
@@ -117,14 +125,14 @@ export function createFooter(
       ]);
       const usage = tokens ? theme.fg("muted", tokens) : "";
       let left = join([location(false), extras]);
-      let right = join([usage, model]);
+      let right = place ? "" : join([usage, model]);
       const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
       // Extension statuses outlast the session name and the token
       // totals: they are the only live signal of background work. The
       // context window's share stays with the model.
       if (!fits()) left = join([location(true), extras]);
       if (!fits()) left = join([location(true), statuses]);
-      if (!fits()) right = model;
+      if (!fits() && !place) right = model;
       if (!fits()) {
         const available = width - visibleWidth(right) - 2;
         if (available <= 0) {

@@ -878,6 +878,8 @@ export const journalPayloads = {
     { additionalProperties: false },
   ),
   restored: Type.Object({}, { additionalProperties: false }),
+  /** Its worktree, which was gone, was added back: not provisioned yet. */
+  reattached: Type.Object({}, { additionalProperties: false }),
   /** The objective worktree's provisioning ended; `warning` when it failed. */
   provisioned: Type.Object(
     { warning: Type.Union([text, Type.Null()]) },

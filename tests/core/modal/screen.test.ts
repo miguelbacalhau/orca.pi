@@ -12,7 +12,7 @@ function modeContext(): ModeContext & { renders: () => number } {
     switchTo: vi.fn(),
     passthrough: vi.fn(),
     requestRender,
-    submit: vi.fn(),
+    target: { deliver: vi.fn() },
     autocomplete: undefined,
     renders: () => requestRender.mock.calls.length,
   };

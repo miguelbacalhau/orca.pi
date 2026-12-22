@@ -4,7 +4,6 @@ import {
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "../notice/api.ts";
-import { QUESTION_STATUS } from "../questions/api.ts";
 import type { RpcFacts, RpcRecord } from "../rpc/api.ts";
 import type {
   OwnEntry,
@@ -292,8 +291,6 @@ export class Conversation {
   queue: { steering: string[]; followUp: string[] } | undefined;
   /** The session's model and context use, as it last said. */
   facts: RpcFacts | undefined;
-  /** The statuses its extensions set, by key. */
-  readonly statuses = new Map<string, string>();
   /** Why the conversation could not be read, until it can. */
   problem: string | undefined;
 
@@ -310,6 +307,8 @@ export class Conversation {
   private readonly executions = new Map<string, Execution>();
   /** `after`: the id of the row it came after, when there was one. */
   private notes: { after: number | undefined; item: OwnItem }[] = [];
+  /** The last note that nothing takes the place of. */
+  private lasting: OwnItem | undefined;
   /** Undefined until the session said. */
   private running: boolean | undefined;
   /** Undefined until the session said. */
@@ -342,7 +341,6 @@ export class Conversation {
     this.streaming = undefined;
     this.running = undefined;
     this.queue = undefined;
-    this.statuses.clear();
     this.rest();
     this.arrange();
     return this.refresh();
@@ -778,10 +776,23 @@ export class Conversation {
     this.notes = this.notes.filter(({ item }) => there.has(item));
   }
 
-  private note(level: "info" | "warning" | "error", text: string): void {
+  /** Shows a line of the client's own, after what is there. */
+  say(level: "info" | "warning" | "error", text: string, lasts = false): void {
+    this.note(level, text, lasts);
+    this.options.onChange();
+  }
+
+  /** `lasts`: a status that follows does not take its place, nor it another's. */
+  private note(
+    level: "info" | "warning" | "error",
+    text: string,
+    lasts = false,
+  ): void {
     const said = keepText(text, OUTPUT_CAP);
     const last = this.items.at(-1);
     if (
+      !lasts &&
+      last !== this.lasting &&
       level === "info" &&
       last?.kind === "own" &&
       last.shown.type === "note" &&
@@ -797,6 +808,7 @@ export class Conversation {
       after: this.items.findLast((item) => !notes.has(item))?.id,
       item: this.own({ type: "note", level, text: said }),
     });
+    if (lasts) this.lasting = this.notes.at(-1)?.item;
     this.notes.splice(0, this.notes.length - NOTES);
     this.arrange();
   }
@@ -917,16 +929,7 @@ export class Conversation {
       );
       return true;
     }
-    if (record.method !== "setStatus" || record.statusKey === QUESTION_STATUS)
-      return false;
-    const key = String(record.statusKey);
-    if (typeof record.statusText === "string")
-      this.statuses.set(
-        key,
-        keepText(record.statusText, 1024).replace(/\s+/g, " "),
-      );
-    else this.statuses.delete(key);
-    return true;
+    return false;
   }
 
   private stream(): Streaming {

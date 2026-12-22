@@ -19,7 +19,8 @@ changes and gets an independent review.
 ```text
 /worktree init [<url> [<path>]]   # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
-/obj new <idea>                   # research the idea, then discuss it with you
+/obj new <idea>                   # go into a session of its own that researches and discusses it
+/obj open [<slug>]                # go into an objective's session; ctrl+r goes back out
 /obj interview [<section>]        # walk the spec with you, section by section
 /obj plan                         # propose a reviewed phase plan for you to approve
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
@@ -74,7 +75,8 @@ TypeScript directly.
    derives a worktree provisioning script and the repository's checks, proves them in a
    throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
-   the worktree, and the records, researches the code, and starts the discussion.
+   the worktree, and the records, and takes you into the objective's own session, which researches
+   the code and starts the discussion. `ctrl+r` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj plan`. Review the proposal and choose **Approve
    and build** to start immediately, or **Save plan** and run `/obj loop` later.
 6. **Watch.** Press `o` for progress, open decisions and agent transcripts.
@@ -224,6 +226,9 @@ The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a 
 the session name gives way first, then the token totals. The share stays with
 the model.
 
+When an objective you are not in asks you something, the footer names it:
+`! add-rate-limiting needs you`.
+
 While this session executes an Orca loop, the footer also shows a short indicator in its
 status color: `⠋ orca P3/6 review`, `! orca needs input`, or
 `■ orca stopping`.
@@ -270,15 +275,58 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 - A mistyped verb gets a one-line list of the verbs. Wrong arguments get only that verb's
   usage, as with `/worktree` and `/pr`.
 
+### Going in and out of an objective
+
+The Pi you start is the hub: a conversation of its own, tied to no objective. Each objective has
+its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
+`/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
+place of the chat. The first row says which objective it is, whether it runs, waits or needs you,
+and the way out: **`ctrl+r`** in any mode, or **`:hub`**. Going out stops nothing and answers
+nothing. `:obj open <slug>` goes straight from one objective to another.
+
+Inside, the input talks to the objective and to nothing else:
+
+| You type | It goes to |
+|---|---|
+| a prompt | the objective; while it runs, it steers it |
+| `alt+enter`, `alt+up` | the objective: a follow-up, and what is queued back into the input |
+| `esc` in normal mode, or `:abort` | the objective: interrupts it, and puts what was queued back into the input |
+| `/obj …`, `/discuss`, `/commit`, `/pr`, skills, prompt templates | the objective |
+| `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
+| `!command`, `!!command` | a shell in the objective's worktree |
+| `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
+| `/obj open`, `/obj new`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
+| `:quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
+| `/orca`, `/worktree`, the `g`, `a` and `o` modes, Pi's other commands and pickers | refused with a line: go out first |
+
+- Each conversation keeps its own draft, input history and scroll position. A paste, an external
+  editor or a command that is slow goes where you started it, also when you have moved on.
+- The footer says what the objective's session has to say, such as discuss mode, not the hub.
+- A question of the objective you are in comes up in the input, as in any Pi. It
+  takes no key until you have paused: what you type meanwhile goes on into the draft. Those
+  of other objectives wait for you, named in the footer. What the hub asks meanwhile waits until
+  you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
+- When a session ends or crashes, its conversation stays on screen with the reason, and
+  `:obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can
+  be opened again only after about 15 seconds, and the screen says so.
+- `/reload` comes back to the same objective, its session still running. Drafts and input history
+  are kept, and the scroll position is not. Pi reloads only while the hub is idle and nothing
+  you paste into an objective is still on its way.
+- Quitting ends every session. While a build runs in any of them, Pi asks once, naming it. It
+  cannot ask when it is ended by a signal or by another extension.
+- `/obj open` hosts no session when Pi runs an Orca that lies in a worktree of the same
+  repository, whose code an objective may change. Start Pi with another Orca, or work in the
+  worktree itself: `cd orca-<slug> && pi` loads the objective as its own conversation.
+
 ### Objective verbs
 
 - `/obj new [--base <ref>] <idea>` creates an objective: the branch `feature/<slug>` from the
   base (the default worktree's branch unless you name one), the worktree `orca-<slug>`
-  provisioned in the background, and its records. It refuses a branch or worktree that already
-  exists.
+  provisioned in the background, and its records. Then it goes into the objective's session,
+  which starts with the research. It refuses a branch or worktree that already exists.
   - Research runs once, in an isolated snapshot of the base.
   - Your idea is kept as you typed it, in `objective.md`. The discussion never rewrites it.
-  - The discussion follows in the main conversation, a few questions per round. It writes the
+  - The discussion follows in the objective's conversation, a few questions per round. It writes the
     spec as it goes, rendered in `spec.md`: the outcome, requirements `R*`, non-goals,
     constraints `C*` and the design, a list of points `G*` with a title and a text each. It
     also writes one decision `D*` per question, either raised (`open`) or settled
@@ -289,19 +337,17 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 - `/obj draft` writes up the conversation so far. With an objective loaded it drafts edits to the
   spec and shows each entry added, changed, removed or reordered; with none it drafts the idea of a new
   objective. Nothing is written until you confirm, and edits are refused if the objective changed
-  since they were drafted. It works in [discuss mode](#discuss-mode), where a new objective's
-  research waits until the mode ends.
-- `/obj open [<slug>]` loads an objective into this session and prints its digest. Without a
+  since they were drafted. It works in [discuss mode](#discuss-mode).
+- `/obj open [<slug>]` [goes into an objective](#going-in-and-out-of-an-objective). Without a
   slug it opens a picker.
-  - Starting Pi in `orca-<slug>`, or switching into it, loads the objective by itself.
-  - One objective is loaded per session. `/new`, `/resume`, `/fork`, `/reload`, or a switch
-    elsewhere unloads it.
+  - Starting Pi in `orca-<slug>`, or switching into it, loads the objective into that session
+    instead. `/new`, `/resume`, `/fork`, `/reload`, or a switch elsewhere unloads it.
   - The session that has an objective loaded owns it, and keeps it while its loop or a spike
     still runs there. A second session can load the same objective to read it: the digest, the
     records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
     has ended or loaded another, the next change or `/obj open` in the second session takes it.
-  - Loading never authorizes planning or execution.
-- `/obj interview [<section>]` starts a walk through the spec in the main conversation, one
+  - Opening never authorizes planning or execution.
+- `/obj interview [<section>]` starts a walk through the spec in the conversation, one
   section at a time, each answer written at once as a spec edit or a decision. A choice
   between known options comes as a pick; open questions come two or three a round at most.
   - A section is `outcome`, `requirements`, `non-goals`, `constraints`, `design` or
@@ -345,7 +391,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   you can stop a spike; the conversation cannot.
 - `/obj status` prints the loaded objective's digest: its state, each phase's live row, open
   decisions and the executor, without a model turn.
-- `/obj archive` lands or sets aside the loaded objective and unloads it. It first asks a
+- `/obj archive [<slug>]` lands or sets aside the loaded objective, the one you are in, or the
+  one you name, and ends its session, but never a build: stop that first. It first asks a
   Yes/No naming what goes and what is kept.
   - An objective that landed loses its worktree and branch. Landed means every phase is done,
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
@@ -612,7 +659,7 @@ view lists the objectives grouped by state, with archived ones counted.
 |---|---|
 | `i` | Focus the phases |
 | `j` / `k` | Move the agent cursor |
-| `enter` | Inspect phase evidence and diff, open the selected agent transcript or load the selected objective |
+| `enter` | Inspect phase evidence and diff, open the selected agent transcript or go into the selected objective |
 | `l` / `a` / `c` | Send `/obj open`, `/obj archive`, `/orca config` |
 | `esc` | Pop back, then leave |
 

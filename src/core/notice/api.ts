@@ -168,6 +168,12 @@ export function registerNotices(
   );
 }
 
+let heard: ((text: string, level: NoticeLevel) => void) | undefined;
+/** Hands every notice to `listener` too, for when the chat is covered. */
+export function onNotice(listener: typeof heard): void {
+  heard = listener;
+}
+
 /**
  * Records a lasting outcome — a run that finished, a worktree removed, a pull
  * request opened — as a `customType` notice. Transient progress and replies
@@ -180,4 +186,5 @@ export function announce(
   level: NoticeLevel = "info",
 ): void {
   pi.appendEntry<NoticeData>(customType, { level, text });
+  heard?.(text, level);
 }

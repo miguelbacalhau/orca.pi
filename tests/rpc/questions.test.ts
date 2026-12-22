@@ -2,9 +2,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QUESTION_STATUS } from "../../src/core/questions/api.ts";
+import { createObjectiveWorktree } from "../../src/workflows/orca/objective-session.ts";
+import { repository } from "../../src/workflows/orca/store.ts";
 import {
   type BareRepo,
   createBareRepo,
+  exec,
   git,
 } from "../core/worktree/fixture.ts";
 import { type Asked, type Child, startChild } from "./client.ts";
@@ -21,15 +24,22 @@ beforeEach(async () => {
   repo = createBareRepo();
   git(repo.commonDir, "config", "user.name", "Test");
   git(repo.commonDir, "config", "user.email", "test@example.com");
-  pi = startChild(repo.main);
-  await pi.prompt("/obj new Two files");
-  key = fs.readdirSync(
-    path.join(repo.root, ".orca", "pi", "objectives"),
-  )[0] as string;
-  await pi.until(() =>
-    pi.records.some((r) => r.type === "agent_settled") ? true : undefined,
+  const objective = await createObjectiveWorktree(
+    exec,
+    await repository(exec, repo.main),
+    { idea: "Two files", base: "main", cwd: repo.main },
   );
+  key = objective.key;
+  // A Pi in its worktree has it loaded.
+  pi = startChild(objective.worktree);
+  await pi.turn();
 }, 60000);
+/** In place of the Pi in the worktree, one in the trunk. */
+const move = async () => {
+  await pi.stop();
+  pi = startChild(repo.main);
+  await pi.turn();
+};
 afterEach(async () => {
   pi.kill();
   await pi.exited;
@@ -196,7 +206,8 @@ describe("a question over RPC", { timeout: 60000 }, () => {
   });
 
   it("withdraws what is open when the session is replaced, and when it ends", async () => {
-    void pi.prompt("/obj archive").catch(() => {});
+    await move();
+    void pi.prompt("/obj archive two-files").catch(() => {});
     const [archive] = await pi.questions(1);
     expect(archive).toMatchObject({
       method: "confirm",
@@ -208,8 +219,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     ]);
     pi.answer(archive.request, { confirmed: true });
 
-    await pi.prompt("/obj open two-files");
-    void pi.prompt("/obj archive").catch(() => {});
+    void pi.prompt("/obj archive two-files").catch(() => {});
     const [, again] = await pi.questions(2);
     expect(await pi.stop()).toBe(0);
     expect(pi.withdrawn().at(-1)).toEqual({
@@ -233,7 +243,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
         reason: "session-ended",
       },
     ]);
-    await pi.prompt("/obj");
+    await pi.prompt("/obj help");
     expect(pi.errors()).toEqual([]);
     // Nobody declined it, and nobody is told so.
     expect(pi.said().join("\n")).not.toContain("declined");
@@ -284,8 +294,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
   });
 
   it("answers a command that needs the terminal with one line", async () => {
-    await pi.prompt("/obj archive --undo");
-    await pi.request({ type: "new_session" });
+    await move();
     for (const [line, reply] of [
       ["/obj", "/obj open <slug>, one of two-files."],
       ["/obj open", "/obj open <slug>, one of two-files."],
@@ -299,9 +308,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
       expect(said, line).toEqual([expect.stringContaining(reply as string)]);
       expect(said[0]).not.toContain("\n");
     }
-    const archiving = pi.prompt("/obj open two-files").then(async () => {
-      await pi.prompt("/obj archive");
-    });
+    const archiving = pi.prompt("/obj archive two-files");
     const [question] = await pi.questions(1);
     pi.answer(question.request, { confirmed: true });
     await archiving;
