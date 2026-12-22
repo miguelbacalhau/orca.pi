@@ -42,6 +42,7 @@ import {
   merge,
   type RepoLocation,
   removeWorktree,
+  resolveScratch,
   resolveWorktree,
   stagedFiles,
   type WorktreeEntry,
@@ -86,9 +87,18 @@ async function locate(inv: WorktreeInvocation): Promise<
   return { location, snapshot };
 }
 
-/** The registered worktree `ref` names, or a throw listing what is registered. */
-function resolve(snapshot: WorktreeSnapshot, ref: string): WorktreeEntry {
-  const entry = resolveWorktree(snapshot, ref);
+/**
+ * The worktree `ref` names, or a throw listing what there is. A temporary
+ * checkout of Orca's counts only where `scratch` allows it.
+ */
+function resolve(
+  snapshot: WorktreeSnapshot,
+  ref: string,
+  scratch: "scratch" | undefined = undefined,
+): WorktreeEntry {
+  const entry =
+    resolveWorktree(snapshot, ref) ??
+    (scratch ? resolveScratch(snapshot, ref) : undefined);
   if (entry === undefined) {
     throw new Error(
       `unknown worktree "${ref}"; registered: ${snapshot.entries.map((e) => e.name).join(", ")}`,
@@ -384,7 +394,11 @@ const command = defineCommand<WorktreeInvocation>({
         }
         const at = await locate(inv);
         if (at === undefined) return;
-        await switchTo(inv.ctx, at.snapshot, resolve(at.snapshot, target).path);
+        await switchTo(
+          inv.ctx,
+          at.snapshot,
+          resolve(at.snapshot, target, "scratch").path,
+        );
       },
     },
     default: {
@@ -461,7 +475,7 @@ const command = defineCommand<WorktreeInvocation>({
         if (targetRef === undefined) {
           throw new Error("remove needs a worktree name when not inside one");
         }
-        const entry = resolve(snapshot, targetRef);
+        const entry = resolve(snapshot, targetRef, "scratch");
         if (entry.path === snapshot.default) {
           throw new Error(
             `${entry.name} is the default worktree; set another default first`,

@@ -17,6 +17,7 @@ import {
   vi,
 } from "vitest";
 import { openMainRecording } from "../../../src/core/subagents/api.ts";
+import { scratchName } from "../../../src/core/worktree/api.ts";
 import {
   refreshLogRoot,
   spawnOptions,
@@ -28,7 +29,10 @@ import {
   worktreeArgumentCompletions,
 } from "../../../src/session/worktrees/commands.ts";
 import { sessionDirFor } from "../../../src/session/worktrees/session.ts";
-import { store as worktrees } from "../../../src/session/worktrees/store.ts";
+import {
+  refreshWorktrees,
+  store as worktrees,
+} from "../../../src/session/worktrees/store.ts";
 import type { ReplacedSessionContext } from "../../../src/session/worktrees/switch.ts";
 import {
   type BareRepo,
@@ -56,6 +60,7 @@ describe("worktreeArgumentCompletions", () => {
       commonDir: "/r/.bare",
       active: "/r/feature",
       default: "/r/main",
+      scratch: [],
       entries: [
         entry("/r/main", "main"),
         entry("/r/feature", "feature/x"),
@@ -303,6 +308,39 @@ describe("runWorktreeCommand", () => {
     expect(path.dirname(file)).toBe(sessionDirFor(repo.feature, agent.dir));
     expect(headerCwd(file)).toBe(repo.feature);
     expect(nextNotify).toHaveBeenCalledWith("Switched to feature", "info");
+  });
+
+  it("leaves Orca's temporary checkouts out of what it offers, and reaches one named exactly", async () => {
+    const name = scratchName("spike-k-s1-0badc0de");
+    const kept = path.join(repo.root, name);
+    git(repo.main, "worktree", "add", "-q", "--detach", kept);
+    try {
+      const { ctx, switchSession } = fakeCtx(repo.main);
+      await expect(runWorktreeCommand(pi, ctx, "switch nope")).rejects.toThrow(
+        /registered: (feature, main|main, feature)$/,
+      );
+      const snapshot = await refreshWorktrees(exec, repo.main);
+      expect(snapshot?.entries.map((e) => e.name).sort()).toEqual([
+        "feature",
+        "main",
+      ]);
+      expect(snapshot?.scratch.map((e) => e.name)).toEqual([name]);
+      for (const verb of ["switch", "remove", "merge", "default"])
+        expect(await worktreeArgumentCompletions(`${verb} orca`)).toEqual([]);
+      // Neither a default nor a merge target.
+      for (const line of [`default ${name}`, `merge feature into ${name}`])
+        await expect(runWorktreeCommand(pi, ctx, line)).rejects.toThrow(
+          `unknown worktree "${name}"`,
+        );
+      // One kept on purpose is still the user's to enter and to remove.
+      await runWorktreeCommand(pi, ctx, `switch ${name}`);
+      expect(headerCwd(switchSession.mock.calls[0]?.[0] as string)).toBe(kept);
+      await runWorktreeCommand(pi, ctx, `remove ${name}`);
+      expect(fs.existsSync(kept)).toBe(false);
+    } finally {
+      if (fs.existsSync(kept))
+        git(repo.main, "worktree", "remove", "--force", kept);
+    }
   });
 
   it("adds a worktree and switches only when confirmed", async () => {

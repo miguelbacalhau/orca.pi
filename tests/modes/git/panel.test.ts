@@ -40,6 +40,7 @@ const panel: GitPanel = {
     commonDir: "/r/.bare",
     active: "/r/main",
     default: "/r/main",
+    scratch: [],
     entries: [
       {
         path: "/r/main",

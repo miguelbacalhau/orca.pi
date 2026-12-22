@@ -400,6 +400,7 @@ describe("configDefinition layout", () => {
       commonDir: "/r/repo.git",
       active: "/r/main",
       default: defaultName && `/r/${defaultName}`,
+      scratch: [],
       entries: [entry("main", "main"), entry("spike")],
     };
   };

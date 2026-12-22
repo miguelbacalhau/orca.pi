@@ -9,6 +9,7 @@ import {
   probeOwnership,
   readDurableLines,
 } from "../../core/execution/api.ts";
+import { scratchName } from "../../core/worktree/api.ts";
 import { projectCommands } from "./checks.ts";
 import { VERSION, validate } from "./contracts.ts";
 import {
@@ -1012,7 +1013,7 @@ export function archiveLock(repo: Repository, key: string): string {
 }
 /** The name every scratch worktree of spike `id` starts with. */
 export function spikeScratchPrefix(key: string, id: string): string {
-  return `orca-spike-${key}-${id.toLowerCase()}-`;
+  return scratchName(`spike-${key}-${id.toLowerCase()}-`);
 }
 function writeSpike(repo: Repository, key: string, spike: Spike): Spike {
   // Fields left undefined (a worktree dropped) are absent, not undefined.

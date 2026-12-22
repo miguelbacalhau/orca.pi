@@ -17,6 +17,7 @@ const snapshot: WorktreeSnapshot = {
   commonDir: "/r/.bare",
   active: "/r/feature-x",
   default: "/r/main",
+  scratch: [],
   entries: [
     entry("main", "main", "m0"),
     entry("feature-x", "feature/x", "aaa111"),

@@ -27,6 +27,7 @@ const snapshot: WorktreeSnapshot = {
   commonDir: "/r/.bare",
   active: "/r/feature-x",
   default: "/r/main",
+  scratch: [],
   entries: [entry("/r/main", "main"), entry("/r/feature-x", "feature/x")],
 };
 
@@ -112,6 +113,18 @@ describe("resolvePullRequest", () => {
     expect(
       await resolvePullRequest(exec, undefined, { prs: [pr], repo }),
     ).toMatchObject({ kind: "unknown" });
+    // A session inside one of Orca's temporary checkouts is on no branch.
+    const kept = entry("/r/orca..research-snapshot-1", undefined);
+    expect(
+      await resolvePullRequest(
+        exec,
+        { ...snapshot, active: kept.path, scratch: [kept] },
+        { prs: [pr], repo },
+      ),
+    ).toMatchObject({
+      kind: "unknown",
+      reason: expect.stringContaining("is on a detached HEAD"),
+    });
     // Everything it needed was an argument: nothing was run.
     expect(exec.calls).toEqual([]);
   });

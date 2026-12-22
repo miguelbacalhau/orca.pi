@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
-import { integrationGit } from "../worktree/api.ts";
+import { integrationGit, scratchName } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
   resolveTrunk,
@@ -90,7 +90,7 @@ export function verified(result: Verification): boolean {
 
 /**
  * Proves `candidate` the way a real arrival would run it: a detached
- * throwaway worktree `<root>/orca-doctor-<id>` at the trunk tip, secrets
+ * throwaway worktree `<root>/orca..doctor-<id>` at the trunk tip, secrets
  * placed, the candidate run with `ORCA_ARRIVAL=created` under the
  * envelope, then `check`, then an assertion that the tree is still clean
  * (`git status --porcelain --untracked-files=all` empty and tracked bytes
@@ -110,7 +110,10 @@ export async function verifySetup(
   const rev = await resolveTrunk(exec, root, options.trunk);
   if (rev === undefined)
     throw new Error("the repository has no commit to verify at");
-  const worktree = path.join(root, `orca-doctor-${randomUUID().slice(0, 8)}`);
+  const worktree = path.join(
+    root,
+    scratchName(`doctor-${randomUUID().slice(0, 8)}`),
+  );
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
   const git = integrationGit(exec, root);
   const cap = options.timeoutMs ?? SETUP_TIMEOUT_MS;

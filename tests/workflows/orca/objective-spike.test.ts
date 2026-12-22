@@ -140,7 +140,7 @@ describe("a spike", () => {
     const cwd = active.spike.worktree as string;
     expect(path.dirname(cwd)).toBe(s.repo.root);
     expect(path.basename(cwd)).toMatch(
-      new RegExp(`^${spikeScratchPrefix(s.key, "S1")}[0-9a-f]{8}$`),
+      new RegExp(`^orca\\.\\.spike-${s.key}-s1-[0-9a-f]{8}$`),
     );
     expect(s.spikes.active.size).toBe(1);
     const spike = await active.done;

@@ -60,7 +60,7 @@ describe("verifySetup", () => {
     });
     expect(result.secrets).toEqual([{ path: ".env", outcome: "linked" }]);
     expect(result.tail).toContain("checked");
-    expect(path.basename(result.worktree)).toMatch(/^orca-doctor-/);
+    expect(path.basename(result.worktree)).toMatch(/^orca\.\.doctor-/);
     expect(verified(result)).toBe(true);
     expect(fs.existsSync(result.worktree)).toBe(false);
     expect(extraWorktrees(bare)).toEqual([]);

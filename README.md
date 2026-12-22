@@ -475,6 +475,8 @@ the spike ends, if its objective is still loaded in that session. They are saved
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
   shown in `spec.md` and `decisions.md`. It is no part of what a phase is built from, and
   changing it neither forces a replan nor a new final acceptance.
+- Its scratch worktree, like Orca's other temporary checkouts, is named `orca..<kind>-…`.
+  `/worktree` and the `g` view do not list those; name one in full to switch to it or remove it.
 - The digest and the `o` view list the objective's spikes. It runs on the `spike` row.
 
 **Smaller scope, always.** Ambiguity resolves to the narrower reading that still meets every

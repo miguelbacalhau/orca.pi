@@ -51,6 +51,7 @@ export {
   leftovers,
 } from "./init.ts";
 export { integrationGit } from "./integration-git.ts";
+export { isScratchName, scratchName } from "./scratch.ts";
 export type {
   CommitOptions,
   CommitResult,
@@ -76,5 +77,20 @@ export function resolveWorktree(
   const resolved = path.resolve(snapshot.root, ref);
   return snapshot.entries.find(
     (entry) => path.resolve(entry.path) === resolved,
+  );
+}
+
+/**
+ * The temporary checkout `ref` names exactly, by directory name or path:
+ * one kept for inspection, or because its processes would not end, is still
+ * the user's to enter or remove.
+ */
+export function resolveScratch(
+  snapshot: WorktreeSnapshot,
+  ref: string,
+): WorktreeEntry | undefined {
+  const resolved = path.resolve(snapshot.root, ref);
+  return snapshot.scratch.find(
+    (entry) => entry.name === ref || path.resolve(entry.path) === resolved,
   );
 }

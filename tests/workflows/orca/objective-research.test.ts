@@ -85,7 +85,7 @@ describe("researchObjective", () => {
       tools: ["read", "grep", "find", "ls"],
     });
     const cwd = request.options.cwd as string;
-    expect(path.basename(cwd)).toMatch(/^orca-research-snapshot-/);
+    expect(path.basename(cwd)).toMatch(/^orca\.\.research-snapshot-/);
     expect(s.snapshots()).toEqual([]);
     expect(s.run.scopes.size).toBe(0);
     const again = await researchObjective(s.run, s.objective.key);
@@ -130,7 +130,7 @@ describe("researchObjective", () => {
     const { research } = await researchObjective(s.run, s.objective.key);
     expect(research.status).toBe("failed");
     expect(research.detail).toMatch(
-      /^Research unavailable: agent crashed; the snapshot is kept at .*orca-research-snapshot-/,
+      /^Research unavailable: agent crashed; the snapshot is kept at .*orca\.\.research-snapshot-/,
     );
     expect(s.snapshots()).toHaveLength(1);
     expect(loadResearch(s.repo, s.objective.key)).toEqual(research);

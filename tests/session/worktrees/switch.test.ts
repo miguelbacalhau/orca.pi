@@ -12,6 +12,7 @@ const snapshot: WorktreeSnapshot = {
   commonDir: "/repo/.bare",
   active: "/repo/main",
   default: "/repo/main",
+  scratch: [],
   entries: [
     {
       path: "/repo/main",

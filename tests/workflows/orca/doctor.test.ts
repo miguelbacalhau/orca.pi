@@ -128,7 +128,7 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     });
     // The throwaway worktree is gone and ownership released.
     expect(
-      fs.readdirSync(f.bare.root).filter((n) => n.startsWith("orca-doctor-")),
+      fs.readdirSync(f.bare.root).filter((n) => n.startsWith("orca..doctor-")),
     ).toEqual([]);
     expect(fs.existsSync(path.join(f.repo.storage, "doctor", "owner"))).toBe(
       false,

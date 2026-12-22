@@ -73,7 +73,9 @@ export async function switchToWorktree(
   ) {
     return "already-there";
   }
-  const entry = snapshot.entries.find((e) => path.resolve(e.path) === target);
+  const entry = [...snapshot.entries, ...snapshot.scratch].find(
+    (e) => path.resolve(e.path) === target,
+  );
   if (entry === undefined) {
     throw new Error(
       `${targetPath} is not a registered worktree of ${snapshot.commonDir}`,

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Exec } from "../execution/api.ts";
 import { reserveUnoccupiedTarget } from "./access.ts";
 import { parseWorktreeList, slugForBranch } from "./porcelain.ts";
+import { isScratchName } from "./scratch.ts";
 import type {
   CommitOptions,
   CommitResult,
@@ -352,7 +353,8 @@ export async function listWorktrees(
  * bare-repo layout (`location` skips detection when the caller has it).
  * `active` is the checkout containing the cwd; `default`
  * resolves the configured name against the registered entries, so a stale
- * name (its worktree removed) reads as no default.
+ * name (its worktree removed) reads as no default. Orca's temporary
+ * checkouts are kept apart from the entries, in `scratch`.
  */
 export async function readSnapshot(
   exec: Exec,
@@ -362,7 +364,8 @@ export async function readSnapshot(
   const where = location ?? (await locateRepo(exec, cwd));
   if (where.kind === "none") return undefined;
 
-  const entries = await listWorktrees(exec, where.commonDir);
+  const registered = await listWorktrees(exec, where.commonDir);
+  const entries = registered.filter((entry) => !isScratchName(entry.name));
   const defaultName = await getSharedConfig(
     exec,
     where.commonDir,
@@ -374,6 +377,7 @@ export async function readSnapshot(
     active: where.kind === "worktree" ? where.toplevel : undefined,
     default: entries.find((entry) => entry.name === defaultName)?.path,
     entries,
+    scratch: registered.filter((entry) => isScratchName(entry.name)),
   };
 }
 

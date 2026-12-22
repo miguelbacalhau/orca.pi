@@ -47,7 +47,13 @@ export interface WorktreeSnapshot {
   active: string | undefined;
   /** Path of the default worktree, when `orca.defaultWorktree` names a registered one. */
   default: string | undefined;
+  /** The worktrees anyone works in: what every list and picker shows. */
   entries: WorktreeEntry[];
+  /**
+   * Orca's temporary checkouts (`scratchName`), registered like any other
+   * and offered nowhere; only naming one exactly reaches it.
+   */
+  scratch: WorktreeEntry[];
 }
 
 /** Outcome of `merge`; a conflict leaves the merge in progress in the target checkout. */

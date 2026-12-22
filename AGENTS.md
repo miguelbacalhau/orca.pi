@@ -149,6 +149,9 @@ the loaded objective and are named `obj_*`. Where things live:
   new spike and in an archive, which refuses while another session runs one (this session's
   are stopped first). Only the user stops one early (`/obj spike stop`); no tool does. An
   undrained scratch worktree is never removed automatically.
+- Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
+  `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
+  `entries`, so nothing that lists worktrees offers one; add no other marker.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review

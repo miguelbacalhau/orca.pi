@@ -92,7 +92,9 @@ export function pullRequestTarget(
   }
   const entry =
     ref === undefined
-      ? snapshot.entries.find((candidate) => candidate.path === snapshot.active)
+      ? [...snapshot.entries, ...snapshot.scratch].find(
+          (candidate) => candidate.path === snapshot.active,
+        )
       : resolveWorktree(snapshot, ref);
   if (entry === undefined) {
     return {

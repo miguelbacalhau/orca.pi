@@ -30,6 +30,7 @@ const snapshot: WorktreeSnapshot = {
   commonDir: "/r/.bare",
   active: "/r/feature-x",
   default: "/r/main",
+  scratch: [],
   entries: [entry("main"), entry("feature-x")],
 };
 const panel: GitPanel = {

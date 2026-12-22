@@ -13,7 +13,7 @@ import {
   provisionWorktree,
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
-import { integrationGit } from "../../core/worktree/api.ts";
+import { integrationGit, scratchName } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
 import { investigationSchema, type Stage, validate } from "./contracts.ts";
@@ -102,7 +102,7 @@ export async function withSnapshot<R>(
   const scope = new ExecutionScope(signal);
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
-  const cwd = path.join(repo.root, `orca-${name}-${id("snapshot")}`);
+  const cwd = path.join(repo.root, scratchName(`${name}-${id("snapshot")}`));
   // One resolution serves every agent of the operation.
   const rows = run.rows ?? resolveModels(ctx, repo).models;
   try {

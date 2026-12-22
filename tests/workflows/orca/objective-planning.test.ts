@@ -175,7 +175,7 @@ describe("planObjective", () => {
       noExtensions: true,
     });
     expect(path.basename(planner.options.cwd as string)).toMatch(
-      /^orca-plan-snapshot-/,
+      /^orca\.\.plan-snapshot-/,
     );
     const asked = JSON.parse(planner.prompt);
     expect(asked).toMatchObject({
