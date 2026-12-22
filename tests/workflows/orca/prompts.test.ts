@@ -404,6 +404,20 @@ describe("repair prompt", () => {
     expect(prompt).not.toContain("## Resuming this phase");
   });
 
+  it("names what the fix turn before this one declined, once", () => {
+    const heading = "## Declined by the fix turn before this one";
+    const declines = [{ finding: "F3", reason: "The case cannot occur" }];
+    const prompt = phaseRepairPrompt(repairContext(), [], {
+      followUp: { declines },
+    });
+    expect(prompt.split(heading)).toHaveLength(2);
+    expect(prompt.split("- F3: The case cannot occur")).toHaveLength(2);
+    // A turn before this one that declined nothing leaves no section.
+    expect(
+      phaseRepairPrompt(repairContext(), [], { followUp: { declines: [] } }),
+    ).not.toContain(heading);
+  });
+
   it("makes a findings turn the resume brief for a session that lacks the phase", () => {
     const prompt = phaseRepairPrompt(repairContext(), [], {}, { resume: true });
     expect(prompt).toContain(findingsTurnRules);

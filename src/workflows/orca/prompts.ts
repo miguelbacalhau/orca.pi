@@ -551,17 +551,6 @@ export function phaseRepairPrompt(
           ].join("\n\n"),
         ]
       : []),
-    ...(rulings.followUp?.declines.length
-      ? [
-          [
-            "## Declined by the fix turn before this one",
-            "That turn declined these findings, and its declines stand as they are: change nothing for them here.",
-            list(
-              rulings.followUp.declines.map((d) => `${d.finding}: ${d.reason}`),
-            ),
-          ].join("\n\n"),
-        ]
-      : []),
     ...(settled.length
       ? [
           [
