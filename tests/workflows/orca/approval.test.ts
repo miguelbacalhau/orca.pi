@@ -158,7 +158,7 @@ describe("approveDocument", () => {
     expect(h.ui.select).toHaveBeenCalledWith(
       "Spec",
       ["Install", "Report", "Decline"],
-      undefined,
+      { signal: expect.any(AbortSignal) },
     );
     // The caller says what came of it; the document is the only record.
     expect(h.appendEntry).toHaveBeenCalledOnce();
@@ -176,7 +176,7 @@ describe("approveDocument", () => {
     expect(h.ui.select).toHaveBeenCalledWith(
       "Launch this Orca run?",
       ["Approve", "Decline"],
-      undefined,
+      { signal: expect.any(AbortSignal) },
     );
   });
 
@@ -235,7 +235,7 @@ describe("approveDocument", () => {
     expect(h.ui.select).toHaveBeenCalledWith(
       "Dismiss broken Orca run",
       ["Approve", "Decline"],
-      undefined,
+      { signal: expect.any(AbortSignal) },
     );
   });
 

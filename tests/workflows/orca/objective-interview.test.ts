@@ -266,7 +266,7 @@ describe("a closed question", () => {
     expect(select).toHaveBeenCalledWith(
       `${FORK_TITLE}\nWhich line ending?\n\n1. LF — what the repository uses\n2. CRLF`,
       ["1. LF", "2. CRLF", OTHER],
-      undefined,
+      { signal: expect.any(AbortSignal) },
     );
   });
 
@@ -294,7 +294,9 @@ describe("a closed question", () => {
     expect(
       await askFork(ui(other, input), { question: "Which?", options }),
     ).toEqual({ status: "other", answer: "Whatever git does" });
-    expect(input).toHaveBeenCalledWith("Which?", "your answer", {});
+    expect(input).toHaveBeenCalledWith("Which?", "your answer", {
+      signal: expect.any(AbortSignal),
+    });
     for (const typed of ["   ", undefined])
       expect(
         await askFork(

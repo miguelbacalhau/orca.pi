@@ -25,4 +25,22 @@ describe("createJsonlReader", () => {
       { b: 2 },
     ]);
   });
+
+  it("drops a line over the limit without holding it, and says what it skipped", () => {
+    const skipped: [string, string][] = [];
+    const reader = createJsonlReader({
+      limit: 20,
+      onSkip: (why, start) => skipped.push([why, start]),
+    });
+    const long = `{"a":"${"x".repeat(30)}"}`;
+    const read = [...`${long}\n{"b":2}\nnope\n\n${long}`].flatMap((char) =>
+      reader.feed(char),
+    );
+    expect([...read, ...reader.flush()]).toEqual([{ b: 2 }]);
+    expect(skipped).toEqual([
+      ["too long", long.slice(0, 21)],
+      ["malformed", "nope"],
+      ["too long", long.slice(0, 21)],
+    ]);
+  });
 });

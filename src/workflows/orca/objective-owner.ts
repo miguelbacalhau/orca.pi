@@ -94,6 +94,25 @@ export function executorRefusal(
   return recovering(executorLock(repo, key), "the objective's loop") ?? running;
 }
 
+/**
+ * What a hub holds while it starts an objective's session, until that session
+ * owns the objective: two that started at once would both write to its one
+ * conversation, as Pi does before any extension runs. Throws, with who holds
+ * it, when another hub does.
+ */
+export function holdLaunch(repo: Repository, key: string): Ownership {
+  const lock = path.join(objectiveDir(repo, key), "launch");
+  try {
+    return acquireOwnership(lock);
+  } catch (error) {
+    if (!(error instanceof OwnershipUnavailable)) throw error;
+    throw new ObjectiveUnavailable(
+      recovering(lock, `the launch of objective ${key}`) ??
+        `Objective ${key} is being opened by another Pi session (pid ${error.probe.owner?.pid ?? "unknown"})`,
+    );
+  }
+}
+
 /** Why this session may not change an objective now, in one line. */
 export class ObjectiveUnavailable extends Error {
   constructor(message: string) {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertProcessGroupStopped,
   DUPLEX_STDIO,
+  descendantGroups,
   ExecutionScope,
   GATED_STDIO,
   gatedCommand,
@@ -309,3 +310,23 @@ it("an owner's SIGKILL stops every gated group within 6 s, and nothing else", as
     if (free) process.kill(free, "SIGKILL");
   }
 }, 30_000);
+
+it("lists the groups descendants made, at any depth, and never this process's own", async () => {
+  const file = path.join(temp(), "pids");
+  // One in this process's group, which starts one in a group of its own.
+  const script = `const { spawn } = require("node:child_process");
+    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    require("node:fs").writeFileSync(process.argv[1], child.pid + "\\n");
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["-e", script, file], {
+    stdio: "ignore",
+  });
+  leftovers.push(child.pid as number);
+  await vi.waitFor(
+    () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
+    { timeout: 5000 },
+  );
+  const grandchild = Number(fs.readFileSync(file, "utf8"));
+  leftovers.push(grandchild);
+  expect(await descendantGroups(child.pid as number)).toEqual([grandchild]);
+});

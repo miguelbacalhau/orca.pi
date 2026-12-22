@@ -83,6 +83,7 @@ export {
 export {
   assertProcessGroupStopped,
   DUPLEX_STDIO,
+  descendantGroups,
   GATED_STDIO,
   gatedCommand,
   scopedExec,

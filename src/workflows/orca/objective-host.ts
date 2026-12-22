@@ -1,0 +1,444 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import {
+  ExecutionScope,
+  holderOf,
+  ManualRecovery,
+  type Ownership,
+  probeOwnership,
+} from "../../core/execution/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
+import {
+  type OpenQuestion,
+  RpcChild,
+  type RpcExit,
+  type RpcRecord,
+} from "../../core/rpc/api.ts";
+import { findOnPath } from "../../core/subagents/api.ts";
+import type { Objective } from "./objective.ts";
+import {
+  type Announcement,
+  hubPrompt,
+  isHubPrompt,
+  readAnnouncement,
+} from "./objective-child.ts";
+import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
+import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
+import { loadObjective, objectiveDir } from "./objective-store.ts";
+import type { Repository } from "./store.ts";
+
+/**
+ * The objective sessions of a hub: one background `pi --mode rpc` per
+ * objective, in the objective's worktree, with its own saved conversation.
+ * They belong to the process, not to the session that opened them, so the host
+ * is anchored on `globalThis` and they go on over `/reload`, `/new`, `/resume`
+ * and `/fork`; only quitting ends them. It knows nothing of the hub's current
+ * session but its one listener, which each `session_start` replaces.
+ *
+ * Who owns an objective is its lease's to say, never this table's: a session
+ * takes it itself as it starts, and one that finds it taken fails with the
+ * owner's name.
+ */
+
+/** How long a session gets to end in order: a build's agents get five seconds. */
+export const STOP_MS = 10_000;
+/** How long a launch may take until its Pi answers: the worktree's setup is not in it. */
+const START_MS = 60_000;
+/** What a session that hangs in its start gets to end: it reads no request to. */
+const HUNG_MS = 2_000;
+/** What quitting waits beyond it, for the killed to be gone. */
+const REAP_MS = 2_000;
+
+export type SessionState =
+  /** From the launch until it says that it holds the lease. Nothing is sent to it. */
+  | { name: "launching" }
+  /** It holds the lease, and its Pi does not read what it is sent yet. */
+  | { name: "owned" }
+  /** Usable already: only the worktree's setup still runs. */
+  | { name: "provisioning" }
+  | { name: "ready"; warning?: string }
+  /** It never got ready. */
+  | { name: "failed"; reason: string }
+  | { name: "exited"; reason: string };
+
+export interface OpenObjective {
+  repo: Repository;
+  key: string;
+  /**
+   * The directory the hub runs in: the user's stored trust in it holds for the
+   * session, where they stored none for its worktree.
+   */
+  hub: string;
+  /** For tests, in place of this Orca, the Pi on `PATH` and `START_MS`. */
+  entry?: string;
+  pi?: string;
+  startMs?: number;
+}
+
+/** Something about `session` changed, or it said something. */
+export type HostEvent = { session: ObjectiveSession } & (
+  | { type: "state" }
+  | { type: "questions" }
+  | { type: "record"; record: RpcRecord }
+  | { type: "problem"; message: string }
+);
+
+/** One launch of an objective's session. */
+export class ObjectiveSession {
+  state: SessionState = { name: "launching" };
+  /** Resolves once it is ready; rejects with why it failed or ended before. */
+  readonly ready: Promise<void>;
+  /** Resolves once nothing of it runs. */
+  readonly ended: Promise<void>;
+  private child: RpcChild | undefined;
+  private stopping = false;
+  /** What makes the arguments runs in it, and nothing else. */
+  private preparing: ExecutionScope | undefined;
+  /** The hub's messages it gave up, until their responses, which come after. */
+  private readonly undelivered = new Set<string>();
+  private launchLock: Ownership | undefined;
+  private starting: ReturnType<typeof setTimeout> | undefined;
+  /** Whether it owns the objective and its Pi answered a request. */
+  private reachable = false;
+  /**
+   * The question its start waits for, as part of a reason. Pi reads no answer
+   * then, and with nothing else left to do it just ends.
+   */
+  private held = "";
+  /** The last it said of its start, which counts once it is reachable. */
+  private said: SessionState | undefined;
+  private settle: { resolve(): void; reject(error: Error): void } = {
+    resolve() {},
+    reject() {},
+  };
+
+  constructor(
+    private readonly request: OpenObjective,
+    /** Which launch of the host's it is: a later one of an objective replaces it. */
+    readonly generation: number,
+    private readonly tell: (event: HostEvent) => void,
+    previous: Promise<void> | undefined,
+  ) {
+    this.ready = new Promise<void>((resolve, reject) => {
+      this.settle = { resolve, reject };
+    });
+    // Whoever opened it hears of it; a state has the reason too.
+    this.ready.catch(() => {});
+    this.ended = this.run(previous);
+  }
+
+  get key(): string {
+    return this.request.key;
+  }
+  /** Whether it failed or exited, or is about to. */
+  get over(): boolean {
+    return (
+      this.stopping ||
+      this.state.name === "failed" ||
+      this.state.name === "exited"
+    );
+  }
+
+  private enter(state: SessionState): void {
+    // How it ended stays, whatever is still heard of it.
+    if (this.state.name === "failed" || this.state.name === "exited") return;
+    this.state = state;
+    if (state.name === "ready") this.settle.resolve();
+    else if ("reason" in state) this.settle.reject(new Error(state.reason));
+    this.tell({ session: this, type: "state" });
+  }
+
+  private problem(message: string): void {
+    this.tell({ session: this, type: "problem", message });
+  }
+
+  private async run(previous: Promise<void> | undefined): Promise<void> {
+    let exit: RpcExit | undefined;
+    try {
+      await previous;
+      this.assertWanted();
+      this.starting = setTimeout(
+        () => this.hang(),
+        this.request.startMs ?? START_MS,
+      );
+      await this.launch();
+      exit = await this.child?.exited;
+    } catch (error) {
+      if (!this.stopping)
+        this.enter({ name: "failed", reason: errorMessage(error) });
+      else if (error instanceof ManualRecovery) this.problem(error.message);
+    } finally {
+      // However it went, the lock is let go and the state is its last.
+      clearTimeout(this.starting);
+      this.releaseLaunch();
+      this.enter({
+        name:
+          exit?.how === "unexpected" && this.state.name !== "ready"
+            ? "failed"
+            : "exited",
+        reason: exit
+          ? exit.reason + (this.reachable ? "" : this.held)
+          : "Stopped before it started",
+      });
+    }
+  }
+
+  private assertWanted(): void {
+    if (this.stopping) throw new Error("Stopped before it started");
+  }
+
+  private releaseLaunch(): void {
+    try {
+      this.launchLock?.release();
+    } catch (error) {
+      this.problem(errorMessage(error));
+    }
+  }
+
+  /** The arguments of its Pi. What this ran is gone once it returns or throws. */
+  private async arguments(objective: Objective): Promise<string[]> {
+    const { repo, hub, entry = ORCA_ENTRY } = this.request;
+    const scope = new ExecutionScope();
+    this.preparing = scope;
+    try {
+      return await sessionArgs(repo, objective, {
+        entry,
+        hub,
+        scope,
+        problem: (message) => this.problem(message),
+      });
+    } finally {
+      this.preparing = undefined;
+      await scope.drain();
+    }
+  }
+
+  private async launch(): Promise<void> {
+    const { repo, key } = this.request;
+    if (process.platform === "win32")
+      throw new Error("Objective sessions require POSIX");
+    const objective = loadObjective(repo, key);
+    if (objective.archive)
+      throw new Error(`Objective ${objective.title} is archived`);
+    if (!fs.existsSync(objective.worktree))
+      throw new Error(
+        `Its worktree ${objective.worktree} is missing: /obj open ${objective.slug} adds it back`,
+      );
+    this.launchLock = holdLaunch(repo, key);
+    // Only spares a launch that would fail: the session's own claim decides.
+    if (holderOf(sessionLock(repo, key)))
+      throw new Error(
+        ownedElsewhere(repo, key) ??
+          `Objective ${key} is loaded in this conversation, which owns it: load another, or start a new one, first`,
+      );
+    const pi = this.request.pi ?? findOnPath("pi", process.env);
+    if (!pi) throw new Error('"pi" is not on PATH');
+    const args = await this.arguments(objective);
+    this.assertWanted();
+    this.child = new RpcChild({
+      command: pi,
+      args,
+      cwd: objective.worktree,
+      listener: {
+        record: (record) => {
+          const said = readAnnouncement(record);
+          if (said?.state === "undelivered") this.undelivered.add(said.id);
+          else if (said) this.hear(said);
+          else this.tell({ session: this, type: "record", record });
+        },
+        questions: () => {
+          const asked = this.questions[0];
+          if (asked && !this.reachable)
+            this.held = `: an extension asks "${asked.question?.title ?? asked.record.title}" as it starts, which cannot be answered`;
+          this.tell({ session: this, type: "questions" });
+        },
+        problem: (message) => this.problem(message),
+      },
+    });
+  }
+
+  private hear(said: Exclude<Announcement, { state: "undelivered" }>): void {
+    const { repo, key } = this.request;
+    if (said.state === "provisioning" || said.state === "ready") {
+      const { state: name, ...rest } = said;
+      const state = { name, ...rest };
+      if (this.reachable) this.enter(state);
+      else this.said = state;
+    } else if (
+      said.state === "owned" &&
+      probeOwnership(sessionLock(repo, key)).owner?.token === said.token
+    ) {
+      this.releaseLaunch();
+      this.enter({ name: "owned" });
+      // Pi reads no request before every extension's start is over.
+      this.child?.request({ type: "get_state" }).then(
+        () => {
+          clearTimeout(this.starting);
+          this.reachable = true;
+          if (this.said) this.enter(this.said);
+        },
+        () => {},
+      );
+    } else {
+      this.enter({
+        name: "failed",
+        reason:
+          said.state === "failed"
+            ? said.reason
+            : `Objective ${key} is not owned by the session that says so`,
+      });
+      void this.stop();
+    }
+  }
+
+  /** Gives up on a start that takes too long. */
+  private hang(): void {
+    this.enter({
+      name: "failed",
+      reason: `It did not start in time${this.held}`,
+    });
+    void this.stop(HUNG_MS);
+  }
+
+  private get running(): RpcChild {
+    if (this.child && this.reachable && !this.over) return this.child;
+    throw new Error(
+      "reason" in this.state
+        ? this.state.reason
+        : `The objective's session is ${this.over ? "stopping" : "still starting"}`,
+    );
+  }
+
+  /** Its open questions, oldest first; none once it ended. */
+  get questions(): OpenQuestion[] {
+    return this.child?.questions ?? [];
+  }
+
+  /**
+   * What the user typed for this session: a prompt, which steers a run in
+   * progress, or a slash command, which ends when its handler does and rejects
+   * when that failed. Never for anything a model wrote.
+   */
+  async fromUser(text: string): ReturnType<RpcChild["prompt"]> {
+    if (isHubPrompt(text)) throw new Error("Not a message a user can type");
+    return this.running.prompt(text);
+  }
+
+  /**
+   * A message of the hub's own, from its model or its commands. It is marked
+   * as the hub's and never counts as the user's: whatever it says, it runs no
+   * command, answers no question and starts no build. It waits for a run in
+   * progress, however long: this resolves once the message is in the saved
+   * conversation, and rejects when the session ended or reloaded before that.
+   */
+  async fromHub(text: string): Promise<void> {
+    const id = randomUUID();
+    try {
+      const taken = await this.running.prompt(hubPrompt(id, text));
+      if (taken !== "handled")
+        throw new Error("The session did not take the hub's message");
+      if (this.undelivered.has(id))
+        throw new Error(
+          "The session ended or was reloaded before the hub's message was delivered",
+        );
+    } finally {
+      this.undelivered.delete(id);
+    }
+  }
+
+  /** The user's answer to a question; see `RpcChild.answer`. */
+  answer(request: string, answer: string | boolean | undefined): boolean {
+    return this.questions.length > 0 && this.running.answer(request, answer);
+  }
+
+  /** Ends the run in progress; resolves with the messages that were queued. */
+  async abort(): ReturnType<RpcChild["abort"]> {
+    return this.running.abort();
+  }
+
+  /** The conversation as it is saved, or what came after the entry `since`. */
+  async entries(since?: string): ReturnType<RpcChild["entries"]> {
+    return this.running.entries(since);
+  }
+
+  /**
+   * Ends it in order, a build in it stopped and recorded; killed after
+   * `deadline` ms with every process it started (`RpcChild.stop`).
+   */
+  async stop(deadline = STOP_MS): Promise<void> {
+    this.stopping = true;
+    this.preparing?.cancel();
+    await this.child?.stop(deadline);
+    await this.ended;
+  }
+}
+
+/** Every objective session of this process. */
+export class ObjectiveHost {
+  /** The last launch of each objective, by its records directory. */
+  private readonly sessions = new Map<string, ObjectiveSession>();
+  private launches = 0;
+  private listener: ((event: HostEvent) => void) | undefined;
+
+  /**
+   * Hands every event to `listener`, in place of the one before: it belongs to
+   * the hub's current session, which takes it away as it ends.
+   */
+  listen(listener: ((event: HostEvent) => void) | undefined): void {
+    this.listener = listener;
+  }
+
+  /**
+   * The session of an objective: the one that runs, or a new launch, which
+   * restores its conversation and starts nothing. Its `ready` says when, or why
+   * not. Nothing is ever launched again on its own.
+   */
+  open(request: OpenObjective): ObjectiveSession {
+    const at = objectiveDir(request.repo, request.key);
+    const last = this.sessions.get(at);
+    if (last && !last.over) return last;
+    const session = new ObjectiveSession(
+      request,
+      ++this.launches,
+      (event) => {
+        try {
+          this.listener?.(event);
+        } catch {
+          // A session's output must not end with what the hub made of it.
+        }
+      },
+      last?.ended,
+    );
+    this.sessions.set(at, session);
+    return session;
+  }
+
+  /** The last launch for objective `key`, running or not. */
+  get(repo: Repository, key: string): ObjectiveSession | undefined {
+    return this.sessions.get(objectiveDir(repo, key));
+  }
+  all(): ObjectiveSession[] {
+    return [...this.sessions.values()];
+  }
+
+  /** Stops every session at once, for quitting: whatever happens, it returns. */
+  async stopAll(deadline = STOP_MS): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(this.all().map((session) => session.stop(deadline))),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, deadline + REAP_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+}
+
+const HOST_KEY = Symbol.for("orca.pi/objective-host");
+
+/** The host of this process. */
+export function objectiveHost(): ObjectiveHost {
+  const holder = globalThis as Record<symbol, ObjectiveHost | undefined>;
+  holder[HOST_KEY] ??= new ObjectiveHost();
+  return holder[HOST_KEY];
+}

@@ -437,6 +437,7 @@ describe("runPrCommand", () => {
     expect(confirm).toHaveBeenCalledWith(
       "Mark ready for review",
       expect.stringContaining("#128 feat: add auth"),
+      { signal: expect.any(AbortSignal) },
     );
     expect(exec.appendEntry).toHaveBeenLastCalledWith("github:notice", {
       level: "success",

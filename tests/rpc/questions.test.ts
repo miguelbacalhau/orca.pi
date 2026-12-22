@@ -237,6 +237,12 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     expect(pi.errors()).toEqual([]);
     // Nobody declined it, and nobody is told so.
     expect(pi.said().join("\n")).not.toContain("declined");
+    const journal = fs.readFileSync(
+      path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
+      "utf8",
+    );
+    expect(journal).toContain("proposal-reviewed");
+    expect(journal).not.toContain("proposal-feedback");
   });
 
   it("asks nothing for a session that is ending, nor in the one that takes its place", async () => {

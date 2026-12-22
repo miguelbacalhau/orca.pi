@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ManualRecovery } from "./recovery.ts";
 import type { ExecutionScope } from "./scope.ts";
@@ -87,6 +87,45 @@ export function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
     if (code === "ESRCH" || code === "EPERM") return false;
     throw error;
   }
+}
+
+/** How long the system gets to list its processes. */
+const LIST_MS = 1000;
+
+/**
+ * The process groups that descendants of `pid` are in now, for whoever kills
+ * it: a command that got a group of its own, as Pi's shell tool gives each, is
+ * out of reach of a signal to the group of `pid`. Never the group of this
+ * process. Rejects when the system does not say in time. What a descendant
+ * starts after the listing is not in it, and may outlive the kill. POSIX only.
+ */
+export async function descendantGroups(pid: number): Promise<number[]> {
+  const listing = await new Promise<string>((resolve, reject) => {
+    const args = ["-A", "-o", "pid=,ppid=,pgid="];
+    const ps = execFile("ps", args, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    );
+    const timer = setTimeout(() => {
+      ps.kill("SIGKILL");
+      reject(new Error("ps did not answer in time"));
+    }, LIST_MS);
+    ps.on("close", () => clearTimeout(timer));
+  });
+  const rows = listing
+    .split("\n")
+    .map((row) => row.trim().split(/\s+/).map(Number));
+  const own = rows.find(([row]) => row === process.pid)?.[2];
+  if (own === undefined) throw new Error("ps did not list this process");
+  const found = new Set([pid]);
+  const groups = new Set<number>();
+  // A set visits what is added to it on the way.
+  for (const parent of found)
+    for (const [child, ppid, group] of rows)
+      if (ppid === parent && child && group) {
+        found.add(child);
+        if (group !== own) groups.add(group);
+      }
+  return [...groups];
 }
 
 const STOPPED_RETRY_MS = 50;

@@ -64,6 +64,7 @@ import {
   reattachWorktree,
   restoreArchived,
 } from "./objective-archive.ts";
+import { HOSTED_REFUSAL } from "./objective-child.ts";
 import { draftIdea, draftSpec, saveSpecDraft } from "./objective-draft.ts";
 import {
   type InterviewBrief,
@@ -134,6 +135,8 @@ export interface OrcaCommandDeps {
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
+  /** The one objective this session is for, when a hub hosts it. */
+  hosted(): string | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
@@ -188,6 +191,7 @@ export function createObjCommand(
     plan,
     loops,
     spikes,
+    hosted,
     loadedKey,
   } = deps;
 
@@ -346,6 +350,10 @@ export function createObjCommand(
     idea: string,
     base: string | undefined,
   ): Promise<void> => {
+    if (hosted() !== undefined) {
+      ctx.ui.notify(HOSTED_REFUSAL, "warning");
+      return;
+    }
     let objective: Objective;
     try {
       objective = await createObjectiveWorktree(pi, repo, {
@@ -457,7 +465,7 @@ export function createObjCommand(
     run: async (rest, ctx) => {
       if (rest.length > 1) throw new UsageError("takes at most a slug");
       const repo = await getRepo(ctx);
-      let key = rest[0];
+      let key = rest[0] ?? hosted();
       if (key === undefined) {
         const choices = await objectiveChoices(pi, repo, loadedObjective(repo));
         if (!choices.length) {
@@ -503,6 +511,10 @@ export function createObjCommand(
           return;
         }
         key = found.key;
+      }
+      if (hosted() !== undefined && key !== hosted()) {
+        ctx.ui.notify(HOSTED_REFUSAL, "warning");
+        return;
       }
       await ctx.waitForIdle();
       // Selecting reads it whole, before its worktree is touched: one that
@@ -892,6 +904,11 @@ export function createObjCommand(
           }
           if (rest.length)
             throw new UsageError("takes no arguments but --undo [slug]");
+          // Its worktree is where this session is.
+          if (hosted() !== undefined) {
+            ctx.ui.notify(HOSTED_REFUSAL, "warning");
+            return;
+          }
           await onLoaded(ctx, "/obj archive", (at, key) =>
             archiveLoaded(ctx, at, key),
           );

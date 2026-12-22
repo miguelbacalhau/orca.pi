@@ -45,7 +45,7 @@ Formatting is Biome with 2-space indentation, repository-wide.
   `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
   pi's theme schema), `tests/index.test.ts` for the entry, `tests/discuss.test.ts` for discuss
   mode over everything the entry registers, and `tests/rpc/` for Orca in a real `pi --mode rpc`
-  child. Nothing under `tests/` or `demo/`
+  child, a hub that hosts others included. Nothing under `tests/` or `demo/`
   ships.
 
 ## Layers
@@ -79,7 +79,7 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
-- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `questions`, `state`,
+- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
@@ -153,6 +153,29 @@ the loaded objective and are named `obj_*`. Where things live:
   work on them runs beside it. A refusal over a held lock goes through
   `ownedElsewhere` or `executorRefusal`, which tell a dead owner's lock, not stale yet, from a
   live one's.
+- An objective session is a background `pi --mode rpc` in the objective's worktree that a hub,
+  the user's own Pi, hosts. `objective-host.ts` launches, tracks and stops them; they belong to
+  the process and end only when it quits (`session_shutdown` with reason `quit`), or with it,
+  through the gate. A session's code reaches the host only by `objectiveHost()` and sets its one
+  listener again at each `session_start`. `core/rpc` is the client of any Pi over RPC and knows
+  nothing of objectives. The lease alone says who owns an objective: the session claims it itself
+  and announces each step (`announce`), and the host keeps no record of its own. Its conversation
+  is `conversation.jsonl` in the records directory (`conversationFile`), which Pi alone writes.
+  A hub holds the `launch` lock until that claim, so two never start on one conversation, and
+  sends nothing before the session owns its objective and its Pi has answered a request.
+  Nothing restarts a session, and reopening one starts nothing.
+- `objective-launch.ts` gives a session its whole extension list (`--no-extensions` and one `-e`
+  each): the hub's own Orca by real path, then whatever else Pi would load there, without any
+  other package named `orca.pi`. Finding them only reads files: it installs and runs nothing, and never
+  writes a trust decision, but goes by the one the user stored for that worktree, or else for
+  the hub's directory in this repository, and never by the trust the hub runs with. It refuses an Orca that lies in a worktree of the repository
+  the objective is in. So with `.pi/extensions` loaded, this repository's own objectives cannot
+  be hosted: start the hub with an Orca installed elsewhere and `--no-approve`.
+- `--orca-objective` makes a session an objective's (`hostedObjective`). Whatever would replace
+  such a session or load another objective in it is refused with `HOSTED_REFUSAL`: give a new
+  command of that kind the check. What the hub itself says goes through `fromHub`, never
+  `fromUser`: only what the user typed counts as theirs, and may run a command. The session holds
+  a hub's message until it is idle, so it never joins a run the user is behind.
 - `obj_update` replaces a list only with the `revisions` its read returned (`listRevisions`), so
   whatever returns a whole list returns them too. The tools that write the spec, the decisions
   or the plan, and those that steer a loop, run `sequential`.
@@ -261,13 +284,14 @@ the loaded objective and are named `obj_*`. Where things live:
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
   editor factory the substrate found in the slot, the git and obj mode hosts,
-  `core/subagents`'s live agents, and Orca's table of held objective leases. None of them holds
-  a fact:
+  `core/subagents`'s live agents, Orca's table of held objective leases, and its host of
+  objective sessions. None of them holds a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
   for an answer, those over RPC included, and a session that ends declines them; a mode host holds the current instance's
   `pi`, which each `session_start` replaces; the lease table holds the handles of locks that are on
-  disk, and which instances need them.
+  disk, and which instances need them; the host holds running children, whose ownership is those
+  leases and whose conversations are files.
 - Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
   (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, and
   when git cannot locate every checkout, as with `--separate-git-dir`), and never into a

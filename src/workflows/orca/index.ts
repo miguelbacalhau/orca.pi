@@ -7,15 +7,21 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Text } from "@earendil-works/pi-tui";
 import { type TSchema, Type } from "typebox";
-import { ExecutionScope } from "../../core/execution/api.ts";
+import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
-import { input, registerSlashAlias, runCommand } from "../../core/modal/api.ts";
+import {
+  input,
+  questionsEnded,
+  registerSlashAlias,
+  runCommand,
+} from "../../core/modal/api.ts";
 import {
   ChipLines,
   chip,
   errorMessage,
   registerNotices,
 } from "../../core/notice/api.ts";
+import { surviveClosedOutput } from "../../core/rpc/api.ts";
 import {
   allowInDiscussion,
   discussing,
@@ -57,6 +63,14 @@ import {
   spikeSummary,
 } from "./objective.ts";
 import {
+  announce,
+  HOSTED_REFUSAL,
+  hostedObjective,
+  OBJECTIVE_FLAG,
+  receiveHubMessages,
+} from "./objective-child.ts";
+import { objectiveHost } from "./objective-host.ts";
+import {
   askFork,
   interviewBrief,
   interviewMessage,
@@ -65,6 +79,7 @@ import {
   ObjectiveOwner,
   ObjectiveUnavailable,
   ownerLine,
+  sessionLock,
 } from "./objective-owner.ts";
 import {
   approvalSummary,
@@ -580,6 +595,12 @@ export default function orcaExtension(
               },
             },
           );
+          // Nobody declined what went with its session: the pass just ends.
+          const answered = () => {
+            if (questionsEnded(ctx))
+              throw new Error("The session ended before the plan was decided");
+          };
+          if (choice === undefined) answered();
           if (choice === "Request changes") {
             const feedback = (
               await input(ctx, "What should change?", undefined, {
@@ -587,6 +608,7 @@ export default function orcaExtension(
                 objective: key,
               })
             )?.trim();
+            if (!feedback) answered();
             return feedback ? { feedback } : "later";
           }
           return choice === "Approve and build"
@@ -632,6 +654,12 @@ export default function orcaExtension(
         options.outputPad,
       ),
   );
+  pi.registerFlag(OBJECTIVE_FLAG, {
+    description:
+      "Set by Orca for the background session of an objective, by its key",
+    type: "string",
+  });
+  receiveHubMessages(pi);
   registerNotices(pi, ORCA_NOTICE, ORCA);
   registerNotices(pi, OBJ_NOTICE, OBJECTIVE);
   registerDocuments(pi);
@@ -669,6 +697,7 @@ export default function orcaExtension(
     plan: (ctx, repo, key) => plan(ctx, repo, key),
     loops,
     spikes,
+    hosted: () => hostedObjective(pi),
     loadedKey: () =>
       currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
@@ -1100,7 +1129,38 @@ export default function orcaExtension(
       },
     }),
   );
+  /**
+   * The rest of an objective session's start, once it owns its objective: a
+   * worktree whose setup never ended is set up, while the session can already
+   * be used, and then the hub is told that it is ready.
+   */
+  const settleIn = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+  ) => {
+    if (
+      provisioningOutcome(repo, key) === undefined &&
+      discussing.get() === undefined
+    ) {
+      provision(repo, loadObjective(repo, key));
+      announce(ctx, { state: "provisioning" });
+    }
+    const warning = await provisioningWarning(repo, key);
+    if (!ended)
+      announce(ctx, { state: "ready", ...(warning ? { warning } : {}) });
+  };
   pi.on("session_start", async (_event, ctx) => {
+    const hosted = hostedObjective(pi);
+    if (hosted !== undefined) surviveClosedOutput();
+    // Pi ends once every extension has started, and would still run what it
+    // was sent meanwhile.
+    const failed = (reason: string) => {
+      if (hosted === undefined) return;
+      announce(ctx, { state: "failed", reason });
+      if (ctx.mode === "rpc") process.stdin.destroy();
+      ctx.shutdown();
+    };
     if (refreshTimer) clearInterval(refreshTimer);
     ended = false;
     currentRepo = undefined;
@@ -1131,9 +1191,19 @@ export default function orcaExtension(
       // A session in an objective's worktree works on that objective: it is
       // loaded, and its context rides along with the next message.
       const key = objectiveAtPath(repo, ctx.cwd);
+      if (hosted !== undefined && key !== hosted) {
+        failed(`${ctx.cwd} is not the worktree of objective ${hosted}`);
+        return;
+      }
       if (key) {
         const readOnly = load(repo, key);
-        if (readOnly !== undefined) ctx.ui.notify(readOnly, "warning");
+        if (readOnly !== undefined) {
+          ctx.ui.notify(readOnly, "warning");
+          if (hosted !== undefined) {
+            failed(readOnly);
+            return;
+          }
+        }
         await loadContext(
           ctx,
           repo,
@@ -1142,8 +1212,16 @@ export default function orcaExtension(
           `Objective loaded · ${loadObjective(repo, key).title}`,
           "nextTurn",
         );
+        if (hosted !== undefined) {
+          const { owner: lease } = probeOwnership(sessionLock(repo, key));
+          announce(ctx, { state: "owned", token: lease?.token ?? "" });
+          settleIn(ctx, repo, key).catch((error) => {
+            if (!ended) failed(errorMessage(error));
+          });
+        }
       }
     } catch (error) {
+      failed(errorMessage(error));
       // An ordinary checkout is simply not Orca's place; say nothing there.
       if (error instanceof NotBareLayout) return;
       ctx.ui.notify(`Orca context unavailable: ${errorMessage(error)}`, "info");
@@ -1168,7 +1246,13 @@ export default function orcaExtension(
   // A loop executes inside this session instance, so a switch, fork,
   // /new or /resume would kill it. Refuse those while one executes; /reload
   // and quitting cannot be refused and still stop it in shutdown.
+  // An objective session has one conversation in one worktree, so none of
+  // them is for it, a worktree switch included.
   const guard = (_event: unknown, ctx: ExtensionContext) => {
+    if (hostedObjective(pi) !== undefined) {
+      ctx.ui.notify(HOSTED_REFUSAL, "warning");
+      return { cancel: true };
+    }
     const building = [...loops.active.values()];
     if (!building.length) return;
     ctx.ui.notify(
@@ -1179,8 +1263,11 @@ export default function orcaExtension(
   };
   pi.on("session_before_switch", guard);
   pi.on("session_before_fork", guard);
-  pi.on("session_shutdown", async () => {
-    await stop();
+  pi.on("session_shutdown", async (event) => {
+    // The objective sessions outlive every end of this one but the process's.
+    const host = objectiveHost();
+    host.listen(undefined);
+    await Promise.all([stop(), event.reason === "quit" && host.stopAll()]);
     unregisterContext();
     unregisterClaim();
   });

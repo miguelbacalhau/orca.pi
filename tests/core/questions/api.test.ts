@@ -66,6 +66,9 @@ describe("QuestionReader", () => {
   it("leaves a dialog bare that is another extension's, another version's, or not adjacent", () => {
     const bare = { type: "asked", request: "r", method: "select" };
     expect(read(select("r"))).toEqual([bare]);
+    expect(read({ ...select("r"), method: "editor" })).toEqual([
+      { ...bare, method: "editor" },
+    ]);
     expect(read(asked("q", 2), select("r"))).toEqual([bare]);
     expect(read(status("not JSON"), select("r"))).toEqual([bare]);
     expect(read(status("null"), select("r"))).toEqual([bare]);

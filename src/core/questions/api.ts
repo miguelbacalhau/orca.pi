@@ -97,7 +97,8 @@ export type QuestionEvent =
       type: "asked";
       /** The id of Pi's request, which the answer names. */
       request: string;
-      method: "select" | "confirm" | "input";
+      /** An `editor`, of which none is ours, is answered as an `input`. */
+      method: "select" | "confirm" | "input" | "editor";
       /** Undefined for a dialog of another extension, or another version's. */
       question?: Question;
     }
@@ -131,7 +132,12 @@ export class QuestionReader {
     const r = record as Record<string, unknown> | null;
     if (r?.type !== "extension_ui_request") return undefined;
     const { method } = r;
-    if (method === "select" || method === "confirm" || method === "input") {
+    if (
+      method === "select" ||
+      method === "confirm" ||
+      method === "input" ||
+      method === "editor"
+    ) {
       return {
         type: "asked",
         request: String(r.id),

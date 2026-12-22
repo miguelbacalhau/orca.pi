@@ -349,6 +349,7 @@ describe("runWorktreeCommand", () => {
     expect(confirm).toHaveBeenCalledWith(
       "Worktree added",
       expect.stringContaining("topic-a"),
+      { signal: expect.any(AbortSignal) },
     );
     expect(switchSession).not.toHaveBeenCalled();
     expect(appendEntry).toHaveBeenLastCalledWith(
@@ -604,6 +605,7 @@ describe("runWorktreeCommand", () => {
     expect(kept.confirm).toHaveBeenCalledWith(
       "Uncommitted changes",
       expect.stringContaining("topic-b"),
+      { signal: expect.any(AbortSignal) },
     );
     expect(kept.notify).toHaveBeenLastCalledWith("Kept topic-b", "info");
     expect(fs.existsSync(topicB)).toBe(true);
@@ -706,6 +708,7 @@ describe("runWorktreeCommand", () => {
         expect.stringContaining(
           `${plainRepo.root} is a conventional repository on main with 3 untracked files.`,
         ),
+        { signal: expect.any(AbortSignal) },
       );
       expect(confirm.mock.calls[0]?.[1]).toContain(`${plainRepo.root}/main`);
       expect(notify).toHaveBeenLastCalledWith(
@@ -841,6 +844,7 @@ describe("runWorktreeCommand", () => {
       expect(declined.confirm).toHaveBeenCalledExactlyOnceWith(
         "Clone into bare layout",
         `Clone ${repo.commonDir} into ${path.join(dir, "declined")}/.bare with a worktree for its default branch?`,
+        { signal: expect.any(AbortSignal) },
       );
       expect(declined.notify).toHaveBeenLastCalledWith(
         "Clone cancelled; nothing changed",

@@ -109,6 +109,14 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
 export function executorLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "executor");
 }
+/**
+ * The saved conversation of the objective's own session: a Pi session file,
+ * which Pi alone writes. Its place says whose it is, so nothing records that,
+ * and it goes where the records go.
+ */
+export function conversationFile(repo: Repository, key: string): string {
+  return path.join(objectiveDir(repo, key), "conversation.jsonl");
+}
 export function objectiveKeys(repo: Repository): string[] {
   const root = objectivesRoot(repo);
   if (!fs.existsSync(root)) return [];

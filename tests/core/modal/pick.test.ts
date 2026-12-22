@@ -25,6 +25,7 @@ import {
   pick,
   pickAvailable,
   pickPending,
+  questionsEnded,
   runCommand,
   withdrawQuestions,
 } from "../../../src/core/modal/pick.ts";
@@ -236,10 +237,12 @@ describe("pick mode", () => {
     expect(h.ui.select).toHaveBeenCalledWith(
       "Title\nMore",
       ["Install", "Decline"],
-      undefined,
+      { signal: expect.any(AbortSignal) },
     );
     await expect(confirm(h.ctx, "Sure", "Really?")).resolves.toBe(true);
-    expect(h.ui.confirm).toHaveBeenCalledWith("Sure", "Really?");
+    expect(h.ui.confirm).toHaveBeenCalledWith("Sure", "Really?", {
+      signal: expect.any(AbortSignal),
+    });
   });
 });
 
@@ -399,6 +402,40 @@ describe("a question over RPC", () => {
     await expect(asked).resolves.toBeUndefined();
     expect(c.records()[1]).toMatchObject({ reason: "aborted" });
     expect(pickPending()).toBe(false);
+  });
+
+  it("withdraws what pi's own dialogs ask in the terminal when the session ends, which pi leaves open", async () => {
+    const signals: AbortSignal[] = [];
+    const open = (...args: unknown[]) => {
+      signals.push((args.at(-1) as { signal: AbortSignal }).signal);
+      return new Promise<never>(() => {});
+    };
+    const ctx = {
+      mode: "tui",
+      hasUI: true,
+      ui: { input: open, confirm: open, select: open },
+    } as unknown as ExtensionContext;
+    const onWithdraw = vi.fn();
+    const asked = [
+      input(ctx, "Why?"),
+      confirm(ctx, "Sure?"),
+      pick(ctx, { title: "Title", choices, onWithdraw }),
+    ];
+    expect(signals.map((signal) => signal.aborted)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    endQuestions(ctx);
+    await expect(Promise.all(asked)).resolves.toEqual([
+      undefined,
+      false,
+      undefined,
+    ]);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(onWithdraw).toHaveBeenCalledOnce();
+    // It is the session's end, so a command it cut short ends quietly.
+    expect(questionsEnded(ctx)).toBe(true);
   });
 
   it("asks nothing more in a session that ended, whose successor asks as ever", async () => {

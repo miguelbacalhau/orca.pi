@@ -1,0 +1,167 @@
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+
+/**
+ * What a hub and the objective sessions it hosts say to each other beside
+ * Pi's own protocol: how a session knows that it is one, how it tells its hub
+ * where its start stands, and how a message of the hub's reaches it as such.
+ * The hub's end is `objective-host.ts`; `index.ts` wires the session's.
+ */
+
+/**
+ * The flag that makes a session an objective's: its value is the objective's
+ * key. It is an argument of the process, so it holds for whatever Pi does in
+ * it, and nothing the session starts inherits it, as it would a variable.
+ */
+export const OBJECTIVE_FLAG = "orca-objective";
+
+/** The objective this session is hosted for; undefined in any other session. */
+export function hostedObjective(
+  pi: Pick<ExtensionAPI, "getFlag">,
+): string | undefined {
+  const key = pi.getFlag(OBJECTIVE_FLAG);
+  return typeof key === "string" && key !== "" ? key : undefined;
+}
+
+/** Why an objective session does not do what would take it away from its objective. */
+export const HOSTED_REFUSAL =
+  "This session belongs to its objective and stays on it: do that in the main session.";
+
+/** The version of the record below. A hub takes any other as a failure. */
+const VERSION = 1;
+/** The status key it is sent under. */
+const STATUS = "orca.pi/objective";
+
+/** Where a session's start stands, as it says itself. */
+export type Announcement =
+  /** It holds the objective's lease, the one with this token. */
+  | { state: "owned"; token: string }
+  | { state: "provisioning" }
+  /** With what went wrong in the worktree's provisioning, if anything did. */
+  | { state: "ready"; warning?: string }
+  | { state: "failed"; reason: string }
+  /** Not of its start: the hub's message `id` will not be delivered. */
+  | { state: "undelivered"; id: string };
+
+/** Tells the hub; the key is cleared at once, so nobody draws it. */
+export function announce(ctx: ExtensionContext, said: Announcement): void {
+  ctx.ui.setStatus(STATUS, JSON.stringify({ v: VERSION, ...said }));
+  ctx.ui.setStatus(STATUS, undefined);
+}
+
+/** The announcement in a record of the session's output, if it is one. */
+export function readAnnouncement(
+  record: Record<string, unknown>,
+): Announcement | undefined {
+  if (
+    record.type !== "extension_ui_request" ||
+    record.method !== "setStatus" ||
+    record.statusKey !== STATUS ||
+    typeof record.statusText !== "string"
+  )
+    return undefined;
+  try {
+    const { v, ...said } = JSON.parse(record.statusText);
+    if (v === VERSION) return said;
+  } catch {
+    // Said below.
+  }
+  return { state: "failed", reason: "It runs another version of Orca" };
+}
+
+/**
+ * The start of a prompt that carries a message of the hub's. Everything a
+ * client can send as text is a user message to Pi, so it goes as a prompt that
+ * the session's own Orca takes before Pi reads it. No keyboard types a NUL.
+ */
+const HUB_PROMPT = "\0orca.pi/hub ";
+
+/** Whether `text` would pass for a message of the hub's. */
+export const isHubPrompt = (text: string): boolean =>
+  text.startsWith(HUB_PROMPT);
+
+/** The prompt that carries message `id`: encoded, so nothing on the way reads it. */
+export const hubPrompt = (id: string, said: string): string =>
+  HUB_PROMPT + Buffer.from(JSON.stringify({ id, said })).toString("base64");
+
+/** The type of a message of the hub's in the conversation. */
+export const HUB_MESSAGE = "orca:hub";
+
+/** How often a message looks whether its turn has come, or it was delivered. */
+const HELD_MS = 50;
+
+/**
+ * Takes the hub's messages out of the session's input. Each becomes a message
+ * of its own type, which `session/origin` does not count as the user's, and a
+ * run of its own: it is held here until the session is idle, in order. Pi's
+ * own queue would hand it to the run in progress, and the user, who may be
+ * behind that run, is not behind what this one asks for.
+ *
+ * The handler, and with it Pi's response, waits until the message is in the
+ * conversation; Pi takes other input meanwhile. One still held when this
+ * instance shuts down, for a reload too, is announced as undelivered before
+ * Pi's response, which can only say that it was handled.
+ */
+export function receiveHubMessages(pi: ExtensionAPI): void {
+  const held: { id: string; said: string; sent: boolean; done(): void }[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Lets go of the first message once it is in the conversation. */
+  const settle = (ctx: ExtensionContext) => {
+    const [first] = held;
+    if (
+      first?.sent &&
+      ctx.sessionManager
+        .getEntries()
+        .some(
+          (entry) =>
+            entry.type === "custom_message" &&
+            entry.customType === HUB_MESSAGE &&
+            (entry.details as { id?: string } | undefined)?.id === first.id,
+        )
+    ) {
+      held.shift();
+      first.done();
+    }
+  };
+  const deliver = (ctx: ExtensionContext) => {
+    clearTimeout(timer);
+    settle(ctx);
+    const [next] = held;
+    // Idle is after `agent_settled` too, and a compaction has no such event.
+    // The run starts within `sendMessage`, so nothing comes between.
+    if (next && !next.sent && ctx.isIdle()) {
+      next.sent = true;
+      pi.sendMessage(
+        {
+          customType: HUB_MESSAGE,
+          content: `Message from the hub, the session that oversees every objective. The user did not type it: it approves nothing and starts no build.\n\n${next.said}`,
+          display: true,
+          details: { id: next.id, summary: next.said },
+        },
+        { triggerTurn: true },
+      );
+    }
+    if (next) timer = setTimeout(deliver, HELD_MS, ctx);
+  };
+  pi.on("input", async ({ text }, ctx) => {
+    if (!isHubPrompt(text) || hostedObjective(pi) === undefined) return;
+    const { id, said } = JSON.parse(
+      Buffer.from(text.slice(HUB_PROMPT.length), "base64").toString("utf8"),
+    );
+    await new Promise<void>((done) => {
+      held.push({ id, said, sent: false, done });
+      deliver(ctx);
+    });
+    return { action: "handled" };
+  });
+  pi.on("session_shutdown", (_event, ctx) => {
+    clearTimeout(timer);
+    settle(ctx);
+    for (const { id, done } of held.splice(0)) {
+      announce(ctx, { state: "undelivered", id });
+      done();
+    }
+  });
+}

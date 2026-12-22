@@ -20,7 +20,10 @@ const cli = path.join(
 );
 
 /** A real `pi --mode rpc` child running `child.ts` in `cwd`, and its client. */
-export function startChild(cwd: string) {
+export function startChild(
+  cwd: string,
+  agentDir = path.join(path.dirname(cwd), "agent"),
+) {
   const root = path.dirname(cwd);
   const child: ChildProcess = spawn(
     process.execPath,
@@ -40,7 +43,7 @@ export function startChild(cwd: string) {
     ],
     {
       cwd,
-      env: { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "agent") },
+      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );

@@ -25,11 +25,16 @@ import {
 /** How long a TERM'd group gets to exit before it is KILLed. */
 export const SIGKILL_GRACE_MS = 5000;
 
+/** How much of a line of stderr that does not end is kept: its last part. */
+const STDERR_LINE_LIMIT = 64 * 1024;
+
 /** The writable end of a child's pipe, as much of it as the host uses. */
 export interface ChildPipe {
   write(data: string | Uint8Array): unknown;
   end(): unknown;
   destroy(): unknown;
+  /** What was written and has not left yet, in bytes; a fake may not say. */
+  readonly writableLength?: number;
   on(event: "error", listener: (error: Error) => void): unknown;
 }
 
@@ -343,7 +348,7 @@ export function createProcessHost(options: HostOptions): OwnedHost {
         ? decoder.write(chunk)
         : String(chunk);
       const parts = stderrBuffer.split("\n");
-      stderrBuffer = parts.pop() ?? "";
+      stderrBuffer = (parts.pop() ?? "").slice(-STDERR_LINE_LIMIT);
       const lines = parts.filter((part) => part.trim() !== "");
       if (lines.length > 0) options.onStderr?.(lines);
     });

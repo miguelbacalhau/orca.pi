@@ -75,6 +75,8 @@ export interface PickHost {
 
 interface PickState {
   queue: Pending[];
+  /** Withdraws each question open in one of pi's own dialogs, as its session ends. */
+  dialogs?: Set<() => void>;
   host: PickHost | undefined;
   /** The UIs of sessions that ended: each session has its own object. */
   ended?: WeakSet<object>;
@@ -129,6 +131,7 @@ export function detachPickHost(host: PickHost, decline = false): void {
 function withdrawAll(): void {
   for (const pending of [...state().queue])
     pending.settle(undefined, "session-ended");
+  for (const withdraw of [...(state().dialogs ?? [])]) withdraw();
 }
 
 /** Withdraws the questions asked under one of `signals`, as its abort would. */
@@ -207,6 +210,41 @@ function onWithdrawal(
   signal?.addEventListener("abort", abort, { once: true });
   until?.then(over, over);
   return () => signal?.removeEventListener("abort", abort);
+}
+
+/**
+ * Asks in the terminal through one of pi's own dialogs, which `ask` opens. Pi
+ * takes a dialog down with its session but never settles it, so the end of
+ * the session, like every other withdrawal, closes it here.
+ */
+async function askInDialog<T>(
+  ctx: ExtensionContext,
+  request: Pick<PickRequest, "signal" | "until" | "onWithdraw">,
+  ask: (options: { signal: AbortSignal }) => Promise<T>,
+): Promise<T | undefined> {
+  if (request.signal?.aborted) return undefined;
+  const picks = state();
+  picks.dialogs ??= new Set();
+  const { dialogs } = picks;
+  const closing = new AbortController();
+  let withdraw = () => {};
+  const withdrawn = new Promise<undefined>((resolve) => {
+    withdraw = () => {
+      if (!dialogs.delete(withdraw)) return;
+      closing.abort();
+      cut.add(ctx);
+      request.onWithdraw?.();
+      resolve(undefined);
+    };
+  });
+  dialogs.add(withdraw);
+  const unlisten = onWithdrawal(request, withdraw);
+  try {
+    return await Promise.race([ask({ signal: closing.signal }), withdrawn]);
+  } finally {
+    dialogs.delete(withdraw);
+    unlisten();
+  }
 }
 
 /**
@@ -333,20 +371,16 @@ export function pick(
   const host = pickAvailable() ? picks.host : undefined;
   if (host === undefined && ctx.mode === "rpc")
     return pickOverRpc(ctx, request);
-  if (host === undefined) {
-    const closing = new AbortController();
-    const signal = request.until ? closing.signal : request.signal;
-    const unlisten = onWithdrawal(request, () => closing.abort());
-    return ctx.ui
-      .select(
+  if (host === undefined)
+    return askInDialog(ctx, request, (options) =>
+      ctx.ui.select(
         request.message
           ? `${request.title}\n${request.message}`
           : request.title,
         request.choices.map((choice) => choice.label),
-        signal ? { signal } : undefined,
-      )
-      .finally(unlisten);
-  }
+        options,
+      ),
+    );
   return new Promise((resolve) => {
     const pending: Pending = {
       request,
@@ -413,9 +447,11 @@ export async function confirm(
       )) === "Yes"
     );
   if (!available)
-    return options.signal
-      ? ctx.ui.confirm(title, message ?? "", { signal: options.signal })
-      : ctx.ui.confirm(title, message ?? "");
+    return (
+      (await askInDialog(ctx, options, (o) =>
+        ctx.ui.confirm(title, message ?? "", o),
+      )) === true
+    );
   return (
     (await pick(ctx, {
       title,
@@ -434,9 +470,11 @@ export async function input(
   options: { signal?: AbortSignal; objective?: string } = {},
 ): Promise<string | undefined> {
   if (questionsEnded(ctx)) return undefined;
-  const { signal, objective } = options;
+  const { objective } = options;
   if (ctx.mode !== "rpc")
-    return ctx.ui.input(title, placeholder, signal ? { signal } : {});
+    return askInDialog(ctx, options, (o) =>
+      ctx.ui.input(title, placeholder, o),
+    );
   const answer = await askOverRpc(
     ctx,
     { kind: "input", objective, title, placeholder },

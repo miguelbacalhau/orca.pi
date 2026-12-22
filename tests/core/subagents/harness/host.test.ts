@@ -128,6 +128,27 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
     await host.drain();
   });
 
+  it("keeps only the end of a stderr line that does not end", async () => {
+    const lines: string[] = [];
+    const host = createProcessHost({
+      cwd: temp(),
+      system: hostSystem(),
+      onStderr: (more) => lines.push(...more),
+    });
+    const child = host.spawn({
+      command: "/bin/sh",
+      args: [
+        "-c",
+        'i=0; while [ $i -lt 40 ]; do printf "%10000d" 0 >&2; i=$((i+1)); done; printf last >&2',
+      ],
+    });
+    await child.closed;
+    expect(lines).toHaveLength(1);
+    expect(lines[0].length).toBeLessThanOrEqual(64 * 1024);
+    expect(lines[0]).toMatch(/last$/);
+    await host.drain();
+  });
+
   it("terminates one process and its group on request, leaving the launch open", async () => {
     const cwd = temp();
     const ready = path.join(cwd, "ready");

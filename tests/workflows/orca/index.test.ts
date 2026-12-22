@@ -80,6 +80,8 @@ async function harness(agent: StageScript | StageRunner = research) {
   f.ctx.ui.notify = vi.fn();
   f.ctx.ui.setStatus = vi.fn();
   const sendMessage = vi.fn();
+  /** The objective the session is hosted for; none but in a test of that. */
+  const flag: { objective?: string } = {};
   const sendUserMessage = vi.fn<ExtensionAPI["sendUserMessage"]>();
   const appendEntry = vi.fn<ExtensionAPI["appendEntry"]>();
   const exec = vi.fn<ExtensionAPI["exec"]>((command, args, opts) =>
@@ -107,6 +109,8 @@ async function harness(agent: StageScript | StageRunner = research) {
     ) => hooks.set(name, handler),
     sendMessage,
     sendUserMessage,
+    registerFlag: vi.fn(),
+    getFlag: () => flag.objective,
     registerMessageRenderer: vi.fn(),
     registerEntryRenderer: vi.fn(),
     appendEntry,
@@ -140,6 +144,7 @@ async function harness(agent: StageScript | StageRunner = research) {
   return {
     ...f,
     pi,
+    flag,
     tools,
     commands,
     sendMessage,
@@ -155,6 +160,11 @@ async function harness(agent: StageScript | StageRunner = research) {
     stop,
   };
 }
+/** What the handler of `event` answers Pi. */
+const hookResult = async (
+  h: Awaited<ReturnType<typeof harness>>,
+  event: string,
+): Promise<unknown> => h.hooks.get(event)?.({} as never, h.ctx);
 const data = (output: Awaited<ReturnType<ToolDefinition["execute"]>>) =>
   JSON.parse((output.content[0] as { text: string }).text);
 
@@ -1713,6 +1723,7 @@ describe("Orca objectives", () => {
         expect.stringContaining(
           '1 uncommitted change in orca-park-this become one "wip: Park this" commit.',
         ),
+        { signal: expect.any(AbortSignal) },
       );
       expect(fs.existsSync(worktree)).toBe(true);
       expect(loadedObjective(h.repo)).toBe(key);
@@ -1824,6 +1835,39 @@ describe("Orca objectives", () => {
       expect(message.details.summary).toBe("Objective loaded · Switch target");
       expect(delivery).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
       expect(contextJson(message).objective.key).toBe(key);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("keeps a hosted session on its objective, and says when it is not in its worktree", async () => {
+    const h = await harness(discussion);
+    try {
+      await h.obj("new", "Hosted thing");
+      h.flag.objective = loadedObjective(h.repo);
+      const setStatus = h.ctx.ui.setStatus as ReturnType<typeof vi.fn>;
+      const announced = () =>
+        setStatus.mock.calls.flatMap(([key, text]) =>
+          key === "orca.pi/objective" && text ? [JSON.parse(text).state] : [],
+        );
+      // Pi asks both before /new, /resume, a switch and a fork.
+      for (const event of ["session_before_switch", "session_before_fork"])
+        expect(await hookResult(h, event)).toEqual({ cancel: true });
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("This session belongs to its objective"),
+        "warning",
+      );
+      const shutdown = vi.fn();
+      h.ctx.shutdown = shutdown;
+      await h.start();
+      expect(announced()).toEqual(["failed"]);
+      expect(shutdown).toHaveBeenCalledOnce();
+      expect(loadedObjective(h.repo)).toBeUndefined();
+      h.ctx.cwd = path.join(h.repo.root, "orca-hosted-thing");
+      await h.start();
+      await vi.waitFor(() =>
+        expect(announced().slice(1)).toEqual(["owned", "ready"]),
+      );
+      expect(loadedObjective(h.repo)).toBe(h.flag.objective);
     } finally {
       await h.stop();
     }
