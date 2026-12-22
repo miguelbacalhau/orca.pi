@@ -248,7 +248,7 @@ describe("objective documents", () => {
       ].join("\n"),
     );
     const spike = {
-      version: 4 as const,
+      version: 5 as const,
       id: "S1",
       state: "done" as const,
       question: "Does it stream?",

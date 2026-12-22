@@ -4843,12 +4843,12 @@ describe("the rows an attempt freezes", () => {
     };
     await refused(
       { version: 1 },
-      /manifest\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
+      /manifest\.json is a version 1 record; this Orca reads version 5 only and does not migrate/,
     );
     // Labeled this version around an older brief: named as that, too.
     await refused(
       { brief: { ...saved.brief, version: 1 } },
-      /manifest\.json is a version 1 record; this Orca reads version 4 only/,
+      /manifest\.json is a version 1 record; this Orca reads version 5 only/,
     );
     await refused(
       {

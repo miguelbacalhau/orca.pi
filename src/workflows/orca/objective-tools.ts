@@ -5,7 +5,7 @@ import {
   type DesignPoint,
   decisionId,
   designId,
-  nextId,
+  idNumber,
   type Objective,
   objectiveKeySchema,
   requirementId,
@@ -99,27 +99,22 @@ export type DesignInput = Omit<DesignPoint, "id"> & { id?: string };
 
 /**
  * `entries` with an id on each: a given id is kept, a missing one takes the
- * next past every id the list has held or holds, so a removed id is never
- * given to another entry in the same write.
+ * next past `sequence`, the highest number the list has ever given, and past
+ * every id given here, so a removed id is never given to another entry.
  */
 export function numberEntries<T extends { id?: string }>(
   prefix: "R" | "C" | "G",
-  prior: readonly (T & { id: string })[],
+  sequence: number,
   entries: readonly T[],
-  /** The highest number the list has ever given, where it is recorded. */
-  sequence = 0,
 ): Array<T & { id: string }> {
-  const taken = [
-    ...(sequence > 0 ? [`${prefix}${sequence}`] : []),
-    ...prior.map((e) => e.id),
-    ...entries.flatMap((e) => (e.id ? [e.id] : [])),
-  ];
-  return entries.map((entry) => {
-    if (entry.id) return { ...entry, id: entry.id };
-    const id = nextId(prefix, taken);
-    taken.push(id);
-    return { ...entry, id };
-  });
+  let last = Math.max(
+    sequence,
+    ...entries.flatMap((e) => (e.id ? [idNumber(e.id)] : [])),
+  );
+  return entries.map((entry) => ({
+    ...entry,
+    id: entry.id ?? `${prefix}${++last}`,
+  }));
 }
 
 /**
@@ -141,7 +136,7 @@ export function writeObjective(
         ? {
             requirements: numberEntries(
               "R",
-              prior.requirements,
+              prior.requirementSequence,
               write.requirements,
             ),
           }
@@ -151,19 +146,14 @@ export function writeObjective(
         ? {
             constraints: numberEntries(
               "C",
-              prior.constraints,
+              prior.constraintSequence,
               write.constraints,
             ),
           }
         : {}),
       ...(write.design !== undefined
         ? {
-            design: numberEntries(
-              "G",
-              prior.design,
-              write.design,
-              prior.designSequence,
-            ),
+            design: numberEntries("G", prior.designSequence, write.design),
           }
         : {}),
     };

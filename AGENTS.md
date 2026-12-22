@@ -123,7 +123,8 @@ the loaded objective and are named `obj_*`. Where things live:
   documents). Derived state is computed, never stored. `baseline.json` holds the checks a loop
   ruling accepted as red at the objective's base; entries are only added.
 - An objective is its idea, kept as typed, and its spec: the outcome, requirements `R*`,
-  non-goals, constraints `C*` and design points `G*` (`spec.md`). A phase cites the design
+  non-goals, constraints `C*` and design points `G*` (`spec.md`). Each numbered list stores
+  the highest number it gave, so a removed entry's id is never given again. A phase cites the design
   points it realizes; the plan stores a digest of each when it is installed, and a pending
   phase whose points changed is refused until replanned. A final acceptance journals the
   digest of the intent it judged (`intentDigest`), and verification is pending again once

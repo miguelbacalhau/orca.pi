@@ -57,6 +57,8 @@ export function objective(overrides: Partial<Objective> = {}): Objective {
         text: "Write each file's own name into it",
       },
     ],
+    requirementSequence: 2,
+    constraintSequence: 1,
     designSequence: 1,
     ...overrides,
   };

@@ -7,7 +7,7 @@ import { type Harness, harnesses } from "../../core/subagents/api.ts";
  * The version every stored record carries. A record written under another
  * version is refused (`assertVersion`): there is no migration.
  */
-export const VERSION = 4;
+export const VERSION = 5;
 /** A record written under another version: refused by name, never read. */
 export class IncompatibleRecord extends Error {
   constructor(label: string, version: number) {
@@ -148,7 +148,10 @@ export const contentSchema = Type.Object(
     ),
     inputs: strings,
     outputs: strings,
-    constraints: strings,
+    /** The objective's constraints, under their own ids. */
+    constraints: Type.Array(
+      Type.Object({ id: identifier, text }, { additionalProperties: false }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -200,24 +203,6 @@ export const itemSchema = Type.Object(
   },
   { additionalProperties: false },
 );
-/**
- * The run brief's constraints under positional IDs, C1, C2, … in brief
- * order, beside its direction, which carries the objective's own ids. The
- * brief is frozen in the manifest, so the IDs are stable for the run's
- * lifetime.
- */
-export function briefCitations(brief: BriefContent): {
-  constraints: Array<{ id: string; text: string }>;
-  direction: Array<{ id: string; text: string }>;
-} {
-  return {
-    constraints: brief.constraints.map((text, i) => ({
-      id: `C${i + 1}`,
-      text,
-    })),
-    direction: brief.direction.map((entry) => ({ ...entry })),
-  };
-}
 /** A spec constraint or direction entry: refined for the codebase, citing its brief source. */
 const citedSchema = Type.Object(
   { briefIds: Type.Array(identifier, { minItems: 1 }), text },

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   attributeObjections,
-  briefCitations,
   canonicalModel,
   type Finding,
   recordedReviewSchema,
@@ -14,24 +13,8 @@ import {
   unsettledReview,
   validate,
 } from "../../../src/workflows/orca/contracts.ts";
-import { content } from "./fixture.ts";
 
 describe("feature execution contracts", () => {
-  it("numbers the brief's constraints in brief order, and keeps its direction's own ids", () => {
-    expect(
-      briefCitations({
-        ...content,
-        constraints: ["a", "b"],
-        direction: [{ id: "G7", text: "c" }],
-      }),
-    ).toEqual({
-      constraints: [
-        { id: "C1", text: "a" },
-        { id: "C2", text: "b" },
-      ],
-      direction: [{ id: "G7", text: "c" }],
-    });
-  });
   it("derives blocking reviews and rejects accepted-away high severity", () => {
     const finding = {
       id: "F1",

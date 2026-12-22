@@ -38,7 +38,7 @@ import {
   validate,
 } from "./contracts.ts";
 import { withSnapshot } from "./objective-research.ts";
-import { agentBrief, agentContext } from "./prompts.ts";
+import { agentContext } from "./prompts.ts";
 import {
   readTools,
   type StageRunner,
@@ -422,7 +422,7 @@ export class Runtime {
                   .join("\n\n")
               : JSON.stringify({
                   ...(prompt.brief
-                    ? { brief: agentBrief(this.manifest.brief.content) }
+                    ? { brief: this.manifest.brief.content }
                     : {}),
                   context: agentContext(context),
                   ...(provisioning ? { provisioning } : {}),

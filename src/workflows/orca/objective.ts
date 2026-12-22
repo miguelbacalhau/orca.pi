@@ -70,6 +70,7 @@ export const designPointSchema = Type.Object(
 );
 export type DesignPoint = Static<typeof designPointSchema>;
 
+const sequence = Type.Integer({ minimum: 0 });
 /**
  * `objective.json`. `idea` is what the user asked for, kept as given; the
  * outcome starts empty and the discussion writes it and the rest of the
@@ -96,15 +97,28 @@ export const objectiveSchema = Type.Object(
     constraints: Type.Array(entry(constraintId)),
     design: Type.Array(designPointSchema),
     /**
-     * The highest design number ever given, so a removed point's id is
-     * never given to another: phases cite design points by id.
+     * The highest number each list ever gave, so a removed entry's id is
+     * never given to another: phases, decisions and reports cite entries
+     * by id.
      */
-    designSequence: Type.Integer({ minimum: 0 }),
+    requirementSequence: sequence,
+    constraintSequence: sequence,
+    designSequence: sequence,
     archive: Type.Optional(archiveSchema),
   },
   { additionalProperties: false },
 );
 export type Objective = Static<typeof objectiveSchema>;
+/** The objective's numbered lists, each with where its highest number is kept. */
+export const numberedLists = [
+  {
+    list: "requirements",
+    sequence: "requirementSequence",
+    name: "Requirement",
+  },
+  { list: "constraints", sequence: "constraintSequence", name: "Constraint" },
+  { list: "design", sequence: "designSequence", name: "Design" },
+] as const;
 
 export const decisionStateSchema = Type.Union([
   Type.Literal("open"),
@@ -1071,23 +1085,17 @@ export function assertDecisions(decisions: readonly Decision[]): void {
     if (d.state === "decided" && !d.decision)
       throw new Error(`Decision ${d.id} is decided without a decision`);
 }
-/** Requirement and constraint ids are unique. */
+/** The ids of each numbered list are unique, and none is past its sequence. */
 export function assertObjective(objective: Objective): void {
-  unique(
-    objective.requirements.map((r) => r.id),
-    "requirement ids",
-  );
-  unique(
-    objective.constraints.map((c) => c.id),
-    "constraint ids",
-  );
-  unique(
-    objective.design.map((g) => g.id),
-    "design ids",
-  );
-  for (const point of objective.design)
-    if (idNumber(point.id) > objective.designSequence)
-      throw new Error(`${point.id} is past the objective's design sequence`);
+  for (const { list, sequence, name } of numberedLists) {
+    const ids = objective[list].map((entry) => entry.id);
+    unique(ids, `${name.toLowerCase()} ids`);
+    for (const id of ids)
+      if (idNumber(id) > objective[sequence])
+        throw new Error(
+          `${id} is past the objective's ${name.toLowerCase()} sequence`,
+        );
+  }
 }
 /**
  * An installed plan's integrity, checked on every read: unique phase ids,

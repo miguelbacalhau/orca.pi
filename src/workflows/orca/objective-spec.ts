@@ -54,7 +54,7 @@ export function phaseItem(
 
 /**
  * The objective as the run's brief: what verification judges the delivery
- * against, with the requirement ids the objective gave.
+ * against, with the ids the objective gave, which the spec cites.
  */
 export function objectiveBrief(objective: Objective): Brief {
   return {
@@ -71,7 +71,7 @@ export function objectiveBrief(objective: Objective): Brief {
       direction: objective.design.map(designEntry),
       inputs: [],
       outputs: [],
-      constraints: objective.constraints.map((c) => c.text),
+      constraints: objective.constraints.map((c) => ({ ...c })),
     },
   };
 }

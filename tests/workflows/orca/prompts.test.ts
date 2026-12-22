@@ -7,7 +7,6 @@ import { plannerAgent } from "../../../src/agents/spec.ts";
 import { verifyAgent } from "../../../src/agents/verify.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
-  agentBrief,
   agentCheck,
   agentContext,
   agentSpec,
@@ -85,23 +84,6 @@ describe("agent view of the contract", () => {
     expect(view.outputs).toEqual(content.outputs);
     expect(view).not.toHaveProperty("outcome");
     expect(view).not.toHaveProperty("doubtRule");
-  });
-  it("shows the brief to the stages that read it with citable constraints and direction", () => {
-    const view = agentBrief({
-      ...content,
-      constraints: ["First", "Second"],
-      direction: [{ id: "G7", text: "Only" }],
-    });
-    expect(view.constraints).toEqual([
-      { id: "C1", text: "First" },
-      { id: "C2", text: "Second" },
-    ]);
-    // A design point keeps its own id: D* are the objective's decisions.
-    expect(view.direction).toEqual([{ id: "G7", text: "Only" }]);
-    expect(view.requirements).toEqual(content.requirements);
-    // What only a legacy run's brief recorded never reaches an agent.
-    expect(view).not.toHaveProperty("doubtRule");
-    expect(view).not.toHaveProperty("checkpoint");
   });
   it("reduces JSON stage contexts to what agents need", () => {
     const spec = contract();
@@ -280,7 +262,7 @@ describe("review prompt", () => {
     expect(phaseRepairPrompt(repair)).not.toContain("G4");
     // The brief, the controller's gates and the plan's validation stay out.
     expect(prompt).not.toContain(content.title);
-    expect(prompt).not.toContain(content.constraints[0]);
+    expect(prompt).not.toContain(content.constraints[0].text);
     expect(prompt).not.toContain("integrationChecks");
     expect(prompt).not.toContain("integration-ci");
   });
@@ -375,7 +357,7 @@ describe("repair prompt", () => {
     expect(prompt).toContain("a.txt:1: trailing whitespace");
     expect(prompt).not.toContain("### A1");
     expect(prompt).not.toContain(content.title);
-    expect(prompt).not.toContain(content.constraints[0]);
+    expect(prompt).not.toContain(content.constraints[0].text);
   });
 
   it("opens every findings turn with the rules of one, and leaves the contract to the session that holds it", () => {

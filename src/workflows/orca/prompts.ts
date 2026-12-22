@@ -1,8 +1,6 @@
 import { smallerScope } from "../../agents/instructions.ts";
 import {
   type AcceptedCheck,
-  type BriefContent,
-  briefCitations,
   type Command,
   type Decline,
   type Finding,
@@ -57,15 +55,6 @@ export function agentSpec(spec: Spec) {
     items: items.map(agentItem),
     finalAcceptance: finalAcceptance.map(agentCheck),
   };
-}
-/**
- * The agent view of the run's brief, for verification, which judges the
- * delivery against it: its constraints and direction under the IDs spec
- * entries cite.
- */
-export function agentBrief(brief: BriefContent) {
-  const { constraints: _constraints, direction: _direction, ...rest } = brief;
-  return { ...rest, ...briefCitations(brief) };
 }
 const cited = (entries: Spec["constraints"]): string[] =>
   entries.map((entry) => `${entry.briefIds.join(", ")}: ${entry.text}`);

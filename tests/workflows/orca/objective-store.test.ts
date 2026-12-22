@@ -711,7 +711,7 @@ describe("objective storage", () => {
     expect(() => loadRecords(r, KEY)).toThrow("Corrupt or unreadable");
     fs.appendFileSync(
       path.join(objectiveDir(r, KEY), "journal.jsonl"),
-      '{"version":4,"at":"x","type":"bogus","data":{}}\n',
+      '{"version":5,"at":"x","type":"bogus","data":{}}\n',
     );
     expect(() => journalEvents(r, KEY)).toThrow("Corrupt objective event type");
   });
@@ -728,15 +728,28 @@ describe("objective storage", () => {
     const old = { ...rest, version: 1, direction: ["Keep it small"] };
     fs.writeFileSync(objectiveFile, JSON.stringify(old));
     expect(() => loadObjective(r, KEY)).toThrow(
-      /objective\.json is a version 1 record; this Orca reads version 4 only and does not migrate/,
+      /objective\.json is a version 1 record; this Orca reads version 5 only and does not migrate/,
     );
     expect(() => loadRecords(r, KEY)).toThrow("version 1 record");
     expect(() => updateObjective(r, KEY, { outcome: "x" })).toThrow(
       "version 1 record",
     );
     // Nothing reads the old shape leniently, whatever version it claims.
-    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 4 }));
+    fs.writeFileSync(objectiveFile, JSON.stringify({ ...old, version: 5 }));
     expect(() => loadObjective(r, KEY)).toThrow("Corrupt or unreadable");
+    // Version 4 kept no sequence for requirements and constraints: refused
+    // by its version, and never read with one made up.
+    const fresh = discussed(repo());
+    const freshFile = path.join(objectiveDir(fresh, KEY), "objective.json");
+    const {
+      requirementSequence: _requirements,
+      constraintSequence: _constraints,
+      ...four
+    } = loadObjective(fresh, KEY);
+    fs.writeFileSync(freshFile, JSON.stringify({ ...four, version: 4 }));
+    expect(() => loadObjective(fresh, KEY)).toThrow("version 4 record");
+    fs.writeFileSync(freshFile, JSON.stringify(four));
+    expect(() => loadObjective(fresh, KEY)).toThrow("Corrupt or unreadable");
     // A design id, once given, is never given again, even after it is gone.
     const g = discussed(repo());
     expect(loadObjective(g, KEY).designSequence).toBe(0);
@@ -758,6 +771,21 @@ describe("objective storage", () => {
       ).toThrow(`Design id ${id} was given before and removed`);
     updateObjective(g, KEY, { outcome: "Unrelated" });
     expect(loadObjective(g, KEY).designSequence).toBe(4);
+    // Nor is a requirement's or a constraint's.
+    updateObjective(g, KEY, {
+      requirements: [{ id: "R1", text: "Deliver a.txt" }],
+      constraints: [],
+    });
+    expect(loadObjective(g, KEY)).toMatchObject({
+      requirementSequence: 2,
+      constraintSequence: 1,
+    });
+    expect(() =>
+      updateObjective(g, KEY, { requirements: [{ id: "R2", text: "c" }] }),
+    ).toThrow("Requirement id R2 was given before and removed");
+    expect(() =>
+      updateObjective(g, KEY, { constraints: [{ id: "C1", text: "c" }] }),
+    ).toThrow("Constraint id C1 was given before and removed");
     const objectiveJson = path.join(objectiveDir(g, KEY), "objective.json");
     fs.writeFileSync(
       objectiveJson,
@@ -765,6 +793,17 @@ describe("objective storage", () => {
     );
     expect(() => loadObjective(g, KEY)).toThrow(
       "G1 is past the objective's design sequence",
+    );
+    fs.writeFileSync(
+      objectiveJson,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(objectiveJson, "utf8")),
+        designSequence: 4,
+        requirementSequence: 0,
+      }),
+    );
+    expect(() => loadObjective(g, KEY)).toThrow(
+      "R1 is past the objective's requirement sequence",
     );
     // A write whose records cannot all be read changes nothing: no record
     // is written and no event journaled before the refusal.
@@ -844,7 +883,7 @@ describe("objective storage", () => {
       ["proposed-1.json", loadProposal(p, KEY, 1)],
       [
         "review-1.json",
-        { version: 4, number: 1, createdAt: "x", findings: [] },
+        { version: 5, number: 1, createdAt: "x", findings: [] },
       ],
     ] as const) {
       const target = path.join(objectiveDir(p, KEY), "plan", name);
@@ -927,7 +966,7 @@ describe("research, investigations and provisioning", () => {
       at: "2026-11-06T12:30:00.000Z",
     });
     expect(research).toEqual({
-      version: 4,
+      version: 5,
       at: "2026-11-06T12:30:00.000Z",
       status: "completed",
       commit: BASE,

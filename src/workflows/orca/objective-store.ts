@@ -43,6 +43,7 @@ import {
   type JournalPayload,
   type JournalType,
   nextId,
+  numberedLists,
   type Objective,
   type ObjectiveInvestigation,
   type ObjectiveReport,
@@ -444,6 +445,8 @@ export function createObjective(
       nonGoals: [],
       constraints: [],
       design: [],
+      requirementSequence: 0,
+      constraintSequence: 0,
       designSequence: 0,
     } satisfies Objective,
     "objective",
@@ -524,21 +527,21 @@ export function updateObjective(
   return withRecords(repo, key, () => {
     const prior = readableRecords(repo, key).objective;
     const content = pick(change);
-    const held = new Set(prior.design.map((g) => g.id));
-    for (const point of content.design ?? [])
-      if (!held.has(point.id) && idNumber(point.id) <= prior.designSequence)
-        throw new Error(
-          `Design id ${point.id} was given before and removed; ids are never reused`,
-        );
     const next: Objective = {
       ...prior,
       ...content,
-      designSequence: Math.max(
-        prior.designSequence,
-        ...(content.design ?? []).map((g) => idNumber(g.id)),
-      ),
       updatedAt: new Date().toISOString(),
     };
+    for (const { list, sequence, name } of numberedLists) {
+      const held = new Set(prior[list].map((entry) => entry.id));
+      for (const { id } of next[list]) {
+        if (!held.has(id) && idNumber(id) <= prior[sequence])
+          throw new Error(
+            `${name} id ${id} was given before and removed; ids are never reused`,
+          );
+        next[sequence] = Math.max(next[sequence], idNumber(id));
+      }
+    }
     validate(objectiveSchema, next, "objective");
     assertObjective(next);
     if (content.design) assertEvidence(repo, key, content.design);

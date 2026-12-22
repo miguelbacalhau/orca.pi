@@ -41,7 +41,7 @@ export const content: BriefContent = {
   direction: [{ id: "G1", text: "Write each file's own name into it" }],
   inputs: [],
   outputs: ["a.txt", "b.txt"],
-  constraints: ["Write nothing outside a.txt and b.txt"],
+  constraints: [{ id: "C1", text: "Write nothing outside a.txt and b.txt" }],
 };
 
 /**

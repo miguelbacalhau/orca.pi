@@ -152,10 +152,21 @@ describe("objective spec", () => {
   });
   it("reads the objective as the brief verification judges against", () => {
     const brief = objectiveBrief(objective());
+    // Under the ids the spec cites, whatever was removed before them.
+    const later = objective({
+      constraints: [{ id: "C3", text: "Late" }],
+      constraintSequence: 3,
+    });
+    expect(objectiveBrief(later).content.constraints).toEqual([
+      { id: "C3", text: "Late" },
+    ]);
+    expect(
+      objectiveSpec(later, [], installed(), []).constraints[0].briefIds,
+    ).toEqual(["C3"]);
     expect(brief.content).toMatchObject({
       title: "Two files",
       requirements: objective().requirements,
-      constraints: ["Write nothing outside a.txt and b.txt"],
+      constraints: objective().constraints,
       direction: [
         { id: "G1", text: "Own name: Write each file's own name into it" },
       ],

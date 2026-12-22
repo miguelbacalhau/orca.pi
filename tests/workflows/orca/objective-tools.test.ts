@@ -70,21 +70,18 @@ function created(): Repository {
 describe("numberEntries", () => {
   it("keeps given ids and numbers new entries past every id held or given", () => {
     expect(
-      numberEntries(
-        "R",
-        [
-          { id: "R1", text: "a" },
-          { id: "R2", text: "b" },
-        ],
-        [{ id: "R1", text: "a" }, { text: "c" }, { text: "d" }],
-      ),
+      numberEntries("R", 2, [
+        { id: "R1", text: "a" },
+        { text: "c" },
+        { text: "d" },
+      ]),
     ).toEqual([
       { id: "R1", text: "a" },
       { id: "R3", text: "c" },
       { id: "R4", text: "d" },
     ]);
     expect(
-      numberEntries("C", [], [{ text: "x" }, { id: "C5", text: "y" }]),
+      numberEntries("C", 0, [{ text: "x" }, { id: "C5", text: "y" }]),
     ).toEqual([
       { id: "C6", text: "x" },
       { id: "C5", text: "y" },
@@ -117,6 +114,24 @@ describe("writeObjective", () => {
       design: [{ id: "G1", title: "Lines", text: "One line each" }],
     });
     expect(loadObjective(repo, KEY)).toEqual(next);
+    // The highest requirement and constraint go, and the next write numbers
+    // past them all the same.
+    writeObjective(repo, KEY, {
+      requirements: [{ id: "R2", text: "Deliver b.txt" }],
+      constraints: [],
+    });
+    expect(
+      writeObjective(repo, KEY, {
+        requirements: [{ id: "R2", text: "Deliver b.txt" }, { text: "d.txt" }],
+        constraints: [{ text: "Another" }],
+      }),
+    ).toMatchObject({
+      requirements: [
+        { id: "R2", text: "Deliver b.txt" },
+        { id: "R4", text: "d.txt" },
+      ],
+      constraints: [{ id: "C2", text: "Another" }],
+    });
     // A design point keeps its id; a removed id is never given again:
     // not in the write that removes it, and not in any write after.
     expect(
@@ -177,7 +192,7 @@ describe("writeObjective", () => {
         path.join(repo.storage, "objectives", KEY, "spec.md"),
         "utf8",
       ),
-    ).toContain("R3: c.txt");
+    ).toContain("R4: d.txt");
   });
   it("refuses an empty write, duplicate ids and an archived objective", () => {
     const repo = created();
