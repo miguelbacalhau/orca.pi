@@ -19,7 +19,7 @@ describe("orca.pi extension root entry", () => {
   beforeEach(() => vi.stubEnv("ORCA_CLAUDE_PROVIDER", ""));
   afterEach(() => vi.unstubAllEnvs());
 
-  it("wires footer, header, mentions, rules, then worktrees, github, agents, orca, git, obj mode, agents mode, and modal last", () => {
+  it("wires discuss, footer, header, mentions, rules, then worktrees, github, agents, orca, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -52,6 +52,14 @@ describe("orca.pi extension root entry", () => {
     orcaExtension(pi);
 
     expect(calls).toEqual([
+      ["registerCommand", "discuss"],
+      ["on", "session_start"],
+      ["on", "session_before_fork"],
+      ["on", "tool_call"],
+      ["on", "user_bash"],
+      ["on", "before_agent_start"],
+      ["on", "session_compact"],
+      ["on", "session_tree"],
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "input"],
@@ -105,21 +113,21 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[6]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
     starts[7]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[8]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    starts[9]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
   });
 
-  it("wires the Claude Code provider between rules and worktrees when it is turned on", () => {
+  it("wires the Claude Code provider between rules and the session modules when it is turned on", () => {
     vi.stubEnv("ORCA_CLAUDE_PROVIDER", "1");
     const calls: string[] = [];
     const record =
@@ -204,8 +212,8 @@ describe("orca.pi extension root entry", () => {
         switchSession,
       } as unknown as ExtensionCommandContext;
       const start = { type: "session_start", reason: "reload" };
-      await starts[3]?.[1](start, ctx);
       await starts[4]?.[1](start, ctx);
+      await starts[5]?.[1](start, ctx);
 
       const before = spawnOptions(ctx);
       expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));

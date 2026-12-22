@@ -16,6 +16,11 @@ import {
   errorMessage,
   registerNotices,
 } from "../../core/notice/api.ts";
+import {
+  allowInDiscussion,
+  discussing,
+  trackCall,
+} from "../../session/discuss/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import { worktrees } from "../../session/worktrees/api.ts";
 import { decideDocument, registerDocuments } from "./approval.ts";
@@ -173,7 +178,18 @@ export default function orcaExtension(
   deps: { agent?: import("./stage-runner.ts").StageRunner } = {},
 ): void {
   let ended = false;
-  const decisions = new CheckDecisions(pi);
+  const decisions = new CheckDecisions(
+    pi,
+    () => discussing.get() !== undefined,
+  );
+  // A question the conversation was asked goes to the user when it may no
+  // longer answer. One of an objective that is not the loaded one can go to
+  // nobody: it keeps its time, in which the user may load that one again.
+  discussing.subscribe((discussion) => {
+    const key = currentRepo && loadedObjective(currentRepo);
+    if (discussion !== undefined && key && decisions.pending(key))
+      decisions.cancel();
+  });
   const loops = new LoopExecutor(pi, {
     decisions,
     live: (repo, key) => !ended && loadedObjective(repo) === key,
@@ -239,11 +255,20 @@ export default function orcaExtension(
   /**
    * An objective tool: its rows wear the OBJECTIVE chip, and its result
    * names the models that did the work, the agents' it spawned or else the
-   * session's own, streamed to the row as each agent starts.
+   * session's own, streamed to the row as each agent starts. `execute` gets
+   * the repository, looked up here so that no tool goes on when it was
+   * cancelled during the lookup.
    */
   const objTool = <P extends TSchema>(
     label: string,
-    tool: Omit<ToolDefinition<P>, "label" | "renderCall" | "renderResult">,
+    tool: Omit<
+      ToolDefinition<P>,
+      "label" | "renderCall" | "renderResult" | "execute"
+    > & {
+      execute(
+        ...args: [...Parameters<ToolDefinition<P>["execute"]>, Repository]
+      ): ReturnType<ToolDefinition<P>["execute"]>;
+    },
   ): ToolDefinition<P> => ({
     ...tool,
     label,
@@ -256,7 +281,16 @@ export default function orcaExtension(
         update?.({ content: [], details: { models: [...models] } });
       });
       try {
-        const output = await tool.execute(id, params, signal, update, ctx);
+        const output = await trackCall(
+          tool.name,
+          params as Record<string, unknown>,
+          async () => {
+            signal?.throwIfAborted();
+            const repo = await getRepo(ctx);
+            signal?.throwIfAborted();
+            return tool.execute(id, params, signal, update, ctx, repo);
+          },
+        );
         const session = sessionModel(ctx);
         return {
           ...output,
@@ -468,7 +502,11 @@ export default function orcaExtension(
           );
           if (choice === "Request changes") {
             const feedback = (
-              await ctx.ui.input("What should change?")
+              await ctx.ui.input(
+                "What should change?",
+                undefined,
+                signal ? { signal } : {},
+              )
             )?.trim();
             return feedback ? { feedback } : "later";
           }
@@ -546,6 +584,7 @@ export default function orcaExtension(
     getRepo,
     loadContext,
     provision,
+    agent: (ctx) => deps.agent ?? stageRunner(ctx),
     plan: (ctx, repo, key) => plan(ctx, repo, key),
     loops,
     spikes,
@@ -566,7 +605,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|open|interview|plan|loop|stop|spike|status|archive] …",
+      "Objectives: :obj [new|draft|open|interview|plan|loop|stop|spike|status|archive] …",
     verbs: { names: obj.verbs },
   });
   pi.registerTool(
@@ -582,8 +621,7 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (id, params, signal, _update, ctx) => {
-        const repo = await getRepo(ctx);
+      execute: async (id, params, signal, _update, ctx, repo) => {
         const { objective, kind, question } = params;
         const key = requireObjective(repo, objective);
         const investigation = await investigateObjective(
@@ -613,9 +651,7 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
+      execute: async (id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const { spike, row } = await spikes.start(
           snapshotAgent(ctx, repo, signal, id),
@@ -655,9 +691,7 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
+      execute: async (_id, params, _signal, _update, _ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const brief = interviewBrief(repo, key, params.section);
         return {
@@ -670,55 +704,57 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Ask", {
-      name: "obj_ask",
-      description:
-        "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
-      parameters: Type.Object(
-        {
-          objective: objectiveKeySchema,
-          question: Type.String({ minLength: 1 }),
-          options: Type.Array(
-            Type.Object(
-              {
-                label: Type.String({ minLength: 1 }),
-                description: Type.Optional(Type.String()),
-              },
-              { additionalProperties: false },
+    allowInDiscussion(
+      objTool("Ask", {
+        name: "obj_ask",
+        description:
+          "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
+        parameters: Type.Object(
+          {
+            objective: objectiveKeySchema,
+            question: Type.String({ minLength: 1 }),
+            options: Type.Array(
+              Type.Object(
+                {
+                  label: Type.String({ minLength: 1 }),
+                  description: Type.Optional(Type.String()),
+                },
+                { additionalProperties: false },
+              ),
+              { minItems: 2, maxItems: 4 },
             ),
-            { minItems: 2, maxItems: 4 },
-          ),
+          },
+          { additionalProperties: false },
+        ),
+        execute: async (_id, params, signal, _update, ctx, repo) => {
+          requireObjective(repo, params.objective);
+          const answer = await askFork(
+            ctx,
+            { question: params.question, options: params.options },
+            signal,
+          );
+          return result(
+            answer,
+            answer.status === "dismissed"
+              ? "Question dismissed"
+              : `Answered · ${answer.answer.split("\n")[0]}`,
+          );
         },
-        { additionalProperties: false },
-      ),
-      execute: async (_id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        requireObjective(await getRepo(ctx), params.objective);
-        const answer = await askFork(
-          ctx,
-          { question: params.question, options: params.options },
-          signal,
-        );
-        return result(
-          answer,
-          answer.status === "dismissed"
-            ? "Question dismissed"
-            : `Answered · ${answer.answer.split("\n")[0]}`,
-        );
-      },
-    }),
+      }),
+    ),
   );
   pi.registerTool(
-    objTool("Context", {
-      name: "obj_context",
-      description:
-        "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
-      parameters: Type.Object({}),
-      execute: async (_id, _params, _signal, _update, ctx) => {
-        const repo = await getRepo(ctx);
-        return result(await objectiveContext(ctx, repo), "Context refreshed");
-      },
-    }),
+    allowInDiscussion(
+      objTool("Context", {
+        name: "obj_context",
+        description:
+          "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
+        parameters: Type.Object({}),
+        execute: async (_id, _params, _signal, _update, ctx, repo) => {
+          return result(await objectiveContext(ctx, repo), "Context refreshed");
+        },
+      }),
+    ),
   );
   pi.registerTool(
     objTool("Research", {
@@ -729,9 +765,7 @@ export default function orcaExtension(
         { objective: objectiveKeySchema },
         { additionalProperties: false },
       ),
-      execute: async (id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
+      execute: async (id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const { research, restored } = await researchObjective(
           snapshotAgent(ctx, repo, signal, id),
@@ -758,30 +792,31 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    objTool("Update", {
-      name: "obj_update",
-      description:
-        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
-      parameters: objectiveParameters,
-      execute: async (_id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
-        const key = requireObjective(repo, params.objective);
-        if (params.write) writeObjective(repo, key, params.write);
-        const section = params.read ?? "digest";
-        if (section === "digest") {
-          const { state, digest } = await objectiveDigest(pi, repo, key);
+    allowInDiscussion(
+      objTool("Update", {
+        name: "obj_update",
+        description:
+          "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
+        parameters: objectiveParameters,
+        execute: async (_id, params, _signal, _update, _ctx, repo) => {
+          const key = requireObjective(repo, params.objective);
+          if (params.write) writeObjective(repo, key, params.write);
+          const section = params.read ?? "digest";
+          if (section === "digest") {
+            const { state, digest } = await objectiveDigest(pi, repo, key);
+            return result(
+              { objective: key, state, digest },
+              params.write ? "Objective saved" : digest.split("\n")[0],
+            );
+          }
           return result(
-            { objective: key, state, digest },
-            params.write ? "Objective saved" : digest.split("\n")[0],
+            { objective: key, [section]: readSection(repo, key, section) },
+            params.write ? "Objective saved" : `Objective · ${section}`,
           );
-        }
-        return result(
-          { objective: key, [section]: readSection(repo, key, section) },
-          params.write ? "Objective saved" : `Objective · ${section}`,
-        );
-      },
-    }),
+        },
+      }),
+      (input) => input.write === undefined,
+    ),
   );
   pi.registerTool(
     objTool("Decision", {
@@ -789,9 +824,7 @@ export default function orcaExtension(
       description:
         "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. `evidence` names the spikes (S<n>) the decision rests on. Pass `objective`, the loaded objective's key.",
       parameters: decideParameters,
-      execute: async (_id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
+      execute: async (_id, params, _signal, _update, _ctx, repo) => {
         const { objective, ...input } = params;
         const key = requireObjective(repo, objective);
         const decision = decide(repo, key, input);
@@ -811,10 +844,8 @@ export default function orcaExtension(
         { objective: objectiveKeySchema },
         { additionalProperties: false },
       ),
-      execute: async (id, params, signal, _update, ctx) => {
+      execute: async (id, params, signal, _update, ctx, repo) => {
         requireUI(ctx);
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
         const key = requireObjective(repo, params.objective);
         const outcome = await plan(ctx, repo, key, signal, id);
         const { state, digest } = await objectiveDigest(pi, repo, key);
@@ -856,10 +887,8 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, params, signal, _update, ctx) => {
+      execute: async (_id, params, _signal, _update, ctx, repo) => {
         requireUI(ctx);
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
         const key = requireObjective(repo, params.objective);
         const loop = await loops.start(ctx, repo, key, {
           resume: !params.phase,
@@ -892,9 +921,15 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, { objective, ...reply }, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const key = requireObjective(await getRepo(ctx), objective);
+      execute: async (
+        _id,
+        { objective, ...reply },
+        _signal,
+        _update,
+        ctx,
+        repo,
+      ) => {
+        const key = requireObjective(repo, objective);
         await decisions.reply(ctx, key, reply);
         return result({ status: "recorded" }, "Check decision recorded");
       },
@@ -915,9 +950,7 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, params, signal, _update, ctx) => {
-        signal?.throwIfAborted();
-        const repo = await getRepo(ctx);
+      execute: async (_id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const loop = loops.active.get(key);
         if (!loop) {
@@ -931,7 +964,7 @@ export default function orcaExtension(
         let mode = params.mode ?? (params.after ? "after" : undefined);
         if (!mode) {
           requireUI(ctx);
-          mode = await askStopMode(ctx, loop);
+          mode = await askStopMode(ctx, loop, signal);
         }
         if (!mode)
           return result(

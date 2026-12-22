@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
   ExtensionAPI,
@@ -25,12 +26,14 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
+import { discussing, runChange } from "../../session/discuss/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
   setDefault,
   worktrees,
 } from "../../session/worktrees/api.ts";
+import { approveDocument } from "./approval.ts";
 import {
   type ConfigRow,
   configDefinition,
@@ -61,6 +64,7 @@ import {
   reattachWorktree,
   restoreArchived,
 } from "./objective-archive.ts";
+import { draftIdea, draftSpec, saveSpecDraft } from "./objective-draft.ts";
 import {
   type InterviewBrief,
   interviewBrief,
@@ -78,6 +82,7 @@ import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
 import { loadedObjective, selectObjective } from "./selection.ts";
+import type { StageRunner } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
 
 /** What the verbs need from the wiring function's locals. */
@@ -100,6 +105,8 @@ export interface OrcaCommandDeps {
    * can wait for it.
    */
   provision(repo: Repository, objective: Objective): void;
+  /** What runs the drafting agent for `ctx`'s session. */
+  agent(ctx: ExtensionContext): StageRunner;
   /**
    * Run the planning gate for objective `key`: planner, validation, plan
    * review, one revision, then the user's approval.
@@ -160,6 +167,7 @@ export function createObjCommand(
     getRepo,
     loadContext,
     provision,
+    agent,
     plan,
     loops,
     spikes,
@@ -276,10 +284,116 @@ export function createObjCommand(
     );
   };
 
+  /** Creates objective `idea` and loads it into this session. */
+  const create = async (
+    ctx: ExtensionCommandContext,
+    repo: Repository,
+    idea: string,
+    base: string | undefined,
+  ): Promise<void> => {
+    let objective: Objective;
+    try {
+      objective = await createObjectiveWorktree(pi, repo, {
+        idea,
+        base: base ?? defaultBase(worktrees.get()),
+        cwd: ctx.cwd,
+      });
+    } catch (error) {
+      ctx.ui.notify(
+        `Orca could not create the objective: ${errorMessage(error)}`,
+        "error",
+      );
+      return;
+    }
+    selectObjective(repo, objective.key);
+    provision(repo, objective);
+    announceWorktreeAdded(pi, {
+      name: `orca-${objective.slug}`,
+      branch: objective.branch,
+    });
+    await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
+    // Research is refused while discussing, so no turn is started for it.
+    const held = discussing.get() !== undefined;
+    await loadContext(
+      ctx,
+      repo,
+      held
+        ? "New objective, created from this discussion. Once discuss mode ends: call obj_research with its key, then go on discussing it in this conversation."
+        : "New objective: call obj_research with its key, then discuss it in this conversation.",
+      !held,
+      `Objective created · ${objective.branch}`,
+    );
+  };
+  /**
+   * `/obj draft`: what the conversation arrived at, as edits to the loaded
+   * objective's spec or as a new objective's idea. The user sees the draft
+   * and confirms it; nothing is written before.
+   */
+  const writeUp = async (
+    ctx: ExtensionCommandContext,
+    repo: Repository,
+  ): Promise<void> => {
+    requireUI(ctx);
+    await ctx.waitForIdle();
+    const drafting = { exec: pi, ctx, agent: agent(ctx) };
+    const key = loadedObjective(repo);
+    ctx.ui.notify(
+      key ? "Drafting spec edits…" : "Drafting an objective…",
+      "info",
+    );
+    const confirmed = (
+      title: string,
+      document: string,
+      accept: string,
+      details?: string,
+    ) =>
+      approveDocument(pi, ctx, title, document, {
+        ...(details === undefined ? {} : { details }),
+        source: "objective",
+        recordDecline: true,
+        labels: { accept, decline: "Discard", details: "Full spec" },
+      });
+    if (key === undefined) {
+      const idea = await draftIdea(drafting);
+      if (idea === undefined)
+        ctx.ui.notify("The conversation settled on nothing to build.", "info");
+      else if (await confirmed("New objective", idea, "Create objective"))
+        await create(ctx, repo, idea, undefined);
+      return;
+    }
+    const drafted = await draftSpec(drafting, repo, key);
+    if (drafted === undefined) {
+      ctx.ui.notify("The conversation settled no change to the spec.", "info");
+      return;
+    }
+    const { title } = drafted.prior;
+    if (
+      !(await confirmed(
+        `Spec edits for ${title}`,
+        drafted.summary,
+        "Save edits",
+        `${drafted.summary}\n\n${drafted.spec}`,
+      ))
+    )
+      return;
+    saveSpecDraft(repo, key, drafted);
+    objNotice(pi, `Spec updated · ${title}`, "success");
+    await loadContext(
+      ctx,
+      repo,
+      "The user ran /obj draft and saved spec edits drafted from this conversation.",
+      false,
+      "Spec updated",
+    );
+  };
+
   const open: Verb<ExtensionCommandContext> = {
     usage: "[slug]",
     description:
       "pick an objective (or name its slug) and load it into this session",
+    // Loading writes nothing; a missing worktree is added back only outside
+    // discuss mode.
+    changes: false,
     run: async (rest, ctx) => {
       if (rest.length > 1) throw new UsageError("takes at most a slug");
       const repo = await getRepo(ctx);
@@ -336,14 +450,20 @@ export function createObjCommand(
       // Restored by `/obj archive --undo` (or removed by hand): the
       // worktree comes back on its branch, provisioned as when created.
       try {
-        if (await reattachWorktree(pi, repo, objective)) {
+        const refusal = await runChange("/obj open", async () => {
+          if (!(await reattachWorktree(pi, repo, objective))) return;
           provision(repo, objective);
           announceWorktreeAdded(pi, {
             name: path.basename(objective.worktree),
             branch: objective.branch,
           });
           await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-        }
+        });
+        if (refusal !== undefined && !fs.existsSync(objective.worktree))
+          ctx.ui.notify(
+            "Its worktree is missing and discuss mode adds none: open it again after /discuss off.",
+            "warning",
+          );
       } catch (error) {
         ctx.ui.notify(
           `Orca could not add the worktree back: ${errorMessage(error)}`,
@@ -411,6 +531,7 @@ export function createObjCommand(
     usage: "",
     description:
       "report the loaded objective's state, phases and open decisions",
+    changes: false,
     run: async (_rest, ctx) => {
       const repo = await getRepo(ctx);
       const key = loadedObjective(repo);
@@ -438,6 +559,7 @@ export function createObjCommand(
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
+    guard: runChange,
     bare: {
       description:
         "the loaded objective's status; with none loaded, pick one to open",
@@ -454,6 +576,7 @@ export function createObjCommand(
         usage: "[--base <ref>] <idea>",
         description:
           "create an objective: branch feature/<slug>, worktree orca-<slug>, research and discussion",
+        changes: true,
         run: async (_rest, ctx, raw) => {
           let parsed: ReturnType<typeof parseNew>;
           try {
@@ -463,41 +586,34 @@ export function createObjCommand(
           }
           if (parsed.idea === "") throw new UsageError("needs an idea");
           const repo = await getRepo(ctx);
-          let objective: Objective;
-          try {
-            objective = await createObjectiveWorktree(pi, repo, {
-              idea: parsed.idea,
-              base: parsed.base ?? defaultBase(worktrees.get()),
-              cwd: ctx.cwd,
-            });
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not create the objective: ${errorMessage(error)}`,
-              "error",
-            );
-            return;
-          }
-          selectObjective(repo, objective.key);
-          provision(repo, objective);
-          announceWorktreeAdded(pi, {
-            name: `orca-${objective.slug}`,
-            branch: objective.branch,
-          });
-          await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
-          await loadContext(
-            ctx,
-            repo,
-            "New objective: call obj_research with its key, then discuss it in this conversation.",
-            true,
-            `Objective created · ${objective.branch}`,
-          );
+          await create(ctx, repo, parsed.idea, parsed.base);
         },
       },
+      draft: noArgs({
+        usage: "",
+        description:
+          "write up this conversation for your approval: edits to the loaded objective's spec, or with none loaded a new objective",
+        // The way out of discuss mode with an idea: it writes only what the
+        // user has seen and confirmed.
+        changes: false,
+        run: async (_rest, ctx) => {
+          const repo = await getRepo(ctx);
+          try {
+            await writeUp(ctx, repo);
+          } catch (error) {
+            ctx.ui.notify(
+              `Orca could not draft it: ${errorMessage(error)}`,
+              "error",
+            );
+          }
+        },
+      }),
       open,
       interview: {
         usage: "[section]",
         description:
           "stress-test the loaded objective's spec section by section (or one: outcome, requirements, non-goals, constraints, design, decisions, G<n>), writing each answer as it is given",
+        changes: true,
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a section");
           const repo = await getRepo(ctx);
@@ -543,6 +659,7 @@ export function createObjCommand(
         usage: "",
         description:
           "plan the loaded objective: phases, plan review and one revision, then your approval",
+        changes: true,
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -582,6 +699,7 @@ export function createObjCommand(
         usage: "[--until P<n>] [instructions]",
         description:
           "build the loaded objective's pending phases in order, one commit each; instructions first add one ad-hoc phase",
+        changes: true,
         run: async (rest, ctx) => {
           let parsed: ReturnType<typeof parseLoop>;
           try {
@@ -630,6 +748,8 @@ export function createObjCommand(
         usage: "",
         description:
           "stop the loaded objective's loop: now, or after the work in flight",
+        // Stopping a running build is always possible.
+        changes: false,
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -659,6 +779,7 @@ export function createObjCommand(
         usage: "stop <S<n>>",
         description:
           "stop a spike this session runs: it is recorded as abandoned and its scratch worktree removed",
+        changes: true,
         run: async (rest, ctx) => {
           const [action, id, ...extra] = rest;
           if (action !== "stop" || id === undefined || extra.length)
@@ -688,6 +809,7 @@ export function createObjCommand(
         usage: "[--undo [slug]]",
         description:
           "archive the loaded objective (landed: remove its worktree and branch; else set it aside), --undo restores one",
+        changes: true,
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
           if (rest[0] === "--undo") {
@@ -735,17 +857,20 @@ export function createOrcaCommand(
     help: (text, ctx, error) => {
       ctx.ui.notify(text, error === undefined ? "info" : "error");
     },
+    guard: runChange,
     verbs: {
       init: noArgs({
         usage: "",
         description:
           "set up this repository for Orca: check the layout and derive worktree provisioning",
+        changes: true,
         run: (_rest, ctx) => doctor(ctx, "init"),
       }),
       doctor: noArgs({
         usage: "",
         description:
           "diagnose worktree provisioning and checks, offer to re-derive .orca/setup and .orca/checks.json",
+        changes: true,
         run: async (_rest, ctx) => {
           await doctor(ctx, "doctor");
         },
@@ -754,6 +879,7 @@ export function createOrcaCommand(
         usage: "[<stage>|all|default [<harness>] [<model> [<thinking>]]]",
         description:
           "choose the default worktree and per-stage harness, model and thinking defaults (bare: open the menu)",
+        changes: true,
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);
           const def = configDefinition(ctx, repo);

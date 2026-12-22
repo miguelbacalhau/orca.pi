@@ -49,37 +49,37 @@ export const sections = [
 ] as const;
 export type Section = (typeof sections)[number];
 
+/** What `obj_update` writes: each field given replaces the stored one. */
+export const objectiveWrite = Type.Object(
+  {
+    title: Type.Optional(text),
+    outcome: Type.Optional(text),
+    requirements: Type.Optional(Type.Array(entryInput(requirementId))),
+    nonGoals: Type.Optional(Type.Array(text)),
+    constraints: Type.Optional(Type.Array(entryInput(constraintId))),
+    design: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            id: Type.Optional(designId),
+            title: text,
+            text,
+            evidence: Type.Optional(Type.Array(spikeId)),
+          },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
 export const objectiveParameters = Type.Object(
   {
     objective: objectiveKeySchema,
     read: Type.Optional(
       Type.Union(sections.map((section) => Type.Literal(section))),
     ),
-    write: Type.Optional(
-      Type.Object(
-        {
-          title: Type.Optional(text),
-          outcome: Type.Optional(text),
-          requirements: Type.Optional(Type.Array(entryInput(requirementId))),
-          nonGoals: Type.Optional(Type.Array(text)),
-          constraints: Type.Optional(Type.Array(entryInput(constraintId))),
-          design: Type.Optional(
-            Type.Array(
-              Type.Object(
-                {
-                  id: Type.Optional(designId),
-                  title: text,
-                  text,
-                  evidence: Type.Optional(Type.Array(spikeId)),
-                },
-                { additionalProperties: false },
-              ),
-            ),
-          ),
-        },
-        { additionalProperties: false },
-      ),
-    ),
+    write: Type.Optional(objectiveWrite),
   },
   { additionalProperties: false },
 );
@@ -117,6 +117,41 @@ export function numberEntries<T extends { id?: string }>(
   }));
 }
 
+/** What `write` makes of `prior`'s content, new entries numbered. */
+export function contentChange(
+  prior: Objective,
+  write: ObjectiveWrite,
+): Partial<ObjectiveContent> {
+  return {
+    ...(write.title !== undefined ? { title: write.title } : {}),
+    ...(write.outcome !== undefined ? { outcome: write.outcome } : {}),
+    ...(write.requirements !== undefined
+      ? {
+          requirements: numberEntries(
+            "R",
+            prior.requirementSequence,
+            write.requirements,
+          ),
+        }
+      : {}),
+    ...(write.nonGoals !== undefined ? { nonGoals: write.nonGoals } : {}),
+    ...(write.constraints !== undefined
+      ? {
+          constraints: numberEntries(
+            "C",
+            prior.constraintSequence,
+            write.constraints,
+          ),
+        }
+      : {}),
+    ...(write.design !== undefined
+      ? {
+          design: numberEntries("G", prior.designSequence, write.design),
+        }
+      : {}),
+  };
+}
+
 /**
  * Applies the discussion's write: each field given replaces the objective's,
  * lists whole. Refuses an archived objective and an empty write.
@@ -129,34 +164,7 @@ export function writeObjective(
   return withRecords(repo, key, () => {
     const prior = loadObjective(repo, key);
     if (prior.archive) throw new Error(`Objective ${key} is archived`);
-    const change: Partial<ObjectiveContent> = {
-      ...(write.title !== undefined ? { title: write.title } : {}),
-      ...(write.outcome !== undefined ? { outcome: write.outcome } : {}),
-      ...(write.requirements !== undefined
-        ? {
-            requirements: numberEntries(
-              "R",
-              prior.requirementSequence,
-              write.requirements,
-            ),
-          }
-        : {}),
-      ...(write.nonGoals !== undefined ? { nonGoals: write.nonGoals } : {}),
-      ...(write.constraints !== undefined
-        ? {
-            constraints: numberEntries(
-              "C",
-              prior.constraintSequence,
-              write.constraints,
-            ),
-          }
-        : {}),
-      ...(write.design !== undefined
-        ? {
-            design: numberEntries("G", prior.designSequence, write.design),
-          }
-        : {}),
-    };
+    const change = contentChange(prior, write);
     if (Object.keys(change).length === 0)
       throw new Error("Nothing to write: give at least one field");
     return updateObjective(repo, key, change);

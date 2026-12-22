@@ -28,7 +28,7 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in
-  the chat, and its commands (`worktrees`, `github`, `agents`). State that lives as long as a
+  the chat, and its commands (`discuss`, `worktrees`, `github`, `agents`). State that lives as long as a
   session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -43,7 +43,8 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
   `tests/session/<domain>/`, `tests/workflows/<name>/`, `tests/modes/<name>/`,
   `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
-  pi's theme schema), and `tests/index.test.ts` for the entry. Nothing under `tests/` or `demo/`
+  pi's theme schema), `tests/index.test.ts` for the entry, and `tests/discuss.test.ts` for discuss
+  mode over everything the entry registers. Nothing under `tests/` or `demo/`
   ships.
 
 ## Layers
@@ -77,7 +78,7 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
-- A **pure library module** (`picker`, `menu`, `layout`, `command`, `state`, `workflow`,
+- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `state`, `workflow`,
   `execution`, `provision`, `subagents`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
@@ -105,7 +106,9 @@ The root entry calls every wiring function explicitly, in a fixed order, and not
 first, then session modules, then workflows, then modes, then `modal` last: its `session_start`
 wiring adopts whatever editor factory is already in the slot as its delegation base, so
 anything that installs an editor must be wired before it. Within a pi event, handlers run in
-wiring order, so a session module's `session_start` has filled its read model before a workflow
+wiring order, and one that waits holds up those after it. `session/discuss` is therefore wired
+before everything, core included: the mode it restores must hold before any other handler waits
+or dispatches. In the same way a session module's `session_start` has filled its read model before a workflow
 or mode reads it. `tests/index.test.ts` pins the exact call sequence through a recording `pi`
 stub; extend it whenever a wiring line is added.
 
@@ -113,7 +116,7 @@ stub; extend it whenever a wiring line is added.
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `interview`, `plan`,
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `draft`, `open`, `interview`, `plan`,
 `loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
 the loaded objective and are named `obj_*`. Where things live:
 
@@ -142,6 +145,9 @@ the loaded objective and are named `obj_*`. Where things live:
   small change, go. `objective-interview.ts` and `interview.md` are the spec interview
   (`/obj interview`, `obj_interview`), whose message carries `interview.md` alone, refused
   at the tool while a phase is active or a loop runs, and `obj_ask` (`askFork`), which is never journaled and throws without a UI.
+- `/obj draft` (`objective-draft.ts`, `agents/objective-drafter.ts`) drafts an idea or spec
+  edits from the conversation on the default row. It writes through `create` and
+  `writeObjective`, only after the user confirmed the document it showed.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like
   `doctor` that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own
   lock taken under the records lock. Its scratch worktree is created exclusively under a
@@ -200,6 +206,19 @@ the loaded objective and are named `obj_*`. Where things live:
   is the example. Whoever changes what a read model mirrors calls its owner's refresh
   afterwards, in-process: an Orca loop never outlives the session instance that started
   it, so the closure it calls is always live.
+- `session/discuss` owns discuss mode; `core/policy` is its pure engine, which denies whatever a
+  policy does not list. The `tool_call` handler is what enforces it; narrowing the active tools
+  only hides them. A tool that changes nothing is let through beside its registration with
+  `allowInDiscussion`, which binds the rule to that tool's schema object, so a namesake is
+  refused. Every `Verb` says beside itself whether it `changes` something, and a `defineCommand`
+  whose verbs do passes `guard: runChange`; any other path that changes something without a tool
+  call runs in `runChange` itself. That is the one place that knows what is in flight: `/discuss`
+  waits for the model's turn and our changing tool calls (`trackCall`, in `objTool`) to settle and
+  is refused while a change or a worktree switch (`trackCommand`) runs, so a change never checks
+  the mode again halfway. A question a tool asks takes the call's `signal`. It must therefore last until its last write, or leave only work with
+  its own stop, as a build and an objective's provisioning have. Never refuse `/obj stop`. The mode is an entry in pi's session,
+  the last one in the file counting, so code that opens a session in place of this one without
+  copying it calls `carryDiscussion`.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the

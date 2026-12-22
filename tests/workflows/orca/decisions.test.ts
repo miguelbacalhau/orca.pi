@@ -149,4 +149,20 @@ describe("failed check decisions", () => {
       }),
     );
   });
+  it("asks nothing while the conversation may not decide, and still replays what it decided", async () => {
+    const { decisions, sendMessage, request, ctx, reply } = fixture();
+    let silent = true;
+    const held = new CheckDecisions({ sendMessage }, () => silent);
+    await expect(held.choose(request)).rejects.toThrow(/paused/);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(events(request.directory)).toEqual([]);
+    const answer = decisions.choose(request);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    const saved = reply();
+    await decisions.reply(ctx, "objective", saved);
+    await answer;
+    await expect(held.choose(request)).resolves.toEqual(saved);
+    silent = false;
+    await expect(held.choose(request)).resolves.toEqual(saved);
+  });
 });

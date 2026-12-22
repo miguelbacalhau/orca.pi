@@ -9,6 +9,7 @@ import wireAgentsMode from "./modes/agents/index.ts";
 import wireGit from "./modes/git/index.ts";
 import wireObjMode from "./modes/obj/index.ts";
 import wireAgents from "./session/agents/index.ts";
+import wireDiscuss from "./session/discuss/index.ts";
 import wireGithub from "./session/github/index.ts";
 import wireWorktrees from "./session/worktrees/index.ts";
 import wireOrca from "./workflows/orca/index.ts";
@@ -18,7 +19,8 @@ import wireOrca from "./workflows/orca/index.ts";
  * module that registers something with pi exposes a wiring function
  * (`<layer>/<name>/index.ts`, default export `(pi: ExtensionAPI) => void`),
  * and this entry calls each one explicitly, in a fixed order that follows
- * the layers: the registering core modules (`claude-provider` registers nothing
+ * the layers: `session/discuss` before everything, because the mode it restores
+ * must hold before any other handler waits or dispatches, then the registering core modules (`claude-provider` registers nothing
  * unless it is turned on), then the session modules
  * (`session/<domain>`, which own the read models everything above reads),
  * then application workflows (`workflows/<name>`), then modal-editor modes
@@ -36,6 +38,7 @@ import wireOrca from "./workflows/orca/index.ts";
  * is added here.
  */
 export default function orcaExtension(pi: ExtensionAPI): void {
+  wireDiscuss(pi);
   wireFooter(pi);
   wireHeader(pi);
   wireMentions(pi);

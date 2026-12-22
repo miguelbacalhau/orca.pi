@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
 import { doctorAgent } from "../../agents/doctor.ts";
 import { implementAgent } from "../../agents/implement.ts";
+import { objectiveDrafter } from "../../agents/objective-drafter.ts";
 import { reconcileAgent } from "../../agents/reconcile.ts";
 import { researchAgent } from "../../agents/research.ts";
 import { reviewAgent } from "../../agents/review.ts";
@@ -20,10 +21,15 @@ import { canonicalModel, type Stage } from "./contracts.ts";
 
 /**
  * A stage the stage runner spawns an agent for: a run stage, the setup
- * agent, a spike's, or the objective planner, which runs on the `spec`
- * row's model (no stage spawns a `spec` agent of its own).
+ * agent, a spike's, `/obj draft`'s, or the objective planner, which runs on
+ * the `spec` row's model (no stage spawns a `spec` agent of its own).
  */
-export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner" | "spike";
+export type AgentKind =
+  | Exclude<Stage, "spec">
+  | "doctor"
+  | "drafter"
+  | "planner"
+  | "spike";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
@@ -32,6 +38,7 @@ const agents: Record<AgentKind, AgentDefinition> = {
   review: reviewAgent,
   verify: verifyAgent,
   doctor: doctorAgent,
+  drafter: objectiveDrafter,
   planner: plannerAgent,
   spike: spikeAgent,
 };

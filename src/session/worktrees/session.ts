@@ -5,6 +5,7 @@ import {
   getAgentDir,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { carryDiscussion } from "../discuss/api.ts";
 
 /**
  * pi's session directory for a cwd: `<agentDir>/sessions/<encoded cwd>/`,
@@ -38,7 +39,8 @@ export interface PreparedSession {
  * session file once an assistant message exists, so a session that has not
  * reached that point — and an in-memory `--no-session` one — has no file to
  * fork; the switch then opens a fresh session, whose header is written here
- * because pi resolves the cwd of a session it opens from that header.
+ * because pi resolves the cwd of a session it opens from that header, with
+ * discuss mode when this session is in it.
  */
 export function prepareSession(
   current: Pick<ExtensionContext["sessionManager"], "getSessionFile">,
@@ -63,7 +65,14 @@ export function prepareSession(
   }
   // pi creates the session directory only when it first writes a file itself.
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(header)}\n`, { flag: "wx" });
+  carryDiscussion(created);
+  fs.writeFileSync(
+    file,
+    [header, ...created.getEntries()]
+      .map((entry) => `${JSON.stringify(entry)}\n`)
+      .join(""),
+    { flag: "wx" },
+  );
   return { file, forkedFrom: undefined };
 }
 

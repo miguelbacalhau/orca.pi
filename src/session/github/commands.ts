@@ -35,6 +35,7 @@ import {
   spawnOptions,
   TRANSCRIPT_HINT,
 } from "../agents/api.ts";
+import { runChange } from "../discuss/api.ts";
 import { refreshWorktrees } from "../worktrees/api.ts";
 import {
   isRefusal,
@@ -331,11 +332,13 @@ const command = defineCommand<PrInvocation>({
   help: (text, inv, error) => {
     inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
   },
+  guard: runChange,
   notes: [["#123 <verb>", "the same verbs against an explicit number"]],
   verbs: {
     show: noArgs({
       usage: "",
       description: "the active worktree's pull request",
+      changes: false,
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
@@ -359,6 +362,7 @@ const command = defineCommand<PrInvocation>({
     comments: {
       usage: "[--all]",
       description: "unresolved review threads (--all: resolved and bots too)",
+      changes: false,
       complete: (done, word) =>
         done.length === 0 ? flags(["--all"], word) : [],
       run: async (rest, inv) => {
@@ -377,6 +381,7 @@ const command = defineCommand<PrInvocation>({
     checks: noArgs({
       usage: "",
       description: "every check, with its link",
+      changes: false,
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
@@ -389,6 +394,7 @@ const command = defineCommand<PrInvocation>({
     web: noArgs({
       usage: "",
       description: "open it in the browser",
+      changes: false,
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
@@ -400,6 +406,7 @@ const command = defineCommand<PrInvocation>({
     refresh: noArgs({
       usage: "",
       description: "refetch the index and this pull request",
+      changes: false,
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;
@@ -422,6 +429,7 @@ const command = defineCommand<PrInvocation>({
     create: {
       usage: "[--ready] [--base <ref>]",
       description: "push, draft, and open one (draft unless --ready)",
+      changes: true,
       complete: (done, word) =>
         done.at(-1) === "--base"
           ? []
@@ -443,6 +451,7 @@ const command = defineCommand<PrInvocation>({
     ready: noArgs({
       usage: "",
       description: "take it out of draft",
+      changes: true,
       run: async (_rest, inv) => {
         const at = await locate(inv);
         if (at === undefined) return;

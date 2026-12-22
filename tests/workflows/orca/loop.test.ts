@@ -18,6 +18,7 @@ import {
 import {
   type ActiveLoop,
   adHocRefusal,
+  askStopMode,
   executorLock,
   failureLine,
   fixGuidance,
@@ -341,6 +342,25 @@ const run = async (s: Setup, options = {}) => {
   const loop = await s.executor.start(s.ctx, s.repo, s.key, options);
   return { loop, outcome: await loop.done };
 };
+
+describe("askStopMode", () => {
+  it("withdraws its question when the call that asked is cancelled", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    f.ctx.ui.select = (_title, _labels, options) =>
+      new Promise((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(undefined)),
+      );
+    const controller = new AbortController();
+    const asked = askStopMode(
+      f.ctx,
+      { current: () => "P1" },
+      controller.signal,
+    );
+    controller.abort();
+    await expect(asked).resolves.toBeUndefined();
+  });
+});
 
 describe("verifyFailure", () => {
   const requirements = [{ id: "R1" }, { id: "R2" }];
@@ -1620,6 +1640,37 @@ describe("LoopExecutor", () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain("a check fails again");
+    expect(calls("repair", "P1")).toHaveLength(2);
+  }, 15000);
+  it("asks the user at once, and drops a question already asked, when the conversation may no longer decide", async () => {
+    const { agent, calls } = scripted({
+      repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
+    });
+    const s = await setup(agent, { lint: "grep -q fixed a.txt" });
+    const ctx = Object.assign(s.ctx, {
+      isIdle: () => true,
+      sessionManager: { getSessionId: () => "session" },
+    });
+    const asked: string[] = [];
+    ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return labels[0];
+    });
+    const sendMessage = vi.fn();
+    const decisions = new CheckDecisions({ sendMessage });
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      decisions,
+      preflight: async () => {},
+    });
+    const active = await executor.start(ctx, s.repo, s.key, { until: "P1" });
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), {
+      timeout: 10000,
+    });
+    // Discuss mode is entered: the loop goes on.
+    decisions.cancel();
+    expect((await active.done).done).toEqual(["P1"]);
+    expect(asked).toHaveLength(1);
     expect(calls("repair", "P1")).toHaveLength(2);
   }, 15000);
   it("asks when a check is red again after its repair, though the tree changed", async () => {

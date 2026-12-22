@@ -25,6 +25,7 @@ changes and gets an independent review.
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
 /obj status | stop | archive      # inspect, stop, or retire the loaded objective
 /pr create                        # open a pull request drafted from the objective's report
+/discuss [off]                    # talk ideas through with every change refused
 ```
 
 From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives.
@@ -125,6 +126,28 @@ Outside the layout, every verb, and `/orca` and `/obj`, point at `/worktree init
 worktree's pull request; `:pr` is the alias. Only `/pr create` opens one, drafting its title and
 body with a subagent. Everything degrades to silence when `gh`, auth, or a GitHub `origin` is
 missing.
+
+### Discuss mode
+
+`/discuss` (`:discuss`) lets you talk ideas and problems through with nothing changing under
+you. `/discuss off` ends it. The footer says `◆ discussing` for as long as it is on.
+
+- The model can read and search files and, with an objective loaded, read its records and ask you
+  a closed question. Every other tool is refused, whichever extension or MCP server it comes
+  from, and hidden from the model. When the mode ends, the tools are as they were before.
+- `!` and `!!` lines are refused, and so is every command here that changes something:
+  `/commit`, and the verbs of `/worktree`, `/pr`, `/orca` and `/obj` that do. The ones that only
+  show, open or switch still work, and so does `/obj stop`. Another extension's own commands are
+  not covered, nor is a command still running when you `/reload`: it goes on.
+- Entering it stops a turn in progress and waits for its tool calls to end. While a command that
+  changes something is still running, such as `/obj plan` or `/pr create`, it does not turn on
+  and names the command. A loop already building goes on, and its questions come to you instead of
+  the conversation; running spikes go on too.
+- `/obj draft` keeps what came out of it: it drafts the idea of a new objective, or edits to the
+  loaded one's spec, and writes them only once you approve what it shows.
+- It belongs to the Pi session. `/reload`, `/resume`, `/fork` and a worktree switch keep it; a new
+  session starts without it. A session that is not saved yet cannot be forked while it is on.
+  Resuming right after `/discuss off` restores the earlier tools over a `--tools +name,-name` option.
 
 ### A git view on `g`
 
@@ -227,8 +250,8 @@ is the **objective**:
 Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
-- `/obj` creates, opens, interviews, plans, builds, inspects and archives objectives: `new`,
-  `open`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
+- `/obj` creates, drafts, opens, interviews, plans, builds, inspects and archives objectives: `new`,
+  `draft`, `open`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -255,6 +278,11 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
   - A removed design point's id is never given again.
   - When you say go and no decision is open, it plans (below), or builds when an installed
     plan still has phases to build.
+- `/obj draft` writes up the conversation so far. With an objective loaded it drafts edits to the
+  spec and shows each entry added, changed, removed or reordered; with none it drafts the idea of a new
+  objective. Nothing is written until you confirm, and edits are refused if the objective changed
+  since they were drafted. It works in [discuss mode](#discuss-mode), where a new objective's
+  research waits until the mode ends.
 - `/obj open [<slug>]` loads an objective into this session and prints its digest. Without a
   slug it opens a picker.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective by itself.
@@ -723,11 +751,11 @@ pick the change up. [`demo/README.md`](demo/README.md) lists the demo harnesses,
 Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, picker, menu,
-  layout, command, state, theme, workflow, execution, provision, and
+  layout, command, policy, state, theme, workflow, execution, provision, and
   notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, and the agents' notices.
+  read models, `/worktree`, `/commit`, `/pr`, `/discuss`, and the agents' notices.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds three modes, which own only their view.
 

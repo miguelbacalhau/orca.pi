@@ -44,12 +44,14 @@ function worktreeLike(runs: string[] = []): CommandSpec<Ctx> {
       switch: {
         usage: "<name>",
         description: "switch to a worktree",
+        changes: false,
         run: record("switch"),
         complete: (done, word) => (done.length === 0 ? nameItems(word) : []),
       },
       merge: {
         usage: "<name> [into <name>]",
         description: "merge a worktree's branch",
+        changes: false,
         run: record("merge"),
         complete: (done, word) => {
           if (done.length === 0) return nameItems(word);
@@ -64,6 +66,7 @@ function worktreeLike(runs: string[] = []): CommandSpec<Ctx> {
       plain: {
         usage: "",
         description: "a verb without completion",
+        changes: false,
         run: record("plain"),
       },
     },
@@ -86,6 +89,7 @@ function prLike(runs: string[] = []): CommandSpec<Ctx> {
       show: noArgs({
         usage: "",
         description: "the pull request",
+        changes: false,
         run: () => {
           runs.push("show");
         },
@@ -93,6 +97,7 @@ function prLike(runs: string[] = []): CommandSpec<Ctx> {
       create: {
         usage: "[--ready]",
         description: "open one",
+        changes: false,
         run: (rest) => {
           if (rest.some((word) => word !== "--ready")) {
             throw new UsageError(`unknown option "${rest[0]}"`);
@@ -103,6 +108,7 @@ function prLike(runs: string[] = []): CommandSpec<Ctx> {
       slow: {
         usage: "",
         description: "rejects asynchronously",
+        changes: false,
         run: async () => {
           await Promise.resolve();
           throw new Error("boom");
@@ -193,6 +199,7 @@ describe("defineCommand", () => {
       spec.verbs.help = {
         usage: "",
         description: "mine",
+        changes: false,
         run: () => {},
       };
       expect(() => defineCommand(spec)).toThrow(
@@ -408,5 +415,49 @@ describe("words", () => {
     expect(words("")).toEqual([]);
     expect(words("  \n ")).toEqual([]);
     expect(words(" a  b\tc ")).toEqual(["a", "b", "c"]);
+  });
+
+  it("runs a verb that changes something through guard, by its arguments when it says so, and prints why it did not run", async () => {
+    const runs: string[] = [];
+    const spec = prLike(runs);
+    const verb = (changes: Verb<Ctx>["changes"]): Verb<Ctx> => ({
+      usage: "",
+      description: "",
+      changes,
+      run: (rest) => {
+        runs.push(rest.join(" "));
+      },
+    });
+    let open = false;
+    const guard = vi.fn(async (what: string, run: () => Promise<void>) => {
+      if (!open) return `${what} refused`;
+      await run();
+      return undefined;
+    });
+    const command = defineCommand({
+      ...spec,
+      guard,
+      verbs: {
+        read: verb(false),
+        write: verb(true),
+        set: verb((rest) => rest.length > 0),
+      },
+    });
+    const c = ctx();
+    await command.handler("read a", c);
+    await command.handler("set", c);
+    expect(guard).not.toHaveBeenCalled();
+    expect(runs).toEqual(["a", ""]);
+    await command.handler("write b", c);
+    await command.handler("set b", c);
+    expect(runs).toEqual(["a", ""]);
+    expect(c.said).toEqual([
+      ["/p write refused", "/p write refused"],
+      ["/p set refused", "/p set refused"],
+    ]);
+    open = true;
+    await command.handler("write b", c);
+    expect(runs).toEqual(["a", "", "b"]);
+    expect(c.said).toHaveLength(2);
   });
 });
