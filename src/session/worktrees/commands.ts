@@ -58,6 +58,7 @@ import {
 } from "../agents/api.ts";
 import { runChange } from "../discuss/api.ts";
 import { announceWorktreeAdded, worktreeNotice } from "./notice.ts";
+import { claimRemoval } from "./removal.ts";
 import { removeSessionDir } from "./session.ts";
 import { refreshWorktrees, setDefault, worktrees } from "./store.ts";
 import { switchToWorktree } from "./switch.ts";
@@ -494,6 +495,8 @@ const command = defineCommand<WorktreeInvocation>({
               "cannot remove the active worktree without a default to switch to; set one first",
             );
           }
+          // Refused before it is left, when it would be after.
+          await claimRemoval(ctx, entry.path, async () => {});
           // Leave first; the re-dispatched command runs in the new instance,
           // where this worktree is no longer the active one.
           await ctx.waitForIdle();
@@ -509,38 +512,40 @@ const command = defineCommand<WorktreeInvocation>({
           );
           return;
         }
-        let force = false;
-        if (await isDirty(pi, entry.path)) {
-          force = await confirm(
-            ctx,
-            "Uncommitted changes",
-            `${entry.name} has uncommitted changes. Remove it and discard them?`,
-          );
-          if (!force) {
-            ctx.ui.notify(`Kept ${entry.name}`, "info");
-            return;
-          }
-        }
-        await removeWorktree(pi, snapshot.commonDir, entry.path, { force });
-        removeSessionDir(entry.path);
-        let branchNote = "";
-        if (entry.branch !== undefined) {
-          const drop = await confirm(
-            ctx,
-            "Delete branch",
-            `Also delete branch ${entry.branch}?`,
-          );
-          if (drop) {
-            try {
-              await deleteBranch(pi, snapshot.commonDir, entry.branch);
-              branchNote = ` and branch ${entry.branch}`;
-            } catch (error) {
-              branchNote = `; branch ${entry.branch} kept (${errorMessage(error)})`;
+        await claimRemoval(ctx, entry.path, async () => {
+          let force = false;
+          if (await isDirty(pi, entry.path)) {
+            force = await confirm(
+              ctx,
+              "Uncommitted changes",
+              `${entry.name} has uncommitted changes. Remove it and discard them?`,
+            );
+            if (!force) {
+              ctx.ui.notify(`Kept ${entry.name}`, "info");
+              return;
             }
           }
-        }
-        await refreshWorktrees(pi, ctx.cwd, location);
-        worktreeNotice(pi, `Removed ${entry.name}${branchNote}`, "success");
+          await removeWorktree(pi, snapshot.commonDir, entry.path, { force });
+          removeSessionDir(entry.path);
+          let branchNote = "";
+          if (entry.branch !== undefined) {
+            const drop = await confirm(
+              ctx,
+              "Delete branch",
+              `Also delete branch ${entry.branch}?`,
+            );
+            if (drop) {
+              try {
+                await deleteBranch(pi, snapshot.commonDir, entry.branch);
+                branchNote = ` and branch ${entry.branch}`;
+              } catch (error) {
+                branchNote = `; branch ${entry.branch} kept (${errorMessage(error)})`;
+              }
+            }
+          }
+          await refreshWorktrees(pi, ctx.cwd, location);
+          worktreeNotice(pi, `Removed ${entry.name}${branchNote}`, "success");
+        });
       },
     },
     merge: {

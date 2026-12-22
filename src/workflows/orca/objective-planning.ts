@@ -21,6 +21,7 @@ import {
   staleDesign,
   staleDesignLine,
 } from "./objective.ts";
+import { executorRefusal } from "./objective-owner.ts";
 import {
   type Snapshot,
   type SnapshotAgent,
@@ -205,7 +206,11 @@ export async function planObjective(
     // acceptance or a run's drain holds the lock with no phase active.
     if (lockPresent(executorLock(repo, key)))
       throw new Error(
-        "An executor (loop) is running for this objective. Plan again once it has stopped.",
+        executorRefusal(
+          repo,
+          key,
+          "An executor (loop) is running for this objective. Plan again once it has stopped.",
+        ),
       );
     return records;
   };
@@ -329,7 +334,11 @@ export async function planObjective(
       // installed under one.
       if (lockPresent(executorLock(repo, key)))
         throw new Error(
-          "An executor (loop) started during approval. Plan again once it has stopped.",
+          executorRefusal(
+            repo,
+            key,
+            "An executor (loop) started during approval. Plan again once it has stopped.",
+          ),
         );
       const current = loadRecords(repo, key);
       if (

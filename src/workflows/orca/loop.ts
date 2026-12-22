@@ -70,6 +70,7 @@ import {
   VERIFY_RULED,
   verdict,
 } from "./objective.ts";
+import { executorRefusal } from "./objective-owner.ts";
 import {
   objectiveBrief,
   objectiveSpec,
@@ -2484,7 +2485,11 @@ export class LoopExecutor {
     } catch (error) {
       if (error instanceof OwnershipUnavailable)
         throw new Error(
-          `Another executor is running ${objective.title}; one executor at a time`,
+          executorRefusal(
+            repo,
+            key,
+            `Another executor is running ${objective.title}; one executor at a time`,
+          ),
         );
       throw error;
     }

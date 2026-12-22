@@ -90,6 +90,18 @@ export async function trackCommand<T>(
 }
 
 /**
+ * Whether our tool `name` may change something, called with `input`: what
+ * discuss mode refuses, and what only an objective's owner may do.
+ */
+export function mayChange(
+  name: string,
+  input: Record<string, unknown>,
+): boolean {
+  const rule = rules.get(name);
+  return rule === undefined || rule.accepts?.(input) === false;
+}
+
+/**
  * Runs `run`, the execution of our tool `name` with `input`. One discuss mode
  * would refuse is waited for by `/discuss`: a tool that made the call may end
  * without it, and pi is idle then while the call still runs.
@@ -99,9 +111,8 @@ export function trackCall<T>(
   input: Record<string, unknown>,
   run: () => Promise<T>,
 ): Promise<T> {
-  const rule = rules.get(name);
   const call = run();
-  if (rule !== undefined && rule.accepts?.(input) !== false) return call;
+  if (!mayChange(name, input)) return call;
   changes.calls.add(call);
   const settled = () => changes.calls.delete(call);
   call.then(settled, settled);

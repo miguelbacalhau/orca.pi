@@ -114,7 +114,8 @@ beside it.
   `/worktree init <url> [<path>]` clones a URL into the layout instead. Every mutating step
   confirms first.
 - `/worktree` picks a worktree to switch to. `switch`, `default`, `add`, `remove`, and `merge`
-  do what they say. `:wt` is the modal alias.
+  do what they say. `:wt` is the modal alias. `remove` refuses the worktree of an objective
+  another session owns, or that a loop, a spike, planning or provisioning works on.
 - `/commit` commits everything pending. When no message is given, a subagent drafts it.
 - `pi --worktree <name>` starts in a worktree.
 
@@ -286,8 +287,12 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 - `/obj open [<slug>]` loads an objective into this session and prints its digest. Without a
   slug it opens a picker.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective by itself.
-  - One objective is loaded per session. Loading sets a pointer, not a claim, and `/new`,
-    `/resume`, `/fork`, `/reload`, or a switch elsewhere clears it.
+  - One objective is loaded per session. `/new`, `/resume`, `/fork`, `/reload`, or a switch
+    elsewhere unloads it.
+  - The session that has an objective loaded owns it, and keeps it while its loop or a spike
+    still runs there. A second session can load the same objective to read it: the digest, the
+    records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
+    has ended or loaded another, the next change or `/obj open` in the second session takes it.
   - Loading never authorizes planning or execution.
 - `/obj interview [<section>]` starts a walk through the spec in the main conversation, one
   section at a time, each answer written at once as a spec edit or a decision. A choice
@@ -339,9 +344,9 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
-  - It refuses while a loop or planning pass holds the objective, while another session runs
-    one of its spikes, and from inside the objective worktree. This session's spikes are
-    stopped once you confirm, and what interrupted spikes left behind is removed.
+  - It refuses while another session owns the objective, while a loop or planning pass holds it,
+    while another session runs one of its spikes, and from inside the objective worktree. This
+    session's spikes are stopped once you confirm, and what interrupted spikes left behind is removed.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
@@ -642,8 +647,10 @@ The executor holds the objective's lock and touches it every two seconds. If Pi 
 
 - Every process it started stops within 5 seconds, because each runs behind a gate that watches
   Pi's pipe.
-- About 15 seconds after Pi's last sign of life, the phase row reads `● interrupted`, and the
-  next start takes the lock over.
+- `/obj status` shows the phase as `● interrupted` at once. About 15 seconds after Pi's last sign
+  of life the `o` view does too, and the next start takes the lock over. The session's hold on its
+  objective is recovered the same way. Until then a refusal says that the previous session ended
+  and how long to wait.
 - A journal line the crash cut short is ignored. The next write moves its bytes to a
   `*.torn-<time>` file beside the journal.
 

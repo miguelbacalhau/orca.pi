@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   acquireOwnership,
   BEAT_MS,
+  holderOf,
   OwnershipUnavailable,
   probeOwnership,
 } from "../../../src/core/execution/api.ts";
@@ -65,6 +66,21 @@ describe("acquireOwnership", () => {
     acquireOwnership(dir).release();
   });
 
+  it("can be released again after a release that failed", () => {
+    const parent = temp();
+    const dir = path.join(parent, "lock");
+    const owner = acquireOwnership(dir);
+    fs.chmodSync(parent, 0o500);
+    try {
+      expect(() => owner.release()).toThrow();
+    } finally {
+      fs.chmodSync(parent, 0o700);
+    }
+    expect(probeOwnership(dir).verdict).toBe("held");
+    owner.release();
+    expect(fs.readdirSync(parent)).toEqual([]);
+  });
+
   it("beats: a held lock's mtime advances", async () => {
     const dir = path.join(temp(), "lock");
     const owner = acquireOwnership(dir);
@@ -77,6 +93,26 @@ describe("acquireOwnership", () => {
       { timeout: BEAT_MS * 2, interval: 50 },
     );
     owner.release();
+  });
+});
+
+describe("holderOf", () => {
+  it("tells a dead owner from a live one while the lock still beats", async () => {
+    const dir = path.join(temp(), "lock");
+    expect(holderOf(dir)).toBeUndefined();
+    const pid = await livePid();
+    plantLock(dir, { pid, start: startOf(pid) }, 0);
+    expect(holderOf(dir)).toEqual({
+      owner: expect.objectContaining({ pid }),
+    });
+    fs.rmSync(dir, { recursive: true });
+    plantLock(dir, { pid: await deadPid() }, 5000);
+    const left = holderOf(dir)?.recoversIn;
+    expect(left).toBeGreaterThan(9000);
+    expect(left).toBeLessThanOrEqual(10_000);
+    fs.rmSync(dir, { recursive: true });
+    plantLock(dir, { pid: await deadPid() });
+    expect(holderOf(dir)).toBeUndefined();
   });
 });
 

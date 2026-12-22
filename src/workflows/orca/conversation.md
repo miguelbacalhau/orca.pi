@@ -17,16 +17,25 @@ Every objective tool takes `objective`: the exact key of the loaded objective fr
 the context. A tool refuses any other key; refresh with `obj_context` and say what
 changed.
 
+The context's `owner` says who may change the objective. When it is another session, this
+one only reads: `obj_context` and `obj_update` with `read` work, and every tool that changes
+something refuses, naming the owner. Tell the user, and do not work around it. Once that
+session has ended or loaded another objective, the next change made here takes it over: read
+the records again first.
+
 - `obj_research {objective}`: the objective's one research pass, in an isolated
   snapshot of its base commit. Call it first after `/obj new`, even for a detailed
   idea. A second call returns the saved pass.
-- `obj_update {objective, read?, write?}`: `read` one of `digest`, `objective`,
+- `obj_update {objective, read?, write?, revisions?}`: `read` one of `digest`, `objective`,
   `decisions`, `phases`, `report`, `research`, `investigations`, `spikes`; `write` any of
   `title`, `outcome`, `requirements`, `nonGoals`, `constraints`, `design`. Each
   field written replaces the stored one, lists whole: send every requirement you keep,
   with its id, and new ones without an id (they get the next `R<n>`; constraints
   `C<n>`; design points, each a `title` and a `text`, `G<n>`). Never renumber or
-  reuse an id. A design point may carry `evidence`: the ids of the spikes it rests on.
+  reuse an id. A write that replaces a list passes `revisions`: for each such list, the
+  value returned with it by `read: objective`, `obj_context`, `obj_interview` or your last
+  write of it. Only a list that is still empty needs none. When it is refused because the
+  list changed since, read again and apply your change to what is there now. A design point may carry `evidence`: the ids of the spikes it rests on.
 - `obj_decide {objective, id?, question?, state, source?, options?, decision?, why?, evidence?}`:
   without `id` adds the next `D<n>` (question required); with `id` updates it.
   `state` is `open`, `decided` (needs `decision`) or `deferred`. `source` says where
@@ -283,10 +292,9 @@ objective where it stands; `/obj open` resumes it.
 
 ## The session
 
-One objective is loaded per session: a pointer, not a claim. `/obj open` loads one
+One objective is loaded per session, and the session that has it loaded owns it. `/obj open` loads one
 (or picks from a list) and prints its digest; `/obj status` prints it again without
 a model turn; `/obj interview [section]` starts a spec interview. Starting Pi or switching into an objective's worktree
 (`/worktree switch orca-<slug>`) loads that objective. `/new`, `/resume`, `/fork`,
-`/reload` or a switch elsewhere clears the pointer; everything it points at stays on
-disk. Loading never moves the session: the objective's worktree is reached only by
+`/reload` or a switch elsewhere unloads it; its records stay on disk. Loading never moves the session: the objective's worktree is reached only by
 explicit navigation. Do not load objectives conversationally; point to `/obj open`.

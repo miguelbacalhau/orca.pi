@@ -24,7 +24,7 @@ import {
   updateObjective,
   withRecords,
 } from "./objective-store.ts";
-import type { Repository } from "./store.ts";
+import { digest, type Repository } from "./store.ts";
 
 /**
  * The discussion's two writing tools over the loaded objective:
@@ -73,6 +73,23 @@ export const objectiveWrite = Type.Object(
   },
   { additionalProperties: false },
 );
+/** The lists a write replaces whole. */
+const lists = ["requirements", "nonGoals", "constraints", "design"] as const;
+/** Digests of lists as they were read: a write that replaces one names it. */
+export type ListRevisions = Partial<Record<(typeof lists)[number], string>>;
+/** The revision of every list of `objective`, or of those `write` replaces. */
+export function listRevisions(
+  objective: Objective,
+  write?: ObjectiveWrite,
+): ListRevisions {
+  return Object.fromEntries(
+    lists
+      .filter((list) => write === undefined || write[list] !== undefined)
+      .map((list) => [list, digest(objective[list]).slice(0, 12)]),
+  );
+}
+const revision = Type.Optional(Type.String());
+
 export const objectiveParameters = Type.Object(
   {
     objective: objectiveKeySchema,
@@ -80,6 +97,21 @@ export const objectiveParameters = Type.Object(
       Type.Union(sections.map((section) => Type.Literal(section))),
     ),
     write: Type.Optional(objectiveWrite),
+    revisions: Type.Optional(
+      Type.Object(
+        {
+          requirements: revision,
+          nonGoals: revision,
+          constraints: revision,
+          design: revision,
+        } satisfies Record<(typeof lists)[number], typeof revision>,
+        {
+          additionalProperties: false,
+          description:
+            "For each list in `write`, the revision the read you started from returned for it. Leave out one that was empty.",
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -154,12 +186,14 @@ export function contentChange(
 
 /**
  * Applies the discussion's write: each field given replaces the objective's,
- * lists whole. Refuses an archived objective and an empty write.
+ * lists whole. Refuses an archived objective, an empty write, and a list that
+ * replaces another than the one `revisions` says it was based on.
  */
 export function writeObjective(
   repo: Repository,
   key: string,
   write: ObjectiveWrite,
+  revisions: ListRevisions = {},
 ): Objective {
   return withRecords(repo, key, () => {
     const prior = loadObjective(repo, key);
@@ -167,6 +201,19 @@ export function writeObjective(
     const change = contentChange(prior, write);
     if (Object.keys(change).length === 0)
       throw new Error("Nothing to write: give at least one field");
+    const stale = Object.entries(listRevisions(prior, write)).flatMap(
+      ([name, stored]) => {
+        const list = name as keyof ListRevisions;
+        const based = revisions[list];
+        if (based === stored || (based === undefined && !prior[list].length))
+          return [];
+        return `${list} ${based === undefined ? "came without its revision" : "changed since you read it"}`;
+      },
+    );
+    if (stale.length)
+      throw new Error(
+        `Nothing was saved: ${stale.join(", ")}. Read again with obj_update {read: "objective"}, apply your change to the lists it returns, and write them with its \`revisions\``,
+      );
     return updateObjective(repo, key, change);
   });
 }

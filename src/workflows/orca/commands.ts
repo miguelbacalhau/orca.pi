@@ -70,6 +70,11 @@ import {
   interviewBrief,
   interviewMessage,
 } from "./objective-interview.ts";
+import {
+  type ObjectiveOwner,
+  ObjectiveUnavailable,
+  ownedElsewhere,
+} from "./objective-owner.ts";
 import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
 import {
   createObjectiveWorktree,
@@ -81,7 +86,7 @@ import {
 import type { SpikeRunner } from "./objective-spike.ts";
 import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
-import { loadedObjective, selectObjective } from "./selection.ts";
+import { loadedObjective } from "./selection.ts";
 import type { StageRunner } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
 
@@ -89,6 +94,13 @@ import type { Repository } from "./store.ts";
 export interface OrcaCommandDeps {
   pi: ExtensionAPI;
   getRepo(ctx: ExtensionContext): Promise<Repository>;
+  /** The leases this session holds: what changes an objective runs in `during`. */
+  owner: Pick<ObjectiveOwner, "during">;
+  /**
+   * Load objective `key`, or none, and take its lease. Returns why the
+   * objective is read-only here, when another session owns it.
+   */
+  load(repo: Repository, key: string | null): string | undefined;
   /**
    * Send the loaded objective's context message into this session, as a
    * follow-up: the conversation's instructions and the objective. A turn it
@@ -167,6 +179,8 @@ export function createObjCommand(
   const {
     pi,
     getRepo,
+    owner,
+    load,
     loadContext,
     provision,
     agent,
@@ -175,6 +189,31 @@ export function createObjCommand(
     spikes,
     loadedKey,
   } = deps;
+
+  /**
+   * Runs `act`, a command that changes the loaded objective, as its owner.
+   * Says why not when none is loaded or another session owns it. A command that
+   * waits for the model waits before this: what is loaded is decided, and
+   * claimed, only once it acts.
+   */
+  const onLoaded = async (
+    ctx: ExtensionCommandContext,
+    what: string,
+    act: (repo: Repository, key: string) => Promise<void>,
+  ): Promise<void> => {
+    const repo = await getRepo(ctx);
+    const key = loadedObjective(repo);
+    if (!key) {
+      ctx.ui.notify(NO_OBJECTIVE, "info");
+      return;
+    }
+    try {
+      await owner.during(repo, key, what, () => act(repo, key));
+    } catch (error) {
+      if (!(error instanceof ObjectiveUnavailable)) throw error;
+      ctx.ui.notify(error.message, "error");
+    }
+  };
 
   /**
    * `/obj archive` on the loaded objective: refused while an executor runs
@@ -218,7 +257,7 @@ export function createObjCommand(
       );
       return;
     }
-    if (loadedObjective(repo) === key) selectObjective(repo, null);
+    if (loadedObjective(repo) === key) load(repo, null);
     await refreshWorktrees(pi, ctx.cwd).catch(() => undefined);
     const { objective } = inspection;
     const { archive } = archived;
@@ -271,7 +310,10 @@ export function createObjCommand(
       if (!objective) return;
     }
     try {
-      await restoreArchived(pi, repo, objective.key);
+      const { key } = objective;
+      await owner.during(repo, key, "/obj archive", () =>
+        restoreArchived(pi, repo, key),
+      );
     } catch (error) {
       ctx.ui.notify(
         `Orca could not restore it: ${errorMessage(error)}`,
@@ -307,7 +349,7 @@ export function createObjCommand(
       );
       return;
     }
-    selectObjective(repo, objective.key);
+    load(repo, objective.key);
     provision(repo, objective);
     announceWorktreeAdded(pi, {
       name: `orca-${objective.slug}`,
@@ -338,11 +380,6 @@ export function createObjCommand(
     requireUI(ctx);
     await ctx.waitForIdle();
     const drafting = { exec: pi, ctx, agent: agent(ctx) };
-    const key = loadedObjective(repo);
-    ctx.ui.notify(
-      key ? "Drafting spec edits…" : "Drafting an objective…",
-      "info",
-    );
     const confirmed = (
       title: string,
       document: string,
@@ -355,7 +392,8 @@ export function createObjCommand(
         recordDecline: true,
         labels: { accept, decline: "Discard", details: "Full spec" },
       });
-    if (key === undefined) {
+    if (loadedObjective(repo) === undefined) {
+      ctx.ui.notify("Drafting an objective…", "info");
       const idea = await draftIdea(drafting);
       if (idea === undefined)
         ctx.ui.notify("The conversation settled on nothing to build.", "info");
@@ -363,30 +401,36 @@ export function createObjCommand(
         await create(ctx, repo, idea, undefined);
       return;
     }
-    const drafted = await draftSpec(drafting, repo, key);
-    if (drafted === undefined) {
-      ctx.ui.notify("The conversation settled no change to the spec.", "info");
-      return;
-    }
-    const { title } = drafted.prior;
-    if (
-      !(await confirmed(
-        `Spec edits for ${title}`,
-        drafted.summary,
-        "Save edits",
-        `${drafted.summary}\n\n${drafted.spec}`,
-      ))
-    )
-      return;
-    saveSpecDraft(repo, key, drafted);
-    objNotice(pi, `Spec updated · ${title}`, "success");
-    await loadContext(
-      ctx,
-      repo,
-      "The user ran /obj draft and saved spec edits drafted from this conversation.",
-      false,
-      "Spec updated",
-    );
+    await onLoaded(ctx, "/obj draft", async (repo, key) => {
+      ctx.ui.notify("Drafting spec edits…", "info");
+      const drafted = await draftSpec(drafting, repo, key);
+      if (drafted === undefined) {
+        ctx.ui.notify(
+          "The conversation settled no change to the spec.",
+          "info",
+        );
+        return;
+      }
+      const { title } = drafted.prior;
+      if (
+        !(await confirmed(
+          `Spec edits for ${title}`,
+          drafted.summary,
+          "Save edits",
+          `${drafted.summary}\n\n${drafted.spec}`,
+        ))
+      )
+        return;
+      saveSpecDraft(repo, key, drafted);
+      objNotice(pi, `Spec updated · ${title}`, "success");
+      await loadContext(
+        ctx,
+        repo,
+        "The user ran /obj draft and saved spec edits drafted from this conversation.",
+        false,
+        "Spec updated",
+      );
+    });
   };
 
   const open: Verb<ExtensionCommandContext> = {
@@ -442,8 +486,9 @@ export function createObjCommand(
       await ctx.waitForIdle();
       // Selecting reads it whole, before its worktree is touched: one that
       // cannot be read leaves the session on the objective it had.
+      let readOnly: string | undefined;
       try {
-        selectObjective(repo, key);
+        readOnly = load(repo, key);
       } catch (error) {
         ctx.ui.notify(errorMessage(error), "error");
         return;
@@ -453,7 +498,14 @@ export function createObjCommand(
       // worktree comes back on its branch, provisioned as when created.
       try {
         const refusal = await runChange("/obj open", async () => {
-          if (!(await reattachWorktree(pi, repo, objective))) return;
+          if (readOnly !== undefined) return;
+          const added = await owner.during(
+            repo,
+            objective.key,
+            "/obj open",
+            () => reattachWorktree(pi, repo, objective),
+          );
+          if (!added) return;
           provision(repo, objective);
           announceWorktreeAdded(pi, {
             name: path.basename(objective.worktree),
@@ -481,6 +533,7 @@ export function createObjCommand(
         `Objective loaded · ${records.objective.title}`,
       );
       ctx.ui.notify(digest, "info");
+      if (readOnly !== undefined) ctx.ui.notify(readOnly, "warning");
     },
   };
   /**
@@ -541,11 +594,13 @@ export function createObjCommand(
         // What the disk cannot say: a stop asked of, or a ruling
         // awaited by, an executor this session runs.
         const loop = loops.active.get(key);
+        const digest = await liveDigest(pi, repo, key, {
+          stopping: loop?.stopping() !== undefined,
+          waiting: loop?.waiting() ?? false,
+        });
+        const readOnly = ownedElsewhere(repo, key);
         ctx.ui.notify(
-          await liveDigest(pi, repo, key, {
-            stopping: loop?.stopping() !== undefined,
-            waiting: loop?.waiting() ?? false,
-          }),
+          readOnly === undefined ? digest : `${digest}\n${readOnly}`,
           "info",
         );
         return;
@@ -618,43 +673,35 @@ export function createObjCommand(
         changes: true,
         run: async (rest, ctx) => {
           if (rest.length > 1) throw new UsageError("takes at most a section");
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (!key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
           // Whatever is still running or queued settles first: the interview
           // starts from the spec, and the phases, as they are then.
           await ctx.waitForIdle();
-          if (loadedObjective(repo) !== key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
-          let brief: InterviewBrief;
-          try {
-            brief = interviewBrief(repo, key, rest[0]);
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca cannot interview it: ${errorMessage(error)}`,
-              "warning",
-            );
-            return;
-          }
-          // The interview is the session's own turn: its instructions and
-          // the spec as it stands, with the conversation it already has.
-          pi.sendMessage(
-            {
-              customType: "orca:context",
-              content: interviewMessage(brief),
-              display: true,
-              details: {
-                summary: `Interview · ${brief.section === "all" ? "the whole spec" : brief.section}`,
-                request: `/obj interview${rest[0] ? ` ${rest[0]}` : ""}`,
+          await onLoaded(ctx, "/obj interview", async (repo, key) => {
+            let brief: InterviewBrief;
+            try {
+              brief = interviewBrief(repo, key, rest[0]);
+            } catch (error) {
+              ctx.ui.notify(
+                `Orca cannot interview it: ${errorMessage(error)}`,
+                "warning",
+              );
+              return;
+            }
+            // The interview is the session's own turn: its instructions and
+            // the spec as it stands, with the conversation it already has.
+            pi.sendMessage(
+              {
+                customType: "orca:context",
+                content: interviewMessage(brief),
+                display: true,
+                details: {
+                  summary: `Interview · ${brief.section === "all" ? "the whole spec" : brief.section}`,
+                  request: `/obj interview${rest[0] ? ` ${rest[0]}` : ""}`,
+                },
               },
-            },
-            { triggerTurn: true, deliverAs: "followUp" },
-          );
+              { triggerTurn: true, deliverAs: "followUp" },
+            );
+          });
         },
       },
       plan: noArgs({
@@ -663,38 +710,35 @@ export function createObjCommand(
           "plan the loaded objective: phases, plan review and one revision, then your approval",
         changes: true,
         run: async (_rest, ctx) => {
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (!key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
-          requireUI(ctx);
           await ctx.waitForIdle();
-          let outcome: PlanningOutcome;
-          try {
-            outcome = await plan(ctx, repo, key);
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not plan: ${errorMessage(error)}`,
-              "error",
+          await onLoaded(ctx, "/obj plan", async (repo, key) => {
+            requireUI(ctx);
+            let outcome: PlanningOutcome;
+            try {
+              outcome = await plan(ctx, repo, key);
+            } catch (error) {
+              ctx.ui.notify(
+                `Orca could not plan: ${errorMessage(error)}`,
+                "error",
+              );
+              return;
+            }
+            const summary = planningSummary(outcome);
+            // An installed plan has its chat line already.
+            if (outcome.status !== "installed")
+              ctx.ui.notify(summary, "warning");
+            await loadContext(
+              ctx,
+              repo,
+              outcome.status === "installed"
+                ? "The user ran /obj plan and approved the plan; it is installed. Summarize it in a line or two."
+                : outcome.status === "declined"
+                  ? "The user ran /obj plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
+                  : `The user ran /obj plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
+              false,
+              summary.split("\n")[0],
             );
-            return;
-          }
-          const summary = planningSummary(outcome);
-          // An installed plan has its chat line already.
-          if (outcome.status !== "installed") ctx.ui.notify(summary, "warning");
-          await loadContext(
-            ctx,
-            repo,
-            outcome.status === "installed"
-              ? "The user ran /obj plan and approved the plan; it is installed. Summarize it in a line or two."
-              : outcome.status === "declined"
-                ? "The user ran /obj plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
-                : `The user ran /obj plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
-            false,
-            summary.split("\n")[0],
-          );
+          });
         },
       }),
       loop: {
@@ -709,41 +753,38 @@ export function createObjCommand(
           } catch (error) {
             throw new UsageError(errorMessage(error));
           }
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (!key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
-          requireUI(ctx);
           const { until, instructions } = parsed;
-          if (instructions) {
-            // The session writes the ad-hoc phase, then starts the loop.
-            await loadContext(
-              ctx,
-              repo,
-              `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_loop with it${until ? ` and until ${until}` : ""}.`,
-              "for-user",
-              "Loop · writing the ad-hoc phase",
-            );
-            return;
-          }
-          await ctx.waitForIdle();
-          try {
-            const loop = await loops.start(ctx, repo, key, {
-              resume: true,
-              ...(until ? { until } : {}),
-            });
-            ctx.ui.notify(
-              `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
-              "info",
-            );
-          } catch (error) {
-            ctx.ui.notify(
-              `Orca could not start the loop: ${errorMessage(error)}`,
-              "error",
-            );
-          }
+          // Instructions are the model's to act on, queued behind its turn.
+          if (!instructions) await ctx.waitForIdle();
+          await onLoaded(ctx, "/obj loop", async (repo, key) => {
+            requireUI(ctx);
+            if (instructions) {
+              // The session writes the ad-hoc phase, then starts the loop.
+              await loadContext(
+                ctx,
+                repo,
+                `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_loop with it${until ? ` and until ${until}` : ""}.`,
+                "for-user",
+                "Loop · writing the ad-hoc phase",
+              );
+              return;
+            }
+            try {
+              const loop = await loops.start(ctx, repo, key, {
+                resume: true,
+                ...(until ? { until } : {}),
+              });
+              ctx.ui.notify(
+                `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
+                "info",
+              );
+            } catch (error) {
+              ctx.ui.notify(
+                `Orca could not start the loop: ${errorMessage(error)}`,
+                "error",
+              );
+            }
+          });
         },
       },
       stop: noArgs({
@@ -762,7 +803,11 @@ export function createObjCommand(
           const loop = loops.active.get(key);
           if (!loop) {
             const plan = loadPlan(repo, key);
-            ctx.ui.notify(notRunning(plan), "info");
+            // A loop belongs to its owner, who alone can stop it.
+            ctx.ui.notify(
+              ownedElsewhere(repo, key) ?? notRunning(plan),
+              "info",
+            );
             return;
           }
           requireUI(ctx);
@@ -786,13 +831,9 @@ export function createObjCommand(
           const [action, id, ...extra] = rest;
           if (action !== "stop" || id === undefined || extra.length)
             throw new UsageError("takes stop and a spike's id, as in stop S1");
-          const repo = await getRepo(ctx);
-          const key = loadedObjective(repo);
-          if (!key) {
-            ctx.ui.notify(NO_OBJECTIVE, "info");
-            return;
-          }
-          await stopSpike(ctx, repo, key, id.toUpperCase());
+          await onLoaded(ctx, "/obj spike stop", (repo, key) =>
+            stopSpike(ctx, repo, key, id.toUpperCase()),
+          );
         },
         complete: (done, word) =>
           (done.length === 0
@@ -822,12 +863,9 @@ export function createObjCommand(
           }
           if (rest.length)
             throw new UsageError("takes no arguments but --undo [slug]");
-          const key = loadedObjective(repo);
-          if (key) {
-            await archiveLoaded(ctx, repo, key);
-            return;
-          }
-          ctx.ui.notify(NO_OBJECTIVE, "info");
+          await onLoaded(ctx, "/obj archive", (at, key) =>
+            archiveLoaded(ctx, at, key),
+          );
         },
         complete: (done, word) =>
           done.length === 0

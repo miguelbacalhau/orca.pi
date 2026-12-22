@@ -19,6 +19,7 @@ import {
 import {
   allowInDiscussion,
   discussing,
+  mayChange,
   trackCall,
 } from "../../session/discuss/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
@@ -27,7 +28,10 @@ import {
   fromUser,
   userBehind,
 } from "../../session/origin/api.ts";
-import { worktrees } from "../../session/worktrees/api.ts";
+import {
+  registerRemovalClaim,
+  worktrees,
+} from "../../session/worktrees/api.ts";
 import { decideDocument, registerDocuments } from "./approval.ts";
 import { createObjCommand, createOrcaCommand, requireUI } from "./commands.ts";
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
@@ -58,6 +62,11 @@ import {
   interviewMessage,
 } from "./objective-interview.ts";
 import {
+  ObjectiveOwner,
+  ObjectiveUnavailable,
+  ownerLine,
+} from "./objective-owner.ts";
+import {
   approvalSummary,
   planningSummary,
   planObjective,
@@ -68,6 +77,7 @@ import {
   type SnapshotAgent,
 } from "./objective-research.ts";
 import {
+  holdCheckout,
   objectiveAtPath,
   objectiveDigest,
   provisionObjective,
@@ -83,6 +93,7 @@ import {
 import {
   decide,
   decideParameters,
+  listRevisions,
   objectiveParameters,
   readSection,
   writeObjective,
@@ -259,6 +270,41 @@ export default function orcaExtension(
         "error",
       ),
   });
+  const owner = new ObjectiveOwner(
+    (key) =>
+      !ended &&
+      currentRepo !== undefined &&
+      loadedObjective(currentRepo) === key,
+    (key) => [
+      ...(loops.active.has(key) ? ["its loop"] : []),
+      ...[...spikes.active.values()]
+        .filter((s) => s.key === key)
+        .map((s) => `spike ${s.spike.id}`),
+    ],
+    () => {
+      const ctx = currentCtx;
+      if (!ctx) throw new Error("No session started");
+      const name = ctx.sessionManager.getSessionName();
+      return { ...(name ? { name } : {}), cwd: ctx.cwd };
+    },
+  );
+  /**
+   * Loads objective `key` (null: none) and takes its lease, then releases
+   * those of objectives this session is done with. Returns why it is read-only
+   * here, when another session owns it.
+   */
+  const load = (repo: Repository, key: string | null): string | undefined => {
+    selectObjective(repo, key);
+    try {
+      if (key !== null) owner.claim(repo, key);
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof ObjectiveUnavailable)) throw error;
+      return error.message;
+    } finally {
+      owner.settle();
+    }
+  };
   /** Each running tool call's recorder of the models its agents run on, by call id. */
   const workers = new Map<string, (model: string) => void>();
   /**
@@ -266,7 +312,8 @@ export default function orcaExtension(
    * names the models that did the work, the agents' it spawned or else the
    * session's own, streamed to the row as each agent starts. `execute` gets
    * the repository, looked up here so that no tool goes on when it was
-   * cancelled during the lookup.
+   * cancelled during the lookup. A call that may change something runs as the
+   * owner of the loaded objective, which it must name, or not at all.
    */
   const objTool = <P extends TSchema>(
     label: string,
@@ -297,7 +344,12 @@ export default function orcaExtension(
             signal?.throwIfAborted();
             const repo = await getRepo(ctx);
             signal?.throwIfAborted();
-            return tool.execute(id, params, signal, update, ctx, repo);
+            const input = params as Record<string, unknown>;
+            const run = () =>
+              tool.execute(id, params, signal, update, ctx, repo);
+            if (!mayChange(tool.name, input)) return run();
+            const key = requireObjective(repo, String(input.objective));
+            return owner.during(repo, key, tool.name, run);
           },
         );
         const session = sessionModel(ctx);
@@ -319,10 +371,19 @@ export default function orcaExtension(
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   const unregisterContext = registerPullRequestContext(
     orcaPullRequestContext(pi, async (ctx, repo, key) => {
-      await (
-        await loops.start(ctx, repo, key, { finalOnly: true, resume: true })
-      ).done;
+      await owner.during(
+        repo,
+        key,
+        "final acceptance",
+        async () =>
+          (await loops.start(ctx, repo, key, { finalOnly: true, resume: true }))
+            .done,
+      );
     }),
+  );
+  // An objective's worktree is removed as its owner, and beside no work on it.
+  const unregisterClaim = registerRemovalClaim(async (ctx, path) =>
+    holdCheckout(owner, await getRepo(ctx), path),
   );
   const getRepo = async (ctx: ExtensionContext) => {
     currentRepo = await repository(pi, ctx.cwd);
@@ -342,9 +403,11 @@ export default function orcaExtension(
       return {
         objective: {
           key,
+          owner: ownerLine(repo, key),
           state,
           digest,
           ...records,
+          revisions: listRevisions(records.objective),
           pendingChoice: decisions.pending(key),
           proposal: records.proposal ?? null,
           research: loadResearch(repo, key) ?? null,
@@ -390,6 +453,7 @@ export default function orcaExtension(
         ? {
             objective: {
               key: loaded.key,
+              owner: loaded.owner,
               state: loaded.state,
               digest: loaded.digest.slice(0, 4000),
               decisions: loaded.decisions
@@ -436,6 +500,7 @@ export default function orcaExtension(
    */
   const provisioning = new Map<string, Promise<string | undefined>>();
   const provision = (repo: Repository, objective: Objective) => {
+    const release = owner.hold(repo, objective.key, "provisioning");
     const scope = new ExecutionScope();
     researchScopes.add(scope);
     provisioning.set(
@@ -444,6 +509,7 @@ export default function orcaExtension(
         scope.close();
         await scope.drain();
         researchScopes.delete(scope);
+        release();
       }),
     );
   };
@@ -594,6 +660,8 @@ export default function orcaExtension(
   const obj = createObjCommand({
     pi,
     getRepo,
+    owner,
+    load,
     loadContext,
     provision,
     agent: (ctx) => deps.agent ?? stageRunner(ctx),
@@ -810,21 +878,36 @@ export default function orcaExtension(
       objTool("Update", {
         name: "obj_update",
         description:
-          "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point. A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
+          "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point, and pass in `revisions` what the read of the list returned for it (`read: objective`, obj_context, or the write before). A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
         parameters: objectiveParameters,
+        // Two writes of one reply never run side by side.
+        executionMode: "sequential",
         execute: async (_id, params, _signal, _update, _ctx, repo) => {
           const key = requireObjective(repo, params.objective);
-          if (params.write) writeObjective(repo, key, params.write);
+          const saved =
+            params.write &&
+            writeObjective(repo, key, params.write, params.revisions);
+          // Of the lists written only: the digest does not show the others.
+          const revisions = saved && {
+            revisions: listRevisions(saved, params.write),
+          };
           const section = params.read ?? "digest";
           if (section === "digest") {
             const { state, digest } = await objectiveDigest(pi, repo, key);
             return result(
-              { objective: key, state, digest },
+              { objective: key, state, digest, ...revisions },
               params.write ? "Objective saved" : digest.split("\n")[0],
             );
           }
+          const read = readSection(repo, key, section);
           return result(
-            { objective: key, [section]: readSection(repo, key, section) },
+            {
+              objective: key,
+              [section]: read,
+              ...(section === "objective"
+                ? { revisions: listRevisions(read as Objective) }
+                : revisions),
+            },
             params.write ? "Objective saved" : `Objective · ${section}`,
           );
         },
@@ -838,6 +921,7 @@ export default function orcaExtension(
       description:
         "Add a decision to the loaded objective (no id: the next D<n>, with its question) or update one (its id). state: open for a question raised, decided (with the decision) for one settled, deferred for one set aside. `evidence` names the spikes (S<n>) the decision rests on. Pass `objective`, the loaded objective's key.",
       parameters: decideParameters,
+      executionMode: "sequential",
       execute: async (_id, params, _signal, _update, _ctx, repo) => {
         const { objective, ...input } = params;
         const key = requireObjective(repo, objective);
@@ -852,6 +936,7 @@ export default function orcaExtension(
   pi.registerTool(
     objTool("Plan", {
       name: "obj_plan",
+      executionMode: "sequential",
       description:
         "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open. Pass `objective`, the loaded objective's key.",
       parameters: Type.Object(
@@ -878,6 +963,7 @@ export default function orcaExtension(
   pi.registerTool(
     objTool("Loop", {
       name: "obj_loop",
+      executionMode: "sequential",
       description:
         "Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the loop then builds that phase and stops, unless until names a later phase to go on to; refused while a phase is active. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
       parameters: Type.Object(
@@ -925,6 +1011,7 @@ export default function orcaExtension(
   pi.registerTool(
     objTool("Choose", {
       name: "obj_choose",
+      executionMode: "sequential",
       description:
         "Reply once to the live failed-check question. Choose a bounded repair or ask the user. Never grant a waiver.",
       parameters: Type.Object(
@@ -953,6 +1040,7 @@ export default function orcaExtension(
   pi.registerTool(
     objTool("Stop", {
       name: "obj_stop",
+      executionMode: "sequential",
       description:
         "Stop the loaded objective loop now, after the current phase, or after a named phase. Without mode the user is asked.",
       parameters: Type.Object(
@@ -1015,6 +1103,7 @@ export default function orcaExtension(
       let unavailable = false;
       const tick = () => {
         try {
+          owner.settle();
           refreshObjectives(repo, loadedObjective(repo));
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;
@@ -1032,7 +1121,8 @@ export default function orcaExtension(
       // loaded, and its context rides along with the next message.
       const key = objectiveAtPath(repo, ctx.cwd);
       if (key) {
-        selectObjective(repo, key);
+        const readOnly = load(repo, key);
+        if (readOnly !== undefined) ctx.ui.notify(readOnly, "warning");
         await loadContext(
           ctx,
           repo,
@@ -1052,12 +1142,17 @@ export default function orcaExtension(
     ended = true;
     decisions.cancel();
     if (refreshTimer) clearInterval(refreshTimer);
-    // First, so each records why it ended before its scope is cancelled.
-    const spiked = spikes.stopAll("Its session ended before it did");
-    for (const scope of researchScopes) scope.cancel();
-    await loops.stopAll();
-    await spiked;
-    await Promise.all([...researchScopes].map((scope) => scope.drain()));
+    try {
+      // First, so each records why it ended before its scope is cancelled.
+      const spiked = spikes.stopAll("Its session ended before it did");
+      for (const scope of researchScopes) scope.cancel();
+      await loops.stopAll();
+      await spiked;
+      await Promise.all([...researchScopes].map((scope) => scope.drain()));
+    } finally {
+      // What has not drained, or waits for an answer, keeps its lease.
+      owner.settle();
+    }
   };
   // A loop executes inside this session instance, so a switch, fork,
   // /new or /resume would kill it. Refuse those while one executes; /reload
@@ -1076,5 +1171,6 @@ export default function orcaExtension(
   pi.on("session_shutdown", async () => {
     await stop();
     unregisterContext();
+    unregisterClaim();
   });
 }

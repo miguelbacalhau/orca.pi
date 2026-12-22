@@ -31,7 +31,8 @@
  * installs first, after the reclaim). A live owner on this host
  * is never taken over, whatever its beat says, and nothing is killed on the
  * strength of a recorded PID. A held lock, or one an older build left without
- * `owner.json`, throws `OwnershipUnavailable`. Release only after drain succeeds;
+ * `owner.json`, throws `OwnershipUnavailable`; `holderOf(path)` says whose it is,
+ * and how soon a dead owner's can be taken. Release only after drain succeeds;
  * a failed drain retains ownership until its process exits. These locks
  * coordinate cooperative Orca callers on one host and are not OS-level
  * exclusion, a distributed lease, or a network-filesystem protocol.
@@ -64,6 +65,7 @@ export {
   syncDirectory,
 } from "./durable.ts";
 export type {
+  Holder,
   OwnerRecord,
   Ownership,
   Probe,
@@ -72,6 +74,7 @@ export type {
 export {
   acquireOwnership,
   BEAT_MS,
+  holderOf,
   lockArtifact,
   OwnershipUnavailable,
   probeOwnership,

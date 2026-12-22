@@ -15,10 +15,12 @@ import {
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   decide,
+  listRevisions,
   numberEntries,
+  type ObjectiveWrite,
   objectiveParameters,
   readSection,
-  writeObjective,
+  writeObjective as writeAt,
 } from "../../../src/workflows/orca/objective-tools.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { BASE } from "./objective-fixture.ts";
@@ -28,6 +30,9 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 const KEY = "20261106-120000-two-files";
+/** A write based on the objective as it stands. */
+const writeObjective = (repo: Repository, key: string, write: ObjectiveWrite) =>
+  writeAt(repo, key, write, listRevisions(loadObjective(repo, key)));
 const objectiveParametersCheck = (value: unknown) =>
   Check(objectiveParameters, value);
 /** One spike, started and ended with a yes. */

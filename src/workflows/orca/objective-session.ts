@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec, ExecutionScope } from "../../core/execution/api.ts";
-import { scopedExec } from "../../core/execution/api.ts";
+import { holderOf, scopedExec } from "../../core/execution/api.ts";
 import type { PickItem } from "../../core/picker/api.ts";
 import {
   provisionWarning,
@@ -12,7 +12,14 @@ import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
 import { type Objective, type ObjectiveState, verdict } from "./objective.ts";
 import {
+  executorRefusal,
+  type ObjectiveOwner,
+  ObjectiveUnavailable,
+  REMOVAL,
+} from "./objective-owner.ts";
+import {
   createObjective,
+  executorLock,
   journal,
   loadObjective,
   loadRecords,
@@ -317,6 +324,13 @@ export function findObjective(
   }
   return undefined;
 }
+const real = (p: string) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
 /**
  * The objective whose worktree holds `cwd`, if any and not archived: what
  * `session_start` loads, so switching into `orca-<slug>` lands in it.
@@ -325,19 +339,57 @@ export function objectiveAtPath(
   repo: Repository,
   cwd: string,
 ): string | undefined {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return path.resolve(p);
-    }
-  };
   const here = real(cwd);
   return readable(repo).find((o) => {
     if (o.archive) return false;
     const worktree = real(o.worktree);
     return here === worktree || here.startsWith(`${worktree}${path.sep}`);
   })?.key;
+}
+
+/**
+ * Holds, for its removal, every objective not archived that may own the
+ * worktree at `checkout`: those whose record names it, and those that do not
+ * read but whose key names its slug, which may run under another build.
+ * Returns their release; when one refuses, throws and holds none.
+ */
+export function holdCheckout(
+  owner: Pick<ObjectiveOwner, "hold">,
+  repo: Repository,
+  checkout: string,
+): () => void {
+  const releases: (() => void)[] = [];
+  const release = () => {
+    for (const each of releases.splice(0)) each();
+  };
+  const here = real(checkout);
+  const slug = /^orca-(.+)$/.exec(path.basename(here))?.[1];
+  try {
+    for (const key of objectiveKeys(repo)) {
+      const unreadable = unreadableObjective(repo, key);
+      if (unreadable) {
+        if (unreadable.archived || !slug || !namesObjective(key, slug))
+          continue;
+      } else {
+        const { archive, worktree } = loadObjective(repo, key);
+        if (archive || real(worktree) !== here) continue;
+      }
+      releases.push(owner.hold(repo, key, REMOVAL));
+      // An older build's loop holds no session lease.
+      if (holderOf(executorLock(repo, key)))
+        throw new ObjectiveUnavailable(
+          executorRefusal(
+            repo,
+            key,
+            `Objective ${key} has a loop running in another Orca build: stop it there first`,
+          ),
+        );
+    }
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return release;
 }
 
 /** The order the picker groups states in: what wants attention first. */

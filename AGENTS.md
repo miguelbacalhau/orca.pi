@@ -139,6 +139,22 @@ the loaded objective and are named `obj_*`. Where things live:
 - `withRecords` is the per-objective records lock: every write of the intent, the plan, the
   journal and the spikes takes it, and whoever reads the records to decide and then acts
   does both inside it. It is synchronous, reentrant and innermost: await nothing under it.
+- `objective-owner.ts` alone answers who may write an objective: the session that owns it, through
+  a lease in its records directory (`session`), apart from the executor and records locks. The
+  lease is the process's: each extension instance is asked whether it needs it (the objective is
+  loaded, a loop or a spike runs, an action is in flight), and it goes once none does. So an
+  action a replaced session left at a question may still write: its lease lasts until it settles.
+  Whatever changes an objective runs in `during`: `objTool` does it for every tool discuss mode
+  would refuse (`mayChange`), `onLoaded` for the commands, so a new one needs no check of its own.
+  A command that waits for idle does so before `onLoaded`, which decides the objective. Load only
+  through `load` in `index.ts`. `/worktree remove` asks through `registerRemovalClaim` and holds
+  every objective that may own the checkout, unreadable ones included (`holdCheckout`); no other
+  work on them runs beside it. A refusal over a held lock goes through
+  `ownedElsewhere` or `executorRefusal`, which tell a dead owner's lock, not stale yet, from a
+  live one's.
+- `obj_update` replaces a list only with the `revisions` its read returned (`listRevisions`), so
+  whatever returns a whole list returns them too. The tools that write the spec, the decisions
+  or the plan, and those that steer a loop, run `sequential`.
 - Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
   `conversation.md`, the instructions every context message carries; it names only tools that
   `index.ts` registers. Its Actions section is the hub: investigate, spike, interview, a
@@ -233,12 +249,14 @@ the loaded objective and are named `obj_*`. Where things live:
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
-  editor factory the substrate found in the slot, the git and obj mode hosts, and
-  `core/subagents`'s live agents. None of them holds a fact:
+  editor factory the substrate found in the slot, the git and obj mode hosts,
+  `core/subagents`'s live agents, and Orca's table of held objective leases. None of them holds
+  a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
   for an answer, and a session that ends declines them; a mode host holds the current instance's
-  `pi`, which each `session_start` replaces.
+  `pi`, which each `session_start` replaces; the lease table holds the handles of locks that are on
+  disk, and which instances need them.
 - Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
   (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, and
   when git cannot locate every checkout, as with `--separate-git-dir`), and never into a

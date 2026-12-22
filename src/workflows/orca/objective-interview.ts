@@ -8,12 +8,14 @@ import {
   type Objective,
   type Phase,
 } from "./objective.ts";
+import { executorRefusal } from "./objective-owner.ts";
 import {
   executorLock,
   loadRecords,
   readableRecords,
   withRecords,
 } from "./objective-store.ts";
+import { type ListRevisions, listRevisions } from "./objective-tools.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -49,6 +51,8 @@ export interface InterviewBrief {
     Objective,
     "outcome" | "requirements" | "nonGoals" | "constraints" | "design"
   >;
+  /** Each list's revision, for the write that replaces it. */
+  revisions: ListRevisions;
   /** The open decisions: questions already raised. */
   open: Decision[];
   /**
@@ -97,7 +101,11 @@ export function interviewBrief(
     // the spec as it stood too.
     if (probeOwnership(executorLock(repo, key)).verdict === "held")
       throw new Error(
-        "A loop is running against the spec; interview once it has stopped",
+        executorRefusal(
+          repo,
+          key,
+          "A loop is running against the spec; interview once it has stopped",
+        ),
       );
     if (!objective.outcome.trim())
       throw new Error(
@@ -125,6 +133,7 @@ export function interviewBrief(
         constraints: objective.constraints,
         design: objective.design,
       },
+      revisions: listRevisions(objective),
       open: decisions.filter((d) => d.state === "open"),
       // A ruling on a failed final acceptance says what was accepted of a
       // delivery, nothing about what the spec should say.

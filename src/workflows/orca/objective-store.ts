@@ -85,8 +85,9 @@ import {
 /**
  * Objectives on disk, under `<root>/.orca/pi/objectives/<key>/`. Every write
  * goes through here, validates the record it writes, journals what changed,
- * and re-renders the four documents. Writers are one session (or the one
- * executor it runs) at a time, by convention; nothing here locks.
+ * and re-renders the four documents. Its writers are the session that owns
+ * the objective and the executor it runs: its callers see to that
+ * (`objective-owner.ts`), nothing here does.
  */
 
 export function objectivesRoot(repo: Repository): string {

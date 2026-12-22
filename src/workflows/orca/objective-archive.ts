@@ -7,6 +7,7 @@ import {
 } from "../../core/execution/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import type { Archive, Objective } from "./objective.ts";
+import { executorRefusal } from "./objective-owner.ts";
 import { mergedIntoTrunk } from "./objective-session.ts";
 import { sweepSpikes } from "./objective-spike.ts";
 import {
@@ -112,7 +113,11 @@ export async function inspectArchive(
     );
   if (lockPresent(executorLock(repo, key)))
     throw new Error(
-      `A loop holds ${objective.title}; stop it first (/obj stop)`,
+      executorRefusal(
+        repo,
+        objective.key,
+        `A loop holds ${objective.title}; stop it first (/obj stop)`,
+      ),
     );
   if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
     throw new Error(`A planning pass for ${objective.title} is running`);
@@ -213,7 +218,11 @@ export async function archiveObjectiveWorktree(
   } catch (error) {
     if (error instanceof OwnershipUnavailable)
       throw new Error(
-        `A loop holds ${objective.title}; stop it first (/obj stop)`,
+        executorRefusal(
+          repo,
+          objective.key,
+          `A loop holds ${objective.title}; stop it first (/obj stop)`,
+        ),
       );
     throw error;
   }

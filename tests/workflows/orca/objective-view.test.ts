@@ -38,6 +38,7 @@ import {
   recordedAgents,
 } from "../../../src/workflows/orca/sessions.ts";
 import { event, type Repository } from "../../../src/workflows/orca/store.ts";
+import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { recordChild } from "../../core/subagents/fixtures/children.ts";
 import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
 
@@ -251,6 +252,12 @@ describe("objective view", () => {
     } finally {
       lock.release();
     }
+    // Its owner died a moment ago: the lock still beats, but nothing runs.
+    plantLock(executorLock(repo, key), { pid: await deadPid() }, 1000);
+    expect((await objectiveView(exec, repo, key)).executor).toMatchObject({
+      running: false,
+    });
+    fs.rmSync(executorLock(repo, key), { recursive: true });
     // Nobody holds the lock: the phase was interrupted.
     const after = await objectiveView(exec, repo, key);
     expect(after.executor).toMatchObject({ running: false });

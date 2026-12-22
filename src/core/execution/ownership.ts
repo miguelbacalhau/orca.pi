@@ -225,9 +225,31 @@ function ownedProbe(owner: OwnerRecord, mtimeMs: number): Probe {
   };
 }
 
+/** Who holds a lock, as `holderOf` sees it. */
+export interface Holder {
+  owner: OwnerRecord;
+  /** The owner is gone: in how many ms the lock is stale and can be taken. */
+  recoversIn?: number;
+}
+
+/**
+ * Who holds the lock at `directory`, for a message or a decision about its
+ * owner; undefined when nobody does: it is free or stale, or its record does
+ * not read. Unlike a probe it looks at the owner's process while the lock still
+ * beats, which can take a spawn, so no timer calls it.
+ */
+export function holderOf(directory: string): Holder | undefined {
+  const read = readOwner(directory);
+  if (!read) return undefined;
+  const { owner, mtimeMs } = read;
+  if (gone(owner) === undefined) return { owner };
+  const recoversIn = STALE_MS - (Date.now() - mtimeMs);
+  return recoversIn > 0 ? { owner, recoversIn } : undefined;
+}
+
 // ---- reclaiming ----------------------------------------------------------
 
-interface Holder {
+interface Reclaimer {
   pid: number;
   start: string | null;
   boot: string | null;
@@ -252,7 +274,7 @@ function underReclaimMutex<T>(
     fs
       .readdirSync(parent)
       .filter((name) => name.startsWith(prefix) && name.endsWith(".lock"));
-  const busy = (holder: Holder | undefined) =>
+  const busy = (holder: Reclaimer | undefined) =>
     new OwnershipUnavailable(
       directory,
       probe,
@@ -263,7 +285,7 @@ function underReclaimMutex<T>(
     .filter(Number.isInteger);
   const k = numbers.length ? Math.max(...numbers) : -1;
   if (k >= 0) {
-    let holder: Holder | undefined;
+    let holder: Reclaimer | undefined;
     try {
       holder = JSON.parse(
         fs.readFileSync(path.join(parent, `${prefix}${k}.lock`), "utf8"),
@@ -284,7 +306,7 @@ function underReclaimMutex<T>(
   }
   const mine = path.join(parent, `${prefix}${k + 1}.lock`);
   const temporary = path.join(parent, `${prefix}${randomUUID()}.tmp`);
-  const holder: Holder = {
+  const holder: Reclaimer = {
     pid: process.pid,
     start: ownStart(),
     boot: bootId(),
@@ -417,13 +439,16 @@ function owned(
     ...(reclaimed ? { reclaimed } : {}),
     release() {
       if (released) return;
-      released = true;
+      let aside: string | undefined;
       leave(file);
       // A lock that moved with its records, or is no longer ours, stays.
-      if (readOwner(directory)?.owner.token !== token) return;
-      const aside = `${directory}.${token}.released.lock`;
-      moveAway(directory, aside);
-      fs.rmSync(aside, { recursive: true, force: true });
+      if (readOwner(directory)?.owner.token === token) {
+        aside = `${directory}.${token}.released.lock`;
+        // Thrown from here, the lock is still held and can be released again.
+        moveAway(directory, aside);
+      }
+      released = true;
+      if (aside) fs.rmSync(aside, { recursive: true, force: true });
     },
   };
 }

@@ -16,6 +16,7 @@ import type { Objective } from "./objective.ts";
 import { loadObjective, withRecords } from "./objective-store.ts";
 import {
   contentChange,
+  listRevisions,
   type ObjectiveWrite,
   objectiveWrite,
   writeObjective,
@@ -144,7 +145,7 @@ export function saveSpecDraft(
       throw new Error(
         "The objective changed since the draft was made. Run /obj draft again.",
       );
-    return writeObjective(repo, key, write);
+    return writeObjective(repo, key, write, listRevisions(prior));
   });
 }
 

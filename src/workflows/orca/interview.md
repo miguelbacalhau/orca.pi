@@ -55,7 +55,8 @@ An answer is in the records or it does not exist: never carry one to the end of 
 pass.
 
 - The spec, in place, through `obj_update`: the outcome, the list or the design point
-  rewritten to say what now holds. Current truth only: no history, no "TBD". Keep
+  rewritten to say what now holds, with the data's `revisions` for that list (each write
+  returns its new one). Current truth only: no history, no "TBD". Keep
   every id; a new design point gets the next `G<n>`.
 - An open decision the answer settles: `obj_decide` with its `id`, `decided`, the
   decision and why. Never a second entry for the same question.

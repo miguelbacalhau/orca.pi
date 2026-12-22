@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
-import { probeOwnership } from "../../core/execution/api.ts";
+import { holderOf, probeOwnership } from "../../core/execution/api.ts";
 import { defineStore, readonly } from "../../core/state/api.ts";
 import { recordingsSignature } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
@@ -178,7 +178,9 @@ function currentExecutor(
   plan: InstalledPlan | undefined,
 ): ExecutorView | undefined {
   const probe = probeOwnership(executorLock(repo, key));
-  const running = probe.verdict === "held" && probe.beating;
+  const running =
+    probe.beating &&
+    holderOf(executorLock(repo, key))?.recoversIn === undefined;
   const active = plan?.phases.find(
     (p) => p.state === "active" && p.executor !== undefined,
   );
