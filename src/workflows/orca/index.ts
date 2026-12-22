@@ -549,6 +549,8 @@ export default function orcaExtension(
     plan: (ctx, repo, key) => plan(ctx, repo, key),
     loops,
     spikes,
+    loadedKey: () =>
+      currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
   for (const command of [orca, obj])
     pi.registerCommand(command.name, {
@@ -564,7 +566,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|open|interview|plan|loop|stop|status|archive] …",
+      "Objectives: :obj [new|open|interview|plan|loop|stop|spike|status|archive] …",
     verbs: { names: obj.verbs },
   });
   pi.registerTool(

@@ -13,11 +13,15 @@ import type {
 import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  acquireOwnership,
+  currentExecutionScope,
+} from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
+import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadPlan,
   loadSpikes,
@@ -199,6 +203,7 @@ describe("Orca commands and conversation tools", () => {
         "loop",
         "run",
         "stop",
+        "spike",
         "status",
         "archive",
         "prepare",
@@ -252,6 +257,7 @@ describe("Orca commands and conversation tools", () => {
         "plan",
         "loop",
         "stop",
+        "spike",
         "status",
         "archive",
         null,
@@ -260,7 +266,7 @@ describe("Orca commands and conversation tools", () => {
       for (const verb of ["bogus", "init", "doctor", "config"]) {
         await h.obj(verb);
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: new, open, interview, plan, loop, stop, status, archive, help`,
+          `Unknown verb "${verb}". Verbs: new, open, interview, plan, loop, stop, spike, status, archive, help`,
           "error",
         );
       }
@@ -292,6 +298,7 @@ describe("Orca commands and conversation tools", () => {
         "plan",
         "loop",
         "stop",
+        "spike",
         "status",
         "archive",
         "help",
@@ -428,6 +435,7 @@ describe("Orca commands and conversation tools", () => {
         "plan",
         "loop",
         "stop",
+        "spike",
         "status",
         "archive",
         "help",
@@ -705,6 +713,121 @@ describe("Orca commands and conversation tools", () => {
       "Spike S2 ended but its end could not be recorded",
     );
   }, 15000);
+  it("stops one running spike with /obj spike stop, and tells the conversation without a turn", async () => {
+    let drained: () => void = () => {};
+    let spiking = 0;
+    const agent = vi.fn<StageRunner>(async (request) => {
+      if (request.stage !== "spike") return research(request);
+      spiking++;
+      // The third answers at once, over a process that is slow to end.
+      if (spiking === 3) {
+        const gone = new Promise<void>((resolve) => {
+          drained = resolve;
+        });
+        currentExecutionScope()?.registerChild({
+          kill: () => undefined,
+          drain: () => gone,
+        });
+        return {
+          verdict: "yes",
+          answer: "It streams",
+          tried: [],
+          learned: [],
+          limits: [],
+        } as never;
+      }
+      return await new Promise<never>(() => {});
+    });
+    const h = await harness(agent as StageRunner);
+    const offered = async (typed: string) =>
+      (
+        (await h.commands
+          .get("obj")
+          ?.getArgumentCompletions?.(`spike ${typed}`)) ?? []
+      ).map((item) => item.label);
+    const last = () => vi.mocked(h.ctx.ui.notify).mock.calls.at(-1)?.[0];
+    try {
+      await h.obj("spike", "stop S1");
+      expect(last()).toContain("No objective");
+      await h.obj("new", "--base main Add retry backoff");
+      const key = loadedObjective(h.repo) as string;
+      const states = () => loadSpikes(h.repo, key).map((s) => s.state);
+      await h.obj("spike", "stop S1");
+      expect(last()).toBe("The loaded objective has no spike S1.");
+      for (const words of ["", "stop", "start S1", "stop S1 S2"]) {
+        await h.obj("spike", words);
+        expect(last()).toContain("takes stop and a spike's id");
+      }
+      await h.call("obj_spike", { objective: key, question: "Streams?" });
+      await h.call("obj_spike", { objective: key, question: "And big?" });
+      await vi.waitFor(() => expect(spiking).toBe(2));
+      h.sendMessage.mockClear();
+      expect(await offered("stop ")).toEqual(["S1", "S2"]);
+      await h.obj("spike", "stop s1");
+      expect(last()).toBe("Spike S1 stopping");
+      // The one named, and no other.
+      expect(loadSpikes(h.repo, key)).toMatchObject([
+        { id: "S1", state: "abandoned", error: "Stopped by the user" },
+        { id: "S2", state: "running" },
+      ]);
+      expect(loadSpikes(h.repo, key)[0].worktree).toBeUndefined();
+      expect(
+        fs.readdirSync(h.repo.root).filter((name) => name.includes("spike")),
+      ).toHaveLength(1);
+      expect(h.sendMessage).toHaveBeenCalledTimes(1);
+      const [message, options] = h.sendMessage.mock.calls[0];
+      expect(message.details).toMatchObject({
+        summary: "Spike S1 stopped",
+        request: expect.stringContaining("its question is still open"),
+      });
+      expect(options).toMatchObject({ triggerTurn: false });
+      expect(await offered("")).toEqual(["stop"]);
+      expect(await offered("stop ")).toEqual(["S2"]);
+      await h.obj("spike", "stop S1");
+      expect(last()).toBe(
+        "Spike S1 has ended already (abandoned: Stopped by the user).",
+      );
+      // One whose answer is in keeps it: a stop during its cleanup is refused.
+      await h.call("obj_spike", { objective: key, question: "Done?" });
+      await vi.waitFor(() => expect(spiking).toBe(3));
+      await new Promise((resolve) => setImmediate(resolve));
+      h.sendMessage.mockClear();
+      await h.obj("spike", "stop S3");
+      expect(last()).toBe("Spike S3 is ending already.");
+      expect(await offered("stop ")).toEqual(["S2"]);
+      drained();
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
+      expect(h.sendMessage.mock.calls[0][0].details.summary).toBe(
+        "Spike S3 yes",
+      );
+      expect(states()).toEqual(["abandoned", "running", "done"]);
+      // Another objective's spike is not the loaded one's to stop.
+      await h.obj("new", "--base main Another idea");
+      expect(await offered("stop ")).toEqual([]);
+      await h.obj("spike", "stop S2");
+      expect(last()).toBe("The loaded objective has no spike S2.");
+      // An end that cannot be recorded: the conversation still learns that
+      // no findings come.
+      const other = loadedObjective(h.repo) as string;
+      await h.call("obj_spike", { objective: other, question: "Lost?" });
+      await vi.waitFor(() => expect(spiking).toBe(4));
+      vi.spyOn(objectiveStore, "endSpike").mockImplementation(() => {
+        throw new Error("records busy");
+      });
+      h.sendMessage.mockClear();
+      await h.obj("spike", "stop S1");
+      expect(h.sendMessage.mock.calls[0][0].details.request).toContain(
+        "Its end could not be fully recorded",
+      );
+      vi.mocked(objectiveStore.endSpike).mockRestore();
+      // Still on record as running, and nobody here runs it.
+      await h.obj("spike", "stop S1");
+      expect(last()).toContain("Spike S1 is not running in this session");
+    } finally {
+      drained();
+      await h.stop();
+    }
+  });
   it("starts a spec interview with /obj interview and obj_interview, and asks closed questions with obj_ask", async () => {
     const h = await harness();
     const notified = () =>

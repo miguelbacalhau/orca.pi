@@ -228,7 +228,7 @@ Two commands split the work: **`/orca` is about the repository, `/obj` is about 
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
 - `/obj` creates, opens, interviews, plans, builds, inspects and archives objectives: `new`,
-  `open`, `interview`, `plan`, `loop`, `stop`, `status`, `archive`.
+  `open`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -300,6 +300,9 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     hoc phase is refused while a phase is active: resume that one first.
 - `/obj stop` offers immediate cancellation, stopping at a checkpoint or finishing the
   current phase. A stopped loop never restarts by itself.
+- `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
+  scratch worktree is removed, and the conversation is told its question is still open. Only
+  you can stop a spike; the conversation cannot.
 - `/obj status` prints the loaded objective's digest: its state, each phase's live row, open
   decisions and the executor, without a model turn.
 - `/obj archive` lands or sets aside the loaded objective and unloads it. It first asks a
@@ -467,8 +470,8 @@ the spike ends, if its objective is still loaded in that session. They are saved
   remove, and holds the archive until it is gone. What stays is `spikes/S<n>.md`: the question, a verdict (`yes`, `no`, `partial` or
   `inconclusive`), the answer, what was tried and learned, and the limits.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
-  as inconclusive when they held nothing. A spike whose session died is recorded as
-  abandoned.
+  as inconclusive when they held nothing. `/obj spike stop S1` ends one early, as abandoned.
+  A spike whose session died is recorded as abandoned.
 - A decision or a design point can name the spikes it rests on (`evidence: ["S1"]`). Evidence is
   shown in `spec.md` and `decisions.md`. It is no part of what a phase is built from, and
   changing it neither forces a replan nor a new final acceptance.

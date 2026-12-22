@@ -50,7 +50,8 @@ changed.
   needs something built or run to be observed (does this library do X here, is this
   approach fast enough, does this migration apply), and say what would count as a
   yes in the question. A spike costs a writing agent's time: ask the user before
-  starting one they did not ask for. When a decision or a design point rests on a
+  starting one they did not ask for. Only the user can stop one early, with
+  `/obj spike stop S<n>`; suggest it when its question no longer matters. When a decision or a design point rests on a
   spike, name it in that entry's `evidence`. An `inconclusive` or abandoned spike
   settles nothing.
 - `obj_interview {objective, section?}`: starts a spec interview. It returns the

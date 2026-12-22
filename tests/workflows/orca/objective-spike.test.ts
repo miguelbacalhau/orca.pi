@@ -190,6 +190,7 @@ describe("a spike", () => {
 
   it("ends every process of the agent when the timebox runs out, and only then reads its notes", async () => {
     let existed: boolean | undefined;
+    let ending: boolean | undefined;
     const agent = vi.fn<StageRunner>((request) => {
       const cwd = request.options.cwd as string;
       const write = (notes: object) =>
@@ -202,6 +203,8 @@ describe("a spike", () => {
         // The process takes a while to die, and writes on its way out.
         await new Promise((resolve) => setTimeout(resolve, 40));
         existed = fs.existsSync(cwd);
+        // Only its notes are left to read: no stop would change its end.
+        ending = [...s.spikes.active.values()][0]?.ending();
         write({
           verdict: "partial",
           answer: "Streams, untested past 1 MB",
@@ -222,6 +225,8 @@ describe("a spike", () => {
     // The notes the dying process wrote last are the ones recorded, and
     // the worktree was still there while it died.
     expect(existed).toBe(true);
+    expect(ending).toBe(true);
+    expect(s.ended[0].outcome).toEqual({ stopped: false });
     expect(spike).toMatchObject({
       state: "done",
       verdict: "partial",
@@ -302,16 +307,34 @@ describe("a spike", () => {
     ]);
     expect(s.scratch()).toEqual([]);
     expect(s.spikes.active.size).toBe(0);
+    // A stop that lands right behind the answer, before the spike took it.
+    let answer: (value: unknown) => void = () => {};
+    hang.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve as never;
+        }),
+    );
+    const late = await s.spikes.start(s.run, s.key, { question: "Late?" });
+    await vi.waitFor(() => expect(hang).toHaveBeenCalledTimes(3));
+    expect(late.ending()).toBe(false);
+    answer(findings);
+    late.stop("Stopped by the user");
+    expect(late.ending()).toBe(true);
+    expect(await late.done).toMatchObject({
+      state: "abandoned",
+      error: "Stopped by the user",
+    });
     // Stopped while its worktree was still being added: the add finishes,
     // so git is left no half-made, locked registration.
     const early = await s.spikes.start(s.run, s.key, { question: "Three?" });
     await s.spikes.stopAll("Its session ended before it did");
     expect(await early.done).toMatchObject({
-      id: "S3",
+      id: "S4",
       state: "abandoned",
       error: "Its session ended before it did",
     });
-    expect(hang).toHaveBeenCalledTimes(2);
+    expect(hang).toHaveBeenCalledTimes(3);
     expect(s.scratch()).toEqual([]);
     expect(s.registered()).not.toContain("spike");
     expect(s.run.scopes.size).toBe(0);
@@ -421,6 +444,33 @@ describe("a spike", () => {
     expect(swept).toMatchObject({ state: "done", verdict: "yes" });
     expect(swept.worktree).toBeUndefined();
     expect(swept.undrained).toBeUndefined();
+  });
+
+  it("keeps the worktree of a stopped spike whose processes would not end, marked undrained", async () => {
+    const agent = vi.fn<StageRunner>(() => {
+      currentExecutionScope()?.registerChild({
+        kill: () => {},
+        drain: () => Promise.reject(new Error("pid 7 would not die")),
+      });
+      return new Promise<never>(() => {});
+    });
+    const s = await setup(agent as StageRunner);
+    const active = await s.spikes.start(s.run, s.key, { question: "One?" });
+    await vi.waitFor(() => expect(agent).toHaveBeenCalled());
+    active.stop("Stopped by the user");
+    const spike = await active.done;
+    expect(spike).toMatchObject({
+      state: "abandoned",
+      error: "Stopped by the user",
+      undrained: "pid 7 would not die",
+    });
+    expect(s.ended[0].outcome).toEqual({
+      stopped: true,
+      problem: "pid 7 would not die",
+      undrained: true,
+    });
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(fs.existsSync(spike.worktree as string)).toBe(true);
   });
 
   it("keeps the worktree named in the record while git still registers it, for a later sweep", async () => {

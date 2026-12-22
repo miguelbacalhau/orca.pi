@@ -50,7 +50,7 @@ import {
   parseLoop,
 } from "./loop.ts";
 import { objNotice } from "./notice.ts";
-import type { Objective } from "./objective.ts";
+import { type Objective, spikeLine } from "./objective.ts";
 import {
   type Archived,
   type ArchiveInspection,
@@ -76,7 +76,7 @@ import {
   parseNew,
 } from "./objective-session.ts";
 import type { SpikeRunner } from "./objective-spike.ts";
-import { loadObjective, loadPlan } from "./objective-store.ts";
+import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest } from "./objective-view.ts";
 import { loadedObjective, selectObjective } from "./selection.ts";
 import type { Repository } from "./store.ts";
@@ -113,7 +113,9 @@ export interface OrcaCommandDeps {
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
-  spikes: Pick<SpikeRunner, "stop">;
+  spikes: Pick<SpikeRunner, "active" | "stop">;
+  /** The loaded objective's key, for completion, which has no context. */
+  loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
   doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
   /**
@@ -154,7 +156,16 @@ function configRows(target: ConfigTarget): Array<{
 export function createObjCommand(
   deps: Omit<OrcaCommandDeps, "doctor" | "rowChoices">,
 ): DefinedCommand<ExtensionCommandContext> {
-  const { pi, getRepo, loadContext, provision, plan, loops, spikes } = deps;
+  const {
+    pi,
+    getRepo,
+    loadContext,
+    provision,
+    plan,
+    loops,
+    spikes,
+    loadedKey,
+  } = deps;
 
   /**
    * `/obj archive` on the loaded objective: refused while an executor runs
@@ -350,6 +361,52 @@ export function createObjCommand(
       );
       ctx.ui.notify(digest, "info");
     },
+  };
+  /**
+   * `/obj spike stop <S<n>>`: ends one spike this session runs, through the
+   * runner's own stop, so it is recorded as abandoned and its worktree goes
+   * as any ended spike's does. The conversation, which waits for its
+   * findings, learns there are none.
+   */
+  const stopSpike = async (
+    ctx: ExtensionCommandContext,
+    repo: Repository,
+    key: string,
+    id: string,
+  ): Promise<void> => {
+    const running = spikes.active.get(`${key}/${id}`);
+    if (!running) {
+      const spike = loadSpikes(repo, key).find((s) => s.id === id);
+      ctx.ui.notify(
+        spike === undefined
+          ? `The loaded objective has no spike ${id}.`
+          : spike.state === "running"
+            ? `Spike ${id} is not running in this session: the one that runs it can stop it, and if that session is gone the next spike or an archive settles it.`
+            : `Spike ${id} has ended already (${spikeLine(spike)}).`,
+        "info",
+      );
+      return;
+    }
+    if (running.ending()) {
+      ctx.ui.notify(`Spike ${id} is ending already.`, "info");
+      return;
+    }
+    running.stop("Stopped by the user");
+    ctx.ui.notify(`Spike ${id} stopping`, "info");
+    // The runner tells the user of an end that could not be recorded; the
+    // conversation still has to know that no findings come.
+    const recorded = await running.done.then(
+      () => true,
+      () => false,
+    );
+    if (loadedObjective(repo) !== key) return;
+    await loadContext(
+      ctx,
+      repo,
+      `The user stopped spike ${id} before it had an answer: its question is still open.${recorded ? "" : " Its end could not be fully recorded; the next spike or an archive settles it."} Do not start it again unless they ask.`,
+      false,
+      `Spike ${id} stopped`,
+    );
   };
   const status = noArgs<ExtensionCommandContext>({
     usage: "",
@@ -599,6 +656,34 @@ export function createObjCommand(
           );
         },
       }),
+      spike: {
+        usage: "stop <S<n>>",
+        description:
+          "stop a spike this session runs: it is recorded as abandoned and its scratch worktree removed",
+        run: async (rest, ctx) => {
+          const [action, id, ...extra] = rest;
+          if (action !== "stop" || id === undefined || extra.length)
+            throw new UsageError("takes stop and a spike's id, as in stop S1");
+          const repo = await getRepo(ctx);
+          const key = loadedObjective(repo);
+          if (!key) {
+            ctx.ui.notify(NO_OBJECTIVE, "info");
+            return;
+          }
+          await stopSpike(ctx, repo, key, id.toUpperCase());
+        },
+        complete: (done, word) =>
+          (done.length === 0
+            ? ["stop"]
+            : done.length === 1 && done[0] === "stop"
+              ? [...spikes.active.values()]
+                  .filter((s) => s.key === loadedKey() && !s.ending())
+                  .map((s) => s.spike.id)
+              : []
+          )
+            .filter((candidate) => candidate.startsWith(word))
+            .map((candidate) => ({ value: candidate, label: candidate })),
+      },
       status,
       archive: {
         usage: "[--undo [slug]]",

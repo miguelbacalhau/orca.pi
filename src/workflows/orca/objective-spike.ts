@@ -76,6 +76,11 @@ export interface ActiveSpike {
   row: StageChoice;
   /** The record as it ended. Rejects when the end could not be recorded. */
   done: Promise<Spike>;
+  /**
+   * What ends it is decided (its answer, its timebox, a failure or a stop)
+   * and only its cleanup and its record are left: a stop changes nothing now.
+   */
+  ending(): boolean;
   /** Ends it now, `abandoned` for `reason`. */
   stop(reason: string): void;
 }
@@ -386,6 +391,14 @@ export interface SpikeRunnerOptions {
   retry?: number;
 }
 
+/** What a running spike and whoever stops it share. */
+interface SpikeProgress {
+  /** Why it was stopped, once it was. */
+  stopped?: string;
+  /** What ends it is decided. */
+  ending: boolean;
+}
+
 /** How often recording a spike's end is tried before it is given up. */
 const RECORD_ATTEMPTS = 3;
 
@@ -453,7 +466,7 @@ export class SpikeRunner {
     const cwd = made as string;
     const scope = new ExecutionScope();
     run.scopes.add(scope);
-    let stopped: string | undefined;
+    const progress: SpikeProgress = { ending: false };
     const name = `${key}/${spike.id}`;
     const done = (async () => {
       try {
@@ -464,7 +477,7 @@ export class SpikeRunner {
           cwd,
           row,
           scope,
-          () => stopped,
+          progress,
         );
         const ended = await this.record(
           repo,
@@ -479,7 +492,7 @@ export class SpikeRunner {
         );
         try {
           this.options.onEnd?.(ctx, repo, key, ended, {
-            stopped: stopped !== undefined,
+            stopped: progress.stopped !== undefined,
             ...(problem === undefined ? {} : { problem }),
             ...(undrained ? { undrained } : {}),
           });
@@ -507,8 +520,10 @@ export class SpikeRunner {
       spike,
       row,
       done,
+      ending: () => progress.ending,
       stop: (reason) => {
-        stopped ??= reason;
+        progress.stopped ??= reason;
+        progress.ending = true;
         scope.cancel();
       },
     };
@@ -550,7 +565,7 @@ export class SpikeRunner {
     cwd: string,
     row: StageChoice,
     scope: ExecutionScope,
-    stopped: () => string | undefined,
+    progress: SpikeProgress,
   ): Promise<{ end: SpikeEnd; problem?: string; undrained?: boolean }> {
     const { repo } = run;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -635,7 +650,10 @@ export class SpikeRunner {
           }),
         ),
       ]);
-      if (first === "cancelled") throw new Error("The spike was cancelled");
+      // A stop that came first wins, even over an answer just in.
+      if (first === "cancelled" || progress.stopped !== undefined)
+        throw new Error("The spike was cancelled");
+      progress.ending = true;
       if (first !== "timebox")
         end = {
           state: "done",
@@ -661,7 +679,11 @@ export class SpikeRunner {
         };
       }
     } catch (error) {
-      end = { state: "abandoned", error: stopped() ?? errorMessage(error) };
+      progress.ending = true;
+      end = {
+        state: "abandoned",
+        error: progress.stopped ?? errorMessage(error),
+      };
     } finally {
       clearTimeout(timer);
     }

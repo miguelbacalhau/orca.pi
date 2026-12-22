@@ -114,7 +114,7 @@ stub; extend it whenever a wiring line is added.
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
 (`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `interview`, `plan`,
-`loop`, `stop`, `status`, `archive`); no verb belongs to both. The conversation tools work on
+`loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
 the loaded objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
@@ -147,7 +147,8 @@ the loaded objective and are named `obj_*`. Where things live:
   random name with its identity recorded; cleanup removes that directory and no other and
   prunes no other registration. `sweepSpikes` settles what a dead session left, before each
   new spike and in an archive, which refuses while another session runs one (this session's
-  are stopped first). An undrained scratch worktree is never removed automatically.
+  are stopped first). Only the user stops one early (`/obj spike stop`); no tool does. An
+  undrained scratch worktree is never removed automatically.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review
