@@ -269,6 +269,21 @@ describe("/orca config across harnesses", () => {
   const said = (notify: ReturnType<typeof vi.fn>) =>
     String(notify.mock.calls.at(-1)?.[0]);
 
+  it("saves a pi pin in a session on the Claude Code provider, whose other rows run on claude", async () => {
+    const r = repo();
+    const { context } = ctx(r.worktree);
+    Object.assign(context, {
+      model: { provider: "claude-code", id: "claude-opus-5-6" },
+    });
+    await command(r).handler("config review fake/model", context);
+    const { models } = resolveModels(context, r);
+    expect(models.review).toMatchObject({ harness: "pi", model: "fake/model" });
+    expect(models.implement).toMatchObject({
+      harness: "claude",
+      model: "claude-opus-5-6",
+    });
+  });
+
   it("sets a row's harness with its model, judged by that harness", async () => {
     const r = repo();
     const { context, notify } = ctx(r.worktree);

@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CLAUDE_PROVIDER } from "../../core/claude-provider/api.ts";
 import type { Exec } from "../../core/execution/api.ts";
 import { storedSettings } from "../../core/menu/api.ts";
 import {
@@ -41,7 +42,7 @@ export const INHERIT = "inherit";
 export const SESSION = "session";
 /**
  * The default row's model on a harness other than pi: the harness's own
- * default model. Only pi can run on the interactive session's model.
+ * default model. Only a row on pi takes the interactive session's model.
  */
 export const HARNESS_DEFAULT = "default";
 
@@ -93,6 +94,8 @@ function sessionModels(harness: Harness): boolean {
 /**
  * The models a row on `harness` may pin: the session registry's available
  * models as exact `provider/id` for pi, the adapter's own list otherwise.
+ * The Claude Code provider's are left out: a pi child loads no extension,
+ * so it has no such provider, and the `claude` harness offers the same.
  */
 export function harnessModels(
   ctx: ExtensionContext,
@@ -104,6 +107,7 @@ export function harnessModels(
     ...new Set(
       ctx.modelRegistry
         .getAvailable()
+        .filter((model) => model.provider !== CLAUDE_PROVIDER)
         .map((model) => `${model.provider}/${model.id}`),
     ),
   ];
@@ -177,7 +181,13 @@ export interface RowChoice {
 }
 
 export interface ResolvedRow {
+  /** What the row runs on. */
   choice: RowChoice;
+  /**
+   * What its cells say, which is what other rows inherit and what an edit
+   * of it is judged by. It differs from `choice` only as `onClaude` says.
+   */
+  configured: RowChoice;
   /** The row's keys whose stored value is not offered and so was ignored. */
   fallbacks: string[];
 }
@@ -189,11 +199,25 @@ function ownModel(ctx: ExtensionContext, harness: Harness): string | null {
   return harnessAdapter(harness).defaultModel ?? null;
 }
 
+const CLAUDE_MODELS = `${CLAUDE_PROVIDER}/`;
+
+/**
+ * A pi row that took the model of a session on the Claude Code provider
+ * runs on the `claude` harness with that same model: a pi child could not
+ * reach it. No row can pin such a model on pi, so only that one gets here.
+ */
+function onClaude(choice: RowChoice): RowChoice {
+  const { harness, model } = choice;
+  return sessionModels(harness) && model?.startsWith(CLAUDE_MODELS)
+    ? { ...choice, harness: "claude", model: model.slice(CLAUDE_MODELS.length) }
+    : choice;
+}
+
 /**
  * Resolves `row` from the raw `stored` settings. Without `parent` it is the
  * default row: an unset harness is pi, and an unset model or thinking level
  * is the session's (on a harness other than pi, the model is the harness's
- * own default). With `parent`, the default row's choice, it is a row that
+ * own default). With `parent`, the default row as configured, it is one that
  * inherits: each unset cell takes the parent's value, except that a model
  * is inherited only on the parent's harness, since another harness does not
  * offer it; there the row runs on its harness's own default.
@@ -265,7 +289,8 @@ export function resolveRow(
         ? unpinnedThinking
         : null;
 
-  return { choice: { harness, model, thinking }, fallbacks };
+  const configured = { harness, model, thinking };
+  return { choice: onClaude(configured), configured, fallbacks };
 }
 
 /**

@@ -38,7 +38,6 @@ import {
   defaultKeys,
   renderModels,
   resolveModels,
-  rowHarness,
   stageKeys,
   toolRows,
 } from "./config.ts";
@@ -798,7 +797,7 @@ export function createOrcaCommand(
             const refusals: string[] = [];
             for (const { name, keys } of configRows(target)) {
               const inherits = name !== "default";
-              const on = harness ?? rowHarness(current, name);
+              const on = harness ?? current.harnesses[name];
               if (harness !== undefined) changes.push([keys.harness, harness]);
               if (typed !== undefined) {
                 const offered = modelChoices(ctx, on, inherits);

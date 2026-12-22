@@ -252,6 +252,9 @@ the loaded objective and are named `obj_*`. Where things live:
   temporary directory. Never put a proxy between `claude` and its API. Processes start through
   `core/subagents`' `prepareClaude`, `spawnClaude` and process host, and `session_shutdown`
   waits until all are gone.
+  A pi child loads no extension and so lacks this provider: `resolveRow` runs a row that
+  takes such a session's model on the `claude` harness instead, and keeps what the row says in
+  `configured`, which is what rows inherit and edits are judged by.
 - Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
   directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
   there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,

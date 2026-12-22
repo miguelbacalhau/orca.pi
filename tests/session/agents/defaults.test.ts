@@ -47,6 +47,8 @@ function ctx(
         { provider: "fake", id: "model" },
         { provider: "fake", id: "other" },
         { provider: "azure", id: "gpt-5" },
+        // Never a pi row's to pin: a pi child has no such provider.
+        { provider: "claude-code", id: "claude-opus-5-6" },
       ],
     },
   } as unknown as ExtensionContext;
@@ -109,11 +111,11 @@ describe("resolveRow", () => {
   it("resolves settings without harness keys to pi on the default row, and to the default row elsewhere", () => {
     const stored = { "default.model": "fake/other", "review.thinking": "high" };
     const defaults = resolveRow(ctx(), stored, "default");
-    expect(defaults).toEqual({
+    expect(defaults).toMatchObject({
       choice: { harness: "pi", model: "fake/other", thinking: "medium" },
       fallbacks: [],
     });
-    expect(resolveRow(ctx(), stored, "review", defaults.choice)).toEqual({
+    expect(resolveRow(ctx(), stored, "review", defaults.choice)).toMatchObject({
       choice: { harness: "pi", model: "fake/other", thinking: "high" },
       fallbacks: [],
     });
@@ -134,7 +136,7 @@ describe("resolveRow", () => {
       "review.thinking": "low",
     };
     const defaults = resolveRow(ctx(), stored, "default").choice;
-    expect(resolveRow(ctx(), stored, "review", defaults)).toEqual({
+    expect(resolveRow(ctx(), stored, "review", defaults)).toMatchObject({
       choice: { harness: "scripted", model: "large", thinking: "low" },
       fallbacks: [],
     });
@@ -200,15 +202,15 @@ describe("resolveRow", () => {
       "spec.model": "small",
     };
     const defaults = resolveRow(ctx(), stored, "default");
-    expect(defaults).toEqual({
+    expect(defaults).toMatchObject({
       choice: { harness: "scripted", model: "small", thinking: null },
       fallbacks: ["default.model", "default.thinking"],
     });
-    expect(resolveRow(ctx(), stored, "review", defaults.choice)).toEqual({
+    expect(resolveRow(ctx(), stored, "review", defaults.choice)).toMatchObject({
       choice: { harness: "scripted", model: "small", thinking: null },
       fallbacks: ["review.harness", "review.model"],
     });
-    expect(resolveRow(ctx(), stored, "spec", defaults.choice)).toEqual({
+    expect(resolveRow(ctx(), stored, "spec", defaults.choice)).toMatchObject({
       choice: { harness: "pi", model: "fake/model", thinking: null },
       fallbacks: ["spec.model"],
     });
@@ -239,6 +241,50 @@ describe("resolveRow", () => {
       harness: "pi",
       model: null,
       thinking: "low",
+    });
+  });
+
+  describe("in a session on the Claude Code provider", () => {
+    const claude = () =>
+      ctx({ model: { provider: "claude-code", id: "claude-opus-5-6" } });
+    const onClaude = { harness: "claude", model: "claude-opus-5-6" };
+
+    it("runs each row that takes the session's model on the claude harness, with that model", () => {
+      const stored = { "review.harness": "pi", "spec.thinking": "high" };
+      const defaults = resolveRow(claude(), stored, "default");
+      expect(defaults).toMatchObject({
+        choice: { ...onClaude, thinking: "medium" },
+        configured: { harness: "pi" },
+      });
+      const row = (name: string, parent = defaults.configured) =>
+        resolveRow(claude(), stored, name, parent).choice;
+      expect(row("implement")).toEqual({ ...onClaude, thinking: "medium" });
+      expect(row("spec")).toEqual({ ...onClaude, thinking: "high" });
+      // On pi by name, under a default row that is not.
+      expect(
+        row("review", { harness: SCRIPTED, model: "large", thinking: "low" }),
+      ).toEqual({ ...onClaude, thinking: "low" });
+    });
+
+    it("leaves a pinned row as it is, one that inherits its harness included", () => {
+      const stored = {
+        "review.model": "fake/other",
+        "verify.harness": "scripted",
+        "verify.model": "large",
+      };
+      const { configured } = resolveRow(claude(), stored, "default");
+      expect(resolveRow(claude(), stored, "review", configured)).toMatchObject({
+        choice: { harness: "pi", model: "fake/other" },
+        fallbacks: [],
+      });
+      expect(
+        resolveRow(claude(), stored, "verify", configured).choice,
+      ).toMatchObject({ harness: "scripted", model: "large" });
+      const pinned = { "default.model": "fake/other" };
+      expect(resolveRow(claude(), pinned, "default").choice).toMatchObject({
+        harness: "pi",
+        model: "fake/other",
+      });
     });
   });
 });

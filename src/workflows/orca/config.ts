@@ -259,6 +259,8 @@ export interface ResolvedModels {
   models: StageChoices;
   /** One choice per tool row, kept apart so it never leaks into a run contract. */
   tools: Record<ToolRow, StageChoice>;
+  /** The harness each row is configured on, which decides what it may pin. */
+  harnesses: Record<ConfigRow, Harness>;
   /** Keys whose stored value is not offered and so fell back. */
   fallbacks: string[];
 }
@@ -285,8 +287,12 @@ export function resolveModels(
   });
   const defaults = resolveRow(ctx, stored, DEFAULT_ROW);
   const fallbacks = [...defaults.fallbacks];
+  const on: Partial<Record<ConfigRow, Harness>> = {
+    [DEFAULT_ROW]: defaults.configured.harness,
+  };
   const row = (stage: Stage | ToolRow): StageChoice => {
-    const resolved = resolveRow(ctx, stored, stage, defaults.choice);
+    const resolved = resolveRow(ctx, stored, stage, defaults.configured);
+    on[stage] = resolved.configured.harness;
     fallbacks.push(...resolved.fallbacks);
     return resolved.choice;
   };
@@ -296,21 +302,17 @@ export function resolveModels(
   const tools = Object.fromEntries(
     toolRows.map((tool): [ToolRow, StageChoice] => [tool, row(tool)]),
   ) as Record<ToolRow, StageChoice>;
-  return { defaults: defaults.choice, models, tools, fallbacks };
+  return {
+    defaults: defaults.choice,
+    models,
+    tools,
+    harnesses: on as Record<ConfigRow, Harness>,
+    fallbacks,
+  };
 }
 
 /** A row `/orca config` can name: the default row, a stage or a tool. */
 export type ConfigRow = Stage | ToolRow | typeof DEFAULT_ROW;
-
-/** The harness `row` resolved to. */
-export function rowHarness(resolved: ResolvedModels, row: ConfigRow): Harness {
-  if (row === DEFAULT_ROW) return resolved.defaults.harness;
-  return (
-    (toolRows as readonly string[]).includes(row)
-      ? resolved.tools[row as ToolRow]
-      : resolved.models[row as Stage]
-  ).harness;
-}
 
 /**
  * The model and thinking values every one of `rows` accepts, each row
@@ -337,7 +339,7 @@ export function rowChoices(
     );
   const per = rows.map((row) => {
     const on =
-      harness ?? (resolved ? rowHarness(resolved, row) : DEFAULT_HARNESS);
+      harness ?? (resolved ? resolved.harnesses[row] : DEFAULT_HARNESS);
     const inherits = row !== DEFAULT_ROW;
     return {
       models: modelChoices(ctx, on, inherits).options,

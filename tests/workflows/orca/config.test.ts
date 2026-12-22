@@ -14,6 +14,7 @@ import {
   defaultWorktreeKey,
   renderModels,
   resolveModels,
+  rowChoices,
   thinkingLevels,
 } from "../../../src/workflows/orca/config.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
@@ -231,6 +232,22 @@ describe("resolveModels", () => {
       model: "fake/model",
       thinking: "high",
     });
+  });
+
+  it("keeps offering a row pi's models when only the session's own puts it on claude", () => {
+    const r = repo();
+    const a = {
+      ...ctx(r.worktree),
+      model: { provider: "claude-code", id: "claude-opus-5-6" },
+    } as ExtensionContext;
+    const resolved = resolveModels(a, r);
+    expect(resolved.models.review).toMatchObject({
+      harness: "claude",
+      model: "claude-opus-5-6",
+    });
+    expect(resolved.harnesses.review).toBe("pi");
+    expect(rowChoices(a, r, ["review"]).models).toContain("fake/other");
+    expect(renderModels(resolved)).toContain("claude · claude-opus-5-6");
   });
 
   it("gives spikes a row of their own, on any harness, outside the run contract", () => {
