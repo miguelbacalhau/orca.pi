@@ -50,7 +50,7 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
 | **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
-| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code. See [Harnesses](#harnesses). |
+| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code, and Pi's own session too. See [Harnesses](#harnesses) and [Claude Code as the session's model](#claude-code-as-the-sessions-model). |
 
 ## Install
 
@@ -337,8 +337,10 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
     with `/orca config <row>|all|default [<harness>] [<model> [<thinking>]]`, which checks
     every row it would write before saving any and prints the resulting table.
   - The default row is pi on the session's model and thinking level until you set it. Every
-    other row inherits the default row cell by cell. Only pi can run on the session's model:
-    a row on another harness that pins no model runs on that harness's own default.
+    other row inherits the default row cell by cell. Only a pi row takes the session's model:
+    a row on another harness that pins no model runs on that harness's own default. When the
+    session itself is [on Claude Code](#claude-code-as-the-sessions-model), a pi row that
+    takes its model runs on the `claude` harness with that same model.
 
   The rows:
 
@@ -364,7 +366,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 ### Harnesses
 
 A row runs on pi or on Claude Code. Pi stays the interactive session either way; the harness
-only decides what runs a stage's subagent.
+only decides what runs a stage's subagent. Which model answers in the session itself is
+[another matter](#claude-code-as-the-sessions-model).
 
 A `claude` row needs two things, and Orca checks them before an attempt starts and names the
 one that is missing:
@@ -394,13 +397,34 @@ What a Claude Code stage sees:
 
 Thinking `off` disables thinking, `minimal` and `low` run at low effort, and the other levels
 map by name. `off` was run once against each offered model (Opus 5.5, Sonnet 5.5, Haiku 5.5
-and Fable 5.2 on Claude Code 2.1.347, Opus 5.6 and Sonnet 5.6 on 2.1.355): each accepted it, answered, and returned no thinking.
-What a model does without showing it cannot be seen from outside. The implementer's fix turns
-continue its one Claude Code session.
+and Fable 5.2 on Claude Code 2.1.347, Opus 5.6 and Sonnet 5.6 on 2.1.355): each accepted it,
+answered, and returned no thinking. What a model does without showing it cannot be seen from
+outside. The implementer's fix turns continue its one Claude Code session.
 
 A stage whose `CLAUDE.md`, `AGENTS.md` or `.mcp.json` is not a regular file inside its
 worktree, such as a link that leads out of it, is not read: the instructions fail the launch,
 and the servers are left out with a notice.
+
+### Claude Code as the session's model
+
+Experimental, and off unless Pi starts with `ORCA_CLAUDE_PROVIDER=1`:
+
+```sh
+ORCA_CLAUDE_PROVIDER=1 pi --provider claude-code --model claude-opus-5-6
+```
+
+`/model` then offers Claude Code's models under the provider `claude-code`, and you can switch
+to and from them in the middle of a session. Pi stays in charge: it keeps the conversation,
+runs every tool, compacts and forks, while your own signed-in `claude` only answers. It needs
+the same two things as a `claude` row, and loads none of your Claude Code settings, tools,
+memory or MCP servers: its instructions are the ones Pi and Orca give any model. Orca reads no sign-in data and puts nothing between `claude` and
+Anthropic. Pi shows no cost for it: what you pay depends on how your `claude` is signed in and
+on its usage settings.
+
+One `claude` process holds the conversation and ends with the session. After a fork, a
+compaction, a restart, or a change of model, thinking level or tools, the conversation is
+handed to a new one, which sends it again once. Stopping an answer usually does not. That
+handover relies on the format of Claude Code's own transcripts, which a new version may change.
 
 ### Objective states
 

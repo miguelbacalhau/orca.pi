@@ -3,6 +3,7 @@ import * as path from "node:path";
 import {
   type AssistantMessage,
   isContextOverflow,
+  isRetryableAssistantError,
   type Message,
   type Model,
   normalizeContext,
@@ -11,7 +12,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toolAlias } from "../../../src/core/claude-provider/history.ts";
-import { createClaudeStream } from "../../../src/core/claude-provider/stream.ts";
+import {
+  createClaudeStream,
+  resetTime,
+} from "../../../src/core/claude-provider/stream.ts";
 import type { HostSystem } from "../../../src/core/subagents/api.ts";
 import {
   claudeOnPath,
@@ -696,6 +700,74 @@ describe("a failure", () => {
     const message = await stream.result();
     expect(message.usage).toMatchObject({ input: 7, output: 9, cacheRead: 8 });
     expect(isContextOverflow(message)).toBe(true);
+  });
+
+  const spent = (resetsAt?: number) => ({
+    type: "rate_limit_event",
+    rate_limit_info: { status: "rejected", resetsAt },
+  });
+  const refused = { type: "assistant", error: "rate_limit" };
+  it.each<[string, unknown[], string, string, boolean]>([
+    [
+      "a failed sign-in, by whose login it is",
+      [{ type: "assistant", error: "authentication_failed" }],
+      "Not logged in · Please run /login",
+      "Claude Code could not sign in: Not logged in · Please run /login. Its login is in `claude` itself, run in a terminal, not in Pi's /login",
+      false,
+    ],
+    [
+      "a used-up allowance, by when it resets",
+      [spent(1_790_000_000), refused],
+      "Ask your admin for credits",
+      `Claude usage quota exceeded; it resets ${resetTime(1_790_000_000)}. Claude Code said: Ask your admin for credits`,
+      false,
+    ],
+    [
+      "one in words Pi would otherwise try again on",
+      [spent(), refused],
+      "API Error: 429 rate limit",
+      "Claude usage quota exceeded. Claude Code said: API Error: 429 rate limit",
+      false,
+    ],
+    [
+      "a passing refusal in its own words, which Pi tries again",
+      [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: { status: "allowed_warning", resetsAt: 1 },
+        },
+        refused,
+      ],
+      "API Error: 429 rate limit",
+      "API Error: 429 rate limit",
+      true,
+    ],
+  ])("names %s", async (_name, said, own, expected, retried) => {
+    const s = setup();
+    const stream = s.ask([user("one")]);
+    const claude = await s.session(1);
+    for (const message of said) claude.say(message);
+    claude.say(result({ is_error: true, result: own }));
+    const message = await stream.result();
+    expect(message.errorMessage).toBe(expected);
+    expect(isRetryableAssistantError(message)).toBe(retried);
+  });
+
+  it("reads a reset time as seconds", () => {
+    expect(resetTime(1_790_000_000)).toMatch(/Sep/);
+  });
+
+  it("does not blame a rebuilt Claude Code for what the one before it said", async () => {
+    const s = setup();
+    const first = s.ask([user("go")]);
+    const claude = await s.session(1);
+    claude.tools([{ id: "a", name: "nonsense" }], false);
+    const called = await first.result();
+    const second = s.ask([user("go"), called, toolResult("a", "none")]);
+    claude.say(spent());
+    claude.say(result({ is_error: true, result: "limit" }));
+    (await s.session(2)).say(result({ is_error: true, result: "other" }));
+    expect((await second.result()).errorMessage).toBe("other");
   });
 
   it("refuses a Claude Code with any tool but Pi's", async () => {

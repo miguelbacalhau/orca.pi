@@ -299,8 +299,16 @@ function readArguments(
   }
 }
 
+/** What Claude Code said of a failure before the turn's `result`. */
+interface Trouble {
+  /** The SDK's own name for it. */
+  kind: string;
+  /** Set when the user's allowance is used up: when it resets, in seconds. */
+  limit: { resetsAt: unknown } | undefined;
+}
+
 /** What a failed turn's `result` message says went wrong. */
-function failure(result: Json): string {
+function reported(result: Json): string {
   const errors = Array.isArray(result.errors)
     ? result.errors.filter((e) => typeof e === "string").join("; ")
     : "";
@@ -310,6 +318,34 @@ function failure(result: Json): string {
     `Claude Code ended the turn with ${text(result.subtype) || "no reason"}`
   );
 }
+
+/**
+ * Why a turn failed: Claude Code's own words, and what they leave out for a
+ * user of Pi. They point at Claude Code's `/login`, and Pi has another; and
+ * Pi tries again on some of them, which does not help when the user's
+ * allowance is used up.
+ */
+function explain(result: Json, { kind, limit }: Trouble): string {
+  const own = reported(result);
+  if (kind === "authentication_failed")
+    return `Claude Code could not sign in: ${own}. Its login is in \`claude\` itself, run in a terminal, not in Pi's /login`;
+  if (limit === undefined) return own;
+  const { resetsAt } = limit;
+  const when =
+    typeof resetsAt === "number" ? `; it resets ${resetTime(resetsAt)}` : "";
+  // "quota exceeded" is what keeps Pi from trying again, whatever follows.
+  return `Claude usage quota exceeded${when}. Claude Code said: ${own}`;
+}
+
+/** `seconds` since the epoch as the user's own day and time. */
+export const resetTime = (seconds: number): string =>
+  new Date(seconds * 1000).toLocaleString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 export function createClaudeStream(
   session: () => MainSession,
@@ -460,6 +496,7 @@ export function createClaudeStream(
       out,
       new Map(tools.map((t) => [TOOL_PREFIX + toolAlias(t.name), t.name])),
     );
+    let trouble: Trouble = { kind: "", limit: undefined };
     /** Goes on from Pi's history on another process. */
     const restart = (): void => {
       if (closed) {
@@ -468,6 +505,7 @@ export function createClaudeStream(
       }
       live.listen(undefined);
       live = rebuild();
+      trouble = { kind: "", limit: undefined };
       delivered = true;
       live.listen(listener);
     };
@@ -480,12 +518,17 @@ export function createClaudeStream(
       }
       if (said.type === "result") {
         if (said.is_error === true || events.stop === "")
-          finish("error", failure(said));
+          finish("error", explain(said, trouble));
         else if (events.stop === "model_context_window_exceeded")
           // Pi compacts on this one and asks again.
           finish("error", "context_length_exceeded");
         else finish("stop");
         return;
+      }
+      if (said.type === "assistant") trouble.kind = text(said.error);
+      if (said.type === "rate_limit_event") {
+        const { status, resetsAt } = record(said.rate_limit_info);
+        trouble.limit = status === "rejected" ? { resetsAt } : undefined;
       }
       if (said.type !== "stream_event" || said.parent_tool_use_id) return;
       const event = record(said.event);
