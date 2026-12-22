@@ -8,7 +8,7 @@ import {
   type EditorFactory,
   modalEditorFactory,
 } from "./editor.ts";
-import { createPickMode } from "./pick.ts";
+import { createPickMode, endQuestions } from "./pick.ts";
 import {
   commandByName,
   modalRegistry,
@@ -222,8 +222,9 @@ export default function modalExtension(pi: ExtensionAPI): void {
     disposeEditor?.();
     disposeEditor = installEditor(ctx);
   });
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", (_event, ctx) => {
     disposeEditor?.();
     disposeEditor = undefined;
+    endQuestions(ctx);
   });
 }

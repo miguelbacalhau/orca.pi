@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   Key,
@@ -5,6 +6,15 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import {
+  QUESTION_STATUS,
+  QUESTION_VERSION,
+  type Question,
+  type QuestionDocument,
+  type QuestionKind,
+  type QuestionRecord,
+  type WithdrawalReason,
+} from "../questions/api.ts";
 import { ONE_DARK } from "../theme/api.ts";
 import { modeByName } from "./registry.ts";
 import type { ModeDefinition } from "./types.ts";
@@ -28,14 +38,28 @@ export interface PickRequest {
   initial?: number;
   /** Aborting it resolves the pick as cancelled. */
   signal?: AbortSignal;
+  /** What is asked, for a client over RPC; a plain `pick` otherwise. */
+  kind?: QuestionKind;
+  /** The key of the objective it is about. */
+  objective?: string;
+  /**
+   * The document to decide on. Only a client over RPC gets it from here: in
+   * the terminal it is in the chat.
+   */
+  document?: QuestionDocument;
+  /** Withdraws it once this settles: what it is about is over. */
+  until?: Promise<unknown>;
+  /** Called when it resolves without the user: on abort, or the session's end. */
+  onWithdraw?(): void;
 }
 
 /** A pick waiting in the queue, and the way to resolve it. */
 interface Pending {
-  request: PickRequest;
+  request: Pick<PickRequest, "title" | "message" | "choices" | "signal">;
   selected: number;
   guardUntil?: number;
-  settle(choice: string | undefined): void;
+  /** With a `reason` it is withdrawn, not answered. */
+  settle(choice: string | undefined, reason?: WithdrawalReason): void;
 }
 
 /**
@@ -52,6 +76,8 @@ export interface PickHost {
 interface PickState {
   queue: Pending[];
   host: PickHost | undefined;
+  /** The UIs of sessions that ended: each session has its own object. */
+  ended?: WeakSet<object>;
 }
 
 /**
@@ -76,6 +102,7 @@ function current(): Pending | undefined {
   return state().queue[0];
 }
 
+/** Whether a question waits for the user: a pick, or any question over RPC. */
 export function pickPending(): boolean {
   return current() !== undefined;
 }
@@ -96,7 +123,186 @@ export function detachPickHost(host: PickHost, decline = false): void {
   if (picks.host !== host) return;
   picks.host = undefined;
   if (!decline) return;
-  for (const pending of [...picks.queue]) pending.settle(undefined);
+  withdrawAll();
+}
+
+function withdrawAll(): void {
+  for (const pending of [...state().queue])
+    pending.settle(undefined, "session-ended");
+}
+
+/** Withdraws the questions asked under one of `signals`, as its abort would. */
+export function withdrawQuestions(signals: ReadonlySet<AbortSignal>): void {
+  for (const pending of [...state().queue])
+    if (pending.request.signal && signals.has(pending.request.signal))
+      pending.settle(undefined, "aborted");
+}
+
+/**
+ * Ends the questions of `ctx`'s session, which is shutting down: those that
+ * wait are withdrawn, and what still runs of it can ask no more. Its context
+ * works until every extension has shut down, so work that goes on meanwhile
+ * would otherwise ask in the session that takes its place.
+ */
+export function endQuestions(ctx: ExtensionContext): void {
+  const picks = state();
+  picks.ended ??= new WeakSet();
+  if (ctx.hasUI) picks.ended.add(ctx.ui);
+  withdrawAll();
+}
+
+/** The contexts a question of which was withdrawn. */
+const cut = new WeakSet<ExtensionContext>();
+
+/**
+ * Whether `ctx`'s session has ended, and with it every question asked in it:
+ * for a caller that writes something before it asks.
+ */
+export function questionsEnded(ctx: ExtensionContext): boolean {
+  let ended: boolean;
+  try {
+    ended = state().ended?.has(ctx.ui) ?? false;
+  } catch {
+    // Pi refuses the context of a session that was replaced.
+    ended = true;
+  }
+  if (ended) cut.add(ctx);
+  return ended;
+}
+
+/**
+ * Runs `run`, a slash command in `ctx`. One whose question went with its
+ * session has nothing left to do or to say: it ends, without an error, where
+ * it next turns to the UI. Pi itself refuses a context only once every
+ * extension has shut down.
+ */
+export async function runCommand<C extends ExtensionContext>(
+  ctx: C,
+  run: (ctx: C) => Promise<void>,
+): Promise<void> {
+  const own: C = Object.create(ctx, {
+    ui: {
+      get() {
+        if (cut.has(own) && state().ended?.has(ctx.ui))
+          throw new Error("The session that ran this command has ended");
+        return ctx.ui;
+      },
+    },
+  });
+  try {
+    await run(own);
+  } catch (error) {
+    if (!cut.has(own) || !questionsEnded(ctx)) throw error;
+  }
+}
+
+/** Hears once that a question is withdrawn: its signal's abort, or `until`. */
+function onWithdrawal(
+  { signal, until }: Pick<PickRequest, "signal" | "until">,
+  withdraw: (reason: WithdrawalReason) => void,
+): () => void {
+  const abort = () =>
+    withdraw(signal?.reason?.name === "TimeoutError" ? "timeout" : "aborted");
+  const over = () => withdraw("aborted");
+  signal?.addEventListener("abort", abort, { once: true });
+  until?.then(over, over);
+  return () => signal?.removeEventListener("abort", abort);
+}
+
+/**
+ * Asks over RPC: `ask` makes Pi's own request, and what that cannot say goes
+ * beside it (`core/questions`). The question waits in the queue as a pick
+ * does, which no editor draws in RPC mode. Pi's request is closed before the
+ * client hears that the question was withdrawn, so a late answer finds none.
+ */
+function askOverRpc(
+  ctx: ExtensionContext,
+  question: Omit<Question, "id">,
+  request: Pick<PickRequest, "signal" | "until" | "onWithdraw">,
+  ask: (options: { signal: AbortSignal }) => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const { signal } = request;
+  if (signal?.aborted) return Promise.resolve(undefined);
+  // Kept: the context is stale by the time a replaced session's work ends.
+  const { ui } = ctx;
+  const { queue } = state();
+  const id = randomUUID();
+  const closing = new AbortController();
+  const say = (record: QuestionRecord | undefined) =>
+    ui.setStatus(QUESTION_STATUS, record && JSON.stringify(record));
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      const index = queue.indexOf(pending);
+      if (index === -1) return false;
+      queue.splice(index, 1);
+      unlisten();
+      return true;
+    };
+    const pending: Pending = {
+      request: { title: question.title, choices: [], signal },
+      selected: 0,
+      settle(answer, reason) {
+        if (!leave()) return;
+        if (reason !== undefined) {
+          closing.abort();
+          say({ v: QUESTION_VERSION, type: "withdrawn", id, reason });
+          say(undefined);
+          cut.add(ctx);
+          request.onWithdraw?.();
+        }
+        resolve(answer);
+      },
+    };
+    const unlisten = onWithdrawal(request, (reason) =>
+      pending.settle(undefined, reason),
+    );
+    queue.push(pending);
+    // These three leave in one go: nothing may come between them.
+    say({ v: QUESTION_VERSION, type: "asked", id, ...question });
+    const answered = (async () => ask({ signal: closing.signal }))();
+    say(undefined);
+    answered.then(
+      (answer) => pending.settle(answer),
+      (error) => {
+        if (leave()) reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * A pick over RPC. A client that reads only Pi's request gets the message or
+ * the document under the title, and first the choice the terminal starts on,
+ * since that is where selectors start.
+ */
+async function pickOverRpc(
+  ctx: ExtensionContext,
+  request: PickRequest,
+): Promise<string | undefined> {
+  const { kind = "pick", objective, title, message, document } = request;
+  const labels = request.choices.map((choice) => choice.label);
+  const first = labels[request.initial ?? 0] ?? labels[0];
+  const under = document ? `\n\n${document.text}` : message && `\n${message}`;
+  const answer = await askOverRpc(
+    ctx,
+    {
+      kind,
+      objective,
+      title,
+      message,
+      document,
+      choices: request.choices,
+      default: first,
+    },
+    request,
+    (options) =>
+      ctx.ui.select(
+        `${title}${under ?? ""}`,
+        [first, ...labels.filter((label) => label !== first)],
+        options,
+      ),
+  );
+  return answer !== undefined && labels.includes(answer) ? answer : undefined;
 }
 
 /** Whether a modal editor is there to answer a pick in the input. */
@@ -110,7 +316,8 @@ export function pickAvailable(): boolean {
  * input under the question, and the mode it left comes back once the pick resolves. Resolves
  * to the chosen label, or undefined on Esc, on abort, or when the session
  * ends first. Picks asked while one is open wait their turn. Without a modal
- * editor, pi's own selector asks instead.
+ * editor, pi's own selector asks instead. Over RPC the client is asked, and
+ * may be asked several at once.
  */
 export function pick(
   ctx: ExtensionContext,
@@ -118,16 +325,29 @@ export function pick(
 ): Promise<string | undefined> {
   if (request.signal?.aborted || request.choices.length === 0)
     return Promise.resolve(undefined);
+  if (questionsEnded(ctx)) {
+    request.onWithdraw?.();
+    return Promise.resolve(undefined);
+  }
   const picks = state();
   const host = pickAvailable() ? picks.host : undefined;
-  if (host === undefined)
-    return ctx.ui.select(
-      request.message ? `${request.title}\n${request.message}` : request.title,
-      request.choices.map((choice) => choice.label),
-      request.signal ? { signal: request.signal } : undefined,
-    );
+  if (host === undefined && ctx.mode === "rpc")
+    return pickOverRpc(ctx, request);
+  if (host === undefined) {
+    const closing = new AbortController();
+    const signal = request.until ? closing.signal : request.signal;
+    const unlisten = onWithdrawal(request, () => closing.abort());
+    return ctx.ui
+      .select(
+        request.message
+          ? `${request.title}\n${request.message}`
+          : request.title,
+        request.choices.map((choice) => choice.label),
+        signal ? { signal } : undefined,
+      )
+      .finally(unlisten);
+  }
   return new Promise((resolve) => {
-    const abort = () => pending.settle(undefined);
     const pending: Pending = {
       request,
       guardUntil: host.hasFocus?.() ? Date.now() + 350 : 0,
@@ -135,35 +355,64 @@ export function pick(
         0,
         Math.min(request.initial ?? 0, request.choices.length - 1),
       ),
-      settle(choice) {
+      settle(choice, reason) {
         const index = picks.queue.indexOf(pending);
         if (index === -1) return;
         picks.queue.splice(index, 1);
-        request.signal?.removeEventListener("abort", abort);
+        unlisten();
         if (picks.queue.length === 0) picks.host?.close();
         else {
           if (index === 0 && picks.host?.hasFocus?.())
             picks.queue[0].guardUntil = Date.now() + 350;
           picks.host?.requestRender();
         }
+        if (reason !== undefined) {
+          cut.add(ctx);
+          request.onWithdraw?.();
+        }
         resolve(choice);
       },
     };
-    request.signal?.addEventListener("abort", abort, { once: true });
+    const unlisten = onWithdrawal(request, (reason) =>
+      pending.settle(undefined, reason),
+    );
     picks.queue.push(pending);
     if (picks.queue.length === 1) host.open();
     else host.requestRender();
   });
 }
 
+const YES_NO: PickChoice[] = [{ label: "Yes" }, { label: "No" }];
+
 /** A yes-or-no pick; true only for an explicit yes. */
 export async function confirm(
   ctx: ExtensionContext,
   title: string,
   message?: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; objective?: string } = {},
 ): Promise<boolean> {
-  if (!pickAvailable())
+  if (questionsEnded(ctx)) return false;
+  const available = pickAvailable();
+  if (!available && ctx.mode === "rpc")
+    return (
+      (await askOverRpc(
+        ctx,
+        {
+          kind: "confirm",
+          objective: options.objective,
+          title,
+          message,
+          choices: YES_NO,
+          default: "Yes",
+        },
+        options,
+        async (o) =>
+          (await ctx.ui.confirm(title, message ?? "", o)) === true
+            ? "Yes"
+            : undefined,
+      )) === "Yes"
+    );
+  if (!available)
     return options.signal
       ? ctx.ui.confirm(title, message ?? "", { signal: options.signal })
       : ctx.ui.confirm(title, message ?? "");
@@ -171,10 +420,30 @@ export async function confirm(
     (await pick(ctx, {
       title,
       message,
-      choices: [{ label: "Yes" }, { label: "No" }],
+      choices: YES_NO,
       signal: options.signal,
     })) === "Yes"
   );
+}
+
+/** Asks for a line of text, in pi's own input; undefined when it is dismissed. */
+export async function input(
+  ctx: ExtensionContext,
+  title: string,
+  placeholder?: string,
+  options: { signal?: AbortSignal; objective?: string } = {},
+): Promise<string | undefined> {
+  if (questionsEnded(ctx)) return undefined;
+  const { signal, objective } = options;
+  if (ctx.mode !== "rpc")
+    return ctx.ui.input(title, placeholder, signal ? { signal } : {});
+  const answer = await askOverRpc(
+    ctx,
+    { kind: "input", objective, title, placeholder },
+    options,
+    (o) => ctx.ui.input(title, placeholder, o),
+  );
+  return typeof answer === "string" ? answer : undefined;
 }
 
 /**

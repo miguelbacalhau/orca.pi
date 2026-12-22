@@ -28,7 +28,11 @@ import { registerMode } from "../../../src/core/modal/api.ts";
 // loads it: keys then reach the mode exactly as they do in pi.
 import wireModal from "../../../src/core/modal/index.ts";
 import { createAgentsMode } from "../../../src/modes/agents/mode.ts";
-import { FakeSource, liveAgent, transcriptOf } from "./fixture.ts";
+import {
+  FakeSource,
+  liveAgent,
+  transcriptOf,
+} from "../../session/agents/fixture.ts";
 
 const ESC = "\x1b";
 const TAB = "\t";

@@ -81,6 +81,7 @@ export function orcaPullRequestContext(
           delivery: {
             tip,
             verdict: state,
+            objective: key,
             ...(canVerify ? { verify: () => verify(ctx, repo, key) } : {}),
           },
         };

@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { elapsed, watchFailures } from "../../../src/session/agents/notice.ts";
-import { FakeSource, liveAgent } from "../../modes/agents/fixture.ts";
+import { FakeSource, liveAgent } from "./fixture.ts";
 
 function watched(...seed: ReturnType<typeof liveAgent>[]) {
   const source = new FakeSource();

@@ -15,7 +15,7 @@ import {
 import { openMenu, setSettings } from "../../core/menu/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import { pick } from "../../core/picker/api.ts";
+import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
   type Harness,
   harnesses,
@@ -159,6 +159,7 @@ export function requireUI(ctx: ExtensionContext): void {
 
 /** The first word of `/orca config <target> …`: one stage or tool row, every one of them, or the default rows. */
 const configTargets = [...stages, ...toolRows, "all", "default"] as const;
+const CONFIG_USAGE = "<stage>|all|default [<harness>] [<model> [<thinking>]]";
 type ConfigTarget = (typeof configTargets)[number];
 function isConfigTarget(word: string): word is ConfigTarget {
   return (configTargets as readonly string[]).includes(word);
@@ -244,7 +245,10 @@ export function createObjCommand(
     }
     requireUI(ctx);
     const question = archiveQuestion(inspection);
-    if (!(await confirm(ctx, question.title, question.body))) return;
+    if (
+      !(await confirm(ctx, question.title, question.body, { objective: key }))
+    )
+      return;
     await ctx.waitForIdle();
     let archived: Archived;
     try {
@@ -297,6 +301,13 @@ export function createObjCommand(
         ctx.ui.notify("No archived objectives.", "info");
         return;
       }
+      if (
+        withoutTerminal(
+          ctx,
+          `Name the one to restore: /obj archive --undo <slug>, one of ${archived.map((o, i) => (archived.findIndex((a) => a.slug === o.slug) === i ? o.slug : o.key)).join(", ")}.`,
+        )
+      )
+        return;
       const picked = await pick(ctx, {
         title: "Restore an archived objective",
         options: archived.map((o) => ({
@@ -385,10 +396,12 @@ export function createObjCommand(
       document: string,
       accept: string,
       details?: string,
+      objective?: string,
     ) =>
       approveDocument(pi, ctx, title, document, {
         ...(details === undefined ? {} : { details }),
         source: "objective",
+        objective,
         recordDecline: true,
         labels: { accept, decline: "Discard", details: "Full spec" },
       });
@@ -418,6 +431,7 @@ export function createObjCommand(
           drafted.summary,
           "Save edits",
           `${drafted.summary}\n\n${drafted.spec}`,
+          key,
         ))
       )
         return;
@@ -453,6 +467,13 @@ export function createObjCommand(
           );
           return;
         }
+        if (
+          withoutTerminal(
+            ctx,
+            `Name the one to open: /obj open <slug>, one of ${choices.map(({ value }) => loadObjective(repo, value).slug).join(", ")}.`,
+          )
+        )
+          return;
         const picked = await pick(ctx, {
           title: "Orca objectives",
           options: choices,
@@ -623,8 +644,6 @@ export function createObjCommand(
       run: async (ctx) => {
         const repo = await getRepo(ctx);
         if (loadedObjective(repo)) await status.run([], ctx, "");
-        // The picker needs the TUI; elsewhere the usage says what to type.
-        else if (ctx.mode !== "tui") ctx.ui.notify(command.usage, "info");
         else await open.run([], ctx, "");
       },
     },
@@ -811,13 +830,23 @@ export function createObjCommand(
             return;
           }
           requireUI(ctx);
-          const mode = await askStopMode(ctx, loop);
-          if (!mode) return;
-          loop.stop(mode);
+          let stop: Awaited<ReturnType<typeof askStopMode>>;
+          try {
+            stop = await askStopMode(ctx, loop);
+          } catch (error) {
+            ctx.ui.notify(errorMessage(error), "warning");
+            return;
+          }
+          if (loops.active.get(key) !== loop) {
+            ctx.ui.notify("The loop has ended already.", "info");
+            return;
+          }
+          if (!stop) return;
+          loop.stop(stop.mode, stop.after);
           ctx.ui.notify(
-            mode === "now"
+            stop.mode === "now"
               ? "Loop stopping at its next checkpoint"
-              : `Loop stops after ${loop.current() ?? "the current phase"}`,
+              : `Loop stops after ${stop.after ?? "the current phase"}`,
             "info",
           );
         },
@@ -916,7 +945,7 @@ export function createOrcaCommand(
         },
       }),
       config: {
-        usage: "[<stage>|all|default [<harness>] [<model> [<thinking>]]]",
+        usage: `[${CONFIG_USAGE}]`,
         description:
           "choose the default worktree and per-stage harness, model and thinking defaults (bare: open the menu)",
         changes: true,
@@ -924,9 +953,15 @@ export function createOrcaCommand(
           const repo = await getRepo(ctx);
           const def = configDefinition(ctx, repo);
           if (rest.length === 0) {
+            if (
+              withoutTerminal(
+                ctx,
+                `The settings menu is in the main session's terminal; here, type /orca config ${CONFIG_USAGE}.`,
+              )
+            )
+              return;
             const snapshot = await refreshWorktrees(pi, ctx.cwd);
-            // TUI only: openMenu rejects elsewhere, naming the mode. The
-            // menu shows the table itself, so nothing is printed after it.
+            // The menu shows the table itself, so nothing is printed after it.
             await openMenu(
               ctx,
               configDefinition(

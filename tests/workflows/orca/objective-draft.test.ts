@@ -97,7 +97,7 @@ afterEach(async () => {
 /** An objective created by the user, loaded with a written spec. */
 async function loaded() {
   answer = { idea: "Limit requests per key" };
-  pi.ui.confirm.mockResolvedValueOnce(true);
+  pi.ui.select.mockResolvedValueOnce("Create objective");
   await pi.say("/obj draft");
   const key = loadedObjective(repo) as string;
   const { title, outcome, requirements, constraints, design, nonGoals } =
@@ -121,15 +121,15 @@ describe("/obj draft", () => {
     expect(asked[0]?.prompt).toContain("Let us limit requests");
     expect(asked[0]?.prompt).toContain("Then a rate limiter it is.");
     expect(asked[0]?.options.tools).toEqual(["read", "grep", "find", "ls"]);
-    expect(pi.ui.confirm).toHaveBeenLastCalledWith(
-      "New objective",
-      "Limit requests per key",
-      undefined,
+    expect(pi.ui.select).toHaveBeenLastCalledWith(
+      "New objective\n\nLimit requests per key",
+      ["Discard", "Create objective"],
+      { signal: expect.any(AbortSignal) },
     );
     // Declined, which writes nothing.
     expect(objectiveKeys(repo)).toEqual([]);
     const requests = pi.requests.length;
-    pi.ui.confirm.mockResolvedValueOnce(true);
+    pi.ui.select.mockResolvedValueOnce("Create objective");
     await pi.say("/obj draft");
     const key = loadedObjective(repo) as string;
     expect(loadObjective(repo, key).idea).toBe("Limit requests per key");
@@ -146,7 +146,7 @@ describe("/obj draft", () => {
     expect(pi.said().at(-1)).toBe(
       "The conversation settled on nothing to build.",
     );
-    expect(pi.ui.confirm).not.toHaveBeenCalled();
+    expect(pi.ui.select).not.toHaveBeenCalled();
   });
 
   it("shows the spec edits it drafted, and saves them once confirmed", async () => {
@@ -155,11 +155,11 @@ describe("/obj draft", () => {
       requirements: [{ id: "R1", text: "Deliver a.txt" }, { text: "Log it" }],
     };
     await pi.say("/obj draft");
-    const shown = String(pi.ui.confirm.mock.calls.at(-1)?.at(1));
+    const shown = String(pi.ui.select.mock.calls.at(-1)?.at(0));
     expect(shown).toContain("- **R3** (new): Log it");
     expect(shown).toContain("- **R2** (removed): Deliver b.txt");
     expect(loadObjective(repo, key).requirements).toHaveLength(2);
-    pi.ui.confirm.mockResolvedValueOnce(true);
+    pi.ui.select.mockResolvedValueOnce("Save edits");
     await pi.say("/obj draft");
     expect(loadObjective(repo, key).requirements).toEqual([
       { id: "R1", text: "Deliver a.txt" },
@@ -169,17 +169,17 @@ describe("/obj draft", () => {
 
   it("asks nothing when the edits change nothing, and saves none over a spec changed meanwhile", async () => {
     const key = await loaded();
-    const confirms = pi.ui.confirm.mock.calls.length;
+    const asks = pi.ui.select.mock.calls.length;
     answer = { title: objective().title };
     await pi.say("/obj draft");
     expect(pi.said().at(-1)).toBe(
       "The conversation settled no change to the spec.",
     );
-    expect(pi.ui.confirm.mock.calls).toHaveLength(confirms);
+    expect(pi.ui.select.mock.calls).toHaveLength(asks);
     answer = { title: "Another title" };
-    pi.ui.confirm.mockImplementationOnce(async () => {
+    pi.ui.select.mockImplementationOnce(async () => {
       updateObjective(repo, key, { outcome: "Something else" });
-      return true;
+      return "Save edits";
     });
     await pi.say("/obj draft");
     expect(pi.said().at(-1)).toContain("changed since the draft was made");

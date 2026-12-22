@@ -1,5 +1,5 @@
 /**
- * Live agents for the agents-mode tests, held by a source the tests drive
+ * Live agents for the tests here and of the modes, held by a source the tests drive
  * by hand. Not a test file: vitest does not collect it.
  */
 import type {

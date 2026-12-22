@@ -7,6 +7,7 @@ import {
   acquireOwnership,
   ManualRecovery,
 } from "../../../src/core/execution/api.ts";
+import { pickPending } from "../../../src/core/modal/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
@@ -354,10 +355,41 @@ describe("askStopMode", () => {
     const controller = new AbortController();
     const asked = askStopMode(
       f.ctx,
-      { current: () => "P1" },
+      { key: "k", current: () => "P1", done: new Promise(() => {}) },
       controller.signal,
     );
     controller.abort();
+    await expect(asked).resolves.toBeUndefined();
+  });
+
+  it("withdraws its question when the loop ends, and binds the answer to the phase it showed", async () => {
+    const f = await fixture();
+    cleanups.push(f.bare.cleanup);
+    let current: string | undefined = "P1";
+    let end = () => {};
+    const done = new Promise<never>((_resolve, reject) => {
+      end = () => reject(new Error("over"));
+    });
+    const loop = { key: "k", current: () => current, done };
+    f.ctx.ui.select = async () => "After P1";
+    await expect(askStopMode(f.ctx, loop)).resolves.toEqual({
+      mode: "after",
+      after: "P1",
+    });
+    f.ctx.ui.select = async () => {
+      current = "P2";
+      return "After P1";
+    };
+    current = "P1";
+    await expect(askStopMode(f.ctx, loop)).rejects.toThrow(
+      "The loop is past P1 already and works on P2; it was not stopped",
+    );
+    f.ctx.ui.select = (_title, _labels, options) =>
+      new Promise((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(undefined)),
+      );
+    const asked = askStopMode(f.ctx, loop);
+    end();
     await expect(asked).resolves.toBeUndefined();
   });
 });
@@ -1307,6 +1339,33 @@ describe("LoopExecutor", () => {
     expect(
       git(s.worktree, "show", "--name-status", "--format=", commit).split("\n"),
     ).toEqual(["D\tREADME.md", "A\ta.txt"]);
+  });
+
+  it("puts a ruling to a client over RPC with what it is about, and withdraws it when the loop stops", async () => {
+    const { agent } = scripted({ review: () => [high()] });
+    const s = await setup(agent);
+    const records: Record<string, unknown>[] = [];
+    Object.assign(s.ctx, { mode: "rpc" });
+    s.ctx.ui.setStatus = (key, text) => {
+      if (key === "orca.pi/question" && text) records.push(JSON.parse(text));
+    };
+    s.ctx.ui.select = () => new Promise(() => {});
+    const loop = await s.executor.start(s.ctx, s.repo, s.key, {});
+    await vi.waitFor(() => expect(records).toHaveLength(1), 20_000);
+    expect(records[0]).toMatchObject({
+      type: "asked",
+      kind: "ruling",
+      objective: s.key,
+      title: "P1 Create a · round 1: the review rounds stalled",
+      default: "Continue: one more repair round",
+    });
+    expect(pickPending()).toBe(true);
+    loop.stop("now");
+    await loop.done;
+    expect(records.slice(1)).toEqual([
+      { v: 1, type: "withdrawn", id: records[0].id, reason: "aborted" },
+    ]);
+    expect(pickPending()).toBe(false);
   });
 
   it("asks when a finding a repair was handed is back, and continues one round at a time", async () => {

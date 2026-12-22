@@ -218,19 +218,19 @@ describe("the owner of an objective", () => {
     await session.say(`/obj open ${key}`);
     session.script(fauxAssistantMessage("Let us stream it."));
     await session.say("what now?");
-    let confirm: (save: boolean) => void = () => {};
-    session.ui.confirm.mockImplementationOnce(
+    let confirm: (choice: string) => void = () => {};
+    session.ui.select.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           confirm = resolve;
         }),
     );
     const draft = session.say("/obj draft");
-    await vi.waitFor(() => expect(session.ui.confirm).toHaveBeenCalled());
+    await vi.waitFor(() => expect(session.ui.select).toHaveBeenCalled());
     await session.runtime.newSession();
     expect(loadedObjective(repo)).toBeUndefined();
     expect((await other()).said).toContain("is owned by another Pi session");
-    confirm(true);
+    confirm("Save edits");
     await draft;
     expect(loadObjective(repo, key).outcome).toBe("Drafted");
     expect(ownerPid()).toBeUndefined();
@@ -406,7 +406,7 @@ describe("a command that waits for the model", () => {
       });
       const turn = session.say("think");
       await vi.waitFor(() => expect(session.requests).toHaveLength(1));
-      session.ui.confirm.mockResolvedValue(true);
+      session.ui.select.mockResolvedValue("Save edits");
       const line = session.say(`/obj ${verb}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
       // Loaded while the command waits, as an `/obj open` before it does.
@@ -415,7 +415,7 @@ describe("a command that waits for the model", () => {
       await Promise.all([turn, line]);
       expect(loadObjective(repo, key)).toEqual(before);
       expect(ownerPid()).toBe(owner.pid);
-      expect(session.ui.confirm).not.toHaveBeenCalled();
+      expect(session.ui.select).not.toHaveBeenCalled();
       expect(session.said().at(-1)).toContain("is owned by another");
     },
   );

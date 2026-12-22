@@ -43,8 +43,9 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
   `tests/session/<domain>/`, `tests/workflows/<name>/`, `tests/modes/<name>/`,
   `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
-  pi's theme schema), `tests/index.test.ts` for the entry, and `tests/discuss.test.ts` for discuss
-  mode over everything the entry registers. Nothing under `tests/` or `demo/`
+  pi's theme schema), `tests/index.test.ts` for the entry, `tests/discuss.test.ts` for discuss
+  mode over everything the entry registers, and `tests/rpc/` for Orca in a real `pi --mode rpc`
+  child. Nothing under `tests/` or `demo/`
   ships.
 
 ## Layers
@@ -78,8 +79,8 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
-- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `state`, `workflow`,
-  `execution`, `provision`, `subagents`, `notice`, `theme`,
+- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `questions`, `state`,
+  `workflow`, `execution`, `provision`, `subagents`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
 
@@ -143,7 +144,7 @@ the loaded objective and are named `obj_*`. Where things live:
   a lease in its records directory (`session`), apart from the executor and records locks. The
   lease is the process's: each extension instance is asked whether it needs it (the objective is
   loaded, a loop or a spike runs, an action is in flight), and it goes once none does. So an
-  action a replaced session left at a question may still write: its lease lasts until it settles.
+  action a replaced session left running may still write: its lease lasts until it settles.
   Whatever changes an objective runs in `during`: `objTool` does it for every tool discuss mode
   would refuse (`mayChange`), `onLoaded` for the commands, so a new one needs no check of its own.
   A command that waits for idle does so before `onLoaded`, which decides the objective. Load only
@@ -236,10 +237,20 @@ the loaded objective and are named `obj_*`. Where things live:
   call runs in `runChange` itself. That is the one place that knows what is in flight: `/discuss`
   waits for the model's turn and our changing tool calls (`trackCall`, in `objTool`) to settle and
   is refused while a change or a worktree switch (`trackCommand`) runs, so a change never checks
-  the mode again halfway. A question a tool asks takes the call's `signal`. It must therefore last until its last write, or leave only work with
+  the mode again halfway. A question a tool asks takes the call's `signal`, as `objTool` hands
+  it on: by it `/discuss off` withdraws, over RPC, a question `/discuss` waits on. It must therefore last until its last write, or leave only work with
   its own stop, as a build and an objective's provisioning have. Never refuse `/obj stop`. The mode is an entry in pi's session,
   the last one in the file counting, so code that opens a session in place of this one without
   copying it calls `carryDiscussion`.
+- Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never
+  `ctx.ui` directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the one place where the terminal
+  and a client over RPC (`ctx.mode` is `rpc`) part: there the question goes out as Pi's own
+  request, with a `core/questions` record right before it, and waits in the pick queue, so
+  `pickPending` counts it. Nothing may be written between the two, and whatever ends a question
+  but an answer tells the client it is withdrawn. The default is the same in both. A session that
+  ended asks nothing more (`endQuestions`), and a command it cut short at a question ends
+  quietly: register a command that asks through `runCommand`. Bump `QUESTION_VERSION` for an incompatible record. A
+  command that opens a `picker` or a `menu` first asks `withoutTerminal`.
 - `session/origin` alone answers whether the user is behind the current run: from a message of
   theirs until the reply that answers it. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with
@@ -254,7 +265,7 @@ the loaded objective and are named `obj_*`. Where things live:
   a fact:
   the live registry holds running children and their in-memory transcripts, whose durable record
   stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
-  for an answer, and a session that ends declines them; a mode host holds the current instance's
+  for an answer, those over RPC included, and a session that ends declines them; a mode host holds the current instance's
   `pi`, which each `session_start` replaces; the lease table holds the handles of locks that are on
   disk, and which instances need them.
 - Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`

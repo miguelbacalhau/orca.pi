@@ -1,6 +1,10 @@
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerSlashAlias, type VerbTable } from "../../core/modal/api.ts";
+import {
+  registerSlashAlias,
+  runCommand,
+  type VerbTable,
+} from "../../core/modal/api.ts";
 import { registerNotices } from "../../core/notice/api.ts";
 import { autoSwitchEnabled, locateRepo } from "../../core/worktree/api.ts";
 import {
@@ -31,13 +35,15 @@ import { refreshWorktrees } from "./store.ts";
 export default function worktreeExtension(pi: ExtensionAPI): void {
   pi.registerCommand("worktree", {
     description: WORKTREE_DESCRIPTION,
-    handler: (args, ctx) => runWorktreeCommand(pi, ctx, args),
+    handler: (args, ctx) =>
+      runCommand(ctx, (ctx) => runWorktreeCommand(pi, ctx, args)),
     getArgumentCompletions: worktreeArgumentCompletions,
   });
   pi.registerCommand("commit", {
     description:
       "Commit pending changes, drafting the message when none is given",
-    handler: (args, ctx) => runCommitCommand(pi, ctx, args),
+    handler: (args, ctx) =>
+      runCommand(ctx, (ctx) => runCommitCommand(pi, ctx, args)),
   });
   pi.registerFlag("worktree", {
     description: "Land in this worktree of the bare repo at startup",

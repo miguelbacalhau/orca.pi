@@ -70,7 +70,8 @@ export function carryDiscussion(
 export const changes = {
   held: false,
   running: [] as string[],
-  calls: new Set<Promise<unknown>>(),
+  /** Each with the signal its questions are asked under, no other call's. */
+  calls: new Map<Promise<unknown>, AbortSignal>(),
 };
 
 /**
@@ -104,16 +105,19 @@ export function mayChange(
 /**
  * Runs `run`, the execution of our tool `name` with `input`. One discuss mode
  * would refuse is waited for by `/discuss`: a tool that made the call may end
- * without it, and pi is idle then while the call still runs.
+ * without it, and pi is idle then while the call still runs. `run` gets the
+ * signal to work under: `signal`, as one of this call's own.
  */
 export function trackCall<T>(
   name: string,
   input: Record<string, unknown>,
-  run: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  run: (signal: AbortSignal | undefined) => Promise<T>,
 ): Promise<T> {
-  const call = run();
-  if (!mayChange(name, input)) return call;
-  changes.calls.add(call);
+  if (!mayChange(name, input)) return run(signal);
+  const own = AbortSignal.any(signal ? [signal] : []);
+  const call = run(own);
+  changes.calls.set(call, own);
   const settled = () => changes.calls.delete(call);
   call.then(settled, settled);
   return call;

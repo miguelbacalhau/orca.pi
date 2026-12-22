@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerSlashAlias } from "../../core/modal/api.ts";
+import { registerSlashAlias, runCommand } from "../../core/modal/api.ts";
 import { registerNotices } from "../../core/notice/api.ts";
 import { GIT } from "../worktrees/api.ts";
 import {
@@ -23,7 +23,8 @@ import { GITHUB_NOTICE } from "./notice.ts";
 export default function githubExtension(pi: ExtensionAPI): void {
   pi.registerCommand("pr", {
     description: PR_DESCRIPTION,
-    handler: (args, ctx) => runPrCommand(pi, ctx, args),
+    handler: (args, ctx) =>
+      runCommand(ctx, (ctx) => runPrCommand(pi, ctx, args)),
     getArgumentCompletions: prArgumentCompletions,
   });
   registerSlashAlias(pi, {

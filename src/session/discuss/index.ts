@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { defineCommand, noArgs } from "../../core/command/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
-import { registerSlashAlias } from "../../core/modal/api.ts";
+import { registerSlashAlias, withdrawQuestions } from "../../core/modal/api.ts";
 import { policyAllows, policyLists } from "../../core/policy/api.ts";
 import {
   changes,
@@ -80,6 +80,8 @@ export default function discussExtension(pi: ExtensionAPI): void {
   let known = new Set<string>();
   /** Tools registered, and so activated, since: they are active after it too. */
   const late = new Set<string>();
+  /** The `/discuss` that waits for work to settle: lets it go without entering. */
+  let release: (() => void) | undefined;
 
   const show = (ctx: ExtensionContext) =>
     ctx.ui.setStatus(
@@ -185,15 +187,30 @@ export default function discussExtension(pi: ExtensionAPI): void {
     if (busy || changes.calls.size > 0) {
       ctx.ui.notify("Stopping the work in progress…", "info");
       if (busy) ctx.abort();
-      try {
+      let left = false;
+      const released = new Promise<void>((resolve) => {
+        release = () => {
+          left = true;
+          resolve();
+        };
+      });
+      const settled = async () => {
         await ctx.waitForIdle();
-        while (changes.calls.size > 0) await Promise.allSettled(changes.calls);
+        while (changes.calls.size > 0)
+          await Promise.allSettled(changes.calls.keys());
+      };
+      try {
+        await Promise.race([settled(), released]);
       } catch (error) {
-        changes.held = false;
+        if (!left) {
+          release = undefined;
+          changes.held = false;
+        }
         throw error;
       }
       // `/discuss off` was run meanwhile, or that and `/discuss` again.
-      if (!changes.held || store.get() !== undefined) return;
+      if (left) return;
+      release = undefined;
       // A worktree switch, which is never held, may have started meanwhile.
       if (commandRuns(ctx)) {
         changes.held = false;
@@ -216,6 +233,14 @@ export default function discussExtension(pi: ExtensionAPI): void {
     const discussion = store.get();
     if (discussion === undefined) {
       changes.held = false;
+      if (release !== undefined) {
+        release();
+        release = undefined;
+        // A client may answer nothing until `/discuss` has returned, and the
+        // call that asked outlived the turn it was made in.
+        if (ctx.mode === "rpc")
+          withdrawQuestions(new Set(changes.calls.values()));
+      }
       ctx.ui.notify("Not discussing. /discuss starts it.", "info");
       return;
     }

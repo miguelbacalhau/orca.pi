@@ -5,6 +5,21 @@ import type { PickItem, PickOptions } from "./types.ts";
 
 export type { PickItem, PickOptions, PickSource } from "./types.ts";
 
+/**
+ * Whether a command must do without the picker or the menu it would open:
+ * outside the terminal it answers `line`, one line that says what to type or
+ * where to go instead. Throws where there is nobody to tell.
+ */
+export function withoutTerminal(ctx: ExtensionContext, line: string): boolean {
+  if (ctx.mode === "tui") return false;
+  if (!ctx.hasUI)
+    throw new Error(
+      `${line} (requires TUI mode, but the current mode is "${ctx.mode}")`,
+    );
+  ctx.ui.notify(line, "info");
+  return true;
+}
+
 export function pick(
   ctx: ExtensionContext,
   opts: PickOptions & { multi: true },

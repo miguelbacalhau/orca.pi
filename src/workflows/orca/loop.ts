@@ -12,7 +12,7 @@ import {
   type Ownership,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
-import { type PickChoice, pick } from "../../core/modal/api.ts";
+import { input, type PickChoice, pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
 import {
@@ -534,13 +534,16 @@ type RulingChoice = Ruling | { kind: "block" };
 async function askRuling(
   ctx: ExtensionContext,
   signal: AbortSignal,
+  objective: string,
   phase: Phase,
   stop: StopPoint,
   offer: CheckOffer = NO_CHECKS,
 ): Promise<RulingChoice> {
   const choices = rulingChoices(stop, offer);
   const reasoned = async (title: string, placeholder: string) => {
-    const reason = (await ctx.ui.input(title, placeholder, { signal }))?.trim();
+    const reason = (
+      await input(ctx, title, placeholder, { signal, objective })
+    )?.trim();
     signal.throwIfAborted();
     return reason;
   };
@@ -551,6 +554,8 @@ async function askRuling(
         ? `${stop.reason}\nThe repair says it is red at the base too: ${offer.atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`
         : stop.reason,
       choices,
+      kind: "ruling",
+      objective,
       signal,
     });
     signal.throwIfAborted();
@@ -625,18 +630,16 @@ async function askRuling(
               label: label(f),
               description: f.rationale,
             })),
+            kind: "ruling",
+            objective,
             signal,
           });
     const finding = stop.findings.find((f) => label(f) === which);
     if (!finding) continue;
-    const reason = (
-      await ctx.ui.input(
-        `Why decline ${finding.id}? Your decline settles it`,
-        finding.rationale,
-        { signal },
-      )
-    )?.trim();
-    signal.throwIfAborted();
+    const reason = await reasoned(
+      `Why decline ${finding.id}? Your decline settles it`,
+      finding.rationale,
+    );
     if (!reason) continue;
     return { kind: "decline", declines: [{ finding: finding.id, reason }] };
   }
@@ -665,6 +668,7 @@ const asker = (stage: StageQuestion["stage"]) =>
 async function askQuestions(
   ctx: ExtensionContext,
   signal: AbortSignal,
+  objective: string,
   phase: Phase,
   at: StageQuestion,
   questions: readonly string[],
@@ -677,6 +681,8 @@ async function askQuestions(
         title: `${phase.id} ${phase.title} · round ${at.round}: the ${who} asks${questions.length > 1 ? ` (${index + 1} of ${questions.length})` : ""}`,
         message: question,
         choices: questionChoices,
+        kind: "ruling",
+        objective,
         signal,
       });
       signal.throwIfAborted();
@@ -686,8 +692,9 @@ async function askQuestions(
         );
       if (choice === ASK.later) return { answers, later: question };
       const answer = (
-        await ctx.ui.input(question, `Your answer goes to the ${who}`, {
+        await input(ctx, question, `Your answer goes to the ${who}`, {
           signal,
+          objective,
         })
       )?.trim();
       signal.throwIfAborted();
@@ -1221,6 +1228,7 @@ function phaseWorkflow(run: PhaseRun) {
               const asked = await askRuling(
                 wf.host.ctx,
                 wf.signal,
+                key,
                 phase,
                 stop,
                 offer,
@@ -1314,6 +1322,7 @@ function phaseWorkflow(run: PhaseRun) {
               const asked = await askQuestions(
                 wf.host.ctx,
                 wf.signal,
+                key,
                 phase,
                 at,
                 questions,
@@ -1814,6 +1823,7 @@ export function verifySource(phase: string): string {
 async function askVerifyRuling(
   ctx: ExtensionContext,
   signal: AbortSignal,
+  objective: string,
   after: Phase,
   failure: VerifyFailure,
 ): Promise<VerifyRuling["kind"]> {
@@ -1821,6 +1831,8 @@ async function askVerifyRuling(
     title: `Final acceptance after ${after.id} failed${after.source === "verify" ? " again" : ""}`,
     message: failureLine(failure),
     choices: verifyChoices(failure),
+    kind: "ruling",
+    objective,
     signal,
   });
   signal.throwIfAborted();
@@ -2046,6 +2058,7 @@ function finalWorkflow(run: FinalRun) {
             const kind = await askVerifyRuling(
               wf.host.ctx,
               wf.signal,
+              key,
               after,
               failure,
             );
@@ -3387,16 +3400,23 @@ export class LoopExecutor {
   }
 }
 
-/** Asks how to stop `loop`: after its current phase commits, or now. */
+/**
+ * Asks how to stop `loop`: after its current phase commits, or now. The
+ * answer names the phase it was shown, and is refused once the loop is past
+ * it. The question goes when the loop ends.
+ */
 export async function askStopMode(
   ctx: ExtensionContext,
-  loop: Pick<ActiveLoop, "current">,
+  loop: Pick<ActiveLoop, "key" | "current" | "done">,
   signal?: AbortSignal,
-): Promise<StopMode | undefined> {
-  const phase = loop.current() ?? "the current phase";
+): Promise<{ mode: StopMode; after?: string } | undefined> {
+  const shown = loop.current();
+  const phase = shown ?? "the current phase";
   const after = `After ${phase}`;
   const now = "Now";
   const choice = await pick(ctx, {
+    kind: "stop",
+    objective: loop.key,
     title: "Stop the loop?",
     choices: [
       { label: after, description: `${phase} commits, then the loop stops` },
@@ -3405,9 +3425,17 @@ export async function askStopMode(
         description: `stops at the next checkpoint; ${phase} stays active and the next /obj loop resumes it`,
       },
     ],
+    until: loop.done,
     ...(signal ? { signal } : {}),
   });
-  return choice === after ? "after" : choice === now ? "now" : undefined;
+  if (choice === now) return { mode: "now" };
+  if (choice !== after) return undefined;
+  if (shown === undefined) return { mode: "after" };
+  if (loop.current() !== shown)
+    throw new Error(
+      `The loop is past ${shown} already${loop.current() ? ` and works on ${loop.current()}` : ""}; it was not stopped`,
+    );
+  return { mode: "after", after: shown };
 }
 
 /** What `/obj stop` says when no loop runs here for the objective. */

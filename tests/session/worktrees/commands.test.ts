@@ -640,7 +640,7 @@ describe("runWorktreeCommand", () => {
       /requires TUI mode/,
     );
     await expect(runWorktreeCommand(pi, ctx, "init")).rejects.toThrow(
-      /\/worktree init requires TUI mode/,
+      /\/worktree init .*requires TUI mode/,
     );
   });
 

@@ -38,8 +38,8 @@ import {
   createConventionalRepo,
   exec,
 } from "../../core/worktree/fixture.ts";
+import { transcriptOf } from "../../session/agents/fixture.ts";
 import { loadedObjectiveBuilding } from "../../workflows/orca/objective-fixture.ts";
-import { transcriptOf } from "../agents/fixture.ts";
 import {
   agent,
   NOW,

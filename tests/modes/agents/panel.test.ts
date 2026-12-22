@@ -13,7 +13,7 @@ import {
   tile,
 } from "../../../src/modes/agents/panel.ts";
 import { elapsed } from "../../../src/session/agents/api.ts";
-import { liveAgent } from "./fixture.ts";
+import { liveAgent } from "../../session/agents/fixture.ts";
 
 const theme = {
   fg: (_color: string, text: string) => text,

@@ -528,6 +528,7 @@ async function deliveryFor(
       ctx,
       "Run final acceptance first?",
       `${branch} · ${delivery.tip} · ${delivery.verdict}`,
+      { objective: delivery.objective },
     ))
   ) {
     await delivery.verify();
@@ -630,7 +631,9 @@ async function runReady(
     ].join("\n");
   };
   if (delivery) preview = await readRemote();
-  const go = await confirm(ctx, "Mark ready for review", preview);
+  const go = await confirm(ctx, "Mark ready for review", preview, {
+    objective: delivery?.objective,
+  });
   if (!go) {
     ctx.ui.notify(`#${pr.number} left as a draft`, "info");
     return;
@@ -755,6 +758,7 @@ async function runCreate(
       "",
       `This pushes ${branch} to origin and opens the pull request.`,
     ].join("\n"),
+    { objective: delivery?.objective },
   );
   if (!go) {
     ctx.ui.notify(`Nothing pushed, no pull request opened`, "info");

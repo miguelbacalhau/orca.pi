@@ -5,6 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import { endQuestions } from "../../../src/core/modal/api.ts";
 import {
   approveDocument,
   decideDocument,
@@ -35,7 +36,7 @@ function harness(select = answer()) {
   let expanded = false;
   const ui = {
     select: vi.fn(select),
-    confirm: vi.fn(async () => true),
+    setStatus: vi.fn(),
     getToolsExpanded: () => expanded,
     setToolsExpanded: vi.fn((value: boolean) => {
       expanded = value;
@@ -258,14 +259,45 @@ describe("approveDocument", () => {
     ]);
   });
 
-  it("asks pi's confirm with the full document outside the TUI", async () => {
-    const h = harness();
+  it("keeps the document in the chat over RPC too, and sends it with the question", async () => {
+    const h = harness(answer(() => "Decline"));
     const ctx = { ...h.ctx, mode: "rpc" } as unknown as ExtensionContext;
     await expect(
-      approveDocument(h.pi, ctx, "Spec", "Summary", { details }),
-    ).resolves.toBe(true);
-    expect(h.ui.confirm).toHaveBeenCalledWith("Spec", details, undefined);
-    expect(h.appendEntry).not.toHaveBeenCalled();
+      approveDocument(h.pi, ctx, "Spec", "Summary", {
+        details,
+        recordDecline: true,
+      }),
+    ).resolves.toBe(false);
+    expect(h.appendEntry.mock.calls).toEqual([
+      [ORCA_DOCUMENT, { title: "Spec", summary: "Summary", details }],
+      ["orca:notice", { level: "quiet", text: "Declined: Spec" }],
+    ]);
+    expect(JSON.parse(h.ui.setStatus.mock.calls[0][1])).toMatchObject({
+      kind: "approval",
+      message: "Summary",
+      document: { title: "Spec", text: details },
+      choices: [{ label: "Approve" }, { label: "Decline" }],
+      default: "Decline",
+    });
+  });
+
+  it("records no decline when the session ends under a question over RPC", async () => {
+    const h = harness(answer(() => new Promise(() => {})));
+    const ctx = {
+      ...h.ctx,
+      mode: "rpc",
+      hasUI: true,
+    } as unknown as ExtensionContext;
+    const pending = approveDocument(h.pi, ctx, "Spec", "Summary", {
+      recordDecline: true,
+    });
+    endQuestions(ctx);
+    await expect(pending).resolves.toBe(false);
+    // Nor is a document put up that nobody can decide on.
+    await expect(approveDocument(h.pi, ctx, "Spec", "Summary")).resolves.toBe(
+      false,
+    );
+    expect(h.appendEntry).toHaveBeenCalledOnce();
   });
 
   it("offers several accepts first and resolves to the one chosen", async () => {
@@ -284,16 +316,17 @@ describe("approveDocument", () => {
     await expect(
       decideDocument(declined.pi, declined.ctx, "Files", "Summary", options),
     ).resolves.toBeUndefined();
-    // Outside the TUI pi's selector asks, the full document in its title.
-    const rpc = harness(answer((_title, labels) => labels[0]));
+    // Over RPC pi's selector asks, the full document in its title and the
+    // choice that is safe first.
+    const rpc = harness(answer(() => "Both"));
     const ctx = { ...rpc.ctx, mode: "rpc" } as unknown as ExtensionContext;
     await expect(
       decideDocument(rpc.pi, ctx, "Files", "Summary", options),
     ).resolves.toBe("Both");
     expect(rpc.ui.select).toHaveBeenCalledWith(
       `Files\n\n${details}`,
-      ["Both", "Only A", "Decline"],
-      undefined,
+      ["Decline", "Both", "Only A"],
+      { signal: expect.any(AbortSignal) },
     );
   });
 });

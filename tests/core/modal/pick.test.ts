@@ -20,8 +20,13 @@ import {
 import {
   confirm,
   createPickMode,
+  endQuestions,
+  input,
   pick,
   pickAvailable,
+  pickPending,
+  runCommand,
+  withdrawQuestions,
 } from "../../../src/core/modal/pick.ts";
 import { registerMode } from "../../../src/core/modal/registry.ts";
 
@@ -235,5 +240,235 @@ describe("pick mode", () => {
     );
     await expect(confirm(h.ctx, "Sure", "Really?")).resolves.toBe(true);
     expect(h.ui.confirm).toHaveBeenCalledWith("Sure", "Really?");
+  });
+});
+
+describe("a question of a session that ended", () => {
+  it("does not come up in the editor of the one that took its place", async () => {
+    const h = setup();
+    const old = { ...h.ctx, hasUI: true, ui: { ...h.ctx.ui } };
+    const waiting = pick(old as ExtensionContext, { title: "Old", choices });
+    endQuestions(old as ExtensionContext);
+    await expect(waiting).resolves.toBeUndefined();
+    await expect(
+      pick(old as ExtensionContext, { title: "Old", choices }),
+    ).resolves.toBeUndefined();
+    // Once it is replaced, pi refuses the context itself.
+    const stale = {
+      get ui() {
+        throw new Error("stale");
+      },
+    } as unknown as ExtensionContext;
+    await expect(confirm(stale, "Old")).resolves.toBe(false);
+    expect(h.menu()).toBe("");
+    const mine = pick(h.ctx, { title: "New", choices });
+    h.send(ENTER);
+    await expect(mine).resolves.toBe("Install");
+  });
+});
+
+describe("a question over RPC", () => {
+  /** Pi's RPC dialogs: each request waits for `answer`, or its signal. */
+  function client() {
+    const sent: [string, ...unknown[]][] = [];
+    const answers: ((value: unknown) => void)[] = [];
+    const ask =
+      (method: string) =>
+      (...args: unknown[]) => {
+        const { signal } = args.pop() as { signal: AbortSignal };
+        sent.push([method, ...args]);
+        return new Promise((resolve) => {
+          answers.push(resolve);
+          signal.addEventListener("abort", () => resolve(undefined));
+        });
+      };
+    const ui = {
+      setStatus: (key: string, text?: string) =>
+        sent.push(["setStatus", key, text && JSON.parse(text)]),
+      select: ask("select"),
+      confirm: ask("confirm"),
+      input: ask("input"),
+    };
+    const ctx = { mode: "rpc", hasUI: true, ui } as unknown as ExtensionContext;
+    const records = () =>
+      sent.flatMap(([method, , record]) =>
+        method === "setStatus" && record ? [record] : [],
+      ) as Record<string, unknown>[];
+    return { ctx, sent, answers, records };
+  }
+
+  it("sends what the terminal shows right before pi's request, and clears it right after", async () => {
+    const c = client();
+    const picked = pick(c.ctx, {
+      kind: "stop",
+      objective: "k",
+      title: "Title",
+      message: "More",
+      choices,
+      initial: 1,
+    });
+    expect(c.sent).toEqual([
+      [
+        "setStatus",
+        "orca.pi/question",
+        {
+          v: 1,
+          type: "asked",
+          id: expect.any(String),
+          kind: "stop",
+          objective: "k",
+          title: "Title",
+          message: "More",
+          choices,
+          default: "Decline",
+        },
+      ],
+      ["select", "Title\nMore", ["Decline", "Install"]],
+      ["setStatus", "orca.pi/question", undefined],
+    ]);
+    expect(pickPending()).toBe(true);
+    c.answers[0]("Install");
+    await expect(picked).resolves.toBe("Install");
+    expect(pickPending()).toBe(false);
+    expect(c.records()).toHaveLength(1);
+  });
+
+  it("starts a client where the terminal starts, and takes only what was offered", async () => {
+    const c = client();
+    const yes = confirm(c.ctx, "Sure", "Really?");
+    const no = confirm(c.ctx, "Sure");
+    const other = pick(c.ctx, { title: "Title", choices, initial: 1 });
+    const typed = input(c.ctx, "Why?", "because");
+    expect(c.records()).toMatchObject([
+      { kind: "confirm", message: "Really?", default: "Yes" },
+      { kind: "confirm", default: "Yes" },
+      { kind: "pick", default: "Decline" },
+      { kind: "input", title: "Why?", placeholder: "because" },
+    ]);
+    c.answers[0](true);
+    c.answers[1](false);
+    c.answers[2]("Something else");
+    c.answers[3]("so");
+    await expect(yes).resolves.toBe(true);
+    await expect(no).resolves.toBe(false);
+    await expect(other).resolves.toBeUndefined();
+    await expect(typed).resolves.toBe("so");
+  });
+
+  it("says why a question was withdrawn, once, and heeds no answer after it", async () => {
+    const c = client();
+    const call = new AbortController();
+    const time = new AbortController();
+    const onWithdraw = vi.fn();
+    const ask = (signal?: AbortSignal) =>
+      pick(c.ctx, { title: "Title", choices, signal, onWithdraw });
+    const asked = [ask(call.signal), ask(time.signal), ask(), ask()];
+    const ids = c.records().map((record) => record.id);
+    // An answer that came in the same breath as the abort is late too.
+    c.answers[0]("Install");
+    call.abort();
+    time.abort(new DOMException("late", "TimeoutError"));
+    c.answers[3]("Install");
+    await expect(asked[3]).resolves.toBe("Install");
+    endQuestions(c.ctx);
+    await expect(Promise.all(asked.slice(0, 3))).resolves.toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(c.records().slice(4)).toEqual([
+      { v: 1, type: "withdrawn", id: ids[0], reason: "aborted" },
+      { v: 1, type: "withdrawn", id: ids[1], reason: "timeout" },
+      { v: 1, type: "withdrawn", id: ids[2], reason: "session-ended" },
+    ]);
+    expect(onWithdraw).toHaveBeenCalledTimes(3);
+    expect(pickPending()).toBe(false);
+    // Nor is one asked that was withdrawn before.
+    await expect(ask(call.signal)).resolves.toBeUndefined();
+    expect(c.records()).toHaveLength(7);
+  });
+
+  it("withdraws a question once what it is about is over", async () => {
+    const c = client();
+    let end = () => {};
+    const until = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    const asked = pick(c.ctx, { title: "Title", choices, until });
+    end();
+    await expect(asked).resolves.toBeUndefined();
+    expect(c.records()[1]).toMatchObject({ reason: "aborted" });
+    expect(pickPending()).toBe(false);
+  });
+
+  it("asks nothing more in a session that ended, whose successor asks as ever", async () => {
+    const c = client();
+    endQuestions(c.ctx);
+    const onWithdraw = vi.fn();
+    await expect(
+      pick(c.ctx, { title: "Title", choices, onWithdraw }),
+    ).resolves.toBeUndefined();
+    await expect(confirm(c.ctx, "Sure")).resolves.toBe(false);
+    await expect(input(c.ctx, "Why?")).resolves.toBeUndefined();
+    expect(onWithdraw).toHaveBeenCalledOnce();
+    expect(c.sent).toEqual([]);
+    expect(pickPending()).toBe(false);
+    const next = client();
+    void pick(next.ctx, { title: "Title", choices });
+    expect(pickPending()).toBe(true);
+  });
+
+  it("ends a command cut short at a question quietly, and no other", async () => {
+    const fail = async () => {
+      throw new Error("stale");
+    };
+    const c = client();
+    const said = vi.fn();
+    Object.assign(c.ctx.ui, { notify: said });
+    const run = runCommand(c.ctx, async (ctx) => {
+      ctx.ui.notify("Asking");
+      await pick(ctx, { title: "Title", choices });
+      ctx.ui.notify("Declined");
+    });
+    endQuestions(c.ctx);
+    await expect(run).resolves.toBeUndefined();
+    expect(said).toHaveBeenCalledExactlyOnceWith("Asking");
+    // One that asked nothing failed on its own.
+    const other = { ...c.ctx } as ExtensionContext;
+    await expect(runCommand(other, fail)).rejects.toThrow("stale");
+    // As did one whose session goes on after its question was withdrawn.
+    const live = client();
+    await expect(
+      runCommand(live.ctx, async (ctx) => {
+        const until = Promise.resolve();
+        await pick(ctx, { title: "Title", choices, until });
+        await fail();
+      }),
+    ).rejects.toThrow("stale");
+  });
+
+  it("withdraws only the questions of the signals named", async () => {
+    const c = client();
+    const [mine, theirs] = [new AbortController(), new AbortController()];
+    const first = input(c.ctx, "Mine", undefined, { signal: mine.signal });
+    const second = input(c.ctx, "Theirs", undefined, { signal: theirs.signal });
+    withdrawQuestions(new Set([mine.signal]));
+    await expect(first).resolves.toBeUndefined();
+    expect(pickPending()).toBe(true);
+    c.answers[1]("yes");
+    await expect(second).resolves.toBe("yes");
+  });
+
+  it("fails as pi's request does, and leaves nothing waiting", async () => {
+    const c = client();
+    Object.assign(c.ctx.ui, {
+      select: () => {
+        throw new Error("stale");
+      },
+    });
+    await expect(pick(c.ctx, { title: "Title", choices })).rejects.toThrow(
+      "stale",
+    );
+    expect(pickPending()).toBe(false);
   });
 });

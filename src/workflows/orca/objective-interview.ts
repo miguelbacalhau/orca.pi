@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { probeOwnership } from "../../core/execution/api.ts";
-import { pick } from "../../core/modal/api.ts";
+import { input, pick } from "../../core/modal/api.ts";
 import {
   type Decision,
   isVerifyRuling,
@@ -183,6 +183,8 @@ export interface ForkOption {
 }
 export interface ForkRequest {
   question: string;
+  /** The key of the objective it is about. */
+  objective?: string;
   /** Two to four concrete options, the narrowest first. */
   options: ForkOption[];
 }
@@ -229,7 +231,10 @@ export async function askFork(
     choice: `${index + 1}. ${cut(labels[index] as string)}`,
     line: `${index + 1}. ${labels[index]}${option.description?.trim() ? ` — ${option.description.trim()}` : ""}`,
   }));
+  const { objective } = request;
   const picked = await pick(ctx, {
+    kind: "ask",
+    objective,
     title: FORK_TITLE,
     message: [request.question, "", ...numbered.map((o) => o.line)].join("\n"),
     choices: [
@@ -247,11 +252,7 @@ export async function askFork(
   if (choice === undefined) return dismissed;
   if (choice !== OTHER) return { status: "chosen", answer: choice };
   const words = (
-    await ctx.ui.input(
-      request.question,
-      "your answer",
-      signal ? { signal } : {},
-    )
+    await input(ctx, request.question, "your answer", { signal, objective })
   )?.trim();
   signal?.throwIfAborted();
   return words ? { status: "other", answer: words } : dismissed;

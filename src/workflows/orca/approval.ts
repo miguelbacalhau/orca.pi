@@ -8,7 +8,7 @@ import {
   Markdown,
   type MarkdownTheme,
 } from "@earendil-works/pi-tui";
-import { pick, pickAvailable } from "../../core/modal/api.ts";
+import { pick, questionsEnded } from "../../core/modal/api.ts";
 import { ChipLines, chip, chipFit, clipRows } from "../../core/notice/api.ts";
 import { OBJECTIVE, ORCA, objNotice, orcaNotice } from "./notice.ts";
 
@@ -127,6 +127,8 @@ export interface DocumentOptions {
   details?: string;
   /** Whose document it is, persisted with the entry; the repository's when omitted. */
   source?: DocumentSource;
+  /** The key of the objective it is about. */
+  objective?: string;
   signal?: AbortSignal;
   question?: string;
   recordDecline?: boolean;
@@ -141,9 +143,10 @@ export interface DocumentOptions {
  * first. The pick asks `question`, else the title. What came of the decision
  * is the caller's to say, once; a caller with nothing to say after a decline
  * passes `recordDecline`, which leaves one quiet `Declined: <title>` line,
- * unless the pick was aborted or the session ended under it. Elsewhere pi's
- * confirm dialog asks, with the full document as its message. A one-sentence
- * question needs no document: ask it with `core/modal`'s `confirm` instead.
+ * unless the pick was aborted or the session ended under it. A client over
+ * RPC gets the entry too, and the full document with the question, so it is
+ * not offered as a choice. A one-sentence question needs no document: ask it
+ * with `core/modal`'s `confirm` instead.
  */
 export async function approveDocument(
   pi: ExtensionAPI,
@@ -164,8 +167,7 @@ export async function approveDocument(
 /**
  * `approveDocument` with several ways to accept, listed first in order:
  * resolves to the accept label chosen, or undefined on decline or abort.
- * Outside the TUI with more than one accept, pi's selector asks, with the
- * full document in its title. `labels.accept` is unused here.
+ * `labels.accept` is unused here.
  */
 export async function decideDocument(
   pi: ExtensionAPI,
@@ -174,28 +176,10 @@ export async function decideDocument(
   document: string,
   options: DocumentOptions & { accepts: readonly string[] },
 ): Promise<string | undefined> {
-  const { signal, details, accepts, source } = options;
+  const { signal, details, accepts, source, objective } = options;
   const question = options.question ?? title;
   const decline = options.labels?.decline ?? "Decline";
-  if (signal?.aborted) return undefined;
-  if (ctx.mode !== "tui") {
-    if (accepts.length === 1)
-      return (await ctx.ui.confirm(
-        question,
-        details ?? document,
-        signal ? { signal } : undefined,
-      ))
-        ? accepts[0]
-        : undefined;
-    const choice = await ctx.ui.select(
-      `${question}\n\n${details ?? document}`,
-      [...accepts, decline],
-      signal ? { signal } : undefined,
-    );
-    return choice !== undefined && accepts.includes(choice)
-      ? choice
-      : undefined;
-  }
+  if (signal?.aborted || questionsEnded(ctx)) return undefined;
   pi.appendEntry<DocumentData>(ORCA_DOCUMENT, {
     title,
     summary: document,
@@ -203,12 +187,13 @@ export async function decideDocument(
     ...(source === undefined ? {} : { source }),
   });
   const full = options.labels?.details ?? "Full document";
-  const modal = pickAvailable();
+  const remote = ctx.mode === "rpc";
+  let withdrawn = false;
   for (;;) {
     const expanded = ctx.ui.getToolsExpanded();
     const choices = [
       ...accepts.map((label) => ({ label })),
-      ...(details === undefined
+      ...(details === undefined || remote
         ? []
         : [
             {
@@ -221,21 +206,25 @@ export async function decideDocument(
       { label: decline },
     ];
     const choice = await pick(ctx, {
+      kind: "approval",
+      objective,
       title: question,
+      // The terminal has both in the chat, right above the question.
+      ...(remote && details !== undefined ? { message: document } : {}),
+      document: { title, text: details ?? document },
       choices,
       initial: choices.length - 1,
       signal,
+      onWithdraw: () => {
+        withdrawn = true;
+      },
     });
-    if (details !== undefined && choice === full) {
+    if (details !== undefined && !remote && choice === full) {
       ctx.ui.setToolsExpanded(!expanded);
       continue;
     }
     if (choice !== undefined && accepts.includes(choice)) return choice;
-    if (
-      options.recordDecline &&
-      !signal?.aborted &&
-      !(modal && !pickAvailable())
-    )
+    if (options.recordDecline && !signal?.aborted && !withdrawn)
       (source === "objective" ? objNotice : orcaNotice)(
         pi,
         `Declined: ${title}`,

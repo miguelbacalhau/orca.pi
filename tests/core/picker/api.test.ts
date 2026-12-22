@@ -1,7 +1,11 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
-import { type PickItem, pick } from "../../../src/core/picker/api.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  type PickItem,
+  pick,
+  withoutTerminal,
+} from "../../../src/core/picker/api.ts";
 import type { PickerOutcome } from "../../../src/core/picker/component.ts";
 
 const CR = "\r";
@@ -142,5 +146,20 @@ describe("pick overloads", () => {
     expect(single).toBe(items[1]);
     expect(many).toEqual([items[0], items[2]]);
     expect(either).toEqual([items[0], items[2]]);
+  });
+});
+
+describe("withoutTerminal", () => {
+  it("answers one line where a client reads it, and throws where nobody does", () => {
+    const notify = vi.fn();
+    const ctx = (mode: string, hasUI: boolean) =>
+      ({ mode, hasUI, ui: { notify } }) as unknown as ExtensionContext;
+    expect(withoutTerminal(ctx("tui", true), "Type it")).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+    expect(withoutTerminal(ctx("rpc", true), "Type it")).toBe(true);
+    expect(notify).toHaveBeenCalledExactlyOnceWith("Type it", "info");
+    expect(() => withoutTerminal(ctx("print", false), "Type it")).toThrow(
+      /^Type it \(requires TUI mode.*"print"/,
+    );
   });
 });

@@ -9,7 +9,7 @@ import { type Component, Text } from "@earendil-works/pi-tui";
 import { type TSchema, Type } from "typebox";
 import { ExecutionScope } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
-import { registerSlashAlias } from "../../core/modal/api.ts";
+import { input, registerSlashAlias, runCommand } from "../../core/modal/api.ts";
 import {
   ChipLines,
   chip,
@@ -329,7 +329,7 @@ export default function orcaExtension(
     ...tool,
     label,
     ...toolPresentation(label),
-    execute: async (id, params, signal, update, ctx) => {
+    execute: async (id, params, given, update, ctx) => {
       const models: string[] = [];
       workers.set(id, (model) => {
         if (models.includes(model)) return;
@@ -340,7 +340,8 @@ export default function orcaExtension(
         const output = await trackCall(
           tool.name,
           params as Record<string, unknown>,
-          async () => {
+          given,
+          async (signal) => {
             signal?.throwIfAborted();
             const repo = await getRepo(ctx);
             signal?.throwIfAborted();
@@ -569,6 +570,7 @@ export default function orcaExtension(
               details: document,
               signal,
               source: "objective",
+              objective: key,
               question: "How should Orca proceed?",
               accepts: ["Approve and build", "Save plan", "Request changes"],
               labels: {
@@ -580,11 +582,10 @@ export default function orcaExtension(
           );
           if (choice === "Request changes") {
             const feedback = (
-              await ctx.ui.input(
-                "What should change?",
-                undefined,
-                signal ? { signal } : {},
-              )
+              await input(ctx, "What should change?", undefined, {
+                signal,
+                objective: key,
+              })
             )?.trim();
             return feedback ? { feedback } : "later";
           }
@@ -674,7 +675,8 @@ export default function orcaExtension(
   for (const command of [orca, obj])
     pi.registerCommand(command.name, {
       description: command.description,
-      handler: command.handler,
+      handler: (args, ctx) =>
+        runCommand(ctx, (ctx) => command.handler(args, ctx)),
       getArgumentCompletions: command.getArgumentCompletions,
     });
   registerSlashAlias(pi, {
@@ -811,7 +813,11 @@ export default function orcaExtension(
           const answered = expectAnswer();
           const answer = await askFork(
             ctx,
-            { question: params.question, options: params.options },
+            {
+              question: params.question,
+              options: params.options,
+              objective: params.objective,
+            },
             signal,
           );
           if (answer.status !== "dismissed") answered();
@@ -1064,27 +1070,32 @@ export default function orcaExtension(
             message,
           );
         }
-        let mode = params.mode ?? (params.after ? "after" : undefined);
+        let { mode = params.after ? "after" : undefined, after } = params;
         if (!mode) {
           requireUI(ctx);
-          mode = await askStopMode(ctx, loop, signal);
+          ({ mode, after } = (await askStopMode(ctx, loop, signal)) ?? {});
+          if (loops.active.get(key) !== loop)
+            return result(
+              { objective: key, status: "not-running" },
+              "The loop has ended already",
+            );
         }
         if (!mode)
           return result(
             { objective: key, status: "running" },
             "Loop keeps running",
           );
-        loop.stop(mode, params.after);
+        loop.stop(mode, after);
         return result(
           {
             objective: key,
             status: "stopping",
             mode,
-            ...(params.after ? { after: params.after } : {}),
+            ...(after ? { after } : {}),
           },
           mode === "now"
             ? "Loop stopping at its next checkpoint"
-            : `Loop stops after ${params.after ?? loop.current() ?? "the current phase"}`,
+            : `Loop stops after ${after ?? loop.current() ?? "the current phase"}`,
         );
       },
     }),

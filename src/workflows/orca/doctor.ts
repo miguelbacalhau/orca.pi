@@ -12,7 +12,7 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
-import { confirm } from "../../core/modal/api.ts";
+import { confirm, input } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import {
   type CheckProof,
@@ -631,7 +631,8 @@ export async function runDoctor(
         `The doctor could not derive a script it would stand behind\n${diagnosis.answer.report.openQuestions.trim() || "No open questions given."}\nReport: ${reportFile}`,
         "warning",
       );
-      const reply = await ctx.ui.input(
+      const reply = await input(
+        ctx,
         "Answer the doctor's open questions to run it again (empty stops)",
         "What do you run in a fresh clone before you can build?",
       );

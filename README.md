@@ -104,6 +104,13 @@ plan, the doctor's report), it first shows the document in the chat, then asks
 Approve/Decline. What came of it is the one line that follows. A decline that changes nothing
 leaves one dim `Declined: <title>` line.
 
+In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
+own dialogs, with the document in the question and the default choice first. What those dialogs
+cannot carry (the kind of question, its objective, the descriptions, the default, and that it was
+withdrawn) goes beside them, as [`src/core/questions/api.ts`](src/core/questions/api.ts)
+describes. A command that needs a picker or a menu, such as a bare `/obj open`, says in one line
+what to type instead.
+
 ### Worktrees as a first-class citizen
 
 The extension expects a bare-repo layout: `.bare/` holds the repository and every worktree sits
@@ -760,7 +767,7 @@ pick the change up. [`demo/README.md`](demo/README.md) lists the demo harnesses,
 Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, picker, menu,
-  layout, command, policy, state, theme, workflow, execution, provision, and
+  layout, command, policy, questions, state, theme, workflow, execution, provision, and
   notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub

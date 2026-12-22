@@ -13,10 +13,13 @@ import {
   createConventionalRepo,
   exec,
 } from "../../core/worktree/fixture.ts";
+import { liveAgent } from "./fixture.ts";
 
 vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   pruneLiveAgents: vi.fn(),
+  liveAgents: vi.fn(() => []),
+  subscribeLiveAgents: vi.fn(() => () => {}),
   openMainRecording: vi.fn(
     (
       await importOriginal<{
@@ -26,9 +29,13 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
   ),
 }));
 
-const { openMainRecording, pruneLiveAgents, readRecording } = await import(
-  "../../../src/core/subagents/api.ts"
-);
+const {
+  liveAgents,
+  openMainRecording,
+  pruneLiveAgents,
+  readRecording,
+  subscribeLiveAgents,
+} = await import("../../../src/core/subagents/api.ts");
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -36,8 +43,10 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
 function fakePi(run: typeof exec.exec = exec.exec) {
   const calls: Array<[string, string]> = [];
   const handlers = new Map<string, Handler>();
+  const appendEntry = vi.fn();
   const pi = {
     exec: run,
+    appendEntry,
     registerEntryRenderer: (type: string) => {
       calls.push(["registerEntryRenderer", type]);
     },
@@ -49,7 +58,7 @@ function fakePi(run: typeof exec.exec = exec.exec) {
   agentsExtension(pi);
   const fire = (event: string, payload: object, ctx: unknown) =>
     handlers.get(event)?.({ type: event, ...payload }, ctx);
-  return { calls, handlers, fire };
+  return { calls, handlers, fire, appendEntry };
 }
 
 /** The turns pi already holds for the session: never to be recorded again. */
@@ -124,6 +133,28 @@ describe("agents session wiring", () => {
       ["on", "session_shutdown"],
     ]);
   });
+
+  it.each([
+    ["tui", 1],
+    ["rpc", 1],
+    ["print", 0],
+  ])(
+    "says in the chat that a subagent failed in %s mode, %i times",
+    async (mode, times) => {
+      const { fire, appendEntry } = fakePi();
+      const { ctx } = fakeCtx(repo.root, mode, "s1");
+      await fire("session_start", { reason: "startup" }, ctx);
+      const [[, changed] = []] = vi.mocked(subscribeLiveAgents).mock.calls;
+      vi.mocked(liveAgents).mockReturnValue([
+        liveAgent("lost", { status: "failed" }),
+      ]);
+      (changed as (() => void) | undefined)?.();
+      expect(appendEntry).toHaveBeenCalledTimes(times);
+      fire("session_shutdown", {}, ctx);
+      vi.mocked(liveAgents).mockReturnValue([]);
+      vi.mocked(subscribeLiveAgents).mockClear();
+    },
+  );
 
   it("makes every new session the live registry's current one, TUI or not", async () => {
     const { fire } = fakePi();

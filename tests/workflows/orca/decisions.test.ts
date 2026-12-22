@@ -111,6 +111,32 @@ describe("failed check decisions", () => {
     await expect(decisions.choose(request)).rejects.toThrow(/paused/);
     expect(sendMessage).not.toHaveBeenCalled();
   });
+  it("leaves the decision to the user while a question is open over RPC, and wakes the conversation once it is not", async () => {
+    const { decisions, sendMessage, request, controller } = fixture();
+    let answer: (label: string) => void = () => {};
+    const ctx = {
+      mode: "rpc",
+      ui: {
+        setStatus: vi.fn(),
+        select: () =>
+          new Promise<string>((resolve) => {
+            answer = resolve;
+          }),
+      },
+    } as unknown as ExtensionContext;
+    const open = modal.pick(ctx, {
+      title: "Stop the loop?",
+      choices: [{ label: "Now" }],
+    });
+    await expect(decisions.choose(request)).rejects.toThrow(/paused/);
+    expect(sendMessage).not.toHaveBeenCalled();
+    answer("Now");
+    await open;
+    const asked = decisions.choose(request);
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    controller.abort();
+    await expect(asked).rejects.toThrow(/paused/);
+  });
   it("reuses the question identity after a failed dispatch, without recording an answer", async () => {
     const { decisions, sendMessage, request } = fixture();
     sendMessage.mockImplementation(() => {

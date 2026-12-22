@@ -18,17 +18,24 @@
  * screens: a root plus the details pushed from it, popped one at a time by
  * Escape. A mode's color is a `core/theme` `ModeColor`.
  * `pick` asks the user to choose in the input itself, in the built-in pick
- * mode; `confirm` is its yes-or-no form.
+ * mode; `confirm` is its yes-or-no form and `input` asks for a line of text.
+ * Every question of ours goes through these three, which is where asking in
+ * the terminal and asking a client over RPC part.
  */
 export type { SlashAlias } from "./alias.ts";
 export { registerSlashAlias } from "./alias.ts";
 export {
   confirm,
+  endQuestions,
+  input,
   type PickChoice,
   type PickRequest,
   pick,
   pickAvailable,
   pickPending,
+  questionsEnded,
+  runCommand,
+  withdrawQuestions,
 } from "./pick.ts";
 export {
   findMode,

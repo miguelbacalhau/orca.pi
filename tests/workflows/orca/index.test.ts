@@ -991,7 +991,11 @@ describe("Orca commands and conversation tools", () => {
         "info",
       );
       Object.assign(h.ctx, { mode: "print" });
-      await expect(h.orca("config")).rejects.toThrow('"print"');
+      await h.orca("config");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("type /orca config <stage>|all|default"),
+        "info",
+      );
     } finally {
       await h.stop();
     }
@@ -1198,7 +1202,7 @@ describe("Orca objectives", () => {
   const contextJson = (message: { content: string }) =>
     JSON.parse(message.content.split("## Conversation context\n\n")[1]);
 
-  it("runs bare /obj as status with an objective loaded, the picker without one, and the usage outside the TUI", async () => {
+  it("runs bare /obj as status with an objective loaded, the picker without one, and one line outside the TUI", async () => {
     const h = await harness(discussion);
     const notify = h.ctx.ui.notify as ReturnType<typeof vi.fn>;
     try {
@@ -1221,7 +1225,7 @@ describe("Orca objectives", () => {
       await h.command("obj");
       expect(custom).toHaveBeenCalledOnce();
       expect(notify).toHaveBeenLastCalledWith(
-        expect.stringContaining("/obj new [--base <ref>] <idea>"),
+        "Name the one to open: /obj open <slug>, one of add-retry-backoff.",
         "info",
       );
     } finally {
@@ -1590,6 +1594,20 @@ describe("Orca objectives", () => {
         phases: ["P1"],
         adHoc: null,
       });
+      // How to stop it, left unanswered, goes when the loop has ended.
+      h.ctx.ui.select = (_title, _labels, opts) =>
+        new Promise((resolve) =>
+          opts?.signal?.addEventListener("abort", () => resolve(undefined)),
+        );
+      const [, unanswered] = await Promise.all([
+        h.obj("stop"),
+        h.call("obj_stop", { objective: key }),
+      ]);
+      expect(data(unanswered)).toMatchObject({ status: "not-running" });
+      expect(h.ctx.ui.notify).toHaveBeenCalledWith(
+        "The loop has ended already.",
+        "info",
+      );
       await vi.waitFor(
         () =>
           expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(

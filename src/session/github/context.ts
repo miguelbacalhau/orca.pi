@@ -9,7 +9,13 @@ export interface PullRequestContext {
   label: string;
   /** The document itself, as markdown. */
   markdown: string;
-  delivery?: { tip: string; verdict: string; verify?: () => Promise<void> };
+  delivery?: {
+    tip: string;
+    verdict: string;
+    verify?: () => Promise<void>;
+    /** The key of the objective delivered, which the questions name. */
+    objective?: string;
+  };
 }
 
 /**

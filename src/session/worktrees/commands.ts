@@ -17,7 +17,7 @@ import {
 } from "../../core/command/api.ts";
 import { confirm } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import { pick } from "../../core/picker/api.ts";
+import { pick, withoutTerminal } from "../../core/picker/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
@@ -184,15 +184,6 @@ const keywordThenName =
     }
     return done.length === 2 && done[1] === keyword ? nameItems(word) : [];
   };
-
-/** Refuses a verb whose dialogs need the TUI. */
-function requireTui(ctx: ExtensionCommandContext, what: string): void {
-  if (ctx.mode !== "tui") {
-    throw new Error(
-      `${what} requires TUI mode, but the current mode is "${ctx.mode}"`,
-    );
-  }
-}
 
 /**
  * Provisions a checkout this command just created: `.orca/secrets/` placed,
@@ -368,7 +359,13 @@ const command = defineCommand<WorktreeInvocation>({
     description: "pick a worktree to switch to",
     run: async (inv) => {
       const { ctx } = inv;
-      requireTui(ctx, "/worktree picker");
+      if (
+        withoutTerminal(
+          ctx,
+          "The worktree picker is in the main session's terminal; here, type /worktree switch <name>.",
+        )
+      )
+        return;
       const at = await locate(inv);
       if (at === undefined) return;
       const { snapshot } = at;
@@ -613,7 +610,13 @@ const command = defineCommand<WorktreeInvocation>({
         }
         const [url, target] = rest;
         const { pi, ctx } = inv;
-        requireTui(ctx, "/worktree init");
+        if (
+          withoutTerminal(
+            ctx,
+            "/worktree init moves the repository itself: run it from the main session's terminal.",
+          )
+        )
+          return;
         const location = await locateRepo(pi, ctx.cwd);
         if (location.kind !== "none") {
           ctx.ui.notify(

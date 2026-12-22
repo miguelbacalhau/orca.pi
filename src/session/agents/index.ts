@@ -63,8 +63,9 @@ function text(error: unknown): string {
  * holds only what the instance sees happen: nothing is read back from pi's
  * session, so a reload, a resume or a fork adds no earlier turn to any
  * recording. A recording that cannot be opened, written or ended is said
- * once, in the UI or, headless, on stderr. In the TUI it also says in the
- * chat when one of this session's subagents fails.
+ * once, in the UI or, headless, on stderr. Where someone reads the chat, in
+ * the TUI or over RPC, it also says there when one of this session's
+ * subagents fails.
  */
 export default function agentsExtension(pi: ExtensionAPI): void {
   registerNotices(pi, AGENTS_NOTICE, AGENTS);
@@ -124,7 +125,7 @@ export default function agentsExtension(pi: ExtensionAPI): void {
     } catch (error) {
       warn(ctx, `This session is not recorded: ${text(error)}`);
     }
-    if (ctx.mode !== "tui") return;
+    if (!ctx.hasUI) return;
     unwatch?.();
     unwatch = watchFailures(pi, sessionId);
   });
