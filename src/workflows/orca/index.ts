@@ -183,14 +183,20 @@ export default function orcaExtension(
     ...(deps.agent ? { agent: deps.agent } : {}),
     // The ended loop's state rides along with the next message.
     onEnd: (ctx, repo, key, outcome) => {
-      if (!ended && loadedObjective(repo) === key)
-        void loadContext(
-          ctx,
-          repo,
-          `The loop stopped: ${outcome.reason}`,
-          false,
-          `Loop stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
-        );
+      if (ended || loadedObjective(repo) !== key) return;
+      loadContext(
+        ctx,
+        repo,
+        `The loop stopped: ${outcome.reason}`,
+        false,
+        `Loop stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
+      ).catch((error) =>
+        // The loop's end is recorded; only telling the conversation failed.
+        ctx.ui.notify(
+          `The loop stopped (${outcome.reason}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
+          "warning",
+        ),
+      );
     },
   });
   const researchScopes = new Set<ExecutionScope>();

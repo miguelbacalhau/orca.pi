@@ -1479,6 +1479,15 @@ describe("Orca objectives", () => {
       expect(contextJson(ended).objective.state).toBe("ready");
 
       // A small change through the tool builds itself and stops: P2 waits.
+      // Its end cannot be sent: the user is told, and nothing goes unhandled.
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      cleanups.push(() => {
+        process.off("unhandledRejection", unhandled);
+      });
+      h.sendMessage.mockImplementationOnce(() => {
+        throw new Error("session gone");
+      });
       const small = data(
         await h.call("obj_loop", {
           objective: key,
@@ -1500,6 +1509,15 @@ describe("Orca objectives", () => {
           ),
         { timeout: 20000 },
       );
+      await vi.waitFor(() =>
+        expect(h.ctx.ui.notify).toHaveBeenCalledWith(
+          "The loop stopped (Stopped after P3 (--until)) but the conversation could not be told: session gone. /obj status shows where it stands",
+          "warning",
+        ),
+      );
+      // Node reports an unhandled rejection after the microtasks drain.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
       expect(phase("P3")).toBe("done");
       expect(phase("P2")).toBe("pending");
 
