@@ -64,6 +64,8 @@ export interface Session {
   /** Pi's tools as the MCP server lists them. */
   listed: Array<{ name: string; _meta?: Record<string, unknown> }>;
   interrupts: number;
+  /** What an interrupt does; by default the turn ends as Claude Code's does. */
+  onInterrupt: () => void;
   /** Whether the MCP server answered. */
   connected: boolean;
   /** Holds up the end of the SDK's stream, once its reader leaves. */
@@ -92,6 +94,13 @@ export const result = (extra: Record<string, unknown> = {}) => ({
   is_error: false,
   result: "",
   ...extra,
+});
+
+/** How Claude Code ends a turn it was interrupted in. */
+const INTERRUPTED = result({
+  subtype: "error_during_execution",
+  is_error: true,
+  terminal_reason: "aborted_streaming",
 });
 
 /** An SDK whose every query is a `Session` in `sessions`, driven by the test. */
@@ -133,6 +142,7 @@ export function scriptedSdk(
         prompts: [],
         listed,
         interrupts: 0,
+        onInterrupt: () => session.say(INTERRUPTED),
         connected: false,
         leaving: undefined,
         say(message) {
@@ -242,6 +252,7 @@ export function scriptedSdk(
       return Object.assign(messages(), {
         interrupt: async () => {
           session.interrupts += 1;
+          session.onInterrupt();
         },
         initializationResult: async () => ({}),
       });

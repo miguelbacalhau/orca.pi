@@ -41,6 +41,7 @@ function setup(
     version?: string;
     spawn?: boolean;
     system?: HostSystem;
+    interruptMs?: number;
   } = {},
 ) {
   const { dir, env } = claudeOnPath();
@@ -52,6 +53,7 @@ function setup(
       version: async () => options.version ?? "2.1.355 (Claude Code)",
     },
     system: options.system,
+    interruptMs: options.interruptMs,
   });
   cleanups.push(
     () => claude.close(),
@@ -446,29 +448,193 @@ describe("the main conversation", () => {
     expect(main.aborted()).toBe(false);
   });
 
-  it("goes on after an abort without the answer that was cut", async () => {
-    const s = setup();
-    const controller = new AbortController();
-    const first = s.ask([user("one")], { signal: controller.signal });
-    const claude = await s.session(1);
-    claude.event({ type: "message_start", message: {} });
-    controller.abort();
-    const cut = await first.result();
-    expect(cut).toMatchObject({
-      stopReason: "aborted",
-      errorMessage: "Request was aborted",
+  describe("after an abort", () => {
+    /** A session whose second answer was cut, and the history Pi then has. */
+    async function cut(prepare: (claude: Session) => void, call?: string) {
+      const s = setup({ interruptMs: 100 });
+      const first = s.ask([user("one")]);
+      const claude = await s.session(1);
+      claude.text("1");
+      const one = await first.result();
+      const history: Message[] = [user("one"), one, user("essay")];
+      const controller = new AbortController();
+      const second = s.ask(history, { signal: controller.signal });
+      await vi.waitFor(() => expect(claude.prompts).toHaveLength(2));
+      claude.event({ type: "message_start", message: {} });
+      claude.event({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      });
+      claude.event({
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "Rivers" },
+      });
+      for await (const event of second) if (event.type === "text_delta") break;
+      prepare(claude);
+      if (call) {
+        claude.call("early", call).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      controller.abort();
+      const stopped = await second.result();
+      expect(stopped).toMatchObject({
+        stopReason: "aborted",
+        errorMessage: "Request was aborted",
+        content: [{ type: "text", text: "Rivers" }],
+      });
+      return { ...s, claude, history: [...history, stopped, user("two")] };
+    }
+
+    it("goes on with the same Claude Code once the turn has ended there", async () => {
+      let settle = () => {};
+      const s = await cut((claude) => {
+        claude.onInterrupt = () => {
+          // Still under way, and said to nobody.
+          claude.event({ type: "content_block_stop", index: 0 });
+          settle = () =>
+            claude.say(
+              result({ is_error: true, terminal_reason: "aborted_streaming" }),
+            );
+        };
+      });
+      const next = s.ask(s.history);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(s.claude.prompts).toHaveLength(2);
+      settle();
+      await vi.waitFor(() => expect(s.claude.prompts).toHaveLength(3));
+      expect(s.claude.prompts[2]).toEqual([{ type: "text", text: "two" }]);
+      s.claude.text("2");
+      expect(words(await next.result())).toBe("2");
+      expect(s.claude.interrupts).toBe(1);
+      expect(s.sessions).toHaveLength(1);
     });
-    const second = s.ask([user("one"), cut, user("two")]);
-    const next = await s.session(2);
-    expect(claude.aborted()).toBe(true);
-    expect(next.prompts).toEqual([
+
+    it.each<[string, (claude: Session) => void]>([
+      ["had answered already", (c) => c.say(result({ result: "all of it" }))],
       [
-        { type: "text", text: "one" },
-        { type: "text", text: "two" },
+        "ends the turn another way",
+        (c) =>
+          c.say(result({ is_error: true, terminal_reason: "aborted_tools" })),
       ],
-    ]);
-    next.text("2");
-    expect(words(await second.result())).toBe("2");
+      [
+        "made a call as it was stopped",
+        (c) => {
+          c.call("late", "read").catch(() => {});
+          setTimeout(() => {
+            c.say(
+              result({ is_error: true, terminal_reason: "aborted_streaming" }),
+            );
+          }, 10);
+        },
+      ],
+      ["does not react", () => {}],
+      ["dies", (c) => c.end(new Error("gone"))],
+    ])("is rebuilt when Claude Code %s", async (_name, react) => {
+      const s = await cut((claude) => {
+        claude.onInterrupt = () => react(claude);
+      });
+      const next = s.ask(s.history);
+      const claude = await s.session(2);
+      expect(s.claude.aborted()).toBe(true);
+      expect(claude.resumed).toHaveLength(2);
+      expect(claude.prompts).toEqual([
+        [
+          { type: "text", text: "essay" },
+          { type: "text", text: "two" },
+        ],
+      ]);
+      claude.text("2");
+      expect(words(await next.result())).toBe("2");
+    });
+
+    it("tells Claude Code later what a request aborted while it waited had to say", async () => {
+      let settle = () => {};
+      const s = await cut((claude) => {
+        claude.onInterrupt = () => {
+          settle = () =>
+            claude.say(
+              result({ is_error: true, terminal_reason: "aborted_streaming" }),
+            );
+        };
+      });
+      const controller = new AbortController();
+      const waiting = s.ask(s.history, { signal: controller.signal });
+      controller.abort();
+      const unheard = await waiting.result();
+      settle();
+      const next = s.ask([...s.history, unheard, user("three")]);
+      await vi.waitFor(() => expect(s.claude.prompts).toHaveLength(3));
+      expect(s.claude.prompts[2]).toEqual([
+        { type: "text", text: "two" },
+        { type: "text", text: "three" },
+      ]);
+      s.claude.text("3");
+      expect(words(await next.result())).toBe("3");
+      expect(s.claude.interrupts).toBe(1);
+      expect(s.sessions).toHaveLength(1);
+    });
+
+    it("is rebuilt when Claude Code had made a call before its answer was whole", async () => {
+      const s = await cut(() => {}, "read");
+      expect(s.claude.interrupts).toBe(0);
+      const next = s.ask(s.history);
+      (await s.session(2)).text("2");
+      expect(words(await next.result())).toBe("2");
+    });
+
+    it("is rebuilt when a result had not been taken", async () => {
+      const s = setup();
+      const first = s.ask([user("go")]);
+      const claude = await s.session(1);
+      claude.tools([{ id: "a", name: "read" }], false);
+      const called = await first.result();
+      const controller = new AbortController();
+      const history = [user("go"), called, toolResult("a", "A")];
+      const second = s.ask(history, { signal: controller.signal });
+      controller.abort();
+      const stopped = await second.result();
+      expect(claude.interrupts).toBe(0);
+      const next = s.ask([...history, stopped, user("and?")]);
+      const rebuiltOne = await s.session(2);
+      expect(rebuiltOne.resumed?.at(-1)?.message.content).toMatchObject([
+        { type: "tool_result", tool_use_id: "a" },
+        { type: "text", text: "and?" },
+      ]);
+      rebuiltOne.text("done");
+      expect(words(await next.result())).toBe("done");
+    });
+
+    it("is rebuilt when the prompt had not gone out yet", async () => {
+      const s = setup();
+      const first = s.ask([user("one")]);
+      const claude = await s.session(1);
+      claude.text("1");
+      const one = await first.result();
+      const controller = new AbortController();
+      const history = [user("one"), one, user("two")];
+      const second = s.ask(history, { signal: controller.signal });
+      controller.abort();
+      const stopped = await second.result();
+      expect(claude.interrupts).toBe(0);
+      const next = s.ask([...history, stopped, user("three")]);
+      (await s.session(2)).text("3");
+      expect(words(await next.result())).toBe("3");
+    });
+
+    it("ends a side request's own Claude Code", async () => {
+      const s = setup();
+      const controller = new AbortController();
+      const side = s.ask([user("sum up")], {
+        sessionId: "summary",
+        signal: controller.signal,
+      });
+      const claude = await s.session(1);
+      controller.abort();
+      expect((await side.result()).stopReason).toBe("aborted");
+      expect(claude.aborted()).toBe(true);
+    });
   });
 
   it("answers a request that was aborted before it began", async () => {

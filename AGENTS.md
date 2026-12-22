@@ -246,10 +246,12 @@ the loaded objective and are named `obj_*`. Where things live:
   gets no tool, setting or memory of its own, and a call waits in an in-process MCP server
   (`live.ts`) for Pi's result. The main conversation continues its one process only while Pi's
   history is exactly what that process holds (`continuation` in `stream.ts`) and is otherwise
-  rebuilt from it (`history.ts`); any other request, told apart by its session id and cache
-  retention, gets a process that ends with its answer. A rebuild resumes a private file that is
-  deleted once read; never use the SDK's `sessionStore`, which copies the user's login to a
-  temporary directory. Never put a proxy between `claude` and its API. Processes start through
+  rebuilt from it (`history.ts`). An abort interrupts the running turn and keeps the process,
+  whose one difference from Pi's history is then the cut answer; an interrupt that does not end
+  the turn as `aborted_streaming` in time closes it. Any other request, told apart by its
+  session id and cache retention, gets a process that ends with its answer. A rebuild resumes a
+  private file that is deleted once read; never use the SDK's `sessionStore`, which copies the
+  user's login to a temporary directory. Never put a proxy between `claude` and its API. Processes start through
   `core/subagents`' `prepareClaude`, `spawnClaude` and process host, and `session_shutdown`
   waits until all are gone.
   A pi child loads no extension and so lacks this provider: `resolveRow` runs a row that

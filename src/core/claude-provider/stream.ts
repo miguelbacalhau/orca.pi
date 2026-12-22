@@ -420,6 +420,8 @@ export function createClaudeStream(
     if (isMain && main) main.busy = true;
 
     let over = false;
+    /** Whether the process has been told all of this request. */
+    let delivered = told === undefined;
     const finish = (reason: StopReason, error?: string): void => {
       if (over) return;
       over = true;
@@ -430,10 +432,17 @@ export function createClaudeStream(
         usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
       message.stopReason = reason;
       if (error !== undefined) message.errorMessage = error;
-      // Only an answer Pi keeps whole leaves the process where Pi is.
       if (isMain && main && (reason === "stop" || reason === "toolUse")) {
         main.busy = false;
         main.seen = [...request.identities, identity(message)];
+      } else if (isMain && main && reason === "aborted") {
+        // The process knows what was asked. The cut answer Pi leaves out
+        // of its history stays with it: it is what the user saw of it.
+        main.busy = false;
+        if (delivered) {
+          main.seen = request.identities;
+          live.interrupt();
+        }
       } else {
         if (isMain) main = undefined;
         end(live);
@@ -451,17 +460,22 @@ export function createClaudeStream(
       out,
       new Map(tools.map((t) => [TOOL_PREFIX + toolAlias(t.name), t.name])),
     );
+    /** Goes on from Pi's history on another process. */
+    const restart = (): void => {
+      if (closed) {
+        finish("error", ENDED);
+        return;
+      }
+      live.listen(undefined);
+      live = rebuild();
+      delivered = true;
+      live.listen(listener);
+    };
     const hear = (said: Json): void => {
       if (live.undelivered && settles(said)) {
         // It answered a call itself, without waiting for Pi's result:
         // what it says now is not about what Pi's history says.
-        if (closed) {
-          finish("error", ENDED);
-          return;
-        }
-        live.listen(undefined);
-        live = rebuild();
-        live.listen(listener);
+        restart();
         return;
       }
       if (said.type === "result") {
@@ -492,18 +506,29 @@ export function createClaudeStream(
       message: hear,
       ended: (reason: string) => finish("error", reason),
     };
-    live.listen(listener);
+    if (!live.settling) live.listen(listener);
     if (options?.signal?.aborted) {
       queueMicrotask(aborted);
       return out;
     }
     options?.signal?.addEventListener("abort", aborted, { once: true });
-    if (told) {
+    const tell = ({ results, users }: Continuation): void => {
+      delivered = true;
+      live.listen(listener);
       // Words first: Claude Code then takes them in with the results.
-      const words = userContent(told.results, told.users);
+      const words = userContent(results, users);
       if (words.length > 0) live.prompt(words);
-      for (const result of told.results) live.answer(result);
-    }
+      for (const result of results) live.answer(result);
+    };
+    if (told && live.settling)
+      // The turn before was interrupted and is still ending; until it has,
+      // what the process says is not for this request.
+      void live.settling.then((ended) => {
+        if (over) return;
+        if (ended) tell(told);
+        else restart();
+      });
+    else if (told) tell(told);
     return out;
   }
 

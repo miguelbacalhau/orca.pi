@@ -39,10 +39,17 @@ const CALL_ID = "claudecode/toolUseId";
 /** Pi bounds what a tool returns, so Claude Code must not cut it again. */
 const RESULT_CHARS = 10_000_000;
 
+/** The `terminal_reason` of a turn stopped while the model answered. */
+const INTERRUPTED = "aborted_streaming";
+/** How long an interrupted turn may take to end; it takes milliseconds. */
+const INTERRUPT_MS = 3_000;
+
 /** What a test stands in for; each defaults to the real thing. */
 export interface LiveDeps {
   claude?: ClaudeDeps;
   system?: HostSystem;
+  /** In place of `INTERRUPT_MS`. */
+  interruptMs?: number;
 }
 
 export interface LiveOptions {
@@ -86,6 +93,10 @@ const startsAnswer = (message: Record<string, unknown>): boolean =>
 export class LiveClaude {
   /** Set once the process is ending: it takes no further turn. */
   closed = false;
+  /** Set while an interrupted turn ends: whether it did, as asked. */
+  settling: Promise<boolean> | undefined;
+  private settle: ((ended: boolean) => void) | undefined;
+  private query: ClaudeQuery | undefined;
   private listener: Listener | undefined;
   private readonly prompts: Block[][] = [];
   private wake: (() => void) | undefined;
@@ -96,10 +107,12 @@ export class LiveClaude {
   private readonly stderr: string[] = [];
   private directory: string | undefined;
   private readonly done: Promise<void>;
+  private readonly interruptMs: number;
 
   /** Its first answer is under way at once: `listen` before anything else. */
   constructor(options: LiveOptions, deps: LiveDeps = {}) {
     if (options.prompt) this.prompts.push(options.prompt);
+    this.interruptMs = deps.interruptMs ?? INTERRUPT_MS;
     this.host = createProcessHost({
       cwd: options.cwd,
       system: deps.system ?? hostSystem(),
@@ -144,6 +157,40 @@ export class LiveClaude {
   }
 
   /**
+   * Stops the running turn and keeps the process, which then holds all it
+   * was told and what it had said of its answer. Closes it when it is not
+   * plainly answering, or the turn does not end that way: it had answered
+   * already, or does not react.
+   */
+  interrupt(): void {
+    if (this.closed || this.settling) return;
+    // Only a plain answer can be stopped and gone on from. Before that the
+    // interrupt would overtake the prompt, and with a call or a result
+    // still open the two histories would part.
+    if (
+      this.query === undefined ||
+      this.prompts.length > 0 ||
+      this.calls.size > 0 ||
+      this.undelivered
+    ) {
+      this.shut();
+      return;
+    }
+    const { query } = this;
+    this.settling = new Promise<boolean>((resolve) => {
+      const late = setTimeout(() => this.settle?.(false), this.interruptMs);
+      this.settle = (ended) => {
+        clearTimeout(late);
+        this.settle = undefined;
+        this.settling = undefined;
+        if (!ended) this.shut();
+        resolve(ended);
+      };
+    });
+    query.interrupt().catch(() => this.settle?.(false));
+  }
+
+  /**
    * Ends the process, and resolves once its whole group is gone. Rejects
    * when that cannot be told: it may then still be running.
    */
@@ -155,6 +202,7 @@ export class LiveClaude {
   private shut(): void {
     if (this.closed) return;
     this.closed = true;
+    this.settle?.(false);
     this.wake?.();
     this.controller.abort();
     // TERM, then KILL: nothing here is worth a graceful end.
@@ -186,6 +234,7 @@ export class LiveClaude {
     let reason = "Claude Code ended";
     try {
       const query = await this.start(options, deps);
+      this.query = query;
       for await (const message of query) {
         if (!isRecord(message)) continue;
         if (message.type === "system" && message.subtype === "init") {
@@ -193,6 +242,14 @@ export class LiveClaude {
           this.forget();
           const mismatch = toolsMismatch(message.tools, options.tools);
           if (mismatch !== undefined) throw new Error(mismatch);
+        }
+        if (this.settle) {
+          // What the turn still says until it ends is nobody's.
+          if (message.type === "result")
+            this.settle(
+              message.terminal_reason === INTERRUPTED && this.calls.size === 0,
+            );
+          continue;
         }
         // An answer nobody asked for, or its end: Claude Code dealt with a
         // call itself. It now knows something Pi's history does not say.
