@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import {
@@ -28,6 +29,7 @@ import {
   loadReport,
   loadResearch,
   loadReview,
+  loadSpikes,
   objectiveDir,
   objectiveKeys,
   pendingProposal,
@@ -352,6 +354,73 @@ describe("objective storage", () => {
     ).toThrow();
     expect(fs.existsSync(objectiveDir(r, "20260101-000000-none"))).toBe(false);
   });
+  it("loses no write and gives no id twice when processes write at once", async () => {
+    const r = discussed();
+    const start = path.join(r.root, "start");
+    const store = JSON.stringify(
+      path.resolve("src/workflows/orca/objective-store.ts"),
+    );
+    const writer = (name: string) => {
+      const ready = path.join(r.root, `ready-${name}`);
+      const child = spawn(
+        "bun",
+        [
+          "-e",
+          `import * as fs from "node:fs";
+          import { loadObjective, saveDecision, startSpike, updateObjective, withRecords } from ${store};
+          const repo = ${JSON.stringify(r)};
+          const key = ${JSON.stringify(KEY)};
+          fs.writeFileSync(${JSON.stringify(ready)}, "");
+          for (let i = 0; i < 15000 && !fs.existsSync(${JSON.stringify(start)}); i++) await new Promise((r) => setTimeout(r, 2));
+          for (let i = 0; i < 4; i++) {
+            saveDecision(repo, key, { question: "${name}" + i, state: "open", source: "discussion", options: [] });
+            startSpike(repo, key, { question: "${name}" + i, minutes: 1, commit: ${JSON.stringify(BASE)} });
+            // Read, then act on what was read.
+            withRecords(repo, key, () => {
+              const { nonGoals } = loadObjective(repo, key);
+              updateObjective(repo, key, { nonGoals: [...nonGoals, "${name}" + i] });
+            });
+          }`,
+        ],
+        { stdio: "ignore" },
+      );
+      cleanups.unshift(() => child.kill("SIGKILL"));
+      return {
+        ready,
+        done: new Promise<number | string | null>((resolve, reject) => {
+          child.on("error", reject);
+          child.on("close", (code, signal) => resolve(signal ?? code));
+        }),
+      };
+    };
+    const names = ["a", "b", "c"];
+    const writers = names.map(writer);
+    await vi.waitFor(
+      () => expect(writers.every((w) => fs.existsSync(w.ready))).toBe(true),
+      { timeout: 10000 },
+    );
+    fs.writeFileSync(start, "");
+    expect(await Promise.all(writers.map((w) => w.done))).toEqual([0, 0, 0]);
+    const written = names.flatMap((n) => [0, 1, 2, 3].map((i) => `${n}${i}`));
+    const decisions = loadDecisions(r, KEY).slice(1);
+    expect(decisions.map((d) => d.question).sort()).toEqual(written);
+    expect(decisions.map((d) => d.id)).toEqual(
+      written.map((_, i) => `D${i + 2}`),
+    );
+    const spikes = loadSpikes(r, KEY);
+    expect(spikes.map((s) => s.question).sort()).toEqual(written);
+    expect(spikes.map((s) => s.id)).toEqual(written.map((_, i) => `S${i + 1}`));
+    expect([...loadObjective(r, KEY).nonGoals].sort()).toEqual(written);
+    // Every event whole, one for each write.
+    const ids = (type: string) =>
+      journalEvents(r, KEY)
+        .filter((e) => e.type === type)
+        .map((e) => (e.data as { id: string }).id);
+    expect(ids("decision")).toEqual(loadDecisions(r, KEY).map((d) => d.id));
+    expect(ids("spike-started")).toEqual(spikes.map((s) => s.id));
+    // The fixture's own, then one for each read and write.
+    expect(ids("updated")).toHaveLength(13);
+  }, 30000);
   it("replans: a dropped id is never given again", () => {
     const r = discussed();
     saveProposal(r, KEY, draft([phase(1), phase(2), phase(3)]));

@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,7 +9,9 @@ import {
   type Exec,
   type ExecutionScope,
   probeOwnership,
+  STALE_MS,
 } from "../../../src/core/execution/api.ts";
+import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import type { Spike } from "../../../src/workflows/orca/objective.ts";
 import {
   archiveObjectiveWorktree,
@@ -35,7 +38,10 @@ import {
   spikeScratchPrefix,
   startSpike,
 } from "../../../src/workflows/orca/objective-store.ts";
-import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
+import {
+  type StageRunner,
+  stageRunner,
+} from "../../../src/workflows/orca/stage-runner.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 
@@ -51,6 +57,7 @@ vi.mock("node:crypto", async (original) => {
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   uuid.fixed = undefined;
+  vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 const findings = {
@@ -339,6 +346,107 @@ describe("a spike", () => {
     expect(s.registered()).not.toContain("spike");
     expect(s.run.scopes.size).toBe(0);
   });
+
+  it("ends a real agent of the stage runner, every process of it, when stopped and when out of time", async () => {
+    const s = await setup(stageRunner({} as never), { minute: 1500 });
+    Object.assign(s.ctx, {
+      sessionManager: { getSessionId: () => "spike-session" },
+    });
+    await refreshLogRoot(exec, s.bare.main);
+    s.run.agent = stageRunner(s.ctx);
+    // The sweep of what still works in the worktree finds nothing here (no
+    // `lsof`, and the agent leaves the directory, for where /proc is read),
+    // so only the end of the agent's own scope can end these processes.
+    s.run.exec = {
+      exec: (command, args, options) =>
+        command === "lsof"
+          ? Promise.resolve({
+              stdout: "",
+              stderr: "",
+              code: 0,
+              killed: false,
+              truncated: false,
+            })
+          : exec.exec(command, args, options),
+    };
+    // A `pi` that works on in a process of its own and never answers.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "orca-fake-pi-"));
+    const pids = path.join(bin, "pids");
+    let over = false;
+    cleanups.unshift(() => {
+      // Whatever a failed assertion left running.
+      if (!over && fs.existsSync(pids))
+        for (const pid of fs.readFileSync(pids, "utf8").split(/\s+/))
+          try {
+            if (pid) process.kill(Number(pid), "SIGKILL");
+          } catch {
+            // Gone, as it should be.
+          }
+      fs.rmSync(bin, { recursive: true, force: true });
+    });
+    fs.writeFileSync(
+      path.join(bin, "pi"),
+      `#!/bin/sh
+printf '{"verdict":"partial","answer":"Halfway"}' > "$(basename "$PWD").notes.json"
+cd /
+sleep 60 &
+echo "$$ $!" >> ${JSON.stringify(pids)}
+wait
+`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    /** The nth agent's own pid and its child's, once both are written. */
+    const started = (count: number) =>
+      vi.waitFor(
+        () => {
+          const lines = [
+            ...fs.readFileSync(pids, "utf8").matchAll(/^(\d+) (\d+)\n/gm),
+          ];
+          expect(lines).toHaveLength(count);
+          return lines[count - 1].slice(1).map(Number);
+        },
+        { timeout: 10000 },
+      );
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const stopped = await s.spikes.start(s.run, s.key, {
+      question: "Stopped?",
+      minutes: 100,
+    });
+    const first = await started(1);
+    expect(first.every(alive)).toBe(true);
+    stopped.stop("Stopped by the user");
+    expect(await stopped.done).toMatchObject({
+      state: "abandoned",
+      error: "Stopped by the user",
+    });
+    expect(first.some(alive)).toBe(false);
+    expect(s.ended[0].outcome).toEqual({ stopped: true });
+    // Out of time: the same end, and the notes the real agent left are read.
+    const timed = await s.spikes.start(s.run, s.key, {
+      question: "Timed?",
+      minutes: 1,
+    });
+    const second = await started(2);
+    expect(second.every(alive)).toBe(true);
+    expect(await timed.done).toMatchObject({
+      state: "done",
+      verdict: "partial",
+      answer: "Halfway",
+    });
+    expect(second.some(alive)).toBe(false);
+    over = true;
+    expect(s.scratch()).toEqual([]);
+    expect(s.registered()).not.toContain("spike");
+    expect(s.run.scopes.size).toBe(0);
+  }, 30000);
 
   it("refuses an empty question, a timebox out of range, a branch that does not resolve and an archived objective, writing nothing", async () => {
     const agent = vi.fn<StageRunner>(async () => findings as never);
@@ -768,6 +876,77 @@ describe("sweeping spikes", () => {
     expect(s.scratch()).toEqual([]);
     expect(s.registered()).not.toContain("spike");
   });
+
+  it("makes an archive wait for a spike another process is opening, and reclaims it once that process is dead", async () => {
+    const s = await setup(vi.fn<StageRunner>() as StageRunner);
+    const inspection = await inspectArchive(exec, s.repo, s.key, s.bare.main);
+    const ready = path.join(s.repo.root, "ready");
+    const cwd = path.join(
+      s.repo.root,
+      `${spikeScratchPrefix(s.key, "S1")}0badc0de`,
+    );
+    const module = (file: string) => JSON.stringify(path.resolve("src", file));
+    // Another session, half way through opening a spike: it holds the
+    // records and the spike's own lock, and nothing is on record yet.
+    const child: ChildProcess = spawn(
+      "bun",
+      [
+        "-e",
+        `import * as fs from "node:fs";
+        import { acquireOwnership } from ${module("core/execution/api.ts")};
+        import { scratchIdentity } from ${module("workflows/orca/objective-spike.ts")};
+        import { executorLock, spikeLock, startSpike } from ${module("workflows/orca/objective-store.ts")};
+        const repo = ${JSON.stringify(s.repo)};
+        const key = ${JSON.stringify(s.key)};
+        const cwd = ${JSON.stringify(cwd)};
+        startSpike(repo, key, { question: "Mine?", minutes: 5, commit: ${JSON.stringify(s.objective.base.commit)} }, (id) => {
+          acquireOwnership(spikeLock(repo, key, id));
+          fs.mkdirSync(cwd);
+          fs.writeFileSync(${JSON.stringify(ready)}, "");
+          // Until the archive has begun, and is on its way to the records.
+          const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+          for (let i = 0; i < 400 && !fs.existsSync(executorLock(repo, key)); i++) pause(10);
+          pause(200);
+          return { worktree: cwd, worktreeIdentity: scratchIdentity(cwd) };
+        });
+        setTimeout(() => {}, 30000);`,
+      ],
+      { stdio: "ignore" },
+    );
+    const closed = new Promise((resolve) => child.on("close", resolve));
+    cleanups.unshift(() => child.kill("SIGKILL"));
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), {
+      timeout: 10000,
+      interval: 5,
+    });
+    expect(loadSpikes(s.repo, s.key)).toEqual([]);
+    // The archive waits for the records, and then finds the spike it would
+    // have missed: nothing of the objective is removed.
+    await expect(
+      archiveObjectiveWorktree(exec, s.repo, inspection),
+    ).rejects.toThrow("Spike S1 is still running");
+    expect(fs.existsSync(s.objective.worktree)).toBe(true);
+    expect(loadObjective(s.repo, s.key).archive).toBeUndefined();
+    git(s.bare.main, "worktree", "add", "--detach", cwd);
+    // Its session dies. Until its beat is old it may still be alive.
+    child.kill("SIGKILL");
+    await closed;
+    const lock = spikeLock(s.repo, s.key, "S1");
+    expect(probeOwnership(lock).owner?.pid).toBe(child.pid);
+    await sweepSpikes(exec, s.repo, s.key);
+    expect(loadSpikes(s.repo, s.key)).toMatchObject([{ state: "running" }]);
+    expect(fs.existsSync(cwd)).toBe(true);
+    const old = new Date(Date.now() - STALE_MS - 5000);
+    fs.utimesSync(path.join(lock, "owner.json"), old, old);
+    expect(probeOwnership(lock).verdict).toBe("stale");
+    await archiveObjectiveWorktree(exec, s.repo, inspection);
+    expect(loadSpikes(s.repo, s.key)).toMatchObject([
+      { state: "abandoned", error: "Its session ended before it did" },
+    ]);
+    expect(fs.existsSync(cwd)).toBe(false);
+    expect(s.registered()).not.toContain("spike");
+    expect(lockOf(s, "S1")).toBe("free");
+  }, 20000);
 
   it("completes an end an interrupted write left partial", async () => {
     const s = await setup(

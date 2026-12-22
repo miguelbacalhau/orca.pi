@@ -1,3 +1,4 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -567,6 +568,45 @@ describe("approvalDocument", () => {
     );
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
   });
+  it("installs nothing under an executor that started while it waited for the records", async () => {
+    const { agent } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const directory = objectiveDir(s.repo, s.key);
+    const ready = path.join(s.repo.root, "ready");
+    // Another session writes the records as the plan is approved, and its
+    // loop has started by the time it lets them go.
+    let child: ChildProcess | undefined;
+    try {
+      s.approve.mockImplementation(async () => {
+        child = spawn(
+          "bun",
+          [
+            "-e",
+            `import * as fs from "node:fs";
+        import { acquireOwnership } from ${JSON.stringify(path.resolve("src/core/execution/api.ts"))};
+        const records = acquireOwnership(${JSON.stringify(path.join(directory, "records"))});
+        fs.writeFileSync(${JSON.stringify(ready)}, "");
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        acquireOwnership(${JSON.stringify(executorLock(s.repo, s.key))});
+        records.release();
+        setTimeout(() => {}, 30000);`,
+          ],
+          { stdio: "ignore" },
+        );
+        await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), {
+          timeout: 10000,
+          interval: 5,
+        });
+        return "save";
+      });
+      await expect(planObjective(s.gate, s.key)).rejects.toThrow(
+        "An executor (loop) started during approval",
+      );
+    } finally {
+      child?.kill("SIGKILL");
+    }
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
+  }, 20000);
   it("tells the planner which pending phases were planned for a design that changed, and replanning clears it", async () => {
     const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);
     const { agent, calls } = scripted({ plans: [bound, bound] });
