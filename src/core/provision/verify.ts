@@ -2,10 +2,15 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Exec } from "../execution/api.ts";
+import {
+  type Exec,
+  type ExecutionScope,
+  groupDrain,
+} from "../execution/api.ts";
 import { integrationGit, scratchName } from "../worktree/api.ts";
 import { placeSecrets, type SecretResult } from "./secrets.ts";
 import {
+  type EnvelopeOptions,
   resolveTrunk,
   runEnvelope,
   SETUP_TIMEOUT_MS,
@@ -74,6 +79,12 @@ export interface VerifyOptions {
    * the next one runs, so it never blames its successors.
    */
   checks?: readonly CheckProbe[];
+  /**
+   * Awaited once the candidate succeeded, before `check` and `checks` run; what
+   * it returns owns their processes, and `end` is called when the last of them
+   * ended. No cap counts the wait.
+   */
+  turn?: () => Promise<{ scope: ExecutionScope; end(): Promise<void> }>;
   trunk?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -125,6 +136,11 @@ export async function verifySetup(
   try {
     await git.createWorktree({ path: worktree, detach: true, commit: rev });
     let result: Omit<Verification, "removed">;
+    let turn:
+      | Awaited<ReturnType<NonNullable<VerifyOptions["turn"]>>>
+      | undefined;
+    const onSpawn: EnvelopeOptions["onSpawn"] = ({ pid, kill, exited }) =>
+      turn?.scope.registerChild({ kill, drain: groupDrain(pid, exited) });
     try {
       const secrets = await placeSecrets(exec, root, worktree);
       const bytes = await git.trackedDigest(worktree);
@@ -137,6 +153,8 @@ export async function verifySetup(
         timeoutMs: cap,
         signal: options.signal,
       });
+      if (run.rc === 0 && (options.check || options.checks?.length))
+        turn = await options.turn?.();
       let checkRc: number | undefined;
       let tail = run.tail;
       if (options.check && run.rc === 0) {
@@ -145,6 +163,7 @@ export async function verifySetup(
           env: environment,
           timeoutMs: cap,
           signal: options.signal,
+          onSpawn,
         });
         checkRc = check.rc;
         tail = `${tail}${check.tail}`.slice(-TAIL_BYTES);
@@ -168,6 +187,7 @@ export async function verifySetup(
             env: environment,
             timeoutMs: probe.timeoutMs,
             signal: options.signal,
+            onSpawn,
           });
           const added = (await porcelain()).filter(
             (line) => !before.includes(line),
@@ -202,7 +222,11 @@ export async function verifySetup(
         checks,
       };
     } finally {
-      await removeThrowaway(git, worktree);
+      try {
+        await turn?.end();
+      } finally {
+        await removeThrowaway(git, worktree);
+      }
     }
     return { ...result, removed: !fs.existsSync(worktree) };
   } finally {
@@ -210,12 +234,15 @@ export async function verifySetup(
   }
 }
 
-/** `git worktree remove --force`, then by hand and a prune when that did not converge. */
-async function removeThrowaway(
+/**
+ * `git worktree remove`, forced past the lock an interrupted `worktree add`
+ * leaves, then by hand and a prune when that did not converge.
+ */
+export async function removeThrowaway(
   git: ReturnType<typeof integrationGit>,
   worktree: string,
 ): Promise<void> {
-  await git.removeWorktree(worktree, { force: true }).catch(() => {});
+  await git.removeWorktree(worktree, { force: "locked" }).catch(() => {});
   if (fs.existsSync(worktree)) {
     fs.rmSync(worktree, { recursive: true, force: true });
     await git.pruneWorktrees().catch(() => {});

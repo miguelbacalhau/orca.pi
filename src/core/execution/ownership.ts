@@ -425,6 +425,36 @@ export function acquireOwnership(directory: string): Ownership {
   }
 }
 
+/**
+ * Runs `act`, which is synchronous and brief, holding the lock at `directory`:
+ * for a read, a change and a write that belong together. A holder in another
+ * process is waited for, blocking, for `wait` ms at most; then it throws `busy`.
+ */
+export function withLock<T>(
+  directory: string,
+  busy: string,
+  act: () => T extends Promise<unknown> ? never : T,
+  wait = 5000,
+): T {
+  const deadline = Date.now() + wait;
+  let lock: Ownership;
+  for (;;) {
+    try {
+      lock = acquireOwnership(directory);
+      break;
+    } catch (error) {
+      if (!(error instanceof OwnershipUnavailable)) throw error;
+      if (Date.now() >= deadline) throw new Error(busy);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+  try {
+    return act();
+  } finally {
+    lock.release();
+  }
+}
+
 function owned(
   directory: string,
   token: string,

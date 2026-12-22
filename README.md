@@ -425,7 +425,9 @@ Inside, the input talks to the objective and to nothing else:
   `/orca doctor` repeats the diagnosis. See
   [Worktree provisioning and checks](#worktree-provisioning-and-checks).
 - `/orca config` opens the configuration menu.
-  - General sets the default worktree, the same setting as `/worktree default`.
+  - General sets the default worktree, the same setting as `/worktree default`, and **Checks at
+    once**: how many objectives may run [the repository's checks](#checks-of-parallel-builds)
+    together. It is 1 unless you raise it.
   - Models is a grid of harness, model and thinking level per row: `←→` pick the column and
     `space` cycles. The harness column offers the registered subagent harnesses, `pi` and
     `claude` (see [Harnesses](#harnesses)). A row's model and thinking cells offer what its
@@ -650,6 +652,36 @@ change in which decisions are decided or what one decides (a ruling at final acc
 aside), verification is pending again. When verification is pending or
 stale, you can start final acceptance first. Check the preview again if the branch moves.
 
+### Checks of parallel builds
+
+Several objectives of a repository can build at the same time. Their checks take turns, since
+suites that run together collide on ports and databases, or time out, and would be read as failed
+checks.
+
+- One objective at a time runs checks, whichever Pi builds it, in the order they came. Raise
+  **Checks at once** in `/orca config` when your suites can run beside each other.
+- A turn is one whole run of the suite, not one check, because a check may use what the one
+  before it left. Agents work and review meanwhile.
+- These take a turn:
+  - the checks of each review round, those of ad hoc phases included
+  - a check run again at the objective's base
+  - final acceptance, also when `/pr` starts it
+  - the checks `/orca doctor` proves
+  - a phase's commit, when the repository has a `pre-commit` hook, as a file or in Git's
+    configuration
+- These do not: `.orca/setup`, which
+  [must be safe with several copies running](#worktree-provisioning-and-checks), and whatever an
+  agent, a spike's included, or you run in a shell. Orca cannot hold those to it. The implementer
+  is told that a command of its own may have met another build's.
+- Waiting costs a check none of its timeout, and a phase none of its attempts or rounds. The
+  objective's first row, the footer, the `o` view and `/obj status` say whose checks it waits
+  for. `/obj stop`, now, ends the wait at once.
+- When the Pi whose turn it is dies, the turn is free about 20 seconds later, when what its checks
+  started is gone too. One that lives but is suspended keeps it, and the wait says
+  `pid <n> does not answer`: resume or end that process, or raise **Checks at once** to go past it.
+- A check whose processes cannot be ended fails its step and keeps the turn until they are gone. The
+  same objective then waits for `an earlier run of its own that has not ended`.
+
 ### The `o` view
 
 A screen in place of the chat with every objective of the repository, whoever runs it, archived ones
@@ -663,6 +695,7 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 |---|---|
 | `! needs you: <question>` | it asked something and waits for the answer |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
+| `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
 | `● working` | the model has the turn, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
 | `○ waits for a prompt` | its session runs and does nothing |

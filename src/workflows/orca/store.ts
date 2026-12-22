@@ -44,7 +44,10 @@ export async function repository(exec: Exec, cwd: string): Promise<Repository> {
     throw location.convertible
       ? new NotBareLayout(location.reason)
       : new Error(location.reason);
-  const commonDir = fs.realpathSync(location.commonDir);
+  return repositoryAt(fs.realpathSync(location.commonDir));
+}
+/** The repository whose real common directory is `commonDir`. */
+export function repositoryAt(commonDir: string): Repository {
   const root = path.dirname(commonDir);
   return { commonDir, root, storage: path.join(root, ".orca", "pi") };
 }
@@ -146,6 +149,12 @@ const payloadSchemas: Record<string, TSchema> = {
     input: string,
     exhausted: Type.Integer({ minimum: 2 }),
   }),
+  // An attempt of a step queued for the repository's checks, and its turn came.
+  // One that ended in between ran nothing, and is not counted. No new generation:
+  // this build reads the attempts without them, and refusing those costs more
+  // than the error an older build gives on a journal that has them.
+  "checks-wait": Type.Object({ id: string, input: string }),
+  "checks-turn": Type.Object({ id: string, input: string }),
   "partial-work": Type.Object({ key: string, identity: string }),
   "step-retry": Type.Object({
     id: string,

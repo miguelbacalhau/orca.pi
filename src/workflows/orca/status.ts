@@ -121,20 +121,26 @@ export interface Build extends PhaseActivity {
   total: number;
   /** Its process lives, but its lock has not beaten for a while. */
   silent?: boolean;
+  /** Whose checks it waits for, to run its own. */
+  waitsFor?: string;
 }
 
 /** Where a build stands, the same words everywhere: `P3/6 review r2`. */
 export function buildLabel(build: Build): string {
-  const { phase, total, stage, round, silent } = build;
+  const { phase, total, stage, round, silent, waitsFor } = build;
   const at =
     phase === undefined
       ? ["final acceptance"]
       : [
           `${phase}/${total}`,
-          stage,
-          stage === "review" && round && `r${round}`,
+          // The last stage is over while it waits.
+          ...(waitsFor === undefined
+            ? [stage, stage === "review" && round && `r${round}`]
+            : []),
         ];
-  return `${at.filter(Boolean).join(" ")}${silent ? ", does not answer" : ""}`;
+  const waits =
+    waitsFor === undefined ? "" : `, waits for the checks of ${waitsFor}`;
+  return `${at.filter(Boolean).join(" ")}${waits}${silent ? ", does not answer" : ""}`;
 }
 
 /** What the footer says about an objective's executor running in this session. */

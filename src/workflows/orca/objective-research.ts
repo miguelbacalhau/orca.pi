@@ -11,6 +11,7 @@ import {
 import {
   provisionWarning,
   provisionWorktree,
+  removeThrowaway,
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
 import { integrationGit, scratchName } from "../../core/worktree/api.ts";
@@ -77,6 +78,8 @@ export interface Snapshot {
   cwd: string;
   /** The snapshot's provisioning warning; undefined when it provisioned cleanly. */
   provisioning: string | undefined;
+  /** From here on there is something to inspect: a stop keeps the worktree too. */
+  keep(): void;
   /** Runs `kind`'s agent here, read-only, on `row`'s harness, model and thinking level. */
   ask<T extends TSchema>(
     kind: AgentKind,
@@ -89,7 +92,8 @@ export interface Snapshot {
 /**
  * Runs `body` against a fresh detached worktree at `commit`, provisioned
  * without secrets, and removes the worktree once `body` returned. When
- * `body` throws, the worktree is kept for inspection and the error names it.
+ * `body` throws, the worktree is kept for inspection and the error names it,
+ * unless it was stopped before an agent or a check ran in it.
  */
 export async function withSnapshot<R>(
   run: SnapshotAgent,
@@ -103,6 +107,10 @@ export async function withSnapshot<R>(
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
   const cwd = path.join(repo.root, scratchName(`${name}-${id("snapshot")}`));
+  let used = false;
+  const keep = () => {
+    used = true;
+  };
   // One resolution serves every agent of the operation.
   const rows = run.rows ?? resolveModels(ctx, repo).models;
   try {
@@ -130,6 +138,7 @@ export async function withSnapshot<R>(
       prompt: string,
       schema: T,
     ): Promise<Static<T>> => {
+      keep();
       const choice = rows[row];
       if (!choice)
         throw new Error(`No ${row} row was frozen for this snapshot's agents`);
@@ -163,8 +172,9 @@ export async function withSnapshot<R>(
     };
     let output: R;
     try {
-      output = await body({ cwd, provisioning, ask });
+      output = await body({ cwd, provisioning, keep, ask });
     } catch (error) {
+      if (scope.signal.aborted && !used) throw error;
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; the snapshot is kept at ${cwd}`,
       );
@@ -175,6 +185,13 @@ export async function withSnapshot<R>(
   } finally {
     scope.close();
     await scope.drain();
+    if (scope.signal.aborted && !used) {
+      // The stop ended the scope: git needs one of its own.
+      const removal = new ExecutionScope();
+      const exec = { exec: scopedExec(removal) };
+      await removeThrowaway(integrationGit(exec, repo.commonDir), cwd);
+      await removal.drain();
+    }
     scopes.delete(scope);
   }
 }

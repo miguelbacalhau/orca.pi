@@ -3,11 +3,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ManualRecovery } from "./recovery.ts";
 import type { ExecutionScope } from "./scope.ts";
 
+/** How long after its lifeline closed a gate's group may still have members. */
+export const GATE_GRACE_MS = 5000;
+
 /**
  * The POSIX gate every owned child runs behind. EOF before `go` means the
  * parent died before registration: execute nothing (status 125). After `go`,
  * stdin stays open as the parent's lifeline: a watchdog reads it, and on EOF
- * (the parent died) sends TERM to the whole group, then KILL five seconds
+ * (the parent died) sends TERM to the whole group, then KILL `GATE_GRACE_MS`
  * later, from a subshell the gate cannot cancel. The TERM trap keeps a group
  * TERM from killing the gate before its command; the wait re-runs only after
  * a trap, so it never waits on a reused pid.
@@ -20,7 +23,7 @@ import type { ExecutionScope } from "./scope.ts";
  * escalation on an ordinary exit too, racing the owner's own KILL of the
  * group. A fork caught mid-flight can survive one KILL, which is why
  * `assertProcessGroupStopped` kills until the group is gone; unverified, a
- * gate's group is empty at the latest five seconds after its lifeline closed.
+ * gate's group is empty at the latest that long after its lifeline closed.
  *
  * `stdin` is the redirection the command starts with. The plain gate gives it
  * /dev/null, so it reads EOF at once. The duplex gate gives it fd 4, a pipe
@@ -36,7 +39,7 @@ exec 3<&0
 child=$!
 ( trap '' TERM
   while IFS= read -r _ <&3; do :; done
-  ( kill -TERM 0; sleep 5; kill -KILL 0 ) & ) </dev/null >/dev/null 2>&1${close} &
+  ( kill -TERM 0; sleep ${GATE_GRACE_MS / 1000}; kill -KILL 0 ) & ) </dev/null >/dev/null 2>&1${close} &
 exec 3<&-${close}
 while :; do term=; wait "$child"; rc=$?; [ -z "$term" ] && break; done
 exit "$rc"`;
@@ -136,16 +139,17 @@ const STOPPED_WAIT_MS = 1000;
  * a group of zombies reports `EPERM` until they are reparented, and on Linux
  * the signal still reaches members that are exiting or not yet reaped. So for
  * a second the group is killed again and polled, and only a group still there
- * after it becomes `ManualRecovery`.
+ * after it becomes `ManualRecovery`. With `signal` 0 it only looks.
  */
 export async function assertProcessGroupStopped(
   pid: number | undefined,
+  signal: "SIGKILL" | 0 = "SIGKILL",
 ): Promise<void> {
   if (pid === undefined) return;
   const deadline = Date.now() + STOPPED_WAIT_MS;
   for (;;) {
     try {
-      process.kill(-pid, "SIGKILL");
+      process.kill(-pid, signal);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ESRCH") return;
@@ -155,6 +159,20 @@ export async function assertProcessGroupStopped(
       throw new ManualRecovery(`child process group ${pid} still exists`);
     await new Promise((resolve) => setTimeout(resolve, STOPPED_RETRY_MS));
   }
+}
+
+/**
+ * The drain of a child that leads group `pid`: once it `exited`, what it left
+ * there is killed. Only then: a drain may come, or come again, much later, when
+ * the id may be another group's, so where that kill failed it only looks.
+ */
+export function groupDrain(
+  pid: number | undefined,
+  exited: Promise<unknown>,
+): () => Promise<void> {
+  const stopped = exited.then(() => assertProcessGroupStopped(pid));
+  stopped.catch(() => {});
+  return () => stopped.catch(() => assertProcessGroupStopped(pid, 0));
 }
 
 /** Owned children must not daemonize or escape their process group. */
@@ -234,10 +252,7 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
       try {
         scope.registerChild({
           kill,
-          drain: async () => {
-            await done;
-            await assertProcessGroupStopped(child.pid);
-          },
+          drain: groupDrain(child.pid, done),
         });
         signal.throwIfAborted();
         permitted = true;

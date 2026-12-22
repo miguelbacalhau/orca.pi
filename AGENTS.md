@@ -263,6 +263,12 @@ the loaded objective and are named `obj_*`. Where things live:
   A loop started with an ad-hoc phase stops at that phase unless `until` names a later one;
   the phase is numbered under the records lock and refused while a phase is active. A stop
   request only shortens a loop.
+- Whatever of ours runs the repository's checks does it in the objective's turn, `Runtime.inTurn`
+  (`commands` is), or `takeCheckSlot` outside a loop. `check-slot.ts` is that queue across
+  processes. Take a turn for a whole suite, never with the records lock held or an agent running,
+  and before the clock of what it runs starts, and end it with `endTurn`, which keeps it while a
+  process of it lives. What ends in the queue is no attempt
+  (`checks-wait` without its `checks-turn`).
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
   stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
   read the default row as `config.ts` does. The harness options, `Harness` and the manifest
@@ -270,6 +276,8 @@ the loaded objective and are named `obj_*`. Where things live:
   only the rows it can use, resolved and checked (`validateModels`) when the attempt is
   created, before its phase becomes active. A resumed attempt and its baseline comparisons
   run on the frozen rows, never on the settings as they are since.
+- Settings are written through `core/menu` only, which holds the file's lock from the read to the
+  write (`changeSettings`): decide on what is stored inside it.
 - Planning can install a plan alone or launch one approved build. Bind approval to the plan,
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
 - `obj_loop` starts a build only while the user is behind the run (`userBehind`), and never

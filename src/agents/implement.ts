@@ -9,6 +9,9 @@ Implement the approved phase in the objective worktree. Include the changes
 it needs and keep unrelated files intact. Inspect git status and git diff HEAD
 before editing. Preserve partial work. Follow repository instructions.
 The controller runs acceptance checks on the staged changes.
+Other objectives may build in worktrees of this repository at the same time. A
+command of yours that fails on a busy port, a locked database or a timeout may
+have met theirs: run it again before you change code for it.
 The spec's binding block (outcome, constraints, direction, smaller scope) binds
 the implementation as much as its requirements and interfaces: never violate a
 constraint. The phase's design points (its \`design\`, G*) bind it too: build

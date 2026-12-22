@@ -128,6 +128,29 @@ function defaultWorktreeProperty(source: WorktreeSource): MenuProperty {
   };
 }
 
+/** How many objectives may run the repository's checks at once. */
+export const checksAtOnceKey = "checks.atOnce";
+const AT_ONCE = ["1", "2", "3", "4"];
+const checksAtOnceProperty: MenuProperty = {
+  key: checksAtOnceKey,
+  label: "Checks at once",
+  description: "how many objectives may run the repository's checks together",
+  options: AT_ONCE.map((value) => ({ value, label: value })),
+  default: AT_ONCE[0],
+};
+/** That number as it is set now; one while it cannot be read. */
+export function checksAtOnce(repo: Repository): number {
+  try {
+    const stored = storedSettings(repo.root, {
+      file: SETTINGS_FILE,
+      directory: configDirectory(repo),
+    })[checksAtOnceKey];
+    return Number(AT_ONCE.includes(stored) ? stored : AT_ONCE[0]);
+  } catch {
+    return 1;
+  }
+}
+
 const descriptions: Readonly<Record<string, string>> = {
   [INHERIT]: "the default row's value",
   [SESSION]: "the session's current value",
@@ -152,8 +175,8 @@ function union(variants: CellChoices[]): MenuChoices {
 
 /**
  * The `Orca config` menu. A General tab holding the default worktree, when
- * `worktree` is given, and a Models tab: a grid with a harness, a model and
- * a thinking cell for the default row and each stage. Built per call
+ * `worktree` is given, and how many checks run at once; and a Models tab: a
+ * grid with a harness, a model and a thinking cell for the default row and each stage. Built per call
  * because the registries decide the option lists at open time: the harness
  * cells offer the registered adapters and nothing else, and a row's model
  * and thinking cells offer what its harness cell resolves to (the default
@@ -205,7 +228,10 @@ export function configDefinition(
       inherits: true,
     })),
   ];
-  const general = worktree ? [defaultWorktreeProperty(worktree)] : [];
+  const general = [
+    ...(worktree ? [defaultWorktreeProperty(worktree)] : []),
+    checksAtOnceProperty,
+  ];
   return {
     title: "Orca config",
     file: SETTINGS_FILE,
@@ -215,9 +241,7 @@ export function configDefinition(
       ...rows.flatMap((row) => cells(row.label, row.keys, row.inherits)),
     ],
     tabs: [
-      ...(general.length
-        ? [{ title: "General", keys: general.map((prop) => prop.key) }]
-        : []),
+      { title: "General", keys: general.map((prop) => prop.key) },
       {
         title: "Models",
         columns: ["Harness", "Model", "Thinking"],

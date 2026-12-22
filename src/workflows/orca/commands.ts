@@ -1169,7 +1169,7 @@ export function createObjCommand(
  * `/orca`: what Orca keeps per repository. `init` and `doctor` set up and
  * diagnose worktree provisioning and the repository's checks (`doctor` also
  * takes over locks an older build left), and `config` chooses the default
- * worktree and the per-stage harness, model and thinking defaults. Everything about
+ * worktree, how many checks run at once and the per-stage harness, model and thinking defaults. Everything about
  * one objective is `/obj`'s.
  */
 export function createOrcaCommand(
@@ -1204,7 +1204,7 @@ export function createOrcaCommand(
       config: {
         usage: `[${CONFIG_USAGE}]`,
         description:
-          "choose the default worktree and per-stage harness, model and thinking defaults (bare: open the menu)",
+          "choose the default worktree, how many checks run at once and per-stage harness, model and thinking defaults (bare: open the menu)",
         changes: true,
         run: async (rest, ctx) => {
           const repo = await getRepo(ctx);

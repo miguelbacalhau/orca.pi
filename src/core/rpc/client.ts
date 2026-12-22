@@ -162,7 +162,7 @@ export class RpcChild {
       }
       await Promise.all([
         host.drain(),
-        ...this.killed.map(assertProcessGroupStopped),
+        ...this.killed.map((pid) => assertProcessGroupStopped(pid)),
       ]).catch((error) => this.problem(text(error)));
       return this.exit;
     });

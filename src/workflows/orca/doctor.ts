@@ -31,6 +31,7 @@ import {
 import { locateRepo, readSnapshot } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import { decideDocument } from "./approval.ts";
+import { DOCTOR, endTurn, takeCheckSlot } from "./check-slot.ts";
 import {
   type ChecksFile,
   type ChecksStatus,
@@ -281,6 +282,20 @@ export async function deriveSetup(
       verification = await verifySetup(exec, repo.root, answer.candidate, {
         check: answer.check,
         checks: probes(answer.checks),
+        turn: async () => {
+          const release = await takeCheckSlot(
+            repo,
+            DOCTOR,
+            scope.signal,
+            (whose) =>
+              ctx.ui.notify(
+                `The doctor waits for the checks of ${whose}`,
+                "info",
+              ),
+          );
+          const checks = new ExecutionScope();
+          return { scope: checks, end: () => endTurn(checks, release) };
+        },
         trunk,
         signal: scope.signal,
         timeoutMs: options.timeoutMs,

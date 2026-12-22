@@ -1,18 +1,19 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   getSetting,
+  openMenu,
   setSetting,
   setSettings,
   storedSettings,
 } from "../../../src/core/menu/api.ts";
-import {
+import type {
   createMenuComponent,
-  type MenuOutcome,
+  MenuOutcome,
 } from "../../../src/core/menu/component.ts";
 import type {
   MenuDefinition,
@@ -22,7 +23,6 @@ import {
   choicesOf,
   effectiveValue,
   effectiveValues,
-  pagesFor,
   readerOf,
 } from "../../../src/core/menu/values.ts";
 
@@ -183,7 +183,6 @@ describe("the direct setters on a dynamic property", () => {
 describe("the menu on a dynamic property", () => {
   const ESC = "\u001b";
   const RIGHT = `${ESC}[C`;
-  const LEFT = `${ESC}[D`;
   const theme = {
     fg: (_c: string, t: string) => t,
     bold: (t: string) => t,
@@ -191,93 +190,88 @@ describe("the menu on a dynamic property", () => {
   } as unknown as Theme;
   const tui = { requestRender: () => {} } as unknown as TUI;
 
-  function open(
-    initialValues: Record<string, string>,
-    onChange: (key: string, value: string) => void | Promise<void> = () => {},
-  ) {
-    const changes: Array<[string, string]> = [];
-    const outcomes: MenuOutcome[] = [];
-    const menu = createMenuComponent({
-      tui,
-      theme,
-      title: def.title,
-      pages: pagesFor(def),
-      initialValues,
-      onChange: (key, value) => {
-        changes.push([key, value]);
-        return onChange(key, value);
+  /** The menu as `openMenu` shows it, over the settings of `dir`. */
+  function open(dir: string) {
+    let menu: ReturnType<typeof createMenuComponent> | undefined;
+    const ctx = {
+      mode: "tui",
+      cwd: dir,
+      ui: {
+        custom: (
+          factory: (
+            ...args: [TUI, Theme, unknown, (outcome: MenuOutcome) => void]
+          ) => ReturnType<typeof createMenuComponent>,
+        ) =>
+          new Promise((resolve) => {
+            menu = factory(tui, theme, {}, resolve);
+          }),
       },
-      done: (outcome) => outcomes.push(outcome),
-    });
+    } as unknown as ExtensionContext;
+    const closed = openMenu(ctx, def);
+    closed.catch(() => {});
     return {
-      changes,
-      outcomes,
-      press: (...keys: string[]) => {
-        for (const key of keys) menu.handleInput?.(key);
+      closed,
+      press: (...pressed: string[]) => {
+        for (const key of pressed) menu?.handleInput?.(key);
       },
-      view: () => menu.render(80).join("\n"),
+      view: () => menu?.render(80).join("\n"),
     };
   }
 
   it("cycles and lists only what the row's other cell offers", () => {
-    const menu = open({ engine: "electric", fuel: "auto" });
-    menu.press(RIGHT, " ", " ", " ");
-    expect(menu.changes).toEqual([
-      ["fuel", "fast"],
-      ["fuel", "slow"],
-      ["fuel", "auto"],
-    ]);
+    const dir = cwd();
+    setSetting(dir, def, "engine", "electric");
+    const menu = open(dir);
+    menu.press(RIGHT);
+    const fuelsSeen = [1, 2, 3].map(() => {
+      menu.press(" ");
+      return getSetting(dir, def, "fuel");
+    });
+    expect(fuelsSeen).toEqual(["fast", "slow", "auto"]);
     menu.press("\r");
     expect(menu.view()).toContain("fast");
     expect(menu.view()).not.toContain("premium");
   });
 
-  it("resets a cell its row's change leaves stale, persisting the reset like the change", () => {
-    const menu = open({ engine: "petrol", fuel: "premium" });
+  it("resets a cell its row's change leaves stale, in the same write", () => {
+    const dir = cwd();
+    setSetting(dir, def, "fuel", "premium");
+    const menu = open(dir);
     menu.press(" ");
-    // The engine, then the fuel it no longer offers back to its default.
-    expect(menu.changes).toEqual([
-      ["engine", "electric"],
-      ["fuel", "auto"],
-    ]);
+    expect(storedSettings(dir, def)).toEqual({
+      engine: "electric",
+      fuel: "auto",
+    });
     expect(menu.view()).toContain("electric");
     expect(menu.view()).not.toContain("premium");
-    // A value the new engine still offers stays.
-    menu.press(" ");
-    expect(menu.changes).toHaveLength(3);
   });
 
-  it("waits for an asynchronous write before the reset, and replays the keys typed meanwhile", async () => {
-    const pending: Array<() => void> = [];
-    const menu = open(
-      { engine: "petrol", fuel: "premium" },
-      () => new Promise<void>((resolve) => pending.push(resolve)),
-    );
-    menu.press(" ", RIGHT, " ");
-    expect(menu.changes).toEqual([["engine", "electric"]]);
-    pending.shift()?.();
-    await Promise.resolve();
-    await Promise.resolve();
-    // The reset is in flight; the queued keys still wait behind it.
-    expect(menu.changes).toEqual([
+  it("keeps and shows what another process wrote since the menu opened", () => {
+    const dir = cwd();
+    setSetting(dir, def, "fuel", "premium");
+    const menu = open(dir);
+    setSettings(dir, def, [
       ["engine", "electric"],
-      ["fuel", "auto"],
+      ["fuel", "fast"],
     ]);
-    pending.shift()?.();
-    await Promise.resolve();
-    await Promise.resolve();
-    // Replayed on the reset value: right, then space cycles `auto` on.
-    expect(menu.changes.at(-1)).toEqual(["fuel", "fast"]);
-    menu.press(LEFT);
-    expect(menu.outcomes).toEqual([]);
+    // The menu still shows petrol and premium: its own change to electric
+    // makes nothing stale of what is stored.
+    menu.press(" ");
+    expect(storedSettings(dir, def)).toEqual({
+      engine: "electric",
+      fuel: "fast",
+    });
+    expect(menu.view()).toContain("fast");
   });
 
-  it("ends with the error when a reset cannot be written", () => {
-    const failure = new Error("disk full");
-    const menu = open({ engine: "petrol", fuel: "premium" }, (key) => {
-      if (key === "fuel") throw failure;
-    });
-    menu.press(" ");
-    expect(menu.outcomes).toEqual([{ kind: "error", error: failure }]);
+  it("ends with the error on a value that what is stored now does not offer", async () => {
+    const dir = cwd();
+    const menu = open(dir);
+    setSetting(dir, def, "engine", "electric");
+    menu.press(RIGHT, " ");
+    await expect(menu.closed).rejects.toThrow(
+      'value "regular" is not a declared option of "fuel"',
+    );
+    expect(storedSettings(dir, def)).toEqual({ engine: "electric" });
   });
 });

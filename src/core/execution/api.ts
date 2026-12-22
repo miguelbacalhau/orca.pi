@@ -33,9 +33,11 @@
  * strength of a recorded PID. A held lock, or one an older build left without
  * `owner.json`, throws `OwnershipUnavailable`; `holderOf(path)` says whose it is,
  * and how soon a dead owner's can be taken. Release only after drain succeeds;
- * a failed drain retains ownership until its process exits. These locks
+ * a failed drain retains ownership until a later one succeeds or its process
+ * exits. These locks
  * coordinate cooperative Orca callers on one host and are not OS-level
  * exclusion, a distributed lease, or a network-filesystem protocol.
+ * `withLock(path, busy, act)` holds one for a brief synchronous `act`.
  *
  * `withExecutionScope(scope, fn)` makes `scope` the ambient owner of
  * everything `fn` starts, through every `await`; `currentExecutionScope()`
@@ -79,13 +81,16 @@ export {
   OwnershipUnavailable,
   probeOwnership,
   STALE_MS,
+  withLock,
 } from "./ownership.ts";
 export {
   assertProcessGroupStopped,
   DUPLEX_STDIO,
   descendantGroups,
+  GATE_GRACE_MS,
   GATED_STDIO,
   gatedCommand,
+  groupDrain,
   scopedExec,
   signalGroup,
 } from "./process.ts";

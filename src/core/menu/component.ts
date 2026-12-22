@@ -17,6 +17,8 @@ export type MenuOutcome =
   | { kind: "closed" }
   | { kind: "error"; error: unknown };
 
+type Values = Record<string, string>;
+
 const MAX_VISIBLE = 10;
 const MARK_ON = "[x]";
 const MARK_OFF = "[ ]";
@@ -36,14 +38,13 @@ const DRILL_HELP = "↑↓ navigate · enter choose · esc back";
  * between columns and only space cycles.
  *
  * A property with `dynamic` choices offers what the values on display give
- * it. Once a change is persisted, every such property left holding a value
- * it no longer offers is reset to its new default, through `onChange` like
- * the change itself.
+ * it. What a change makes of the other values is `onChange`'s to say.
  *
  * `initialValues` is trusted to be complete — one entry per declared property,
  * each a declared option value — and is rendered as-is; the caller computes it.
  * Persistence lives entirely in `onChange`, which is called before a new value
- * reaches the display: if it throws or its promise rejects, the change is
+ * reaches the display, and returns what now stands: the new value and any
+ * other to show anew. If it throws or its promise rejects, the change is
  * discarded, input stops, and the single outcome is `{ kind: "error" }`. Input
  * arriving while an asynchronous write is pending is queued and replayed once
  * it settles, so no keystroke is lost or applied to a stale value. Exactly
@@ -55,7 +56,7 @@ export function createMenuComponent(params: {
   title: string;
   pages: MenuPage[];
   initialValues: Record<string, string>;
-  onChange: (key: string, value: string) => void | Promise<void>;
+  onChange: (key: string, value: string) => Values | Promise<Values>;
   done: (outcome: MenuOutcome) => void;
 }): Component & { dispose?(): void } {
   const { tui, theme, title, pages, initialValues, onChange, done } = params;
@@ -106,24 +107,6 @@ export function createMenuComponent(params: {
     choicesOf(prop, (key) => values.get(key) ?? "");
 
   /**
-   * Resets the first dynamic property whose value its choices dropped, and
-   * goes on from there once that write landed: one write at a time, like
-   * every other change.
-   */
-  const revalidate = (): void => {
-    for (const prop of pages.flatMap((entry) =>
-      entry.rows.flatMap((row) => row.cells),
-    )) {
-      if (prop.dynamic === undefined) continue;
-      const offered = choices(prop);
-      const value = values.get(prop.key);
-      if (offered.options.some((option) => option.value === value)) continue;
-      applyChange(prop, offered.default);
-      return;
-    }
-  };
-
-  /**
    * The write-failure contract: `onChange` persists first and the display only
    * follows once it returns normally or its promise resolves, so a failed
    * write leaves the shown value on the last persisted one.
@@ -133,32 +116,26 @@ export function createMenuComponent(params: {
     value: string,
     after: () => void = () => {},
   ): void => {
-    let result: void | Promise<void>;
+    let result: Values | Promise<Values>;
     try {
       result = onChange(prop.key, value);
     } catch (error) {
       finish({ kind: "error", error });
       return;
     }
-    const commit = () => {
-      values.set(prop.key, value);
+    const commit = (stand: Values) => {
+      for (const [key, now] of Object.entries(stand)) values.set(key, now);
       after();
-      // A reset is itself a change, so this runs until nothing is stale.
-      try {
-        revalidate();
-      } catch (error) {
-        finish({ kind: "error", error });
-      }
     };
     if (!(result instanceof Promise)) {
-      commit();
+      commit(result);
       return;
     }
     pending = true;
     result.then(
-      () => {
+      (stand) => {
         pending = false;
-        if (!finished) commit();
+        if (!finished) commit(stand);
         tui.requestRender();
         replay();
       },

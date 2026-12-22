@@ -74,6 +74,7 @@ function openMenu(options?: {
     onChange: (key, value) => {
       changes.push([key, value]);
       options?.onChange?.(key, value);
+      return { [key]: value };
     },
     done: (outcome) => outcomes.push(outcome),
   });
@@ -270,7 +271,9 @@ function openTabbed(
     initialValues: { sound: "on", color: "green", size: "s", shade: "red" },
     onChange: (key, value) => {
       changes.push([key, value]);
-      return onChange(key, value);
+      const now = { [key]: value };
+      const written = onChange(key, value);
+      return written instanceof Promise ? written.then(() => now) : now;
     },
     done: (outcome) => outcomes.push(outcome),
   });

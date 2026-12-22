@@ -11,6 +11,7 @@ import {
   type Exec,
   executeCheck,
   ManualRecovery,
+  scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import {
@@ -28,6 +29,7 @@ import {
 } from "../../core/subagents/api.ts";
 import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
 import { integrationGit, stageAll } from "../../core/worktree/api.ts";
+import { endTurn, takeCheckSlot } from "./check-slot.ts";
 import {
   type Command,
   canonicalModel,
@@ -47,7 +49,14 @@ import {
   writeTools,
 } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
-import { digest, event, events, type Manifest, writeJson } from "./store.ts";
+import {
+  digest,
+  event,
+  events,
+  type Manifest,
+  repositoryAt,
+  writeJson,
+} from "./store.ts";
 
 /** What an Orca run's body gets as `wf.host`: the session that started it, for its dialogs and spawns. */
 export interface OrcaHost {
@@ -194,27 +203,26 @@ const CONTINUE_PARTIAL =
 export class Runtime {
   /** Only a restart of the already exhausted step may spend a user resume. */
   private resumed = false;
+  /** The retried step whose attempt runs now. */
+  private attempting: { id: string; input: string } | undefined;
   readonly retry: StepRunner = async (definition, input, run) => {
     const { id, recovery } = definition;
     if (recovery?.kind !== "reconcile")
       throw new Error("Retry requires reconciliation");
     const directory = this.manifest.directory;
     const identity = digest({ input, version: definition.version });
-    let ceiling = 2;
-    for (const entry of events(directory)) {
-      if (entry.type !== "step-resume") continue;
-      const grant = entry.data as {
-        id: string;
-        input: string;
-        exhausted: number;
-      };
-      if (
-        grant.id === id &&
-        grant.input === identity &&
-        grant.exhausted === ceiling
-      )
-        ceiling += 2;
-    }
+    /** The last attempt allowed now; one that ended in the queue adds one. */
+    const allowed = () => {
+      let ceiling = 2;
+      for (const { type, data } of events(directory)) {
+        const of = data as { id?: string; input?: string; exhausted?: number };
+        if (of.id !== id || of.input !== identity) continue;
+        if (type === "step-resume" && of.exhausted === ceiling) ceiling += 2;
+        if (type === "checks-wait") ceiling++;
+        if (type === "checks-turn") ceiling--;
+      }
+      return ceiling;
+    };
     let invoked = 0;
     for (;;) {
       let attempt = 0;
@@ -228,6 +236,7 @@ export class Runtime {
               reconcile: async (ctx, values, previous) => {
                 const result = await recovery.reconcile(ctx, values, previous);
                 if (result.action !== "restart") return result;
+                const ceiling = allowed();
                 if (
                   previous.attempt === ceiling &&
                   !invoked &&
@@ -239,10 +248,9 @@ export class Runtime {
                     input: identity,
                     exhausted: ceiling,
                   });
-                  ceiling += 2;
                 }
                 this.resumed = true;
-                if (previous.attempt >= ceiling)
+                if (previous.attempt >= allowed())
                   return {
                     action: "manual",
                     reason: `Attempt limit reached for ${id}. Run /obj loop to retry this step.`,
@@ -255,13 +263,18 @@ export class Runtime {
           async (ctx, values) => {
             attempt = ctx.attempt;
             invoked++;
-            return run(ctx, values);
+            this.attempting = { id, input: identity };
+            try {
+              return await run(ctx, values);
+            } finally {
+              this.attempting = undefined;
+            }
           },
         );
       } catch (error) {
         if (
           !attempt ||
-          attempt >= ceiling ||
+          attempt >= allowed() ||
           this.wf.signal.aborted ||
           error instanceof ManualRecovery ||
           (error instanceof Error && error.name === "AbortError")
@@ -356,7 +369,7 @@ export class Runtime {
     readonly manifest: Manifest,
     readonly agent: StageRunner,
     /** The objective the attempt belongs to, named on its agents' recordings. */
-    readonly objective?: string,
+    readonly objective: string,
   ) {
     this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
@@ -371,7 +384,7 @@ export class Runtime {
     return {
       cwd,
       subject: {
-        ...(this.objective === undefined ? {} : { objective: this.objective }),
+        objective: this.objective,
         attempt: this.manifest.id,
         phase,
       },
@@ -664,7 +677,60 @@ export class Runtime {
       );
     }
   }
+  /**
+   * Runs `run`, which runs checks of the repository, in this objective's turn
+   * at them. The wait for it is none of a check's time, and an attempt that
+   * ends in it is not counted. The turn ends once every process `run` started
+   * through its `exec` is gone: when one cannot be ended this throws, and the
+   * turn is kept meanwhile.
+   */
+  async inTurn<T>(run: (exec: Exec) => Promise<T>): Promise<T> {
+    const step = this.attempting;
+    const { directory, repository } = this.manifest;
+    const { signal } = this.wf;
+    const scope = this.wf.scope.fork();
+    let queued = false;
+    const turned = () => {
+      if (step && queued) event(directory, "checks-turn", step);
+    };
+    let release: () => void;
+    try {
+      release = await takeCheckSlot(
+        repositoryAt(repository),
+        this.objective,
+        signal,
+        () => {
+          if (step) event(directory, "checks-wait", step);
+          queued = true;
+        },
+      );
+    } catch (error) {
+      // Only being stopped in the queue is free: a queue that fails is an outage.
+      if (!signal.aborted) turned();
+      throw error;
+    }
+    try {
+      turned();
+      return await run({ exec: scopedExec(scope) });
+    } finally {
+      await endTurn(scope, release);
+    }
+  }
+  /**
+   * Runs `commands` in `cwd`, one after the other in one turn: a suite's checks
+   * may build on what the ones before them left.
+   */
   async commands(
+    cwd: string,
+    commands: readonly Command[],
+    key: string,
+    candidate?: Candidate,
+  ): Promise<CheckEvidence[]> {
+    return this.inTurn((exec) =>
+      this.runCommands(exec, cwd, commands, key, candidate),
+    );
+  }
+  private async runCommands(
     exec: Exec,
     cwd: string,
     commands: readonly Command[],
@@ -743,12 +809,15 @@ export class Runtime {
           "baseline",
           async (snapshot) => {
             if (snapshot.provisioning) throw new Error(snapshot.provisioning);
-            const [original] = await this.commands(
-              exec,
-              snapshot.cwd,
-              [command],
-              `base-${command.id}`,
-            );
+            const [original] = await this.inTurn((exec) => {
+              snapshot.keep();
+              return this.runCommands(
+                exec,
+                snapshot.cwd,
+                [command],
+                `base-${command.id}`,
+              );
+            });
             // Output differs between runs and checkouts (timings, paths), so the
             // reviewer compares the failures. A base that passes proves nothing.
             if (

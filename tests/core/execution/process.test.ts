@@ -224,6 +224,32 @@ describe("scopedExec", () => {
     expect(alive(grandchild)).toBe(false);
   });
 
+  it("only looks for a group it could not kill, and never signals it again", async () => {
+    const scope = new ExecutionScope();
+    const sent: unknown[] = [];
+    let gone = false;
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid >= 0) return kill(pid, signal);
+      sent.push(signal);
+      if (gone) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      return true;
+    });
+    try {
+      await scopedExec(scope)("true", []);
+      await expect(scope.drain()).rejects.toThrow("still exists");
+      expect(sent).toContain("SIGKILL");
+      sent.length = 0;
+      const again = scope.drain();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      gone = true;
+      await again;
+      expect(new Set(sent)).toEqual(new Set([0]));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("kills what a command left running once it exits", async () => {
     const pidFile = path.join(temp(), "leftover.pid");
     const scope = new ExecutionScope();

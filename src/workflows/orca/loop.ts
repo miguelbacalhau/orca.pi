@@ -31,6 +31,7 @@ import {
   type WorkflowResult,
 } from "../../core/workflow/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
+import { checksAwaited } from "./check-slot.ts";
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
 import { concreteChoice, resolveModels, type StageChoices } from "./config.ts";
 import {
@@ -902,17 +903,19 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
   const silent = beating ? {} : { silent: true };
   let phases: Phase[] = [];
   try {
+    const waitsFor = checksAwaited(repo, key);
+    const now = { ...silent, ...(waitsFor === undefined ? {} : { waitsFor }) };
     phases = loadPlan(repo, key)?.phases ?? [];
     // An archive holds the lock too, for a moment, with nothing to build.
     if (phases.length === 0) return undefined;
     const phase = phases.find((p) => p.state === "active")?.id;
-    if (phase === undefined) return { total: phases.length, ...silent };
+    if (phase === undefined) return { total: phases.length, ...now };
     const attempt = latestAttempt(repo, key, phase);
     return {
       phase,
       total: phases.length,
       ...(attempt ? phaseActivity(events(attempt), phase) : {}),
-      ...silent,
+      ...now,
     };
   } catch {
     // What does not read is still being built.
@@ -2001,7 +2004,7 @@ function finalWorkflow(run: FinalRun) {
         { manifest: runtime.identity, cwd, commands },
         async () => {
           await runtime.assertCandidate(cwd, candidate);
-          return runtime.commands(wf.exec, cwd, commands, "final", candidate);
+          return runtime.commands(cwd, commands, "final", candidate);
         },
       );
       const accepted = acceptedFinally(records);

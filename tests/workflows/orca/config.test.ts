@@ -7,6 +7,7 @@ import { setSetting } from "../../../src/core/menu/api.ts";
 import { harnessAdapter } from "../../../src/core/subagents/api.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
+  checksAtOnceKey,
   concreteChoice,
   configDefinition,
   configDirectory,
@@ -125,6 +126,8 @@ describe("configDefinition", () => {
       ...thinkingLevels,
     ]);
     expect(def.properties.map((property) => property.default)).toEqual([
+      // How many checks run at once.
+      "1",
       "pi",
       "session",
       "session",
@@ -147,7 +150,7 @@ describe("configDefinition", () => {
       r,
     );
 
-    expect(def.properties[1].options.map((option) => option.value)).toEqual([
+    expect(def.properties[2].options.map((option) => option.value)).toEqual([
       "session",
       "fake/model",
       "default",
@@ -422,10 +425,13 @@ describe("configDefinition layout", () => {
     };
   };
 
-  it("has only the models grid without a worktree layout", () => {
+  it("has no default worktree without a worktree layout, and how many checks run at once", () => {
     const r = repo();
     const def = configDefinition(ctx(r.worktree), r);
-    expect(def.tabs?.map((tab) => tab.title)).toEqual(["Models"]);
+    expect(def.tabs).toMatchObject([
+      { title: "General", keys: [checksAtOnceKey] },
+      { title: "Models" },
+    ]);
   });
 
   it.each([

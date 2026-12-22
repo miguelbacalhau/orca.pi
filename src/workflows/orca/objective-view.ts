@@ -341,10 +341,14 @@ export async function liveDigest(
   );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
   const executor = shown.executor;
+  const waitsFor = buildOf(repo, key)?.waitsFor;
   const words = executor
     ? [
         executor.label,
         executor.running ? "running" : "interrupted",
+        ...(waitsFor === undefined
+          ? []
+          : [`waits for the checks of ${waitsFor}`]),
         ...(live.waiting ? [statusRow("needs-input").word] : []),
         ...(live.stopping ? ["stopping"] : []),
       ]

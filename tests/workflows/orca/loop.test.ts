@@ -908,8 +908,8 @@ describe("LoopExecutor", () => {
         .spyOn(Runtime.prototype, "commands")
         .mockImplementation(async function (this: Runtime, ...args) {
           if (
-            (site === "phase" && args[3] === "P1-checks-0") ||
-            (site === "final" && args[3] === "final")
+            (site === "phase" && args[2] === "P1-checks-0") ||
+            (site === "final" && args[2] === "final")
           )
             outage();
           return original.apply(this, args);

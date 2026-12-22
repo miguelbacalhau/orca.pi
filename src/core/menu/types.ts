@@ -39,9 +39,9 @@ export interface MenuProperty extends MenuChoices {
    * then, in place of `options` and `default`. Those two stay the
    * declaration: `options` lists every option any state can offer, which
    * sizes a grid column. The reader serves properties without a `dynamic`
-   * of their own, so a dependency never chains. When a change elsewhere
+   * of their own, so a dependency never chains. When a change in the file
    * leaves this property's value outside its new choices, the value is
-   * reset to the new default and persisted like any other change.
+   * reset to the new default in the same write.
    */
   dynamic?: (value: (key: string) => string) => MenuChoices;
 }

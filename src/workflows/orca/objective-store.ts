@@ -1,13 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  acquireOwnership,
   durableAppend,
   durableDirectory,
-  type Ownership,
-  OwnershipUnavailable,
   probeOwnership,
   readDurableLines,
+  withLock,
 } from "../../core/execution/api.ts";
 import { scratchName } from "../../core/worktree/api.ts";
 import { projectCommands } from "./checks.ts";
@@ -211,7 +209,6 @@ function recordsLock(repo: Repository, key: string): string {
 }
 /** The records locks this process holds, by path, with how deep. */
 const holding = new Map<string, number>();
-const WAIT_MS = 5000;
 /**
  * Runs `act` holding the records lock of objective `key`: the lock every
  * write of the objective's intent (`updateObjective`, `saveDecision`) and of
@@ -235,7 +232,7 @@ export function withRecords<T>(
   key: string,
   act: () => T extends Promise<unknown> ? never : T,
   /** How long a holder in another process is waited for. */
-  wait = WAIT_MS,
+  wait?: number,
 ): T {
   const directory = recordsLock(repo, key);
   const depth = holding.get(directory) ?? 0;
@@ -249,28 +246,19 @@ export function withRecords<T>(
       else holding.delete(directory);
     }
   }
-  const deadline = Date.now() + wait;
-  let lock: Ownership;
-  for (;;) {
-    try {
-      lock = acquireOwnership(directory);
-      break;
-    } catch (error) {
-      if (!(error instanceof OwnershipUnavailable)) throw error;
-      if (Date.now() >= deadline)
-        throw new Error(
-          `Objective ${key} is being written by another session. Try again.`,
-        );
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
-  }
-  holding.set(directory, 1);
-  try {
-    return act();
-  } finally {
-    holding.delete(directory);
-    lock.release();
-  }
+  return withLock(
+    directory,
+    `Objective ${key} is being written by another session. Try again.`,
+    () => {
+      holding.set(directory, 1);
+      try {
+        return act();
+      } finally {
+        holding.delete(directory);
+      }
+    },
+    wait,
+  );
 }
 /** The digest a proposal's `basis` records: of the installed plan, or null. */
 export function planDigest(plan: InstalledPlan | undefined): string | null {

@@ -81,12 +81,21 @@ export class ExecutionScope {
     for (const scope of this.scopes) scope.cancel();
   }
 
-  /** Callback code must cooperate. No timeout can establish that effects stopped. */
+  /**
+   * Callback code must cooperate. No timeout can establish that effects stopped.
+   * One that failed can be called again, for what it could not end.
+   */
   async drain(): Promise<void> {
     while (this.operations.size > 0)
       await Promise.allSettled([...this.operations.values()]);
     await Promise.all([...this.scopes].map((scope) => scope.drain()));
-    await Promise.all([...this.children].map((child) => child.drain()));
+    await Promise.all(
+      [...this.children].map(async (child) => {
+        await child.drain();
+        // Its pid may be another's by the next drain, which would take that for it.
+        this.children.delete(child);
+      }),
+    );
     this.unlink?.();
   }
 }

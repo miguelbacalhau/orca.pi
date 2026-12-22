@@ -3,9 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  changeSettings,
   readSettings,
   settingsFilePath,
-  writeSetting,
 } from "../../../src/core/menu/store.ts";
 
 const tempDirs: string[] = [];
@@ -149,7 +149,11 @@ describe("readSettings", () => {
   });
 });
 
-describe("writeSetting", () => {
+/** Writes one key. */
+const writeSetting = (file: string, key: string, value: string) =>
+  changeSettings(file, () => [[key, value]]);
+
+describe("changeSettings", () => {
   it("round-trips a value, creating .pi/settings on first write", () => {
     const tmp = makeTempDir();
     const file = settingsFilePath(tmp, "prefs");

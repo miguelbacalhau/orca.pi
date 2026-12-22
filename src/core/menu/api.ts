@@ -1,11 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createMenuComponent, type MenuOutcome } from "./component.ts";
-import {
-  readSettings,
-  settingsFilePath,
-  writeSetting,
-  writeSettings,
-} from "./store.ts";
+import { changeSettings, readSettings, settingsFilePath } from "./store.ts";
 import type { MenuDefinition, MenuProperty } from "./types.ts";
 import {
   choicesOf,
@@ -30,7 +25,7 @@ export type {
  * Opens the settings menu for `def` and resolves when the user closes it.
  *
  * Every in-menu change is persisted the moment it happens: the component's
- * `onChange` writes the settings file directly, or hands an external
+ * `onChange` writes the settings file as `setSettings` does, or hands an external
  * property's value to its own `write`, so there is nothing to confirm on
  * exit. A failed write propagates into the component's write-failure
  * contract — the change is discarded, the menu closes, and this promise
@@ -66,10 +61,18 @@ export async function openMenu(
         pages: pagesFor(def),
         initialValues,
         onChange: (key, value) => {
-          const external = declaredProperty(def, key).external;
-          return external
-            ? external.write(value)
-            : writeSetting(filePath, key, value);
+          const { external } = declaredProperty(def, key);
+          if (external) {
+            const now = { [key]: value };
+            const written = external.write(value);
+            return written instanceof Promise ? written.then(() => now) : now;
+          }
+          setSettings(ctx.cwd, def, [[key, value]]);
+          // Another process may have changed the others meanwhile.
+          return effectiveValues(
+            def.properties.filter((prop) => !prop.external),
+            readSettings(filePath),
+          );
         },
         done,
       }),
@@ -184,33 +187,40 @@ export function setSettings(
   def: MenuDefinition,
   changes: ReadonlyArray<readonly [string, string]>,
 ): string[] {
-  const file = settingsFile(cwd, def);
-  const previous = readSettings(file);
-  const next: Record<string, string> = Object.fromEntries([
-    ...Object.entries(previous),
-    ...changes,
-  ]);
-  const read = readerOf(def.properties, next);
-  const offers = (
-    prop: MenuProperty,
-    value: string | undefined,
-    reader = read,
-  ) => choicesOf(prop, reader).options.some((option) => option.value === value);
-  const before = readerOf(def.properties, previous);
-  for (const [key, value] of changes)
-    if (!offers(fileProperty(def, key), value))
-      throw new Error(`value "${value}" is not a declared option of "${key}"`);
-  const resets = def.properties
-    .filter(
-      (prop) =>
-        prop.dynamic !== undefined &&
-        prop.external === undefined &&
-        Object.hasOwn(previous, prop.key) &&
-        !changes.some(([key]) => key === prop.key) &&
-        offers(prop, previous[prop.key], before) &&
-        !offers(prop, next[prop.key]),
-    )
-    .map((prop): [string, string] => [prop.key, choicesOf(prop, read).default]);
-  writeSettings(file, [...changes, ...resets]);
+  let resets: [string, string][] = [];
+  changeSettings(settingsFile(cwd, def), (previous) => {
+    const next: Record<string, string> = Object.fromEntries([
+      ...Object.entries(previous),
+      ...changes,
+    ]);
+    const read = readerOf(def.properties, next);
+    const offers = (
+      prop: MenuProperty,
+      value: string | undefined,
+      reader = read,
+    ) =>
+      choicesOf(prop, reader).options.some((option) => option.value === value);
+    const before = readerOf(def.properties, previous);
+    for (const [key, value] of changes)
+      if (!offers(fileProperty(def, key), value))
+        throw new Error(
+          `value "${value}" is not a declared option of "${key}"`,
+        );
+    resets = def.properties
+      .filter(
+        (prop) =>
+          prop.dynamic !== undefined &&
+          prop.external === undefined &&
+          Object.hasOwn(previous, prop.key) &&
+          !changes.some(([key]) => key === prop.key) &&
+          offers(prop, previous[prop.key], before) &&
+          !offers(prop, next[prop.key]),
+      )
+      .map((prop): [string, string] => [
+        prop.key,
+        choicesOf(prop, read).default,
+      ]);
+    return [...changes, ...resets];
+  });
   return resets.map(([key]) => key);
 }

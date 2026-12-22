@@ -1,5 +1,8 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { type Static, type TSchema, Type } from "typebox";
-import { ManualRecovery } from "../../core/execution/api.ts";
+import { type Exec, ManualRecovery } from "../../core/execution/api.ts";
+import type { StepContext } from "../../core/workflow/api.ts";
 import { commitIndex } from "../../core/worktree/api.ts";
 import {
   type AcceptedCheck,
@@ -105,6 +108,57 @@ async function commitReviewed(
     await git.run(["reset", "--soft", parent], cwd);
     return changed();
   };
+  const commit = async (
+    p: StepContext,
+    exec: Exec,
+  ): Promise<string | Refusal> => {
+    if ((await git.run(["rev-parse", "HEAD"], cwd)) !== parent)
+      throw new Error("Reviewed content changed before commit");
+    if (
+      (await git.run(["write-tree"], cwd)) !== tree ||
+      (await git.trackedDigest(cwd)) !== bytes
+    ) {
+      throw new ManualRecovery(
+        "Reviewed content changed before commit. Inspect the worktree and restore the reviewed candidate.",
+      );
+    }
+    if (tree === (await git.tree(parent)))
+      return {
+        refused: "empty" as const,
+        detail: `The tree is that of ${parent}: the phase changed nothing.`,
+      };
+    await runtime.assertCandidate(cwd, { head: parent, tree, bytes }, "Commit");
+    p.intent({ cwd, parent, tree, message });
+    try {
+      await commitIndex(exec, cwd, message, true);
+    } catch (error) {
+      // A refused commit leaves HEAD where it was; anything else is not
+      // a hook's verdict.
+      if (
+        p.signal.aborted ||
+        (await git.run(["rev-parse", "HEAD"], cwd)) !== parent
+      )
+        throw error;
+      return {
+        refused: "hook" as const,
+        detail: clipped(error instanceof Error ? error.message : String(error)),
+      };
+    }
+    const actual = await git.run(["rev-parse", "HEAD"], cwd);
+    const firstParent = await git.run(["rev-parse", `${actual}^`]);
+    if (firstParent !== parent || (await differs(actual))) {
+      if (firstParent === parent) return undo();
+      throw new ManualRecovery(
+        "Commit hooks changed reviewed content; retained for inspection",
+      );
+    }
+    event(runtime.manifest.directory, "committed", {
+      key,
+      commit: actual,
+      tree,
+    });
+    return actual;
+  };
   return runtime.wf.step(
     {
       id: attempt ? `${key}/commit/retry-${attempt}` : `${key}/commit`,
@@ -142,58 +196,19 @@ async function commitReviewed(
     },
     { cwd, parent, tree, bytes, message },
     async (p) => {
-      if ((await git.run(["rev-parse", "HEAD"], cwd)) !== parent)
-        throw new Error("Reviewed content changed before commit");
-      if (
-        (await git.run(["write-tree"], cwd)) !== tree ||
-        (await git.trackedDigest(cwd)) !== bytes
-      ) {
-        throw new ManualRecovery(
-          "Reviewed content changed before commit. Inspect the worktree and restore the reviewed candidate.",
-        );
-      }
-      if (tree === (await git.tree(parent)))
-        return {
-          refused: "empty" as const,
-          detail: `The tree is that of ${parent}: the phase changed nothing.`,
-        };
-      await runtime.assertCandidate(
-        cwd,
-        { head: parent, tree, bytes },
-        "Commit",
+      // A pre-commit hook, a file or one of Git's configuration, may run the
+      // very suite the checks do.
+      const hooks = await git.run(["rev-parse", "--git-path", "hooks"], cwd);
+      const configured = await runtime.wf.exec.exec(
+        "git",
+        ["config", "--get-regexp", "^hook\\..*\\.event$", "^pre-commit$"],
+        { cwd },
       );
-      p.intent({ cwd, parent, tree, message });
-      try {
-        await commitIndex(runtime.wf.exec, cwd, message, true);
-      } catch (error) {
-        // A refused commit leaves HEAD where it was; anything else is not
-        // a hook's verdict.
-        if (
-          p.signal.aborted ||
-          (await git.run(["rev-parse", "HEAD"], cwd)) !== parent
-        )
-          throw error;
-        return {
-          refused: "hook" as const,
-          detail: clipped(
-            error instanceof Error ? error.message : String(error),
-          ),
-        };
-      }
-      const actual = await git.run(["rev-parse", "HEAD"], cwd);
-      const firstParent = await git.run(["rev-parse", `${actual}^`]);
-      if (firstParent !== parent || (await differs(actual))) {
-        if (firstParent === parent) return undo();
-        throw new ManualRecovery(
-          "Commit hooks changed reviewed content; retained for inspection",
-        );
-      }
-      event(runtime.manifest.directory, "committed", {
-        key,
-        commit: actual,
-        tree,
-      });
-      return actual;
+      // 1 says there is none; in any other doubt there may be one.
+      return configured.code !== 1 ||
+        fs.existsSync(path.resolve(cwd, hooks, "pre-commit"))
+        ? runtime.inTurn((exec) => commit(p, exec))
+        : commit(p, runtime.wf.exec);
     },
   );
 }
@@ -916,7 +931,6 @@ export async function reviewAndCommit<T extends TSchema>(
         async () => {
           if (!candidate) throw new ManualRecovery("Missing staged candidate");
           const checks = await runtime.commands(
-            runtime.wf.exec,
             cwd,
             commands,
             `${key}-checks-${round}`,

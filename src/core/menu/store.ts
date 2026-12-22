@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { withLock } from "../execution/api.ts";
 
 /** Base names only: no path separators and no leading dot. */
 const FILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -34,7 +35,7 @@ function isMissingFileError(error: unknown): boolean {
  * The file's contents, or `undefined` when no file exists there. Any other
  * read failure (permissions, a directory in the file's place, I/O) throws:
  * an unreadable file is not an empty one, and treating it as empty would let
- * `writeSetting` replace settings it could not read.
+ * `changeSettings` replace settings it could not read.
  */
 function readSettingsFile(filePath: string): string | undefined {
   try {
@@ -80,49 +81,49 @@ export function readSettings(filePath: string): Record<string, string> {
 let tempFileCounter = 0;
 
 /**
- * Set one key and rewrite the file whole, creating the settings directory on
- * first write. The replacement lands via a same-directory temp file plus rename, so
- * a reader sees either the previous file or the new one, never a truncated
- * one. Keys the caller does not declare are read back and preserved.
+ * Writes what `change` makes of the stored settings, several keys in one
+ * rewrite: all of them land, or none. The file's lock is held from the read to
+ * the write, so of two processes neither loses what the other wrote. `change`
+ * may throw, and then nothing is written.
+ *
+ * The settings directory is created on first write. The replacement lands via
+ * a same-directory temp file plus rename, so a reader sees either the previous
+ * file or the new one, never a truncated one. Keys the caller does not declare
+ * are read back and preserved.
  *
  * The store is schema-blind: it validates neither key nor value. Any fs
  * failure propagates — including a failure to read the file back, so an
- * unreadable file is never replaced by one holding only the new key. Callers
+ * unreadable file is never replaced by one holding only the new keys. Callers
  * decide what a failed write means.
  */
-export function writeSetting(
+export function changeSettings(
   filePath: string,
-  key: string,
-  value: string,
+  change: (
+    stored: Record<string, string>,
+  ) => ReadonlyArray<readonly [string, string]>,
 ): void {
-  writeSettings(filePath, [[key, value]]);
-}
+  const busy = `${filePath} is being written by another process. Try again.`;
+  withLock(`${filePath}.lock`, busy, () => {
+    const stored = readSettings(filePath);
+    // Appending the entries rather than assigning keeps "__proto__" writable; the
+    // later entry wins, so an existing value for a key is replaced.
+    const settings = Object.fromEntries([
+      ...Object.entries(stored),
+      ...change(stored),
+    ]);
 
-/** `writeSetting` for several keys in one rewrite: all of them land, or none. */
-export function writeSettings(
-  filePath: string,
-  changes: ReadonlyArray<readonly [string, string]>,
-): void {
-  // Appending the entries rather than assigning keeps "__proto__" writable; the
-  // later entry wins, so an existing value for a key is replaced.
-  const entries: (readonly [string, string])[] = [
-    ...Object.entries(readSettings(filePath)),
-    ...changes,
-  ];
-  const settings = Object.fromEntries(entries);
-
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  // Not a `*.json` name, so a concurrent reader never picks it up.
-  const tempFile = `${filePath}.${process.pid}.${tempFileCounter++}.tmp`;
-  try {
-    fs.writeFileSync(
-      tempFile,
-      `${JSON.stringify(settings, null, 2)}\n`,
-      "utf8",
-    );
-    fs.renameSync(tempFile, filePath);
-  } catch (error) {
-    fs.rmSync(tempFile, { force: true });
-    throw error;
-  }
+    // Not a `*.json` name, so a concurrent reader never picks it up.
+    const tempFile = `${filePath}.${process.pid}.${tempFileCounter++}.tmp`;
+    try {
+      fs.writeFileSync(
+        tempFile,
+        `${JSON.stringify(settings, null, 2)}\n`,
+        "utf8",
+      );
+      fs.renameSync(tempFile, filePath);
+    } catch (error) {
+      fs.rmSync(tempFile, { force: true });
+      throw error;
+    }
+  });
 }
