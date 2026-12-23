@@ -42,6 +42,8 @@ const CTRL_C = "\x03";
 const CTRL_O = "\x0f";
 const CTRL_U = "\x15";
 const CTRL_D = "\x04";
+const PAGE_UP = `${ESC}[5~`;
+const PAGE_DOWN = `${ESC}[6~`;
 
 const theme = {
   fg: (_color: string, text: string) => text,
@@ -315,7 +317,7 @@ describe("agents mode layout", () => {
       const view = mount(source, width, height);
       view.send("a");
       expect(paneNames(view.screen())).toEqual(["plan"]);
-      view.send(TAB, TAB);
+      view.send(TAB);
       expect(paneNames(view.screen())).toEqual(["review"]);
       view.send(SHIFT_TAB);
       expect(paneNames(view.screen())).toEqual(["plan"]);
@@ -384,6 +386,135 @@ describe("agents mode pane keys", () => {
     view.send("G");
     expect(view.text()).toContain("line 59");
     expect(view.text()).not.toContain("scrolled");
+  });
+
+  /** Agents whose logs are longer than any screen here. */
+  const long = (...ids: string[]) =>
+    ids.map((id) =>
+      liveAgent(id, {
+        transcript: transcriptOf(
+          Array.from({ length: 60 }, (_, i) => `${id} line ${i}.`),
+        ),
+      }),
+    );
+  /** The numbers of an agent's lines on screen, first and last. */
+  const seen = (text: string, id: string) => {
+    const lines = [...text.matchAll(new RegExp(`${id} line (\\d+)\\.`, "g"))];
+    return [Number(lines[0]?.[1]), Number(lines.at(-1)?.[1])];
+  };
+
+  it("scrolls the one pane that fills the screen with j/k and the pages, and tab goes to the next agent", () => {
+    const source = new FakeSource();
+    source.agents = long("plan", "review");
+    const view = mount(source, 160, 21);
+    view.send("a");
+    view.screen();
+    view.send(TAB, ENTER);
+    const [first = 0, last] = seen(view.text(), "plan");
+    expect(last).toBe(59);
+    // A reply takes two rows.
+    view.send("k", "k", `${ESC}[A`, `${ESC}[A`);
+    expect(seen(view.text(), "plan")[0]).toBe(first - 2);
+    expect(view.text()).toContain("scrolled");
+    view.send("j", "j");
+    expect(seen(view.text(), "plan")[0]).toBe(first - 1);
+    view.send("g");
+    expect(seen(view.text(), "plan")[0]).toBe(0);
+    view.send(PAGE_DOWN);
+    const [paged = 0] = seen(view.text(), "plan");
+    expect(paged).toBeGreaterThan(5);
+    view.send(PAGE_UP);
+    expect(seen(view.text(), "plan")[0]).toBe(0);
+    view.send(TAB);
+    expect(paneNames(view.screen())).toEqual(["review"]);
+    expect(view.text()).not.toContain("scrolled");
+  });
+
+  it("keeps j and k on the roster while tiled, and focuses the first pane for a scroll key", () => {
+    const source = new FakeSource();
+    source.agents = long("plan", "review");
+    const view = mount(source, 160, 21);
+    view.send("a");
+    view.screen();
+    view.send("j", "k");
+    expect(view.text()).not.toContain("scrolled");
+    view.send(PAGE_UP);
+    expect(view.text()).toMatch(/plan · scrolled/);
+    expect(view.text()).not.toMatch(/review · scrolled/);
+    view.send(ENTER, ENTER, "G", TAB, CTRL_U);
+    expect(view.text()).toMatch(/review · scrolled/);
+  });
+
+  it("lets a pinned roster take j and k where one pane is all that fits", () => {
+    const source = new FakeSource();
+    source.agents = [
+      ...long("plan"),
+      liveAgent("done", { status: "completed", endedAt: 1000 }),
+    ];
+    const view = mount(source, 60, 21);
+    view.send("a");
+    view.screen();
+    view.send("k");
+    expect(view.text()).toContain("scrolled");
+    view.send("r");
+    view.screen();
+    view.send("j", "j", ENTER);
+    expect(paneNames(view.screen())).toEqual(["done"]);
+  });
+
+  it("scrolls the pane under the pointer with the wheel, wherever the focus is", () => {
+    const source = new FakeSource();
+    source.agents = long("plan", "review", "implement");
+    // Two columns of 50 beside the roster, two rows.
+    const view = mount(source, 124, 21);
+    const wheel = (x: number, y: number, rows = -4) =>
+      view.mode.scroller?.()?.({ rows }, { x, y });
+    const scrolled = () =>
+      [...view.text().matchAll(/(\w+) · scrolled/g)].map((match) => match[1]);
+    view.send("a", TAB);
+    view.screen();
+    wheel(3, 3);
+    expect(scrolled()).toEqual([]);
+    wheel(24 + 50, 9);
+    expect(scrolled()).toEqual(["review"]);
+    wheel(24, 10);
+    expect(scrolled()).toEqual(["review", "implement"]);
+    // Where no pane is, and on the row of the keys.
+    wheel(24 + 50, 10);
+    wheel(24, 20);
+    expect(scrolled()).toEqual(["review", "implement"]);
+    wheel(24, 10, 4);
+    expect(scrolled()).toEqual(["review"]);
+  });
+
+  it("says its keys on the last row, whole ones only", () => {
+    const source = new FakeSource();
+    source.agents = long("plan", "review");
+    const list = "ctrl+u/d pgup/dn g/G scroll · j/k list · tab pane";
+    const pane = "j/k ctrl+u/d pgup/dn g/G scroll · tab next · ctrl+o tools";
+    for (const [width, tiledKeys, paneKeys] of [
+      [
+        160,
+        `${list} · ctrl+o tools · t think · enter zoom · space hide · x dismiss · r roster`,
+        `${pane} · t think · esc back`,
+      ],
+      [80, `${list} · ctrl+o tools · t think`, `${pane} · t think · esc back`],
+      [60, list, pane],
+    ] as const) {
+      const view = mount(source, width, 21);
+      view.send("a");
+      const tiled = view.screen();
+      expect(tiled).toHaveLength(21);
+      expect(tiled.at(-1)).toBe(` ${tiledKeys}`);
+      view.send(ENTER);
+      const zoomed = view.screen();
+      expect(zoomed).toHaveLength(21);
+      expect(zoomed.at(-1)).toBe(` ${paneKeys}`);
+      view.send(ESC, ESC, ESC);
+      const holder = globalThis as Record<symbol, unknown>;
+      delete holder[Symbol.for("orca.pi/modal-registry")];
+      delete holder[Symbol.for("orca.pi/modal-previous-factory")];
+    }
   });
 
   it("expands tools and shows thinking in every pane", () => {

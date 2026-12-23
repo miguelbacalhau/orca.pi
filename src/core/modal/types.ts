@@ -2,6 +2,7 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import type { ModeColor } from "../theme/api.ts";
 import type { Target } from "./room.ts";
+import type { Scroll } from "./scroll.ts";
 
 /**
  * What a mode is handed on every keypress: the session context plus the
@@ -38,6 +39,15 @@ export interface ModeMenu {
   items: ModeMenuItem[];
   selected: number;
 }
+
+/** A cell of a screen, from 0 at its top left. */
+export interface Cell {
+  x: number;
+  y: number;
+}
+
+/** Scrolls a screen, by the wheel what is `at` the pointer. */
+export type Scroller = (by: Scroll, at?: Cell) => void;
 
 /** A mode as registered by the substrate itself or by a sibling module. */
 export interface ModeDefinition {
@@ -85,6 +95,13 @@ export interface ModeDefinition {
    * precedence over `renderAbove`, which is then never called.
    */
   renderScreen?(width: number, height: number, theme: Theme): string[];
+  /**
+   * What scrolls the screen that is up, undefined when it does not scroll.
+   * While there is one it gets the wheel, with the cell it was over, and Pi's
+   * keys for its chat (`tui.altScreen.*`), which `handleInput` then does not;
+   * the chat beneath never scrolls. A frame is drawn after each call.
+   */
+  scroller?(): Scroller | undefined;
   /**
    * Rows to float above the input while this mode is active, drawn by the
    * editor as a bordered box aligned with the input region, over the
@@ -142,6 +159,8 @@ export interface Screen {
   onEscape?(mode: ModeContext): boolean;
   handleInput(data: string, mode: ModeContext): void;
   render(width: number, height: number, theme: Theme): string[];
+  /** See `ModeDefinition.scroller`; a screen without it does not scroll. */
+  scroll?: Scroller;
 }
 
 /** The screens of a screen mode, root first; the top one is drawn and keyed. */

@@ -84,6 +84,18 @@ describe("createScreenMode", () => {
     expect(log.at(-1)).toBe("detail:j");
   });
 
+  it("scrolls the top screen alone, and nothing when that one does not scroll", () => {
+    const { def, mode, log } = build();
+    def.onEnter?.(mode);
+    expect(def.scroller?.()).toBeUndefined();
+    const scroll = vi.fn();
+    def.screens.push({ ...screen("detail", log), scroll }, mode);
+    def.scroller?.()?.({ rows: 3 }, { x: 1, y: 2 });
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ rows: 3 }, { x: 1, y: 2 });
+    def.screens.push(screen("over it", log), mode);
+    expect(def.scroller?.()).toBeUndefined();
+  });
+
   it("keeps a screen that consumes Escape, the root included", () => {
     const { def, mode, log } = build();
     def.onEnter?.(mode);

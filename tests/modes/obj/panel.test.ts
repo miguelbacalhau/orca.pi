@@ -124,10 +124,26 @@ it("keeps the end of a tail that is taller than the screen", () => {
     themeWithSpies().theme,
   );
   expect(lines).toHaveLength(10);
-  expect(lines[1]).toContain("line 42");
-  expect(lines[8]).toContain("line 49");
-  expect(lines[9]).toMatch(/^└─+┘$/);
+  expect(lines[1]).toContain("line 43");
+  expect(lines[7]).toContain("line 49");
+  expect(lines[8]).toMatch(/^└─+┘$/);
+  expect(lines[9]).toMatch(
+    /^ j\/k ctrl\+u\/d pgup\/dn g\/G scroll .* esc back *$/,
+  );
 });
+it.each([
+  [
+    80,
+    " j/k ctrl+u/d pgup/dn g/G scroll · tab next · ctrl+o tools · t think · esc back",
+  ],
+  [60, " j/k ctrl+u/d pgup/dn g/G scroll · tab next · ctrl+o tools"],
+])(
+  "names the keys of a transcript that fit in %i columns, whole",
+  (width, keys) => {
+    const last = drawTranscript({}, panel(), width).split("\n").at(-1);
+    expect(last?.trimEnd()).toBe(keys);
+  },
+);
 describe("objective screens", () => {
   it.each([
     [80, 11],

@@ -254,11 +254,12 @@ function setup(initial: OrcaPanel = panel()) {
     notify,
     live,
     shown: () => shown?.(),
-    replaceHost: () => {
+    replaceHost: (over: Partial<ObjModeHost> = {}) => {
       host = {
         readPanel,
         replay,
         ...liveHost,
+        ...over,
       };
     },
   };
@@ -388,14 +389,14 @@ describe("obj mode cursor and screens", () => {
     t.send("j");
     t.send("\r");
     expect(t.render()).toContain("· live");
-    t.send("j");
+    t.send("\t");
     await flush();
     expect(t.render()).toContain("Transcript · plan");
     expect(t.render()).not.toContain("· live");
     expect(t.render()).toContain("line one");
     expect(t.replay).toHaveBeenLastCalledWith(planFile);
     expect(t.live.leases.get(agent.id)).toBe(0);
-    t.send("k");
+    t.send("\x1b[Z");
     expect(t.render()).toContain("Transcript · implement · live");
     expect(t.live.leases.get(agent.id)).toBe(1);
   });
@@ -441,6 +442,196 @@ describe("obj mode cursor and screens", () => {
     expect(t.render()).toContain("line one");
   });
 
+  const long = (word: string, count = 60) =>
+    Array.from({ length: count }, (_, i) => `${word} ${i}.`);
+
+  it("scrolls a live transcript and a replayed one with the same keys and the wheel", async () => {
+    const t = setup();
+    const live = {
+      ...liveAgent("20260901-100000-implement-abc123", ""),
+      transcript: transcriptOf(long("live")),
+    };
+    t.live.agents.set(live.id, live);
+    t.replay.mockImplementation(async (file) => replayed(file, long("old")));
+    await t.enter();
+    expect(t.def.scroller?.()).toBeUndefined();
+    t.send("j");
+    t.send("\r");
+    for (const [title, word] of [
+      ["Transcript · implement · live", "live"],
+      ["Transcript · plan", "old"],
+    ]) {
+      expect(t.render()).toContain(`${title} ─`);
+      expect(t.render()).toContain(`${word} 59.`);
+      t.send("k");
+      t.send("\x1b[A");
+      expect(t.render()).toContain(`${title} · scrolled ─`);
+      expect(t.render()).not.toContain(`${word} 59.`);
+      t.send("j");
+      t.send("j");
+      expect(t.render()).toContain(`${title} ─`);
+      t.send("g");
+      expect(t.render()).toContain(`${word} 0.`);
+      t.def.scroller?.()?.({ rows: 4 }, { x: 0, y: 0 });
+      expect(t.render()).not.toContain(`${word} 0.`);
+      t.def.scroller?.()?.({ pages: -1 });
+      expect(t.render()).toContain(`${word} 0.`);
+      t.send("\x04");
+      expect(t.render()).not.toContain(`${word} 0.`);
+      t.send("G");
+      expect(t.render()).toContain(`${word} 59.`);
+      t.send("\t");
+      await flush();
+    }
+  });
+
+  it("keeps the place of a scrolled transcript that is read again, and catches up once it follows", async () => {
+    const t = setup();
+    t.replay.mockImplementation(async (file) => replayed(file, long("old")));
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    t.render();
+    t.send("g");
+    const top = t.render();
+    expect(top).toContain("old 0.");
+    t.replay.mockImplementation(async (file) => replayed(file, long("new")));
+    t.signal();
+    await flush();
+    expect(t.render()).toBe(top);
+    // Asked for by hand it stays too.
+    t.send("r");
+    await flush();
+    expect(t.render()).toBe(top);
+    expect(t.replay).toHaveBeenCalledTimes(1);
+    t.send("G");
+    t.render();
+    await flush();
+    expect(t.replay).toHaveBeenCalledTimes(2);
+    expect(t.render()).toContain("new 59.");
+    // Drawn again and again, it is not read again for that.
+    t.render();
+    await flush();
+    expect(t.replay).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a read that lands once the user has scrolled up", async () => {
+    const t = setup();
+    t.replay.mockImplementation(async (file) => replayed(file, long("old")));
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    t.render();
+    let land: ((session: ReplayedSession) => void) | undefined;
+    t.replay.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    t.signal();
+    await flush();
+    t.send("g");
+    land?.(replayed(implementFile, long("late")));
+    await flush();
+    expect(t.render()).toContain("old 0.");
+    t.replay.mockImplementation(async (file) => replayed(file, long("new")));
+    t.send("G");
+    t.render();
+    await flush();
+    expect(t.render()).toContain("new 59.");
+    expect(t.replay).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["a refresh", "k"],
+    ["a refresh", "\x15"],
+    ["a refresh", "the wheel"],
+    ["r", "k"],
+    ["r", "PageUp"],
+  ])(
+    "after %s loses no %j that comes between the read and the frame that would show it",
+    async (cause, key) => {
+      const t = setup();
+      t.replay.mockImplementation(async (file) => replayed(file, long("old")));
+      await t.enter();
+      t.send("j");
+      t.send("\r");
+      await flush();
+      expect(t.render()).toContain("old 59.");
+      t.replay.mockImplementation(async (file) => replayed(file, long("new")));
+      if (cause === "r") t.send("r");
+      else t.signal();
+      await flush();
+      expect(t.replay).toHaveBeenCalledTimes(2);
+      if (key === "the wheel")
+        t.def.scroller?.()?.({ rows: -3 }, { x: 0, y: 0 });
+      else if (key === "PageUp") t.def.scroller?.()?.({ pages: -1 });
+      else t.send(key);
+      expect(t.render()).toContain("· scrolled");
+      expect(t.render()).toContain("old ");
+      expect(t.render()).not.toContain("new ");
+      t.send("G");
+      t.render();
+      await flush();
+      expect(t.render()).toContain("new 59.");
+      expect(t.replay).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("keeps thinking and expansion over a read and from agent to agent", async () => {
+    const t = setup();
+    const made = vi.fn(createTranscriptView);
+    t.replaceHost({
+      createTranscriptView: made as typeof createTranscriptView,
+    });
+    await t.enter();
+    t.send("j");
+    t.send("\r");
+    await flush();
+    const drawn = () => {
+      const { toolsExpanded, hideThinking } = made.mock.lastCall?.[1] ?? {};
+      return [toolsExpanded, hideThinking];
+    };
+    t.render();
+    expect(drawn()).toEqual([false, true]);
+    t.send("t");
+    t.send("\x0f");
+    t.signal();
+    await flush();
+    t.render();
+    expect(made).toHaveBeenCalledTimes(2);
+    expect(drawn()).toEqual([true, false]);
+    t.send("\t");
+    await flush();
+    t.render();
+    expect(made).toHaveBeenCalledTimes(3);
+    expect(drawn()).toEqual([true, false]);
+  });
+
+  it("scrolls the details of a phase by lines, pages and the wheel", async () => {
+    const t = setup(objectivePanel());
+    t.replaceHost({ readPhase: async () => long("detail", 100) });
+    await t.enter();
+    t.send("i");
+    t.send("\r");
+    await flush();
+    expect(t.render()).toContain("detail 0.");
+    t.send("j");
+    expect(t.render()).not.toContain("detail 0.");
+    t.def.scroller?.()?.({ rows: -3 }, { x: 0, y: 0 });
+    expect(t.render()).toContain("detail 0.");
+    t.def.scroller?.()?.({ pages: 1 });
+    expect(t.render()).toContain("detail 36.");
+    expect(t.render()).not.toContain("detail 35.");
+    t.send("G");
+    expect(t.render()).toContain("detail 99.");
+    t.send("g");
+    expect(t.render()).toContain("detail 0.");
+  });
+
   it("starts every visit on the overview, whatever was open", async () => {
     const t = setup();
     await t.enter();
@@ -470,7 +661,7 @@ describe("obj mode cursor and screens", () => {
     );
     t.send("j");
     t.send("\r");
-    t.send("j");
+    t.send("\t");
     expect(t.replay).toHaveBeenCalledTimes(1);
     release[0]?.(replayed(implementFile, ["implement output"]));
     await flush();

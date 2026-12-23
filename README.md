@@ -179,11 +179,12 @@ name, with the work item or the directory each runs in beside it where there is 
 
 | Key | Action |
 |---|---|
-| `j` / `k` | Move the roster cursor |
+| `j` / `k` | Move the roster cursor; with one agent filling the screen, scroll it |
 | `space` | Hide or show an agent |
-| `tab` | Cycle pane focus |
+| `tab` / `shift-tab` | Focus the next or previous pane; with one agent filling the screen, show the next or previous one |
 | `enter` | Zoom a pane |
-| `ctrl-u` / `ctrl-d`, `G` | Scroll a pane, follow again |
+| `ctrl-u` / `ctrl-d`, `pgup` / `pgdn`, `g` / `G` | Scroll the focused pane by half a page or a page, to the top, or to the end, where it follows again |
+| wheel | Scroll the pane under the pointer |
 | `ctrl-o` | Expand tool output and prompts |
 | `t` | Show thinking |
 | `r` | Toggle the roster |
@@ -767,6 +768,11 @@ You can read the transcript of each agent, also of a session in the background o
 shows once it is finished and not as it is written. An agent of the Pi you are in streams live. The
 [`a` mode](#live-agents-on-a) has the agents of the conversation you are in: this Pi's, or inside an
 objective those of its background session.
+
+A transcript scrolls with `j` / `k` and the other scroll keys of the `a` mode, and with the wheel.
+`tab` / `shift-tab` go to the next or previous agent, and `ctrl-o` and `t` do what they do there.
+While you are scrolled up it stays in its place, and shows what is new once you are at the end
+again. The details of a phase scroll with the same keys.
 
 A line in the chat, wherever you are, says once when an objective you are not in asks you something,
 when its build finishes, blocks or fails, and when its session ends by itself, with how to go in. Nothing is said of

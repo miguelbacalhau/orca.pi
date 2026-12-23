@@ -323,6 +323,9 @@ the loaded objective and are named `obj_*`. Where things live:
   only at import scope. A store may instead hold a deliberately non-durable pointer to durable
   facts, which its owner resets in `session_start`, as Orca's loaded objective. Whoever changes
   what a read model mirrors calls its owner's refresh afterwards, in-process.
+- A screen that scrolls has a `scroll` (`Screen`), which gets the wheel and Pi's own keys for its
+  chat. Without one those scroll the chat beneath, unseen. The keys and their hint are one set for
+  every screen, in `core/modal/scroll.ts`.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
 - Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never `ctx.ui`

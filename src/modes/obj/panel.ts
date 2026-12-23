@@ -5,11 +5,13 @@ import {
   fill,
   fitColumns,
   grid,
+  hints,
   plainText,
   section,
   shape,
   windowed,
 } from "../../core/layout/api.ts";
+import { SCROLL_HINT } from "../../core/modal/api.ts";
 import {
   addUsage,
   emptyUsage,
@@ -62,6 +64,8 @@ export interface PanelView {
   transcript?: { agent: string; lines: string[] };
   /** The selected agent's live transcript, already drawn to fit. */
   live?: { agent: string; lines: string[] };
+  /** Whether that transcript is scrolled up. */
+  scrolled?: boolean;
   /** The clock elapsed times are measured against. */
   now: number;
   /** Live usage of running agents the subagents registry still holds, by id. */
@@ -511,8 +515,6 @@ export function renderOverview(
 ): string[] {
   [width, height] = shape(width, height);
   if (panel === undefined) return fill(["loading…"], width, height);
-  const hints = (text: string) =>
-    truncateToWidth(theme.fg("dim", ` ${text}`), width);
   if (panel.objective !== undefined)
     return fill(
       [
@@ -525,6 +527,8 @@ export function renderOverview(
         ),
         hints(
           "enter go in · i phases · j/k agents · x stop · a archive · esc list",
+          width,
+          theme,
         ),
       ],
       width,
@@ -555,6 +559,8 @@ export function renderOverview(
       ),
       hints(
         "enter go in · d details · x stop · a archive · r sort again · esc close",
+        width,
+        theme,
       ),
     ],
     width,
@@ -564,7 +570,7 @@ export function renderOverview(
 
 /**
  * The transcript detail: the selected agent's transcript, live or replayed
- * from its recording, with the newest output on screen.
+ * from its recording, with the newest output on screen until it is scrolled.
  */
 export function renderTranscript(
   panel: OrcaPanel | undefined,
@@ -579,15 +585,22 @@ export function renderTranscript(
   const agent = listed.find((entry) => entry.id === view.selectedAgent);
   const live = agent !== undefined && view.live?.agent === agent.id;
   return fill(
-    section(
-      `Transcript · ${agent?.name ?? ""}${live ? " · live" : ""}`,
-      live
-        ? (view.live?.lines ?? [])
-        : transcriptRows(view, agent, height - 2, theme),
-      width,
-      theme,
-      { height },
-    ),
+    [
+      ...section(
+        `Transcript · ${agent?.name ?? ""}${live ? " · live" : ""}${view.scrolled ? " · scrolled" : ""}`,
+        live
+          ? (view.live?.lines ?? [])
+          : transcriptRows(view, agent, height - 3, theme),
+        width,
+        theme,
+        { height: Math.max(0, height - 1) },
+      ),
+      hints(
+        `${SCROLL_HINT} · tab next · ctrl+o tools · t think · esc back`,
+        width,
+        theme,
+      ),
+    ],
     width,
     height,
   );

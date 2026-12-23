@@ -1,12 +1,18 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { fill } from "../../core/layout/api.ts";
+import { fill, hints } from "../../core/layout/api.ts";
 import {
+  type Cell,
   createScreenMode,
   type ModeContext,
   type ModeDefinition,
+  PAGE_HINT,
+  SCROLL_HINT,
   type Screen,
   type ScreenStack,
+  type Scroll,
+  scrollKey,
+  scrollView,
 } from "../../core/modal/api.ts";
 import {
   createTranscriptView,
@@ -51,12 +57,16 @@ export {
 /** How often a running agent's spinner and clock move with nothing streaming. */
 export const TICK_MS = 200;
 
+/** The keys while one pane has the screen, and while they move the roster. */
+const PANE_HINT = `${SCROLL_HINT} · tab next · ctrl+o tools · t think · esc back`;
+const LIST_HINT = `${PAGE_HINT} · j/k list · tab pane · ctrl+o tools · t think · enter zoom · space hide · x dismiss · r roster`;
+
 /** One tiled agent's view and the lease that keeps its agent retained. */
 interface Pane {
   view: TranscriptView;
   release: () => void;
-  /** The body rows the last frame gave it, for half-page scrolls. */
-  height: number;
+  /** Where the last frame drew it, borders included. */
+  area: { x: number; y: number; width: number; height: number };
 }
 
 /**
@@ -165,6 +175,29 @@ export function createAgentsMode(
     return only !== undefined && panes.has(only) ? only : undefined;
   };
 
+  /** Whether one pane has the screen, and with it the keys that move the roster. */
+  const filled = (): boolean =>
+    zoomed || (tiling?.tiled.length === 1 && !rosterVisible(lastWidth, 1));
+
+  const paneAt = ({ x, y }: Cell): Pane | undefined =>
+    [...panes.values()].find(
+      ({ area }) =>
+        x >= area.x &&
+        x < area.x + area.width &&
+        y >= area.y &&
+        y < area.y + area.height,
+    );
+
+  /** Scrolls the pane at `at`; without one the active pane, else the first, which gets the focus. */
+  const scroll = (by: Scroll, at?: Cell): void => {
+    if (!at && focus === undefined && activePane() === undefined) {
+      focus = tiling?.tiled[0];
+      region = focus === undefined ? region : "panes";
+    }
+    const pane = at ? paneAt(at) : panes.get(activePane() ?? "");
+    if (pane) scrollView(pane.view, by, pane.area.height - 2);
+  };
+
   /** The agent a roster or pane key targets. */
   const target = (): string | undefined =>
     region === "roster" ? cursor : (focus ?? activePane());
@@ -193,7 +226,7 @@ export function createAgentsMode(
           hideThinking,
         }),
         release: source.retain(agent.id),
-        height: PANE_MIN_HEIGHT,
+        area: { x: 0, y: 0, width: 0, height: PANE_MIN_HEIGHT },
       };
       panes.set(agent.id, pane);
     }
@@ -209,12 +242,12 @@ export function createAgentsMode(
     const agents = present();
     const ids = agents.map((agent) => agent.id);
     const shown = shownOf(agents);
-    if (data === "j" || matchesKey(data, "down")) {
-      cursor = step(ids, cursor, 1);
+    const by = scrollKey(data);
+    if (typeof by === "object" && "rows" in by && !filled()) {
+      cursor = step(ids, cursor, by.rows > 0 ? 1 : -1);
       region = cursor === undefined ? region : "roster";
-    } else if (data === "k" || matchesKey(data, "up")) {
-      cursor = step(ids, cursor, -1);
-      region = cursor === undefined ? region : "roster";
+    } else if (by) {
+      scroll(by);
     } else if (data === " ") {
       const id = target();
       const agent = agents.find((entry) => entry.id === id);
@@ -229,7 +262,11 @@ export function createAgentsMode(
         }
       }
     } else if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
-      focus = step(shown, focus, matchesKey(data, "tab") ? 1 : -1);
+      focus = step(
+        shown,
+        focus ?? activePane(),
+        matchesKey(data, "tab") ? 1 : -1,
+      );
       region = focus === undefined ? region : "panes";
     } else if (matchesKey(data, "enter")) {
       if (region === "roster" && cursor !== undefined) {
@@ -244,15 +281,6 @@ export function createAgentsMode(
         zoomed = true;
         region = "panes";
       }
-    } else if (matchesKey(data, "ctrl+u") || matchesKey(data, "ctrl+d")) {
-      const id = activePane();
-      const pane = id === undefined ? undefined : panes.get(id);
-      if (pane === undefined) return;
-      const half = Math.max(1, Math.floor(pane.height / 2));
-      pane.view.scrollBy(matchesKey(data, "ctrl+u") ? -half : half);
-    } else if (data === "G") {
-      const id = activePane();
-      if (id !== undefined) panes.get(id)?.view.follow();
     } else if (matchesKey(data, "ctrl+o")) {
       toolsExpanded = !toolsExpanded;
       for (const pane of panes.values())
@@ -318,6 +346,8 @@ export function createAgentsMode(
       );
     }
 
+    // The last row says which keys there are.
+    height = Math.max(0, height - 1);
     const shown = shownOf(agents);
     const rosterWidth = rosterVisible(width, shown.length)
       ? Math.min(ROSTER_WIDTH, width)
@@ -367,13 +397,17 @@ export function createAgentsMode(
       const heights = split(height, tiling.rows);
       body = [];
       heights.forEach((paneHeight, row) => {
+        let x = rosterWidth;
+        const y = body.length;
         const blocks = widths.map((paneWidth, col) => {
+          const area = { x, y, width: paneWidth, height: paneHeight };
+          x += paneWidth;
           const agent = byId.get(
             tiling?.tiled[row * widths.length + col] ?? "",
           );
           if (agent === undefined) return fill([], paneWidth, paneHeight);
           const pane = openPane(agent);
-          pane.height = Math.max(1, paneHeight - 2);
+          pane.area = area;
           const lines = pane.view.render(paneWidth - 2, paneHeight - 2, theme);
           const [name, detail] = paneTitle(agent, now, pane.view.following);
           return box(
@@ -389,7 +423,10 @@ export function createAgentsMode(
         body.push(...beside(blocks, paneHeight));
       });
     }
-    return beside([roster, body], height);
+    return [
+      ...beside([roster, body], height),
+      hints(filled() ? PANE_HINT : LIST_HINT, width, theme),
+    ];
   }
 
   const root = (): Screen => ({
@@ -407,6 +444,7 @@ export function createAgentsMode(
       return true;
     },
     handleInput,
+    scroll,
     render,
   });
 

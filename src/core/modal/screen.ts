@@ -98,6 +98,7 @@ export function createScreenMode(
     renderScreen(width, height, theme) {
       return top().render(width, height, theme);
     },
+    scroller: () => top().scroll,
   };
   if (spec.entryKey !== undefined) definition.entryKey = spec.entryKey;
   if (spec.color !== undefined) definition.color = spec.color;

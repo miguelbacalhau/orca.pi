@@ -350,6 +350,50 @@ describe("what is typed in a room", () => {
     expect(room.scroll).toHaveBeenLastCalledWith(3);
   });
 
+  it("gives a screen that scrolls the wheel and Pi's keys for its chat, in the hub and in a room", () => {
+    const scroll = vi.fn();
+    let scrolls = true;
+    registerMode({
+      name: "log",
+      entryKey: "l",
+      inRoom: true,
+      handleInput: (data) => void h.hub.push(data),
+      renderScreen: () => ["LOG"],
+      scroller: () => (scrolls ? scroll : undefined),
+    });
+    const wheel = () =>
+      h.overlays[0]?.component.handleMouse?.({
+        type: "wheel",
+        wheelDelta: -3,
+        x: 4,
+        y: 5,
+      } as never);
+    const { room } = fakeRoom("a");
+    for (const where of [undefined, room]) {
+      if (where) enterRoom(where);
+      expect(h.editor.capturesViewportInput).toBe(where !== undefined);
+      h.send("l");
+      expect(h.editor.capturesViewportInput).toBe(true);
+      h.send(PAGE_UP);
+      expect(scroll).toHaveBeenLastCalledWith({ pages: -1 });
+      expect(wheel()).toEqual({ handled: true });
+      expect(scroll).toHaveBeenLastCalledWith(
+        { rows: -3 },
+        expect.objectContaining({ x: 4, y: 5 }),
+      );
+      // A screen of the mode's that does not scroll leaves both as they were.
+      scrolls = false;
+      expect(h.editor.capturesViewportInput).toBe(where !== undefined);
+      expect(wheel()).toBeUndefined();
+      h.send(PAGE_UP);
+      expect(h.hub.splice(0)).toEqual([PAGE_UP]);
+      scrolls = true;
+      h.send(ESC);
+    }
+    expect(scroll).toHaveBeenCalledTimes(4);
+    expect(room.scroll).not.toHaveBeenCalled();
+  });
+
   it("sends the same keys to the hub alone once out of it", async () => {
     const a = fakeRoom("a");
     enterRoom(a.room);

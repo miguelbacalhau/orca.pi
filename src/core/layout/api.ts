@@ -196,6 +196,17 @@ export function fill(lines: string[], width: number, height: number): string[] {
   return out;
 }
 
+/**
+ * The row that says which keys a screen has, parted by ` · ` and the least
+ * needed last: those that do not fit in `width` go whole.
+ */
+export function hints(text: string, width: number, theme: Theme): string {
+  const parts = text.split(" · ");
+  while (parts.length > 1 && visibleWidth(parts.join(" · ")) + 1 > width)
+    parts.pop();
+  return truncateToWidth(theme.fg("dim", ` ${parts.join(" · ")}`), width);
+}
+
 /** A screen's shape, normalised once per render. */
 export function shape(width: number, height: number): [number, number] {
   return [Math.max(0, Math.floor(width)), Math.max(0, Math.floor(height))];

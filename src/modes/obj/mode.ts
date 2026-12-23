@@ -8,6 +8,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { hints } from "../../core/layout/api.ts";
 import {
   createScreenMode,
   currentRoom,
@@ -15,8 +16,13 @@ import {
   leaveRoom,
   type ModeContext,
   type ModeDefinition,
+  SCROLL_HINT,
   type Screen,
   type ScreenStack,
+  type Scroll,
+  scrollKey,
+  scrollRows,
+  scrollView,
   tell,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
@@ -242,10 +248,23 @@ export function createObjMode(
   let selectedObjective: string | undefined;
   /**
    * The selected agent's recording, replayed: its view, or none when the
-   * recording could not be read. `stamp` is the listing it was read at.
+   * recording could not be read. `stamp` is the listing it was read at, and
+   * `behind` that it was to be read again while the user was scrolled up.
    */
   let replayed:
-    | { agent: string; stamp: string; view: TranscriptView | undefined }
+    | {
+        agent: string;
+        stamp: string;
+        view: TranscriptView | undefined;
+        behind?: boolean;
+      }
+    | undefined;
+  /**
+   * The last read of a recording. The next frame shows it: until then keys and
+   * the wheel are for the view on screen, and may scroll that up.
+   */
+  let landed:
+    | { agent: string; stamp: string; session: ReplayedSession | undefined }
     | undefined;
   let tailPending = false;
   /** Whether a publish-driven re-read of the panel is in flight. */
@@ -256,6 +275,9 @@ export function createObjMode(
   let pointed = false;
   /** Whether the transcript detail is up, which is what keeps the tail read. */
   let tailOpen = false;
+  /** How transcripts are drawn, kept from one agent and read to the next. */
+  let toolsExpanded = false;
+  let hideThinking = true;
   let request = 0;
   let unsubscribe: (() => void) | undefined;
   /** The transcript detail's live view, its subscription, and its lease. */
@@ -271,6 +293,7 @@ export function createObjMode(
   const closeReplay = (): void => {
     replayed?.view?.dispose();
     replayed = undefined;
+    landed = undefined;
   };
 
   const closeLive = (): void => {
@@ -300,6 +323,8 @@ export function createObjMode(
     rereading = false;
     again = false;
     pointed = false;
+    toolsExpanded = false;
+    hideThinking = true;
   };
 
   /** Only the newest read in this visit and session may touch the view. */
@@ -380,12 +405,28 @@ export function createObjMode(
     liveUsage: liveUsage(),
   });
 
+  const drawing = (mode: ModeContext): TranscriptViewOptions => ({
+    requestRender: () => mode.requestRender(),
+    toolsExpanded,
+    hideThinking,
+  });
+  /** The transcript on screen, live or replayed. */
+  const transcript = () => live?.view ?? replayed?.view;
+  /** Whether a new read of `agent` has to wait: the user is scrolled up in the last. */
+  const heldBack = (agent: string): boolean => {
+    if (replayed?.agent !== agent || replayed.view?.following !== false)
+      return false;
+    replayed.behind = true;
+    return true;
+  };
+
   /**
    * Replays the selected agent's recording while the transcript detail
    * shows it. One read at a time: a result for an agent the cursor has left
    * is dropped and the read is issued again for the one it is on. A replay
    * is kept until the listing says its recording ended or changed status;
-   * one still running elsewhere is read again on every refresh.
+   * one still running elsewhere is read again on every refresh, but not while
+   * the user is scrolled up in it: that waits until they follow again.
    */
   const loadTail = (mode: ModeContext): void => {
     const agent = agents().find((entry) => entry.id === selectedAgent);
@@ -393,13 +434,14 @@ export function createObjMode(
     // A live agent's transcript streams; its recording is not read.
     if (live?.agent === agent.id) return;
     const stamp = stampOf(agent);
+    const last = landed ?? replayed;
     if (
-      replayed?.agent === agent.id &&
-      replayed.stamp === stamp &&
+      last?.agent === agent.id &&
+      last.stamp === stamp &&
       agent.status !== "running"
     )
       return;
-    if (tailPending) return;
+    if (heldBack(agent.id) || tailPending) return;
     const { host, isCurrent } = guard();
     tailPending = true;
     host
@@ -411,17 +453,9 @@ export function createObjMode(
           loadTail(mode);
           return;
         }
-        closeReplay();
-        replayed = {
-          agent: agent.id,
-          stamp,
-          view:
-            session === undefined
-              ? undefined
-              : host.createTranscriptView(session, {
-                  requestRender: () => mode.requestRender(),
-                }),
-        };
+        // The user scrolled up while it was read.
+        if (heldBack(agent.id)) return;
+        landed = { agent: agent.id, stamp, session };
         mode.requestRender();
         // A refresh that arrived while this read was out was turned away:
         // if the listing has moved on since, what was read is already old.
@@ -432,6 +466,20 @@ export function createObjMode(
         // An unreadable recording is a blank screen, never a toast.
         if (isCurrent()) tailPending = false;
       });
+  };
+
+  /** Puts what was read on screen, unless the user has scrolled up since. */
+  const showLanded = (mode: ModeContext): void => {
+    if (landed === undefined) return;
+    const { agent, stamp, session } = landed;
+    landed = undefined;
+    if (heldBack(agent)) return;
+    closeReplay();
+    replayed = {
+      agent,
+      stamp,
+      view: session && getHost().createTranscriptView(session, drawing(mode)),
+    };
   };
 
   /**
@@ -451,9 +499,7 @@ export function createObjMode(
     closeLive();
     const agent = id === undefined ? undefined : host.liveAgent(id);
     if (agent !== undefined) {
-      const view = host.createTranscriptView(agent, {
-        requestRender: () => mode.requestRender(),
-      });
+      const view = host.createTranscriptView(agent, drawing(mode));
       const stop = host.subscribeLive(agent.sessionId, (changed) => {
         if (!changed.has(agent.id)) return;
         // Dismissed or evicted: back to the recording on disk.
@@ -575,7 +621,9 @@ export function createObjMode(
     panel = undefined;
     order = kept?.order ?? [];
     kept = undefined;
-    closeReplay();
+    // Read again whatever it was read at, but on screen until that is there.
+    landed = undefined;
+    if (replayed) replayed.stamp = "";
     tailPending = false;
     rereading = false;
     again = false;
@@ -671,6 +719,14 @@ export function createObjMode(
   ): Screen {
     let offset = 0;
     let details: string[] = [];
+    /** The rows the last frame gave them. */
+    let room = 0;
+    const scroll = (by: Scroll): void => {
+      const rows = scrollRows(by, room - 2);
+      if (rows === "start") offset = 0;
+      else if (rows === "end") offset = Number.MAX_SAFE_INTEGER;
+      else offset = Math.max(0, offset + rows);
+    };
     return {
       onEnter(mode) {
         const { host, isCurrent } = guard();
@@ -687,17 +743,16 @@ export function createObjMode(
           });
       },
       handleInput(data, mode) {
-        if (isDown(data)) offset++;
-        else if (isUp(data)) offset = Math.max(0, offset - 1);
-        else if (data === "g") offset = 0;
-        else if (data === "G") offset = Number.MAX_SAFE_INTEGER;
+        const by = scrollKey(data);
+        if (by) scroll(by);
         mode.requestRender();
       },
+      scroll,
       render(width, height, theme) {
         const lines = details.flatMap((text) =>
           wrapTextWithAnsi(stripVTControlCharacters(text), Math.max(1, width)),
         );
-        const room = Math.max(0, height - 2);
+        room = Math.max(0, height - 2);
         offset = Math.min(offset, Math.max(0, lines.length - room));
         return [
           theme.fg(
@@ -710,52 +765,75 @@ export function createObjMode(
           ...lines
             .slice(offset, offset + room)
             .map((l) => (l.startsWith("✕") ? theme.fg("error", l) : l)),
-          theme.fg(
-            "muted",
-            truncateToWidth("j/k scroll · g/G top/end · esc back", width),
-          ),
+          hints(`${SCROLL_HINT} · esc back`, width, theme),
         ].slice(0, height);
       },
     };
   }
   /** The selected agent's transcript, following the cursor. */
-  const transcriptScreen = (): Screen => ({
-    onEnter(mode) {
-      tailOpen = true;
-      closeReplay();
-      syncTranscript(mode);
-    },
-    onExit() {
-      tailOpen = false;
-      closeReplay();
-      closeLive();
-    },
-    handleInput(data, mode) {
-      if (isDown(data)) moveAgent(1, mode);
-      else if (isUp(data)) moveAgent(-1, mode);
-      else if (data === "r") load(mode);
-    },
-    render(width, height, theme) {
-      const drawn = view();
-      // Inside the section's borders and its one-column indent.
-      const inner = [
-        Math.max(1, Math.floor(width) - 3),
-        Math.max(1, Math.floor(height) - 2),
-      ] as const;
-      if (live !== undefined) {
-        drawn.live = {
-          agent: live.agent,
-          lines: live.view.render(...inner, theme),
-        };
-      } else if (replayed !== undefined) {
-        drawn.transcript = {
-          agent: replayed.agent,
-          lines: replayed.view?.render(...inner, theme) ?? [],
-        };
-      }
-      return renderTranscript(panel, drawn, width, height, theme);
-    },
-  });
+  const transcriptScreen = (): Screen => {
+    let visit: ModeContext | undefined;
+    /** The rows the last frame gave it. */
+    let rows = 0;
+    const scroll = (by: Scroll): void => {
+      const view = transcript();
+      if (view) scrollView(view, by, rows);
+    };
+    return {
+      onEnter(mode) {
+        visit = mode;
+        tailOpen = true;
+        closeReplay();
+        syncTranscript(mode);
+      },
+      onExit() {
+        tailOpen = false;
+        closeReplay();
+        closeLive();
+      },
+      handleInput(data, mode) {
+        const by = scrollKey(data);
+        if (by) scroll(by);
+        else if (matchesKey(data, "tab")) return moveAgent(1, mode);
+        else if (matchesKey(data, "shift+tab")) return moveAgent(-1, mode);
+        else if (data === "r") return load(mode);
+        else if (matchesKey(data, "ctrl+o")) {
+          toolsExpanded = !toolsExpanded;
+          transcript()?.setToolsExpanded(toolsExpanded);
+        } else if (data === "t") {
+          hideThinking = !hideThinking;
+          transcript()?.setHideThinking(hideThinking);
+        } else return;
+        mode.requestRender();
+      },
+      scroll,
+      render(width, height, theme) {
+        if (visit) showLanded(visit);
+        const drawn = view();
+        // Inside the section's borders and its one-column indent, over the hints.
+        rows = Math.max(1, Math.floor(height) - 3);
+        const inner = [Math.max(1, Math.floor(width) - 3), rows] as const;
+        if (live !== undefined) {
+          drawn.live = {
+            agent: live.agent,
+            lines: live.view.render(...inner, theme),
+          };
+        } else if (replayed !== undefined) {
+          drawn.transcript = {
+            agent: replayed.agent,
+            lines: replayed.view?.render(...inner, theme) ?? [],
+          };
+          // Whatever made it follow again, a frame comes after it.
+          if (replayed.behind && replayed.view?.following) {
+            replayed.behind = false;
+            if (visit) loadTail(visit);
+          }
+        }
+        drawn.scrolled = transcript()?.following === false;
+        return renderTranscript(panel, drawn, width, height, theme);
+      },
+    };
+  };
 
   /**
    * Does what a key asks for by an `/obj` line, as `:obj` does where the user

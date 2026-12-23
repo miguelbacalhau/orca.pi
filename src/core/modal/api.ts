@@ -16,7 +16,8 @@
  * `VerbTable`, the verbs the cmd line highlights after its name.
  * `createScreenMode` builds a mode whose full-height view is a stack of
  * screens: a root plus the details pushed from it, popped one at a time by
- * Escape. A mode's color is a `core/theme` `ModeColor`.
+ * Escape; one with a `scroll` gets the wheel and Pi's keys for its chat. A
+ * mode's color is a `core/theme` `ModeColor`.
  * `createInsertMode` builds a mode that is insert with a note under what it
  * sends, and `markMessages` has a chat lead every message of the user's with a chip,
  * which names that mode in the note's place.
@@ -75,7 +76,16 @@ export {
   whenGiven,
 } from "./room.ts";
 export { createScreenMode, type ScreenModeSpec } from "./screen.ts";
+export {
+  PAGE_HINT,
+  SCROLL_HINT,
+  type Scroll,
+  scrollKey,
+  scrollRows,
+  scrollView,
+} from "./scroll.ts";
 export type {
+  Cell,
   CommandDefinition,
   ModeContext,
   ModeDefinition,

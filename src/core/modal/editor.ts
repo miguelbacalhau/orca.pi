@@ -52,6 +52,7 @@ import {
   targetOf,
 } from "./room.ts";
 import { routeNormal } from "./router.ts";
+import { SCROLL_KEYS, type Scroll, scrollRows } from "./scroll.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
 
 /**
@@ -376,18 +377,6 @@ const PASTE_MS = 5000;
 /** Pi's: a second Ctrl+C within this time quits. */
 const DOUBLE_MS = 500;
 
-/** What the keys that scroll Pi's chat do to a room's, as `by` of a page. */
-const SCROLL_KEYS = [
-  ["tui.altScreen.pageUp", -1],
-  ["tui.altScreen.pageDown", 1],
-  ["tui.altScreen.halfPageUp", -0.5],
-  ["tui.altScreen.halfPageDown", 0.5],
-  ["tui.altScreen.lineUp", 0],
-  ["tui.altScreen.lineDown", 0],
-  ["tui.altScreen.top", "start"],
-  ["tui.altScreen.bottom", "end"],
-] as const;
-
 /** Insert, reached from normal with `i`. */
 const INSERT = {
   name: "insert",
@@ -610,12 +599,13 @@ class ModalEditor extends CustomEditor {
     this.screenComponent = {
       render: (width) => this.renderScreen(width),
       handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+        if (event.type !== "wheel" || !event.wheelDelta) return undefined;
         const room = currentRoom();
-        if (!room || event.type !== "wheel" || !event.wheelDelta)
-          return undefined;
+        const scroll = modeByName(this.modeName)?.scroller?.();
+        if (scroll) scroll({ rows: event.wheelDelta }, event);
         // A mode's screen covers the conversation.
-        if (this.covering()) return undefined;
-        room.scroll(event.wheelDelta);
+        else if (!room || this.covering()) return undefined;
+        else room.scroll(event.wheelDelta);
         this.tui.requestRender();
         return { handled: true };
       },
@@ -784,9 +774,16 @@ class ModalEditor extends CustomEditor {
     return found || !this.seen;
   }
 
-  /** In a room Pi leaves it the keys that would scroll the chat beneath. */
+  /**
+   * In a room, and under a screen that scrolls, Pi leaves it the keys that
+   * would scroll the chat beneath.
+   */
   get capturesViewportInput(): boolean {
-    return currentRoom() !== undefined || super.capturesViewportInput;
+    return (
+      currentRoom() !== undefined ||
+      modeByName(this.modeName)?.scroller?.() !== undefined ||
+      super.capturesViewportInput
+    );
   }
 
   /** Make `this[key]` an alias of `base[key]`, for reads and writes alike. */
@@ -1208,6 +1205,11 @@ class ModalEditor extends CustomEditor {
     return modeByName(this.modeName)?.renderScreen !== undefined;
   }
 
+  /** What a key that scrolls Pi's chat asks for. */
+  private scrollOf(data: string): Scroll | undefined {
+    return SCROLL_KEYS.find(([id]) => this.kb.matches(data, id))?.[1];
+  }
+
   /** The keys a room has in every mode, a question on screen included. */
   private handleRoomKey(room: Room, data: string): boolean {
     if (matchesKey(data, EXIT_KEY)) {
@@ -1219,19 +1221,9 @@ class ModalEditor extends CustomEditor {
       (inserts(this.modeName) && this.isShowingAutocomplete())
     )
       return false;
-    const scroll = SCROLL_KEYS.find(([id]) => this.kb.matches(data, id));
-    if (scroll) {
-      const [id, by] = scroll;
-      const page = Math.max(1, this.screenHeight() - 4);
-      room.scroll(
-        typeof by === "string"
-          ? by
-          : by === 0
-            ? id.endsWith("Up")
-              ? -1
-              : 1
-            : Math.trunc(by * page) || Math.sign(by),
-      );
+    const by = this.scrollOf(data);
+    if (by) {
+      room.scroll(scrollRows(by, this.screenHeight() - 4));
     } else if (
       this.modeName === PICK &&
       this.kb.matches(data, "app.tools.expand")
@@ -1314,7 +1306,12 @@ class ModalEditor extends CustomEditor {
       this.route(data);
       return;
     }
-    def.handleInput(data, this.modeContext);
+    const scroll = def.scroller?.();
+    const by = scroll && this.scrollOf(data);
+    if (by) {
+      scroll(by);
+      this.tui.requestRender();
+    } else def.handleInput(data, this.modeContext);
   }
 
   /**
