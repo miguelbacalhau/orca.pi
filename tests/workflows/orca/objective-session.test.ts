@@ -5,7 +5,7 @@ import { ExecutionScope } from "../../../src/core/execution/api.ts";
 import { intentDigest } from "../../../src/workflows/orca/objective.ts";
 import {
   createObjectiveWorktree,
-  deriveState,
+  currentBase,
   findObjective,
   mergedIntoTrunk,
   objectiveAtPath,
@@ -13,6 +13,7 @@ import {
   objectiveWorktree,
   parseNew,
   provisionObjective,
+  readAtTip,
   slugFromIdea,
 } from "../../../src/workflows/orca/objective-session.ts";
 import {
@@ -29,7 +30,7 @@ import {
 } from "../../../src/workflows/orca/objective-store.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
-import { draft, phase } from "./objective-fixture.ts";
+import { draft, installed, phase } from "./objective-fixture.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -298,7 +299,7 @@ describe("derived state", () => {
       cwd: f.bare.main,
     });
     expect(
-      await deriveState(exec, f.repo, loadRecords(f.repo, objective.key)),
+      (await readAtTip(exec, f.repo, loadRecords(f.repo, objective.key))).state,
     ).toBe("discussing");
     updateObjective(f.repo, objective.key, {
       requirements: [{ id: "R1", text: "a" }],
@@ -341,5 +342,68 @@ describe("derived state", () => {
     );
     expect(state).toBe("landed");
     expect(digest.split("\n")[0]).toBe("Lands · landed");
+  });
+});
+
+describe("currentBase", () => {
+  it("is where the branch and its base part, or nothing without one sure answer", async () => {
+    const f = await setup();
+    git(f.bare.main, "branch", "trunk");
+    const { key, worktree, base } = await createObjectiveWorktree(
+      exec,
+      f.repo,
+      { idea: "Moves", base: "trunk", cwd: f.bare.main },
+    );
+    const tip = () => git(worktree, "rev-parse", "HEAD");
+    const now = (done = false) =>
+      currentBase(
+        exec,
+        f.repo,
+        {
+          objective: loadRecords(f.repo, key).objective,
+          plan: installed([
+            phase(1, done ? { state: "done", commit: tip() } : {}),
+          ]),
+        },
+        tip(),
+      );
+    expect(await now()).toEqual({ commit: base.commit });
+    // Nothing is built yet, so the trunk it was moved to is its base.
+    const moved = commitFile(f.bare.main, "t.txt", "t\n");
+    git(f.bare.main, "branch", "-f", "trunk");
+    git(worktree, "rebase", "trunk");
+    expect(await now()).toEqual({ commit: moved });
+    commitFile(worktree, "a.txt", "a\n");
+    expect(await now(true)).toEqual({ commit: moved });
+    // Landed: they part at the delivery itself.
+    git(f.bare.main, "branch", "-f", "trunk", tip());
+    expect(await now(true)).toEqual({
+      none: "trunk has the finished phases already",
+    });
+    // Each merged the other's tip: the first of the two is a phase of ours.
+    const theirs = git(
+      worktree,
+      ...["commit-tree", "-m", "x", "-p", moved, `${moved}^{tree}`],
+    );
+    const ours = tip();
+    git(worktree, "merge", "--no-edit", theirs);
+    const crossed = git(
+      worktree,
+      ...["commit-tree", "-m", "x", "-p", theirs, "-p", ours, "HEAD^{tree}"],
+    );
+    git(f.bare.main, "branch", "-f", "trunk", crossed);
+    expect(await now(true)).toEqual({
+      none: "the branch and trunk part at more than one commit",
+    });
+    // Nothing in common, then no ref at all.
+    const alone = git(worktree, "commit-tree", "-m", "x", `${moved}^{tree}`);
+    git(f.bare.main, "branch", "-f", "trunk", alone);
+    expect(await now(true)).toEqual({
+      none: "the branch has nothing in common with trunk",
+    });
+    git(f.bare.main, "branch", "-D", "trunk");
+    expect(await now(true)).toEqual({
+      none: "git finds no trunk to compare with",
+    });
   });
 });

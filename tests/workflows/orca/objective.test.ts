@@ -4,6 +4,7 @@ import {
   addPhase,
   assertDecisions,
   assertInstalledPlan,
+  atTip,
   citedDigests,
   degrade,
   deliverableLine,
@@ -599,24 +600,30 @@ describe("verificationOf", () => {
       "pending (last failed on bbbbbbb); /obj loop runs it",
     );
   });
-  it("is pending again from the moment a sync is announced, unless it was undone", () => {
-    const at = (type: string) => ({ type, data: { tip: SHA, commit: SHA } });
-    const pending = (...since: string[]) =>
-      verificationOf(
-        installed([done]),
-        [moved, settled(true), ...since.map(at)],
-        "i1",
-      ).pending;
-    expect(pending("syncing")).toBe(true);
-    expect(pending("syncing", "synced")).toBe(true);
-    expect(pending("syncing", "sync-undone")).toBe(false);
-    expect(pending("synced", "syncing", "sync-undone")).toBe(true);
-    // One that died, and one after it that did too.
-    expect(pending("syncing", "syncing")).toBe(true);
-    expect(pending("syncing", "syncing", "sync-undone")).toBe(false);
-    expect(pending("synced", "syncing", "syncing", "sync-undone")).toBe(true);
-    // Undoing a merge undoes no phase.
-    expect(pending("syncing", "phase", "sync-undone")).toBe(true);
+  it("is pending again once the branch's tip is not the one last judged, unless it landed", () => {
+    const other = "c".repeat(40);
+    const at = (tip?: string, landed = false, phases = [done]) => {
+      const plan = installed(phases);
+      const verification = verificationOf(plan, [moved, settled(true)], "i1");
+      const seen = atTip({ plan, verification }, tip, landed).verification;
+      return [
+        seen.pending,
+        verdict(emptyReport(), seen),
+        verificationLine(seen),
+      ];
+    };
+    const passed = "passed on bbbbbbb";
+    expect(at(SHA)).toEqual([false, "verified", passed]);
+    expect(at(other)).toEqual([
+      true,
+      "stale",
+      `pending (last ${passed}; the branch changed since); /obj loop runs it`,
+    ]);
+    expect(at(other, true)).toEqual([false, "stale", passed]);
+    // A branch that is gone cannot be judged.
+    expect(at(undefined)).toEqual([false, "stale", passed]);
+    // Phases still to build come first.
+    expect(at(other, false, [done, phase(2)])[0]).toBe(false);
   });
   it("is pending again once the intent is no longer the one last judged", () => {
     const history = [moved, settled(true)];
@@ -630,18 +637,14 @@ describe("verificationOf", () => {
       "pending (last passed on bbbbbbb; the spec or a decision changed since); /obj loop runs it",
     );
     // Not publishable on the unchanged tip.
-    expect(verdict(emptyReport(), changed, SHA)).toBe("pending");
+    expect(verdict(emptyReport(), changed)).toBe("pending");
     expect(
-      verdict(
-        emptyReport(),
-        verificationOf(installed([done]), history, "i1"),
-        SHA,
-      ),
+      verdict(emptyReport(), verificationOf(installed([done]), history, "i1")),
     ).toBe("verified");
     // Phases still to build: nothing to verify yet, and the pass of the
     // other intent is still not one of this one.
     const building = verificationOf(installed([done, phase(2)]), history, "i2");
     expect(building).toMatchObject({ pending: false, changed: true });
-    expect(verdict(emptyReport(), building, SHA)).toBe("pending");
+    expect(verdict(emptyReport(), building)).toBe("pending");
   });
 });

@@ -100,9 +100,9 @@ session has ended, the next change made here takes it over: read the records aga
   phase gets checks and independent review. The fifth review is the limit.
   A repeated check failure may request one decision through `obj_choose`. A user
   ruling is required to waive a check, accept a defect or change what ships.
-  A baseline requires proof against the recorded base each time it is used.
+  A baseline requires proof against the branch's present base each time it is used.
   A phase-only exception never waives final acceptance. Hooks stay enabled.
-  A phase with no changes needs a prior objective commit and passing checks.
+  A phase with no changes needs a finished phase before it and passing checks.
   When a phase blocks, settle the decision and, once the user asks, resume the
   unchanged phase with `obj_loop`. A changed contract requires replanning. Preserve partial work.
   After two execution errors an explicit resume grants two further attempts
@@ -229,7 +229,7 @@ The context's `state`, derived from the records:
   other; once decided, resume with `obj_loop` when the user asks. A changed scope requires `obj_plan` first. Until then the loop starts
   no phase, not even one independent of the blocked one; do not offer it.
 - `verify`: every phase is done and no final acceptance was settled since the last
-  one: it never ran (a stopped loop), was stopped, or
+  one, or the branch changed since: it never ran (a stopped loop), was stopped, or
   failed without being accepted. The digest's `Final acceptance:` line says so.
   Offer `obj_loop`, which runs it (and nothing else); the user rules on a failure.
 - `idle`: every phase is done, its final acceptance passed or was accepted as it
@@ -252,9 +252,12 @@ example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<
 takes it off the list. Building it is then a replanning (`obj_plan` when the user
 says go) or an ad-hoc phase (`/obj loop <instructions>`).
 
-You never run `/pr create`, `/obj sync` or `/obj archive` yourself: they are the user's
-commands. `/obj sync` merges the trunk into the branch; offer it when the digest says the
-objective is behind, and never merge or rebase the branch in its place.
+You never run `/pr create` or `/obj archive` yourself: they are the user's commands.
+
+When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
+way they or the repository's instructions say, only while no phase is active or blocked and no
+build runs. Resolve the conflicts, run the checks, and push nothing unless asked. Say what came
+of it, and that final acceptance runs again on the new tip.
 
 When the user says go and no decision is open, take the route the state names:
 `obj_plan` when no plan is installed, a proposed one was declined, or the user wants

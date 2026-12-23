@@ -72,9 +72,8 @@ pass.
 The data's `phases` are the pending and blocked phases and the design points each
 cites. Changing a point one of them cites means that phase is planned again before
 it is built: say so in one line before writing the change, and never reword a point
-only to word it better. When `verified` is true the final acceptance covered the
-spec as it stood: any change to it sends the acceptance back to pending, so say so in
-one line before the first change.
+only to word it better. Once every phase is done, any change to the spec has final
+acceptance run again: say so in one line before the first change.
 
 ## Scope
 

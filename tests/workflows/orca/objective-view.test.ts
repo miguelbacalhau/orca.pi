@@ -8,19 +8,23 @@ import {
 } from "../../../src/core/execution/api.ts";
 import { openMainRecording } from "../../../src/core/subagents/api.ts";
 import { loopDir } from "../../../src/workflows/orca/loop.ts";
+import { intentDigest } from "../../../src/workflows/orca/objective.ts";
 import {
   runningBuild,
   sessionLock,
 } from "../../../src/workflows/orca/objective-owner.ts";
+import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
   createObjective,
   executorLock,
   installPlan,
   journal,
+  loadRecords,
   objectiveDir,
   saveDecision,
   saveProposal,
+  settleFinalAcceptance,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -45,9 +49,15 @@ import {
 import { event, type Repository } from "../../../src/workflows/orca/store.ts";
 import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { recordChild } from "../../core/subagents/fixtures/children.ts";
+import {
+  commitFile,
+  git,
+  exec as realExec,
+} from "../../core/worktree/fixture.ts";
+import { fixture } from "./fixture.ts";
 import { BASE, draft, phase, SHA } from "./objective-fixture.ts";
 
-/** Git is asked only once every phase is done; none of these get there. */
+/** Git is asked only once every phase is done; few of these get there. */
 const exec = {
   exec: async () => {
     throw new Error("git was asked");
@@ -491,5 +501,130 @@ describe("objective signal", () => {
       stop();
     }
     expect(standingShown(key)).toBe(false);
+  });
+});
+
+describe("what an objective says of its base and the others", () => {
+  async function setup() {
+    const f = await fixture();
+    roots.push(f.bare.root);
+    const objectiveOf = async (idea: string, files: string[][]) => {
+      const created = await createObjectiveWorktree(realExec, f.repo, {
+        idea,
+        base: "main",
+        cwd: f.bare.main,
+      });
+      updateObjective(f.repo, created.key, {
+        requirements: [
+          { id: "R1", text: "a" },
+          { id: "R2", text: "b" },
+        ],
+      });
+      const plan = {
+        ...draft(files.map((each, n) => phase(n + 1, { files: each }))),
+        constraints: [],
+        direction: [],
+      };
+      const { number } = saveProposal(f.repo, created.key, plan);
+      installPlan(f.repo, created.key, number);
+      return created;
+    };
+    const { key, worktree } = await objectiveOf("Two files", [
+      ["a.txt"],
+      ["b.txt"],
+    ]);
+    const finish = (id: string, commit: string) => {
+      updatePhase(f.repo, key, id, {
+        state: "active",
+        executor: { kind: "loop" },
+      });
+      updatePhase(f.repo, key, id, { state: "done", commit });
+    };
+    const view = () => objectiveView(realExec, f.repo, key);
+    return { ...f, key, worktree, objectiveOf, finish, view };
+  }
+
+  it("tells how far it is behind, and notices when the base moves", async () => {
+    const s = await setup();
+    const signature = () => objectiveSignature(s.repo, [s.key], undefined);
+    expect(await s.view()).not.toHaveProperty("behind");
+    const before = signature();
+    commitFile(s.bare.main, "t.txt", "t\n");
+    commitFile(s.bare.main, "u.txt", "u\n");
+    expect(signature()).not.toBe(before);
+    expect(await s.view()).toMatchObject({ behind: 2 });
+    expect((await liveDigest(realExec, s.repo, s.key)).split("\n")).toContain(
+      "Behind main: 2 commits",
+    );
+  });
+
+  it("lists it for acceptance again once its branch moved, and asks git only then", async () => {
+    const s = await setup();
+    const tip = commitFile(s.worktree, "a.txt", "a\n");
+    s.finish("P1", tip);
+    s.finish("P2", tip);
+    const { objective, decisions } = loadRecords(s.repo, s.key);
+    const intent = intentDigest(objective, decisions);
+    settleFinalAcceptance(s.repo, s.key, tip, true, intent);
+    let asked = 0;
+    const counting: Exec = {
+      exec: (...args) => {
+        asked++;
+        return realExec.exec(...args);
+      },
+    };
+    const state = async () =>
+      (await objectiveListing(counting, s.repo, { moved: true })).objectives[0]
+        .state;
+    expect(await state()).toBe("idle");
+    asked = 0;
+    const before = objectiveSignature(s.repo);
+    expect(await state()).toBe("idle");
+    expect(asked).toBe(0);
+    git(s.worktree, "commit", "--amend", "-m", "feat: reworded");
+    expect(objectiveSignature(s.repo)).not.toBe(before);
+    expect(await state()).toBe("verify");
+    expect(await s.view()).toMatchObject({
+      state: "verify",
+      deliverable: "stale",
+    });
+  });
+
+  it("names who else plans the same files, until they are done or archived", async () => {
+    const s = await setup();
+    const other = await s.objectiveOf("Another one", [
+      ["a.txt", "src/x.ts"],
+      ["c.txt"],
+    ]);
+    const overlaps = async () => (await s.view()).overlaps;
+    expect(await overlaps()).toEqual([
+      {
+        key: other.key,
+        slug: "another-one",
+        title: "Another one",
+        files: ["a.txt"],
+      },
+    ]);
+    expect(await liveDigest(realExec, s.repo, s.key)).toContain(
+      "Plans the same files as Another one (another-one): a.txt",
+    );
+    updatePhase(s.repo, other.key, "P1", {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    expect(await overlaps()).toHaveLength(1);
+    archiveObjective(s.repo, other.key, {
+      outcome: "set-aside",
+      at: "2026-11-07T00:00:00.000Z",
+    });
+    expect(await overlaps()).toEqual([]);
+  });
+
+  it("does not count a phase that is done", async () => {
+    const s = await setup();
+    await s.objectiveOf("Another one", [["a.txt"], ["c.txt"]]);
+    expect((await s.view()).overlaps).toHaveLength(1);
+    s.finish("P1", SHA);
+    expect((await s.view()).overlaps).toEqual([]);
   });
 });

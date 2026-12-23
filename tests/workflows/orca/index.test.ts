@@ -286,7 +286,6 @@ describe("Orca commands and conversation tools", () => {
         "interview",
         "plan",
         "loop",
-        "sync",
         "stop",
         "spike",
         "status",
@@ -297,7 +296,7 @@ describe("Orca commands and conversation tools", () => {
       for (const verb of ["bogus", "init", "doctor", "config"]) {
         await h.obj(verb);
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: new, draft, open, close, interview, plan, loop, sync, stop, spike, status, archive, help`,
+          `Unknown verb "${verb}". Verbs: new, draft, open, close, interview, plan, loop, stop, spike, status, archive, help`,
           "error",
         );
       }
@@ -330,7 +329,6 @@ describe("Orca commands and conversation tools", () => {
         "interview",
         "plan",
         "loop",
-        "sync",
         "stop",
         "spike",
         "status",
@@ -471,7 +469,6 @@ describe("Orca commands and conversation tools", () => {
         "interview",
         "plan",
         "loop",
-        "sync",
         "stop",
         "spike",
         "status",

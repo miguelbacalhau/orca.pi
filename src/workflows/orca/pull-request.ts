@@ -7,7 +7,7 @@ import type {
   PullRequestContextProvider,
 } from "../../session/github/api.ts";
 import { renderReport } from "./documents.ts";
-import { type Objective, verdict } from "./objective.ts";
+import { atTip, type Objective, verdict } from "./objective.ts";
 import {
   loadObjective,
   type ObjectiveRecords,
@@ -66,10 +66,10 @@ export function orcaPullRequestContext(
       // the refusal, the verdict and the document beside it are of one
       // snapshot, the records as they are when this answers.
       return withRecords(repo, key, (): PullRequestAnswer => {
-        const records = readableRecords(repo, key);
+        const records = atTip(readableRecords(repo, key), tip);
         const changed = pullRequestRefusal(records);
         if (changed) return { refusal: changed };
-        const state = verdict(records.report, records.verification, tip);
+        const state = verdict(records.report, records.verification);
         const canVerify =
           verify &&
           clean.code === 0 &&
@@ -140,7 +140,7 @@ export function pullRequestRefusal(
 
 /** The drafting document of a finished objective: outcome, decisions, report. */
 export function objectiveDocument(records: ObjectiveRecords): string {
-  const { objective, decisions } = records;
+  const { objective, decisions, report } = records;
   const list = (entries: readonly string[]) =>
     entries.length ? entries.map((e) => `- ${e}`).join("\n") : "None.";
   const decided = decisions
@@ -155,6 +155,10 @@ export function objectiveDocument(records: ObjectiveRecords): string {
     `## Requirements\n\n${list(objective.requirements.map((r) => `${r.id}: ${r.text}`))}\n`,
     `## Non-goals\n\n${list(objective.nonGoals)}\n`,
     `## Decided decisions\n\n${list(decided)}\n`,
-    renderReport(records.report, records).replace(/^# /, "## "),
+    // Without the phases' commits: a rebase leaves their ids on no branch.
+    renderReport(
+      { ...report, phases: report.phases.map(({ commit: _, ...p }) => p) },
+      records,
+    ).replace(/^# /, "## "),
   ].join("\n");
 }

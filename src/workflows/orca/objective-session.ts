@@ -10,9 +10,9 @@ import {
 import { integrationGit } from "../../core/worktree/api.ts";
 import { renderDigest } from "./documents.ts";
 import {
+  atTip,
   type Objective,
   type ObjectiveState,
-  syncLine,
   verdict,
 } from "./objective.ts";
 import {
@@ -20,7 +20,6 @@ import {
   type ObjectiveOwner,
   ObjectiveUnavailable,
   REMOVAL,
-  syncing,
 } from "./objective-owner.ts";
 import {
   createObjective,
@@ -237,44 +236,70 @@ export async function mergedIntoTrunk(
   }
 }
 /**
- * The objective's derived state. Git is asked about the merge only when it
- * decides anything: every phase of an installed plan done.
+ * `read` as it stands at the branch's tip (`atTip`), with the derived state.
+ * Git is asked about the merge only once every phase is done, and about the
+ * tip only once something was judged.
  */
-export async function deriveState(
+export async function readAtTip(
   exec: Exec,
   repo: Repository,
-  records: ObjectiveRecords,
-): Promise<ObjectiveState> {
-  const phases = records.plan?.phases ?? [];
-  const settled =
-    !records.objective.archive &&
-    phases.length > 0 &&
-    phases.every((p) => p.state === "done");
-  return stateOf(
-    records,
-    settled && (await mergedIntoTrunk(exec, repo, records.objective)),
-  );
+  read: ObjectiveRecords,
+): Promise<{ records: ObjectiveRecords; state: ObjectiveState }> {
+  const { objective, plan, verification } = read;
+  const { archive, branch } = objective;
+  const merged =
+    !archive &&
+    !!plan?.phases.length &&
+    plan.phases.every((p) => p.state === "done") &&
+    (await mergedIntoTrunk(exec, repo, objective));
+  const tip = archive
+    ? archive.tip
+    : verification.last || verification.failure
+      ? await integrationGit(exec, repo.commonDir)
+          .resolve(`refs/heads/${branch}`)
+          .catch(() => undefined)
+      : undefined;
+  const records = atTip(read, tip, merged || archive !== undefined);
+  return { records, state: stateOf(records, merged) };
 }
-export async function objectiveTip(
+
+/** The commit a failure is proven against, or why there is none. */
+export type Base = { commit: string } | { none: string };
+/**
+ * The commit that `tip` of the objective's branch is built on: where it and
+ * the base ref part, asked of git since a rebase or a merge moves it. Without
+ * one sure answer there is none, since another commit may excuse a failure of
+ * the objective's own: so may the tip itself, once the base has the finished
+ * phases.
+ */
+export async function currentBase(
   exec: Exec,
   repo: Repository,
-  records: ObjectiveRecords,
-) {
-  if (!records.verification.last && !records.verification.failure)
-    return undefined;
-  try {
-    return await integrationGit(exec, repo.commonDir).resolve(
-      `refs/heads/${records.objective.branch}`,
-    );
-  } catch {
-    return "unknown";
-  }
+  { objective, plan }: Pick<ObjectiveRecords, "objective" | "plan">,
+  tip: string,
+): Promise<Base> {
+  const { ref } = objective.base;
+  // Where `/obj new` resolved the ref: HEAD, for one, is another in each worktree.
+  const { code, stdout } = await exec.exec(
+    "git",
+    ["merge-base", "--all", "--end-of-options", ref, tip],
+    { cwd: repo.commonDir },
+  );
+  const [commit, ...others] = stdout.split("\n").filter(Boolean);
+  if (code > 1) return { none: `git finds no ${ref} to compare with` };
+  if (commit === undefined)
+    return { none: `the branch has nothing in common with ${ref}` };
+  if (others.length)
+    return { none: `the branch and ${ref} part at more than one commit` };
+  if (commit === tip && plan?.phases.some((p) => p.state === "done"))
+    return { none: `${ref} has the finished phases already` };
+  return { commit };
 }
 
 /**
  * How many commits the base of `objective` has, as its ref is in this
- * repository now, that its branch lacks: what `/obj sync` would merge.
- * Undefined when that cannot be told, or matters no more.
+ * repository now, that its branch lacks. Undefined when that cannot be told,
+ * or matters no more.
  */
 export async function behindBase(
   exec: Exec,
@@ -299,24 +324,13 @@ export async function behindBase(
     return undefined;
   }
 }
-/** What a digest says of the objective and its base, when there is something. */
-export function syncNotes(
-  repo: Repository,
-  { objective, sync }: Pick<ObjectiveRecords, "objective" | "sync">,
-  behind: number | undefined,
-): string[] {
-  if (syncing(repo, objective.key))
-    return [`Sync: ${objective.base.ref} is being merged in and checked now`];
-  const line = syncLine(sync, objective.base.ref);
-  return [
-    ...(behind
-      ? [
-          `Behind ${objective.base.ref}: ${behind} commit${behind === 1 ? "" : "s"}; /obj sync merges ${behind === 1 ? "it" : "them"} in`,
-        ]
-      : []),
-    ...(line ? [`Sync: ${line}`] : []),
-  ];
-}
+/** What a digest says of that, when there is something. */
+export const behindLines = (objective: Objective, behind?: number): string[] =>
+  behind
+    ? [
+        `Behind ${objective.base.ref}: ${behind} commit${behind === 1 ? "" : "s"}`,
+      ]
+    : [];
 
 /** The digest of objective `key`, with its derived state. */
 export async function objectiveDigest(
@@ -328,18 +342,19 @@ export async function objectiveDigest(
   state: ObjectiveState;
   digest: string;
 }> {
-  const records = loadRecords(repo, key);
-  const state = await deriveState(exec, repo, records);
-  const tip = await objectiveTip(exec, repo, records);
+  const { records, state } = await readAtTip(
+    exec,
+    repo,
+    loadRecords(repo, key),
+  );
   return {
     records,
     state,
     digest: [
       renderDigest(records, state),
-      `Deliverable: ${verdict(records.report, records.verification, tip)}`,
-      ...syncNotes(
-        repo,
-        records,
+      `Deliverable: ${verdict(records.report, records.verification)}`,
+      ...behindLines(
+        records.objective,
         await behindBase(exec, repo, records.objective, state),
       ),
     ].join("\n"),

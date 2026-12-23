@@ -309,7 +309,7 @@ export type Ruling =
   | { kind: "commit" };
 /** How the workflow settles the review loop's stop points. */
 export interface ReviewPolicy {
-  deliveredByParent?: boolean;
+  deliveredBefore?: boolean;
   /**
    * Rules on a stop point; throws to end the item another way. `failing`
    * are the round's failed checks nothing accepts yet: what an `accept`
@@ -973,7 +973,7 @@ export async function reviewAndCommit<T extends TSchema>(
     const empty = snapshot.tree === base;
     if (
       empty &&
-      policy.deliveredByParent &&
+      policy.deliveredBefore &&
       checks.length &&
       checks.every((c) => c.ok)
     ) {

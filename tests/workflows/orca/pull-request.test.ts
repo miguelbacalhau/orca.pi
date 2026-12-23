@@ -23,7 +23,7 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { orcaPullRequestContext } from "../../../src/workflows/orca/pull-request.ts";
-import { commitFile, exec } from "../../core/worktree/fixture.ts";
+import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import { fixture } from "./fixture.ts";
 import { draft, phase } from "./objective-fixture.ts";
 
@@ -145,7 +145,7 @@ describe("orcaPullRequestContext", () => {
     expect(context?.markdown).toContain(
       "## Report: Ship it\n\nDeliverable `feature/ship-it`: pending",
     );
-    expect(context?.markdown).toContain("### P1 Create a (loop)");
+    expect(context?.markdown).toContain("### P1 Create a (loop)\n");
 
     // The verdict is of the records as they are once Git has answered: a
     // pass of the design as it was is no pass once the design is edited
@@ -165,6 +165,13 @@ describe("orcaPullRequestContext", () => {
         : undefined;
     };
     expect(await verdictOf(exec as ExtensionAPI)).toBe("verified");
+    // Another tip was judged by nobody, in the document either.
+    git(objective.worktree, "commit", "--amend", "-m", "feat: reworded");
+    expect(await verdictOf(exec as ExtensionAPI)).toBe("stale");
+    expect(
+      document(await provider(ctx, "feature/ship-it"))?.markdown,
+    ).toContain("Deliverable `feature/ship-it`: stale");
+    git(objective.worktree, "reset", "--hard", commit);
     let edited = false;
     const racing = {
       exec: (...args: Parameters<typeof exec.exec>) => {

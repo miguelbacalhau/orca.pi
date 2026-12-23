@@ -156,7 +156,6 @@ export function verificationSpec(
     ],
     items: plan.phases.map((p) => ({
       ...phaseItem(p, checks, objective.design),
-      commit: p.commit ?? null,
       source: p.source,
     })),
   };

@@ -28,7 +28,6 @@ import {
 import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
 import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
 import { loadObjective, objectiveDir } from "./objective-store.ts";
-import type { Synced } from "./objective-sync.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -596,14 +595,6 @@ export class ObjectiveSession {
    */
   async stopBuild(token: string): Promise<{ after?: string }> {
     return (await this.ask({ stop: token })) as { after?: string };
-  }
-
-  /**
-   * Has it run `/obj sync`, which the user asked for in the hub; resolves with
-   * what came of it, once its checks are done.
-   */
-  async sync(): Promise<Synced> {
-    return (await this.ask({ sync: true })) as Synced;
   }
 
   /** Has the user, and the hub's model, told that something was asked in vain. */

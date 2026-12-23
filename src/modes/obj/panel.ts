@@ -340,7 +340,7 @@ function objectiveHeader(
     ].join(dot),
     [
       `${theme.fg("muted", "branch")} ${paint(theme, themeColor(theme, GIT_COLOR), shown.branch)}`,
-      `${theme.fg("muted", "base")} ${shown.base}${shown.behind ? theme.fg("warning", ` · ${shown.behind} behind, s syncs`) : ""}`,
+      `${theme.fg("muted", "base")} ${shown.base}${shown.behind ? theme.fg("warning", ` · ${shown.behind} behind`) : ""}`,
     ].join(dot),
     `${theme.fg("muted", "worktree")} ${shown.worktree}`,
   ];
@@ -358,10 +358,6 @@ function objectiveHeader(
     );
   if (shown.spikes.length)
     rows.push(`${theme.fg("muted", "spikes")} ${shown.spikes.join(", ")}`);
-  if (shown.sync !== undefined)
-    rows.push(
-      `${theme.fg("muted", "sync")} ${theme.fg("warning", shown.sync)}`,
-    );
   for (const overlap of overlapLines(shown.overlaps))
     rows.push(`${theme.fg("muted", "plans the same files as")} ${overlap}`);
   const executor = shown.executor;
@@ -534,7 +530,7 @@ export function renderOverview(
           theme,
         ),
         hints(
-          "enter go in · i phases · j/k agents · x stop · s sync · a archive · esc list",
+          "enter go in · i phases · j/k agents · x stop · a archive · esc list",
         ),
       ],
       width,
@@ -564,7 +560,7 @@ export function renderOverview(
         },
       ),
       hints(
-        "enter go in · d details · x stop · s sync · a archive · r sort again · esc close",
+        "enter go in · d details · x stop · a archive · r sort again · esc close",
       ),
     ],
     width,

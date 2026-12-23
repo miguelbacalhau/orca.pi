@@ -4,10 +4,7 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireOwnership } from "../../../src/core/execution/api.ts";
-import {
-  intentDigest,
-  VERIFY_RULED,
-} from "../../../src/workflows/orca/objective.ts";
+import { VERIFY_RULED } from "../../../src/workflows/orca/objective.ts";
 import {
   askFork,
   FORK_TITLE,
@@ -23,7 +20,6 @@ import {
   installPlan,
   saveDecision,
   saveProposal,
-  settleFinalAcceptance,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -151,7 +147,6 @@ describe("the spec interview", () => {
           why: "Later",
         },
       ],
-      verified: false,
     });
     // Only what a change could still disturb: the done phase is not listed.
     expect(brief.phases.map((p) => [p.id, p.state])).toEqual([
@@ -165,38 +160,6 @@ describe("the spec interview", () => {
     expect(JSON.parse(message.split("## Interview data\n\n")[1])).toEqual(
       brief,
     );
-  });
-
-  it("says when the final acceptance covered the spec it is about to change", () => {
-    const repo = created();
-    drafted(repo);
-    saveProposal(repo, KEY, {
-      ...draft([phase(1)]),
-      constraints: [],
-      direction: [],
-    });
-    installPlan(repo, KEY, 1);
-    updatePhase(repo, KEY, "P1", {
-      state: "active",
-      executor: { kind: "loop" },
-    });
-    updatePhase(repo, KEY, "P1", { state: "done", commit: SHA });
-    expect(interviewBrief(repo, KEY).verified).toBe(false);
-    const { objective, decisions } = {
-      objective: updateObjective(repo, KEY, {}),
-      decisions: [],
-    };
-    settleFinalAcceptance(
-      repo,
-      KEY,
-      SHA,
-      true,
-      intentDigest(objective, decisions),
-    );
-    expect(interviewBrief(repo, KEY)).toMatchObject({
-      verified: true,
-      phases: [],
-    });
   });
 
   it("is refused while a phase is being built, before an outcome is written, for an unknown section and once archived", () => {

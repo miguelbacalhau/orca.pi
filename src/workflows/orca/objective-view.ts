@@ -21,22 +21,15 @@ import {
   type ObjectiveState,
   type Phase,
   spikeMark,
-  syncLine,
   verdict,
 } from "./objective.ts";
 import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
-import {
-  otherOwner,
-  runningBuild,
-  sessionLock,
-  syncing,
-} from "./objective-owner.ts";
+import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
 import {
   behindBase,
-  deriveState,
-  objectiveTip,
+  behindLines,
+  readAtTip,
   STATE_ORDER,
-  syncNotes,
 } from "./objective-session.ts";
 import {
   executorLock,
@@ -47,7 +40,7 @@ import {
   type ObjectiveRecords,
   objectiveDir,
   objectiveKeys,
-  syncMarked,
+  slugOf,
   unreadableObjective,
 } from "./objective-store.ts";
 import { loadedObjective } from "./selection.ts";
@@ -132,8 +125,6 @@ export interface ObjectiveView {
   worktree: string;
   /** How many commits its base has that it lacks, as the ref is here. */
   behind?: number;
-  /** What there is to know of its last sync (`syncLine`). */
-  sync?: string;
   /** The other objectives whose phases plan files of its own to come. */
   overlaps: Overlap[];
   /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
@@ -250,7 +241,6 @@ function currentExecutor(
   key: string,
   plan: InstalledPlan | undefined,
 ): ExecutorView | undefined {
-  if (syncMarked(repo, key)) return undefined;
   const probe = probeOwnership(executorLock(repo, key));
   const running = runningBuild(repo, key) !== undefined;
   const active = plan?.phases.find(
@@ -334,14 +324,16 @@ export async function objectiveView(
   repo: Repository,
   key: string,
 ): Promise<ObjectiveView> {
-  const records = loadRecords(repo, key);
-  const state = await deriveState(exec, repo, records);
+  const { records, state } = await readAtTip(
+    exec,
+    repo,
+    loadRecords(repo, key),
+  );
   return buildView(
     repo,
     key,
     records,
     state,
-    await objectiveTip(exec, repo, records),
     await behindBase(exec, repo, records.objective, state),
   );
 }
@@ -351,15 +343,11 @@ function buildView(
   key: string,
   records: ObjectiveRecords,
   state: ObjectiveState,
-  tip?: string,
   behind?: number,
 ): ObjectiveView {
   const { objective, plan, report, decisions } = records;
   const executor = currentExecutor(repo, key, plan);
   const owned = probeOwnership(sessionLock(repo, key));
-  const sync = syncing(repo, key)
-    ? undefined
-    : syncLine(records.sync, objective.base.ref);
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
     const worktree = objective.worktree;
@@ -391,9 +379,8 @@ function buildView(
     base: `${objective.base.ref} (${objective.base.commit.slice(0, 7)})`,
     worktree: objective.worktree,
     ...(behind ? { behind } : {}),
-    ...(sync ? { sync } : {}),
     overlaps: objective.archive ? [] : overlapsOf(repo, key, plan),
-    deliverable: verdict(report, records.verification, tip, executor?.running),
+    deliverable: verdict(report, records.verification, executor?.running),
     planned: plan !== undefined,
     phases,
     open: decisions
@@ -426,14 +413,16 @@ export async function liveDigest(
   key: string,
   live: LiveExecutor = {},
 ): Promise<string> {
-  const records = loadRecords(repo, key);
-  const state = await deriveState(exec, repo, records);
+  const { records, state } = await readAtTip(
+    exec,
+    repo,
+    loadRecords(repo, key),
+  );
   const shown = buildView(
     repo,
     key,
     records,
     state,
-    await objectiveTip(exec, repo, records),
     await behindBase(exec, repo, records.objective, state),
   );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
@@ -454,7 +443,7 @@ export async function liveDigest(
     renderDigest(records, state, marks),
     `Deliverable: ${shown.deliverable}`,
     ...(executor ? [`Executor: ${words.join(" · ")}`] : []),
-    ...syncNotes(repo, records, shown.behind),
+    ...behindLines(records.objective, shown.behind),
     ...overlapLines(shown.overlaps).map(
       (line) => `Plans the same files as ${line}`,
     ),
@@ -503,14 +492,19 @@ const RECORDS = [
   // Every write is journaled, those of the other files too.
   "journal.jsonl",
 ];
-/** When the records of `key` last moved. */
+/** When the records of `key` last moved, and its branch, which may be due for acceptance then. */
 const recordsStamp = (repo: Repository, key: string): string =>
-  RECORDS.map((name) => mtime(path.join(objectiveDir(repo, key), name))).join();
+  [
+    ...RECORDS.map((name) => path.join(objectiveDir(repo, key), name)),
+    path.join(repo.commonDir, "refs/heads/feature", slugOf(key)),
+  ]
+    .map(mtime)
+    .join();
 
 /**
  * Every objective of the repository, whoever runs it. `moved`: reads again
- * only the records that moved since; what git alone knows, whether a branch
- * landed, is then as it was.
+ * only the objectives whose records or branch moved since; whether a branch
+ * landed is then as it was.
  */
 export async function objectiveListing(
   exec: Exec,
@@ -556,13 +550,17 @@ async function readRow(
 ): Promise<Pick<Read, "row" | "archived">> {
   try {
     if (loadObjective(repo, key).archive) return { archived: true };
-    const records = loadRecords(repo, key);
+    const { records, state } = await readAtTip(
+      exec,
+      repo,
+      loadRecords(repo, key),
+    );
     const phases = records.plan?.phases;
     return {
       row: {
         key,
         title: records.objective.title,
-        state: await deriveState(exec, repo, records),
+        state,
         ...(phases
           ? {
               progress: `${phases.filter((p) => p.state === "done").length}/${phases.length}`,
@@ -620,7 +618,7 @@ function mtime(file: string): number | null {
 
 /**
  * A digest of what the objective surfaces read: of every objective when its
- * records moved, who holds its locks and where its build is, of the sessions
+ * records or its branch moved, who holds its locks and where its build is, of the sessions
  * this Pi hosts what they do, and of those in `details` the journals
  * of the active phases, which hold the references to their agents' sessions,
  * and each referenced recording under the log root `logs` that has not ended.
@@ -782,7 +780,12 @@ export async function phaseDetails(
         : ["diff", "--no-ext-diff", "--no-color", "HEAD", "--"],
       { cwd: records.objective.worktree },
     );
-    if (diff.code !== 0) lines.push(diff.stderr);
+    if (diff.code !== 0)
+      lines.push(
+        phase.commit && diff.stderr.includes("bad object")
+          ? `Commit ${phase.commit.slice(0, 7)} is not in this repository any more: the branch was rebased since`
+          : diff.stderr,
+      );
     else if (diff.stdout)
       lines.push(
         diff.stdout.length > 32000

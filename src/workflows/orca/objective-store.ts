@@ -65,9 +65,7 @@ import {
   restore,
   type Spike,
   type SpikeFindings,
-  type SyncState,
   spikeSchema,
-  syncOf,
   transitionPhase,
   type Verification,
   validateJournalEvent,
@@ -109,15 +107,6 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
 export function executorLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "executor");
 }
-/** In an executor lock that a sync took, and no build. */
-const syncMark = (repo: Repository, key: string) =>
-  path.join(executorLock(repo, key), "sync");
-/** Says that who holds the executor lock of objective `key`, this process, syncs. */
-export const markSync = (repo: Repository, key: string): void =>
-  fs.writeFileSync(syncMark(repo, key), "");
-/** Whether a sync took the executor lock of objective `key`, alive or not. */
-export const syncMarked = (repo: Repository, key: string): boolean =>
-  fs.existsSync(syncMark(repo, key));
 /**
  * The saved conversation of the objective's own session: a Pi session file,
  * which Pi alone writes. Its place says whose it is, so nothing records that,
@@ -334,8 +323,6 @@ export interface ObjectiveRecords {
   baseline: BaselineEntry[];
   /** Where the final acceptance stands, as the journal has it. */
   verification: Verification;
-  /** The last `/obj sync`, while there may be something to say of it. */
-  sync?: SyncState;
   /** The objective's spikes, oldest first. */
   spikes: Spike[];
 }
@@ -344,8 +331,6 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const proposal = pendingProposal(repo, key, plan);
   const objective = loadObjective(repo, key);
   const decisions = loadDecisions(repo, key);
-  const history = journalEvents(repo, key);
-  const sync = syncOf(history);
   return {
     objective,
     decisions,
@@ -355,10 +340,9 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     baseline: loadBaseline(repo, key),
     verification: verificationOf(
       plan,
-      history,
+      journalEvents(repo, key),
       intentDigest(objective, decisions),
     ),
-    ...(sync ? { sync } : {}),
     spikes: loadSpikes(repo, key),
   };
 }
@@ -576,29 +560,6 @@ function pick(change: Partial<ObjectiveContent>): Partial<ObjectiveContent> {
   return Object.fromEntries(
     fields.filter((f) => change[f] !== undefined).map((f) => [f, change[f]]),
   );
-}
-/**
- * Records that `commit` of the trunk is in the branch, whose tip is `tip`: it
- * is the objective's base from now on, which baselines are proven against.
- * Done again after a crash, it writes the same.
- */
-export function recordSync(
-  repo: Repository,
-  key: string,
-  { tip, commit }: { tip: string; commit: string },
-): void {
-  withRecords(repo, key, () => {
-    const prior = readableRecords(repo, key).objective;
-    const next: Objective = {
-      ...prior,
-      base: { ...prior.base, commit },
-      updatedAt: new Date().toISOString(),
-    };
-    validate(objectiveSchema, next, "objective");
-    writeJson(file(repo, key, "objective.json"), next);
-    journal(repo, key, "synced", { tip, commit });
-    renderDocuments(repo, key);
-  });
 }
 /** Records the archive (`/obj archive`), or removes it (`--undo`). */
 export function archiveObjective(
@@ -1093,15 +1054,6 @@ export function startSpike(
     if (objective.archive) throw new Error(`Objective ${key} is archived`);
     if (probeOwnership(archiveLock(repo, key)).verdict === "held")
       throw new Error(`Objective ${key} is being archived`);
-    // A sync marks its lock first and sweeps the spikes after, under the
-    // records lock: whichever comes second sees the other.
-    if (
-      syncMarked(repo, key) &&
-      probeOwnership(executorLock(repo, key)).verdict === "held"
-    )
-      throw new Error(
-        `Objective ${key} is being synced with its base: start the spike once that is done`,
-      );
     const id = nextId(
       "S",
       loadSpikes(repo, key).map((s) => s.id),

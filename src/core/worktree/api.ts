@@ -23,7 +23,6 @@ export {
   clearDefaultWorktree,
   commit,
   commitIndex,
-  DURABLE_ARGS,
   deleteBranch,
   type GitDirectories,
   gitDirectories,

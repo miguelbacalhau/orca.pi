@@ -7,7 +7,7 @@ import {
   type Ownership,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
-import { executorLock, objectiveDir, syncMarked } from "./objective-store.ts";
+import { executorLock, objectiveDir } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -85,22 +85,13 @@ function recovering(directory: string, what: string): string | undefined {
   return `The previous session (pid ${holder.owner.pid}) ended while it held ${what}, which is being recovered: try again in about ${Math.ceil(holder.recoversIn / 1000)} s`;
 }
 
-/** Whether a sync of objective `key` runs, by the rule of `runningBuild`: no timer asks it. */
-export const syncing = (repo: Repository, key: string): boolean =>
-  syncMarked(repo, key) && runningBuild(repo, key) !== undefined;
-
-/** Why the executor lock refuses: `running`, unless a sync holds it, or its owner is dead and it is about to be free. */
+/** Why the executor lock refuses: `running`, unless its owner is dead and it is about to be free. */
 export function executorRefusal(
   repo: Repository,
   key: string,
   running: string,
 ): string {
-  return (
-    recovering(executorLock(repo, key), "the objective's loop") ??
-    (syncing(repo, key)
-      ? "The objective is being synced with its base: wait for that, or end it with /obj stop"
-      : running)
-  );
+  return recovering(executorLock(repo, key), "the objective's loop") ?? running;
 }
 
 /**

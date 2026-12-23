@@ -155,6 +155,12 @@ const payloadSchemas: Record<string, TSchema> = {
   // than the error an older build gives on a journal that has them.
   "checks-wait": Type.Object({ id: string, input: string }),
   "checks-turn": Type.Object({ id: string, input: string }),
+  // What the attempt proves baselines against. No new generation either: one
+  // without it asks git when it resumes.
+  base: Type.Union([
+    Type.Object({ commit: string }),
+    Type.Object({ none: string }),
+  ]),
   "partial-work": Type.Object({ key: string, identity: string }),
   "step-retry": Type.Object({
     id: string,

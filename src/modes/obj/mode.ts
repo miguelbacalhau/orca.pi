@@ -828,7 +828,6 @@ export function createObjMode(
       if (on === undefined) return;
       if (data === "x") return stop(on.key, on.hosted, mode);
       if (data === "a") return act(`/obj archive ${on.key}`, mode);
-      if (data === "s") return act(`/obj sync ${on.key}`, mode);
       if (view === undefined) {
         if (matchesKey(data, "enter")) goIn(on.key, on.loaded, mode);
         else if (data === "d") show(on.key, mode);

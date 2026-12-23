@@ -78,6 +78,7 @@ import {
   verdict,
 } from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
+import { type Base, currentBase, readAtTip } from "./objective-session.ts";
 import {
   objectiveBrief,
   objectiveSpec,
@@ -104,7 +105,6 @@ import {
   saveDecision,
   saveReport,
   settleFinalAcceptance,
-  syncMarked,
   updatePhase,
   withRecords,
 } from "./objective-store.ts";
@@ -907,7 +907,6 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
   try {
     const waitsFor = checksAwaited(repo, key);
     const now = { ...silent, ...(waitsFor === undefined ? {} : { waitsFor }) };
-    if (syncMarked(repo, key)) return { total: 0, sync: true, ...now };
     phases = loadPlan(repo, key)?.phases ?? [];
     // An archive holds the lock too, for a moment, with nothing to build.
     if (phases.length === 0) return undefined;
@@ -1107,6 +1106,31 @@ const phaseResultSchema = Type.Union([
 ]);
 type PhaseResult = Static<typeof phaseResultSchema>;
 
+/** The base the attempt in `directory` froze, once it did. */
+const frozenBase = (directory: string): Base | undefined =>
+  events(directory).find((e) => e.type === "base")?.data as Base | undefined;
+/** What a failure adds when there is no `base` to compare it with. */
+const uncompared = (base: Base | undefined): string | undefined =>
+  base && "none" in base
+    ? `no baseline could be compared: ${base.none}`
+    : undefined;
+/** The base the attempt of `manifest` proves baselines against, asked of git once (`currentBase`). */
+async function attemptBase(
+  wf: WorkflowContext<OrcaHost>,
+  repo: Repository,
+  records: ObjectiveRecords,
+  manifest: Manifest,
+): Promise<Base> {
+  const { directory, baseCommit: tip } = manifest;
+  const frozen = frozenBase(directory);
+  if (frozen) return frozen;
+  const base = await currentBase(wf.exec, repo, records, tip);
+  // A git that was stopped has not answered.
+  wf.signal.throwIfAborted();
+  event(directory, "base", base);
+  return base;
+}
+
 /** The paths git says are changed or untracked in `cwd`, as it prints them. */
 async function changes(exec: Exec, cwd: string): Promise<string[]> {
   const result = await exec.exec(
@@ -1123,6 +1147,35 @@ async function changes(exec: Exec, cwd: string): Promise<string[]> {
 }
 async function dirty(exec: Exec, cwd: string): Promise<boolean> {
   return (await changes(exec, cwd)).length > 0;
+}
+
+/**
+ * The commit the phase attempt `saved` left the branch at, when its `head` is
+ * another now; undefined when it can go on. It leaves it at the phase's own
+ * commit once that was made: when that is not journaled yet, one of the
+ * reviewed tree right on the commit it began at.
+ */
+async function movedFrom(
+  exec: Exec,
+  cwd: string,
+  { directory, baseCommit }: Manifest,
+  head: string,
+): Promise<string | undefined> {
+  if (head === baseCommit) return undefined;
+  const history = events(directory);
+  const committed = history.findLast((e) => e.type === "committed")?.data as
+    | { commit: string }
+    | undefined;
+  if (committed)
+    return committed.commit === head ? undefined : committed.commit;
+  const reviewed = history.findLast((e) => e.type === "review-accepted")
+    ?.data as { tree: string } | undefined;
+  const made = await exec.exec("git", ["show", "-s", "--format=%T %P", head], {
+    cwd,
+  });
+  return reviewed && made.stdout.trim() === `${reviewed.tree} ${baseCommit}`
+    ? undefined
+    : baseCommit;
 }
 
 interface PhaseRun {
@@ -1162,11 +1215,13 @@ function phaseWorkflow(run: PhaseRun) {
       // against exactly the inputs they were journaled with.
       const { spec, item } = attemptContract(manifest.directory);
       if (!item) throw new Error(`${id}'s attempt froze no item`);
-      const proven = (command: Command, result: CheckResult) =>
+      const base = await attemptBase(wf, repo, records, manifest);
+      const proven = async (command: Command, result: CheckResult) =>
+        "commit" in base &&
         runtime.matchesBase(
           repo,
           key,
-          records.objective.base.commit,
+          base.commit,
           command,
           result as import("../../core/execution/api.ts").CheckEvidence,
           id,
@@ -1268,12 +1323,13 @@ function phaseWorkflow(run: PhaseRun) {
                     return { kind: "continue" as const, decision: decision.id };
                 }
               }
+              const why = failing.length ? uncompared(base) : undefined;
               const asked = await askRuling(
                 wf.host.ctx,
                 wf.signal,
                 key,
                 phase,
-                stop,
+                why ? { ...stop, reason: `${stop.reason}; ${why}` } : stop,
                 offer,
               );
               // A check accepted for the whole objective is a baseline
@@ -1404,9 +1460,8 @@ function phaseWorkflow(run: PhaseRun) {
         }));
       };
       const policy: ReviewPolicy = {
-        deliveredByParent: plan.phases.some(
-          (p) => p.state === "done" && p.commit === parent,
-        ),
+        // Not by its commit, which a rebase replaces and a merge covers.
+        deliveredBefore: plan.phases.some((p) => p.state === "done"),
         proven,
         rule,
         accepted: () => baselineChecks(loadBaseline(repo, key)),
@@ -1704,6 +1759,8 @@ export interface VerifyFailure {
    * the plan or the repository's checks promised. A fix phase restores them.
    */
   regressions: string[];
+  /** Why none of them could be compared with the base, when none could. */
+  uncompared?: string;
   /**
    * What the verifier found short of the objective that no command covers:
    * unmet requirements, design points the tip does not deliver as they say
@@ -1718,6 +1775,7 @@ export function verifyFailure(
   accepted: ReadonlyMap<string, string>,
   requirements: readonly { id: string }[],
   design: readonly { id: string; title: string }[],
+  uncompared?: string,
 ): VerifyFailure {
   // Judged, and met by every judgment of it: none at all, or two that
   // disagree, is not met.
@@ -1725,10 +1783,12 @@ export function verifyFailure(
     const judged = assessment.coverage.filter((c) => c.briefId === id);
     return judged.length > 0 && judged.every((c) => c.met);
   };
+  const regressions = results
+    .filter((c) => !c.ok && !accepted.has(c.id))
+    .map((c) => c.id);
   return {
-    regressions: results
-      .filter((c) => !c.ok && !accepted.has(c.id))
-      .map((c) => c.id),
+    regressions,
+    ...(uncompared && regressions.length ? { uncompared } : {}),
     gaps: [
       ...requirements.filter((r) => !met(r.id)).map((r) => `${r.id} unmet`),
       ...design
@@ -1756,9 +1816,11 @@ export function fixGuidance(blockers: readonly string[]): string[] {
 }
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
+  const { regressions, uncompared, gaps } = failure;
   return [
-    ...failure.regressions.map((id) => `check ${id}`),
-    ...failure.gaps,
+    ...regressions.map((id) => `check ${id}`),
+    ...(uncompared ? [uncompared] : []),
+    ...gaps,
   ].join("; ");
 }
 
@@ -1968,6 +2030,8 @@ function finalWorkflow(run: FinalRun) {
       const after = plan?.phases.find((p) => p.id === run.after);
       if (!plan || !after) throw new Error("No plan installed");
       const cwd = records.objective.worktree;
+      // First: a resume compares with what this attempt began with.
+      const base = await attemptBase(wf, repo, records, manifest);
       await runtime.provision("final", cwd, "reused");
       const commands = finalCommands(manifest.options, plan);
       const { spec, intent } = attemptContract(manifest.directory);
@@ -2017,14 +2081,17 @@ function finalWorkflow(run: FinalRun) {
         if (
           !check.ok &&
           accepted.has(check.id) &&
-          !(await runtime.matchesBase(
-            repo,
-            key,
-            records.objective.base.commit,
-            command,
-            check as import("../../core/execution/api.ts").CheckEvidence,
-            "final",
-          ))
+          !(
+            "commit" in base &&
+            (await runtime.matchesBase(
+              repo,
+              key,
+              base.commit,
+              command,
+              check as import("../../core/execution/api.ts").CheckEvidence,
+              "final",
+            ))
+          )
         )
           accepted.delete(check.id);
       }
@@ -2057,6 +2124,7 @@ function finalWorkflow(run: FinalRun) {
         accepted,
         records.objective.requirements,
         records.objective.design,
+        uncompared(base),
       );
       // A regression is restored without asking, unless the verifier also
       // found a conflict only the user can settle: no fix phase may pick a
@@ -2385,7 +2453,7 @@ export class LoopExecutor {
     const { plan: asked = planDigest(loadPlan(repo, key)) } = options;
     // This may take minutes, in which another plan may be installed.
     await this.deps.prepared?.(key);
-    let records = readableRecords(repo, key);
+    let { records } = await readAtTip(pi, repo, readableRecords(repo, key));
     // `until` may name the ad-hoc phase about to be added: the id it would
     // get now. The one it is given, under the records lock, is what counts.
     const adHocId =
@@ -2488,7 +2556,7 @@ export class LoopExecutor {
       branch.stdout.trim() !== `refs/heads/${objective.branch}`
     )
       throw new Error(
-        `The objective worktree ${cwd} is not on ${objective.branch}`,
+        `The objective worktree ${cwd} is not on ${objective.branch}: finish a rebase that is under way there, or check it out`,
       );
     const isDirty = await dirty(pi, cwd);
     if (options.adHoc) {
@@ -2578,12 +2646,8 @@ export class LoopExecutor {
       phases: plan.phases.map((p) => (p.id === retry.id ? retry : p)),
     });
     try {
-      records = loadRecords(repo, key);
+      ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
       if (planDigest(records.plan) !== asked) throw new Error(PLAN_CHANGED);
-      if (records.sync?.open)
-        throw new Error(
-          "A sync of this objective with its base was interrupted: /obj sync finishes it first",
-        );
       refuse();
       const currentChecks = readChecks(repo.root);
       /** What a build approval was given for (`planObjective`), as of `at`. */
@@ -2639,6 +2703,10 @@ export class LoopExecutor {
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
         const prior = readAttempt(directory);
+        if (head.code !== 0 || head.stdout.trim() !== prior.baseCommit)
+          throw new Error(
+            `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched. Use /obj plan before retrying.`,
+          );
         const expected = objectiveSpec(
           records.objective,
           [],
@@ -2654,8 +2722,6 @@ export class LoopExecutor {
         const { direction, ...scope } = old.spec;
         const { direction: instructions, ...current } = expected;
         if (
-          head.code !== 0 ||
-          head.stdout.trim() !== prior.baseCommit ||
           digest(old.item) !==
             digest(phaseItem(retry, checks, records.objective.design)) ||
           digest(scope) !== digest(current) ||
@@ -2949,6 +3015,7 @@ export class LoopExecutor {
           new Map(result.value.waived.map((id) => [id, "proven"])),
           judged.objective.requirements,
           judged.objective.design,
+          uncompared(frozenBase(directory)),
         );
         const why = failureLine(failure);
         const passed = (reason: string) => {
@@ -3059,11 +3126,11 @@ export class LoopExecutor {
       let level: NoticeLevel = "info";
       try {
         for (;;) {
+          ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
           if (stopping) {
             reason = `Stopped${current ? ` after ${current}` : ""}`;
             break;
           }
-          records = loadRecords(repo, key);
           const retry = retrying ? retryable() : undefined;
           if (retry?.id !== retrying) retrying = undefined;
           const plan =
@@ -3129,6 +3196,13 @@ export class LoopExecutor {
           const head = (
             await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
           ).stdout.trim();
+          const left = saved && (await movedFrom(pi, cwd, saved, head));
+          if (left) {
+            const kept = await dirty(pi, cwd);
+            reason = `${objective.branch} is no longer on ${left.slice(0, 7)}, where ${phase.id} left it: it was rebased, merged or committed to since, and ${phase.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj loop; what was committed since stays in git reflog. Rebase or merge once ${phase.id} is done`;
+            level = "warning";
+            break;
+          }
           // The last await before the launch: a stop from here on finds a
           // workflow to kill.
           if (stopping) {
@@ -3331,7 +3405,11 @@ export class LoopExecutor {
       }
       const outcome = { reason, done, level };
       try {
-        const currentRecords = loadRecords(repo, key);
+        const { records: currentRecords } = await readAtTip(
+          pi,
+          repo,
+          loadRecords(repo, key),
+        );
         const tip = (
           await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
         ).stdout.trim();
@@ -3343,7 +3421,7 @@ export class LoopExecutor {
           );
         const summary = [
           `Loop stopped · ${objective.title}`,
-          `${objective.branch} ${tip.slice(0, 12)} · ${verdict(currentRecords.report, currentRecords.verification, tip)}`,
+          `${objective.branch} ${tip.slice(0, 12)} · ${verdict(currentRecords.report, currentRecords.verification)}`,
           done.length ? `Completed ${done.join(", ")}` : "",
           ...decisions,
           reason,

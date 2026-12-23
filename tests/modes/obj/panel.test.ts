@@ -255,7 +255,6 @@ describe("objective screens", () => {
       {},
       objectivePanel({
         behind: 3,
-        sync: "main (abc1234) is merged; then test failed",
         overlaps: [
           {
             key: "k",
@@ -266,8 +265,7 @@ describe("objective screens", () => {
         ],
       }),
     );
-    expect(behind).toContain("base main (aaaaaaa) · 3 behind, s syncs");
-    expect(behind).toContain("sync main (abc1234) is merged; then test failed");
+    expect(behind).toContain("base main (aaaaaaa) · 3 behind");
     expect(behind).toContain(
       "plans the same files as Sort (sort-list): a.ts, b.ts, c.ts, d.ts and 1 more",
     );

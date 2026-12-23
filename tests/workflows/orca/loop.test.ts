@@ -42,7 +42,10 @@ import {
   verdict,
 } from "../../../src/workflows/orca/objective.ts";
 import { planObjective } from "../../../src/workflows/orca/objective-planning.ts";
-import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
+import {
+  createObjectiveWorktree,
+  objectiveDigest,
+} from "../../../src/workflows/orca/objective-session.ts";
 import {
   addAdHocPhase,
   installPlan,
@@ -79,7 +82,7 @@ import {
   type RpcTurn,
   rpcSpawn,
 } from "../../core/subagents/fixtures/rpc.ts";
-import { exec, git } from "../../core/worktree/fixture.ts";
+import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import {
   answer,
   contextOf,
@@ -3805,12 +3808,11 @@ describe("LoopExecutor", () => {
     expect((await run(s)).outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
     );
-    const tip = git(s.worktree, "rev-parse", "HEAD");
     const standing = () => {
       const records = loadRecords(s.repo, s.key);
       return [
         records.verification.pending,
-        verdict(records.report, records.verification, tip),
+        verdict(records.report, records.verification),
       ];
     };
     expect(standing()).toEqual([false, "verified"]);
@@ -4188,6 +4190,267 @@ describe("LoopExecutor", () => {
       blockedOn: open?.id,
     });
     expect(later.outcome.reason).toMatch(/^P2 is blocked on /);
+  });
+
+  /** What the user, or an agent they asked, does in the worktree. */
+  const onto = {
+    rebase: (s: Setup) =>
+      git(s.worktree, "-c", "rebase.autoStash=true", "rebase", "main"),
+    merge: (s: Setup) => git(s.worktree, "merge", "--no-edit", "main"),
+  };
+  const trunk = (s: Setup, file: string) =>
+    commitFile(s.bare.main, file, `${file}\n`);
+  /** The base the latest attempt of `phase` froze. */
+  const frozenBase = (s: Setup, phase: string) =>
+    events(latestAttempt(s.repo, s.key, phase) as string).find(
+      (e) => e.type === "base",
+    )?.data;
+
+  it.each(["rebase", "merge"] as const)(
+    "goes on after a %s between phases, and accepts the new tip after one once all was accepted",
+    async (how) => {
+      const { agent, calls } = scripted();
+      const s = await setup(agent);
+      const stands = async () => {
+        const { state, digest } = await objectiveDigest(exec, s.repo, s.key);
+        return [state, digest.split("\n").at(-1)];
+      };
+      await run(s, { until: "P1" });
+      const first = trunk(s, "t.txt");
+      onto[how](s);
+      const built = await run(s);
+      expect(built.outcome).toMatchObject({
+        done: ["P2"],
+        reason: "Every phase is done and final acceptance passed",
+      });
+      expect(frozenBase(s, "P2")).toEqual({ commit: first });
+      expect(await stands()).toEqual(["idle", "Deliverable: verified"]);
+      await expect(run(s)).rejects.toThrow("nothing to run");
+
+      trunk(s, "u.txt");
+      onto[how](s);
+      expect(await stands()).toEqual(["verify", "Deliverable: stale"]);
+      const again = await run(s);
+      expect(again.outcome).toMatchObject({
+        done: [],
+        reason: "Every phase is done and final acceptance passed",
+      });
+      expect(await stands()).toEqual(["idle", "Deliverable: verified"]);
+      expect(calls("verify")).toHaveLength(2);
+      // No phase was built twice, whatever id its commit has now.
+      expect(calls("implement")).toHaveLength(2);
+    },
+  );
+
+  it("does not accept again what has landed", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    await run(s);
+    git(s.bare.main, "merge", "--no-ff", "--no-edit", "feature/two-files");
+    trunk(s, "t.txt");
+    onto.merge(s);
+    const { state, digest } = await objectiveDigest(exec, s.repo, s.key);
+    expect(state).toBe("landed");
+    expect(digest).toMatch(/Final acceptance: passed on [a-f0-9]{7}$/m);
+    await expect(run(s)).rejects.toThrow("nothing to run");
+    expect(calls("verify")).toHaveLength(1);
+  });
+
+  it("does not blame the objective for a check that is red on its new base alone", async () => {
+    const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
+    const s = await setup(agent, { lint: "! test -f t.txt" });
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Accept it as known red")),
+    );
+    s.ctx.ui.input = vi.fn(async () => "The trunk broke it");
+    await run(s, { until: "P1" });
+    trunk(s, "t.txt");
+    onto.rebase(s);
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({
+      done: ["P2"],
+      reason: "Every phase is done and final acceptance passed",
+    });
+    expect(contextOf(calls("verify")[0]).accepted).toMatchObject([
+      { check: "lint" },
+    ]);
+    expect(loadReport(s.repo, s.key).deliverable).toEqual({
+      state: "verified",
+    });
+  });
+
+  it("proves an accepted baseline against the new base, where a failure may be the objective's", async () => {
+    const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
+    // Red at first; the trunk repairs it, and P2 breaks it.
+    const s = await setup(agent, {
+      lint: "test -f t.txt && ! test -f b.txt",
+    });
+    s.ctx.ui.select = answer(
+      (_title, labels) =>
+        labels.find((l) => l.startsWith("Accept it as known red")) ??
+        labels.find((l) => l.startsWith("Block")),
+    );
+    s.ctx.ui.input = vi.fn(async () => "The existing failure");
+    await run(s, { until: "P1" });
+    expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
+    trunk(s, "t.txt");
+    onto.rebase(s);
+    await run(s);
+    expect(calls("repair", "P2")).toHaveLength(1);
+    expect(s.state("P2")?.state).toBe("blocked");
+  });
+
+  it("excuses nothing once the base is gone, an accepted baseline neither, and says why", async () => {
+    const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
+    const s = await setup(agent, { lint: "false" });
+    const asked: string[] = [];
+    s.ctx.ui.select = answer((title, labels) => {
+      asked.push(title);
+      return (
+        labels.find((l) => l.startsWith("Accept it as known red")) ??
+        labels.find((l) => l.startsWith("Carry on with it red"))
+      );
+    });
+    s.ctx.ui.input = vi.fn(async () => "The existing failure");
+    await run(s, { until: "P1" });
+    expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
+    git(s.bare.commonDir, "update-ref", "-d", "refs/heads/main");
+    const why =
+      "no baseline could be compared: git finds no main to compare with";
+    // The user may still let it pass, for the phase alone.
+    expect((await run(s, { until: "P2" })).outcome).toMatchObject({
+      done: ["P2"],
+      reason: expect.stringContaining(`check lint; ${why}`),
+    });
+    expect(calls("repair", "P2")).toHaveLength(1);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain(why);
+    expect(frozenBase(s, "P2")).toEqual({
+      none: "git finds no main to compare with",
+    });
+  });
+
+  it("freezes the base of a final acceptance before its checks run", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent, {
+      e2e: `grep -q '"type":"base"' ../.orca/pi/objectives/*/loop/final/*/events.jsonl`,
+    });
+    expect((await run(s)).outcome.reason).toBe(
+      "Every phase is done and final acceptance passed",
+    );
+    // What is saved cannot follow the branch, so it names the commit.
+    git(s.worktree, "commit", "--amend", "-m", "feat: reworded");
+    const { commit } = s.state("P2") ?? {};
+    updateObjective(s.repo, s.key, { title: "Renamed" });
+    expect(
+      fs.readFileSync(
+        path.join(objectiveDir(s.repo, s.key), "report.md"),
+        "utf8",
+      ),
+    ).toContain(
+      `Deliverable \`feature/two-files\`: verified on ${commit?.slice(0, 7)}\n`,
+    );
+  });
+
+  it("takes no merge for the commit of an interrupted phase, though it begins at the same one", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage !== "repair") return;
+        loop?.stop("now");
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    const hook = path.join(s.bare.commonDir, "hooks", "pre-commit");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // Reviewed and accepted, then refused by the hook.
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    fs.rmSync(hook);
+    expect(
+      events(latestAttempt(s.repo, s.key, "P1") as string).some(
+        (e) => e.type === "review-accepted",
+      ),
+    ).toBe(true);
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    trunk(s, "t.txt");
+    git(s.worktree, "stash", "-u");
+    git(s.worktree, "merge", "--no-ff", "--no-edit", "main");
+    expect(git(s.worktree, "rev-parse", "HEAD^")).toBe(began);
+    expect((await run(s)).outcome.reason).toContain(
+      `git reset --hard ${began}`,
+    );
+  });
+
+  it("credits a phase that changes nothing though the finished one has another commit now", async () => {
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (request.stage === "implement" && itemOf(context) === "P1")
+          fs.writeFileSync(
+            path.join(String(request.options.cwd), "b.txt"),
+            "P2\n",
+          );
+      },
+    });
+    const s = await setup(agent);
+    await run(s, { until: "P1" });
+    trunk(s, "t.txt");
+    onto.rebase(s);
+    expect((await run(s)).outcome.done).toEqual(["P2"]);
+    expect(calls("repair")).toHaveLength(0);
+    expect(s.state("P2")?.commit).toBe(git(s.worktree, "rev-parse", "HEAD"));
+  });
+
+  it("does not resume a phase on another commit, keeps its work, and says how to go on", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage !== "review" || !loop) return;
+        loop.stop("now");
+        loop = undefined;
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    trunk(s, "t.txt");
+    onto.rebase(s);
+    const { outcome } = await run(s);
+    expect(outcome).toMatchObject({ done: [], level: "warning" });
+    expect(outcome.reason).toContain("P1 cannot go on from another commit");
+    expect(fs.readFileSync(path.join(s.worktree, "a.txt"), "utf8")).toBe(
+      "P1\n",
+    );
+    const said = /\((git stash -u, .*?)\)/.exec(outcome.reason)?.[1] ?? "";
+    expect(said).toContain(began);
+    for (const line of said.split(", "))
+      git(s.worktree, ...line.split(" ").slice(1));
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it("asks for a new plan when the branch moved under a blocked phase, whose edits stay", async () => {
+    const { agent } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.ctx.ui.select = answer((_title, labels) =>
+      labels.find((l) => l.startsWith("Block")),
+    );
+    await run(s, { until: "P1" });
+    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+    if (!open) throw new Error("missing block");
+    saveDecision(s.repo, s.key, { ...open, state: "decided", decision: "Go" });
+    trunk(s, "t.txt");
+    onto.rebase(s);
+    await expect(run(s)).rejects.toThrow(
+      /is no longer on .* where P1 began: .* Use \/obj plan before retrying/,
+    );
+    expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(true);
   });
 
   it("refuses without checks.json, a usable worktree, or the executor lock", async () => {

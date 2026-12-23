@@ -303,7 +303,6 @@ describe("an objective the user is in", () => {
     expect(await to("hi")).toEqual(["steer: hi"]);
     expect(await to("then", "followUp")).toEqual(["followUp: then"]);
     expect(await to("/obj plan")).toEqual(["prompt: /obj plan"]);
-    expect(await to("/obj sync")).toEqual(["prompt: /obj sync"]);
     expect(await to("/discuss")).toEqual(["prompt: /discuss"]);
     expect(await to("/compact keep it")).toEqual([
       'compact {"customInstructions":"keep it"}',
@@ -326,7 +325,6 @@ describe("an objective the user is in", () => {
       ["/obj archive", "archive stream-export"],
       ["/obj close", "close stream-export"],
       ["/obj close b", "close b"],
-      ["/obj sync b", "sync b"],
       ["/obj archive --undo b", "archive --undo b"],
     ] as const) {
       expect(await to(line), line).toEqual([]);

@@ -243,7 +243,13 @@ export function renderReport(
   { objective, decisions, plan, baseline = [], verification }: ReportSources,
 ): string {
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
-  const deliverable = verdict(report, verification);
+  const judged = (verification?.failure ?? verification?.last)?.commit;
+  const word = verdict(report, verification);
+  // A saved document cannot follow the branch: it names the commit it speaks of.
+  const deliverable =
+    judged && ["verified", "failed", "accepted with exceptions"].includes(word)
+      ? `${word} on ${short(judged)}`
+      : word;
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
   const phases = report.phases.map((p) => {
     return [

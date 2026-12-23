@@ -24,7 +24,6 @@ changes and gets an independent review.
 /obj interview [<section>]        # walk the spec with you, section by section
 /obj plan                         # propose a reviewed phase plan for you to approve
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
-/obj sync [<slug>]                # merge what landed on the trunk into the objective's branch
 /obj status | stop | archive      # inspect, stop, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
 /discuss [off]                    # talk ideas through with every change refused
@@ -50,7 +49,7 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | | |
 |---|---|
 | **Pi** | Built and tested against Pi 1.0.3 (Node 22.19 or later, as Pi requires). |
-| **git** | With worktree support; 2.38 or later for `/obj sync`. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
+| **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
 | **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
 | **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code, and Pi's own session too. See [Harnesses](#harnesses) and [Claude Code as the session's model](#claude-code-as-the-sessions-model). |
@@ -265,8 +264,8 @@ is the **objective**:
 Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
-- `/obj` creates, drafts, opens, interviews, plans, builds, syncs, inspects and archives objectives: `new`,
-  `draft`, `open`, `close`, `interview`, `plan`, `loop`, `sync`, `stop`, `spike`, `status`, `archive`.
+- `/obj` creates, drafts, opens, interviews, plans, builds, inspects and archives objectives: `new`,
+  `draft`, `open`, `close`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -297,7 +296,7 @@ Inside, the input talks to the objective and to nothing else:
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `!command`, `!!command` | a shell in the objective's worktree |
 | `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
-| `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/obj sync <slug>`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
+| `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
 | `:quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
 | `o` | the list of [all objectives](#the-o-view) |
 | `/orca`, `/worktree`, the `g` and `a` modes, Pi's other commands and pickers | refused with a line: go out first |
@@ -417,27 +416,6 @@ terminal that can host sessions and was not started in an objective's worktree.
   - Give instructions to add a small ad hoc phase to an installed plan, ahead of the pending
     phases. The loop then builds that one phase and stops, leaving the planned phases pending, unless `--until` names a later phase. An ad
     hoc phase is refused while a phase is active: resume that one first.
-- `/obj sync [<slug>]` merges the trunk, the ref the objective started from, into the branch of
-  the objective you are in, or of the one you name, so that the rest is built and accepted against
-  what has landed since.
-  - It makes one merge commit in the objective's worktree. Nothing is rebased or pushed, the
-    trunk is only read, and nothing is fetched: the ref counts as it is in this repository, so
-    update it first if it is behind its remote.
-  - Then it runs the phase checks. The merge is kept when one fails: the checks up to it are run
-    on the trunk alone too, and `/obj status` and the `o` view name it and say whether it fails
-    there, when what comes before it works there. No
-    baseline entry is added. The next phase meets the same check, and final acceptance can turn it
-    into a fix phase.
-  - Final acceptance is pending again, so what was verified before is not published as ready.
-  - Files in conflict are named and nothing is changed. Run `git merge` in the worktree yourself,
-    commit, and `/obj sync` records that merge and checks it. It also refuses, and names them, when
-    the merge would write over ignored files of the worktree.
-  - It works between phases only: not while a phase is active, a loop, a planning pass or a spike
-    runs, with uncommitted changes, in discuss mode, or while another session owns the objective.
-    A blocked phase begun before it needs `/obj plan`. No spike starts while it runs.
-  - `/obj stop` ends its checks, and the next `/obj sync` runs them again. One that was cut short
-    is finished by the next, and no build starts before that. When Pi died as git wrote the files,
-    the next one asks you to discard them first.
 - `/obj stop` offers immediate cancellation, stopping at a checkpoint or finishing the
   current phase. A stopped loop never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
@@ -458,7 +436,7 @@ terminal that can host sessions and was not started in an objective's worktree.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
-`new`, `draft`, `open`, `close`, `sync <slug>`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
+`new`, `draft`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
 `stop` and `spike` are said to the objective itself: go in first, or
 [ask the hub](#managing-objectives-by-chatting-in-the-hub) to build or stop.
 
@@ -587,10 +565,16 @@ holds:
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
-| `verify` | every phase is done and no final acceptance was settled since the last one, or the trunk was merged in, the spec or a decision changed since: `/obj loop` runs it |
-| `idle` | every phase is done and its final acceptance of the spec as it stands passed or was accepted |
+| `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj loop` runs it |
+| `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed or was accepted |
 
 Only one loop can hold an objective. Wait for it or use `/obj stop` before planning again.
+
+To take in what landed on the trunk, tell the objective's conversation, "rebase against main" or
+"merge main", or do it yourself in the worktree. Do it between phases, with no build running.
+Finished phases stay finished, failures are compared with the new base, and `/obj loop` runs final
+acceptance again. A phase that was interrupted does not go on from another commit: the loop then
+says how to put the branch back.
 
 ### The conversation
 
@@ -677,12 +661,13 @@ An attempt has at most five review rounds. When a check fails again after a repa
 conversation can request a further repair within that limit or ask you for a ruling. A pending
 choice survives in the attempt journal. If the conversation was interrupted, resume the loop
 and ask the conversation to read `obj_context`. Only you can authorize an exception.
-A phase can reuse the previous objective commit if its checks and acceptance all pass.
+A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.
 A commit hook that rewrites the candidate requires fresh
 review and checks. Hooks stay enabled.
 
 When a check appears to be red at the base, Orca runs it in a separate checkout at the
-recorded base, which `/obj sync` moves, and compares the evidence. A baseline entry in `baseline.json` only excuses
+commit where the branch and its trunk part and compares the evidence. Without one such commit (the
+trunk is gone, say, or has the finished phases already) nothing is excused, and the ruling says why. A baseline entry in `baseline.json` only excuses
 a matching failure. A new failure or missing proof still gates the phase. Allowing a red
 check for one phase leaves final acceptance responsible for it.
 
@@ -714,7 +699,6 @@ checks.
   - the checks of each review round, those of ad hoc phases included
   - a check run again at the objective's base
   - final acceptance, also when `/pr` starts it
-  - `/obj sync`, from its merge to the end of its checks
   - the checks `/orca doctor` proves
   - a phase's commit, when the repository has a `pre-commit` hook, as a file or in Git's
     configuration
@@ -745,7 +729,6 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 | `! needs you: <question>` | it asked something and waits for the answer |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
-| `● syncing with its base` | [`/obj sync`](#objective-verbs) merges the trunk in and runs the checks |
 | `● working` | the model has the turn, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
 | `○ waits for a prompt` | its session runs and does nothing |
@@ -765,7 +748,6 @@ gone, no key acts until you move it.
 | `d` | show its details | |
 | `x` | stop its session (`/obj close`) | the same |
 | `a` | archive it (`/obj archive`) | the same |
-| `s` | merge the trunk into it (`/obj sync`) | the same |
 | `j` / `k` | move | move over the agents; after `i`, over the phases |
 | `c` / `r` | `/orca config` / read and sort again | the same |
 | `esc` | close the view | drop the cursor, then back to the list |
@@ -775,8 +757,8 @@ The details have the title, state, branch, spend, deliverable and executor, one 
 diff, the open decisions, and the agents: those of the latest build and those of the discussion
 (research, planning, spikes). A Pi started in an objective's worktree opens on that objective's.
 
-They also say how many commits the trunk has that the branch lacks, what the last `/obj sync` left
-to know, and which other objectives in progress plan the same files in phases not done yet. That
+They also say how many commits the trunk has that the branch lacks, as the ref is in this
+repository, and which other objectives in progress plan the same files in phases not done yet. That
 is advice and holds nothing back. It rests on the files the planner expected to change, so it
 misses what a phase touches beyond them, and ad hoc phases, which name none.
 

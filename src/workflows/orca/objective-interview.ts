@@ -65,8 +65,6 @@ export interface InterviewBrief {
     Phase,
     "id" | "state" | "requirements" | "decisions" | "design"
   >[];
-  /** A final acceptance was settled for the spec as it stands. */
-  verified: boolean;
 }
 
 /** The interview's instructions, as every interview turn carries them. */
@@ -90,7 +88,7 @@ export function interviewBrief(
 ): InterviewBrief {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
-    const { objective, decisions, plan, verification } = loadRecords(repo, key);
+    const { objective, decisions, plan } = loadRecords(repo, key);
     if (objective.archive) throw new Error(`Objective ${key} is archived`);
     const active = plan?.phases.find((p) => p.state === "active");
     if (active)
@@ -155,11 +153,6 @@ export function interviewBrief(
           decisions: cited,
           design,
         })),
-      verified:
-        phases.length > 0 &&
-        phases.every((p) => p.state === "done") &&
-        !verification.pending &&
-        !verification.changed,
     };
   });
 }

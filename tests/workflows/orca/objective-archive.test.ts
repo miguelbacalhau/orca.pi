@@ -13,7 +13,7 @@ import {
 } from "../../../src/workflows/orca/objective-archive.ts";
 import {
   createObjectiveWorktree,
-  deriveState,
+  readAtTip,
 } from "../../../src/workflows/orca/objective-session.ts";
 import {
   executorLock,
@@ -102,9 +102,9 @@ describe("archiving an objective", () => {
     expect(fs.existsSync(f.objective.worktree)).toBe(false);
     expect(branchExists(f, "feature/ship-it")).toBe(false);
     expect(git(f.bare.main, "worktree", "list")).not.toContain("orca-ship-it");
-    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
-      "archived",
-    );
+    expect(
+      (await readAtTip(exec, f.repo, loadRecords(f.repo, f.key))).state,
+    ).toBe("archived");
     expect(journalEvents(f.repo, f.key).at(-1)?.type).toBe("archived");
     // The executor lock it held is released.
     acquireOwnership(executorLock(f.repo, f.key)).release();
@@ -152,9 +152,9 @@ describe("archiving an objective", () => {
     expect(git(f.bare.main, "show", `${wip}:notes/b.txt`)).toBe("b");
     expect(fs.existsSync(f.objective.worktree)).toBe(false);
     expect(branchExists(f, "feature/ship-it")).toBe(false);
-    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
-      "abandoned",
-    );
+    expect(
+      (await readAtTip(exec, f.repo, loadRecords(f.repo, f.key))).state,
+    ).toBe("abandoned");
     expect(archivedObjectives(f.repo).map((o) => o.key)).toEqual([f.key]);
     await expect(
       inspectArchive(exec, f.repo, f.key, f.bare.main),
@@ -169,9 +169,9 @@ describe("archiving an objective", () => {
     ).toThrow();
     expect(journalEvents(f.repo, f.key).at(-1)?.type).toBe("restored");
     // Every phase is done and no final acceptance was settled.
-    expect(await deriveState(exec, f.repo, loadRecords(f.repo, f.key))).toBe(
-      "verify",
-    );
+    expect(
+      (await readAtTip(exec, f.repo, loadRecords(f.repo, f.key))).state,
+    ).toBe("verify");
     // Opening adds the worktree back on the branch, once.
     expect(
       await reattachWorktree(exec, f.repo, loadObjective(f.repo, f.key)),

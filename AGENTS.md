@@ -274,9 +274,8 @@ the loaded objective and are named `obj_*`. Where things live:
   brief. Reviews and every other stage stay one-shot.
   Bump the integer generation in `contract.json` for incompatible attempt behavior. Refuse an
   incompatible active attempt before writing. Retired run directories are outside this workflow.
-  A loop started with an ad-hoc phase stops at that phase unless `until` names a later one;
-  the phase is numbered under the records lock and refused while a phase is active. A stop
-  request only shortens a loop.
+  A loop started with an ad-hoc phase stops at it unless `until` names a later one; the phase is
+  numbered under the records lock and refused while one is active. A stop only shortens a loop.
 - Whatever of ours runs the repository's checks does it in the objective's turn, `Runtime.inTurn`
   (`commands` is), or `takeCheckSlot` outside a loop. `check-slot.ts` is that queue across
   processes. Take a turn for a whole suite, never with the records lock held or an agent running,
@@ -298,20 +297,19 @@ the loaded objective and are named `obj_*`. Where things live:
   wait for the worktree, and refuses another plan under the executor lock.
 - `obj_stop` cancels at once only while the user is behind the run, and stops no build that
   started since the model was asked for its reply.
-- `obj_loop` starts a build only while the user is behind the run (`userBehind`), and never
-  asks them to confirm one. Of our commands, only `/obj loop <instructions>` sends the model
+- `obj_loop` starts a build only while the user is behind the run (`userBehind`), and asks for no
+  confirmation. Of our commands, only `/obj loop <instructions>` sends the model
   a turn for that (`loadContext`'s `for-user`); `/obj loop` and **Approve and build** start
   the loop themselves. Everything else that triggers a turn (`/obj new`, `/obj interview`, a
   spike's end, a check decision) may not.
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The
   `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
   its effect. No conversation decision grants a waiver or permission to publish.
-- `/obj sync` (`objective-sync.ts`) merges the base ref under the executor lock, marked with
-  `markSync` so that nothing shows it as a build. `syncing` is journaled before the merge and
-  `synced` after, with `base.commit` moved: whatever is bound to the tip or the base must hold
-  over that, and `LoopExecutor.start` refuses while a merge is announced and not recorded.
-- Final acceptance covers the whole delivery. Use `verdict` from `objective.ts` across surfaces
-  and recheck the previewed tip through the session GitHub provider before ready publication.
+- A branch may be rebased or merged into between phases. So decide nothing by the id of a finished
+  phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.
+- Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
+  say it with `verdict`, and recheck the previewed tip through the session GitHub provider before
+  ready publication.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
   `checks.ts`. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
