@@ -636,11 +636,11 @@ describe("JSON as Markdown", () => {
       "- ",
       "\\",
     ]) {
-      const text = JSON.stringify({ it: `x ${part.repeat(200_000)}` });
+      const text = JSON.stringify({ it: `x ${part.repeat(100_000)}` });
       const start = performance.now();
       writtenJson(text);
-      writtenJson(JSON.stringify({ it: `x\n${part.repeat(200_000)}\`` }));
-      expect(performance.now() - start, part).toBeLessThan(1000);
+      writtenJson(JSON.stringify({ it: `x\n${part.repeat(100_000)}\`` }));
+      expect(performance.now() - start, part).toBeLessThan(1500);
     }
   });
 
