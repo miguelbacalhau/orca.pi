@@ -627,8 +627,11 @@ export function createTranscriptView<Own extends OwnEntry = never>(
 
   /** Calls drawn as one, by the id of the first: `of` says which, as they were. */
   let runs = new Map<number, { of: string; entry: ToolEntry }>();
-  /** The entry that draws another's result, by the other's id. */
-  let drawnBy = new Map<number, number>();
+  /**
+   * The entry that draws another's result, by the other's id: as it is when
+   * the other is the last it draws, though calls after it may have joined too.
+   */
+  let drawnBy = new Map<number, ToolEntry>();
 
   /** The source's entries, with calls in a row that join (`ToolRenderers.join`) as one. */
   function entries(): readonly Entry[] {
@@ -666,7 +669,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
           const joined = known?.of === of ? known.entry : { ...first, result };
           out[run.at] = joined;
           nextRuns.set(first.id, { of, entry: joined });
-          nextDrawnBy.set(entry.id, first.id);
+          nextDrawnBy.set(entry.id, joined);
           run.calls = calls;
           continue;
         }
@@ -720,11 +723,19 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     lastWidth = width;
     lastHeight = height;
     const list = entries();
+    const joined = anchor && drawnBy.get(anchor.entryId);
+    const drawn = anchor && slots.get(anchor.entryId)?.rows?.lines.length;
     sweep(list);
 
     if (anchor !== undefined) {
-      // Its call has since joined the one before it.
-      anchor.entryId = drawnBy.get(anchor.entryId) ?? anchor.entryId;
+      if (joined !== undefined) {
+        // Its call has since joined the one before it, whose row ends as its
+        // own did: as much of that as was in view keeps all below in place.
+        if (drawn !== undefined)
+          anchor.rowOffset += linesOf(hydrate(joined), width).length - drawn;
+        anchor.rowOffset = Math.max(0, anchor.rowOffset);
+        anchor.entryId = joined.id;
+      }
       const start = list.findIndex((entry) => entry.id === anchor?.entryId);
       if (start < 0) anchor = undefined;
       else {
