@@ -1,9 +1,12 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { CommandDefinition, ModeDefinition } from "./types.ts";
 
 /** The two stores every modal accessor shares: modes by name, commands by name. */
 export interface ModalRegistry {
   modes: Map<string, ModeDefinition>;
   commands: Map<string, CommandDefinition>;
+  /** What the terminal's chat draws with, once a session has one. */
+  theme?: Theme;
 }
 
 /**

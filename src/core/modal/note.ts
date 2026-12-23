@@ -1,8 +1,7 @@
-import {
-  type ExtensionAPI,
-  getSettingsListTheme,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { chip } from "../notice/api.ts";
 import { modalRegistry } from "./registry.ts";
+import type { ModeDefinition } from "./types.ts";
 
 /**
  * The note a mode puts under what is sent from it (`ModeDefinition.note`). The
@@ -18,28 +17,46 @@ export function withNote(text: string, note: string): string {
   return typed.endsWith(under(note)) ? typed : typed + under(note);
 }
 
-/** `text` with every mode's note replaced by what `instead` says for the mode. */
-function replaceNotes(text: string, instead: (mode: string) => string): string {
+/** What was typed of `text`, without any mode's note. */
+export function withoutNotes(text: string): string {
   let out = text;
-  for (const { name, note } of modalRegistry().modes.values())
-    if (note) out = out.replaceAll(under(note), () => instead(name));
+  for (const { note } of modalRegistry().modes.values())
+    if (note) out = out.replaceAll(under(note), "");
   return out;
 }
 
-/** What was typed of `text`. */
-export const withoutNotes = (text: string): string =>
-  replaceNotes(text, () => "");
+/** The mode whose note `text` has, if one does. */
+const notedMode = (text: string): ModeDefinition | undefined =>
+  [...modalRegistry().modes.values()].find(
+    ({ note }) => note && text.includes(under(note)),
+  );
 
-/** Has a chat show a dim `◆ <mode>` under a message in place of the note. */
-export function markNotes(
+/**
+ * Whether `text` starts as a plain paragraph, which can follow the chip on the
+ * next row. Anything else (a list, a fence, a table, a rule) would be read
+ * with the chip's row as one block, and gets an empty row between.
+ */
+const startsPlain = (text: string): boolean =>
+  /^[\p{L}"'(¿¡@]|^\p{N}+(?![\p{N}.)])/u.test(text);
+
+/**
+ * Has a chat lead every message of the user's with a chip that names the mode
+ * it was sent from, in that mode's color, and then says `user`, where other
+ * rows name a model. The mode is the one whose note the message has, which the
+ * chip replaces, or else insert.
+ */
+export function markMessages(
   registry: Pick<ExtensionAPI, "registerMarkdownTransformer">,
 ): void {
   registry.registerMarkdownTransformer(
-    (text) =>
-      replaceNotes(
-        text,
-        (mode) => `\n\n${getSettingsListTheme().hint(`◆ ${mode}`)}`,
-      ),
+    (text) => {
+      const { theme, modes } = modalRegistry();
+      const { name, color } = notedMode(text) ?? modes.get("insert") ?? {};
+      const typed = withoutNotes(text);
+      if (!theme || !name || !color) return typed;
+      const lead = `${chip(theme, { name, color })} ${theme.fg("dim", "user")}`;
+      return `${lead}${startsPlain(typed) ? "\n" : "\n\n"}${typed}`;
+    },
     { messageTypes: ["user"] },
   );
 }

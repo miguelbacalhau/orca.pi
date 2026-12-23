@@ -9,7 +9,7 @@ import {
   modalEditorFactory,
 } from "./editor.ts";
 import { dropHeld, hearNotices, holdHubUI } from "./held.ts";
-import { markNotes } from "./note.ts";
+import { markMessages } from "./note.ts";
 import { createPickMode, endQuestions } from "./pick.ts";
 import {
   commandByName,
@@ -212,7 +212,7 @@ function installEditor(ctx: ExtensionContext): () => void {
  */
 export default function modalExtension(pi: ExtensionAPI): void {
   let disposeEditor: (() => void) | undefined;
-  markNotes(pi);
+  markMessages(pi);
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") {
       // A passive takeover, not a command: elsewhere there is nothing to do
@@ -223,6 +223,7 @@ export default function modalExtension(pi: ExtensionAPI): void {
     // Seeding first, and before any write of its own: its throw must leave the
     // registry, the editor slot, and the remembered base all untouched.
     seedRegistry();
+    modalRegistry().theme = ctx.ui.theme;
     holdHubUI(ctx.ui);
     hearNotices();
     disposeEditor?.();

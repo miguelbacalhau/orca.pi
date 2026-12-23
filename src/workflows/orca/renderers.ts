@@ -6,7 +6,7 @@ import {
   type RendererRegistry,
 } from "../../core/conversation/api.ts";
 import { registerMentionsRenderer } from "../../core/mentions/api.ts";
-import { markNotes } from "../../core/modal/api.ts";
+import { markMessages } from "../../core/modal/api.ts";
 import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
 import { registerRulesRenderer } from "../../core/rules/api.ts";
 import type { ToolRenderers } from "../../core/subagents/api.ts";
@@ -189,7 +189,7 @@ export function objectiveRenderers(): ConversationRenderers {
       registerNotices(registry, GITHUB_NOTICE, GIT);
       registerNotices(registry, WORKTREE_NOTICE, GIT);
       registerRenderers(registry);
-      markNotes(registry);
+      markMessages(registry);
     },
     Object.fromEntries(
       Object.entries(TOOL_LABELS).map(([name, label]) => [

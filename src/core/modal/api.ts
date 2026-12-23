@@ -18,7 +18,8 @@
  * screens: a root plus the details pushed from it, popped one at a time by
  * Escape. A mode's color is a `core/theme` `ModeColor`.
  * `createInsertMode` builds a mode that is insert with a note under what it
- * sends, and `markNotes` has a chat show a marker in the note's place.
+ * sends, and `markMessages` has a chat lead every message of the user's with a chip,
+ * which names that mode in the note's place.
  * `pick` asks the user to choose in the input itself, in the built-in pick
  * mode; `confirm` is its yes-or-no form and `input` asks for a line of text.
  * Every question of ours goes through these three, which is where asking in
@@ -32,7 +33,7 @@ export type { SlashAlias } from "./alias.ts";
 export { dispatch, registerSlashAlias } from "./alias.ts";
 export { createInsertMode } from "./editor.ts";
 export { hubWaits } from "./held.ts";
-export { markNotes } from "./note.ts";
+export { markMessages } from "./note.ts";
 export {
   confirm,
   endQuestions,

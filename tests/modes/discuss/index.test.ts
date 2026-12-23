@@ -5,6 +5,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
   initTheme,
   type KeybindingsManager,
+  type Theme,
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -15,8 +16,10 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { createInsertMode, registerMode } from "../../../src/core/modal/api.ts";
 import type { EditorFactory } from "../../../src/core/modal/editor.ts";
 import wireModal from "../../../src/core/modal/index.ts";
+import { modalRegistry } from "../../../src/core/modal/registry.ts";
 import wireDiscuss from "../../../src/modes/discuss/index.ts";
 import { objectiveRenderers } from "../../../src/workflows/orca/renderers.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
@@ -108,20 +111,38 @@ it("asks the model under each message sent from it, steering too, over a reload"
   ]);
 });
 
-it("shows a marker in the note's place, in Pi's chat and in an objective's room", () => {
+it("leads each message with a chip, which names the mode in the note's place, in Pi's chat and in an objective's room", () => {
   initTheme("dark");
+  terminal();
+  // As the editor's own start in a terminal leaves them.
+  const registry = modalRegistry();
+  const plain = (text: string) => text;
+  registry.theme = {
+    fg: (_color: string, text: string) => text,
+    ...{ bold: plain, inverse: plain, style: plain },
+  } as unknown as Theme;
+  if (!registry.modes.has("insert")) registerMode(createInsertMode());
   for (const transformers of [
     pi.session.extensionRunner.getMarkdownTransformers(),
     objectiveRenderers().user,
   ]) {
-    const rows = new UserMessageComponent(
-      `Why?\n\n${NOTE}`,
-      undefined,
-      1,
-      transformers,
-    ).render(40);
-    expect(
-      rows.map((row) => stripTerminalSequences(row).trim()).filter(Boolean),
-    ).toEqual(["Why?", "◆ discuss"]);
+    const rows = (text: string) =>
+      new UserMessageComponent(text, undefined, 1, transformers)
+        .render(40)
+        .map((row) => stripTerminalSequences(row).trim())
+        // The message's own padding.
+        .slice(1, -1);
+    expect(rows(`Why?\n\n${NOTE}`)).toEqual(["DISCUSS  user", "Why?"]);
+    expect(rows("Why?\nAnd how?")).toEqual([
+      "INSERT  user",
+      "Why?",
+      "And how?",
+    ]);
+    expect(rows("3 of them")).toEqual(["INSERT  user", "3 of them"]);
+    // What the chip's row would become a part of stands apart.
+    expect(rows("- a\n- b")).toEqual(["INSERT  user", "", "- a", "- b"]);
+    expect(rows("2. b")).toEqual(["INSERT  user", "", "2. b"]);
+    expect(rows("---")[0]).toBe("INSERT  user");
+    expect(rows("```\nx\n```").slice(0, 2)).toEqual(["INSERT  user", ""]);
   }
 });

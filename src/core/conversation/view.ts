@@ -114,7 +114,12 @@ export function createConversationView(
         return skill.userMessage
           ? spaced(
               block,
-              new UserMessageComponent(skill.userMessage, markdown, outputPad),
+              new UserMessageComponent(
+                skill.userMessage,
+                markdown,
+                outputPad,
+                renderers?.user,
+              ),
             )
           : spaced(block);
       }

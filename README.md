@@ -146,7 +146,7 @@ works: "Discuss only: talk this through and make no code changes."
 - The mode you press `enter` in decides, not the one you typed in. As from insert, sending goes back
   to normal mode: `d` again for the next one, or `i` for a plain one. Nothing stays on.
 - It works on the conversation you are in, the hub's or an objective's.
-- The chat shows a dim `◆ discuss` under the message instead of the sentence. A message you get back,
+- The chat shows a `DISCUSS` chip over the message instead of the sentence. A message you get back,
   as with `alt+up` and `/fork`, is what you typed.
 
 ### A git view on `g`
@@ -868,8 +868,8 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 
 | Mode | Color | Under a light theme |
 |---|---|---|
-| insert | blue | `mdLink` |
-| discuss | cyan | `syntaxVariable` |
+| insert (and the `INSERT` chip) | blue | `mdLink` |
+| discuss (and the `DISCUSS` chip) | cyan | `syntaxVariable` |
 | cmd | red | `error` |
 | shell (and the `SHELL` chip) | yellow | `warning` |
 | git | orange | `syntaxString` |
