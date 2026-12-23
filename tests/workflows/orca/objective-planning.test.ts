@@ -568,6 +568,64 @@ describe("approvalDocument", () => {
     );
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
   });
+  it.each([
+    ["drafted", 0],
+    ["reviewed", 1],
+  ])(
+    "works no further on a plan the objective outran while it was %s, and keeps it for the next pass",
+    async (when, reviews) => {
+      const { agent, calls } = scripted({
+        plans: [draft()],
+        findings: [finding("high")],
+      });
+      const s = await setup(agent);
+      const answers = agent.getMockImplementation() as StageRunner;
+      agent.mockImplementation(async (request) => {
+        if (request.stage === (reviews ? "plan-review" : "planner"))
+          updateObjective(s.repo, s.key, { outcome: `Changed: ${when}` });
+        return answers(request);
+      });
+      expect(await planObjective(s.gate, s.key)).toEqual({
+        status: "outdated",
+        proposal: 1,
+      });
+      expect(calls("planner")).toHaveLength(1);
+      expect(calls("plan-review")).toHaveLength(reviews);
+      expect(s.approve).not.toHaveBeenCalled();
+      expect(proposalNumbers(s.repo, s.key)).toEqual([1]);
+      expect(
+        journalEvents(s.repo, s.key).findLast(
+          (e) => e.type === "planning-ended",
+        )?.data,
+      ).toEqual({ status: "outdated" });
+      agent.mockImplementation(answers);
+      expect((await planObjective(s.gate, s.key)).status).toBe("installed");
+      expect(calls("planner")[1].prompt).toContain('"declined":{"number":1');
+    },
+  );
+  it("asks for no second revision of a plan the objective outran", async () => {
+    const { agent, calls } = scripted({
+      plans: [draft(), uncited()],
+      findings: [finding("high")],
+    });
+    const s = await setup(agent);
+    const answers = agent.getMockImplementation() as StageRunner;
+    agent.mockImplementation(async (request) => {
+      if (calls("planner").length === 2)
+        updateObjective(s.repo, s.key, { outcome: "Changed" });
+      return answers(request);
+    });
+    expect(await planObjective(s.gate, s.key)).toEqual({
+      status: "outdated",
+      proposal: 1,
+    });
+    expect(calls("planner")).toHaveLength(2);
+    expect(s.approve).not.toHaveBeenCalled();
+    // Nor does its one refusal pass for the two that settle a review.
+    expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
+      "proposal-reviewed",
+    );
+  });
   it("installs nothing once it is stopped while the approved tip is resolved", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);

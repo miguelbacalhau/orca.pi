@@ -318,6 +318,7 @@ export async function planObjective(
             key,
             context,
             declined,
+            async (number) => changed(await tipNow(), number),
             cached?.type === "proposal-feedback" ? prior?.feedback : undefined,
           ),
         );
@@ -326,6 +327,10 @@ export async function planObjective(
     if ("refusals" in drafted) {
       ended("invalid");
       return { status: "invalid", refusals: drafted.refusals };
+    }
+    if ("outdated" in drafted) {
+      ended("outdated");
+      return { status: "outdated", proposal: drafted.outdated };
     }
     const { proposal, findings, revision } = drafted;
     if (!reuse)
@@ -417,6 +422,8 @@ export async function planObjective(
 
 type Drafted =
   | { proposal: Proposal; findings: Finding[]; revision: Revision }
+  /** A plan for what the objective no longer is, kept for the next pass. */
+  | { outdated: number }
   | { refusals: PlanRefusal[] };
 async function draftAndReview(
   snapshot: Snapshot,
@@ -424,6 +431,8 @@ async function draftAndReview(
   key: string,
   context: PlanContext,
   declined: Proposal | undefined,
+  /** Whether the objective is another than the one a proposal was made for. */
+  changed: (number: number) => Promise<boolean>,
   feedback?: string,
 ): Promise<Drafted> {
   const { objective, decisions, previous } = context;
@@ -466,10 +475,14 @@ async function draftAndReview(
       planDraftSchema,
     );
   /** One plan, and once more with the refusals when validation refuses it. */
-  const attempt = async (feedback: Record<string, unknown>) => {
+  const attempt = async (
+    feedback: Record<string, unknown>,
+    moot = async () => false,
+  ) => {
     const first = await draft(feedback);
     const verdict = validatePlan(first, context);
-    if (verdict.ok) return verdict;
+    // Its refusals do as they are when nobody works on it any more.
+    if (verdict.ok || (await moot())) return verdict;
     return validatePlan(
       await draft({
         ...feedback,
@@ -486,6 +499,8 @@ async function draftAndReview(
   const planned = await attempt({ instructions });
   if (!planned.ok) return { refusals: planned.refusals };
   const reviewed = saveProposal(repo, key, planned.plan);
+  // Nobody is asked about one that is out of date, so nobody works on it.
+  if (await changed(reviewed.number)) return { outdated: reviewed.number };
   const { findings: raw } = await snapshot.ask(
     "plan-review",
     "plan-review",
@@ -500,11 +515,21 @@ async function draftAndReview(
   saveReview(repo, key, reviewed.number, findings);
   if (!findings.some(blocking))
     return { proposal: reviewed, findings, revision: { status: "none" } };
-  const revised = await attempt({
-    instructions: REVISE,
-    previousPlan: reviewed.plan,
-    review: findings,
-  });
+  let outran = false;
+  const moot = async () => {
+    outran ||= await changed(reviewed.number);
+    return outran;
+  };
+  if (await moot()) return { outdated: reviewed.number };
+  const revised = await attempt(
+    {
+      instructions: REVISE,
+      previousPlan: reviewed.plan,
+      review: findings,
+    },
+    moot,
+  );
+  if (!revised.ok && outran) return { outdated: reviewed.number };
   if (!revised.ok)
     return {
       proposal: reviewed,
