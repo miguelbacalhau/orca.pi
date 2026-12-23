@@ -226,7 +226,7 @@ export default function orcaExtension(
           ctx,
           outcome.undrained
             ? `Spike ${spike.id}'s processes could not be ended (${outcome.problem}); its scratch worktree ${spike.worktree} is kept: remove it once they are gone`
-            : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive removes it`,
+            : `Spike ${spike.id} left its scratch worktree behind (${outcome.problem}); the next spike or /obj archive tries again, or remove it yourself`,
           "warning",
         );
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;

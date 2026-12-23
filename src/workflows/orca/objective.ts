@@ -177,7 +177,7 @@ export const spikeSchema = Type.Object(
      * its own, for as long as it may exist: dropped once it is removed.
      */
     worktree: Type.Optional(text),
-    /** That directory's identity (`<dev>:<ino>`): cleanup removes no other. */
+    /** That directory's identity (`scratchIdentity`): cleanup removes no other. */
     worktreeIdentity: Type.Optional(text),
     /**
      * Why processes of the spike may still be running in the worktree: while

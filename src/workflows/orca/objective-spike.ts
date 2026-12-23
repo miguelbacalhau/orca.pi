@@ -130,11 +130,17 @@ export function readNotes(file: string): Partial<SpikeFindings> {
   };
 }
 
-/** A directory's identity, `<dev>:<ino>`: what a path alone cannot prove. */
+/**
+ * A directory's identity, what a path alone cannot prove: `<dev>:<ino>`, and
+ * on Linux when it was made, since the next directory there gets the inode of
+ * one that is gone. Elsewhere none does, and macOS moves that time back with
+ * an earlier modification time, which an experiment may set.
+ */
 export function scratchIdentity(directory: string): string {
-  const stat = fs.lstatSync(directory);
-  return `${stat.dev}:${stat.ino}`;
+  return identityOf(fs.lstatSync(directory, { bigint: true }));
 }
+const identityOf = ({ dev, ino, birthtimeNs }: fs.BigIntStats): string =>
+  `${dev}:${ino}${process.platform === "linux" ? `:${birthtimeNs}` : ""}`;
 
 /**
  * Removes a spike's scratch worktree and verifies it is gone, from disk and
@@ -158,11 +164,9 @@ async function removeScratch(
     throw new Error(`${cwd} is not a scratch worktree of spike ${spike.id}`);
   /** Whether `target` is the spike's own directory, there now. */
   const own = (target: string): boolean | undefined => {
-    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) return undefined;
-    return (
-      stat.isDirectory() && `${stat.dev}:${stat.ino}` === spike.worktreeIdentity
-    );
+    return stat.isDirectory() && identityOf(stat) === spike.worktreeIdentity;
   };
   if (own(cwd) === false) return;
   const git = integrationGit(exec, repo.commonDir);
@@ -172,20 +176,24 @@ async function removeScratch(
   const removal = await git
     .removeWorktree(cwd, { force: "locked" })
     .then(() => undefined, errorMessage);
+  // Git took it away: what is there now, if anything, came since.
+  if (removal === undefined) return;
   // What git never registered, or no longer knows, is still the spike's:
   // checked again now, then moved under a name nobody else has before it is
   // deleted, so nothing put at the path meanwhile is ever removed.
   if (own(cwd) === false) return;
-  if (own(cwd)) {
+  // Without the time it was made (some FUSE file systems have none) it may be
+  // another with its inode: kept then, for git or the user to remove.
+  const proven =
+    process.platform !== "linux" || !spike.worktreeIdentity?.endsWith(":0");
+  if (proven && own(cwd)) {
     const trash = `${cwd}.removing-${randomUUID().slice(0, 8)}`;
     fs.renameSync(cwd, trash);
     if (own(trash)) fs.rmSync(trash, { recursive: true, force: true });
     else fs.renameSync(trash, cwd);
   }
   if (fs.existsSync(cwd) || (await git.registered(cwd)))
-    throw new Error(
-      `${cwd} could not be removed${removal ? `: ${removal}` : ""}`,
-    );
+    throw new Error(`${cwd} could not be removed: ${removal}`);
 }
 
 /**
@@ -323,11 +331,10 @@ export async function sweepSpikes(
         // recorded too.
         const undrained = undrainedReason(repo, key, spike);
         try {
+          // Whatever its identity says: one of an older Orca reads otherwise.
           if (
             undrained !== undefined &&
-            fs.lstatSync(spike.worktree, { throwIfNoEntry: false }) !==
-              undefined &&
-            scratchIdentity(spike.worktree) === spike.worktreeIdentity
+            fs.lstatSync(spike.worktree, { throwIfNoEntry: false })
           ) {
             scratch = { undrained };
             throw new Error(

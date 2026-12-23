@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -114,6 +115,40 @@ const types = (s: Setup) =>
     .filter((type) => type.startsWith("spike"));
 const lockOf = (s: Setup, id: string) =>
   probeOwnership(spikeLock(s.repo, s.key, id)).verdict;
+
+/**
+ * Has every directory get one inode, as if each took that of the last one
+ * gone, and one time it was made: `later` moves that on.
+ */
+function reuseInodes(made = 1n): { later(): void } {
+  const { lstatSync } = fs;
+  const platform = vi
+    .spyOn(process, "platform", "get")
+    .mockReturnValue("linux");
+  const numbered = (...args: Parameters<typeof lstatSync>) => {
+    const stat = lstatSync(...args);
+    if (stat?.isDirectory())
+      Object.assign(
+        stat,
+        typeof stat.ino === "bigint"
+          ? { ino: 1n, birthtimeNs: made }
+          : { ino: 1 },
+      );
+    return stat;
+  };
+  Object.assign(nodeFs, { lstatSync: numbered });
+  syncBuiltinESMExports();
+  cleanups.push(() => {
+    platform.mockRestore();
+    Object.assign(nodeFs, { lstatSync });
+    syncBuiltinESMExports();
+  });
+  return {
+    later: () => {
+      made += 1n;
+    },
+  };
+}
 
 describe("a spike", () => {
   it("answers its question in a writable scratch worktree at the branch tip, and keeps only the findings", async () => {
@@ -546,6 +581,14 @@ wait
     );
     expect(fs.existsSync(cwd)).toBe(true);
     expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ worktree: cwd });
+    // Nor when an older Orca recorded its identity in another form.
+    const record = path.join(objectiveDir(s.repo, s.key), "spikes", "S1.json");
+    const older = { ...stuck, worktreeIdentity: "1:1" };
+    fs.writeFileSync(record, JSON.stringify(older));
+    await expect(sweepSpikes(exec, s.repo, s.key, "refuse")).rejects.toThrow(
+      `remove ${cwd} yourself once they are gone`,
+    );
+    expect(loadSpikes(s.repo, s.key)[0]).toMatchObject({ worktree: cwd });
     // The user removed it: the record forgets it, findings kept.
     git(s.bare.main, "worktree", "remove", "--force", cwd);
     await sweepSpikes(exec, s.repo, s.key, "refuse");
@@ -583,6 +626,8 @@ wait
   });
 
   it("keeps the worktree named in the record while git still registers it, for a later sweep", async () => {
+    // With a time it was made, whatever file system this runs on.
+    reuseInodes();
     const agent = vi.fn<StageRunner>(async () => findings as never);
     const s = await setup(agent as StageRunner);
     // Git refuses the removal and prunes nothing: the directory goes, the
@@ -707,38 +752,82 @@ wait
     }
   });
 
-  it("removes nothing put at its path while git was removing the worktree, and prunes no other registration", async () => {
+  it.each([
+    "as here",
+    "with the inode of the one that is gone",
+    "with that inode, and git saying that it failed",
+  ])(
+    "removes nothing put at its path while git was removing the worktree, and prunes no other registration: %s",
+    async (how) => {
+      const inodes = how === "as here" ? undefined : reuseInodes();
+      const failed = how.endsWith("failed");
+      const agent = vi.fn<StageRunner>(async () => findings as never);
+      const s = await setup(agent as StageRunner);
+      // Another worktree whose directory is away: prunable, and not a spike's.
+      const away = path.join(s.repo.root, "elsewhere");
+      git(s.bare.main, "worktree", "add", "--detach", away);
+      fs.rmSync(away, { recursive: true });
+      let replaced = "";
+      const racing: Exec = {
+        exec: async (command, args, options) => {
+          const result = await exec.exec(command, args, options);
+          if (args.includes("remove")) {
+            replaced = args.at(-1) as string;
+            fs.mkdirSync(replaced);
+            fs.writeFileSync(path.join(replaced, "mine.txt"), "kept\n");
+            // Only the time tells the two apart then.
+            if (failed) {
+              inodes?.later();
+              return { ...result, code: 1, stderr: "index.lock exists" };
+            }
+          }
+          return result;
+        },
+      };
+      const spike = await (
+        await s.spikes.start({ ...s.run, exec: racing }, s.key, {
+          question: "One?",
+        })
+      ).done;
+      expect(spike).toMatchObject({ state: "done" });
+      expect(spike.worktree).toBeUndefined();
+      expect(fs.readFileSync(path.join(replaced, "mine.txt"), "utf8")).toBe(
+        "kept\n",
+      );
+      expect(s.ended[0].outcome).toEqual({ stopped: false });
+      expect(s.registered()).toContain("elsewhere");
+      fs.rmSync(replaced, { recursive: true });
+    },
+  );
+
+  it("keeps what git would not remove where nothing tells it from another directory", async () => {
+    // No time it was made, as on some FUSE file systems.
+    reuseInodes(0n);
     const agent = vi.fn<StageRunner>(async () => findings as never);
     const s = await setup(agent as StageRunner);
-    // Another worktree whose directory is away: prunable, and not a spike's.
-    const away = path.join(s.repo.root, "elsewhere");
-    git(s.bare.main, "worktree", "add", "--detach", away);
-    fs.rmSync(away, { recursive: true });
-    let replaced = "";
-    const racing: Exec = {
+    const failing: Exec = {
       exec: async (command, args, options) => {
         const result = await exec.exec(command, args, options);
-        if (args.includes("remove")) {
-          replaced = args.at(-1) as string;
-          fs.mkdirSync(replaced);
-          fs.writeFileSync(path.join(replaced, "mine.txt"), "kept\n");
-        }
-        return result;
+        if (!args.includes("remove")) return result;
+        const cwd = args.at(-1) as string;
+        fs.mkdirSync(cwd, { recursive: true });
+        fs.writeFileSync(path.join(cwd, "mine.txt"), "kept\n");
+        return { ...result, code: 1, stderr: "index.lock exists" };
       },
     };
     const spike = await (
-      await s.spikes.start({ ...s.run, exec: racing }, s.key, {
+      await s.spikes.start({ ...s.run, exec: failing }, s.key, {
         question: "One?",
       })
     ).done;
-    expect(spike).toMatchObject({ state: "done" });
-    expect(spike.worktree).toBeUndefined();
-    expect(fs.readFileSync(path.join(replaced, "mine.txt"), "utf8")).toBe(
-      "kept\n",
-    );
-    expect(s.ended[0].outcome).toEqual({ stopped: false });
-    expect(s.registered()).toContain("elsewhere");
-    fs.rmSync(replaced, { recursive: true });
+    const cwd = spike.worktree as string;
+    expect(spike).toMatchObject({ state: "done", verdict: "yes" });
+    expect(s.ended[0].outcome.problem).toContain(`${cwd} could not be removed`);
+    expect(fs.readFileSync(path.join(cwd, "mine.txt"), "utf8")).toBe("kept\n");
+    // Whoever knows what it is removes it, and the record forgets it.
+    fs.rmSync(cwd, { recursive: true });
+    await sweepSpikes(exec, s.repo, s.key, "refuse");
+    expect(loadSpikes(s.repo, s.key)[0].worktree).toBeUndefined();
   });
 
   it("tries again to record its end, and says so when it cannot", async () => {
