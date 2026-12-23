@@ -122,7 +122,7 @@ async function otherExtensions(
 /**
  * The file of the objective's conversation, made when there is none yet. Pi
  * creates one only with the first message, and what is kept in it before,
- * like discuss mode, would be gone when the session is opened again. It is
+ * like the discuss switch, would be gone when the session is opened again. It is
  * Pi that writes the header, into an empty file. Only under `holdLaunch`.
  */
 function conversation(repo: Repository, { key, worktree }: Objective): string {

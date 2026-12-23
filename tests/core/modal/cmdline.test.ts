@@ -840,12 +840,7 @@ describe("cmd mode verb highlighting", () => {
       name: "x",
       description: "verbs",
       verbs: {
-        switch: {
-          usage: "<name>",
-          description: "switch",
-          changes: false,
-          run: () => {},
-        },
+        switch: { usage: "<name>", description: "switch", run: () => {} },
       },
       help: () => {},
     });
@@ -1310,7 +1305,6 @@ describe("cmd mode keys", () => {
         merge: {
           usage: "<name> [into <name>]",
           description: "merge",
-          changes: false,
           run: () => {},
           complete: (_done, word) =>
             ["main", "feature"]

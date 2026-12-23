@@ -40,11 +40,7 @@ export class CheckDecisions {
     accept(reply: Reply): Promise<void>;
     close(): void;
   };
-  /** `silent`: the conversation may not decide now, so the user is asked at once. */
-  constructor(
-    private readonly pi: Pick<ExtensionAPI, "sendMessage">,
-    private readonly silent: () => boolean = () => false,
-  ) {}
+  constructor(private readonly pi: Pick<ExtensionAPI, "sendMessage">) {}
   pending(key: string) {
     const w = this.waiting;
     if (w?.question.objective === key)
@@ -92,7 +88,7 @@ export class CheckDecisions {
     await validate();
     if (!available() || question.remaining < 1 || this.waiting) throw stopped();
     if (prior) return prior.data as Reply;
-    if (this.silent() || !ctx.isIdle()) throw stopped();
+    if (!ctx.isIdle()) throw stopped();
     const requested = history.some(
       (e) =>
         e.type === "check-question" && (e.data as { id: string }).id === id,

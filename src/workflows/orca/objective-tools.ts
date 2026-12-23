@@ -50,7 +50,7 @@ export const sections = [
 export type Section = (typeof sections)[number];
 
 /** What `obj_update` writes: each field given replaces the stored one. */
-export const objectiveWrite = Type.Object(
+const objectiveWrite = Type.Object(
   {
     title: Type.Optional(text),
     outcome: Type.Optional(text),
@@ -150,7 +150,7 @@ export function numberEntries<T extends { id?: string }>(
 }
 
 /** What `write` makes of `prior`'s content, new entries numbered. */
-export function contentChange(
+function contentChange(
   prior: Objective,
   write: ObjectiveWrite,
 ): Partial<ObjectiveContent> {

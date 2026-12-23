@@ -405,7 +405,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     expect(alive(-shell)).toBe(false);
   });
 
-  it("sends nothing before the session owns its objective, and keeps discuss mode from its first command", async () => {
+  it("sends nothing before the session owns its objective, and keeps the discuss switch from its first command", async () => {
     const fresh = await f.objective("Fresh thing");
     const first = hub.open(fresh);
     await expect(first.fromUser("/discuss")).rejects.toThrow("still starting");
@@ -416,8 +416,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     await first.stop();
     const again = hub.open(fresh);
     await again.ready;
-    await again.fromUser("/discuss");
-    expect(notified(hub.events, again).at(-1)).toContain("Already discussing");
+    expect(again.statuses.get("discuss")).toBe("◆ discussing");
     await again.stop();
   });
 

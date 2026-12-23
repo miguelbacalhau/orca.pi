@@ -1,16 +1,15 @@
-/**
- * The session's discuss mode: whether it is on (`discussing`), what a command
- * that changes something runs in (`runChange`), how other work in flight is known (`trackCall`,
- * `trackCommand`), how a reading tool is let through (`allowInDiscussion`) and told from the others (`mayChange`), and how the mode follows
- * a session that is replaced (`carryDiscussion`).
- */
-export {
-  allowInDiscussion,
-  carryDiscussion,
-  type Discussion,
-  discussing,
-  mayChange,
-  runChange,
-  trackCall,
-  trackCommand,
-} from "./store.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/** What the model reads under each message of the user's while the switch is on. */
+export const DISCUSS_NOTE =
+  "Discuss only: talk this through and make no code changes.";
+
+/** Has the chat show a message as it was typed, without the note. */
+export function hideDiscussNote(
+  registry: Pick<ExtensionAPI, "registerMarkdownTransformer">,
+): void {
+  registry.registerMarkdownTransformer(
+    (text) => text.replaceAll(`\n\n${DISCUSS_NOTE}`, ""),
+    { messageTypes: ["user"] },
+  );
+}

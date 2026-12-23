@@ -256,10 +256,8 @@ describe("a question over RPC", { timeout: 60000 }, () => {
   });
 
   it("asks nothing for a session that is ending, nor in the one that takes its place", async () => {
-    void pi.prompt("/obj draft").catch(() => {});
-    await pi.until(() =>
-      pi.said().includes("Drafting spec edits…") ? true : undefined,
-    );
+    void pi.prompt("/late").catch(() => {});
+    await pi.until(() => (pi.said().includes("Working…") ? true : undefined));
     await pi.request({ type: "new_session" });
     await pi.prompt("/obj open two-files");
     expect(pi.events).toEqual([]);
@@ -269,28 +267,6 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     const [size] = await pi.questions(1);
     pi.answer(size.request, { value: "1. Small" });
     await over;
-  });
-
-  it("lets /discuss off release a /discuss that waits on a detached call's question", async () => {
-    await specify();
-    await turn(["detach", { tool: "obj_plan", args: { objective: key } }]);
-    const [approval] = await pi.questions(1);
-    const entering = pi.prompt("/discuss");
-    await pi.until(() =>
-      pi.said().includes("Stopping the work in progress…") ? true : undefined,
-    );
-    expect(pi.withdrawn()).toEqual([]);
-    await pi.prompt("/discuss off");
-    await entering;
-    expect(pi.withdrawn()).toEqual([
-      { type: "withdrawn", id: approval.question?.id, reason: "aborted" },
-    ]);
-    expect(pi.said()).not.toContainEqual(
-      expect.stringMatching(/^Discussing: /),
-    );
-    // The mode was not entered, and can be.
-    await pi.prompt("/discuss");
-    expect(pi.said().at(-1)).toMatch(/^Discussing: /);
   });
 
   it("answers a command that needs the terminal with one line", async () => {

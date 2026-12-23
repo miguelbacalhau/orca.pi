@@ -101,7 +101,12 @@ export function createConversationView(
         const skill = parseSkillBlock(shown.text);
         if (!skill)
           return spaced(
-            new UserMessageComponent(shown.text, markdown, outputPad),
+            new UserMessageComponent(
+              shown.text,
+              markdown,
+              outputPad,
+              renderers?.user,
+            ),
           );
         const block = opened(
           new SkillInvocationMessageComponent(skill, markdown, outputPad),

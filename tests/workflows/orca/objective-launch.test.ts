@@ -319,7 +319,7 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
     const key = await f.objective("Two files");
     const { args } = await argsFor(key);
     const file = conversationFile(f.repo, key);
-    // A conversation in which something was said, and discuss mode is on.
+    // A conversation in which something was said, and the discuss switch is on.
     const talk = f.hub().open(key);
     await talk.ready;
     await talk.fromUser("Hello");

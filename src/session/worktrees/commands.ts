@@ -56,7 +56,6 @@ import {
   spawnOptions,
   TRANSCRIPT_HINT,
 } from "../agents/api.ts";
-import { runChange } from "../discuss/api.ts";
 import { announceWorktreeAdded, worktreeNotice } from "./notice.ts";
 import { claimRemoval } from "./removal.ts";
 import { removeSessionDir } from "./session.ts";
@@ -354,7 +353,6 @@ const command = defineCommand<WorktreeInvocation>({
   help: (text, inv, error) => {
     inv.ctx.ui.notify(text, error === undefined ? "info" : "error");
   },
-  guard: runChange,
   bare: {
     description: "pick a worktree to switch to",
     run: async (inv) => {
@@ -386,8 +384,6 @@ const command = defineCommand<WorktreeInvocation>({
     switch: {
       usage: "<name>",
       description: "switch to a worktree",
-      // It moves the session, discuss mode included, and no file of the project.
-      changes: false,
       complete: oneName,
       run: async (rest, inv) => {
         const [target] = rest;
@@ -406,7 +402,6 @@ const command = defineCommand<WorktreeInvocation>({
     default: {
       usage: "[<name>]",
       description: "show or set the default worktree",
-      changes: (rest) => rest.length > 0,
       complete: oneName,
       run: async (rest, inv) => {
         if (rest.length > 1) {
@@ -433,7 +428,6 @@ const command = defineCommand<WorktreeInvocation>({
     add: {
       usage: "<branch> [from <ref>]",
       description: "add a worktree for a branch",
-      changes: true,
       complete: keywordThenName("from", () => []),
       run: async (rest, inv) => {
         const [branch, fromWord, ref, ...extra] = rest;
@@ -466,7 +460,6 @@ const command = defineCommand<WorktreeInvocation>({
     remove: {
       usage: "[<name>]",
       description: "remove a worktree",
-      changes: true,
       complete: oneName,
       run: async (rest, inv) => {
         if (rest.length > 1) {
@@ -548,7 +541,6 @@ const command = defineCommand<WorktreeInvocation>({
     merge: {
       usage: "<name> [into <name>]",
       description: "merge a worktree's branch",
-      changes: true,
       complete: keywordThenName("into", nameItems),
       run: async (rest, inv) => {
         const [sourceRef, intoWord, intoRefWord, ...extra] = rest;
@@ -602,7 +594,6 @@ const command = defineCommand<WorktreeInvocation>({
     init: {
       usage: "[<url> [<path>]]",
       description: "convert this repository, or clone a url, into the layout",
-      changes: true,
       complete: () => [],
       run: async (rest, inv) => {
         if (rest.length > 2) {
@@ -678,17 +669,6 @@ export const worktreeArgumentCompletions = command.getArgumentCompletions;
  * is staged, so a plain `/commit` after editing commits the edits.
  */
 export async function runCommitCommand(
-  pi: ExtensionAPI,
-  ctx: ExtensionCommandContext,
-  args: string,
-): Promise<void> {
-  const refusal = await runChange("/commit", () =>
-    commitPending(pi, ctx, args),
-  );
-  if (refusal !== undefined) ctx.ui.notify(refusal, "error");
-}
-
-async function commitPending(
   pi: ExtensionAPI,
   ctx: ExtensionCommandContext,
   args: string,

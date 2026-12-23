@@ -43,10 +43,9 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
   `tests/session/<domain>/`, `tests/workflows/<name>/`, `tests/modes/<name>/`,
   `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
-  pi's theme schema), `tests/index.test.ts` for the entry, `tests/discuss.test.ts` for discuss
-  mode over everything the entry registers, and `tests/rpc/` for Orca in a real `pi --mode rpc`
-  child, a hub that hosts others included. Nothing under `tests/` or `demo/`
-  ships.
+  pi's theme schema), `tests/index.test.ts` for the entry, and `tests/rpc/` for Orca
+  in a real `pi --mode rpc` child, a hub that hosts others included. Nothing under `tests/` or
+  `demo/` ships.
 
 ## Layers
 
@@ -79,7 +78,7 @@ A core module is one of two kinds:
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
   and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
   model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
-- A **pure library module** (`picker`, `menu`, `layout`, `command`, `policy`, `questions`, `rpc`, `state`,
+- A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
@@ -107,18 +106,16 @@ The root entry calls every wiring function explicitly, in a fixed order, and not
 first, then session modules, then workflows, then modes, then `modal` last: its `session_start`
 wiring adopts whatever editor factory is already in the slot as its delegation base, so
 anything that installs an editor must be wired before it. Within a pi event, handlers run in
-wiring order, and one that waits holds up those after it. `session/discuss` is therefore wired
-before everything, core included: the mode it restores must hold before any other handler waits
-or dispatches. In the same way a session module's `session_start` has filled its read model before a workflow
-or mode reads it. `tests/index.test.ts` pins the exact call sequence through a recording `pi`
-stub; extend it whenever a wiring line is added.
+wiring order, and one that waits holds up those after it: a session module's `session_start` has
+filled its read model before a workflow or mode reads it. `tests/index.test.ts` pins the exact call
+sequence through a recording `pi` stub; extend it whenever a wiring line is added.
 
 ## Orca workflow
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `draft`, `open`, `close`, `interview`,
-`plan`, `loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `close`, `interview`, `plan`,
+`loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
 the loaded objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
@@ -145,8 +142,9 @@ the loaded objective and are named `obj_*`. Where things live:
   lease is the process's: each extension instance is asked whether it needs it (the objective is
   loaded, a loop or a spike runs, an action is in flight), and it goes once none does. So an
   action a replaced session left running may still write: its lease lasts until it settles.
-  Whatever changes an objective runs in `during`: `objTool` does it for every tool discuss mode
-  would refuse (`mayChange`), `onLoaded` for the commands, so a new one needs no check of its own.
+  Whatever changes an objective runs in `during`: `objTool` does it for every tool call but one the
+  tool's own `reads` says changes nothing, `onLoaded` for the commands, so a new one needs no check
+  of its own.
   A command that waits for idle does so before `onLoaded`, which decides the objective. Load only
   through `load` in `index.ts`. `/worktree remove` asks through `registerRemovalClaim` and holds
   every objective that may own the checkout, unreadable ones included (`holdCheckout`); no other
@@ -249,9 +247,6 @@ the loaded objective and are named `obj_*`. Where things live:
   small change, go. `objective-interview.ts` and `interview.md` are the spec interview
   (`/obj interview`, `obj_interview`), whose message carries `interview.md` alone, refused
   at the tool while a phase is active or a loop runs, and `obj_ask` (`askFork`), which is never journaled and throws without a UI.
-- `/obj draft` (`objective-draft.ts`, `agents/objective-drafter.ts`) drafts an idea or spec
-  edits from the conversation on the default row. It writes through `create` and
-  `writeObjective`, only after the user confirmed the document it showed.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like
   `doctor` that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own
   lock taken under the records lock. Its scratch worktree is created exclusively under a
@@ -329,20 +324,8 @@ the loaded objective and are named `obj_*`. Where things live:
   is the example. Whoever changes what a read model mirrors calls its owner's refresh
   afterwards, in-process: an Orca loop never outlives the session instance that started
   it, so the closure it calls is always live.
-- `session/discuss` owns discuss mode; `core/policy` is its pure engine, which denies whatever a
-  policy does not list. The `tool_call` handler is what enforces it; narrowing the active tools
-  only hides them. A tool that changes nothing is let through beside its registration with
-  `allowInDiscussion`, which binds the rule to that tool's schema object, so a namesake is
-  refused. Every `Verb` says beside itself whether it `changes` something, and a `defineCommand`
-  whose verbs do passes `guard: runChange`; any other path that changes something without a tool
-  call runs in `runChange` itself. That is the one place that knows what is in flight: `/discuss`
-  waits for the model's turn and our changing tool calls (`trackCall`, in `objTool`) to settle and
-  is refused while a change or a worktree switch (`trackCommand`) runs, so a change never checks
-  the mode again halfway. A question a tool asks takes the call's `signal`, as `objTool` hands
-  it on: by it `/discuss off` withdraws, over RPC, a question `/discuss` waits on. It must therefore last until its last write, or leave only work with
-  its own stop, as a build and an objective's provisioning have. Never refuse `/obj stop`. The mode is an entry in pi's session,
-  the last one in the file counting, so code that opens a session in place of this one without
-  copying it calls `carryDiscussion`.
+- `/discuss` (`session/discuss`) only puts a sentence under what the user types, and nothing asks
+  whether it is on. A message a command of ours sends goes without it.
 - Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never
   `ctx.ui` directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the one place where the terminal
   and a client over RPC (`ctx.mode` is `rpc`) part: there the question goes out as Pi's own
@@ -351,7 +334,7 @@ the loaded objective and are named `obj_*`. Where things live:
   but an answer tells the client it is withdrawn. The default is the same in both. A session that
   ended asks nothing more (`endQuestions`), and a command it cut short at a question ends
   quietly: register a command that asks through `runCommand`. Bump `QUESTION_VERSION` for an incompatible record. A
-  command that opens a `picker` or a `menu` first asks `withoutTerminal`.
+  question a tool asks takes the call's `signal`, which withdraws it. A command that opens a `picker` or a `menu` first asks `withoutTerminal`.
 - `session/origin` alone answers whether the user is behind the current run: from a message of
   theirs until the reply that answers it. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with

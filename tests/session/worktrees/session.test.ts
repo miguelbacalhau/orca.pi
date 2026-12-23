@@ -43,15 +43,6 @@ describe("sessionDirFor", () => {
 });
 
 describe("prepareSession", () => {
-  it("opens a fresh session with a header alone when there is no conversation and no discuss mode", () => {
-    const { file } = prepareSession(
-      { getSessionFile: () => undefined },
-      path.join(agent.dir, "dst"),
-      agent.dir,
-    );
-    expect(SessionManager.open(file).getEntries()).toEqual([]);
-  });
-
   it("forks a session that has a file, header cwd set to the target", () => {
     const sourceCwd = path.join(agent.dir, "src");
     const targetCwd = path.join(agent.dir, "dst");

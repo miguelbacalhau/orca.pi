@@ -280,7 +280,6 @@ describe("Orca commands and conversation tools", () => {
           .map((row) => row.match(/^\/obj (\S+)/)?.[1] ?? null),
       ).toEqual([
         "new",
-        "draft",
         "open",
         "close",
         "interview",
@@ -296,7 +295,7 @@ describe("Orca commands and conversation tools", () => {
       for (const verb of ["bogus", "init", "doctor", "config"]) {
         await h.obj(verb);
         expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
-          `Unknown verb "${verb}". Verbs: new, draft, open, close, interview, plan, loop, stop, spike, status, archive, help`,
+          `Unknown verb "${verb}". Verbs: new, open, close, interview, plan, loop, stop, spike, status, archive, help`,
           "error",
         );
       }
@@ -323,7 +322,6 @@ describe("Orca commands and conversation tools", () => {
         throw new Error("No completion registered");
       expect((await completeObj(""))?.map((item) => item.value)).toEqual([
         "new",
-        "draft",
         "open",
         "close",
         "interview",
@@ -463,7 +461,6 @@ describe("Orca commands and conversation tools", () => {
       ]);
       expect(modalCommand("obj").verbs?.()?.names).toEqual([
         "new",
-        "draft",
         "open",
         "close",
         "interview",

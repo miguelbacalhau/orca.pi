@@ -86,6 +86,23 @@ const renderers = collectRenderers(
 );
 
 describe("the view of a conversation", () => {
+  it("draws a message of the user's as the extension's transformer has it", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    s.user("Typed and more");
+    await c.refresh();
+    const renderers = collectRenderers((registry) =>
+      registry.registerMarkdownTransformer(
+        (markdown) => markdown.replace(" and more", ""),
+        { messageTypes: ["user"] },
+      ),
+    );
+    const drawn = text(viewOf(c, { renderers }));
+    expect(drawn).toContain("Typed");
+    expect(drawn).not.toContain("and more");
+  });
+
   it("draws one of everything", async () => {
     const { c } = await everything();
     const out = text(viewOf(c, { renderers }), 80, 200);

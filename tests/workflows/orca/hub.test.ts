@@ -18,6 +18,7 @@ import {
   vi,
 } from "vitest";
 import { currentRoom } from "../../../src/core/modal/api.ts";
+import { DISCUSS_NOTE } from "../../../src/session/discuss/api.ts";
 import wireDiscuss from "../../../src/session/discuss/index.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
@@ -226,33 +227,6 @@ describe("who is a hub", { timeout: 60_000 }, () => {
     fs.rmSync(inside);
     // Those took the host's one listener.
     await pi.session.reload();
-    expect(hubTools()).toEqual(TOOLS);
-  });
-
-  it("only reads in discuss mode", async () => {
-    await pi.say("/discuss");
-    expect(hubTools()).toEqual(["hub_look"]);
-    const before = objectiveKeys(f.repo);
-    for (const [name, args] of [
-      ["hub_new", { idea: "Something else" }],
-      ["hub_send", { objective: planned, message: "Hi" }],
-      ["hub_build", { objective: planned }],
-      ["hub_stop", { objective: planned, build: "x" }],
-    ] as const) {
-      const gate = await pi.session.extensionRunner.emitToolCall({
-        type: "tool_call",
-        toolCallId: "call",
-        toolName: name,
-        input: args,
-      } as never);
-      expect(gate, name).toMatchObject({
-        block: true,
-        reason: expect.stringContaining(`${name} is refused`),
-      });
-    }
-    expect((await data("hub_look")).objectives).toHaveLength(2);
-    expect(objectiveKeys(f.repo)).toEqual(before);
-    await pi.say("/discuss off");
     expect(hubTools()).toEqual(TOOLS);
   });
 });
@@ -537,14 +511,12 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     expect(
       await one("hub_build", { objective: planned, until: "P9" }),
     ).toContain("No phase P9 in the plan");
+    // The switch in its session blocks nothing.
     await session(planned).fromUser("/discuss");
-    expect(await one("hub_build", { objective: planned })).toContain(
-      "In its session, a build is refused in discuss mode",
-    );
-    await session(planned).fromUser("/discuss off");
 
     const first = await data("hub_build", { objective: planned });
     expect(first).toMatchObject({ status: "started", phases: ["P1", "P2"] });
+    await session(planned).fromUser("/discuss off");
     expect(pi.ui.confirm).not.toHaveBeenCalled();
     expect(runningBuild(f.repo, planned)?.startsWith(first.build)).toBe(true);
     expect((await data("hub_look", { objective: planned })).build).toBe(
@@ -577,6 +549,29 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       wait,
     );
     expect(runningBuild(f.repo, planned)).toBeDefined();
+    await session(planned).stop();
+  });
+
+  it("discuss apart from the sessions they run in, and what they send them carries no note", async () => {
+    const said = async () =>
+      JSON.stringify((await session(planned).entries()).entries);
+    await pi.say("/discuss");
+    expect(
+      await data("hub_send", { objective: planned, message: "From the hub" }),
+    ).toMatchObject({ status: "delivered" });
+    expect(pi.requests.at(-1)).toContain(DISCUSS_NOTE);
+    await session(planned).fromUser("Typed there");
+    expect(await said()).toContain("Typed there");
+    expect(await said()).not.toContain(DISCUSS_NOTE);
+    await pi.say("/discuss off");
+    await session(planned).fromUser("/discuss");
+    await session(planned).fromUser("And there");
+    await data("hub_send", { objective: planned, message: "Again" });
+    expect((await said()).split(DISCUSS_NOTE)).toHaveLength(2);
+    pi.script(fauxAssistantMessage("ok"));
+    await pi.say("Typed here");
+    expect(pi.requests.at(-1)).not.toContain(`Typed here\\n\\n${DISCUSS_NOTE}`);
+    await session(planned).fromUser("/discuss off");
     await session(planned).stop();
   });
 

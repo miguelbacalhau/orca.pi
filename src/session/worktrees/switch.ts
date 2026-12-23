@@ -4,7 +4,6 @@ import {
   assertCheckoutAllowed,
   type WorktreeSnapshot,
 } from "../../core/worktree/api.ts";
-import { trackCommand } from "../discuss/api.ts";
 import { holdRender } from "./render-hold.ts";
 import {
   type PreparedSession,
@@ -85,32 +84,28 @@ export async function switchToWorktree(
 
   if (entry.branch)
     assertCheckoutAllowed(snapshot.commonDir, `refs/heads/${entry.branch}`);
-  // The prepared session is a copy: discuss mode entered from here on would
-  // be entered in the session that is left.
-  return trackCommand("the worktree switch", async () => {
-    const prepared = deps.prepare(ctx.sessionManager, entry.path);
-    const release = deps.hold(ctx);
-    let result: Awaited<ReturnType<ExtensionCommandContext["switchSession"]>>;
-    try {
-      result = await ctx.switchSession(prepared.file, {
-        withSession: async (next) => {
-          if (prepared.forkedFrom !== undefined) {
-            deps.unlink(prepared.forkedFrom);
-          }
-          next.ui.notify(`Switched to ${entry.name}`, "info");
-          release();
-          await afterSwitch?.(next);
-        },
-      });
-    } finally {
-      release();
-    }
-    if (result.cancelled) {
-      // Nothing opened the prepared file, so it is a stray copy; the old file
-      // is still the live session and stays.
-      deps.unlink(prepared.file);
-      return "cancelled";
-    }
-    return "switched";
-  });
+  const prepared = deps.prepare(ctx.sessionManager, entry.path);
+  const release = deps.hold(ctx);
+  let result: Awaited<ReturnType<ExtensionCommandContext["switchSession"]>>;
+  try {
+    result = await ctx.switchSession(prepared.file, {
+      withSession: async (next) => {
+        if (prepared.forkedFrom !== undefined) {
+          deps.unlink(prepared.forkedFrom);
+        }
+        next.ui.notify(`Switched to ${entry.name}`, "info");
+        release();
+        await afterSwitch?.(next);
+      },
+    });
+  } finally {
+    release();
+  }
+  if (result.cancelled) {
+    // Nothing opened the prepared file, so it is a stray copy; the old file
+    // is still the live session and stays.
+    deps.unlink(prepared.file);
+    return "cancelled";
+  }
+  return "switched";
 }

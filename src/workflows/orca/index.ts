@@ -17,13 +17,6 @@ import {
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
-import {
-  allowInDiscussion,
-  discussing,
-  mayChange,
-  runChange,
-  trackCall,
-} from "../../session/discuss/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
 import {
   expectAnswer,
@@ -166,17 +159,7 @@ export default function orcaExtension(
   } = {},
 ): void {
   let ended = false;
-  const decisions = new CheckDecisions(
-    pi,
-    () => discussing.get() !== undefined,
-  );
-  // A question the conversation was asked goes to the user when it may no
-  // longer answer.
-  discussing.subscribe((discussion) => {
-    const key = currentRepo && loadedObjective(currentRepo);
-    if (discussion !== undefined && key && decisions.pending(key))
-      decisions.cancel();
-  });
+  const decisions = new CheckDecisions(pi);
   const loops = new LoopExecutor(pi, {
     decisions,
     live: (repo, key) => !ended && loadedObjective(repo) === key,
@@ -292,24 +275,27 @@ export default function orcaExtension(
    * names the models that did the work, the agents' it spawned or else the
    * session's own, streamed to the row as each agent starts. `execute` gets
    * the repository, looked up here so that no tool goes on when it was
-   * cancelled during the lookup. A call that may change something runs as the
-   * owner of the loaded objective, which it must name, or not at all.
+   * cancelled during the lookup. Every call runs as the owner of the loaded
+   * objective, which it must name, or not at all, but one that `reads` says
+   * changes nothing.
    */
-  const objTool = <P extends TSchema>(
-    tool: Omit<
-      ToolDefinition<P>,
-      "name" | "label" | "renderCall" | "renderResult" | "execute"
-    > & {
-      name: ObjectiveTool;
-      execute(
-        ...args: [...Parameters<ToolDefinition<P>["execute"]>, Repository]
-      ): ReturnType<ToolDefinition<P>["execute"]>;
-    },
-  ): ToolDefinition<P> => ({
+  const objTool = <P extends TSchema>({
+    reads = () => false,
+    ...tool
+  }: Omit<
+    ToolDefinition<P>,
+    "name" | "label" | "renderCall" | "renderResult" | "execute"
+  > & {
+    name: ObjectiveTool;
+    reads?(params: Parameters<ToolDefinition<P>["execute"]>[1]): boolean;
+    execute(
+      ...args: [...Parameters<ToolDefinition<P>["execute"]>, Repository]
+    ): ReturnType<ToolDefinition<P>["execute"]>;
+  }): ToolDefinition<P> => ({
     ...tool,
     label: TOOL_LABELS[tool.name],
     ...toolPresentation(TOOL_LABELS[tool.name]),
-    execute: async (id, params, given, update, ctx) => {
+    execute: async (id, params, signal, update, ctx) => {
       const models: string[] = [];
       workers.set(id, (model) => {
         if (models.includes(model)) return;
@@ -317,22 +303,19 @@ export default function orcaExtension(
         update?.({ content: [], details: { models: [...models] } });
       });
       try {
-        const output = await trackCall(
-          tool.name,
-          params as Record<string, unknown>,
-          given,
-          async (signal) => {
-            signal?.throwIfAborted();
-            const repo = await getRepo(ctx);
-            signal?.throwIfAborted();
-            const input = params as Record<string, unknown>;
-            const run = () =>
-              tool.execute(id, params, signal, update, ctx, repo);
-            if (!mayChange(tool.name, input)) return run();
-            const key = requireObjective(repo, String(input.objective));
-            return owner.during(repo, key, tool.name, run);
-          },
-        );
+        signal?.throwIfAborted();
+        const repo = await getRepo(ctx);
+        signal?.throwIfAborted();
+        const run = () => tool.execute(id, params, signal, update, ctx, repo);
+        const { objective } = params as { objective?: unknown };
+        const output = reads(params)
+          ? await run()
+          : await owner.during(
+              repo,
+              requireObjective(repo, String(objective)),
+              tool.name,
+              run,
+            );
         const session = sessionModel(ctx);
         return {
           ...output,
@@ -643,18 +626,14 @@ export default function orcaExtension(
       return after === undefined ? {} : { after };
     }
     const { plan, until } = asked.build;
-    let phases: string[] = [];
-    const refusal = await runChange("a build", () =>
-      owner.during(repo, key, "a build", async () => {
-        requireUI(ctx);
-        ({ phases } = await loops.start(ctx, repo, key, {
-          resume: true,
-          plan,
-          ...(until === undefined ? {} : { until }),
-        }));
-      }),
-    );
-    if (refusal !== undefined) throw new Error(`In its session, ${refusal}`);
+    const { phases } = await owner.during(repo, key, "a build", async () => {
+      requireUI(ctx);
+      return loops.start(ctx, repo, key, {
+        resume: true,
+        plan,
+        ...(until === undefined ? {} : { until }),
+      });
+    });
     return { phases, build: runningBuild(repo, key) ?? "" };
   });
   // The footer indicator wears its status table row's color.
@@ -693,7 +672,6 @@ export default function orcaExtension(
     load,
     loadContext,
     provision,
-    agent: (ctx) => deps.agent ?? stageRunner(ctx),
     plan: (ctx, repo, key) => plan(ctx, repo, key),
     loops,
     spikes,
@@ -736,7 +714,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|draft|open|close|interview|plan|loop|stop|spike|status|archive] …",
+      "Objectives: :obj [new|open|close|interview|plan|loop|stop|spike|status|archive] …",
     verbs: { names: obj.verbs },
     run: (args) => void runObj(args),
   });
@@ -836,66 +814,64 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    allowInDiscussion(
-      objTool({
-        name: "obj_ask",
-        description:
-          "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
-        parameters: Type.Object(
-          {
-            objective: objectiveKeySchema,
-            question: Type.String({ minLength: 1 }),
-            options: Type.Array(
-              Type.Object(
-                {
-                  label: Type.String({ minLength: 1 }),
-                  description: Type.Optional(Type.String()),
-                },
-                { additionalProperties: false },
-              ),
-              { minItems: 2, maxItems: 4 },
+    objTool({
+      name: "obj_ask",
+      reads: () => true,
+      description:
+        "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
+      parameters: Type.Object(
+        {
+          objective: objectiveKeySchema,
+          question: Type.String({ minLength: 1 }),
+          options: Type.Array(
+            Type.Object(
+              {
+                label: Type.String({ minLength: 1 }),
+                description: Type.Optional(Type.String()),
+              },
+              { additionalProperties: false },
             ),
-          },
-          { additionalProperties: false },
-        ),
-        execute: async (_id, params, signal, _update, ctx, repo) => {
-          requireObjective(repo, params.objective);
-          const answered = expectAnswer();
-          const answer = await askFork(
-            ctx,
-            {
-              question: params.question,
-              options: params.options,
-              objective: params.objective,
-            },
-            signal,
-          );
-          if (answer.status !== "dismissed") answered();
-          return toolResult(
-            answer,
-            answer.status === "dismissed"
-              ? "Question dismissed"
-              : `Answered · ${answer.answer.split("\n")[0]}`,
-          );
+            { minItems: 2, maxItems: 4 },
+          ),
         },
-      }),
-    ),
+        { additionalProperties: false },
+      ),
+      execute: async (_id, params, signal, _update, ctx, repo) => {
+        requireObjective(repo, params.objective);
+        const answered = expectAnswer();
+        const answer = await askFork(
+          ctx,
+          {
+            question: params.question,
+            options: params.options,
+            objective: params.objective,
+          },
+          signal,
+        );
+        if (answer.status !== "dismissed") answered();
+        return toolResult(
+          answer,
+          answer.status === "dismissed"
+            ? "Question dismissed"
+            : `Answered · ${answer.answer.split("\n")[0]}`,
+        );
+      },
+    }),
   );
   pi.registerTool(
-    allowInDiscussion(
-      objTool({
-        name: "obj_context",
-        description:
-          "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
-        parameters: Type.Object({}),
-        execute: async (_id, _params, _signal, _update, ctx, repo) => {
-          return toolResult(
-            await objectiveContext(ctx, repo),
-            "Context refreshed",
-          );
-        },
-      }),
-    ),
+    objTool({
+      name: "obj_context",
+      reads: () => true,
+      description:
+        "Reload the loaded objective (digest, state, records, research), model defaults and the default base. Does not load an objective or start planning or execution.",
+      parameters: Type.Object({}),
+      execute: async (_id, _params, _signal, _update, ctx, repo) => {
+        return toolResult(
+          await objectiveContext(ctx, repo),
+          "Context refreshed",
+        );
+      },
+    }),
   );
   pi.registerTool(
     objTool({
@@ -933,46 +909,44 @@ export default function orcaExtension(
     }),
   );
   pi.registerTool(
-    allowInDiscussion(
-      objTool({
-        name: "obj_update",
-        description:
-          "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point, and pass in `revisions` what the read of the list returned for it (`read: objective`, obj_context, or the write before). A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
-        parameters: objectiveParameters,
-        // Two writes of one reply never run side by side.
-        executionMode: "sequential",
-        execute: async (_id, params, _signal, _update, _ctx, repo) => {
-          const key = requireObjective(repo, params.objective);
-          const saved =
-            params.write &&
-            writeObjective(repo, key, params.write, params.revisions);
-          // Of the lists written only: the digest does not show the others.
-          const revisions = saved && {
-            revisions: listRevisions(saved, params.write),
-          };
-          const section = params.read ?? "digest";
-          if (section === "digest") {
-            const { state, digest } = await objectiveDigest(pi, repo, key);
-            return toolResult(
-              { objective: key, state, digest, ...revisions },
-              params.write ? "Objective saved" : digest.split("\n")[0],
-            );
-          }
-          const read = readSection(repo, key, section);
+    objTool({
+      name: "obj_update",
+      reads: ({ write }) => write === undefined,
+      description:
+        "Read the loaded objective's digest or one section (objective, decisions, phases, report, research, investigations, spikes), and write its title, outcome, requirements, non-goals, constraints or design as the discussion settles them. Each field written replaces the stored one, lists whole: keep ids, omit the id of a new requirement, constraint or design point, and pass in `revisions` what the read of the list returned for it (`read: objective`, obj_context, or the write before). A design point may name in `evidence` the spikes (S<n>) it rests on. Pass `objective`, the loaded objective's key.",
+      parameters: objectiveParameters,
+      // Two writes of one reply never run side by side.
+      executionMode: "sequential",
+      execute: async (_id, params, _signal, _update, _ctx, repo) => {
+        const key = requireObjective(repo, params.objective);
+        const saved =
+          params.write &&
+          writeObjective(repo, key, params.write, params.revisions);
+        // Of the lists written only: the digest does not show the others.
+        const revisions = saved && {
+          revisions: listRevisions(saved, params.write),
+        };
+        const section = params.read ?? "digest";
+        if (section === "digest") {
+          const { state, digest } = await objectiveDigest(pi, repo, key);
           return toolResult(
-            {
-              objective: key,
-              [section]: read,
-              ...(section === "objective"
-                ? { revisions: listRevisions(read as Objective) }
-                : revisions),
-            },
-            params.write ? "Objective saved" : `Objective · ${section}`,
+            { objective: key, state, digest, ...revisions },
+            params.write ? "Objective saved" : digest.split("\n")[0],
           );
-        },
-      }),
-      (input) => input.write === undefined,
-    ),
+        }
+        const read = readSection(repo, key, section);
+        return toolResult(
+          {
+            objective: key,
+            [section]: read,
+            ...(section === "objective"
+              ? { revisions: listRevisions(read as Objective) }
+              : revisions),
+          },
+          params.write ? "Objective saved" : `Objective · ${section}`,
+        );
+      },
+    }),
   );
   pi.registerTool(
     objTool({
@@ -1177,10 +1151,7 @@ export default function orcaExtension(
     repo: Repository,
     key: string,
   ) => {
-    if (
-      provisioningOutcome(repo, key) === undefined &&
-      discussing.get() === undefined
-    ) {
+    if (provisioningOutcome(repo, key) === undefined) {
       provision(repo, loadObjective(repo, key));
       announce(ctx, { state: "provisioning" });
     }

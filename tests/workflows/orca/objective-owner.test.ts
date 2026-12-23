@@ -17,7 +17,10 @@ import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-s
 import {
   executorLock,
   loadObjective,
+  loadPlan,
   objectiveDir,
+  saveDecision,
+  updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadedObjective,
@@ -29,6 +32,7 @@ import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
 import { fixture, scriptRunner } from "./fixture.ts";
+import { decision, draft, objective } from "./objective-fixture.ts";
 
 /**
  * One owner per objective, in a real pi session: the other session is a real
@@ -107,7 +111,8 @@ const start = async (cwd: string) => {
       wireWorktrees(api);
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
-          if (request.stage === "drafter") return { outcome: "Drafted" };
+          if (request.stage === "planner") return draft();
+          if (request.stage === "reconcile") return { findings: [] };
           await new Promise<void>((resolve) => {
             endSpike = resolve;
           });
@@ -218,11 +223,12 @@ describe("the owner of an objective", () => {
     expect([ownerPid(), ownerPid(next)]).toEqual([undefined, process.pid]);
   });
 
-  it("stays while a replaced session waits for an answer that writes", async () => {
+  it("stays while a replaced session waits for an answer", async () => {
     const session = await start(f.bare.main);
     await load(session, key);
-    session.script(fauxAssistantMessage("Let us stream it."));
-    await session.say("what now?");
+    const { outcome, requirements, constraints } = objective();
+    updateObjective(repo, key, { outcome, requirements, constraints });
+    saveDecision(repo, key, { ...decision(), id: undefined });
     let confirm: (choice: string) => void = () => {};
     session.ui.select.mockImplementationOnce(
       () =>
@@ -230,14 +236,15 @@ describe("the owner of an objective", () => {
           confirm = resolve;
         }),
     );
-    const draft = session.say("/obj draft");
+    const planned = session.say("/obj plan");
     await vi.waitFor(() => expect(session.ui.select).toHaveBeenCalled());
     await session.runtime.newSession();
     expect(loadedObjective(repo)).toBeUndefined();
     expect((await other()).said).toContain("is owned by another Pi session");
-    confirm("Save edits");
-    await draft;
-    expect(loadObjective(repo, key).outcome).toBe("Drafted");
+    confirm("Save plan");
+    await planned;
+    // A plan pass does not outlive its session, but its lease lasts until it ends.
+    expect(loadPlan(repo, key)).toBeUndefined();
     expect(ownerPid()).toBeUndefined();
     expect((await other()).said).toBe("owned");
   }, 30_000);
@@ -335,7 +342,6 @@ describe("a session that does not own it", () => {
       expect(await use(name, args), name).toContain(refusal);
     for (const line of [
       "interview",
-      "draft",
       "plan",
       "loop",
       "loop add a file",
@@ -396,7 +402,7 @@ describe("a session that does not own it", () => {
 });
 
 describe("a command that waits for the model", () => {
-  it.each(["draft", "interview", "plan", "loop"])(
+  it.each(["interview", "plan", "loop"])(
     "decides /obj %s's objective, and its owner, once it acts",
     async (verb) => {
       const owner = await other();
@@ -411,7 +417,7 @@ describe("a command that waits for the model", () => {
       });
       const turn = session.say("think");
       await vi.waitFor(() => expect(session.requests).toHaveLength(1));
-      session.ui.select.mockResolvedValue("Save edits");
+      session.ui.select.mockResolvedValue("Save plan");
       const line = session.say(`/obj ${verb}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
       // Loaded while the command waits, as an `/obj open` before it does.

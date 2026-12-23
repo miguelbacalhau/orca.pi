@@ -1725,7 +1725,7 @@ describe("LoopExecutor", () => {
     expect(asked[0]).toContain("a check fails again");
     expect(calls("repair", "P1")).toHaveLength(2);
   }, 15000);
-  it("asks the user at once, and drops a question already asked, when the conversation may no longer decide", async () => {
+  it("asks the user when the question to the conversation is cancelled, and goes on", async () => {
     const { agent, calls } = scripted({
       repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
     });
@@ -1750,7 +1750,6 @@ describe("LoopExecutor", () => {
     await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), {
       timeout: 10000,
     });
-    // Discuss mode is entered: the loop goes on.
     decisions.cancel();
     expect((await active.done).done).toEqual(["P1"]);
     expect(asked).toHaveLength(1);

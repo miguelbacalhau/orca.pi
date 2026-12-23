@@ -28,7 +28,6 @@ import {
   questionsEnded,
   runCommand,
   tell,
-  withdrawQuestions,
 } from "../../../src/core/modal/pick.ts";
 import { registerMode } from "../../../src/core/modal/registry.ts";
 
@@ -562,18 +561,6 @@ describe("a question over RPC", () => {
         await fail();
       }),
     ).rejects.toThrow("stale");
-  });
-
-  it("withdraws only the questions of the signals named", async () => {
-    const c = client();
-    const [mine, theirs] = [new AbortController(), new AbortController()];
-    const first = input(c.ctx, "Mine", undefined, { signal: mine.signal });
-    const second = input(c.ctx, "Theirs", undefined, { signal: theirs.signal });
-    withdrawQuestions(new Set([mine.signal]));
-    await expect(first).resolves.toBeUndefined();
-    expect(pickPending()).toBe(true);
-    c.answers[1]("yes");
-    await expect(second).resolves.toBe("yes");
   });
 
   it("fails as pi's request does, and leaves nothing waiting", async () => {

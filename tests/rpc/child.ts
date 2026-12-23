@@ -5,13 +5,14 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import { currentExecutionScope } from "../../src/core/execution/api.ts";
+import { runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import wireAgents from "../../src/session/agents/index.ts";
 import wireDiscuss from "../../src/session/discuss/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
 import wireWorktrees from "../../src/session/worktrees/index.ts";
+import { approveDocument } from "../../src/workflows/orca/approval.ts";
 import wireOrca from "../../src/workflows/orca/index.ts";
 import { objectiveHost } from "../../src/workflows/orca/objective-host.ts";
 import { repository } from "../../src/workflows/orca/store.ts";
@@ -29,18 +30,13 @@ const entry = fileURLToPath(import.meta.url);
  * Not a test file.
  */
 export default function child(pi: ExtensionAPI): void {
-  /** Once Orca has shut down: when a draft ends. */
+  /** Once Orca has shut down: when `/late` goes on. */
   let close = () => {};
-  let drafting = false;
+  let late = false;
   const closing = new Promise<void>((resolve) => {
     close = resolve;
   });
   const agent = (async (request: { stage: string }) => {
-    if (request.stage === "drafter") {
-      drafting = true;
-      await closing;
-      return { title: "A late title" };
-    }
     return request.stage === "planner"
       ? draft()
       : request.stage === "reconcile"
@@ -70,11 +66,11 @@ export default function child(pi: ExtensionAPI): void {
   wireOrigin(pi);
   wireOrca(pi, { agent });
   wireModal(pi);
-  // Another extension that takes its time to shut down, in which a draft ends.
+  // Another extension that takes its time to shut down, in which `/late` goes on.
   pi.on("session_shutdown", async () => {
     close();
-    // Longer than the end of the draft takes on a busy machine.
-    await new Promise((resolve) => setTimeout(resolve, drafting ? 1000 : 100));
+    // Longer than that takes on a busy machine.
+    await new Promise((resolve) => setTimeout(resolve, late ? 1000 : 100));
   });
 
   // What a hub does with its host, until it has a screen for it.
@@ -114,21 +110,19 @@ export default function child(pi: ExtensionAPI): void {
       await ctx.reload();
     },
   });
+  // Works until its session shuts down, and asks something then.
+  pi.registerCommand("late", {
+    handler: (_args, ctx) =>
+      runCommand(ctx, async (ctx) => {
+        ctx.ui.notify("Working…");
+        late = true;
+        await closing;
+        await approveDocument(pi, ctx, "Late", "Too late");
+      }),
+  });
   pi.registerCommand("boom", {
     handler: async () => {
       throw new Error("It broke");
-    },
-  });
-
-  // A tool that makes a nested call and ends without waiting for it.
-  pi.registerTool({
-    name: "detach",
-    label: "Detach",
-    description: "Call a tool and do not wait",
-    parameters: Type.Object({ tool: Type.String(), args: Type.Any() }),
-    execute: async (_id, { tool, args }, _signal, _update, ctx) => {
-      void ctx.executeTool(tool, args);
-      return { content: [{ type: "text", text: "detached" }], details: {} };
     },
   });
 

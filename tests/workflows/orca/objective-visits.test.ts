@@ -440,11 +440,11 @@ describe("an objective the user is in", () => {
       const h = start();
       h.visits.enter(f.repo, a, {
         prepare: async () => {
-          throw new Error("discuss mode adds none");
+          throw new Error("no space left");
         },
       });
       await settled();
-      expect(screen()).toContain("discuss mode adds none");
+      expect(screen()).toContain("no space left");
       expect(h.host.all()).toEqual([]);
     } finally {
       fs.renameSync(`${worktree}.gone`, worktree);

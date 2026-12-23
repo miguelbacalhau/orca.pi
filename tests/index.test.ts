@@ -43,7 +43,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires discuss, footer, header, mentions, rules, then worktrees, github, agents, origin, orca, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, mentions, rules, then worktrees, github, agents, origin, discuss, orca, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -57,6 +57,12 @@ describe("orca.pi extension root entry", () => {
       },
       registerEntryRenderer: (name: string) => {
         calls.push(["registerEntryRenderer", name]);
+      },
+      registerMarkdownTransformer: (
+        _transformer: unknown,
+        { messageTypes }: { messageTypes: string[] },
+      ) => {
+        calls.push(["registerMarkdownTransformer", messageTypes.join()]);
       },
       registerTool: (tool: { name: string }) => {
         calls.push(["registerTool", tool.name]);
@@ -76,14 +82,6 @@ describe("orca.pi extension root entry", () => {
     orcaExtension(pi);
 
     expect(calls).toEqual([
-      ["registerCommand", "discuss"],
-      ["on", "session_start"],
-      ["on", "session_before_fork"],
-      ["on", "tool_call"],
-      ["on", "user_bash"],
-      ["on", "before_agent_start"],
-      ["on", "session_compact"],
-      ["on", "session_tree"],
       ["on", "session_start"],
       ["on", "session_start"],
       ["on", "input"],
@@ -113,6 +111,10 @@ describe("orca.pi extension root entry", () => {
       ["on", "message_end"],
       ["on", "tool_execution_end"],
       ["on", "agent_settled"],
+      ["registerCommand", "discuss"],
+      ["registerMarkdownTransformer", "user"],
+      ["on", "session_start"],
+      ["on", "input"],
       ["registerMessageRenderer", "orca:context"],
       ["registerMessageRenderer", "orca:hub"],
       ["registerEntryRenderer", "orca:notice"],
@@ -213,6 +215,7 @@ describe("orca.pi extension root entry", () => {
       },
       registerMessageRenderer: () => {},
       registerEntryRenderer: () => {},
+      registerMarkdownTransformer: () => {},
       registerTool: () => {},
       registerFlag: () => {},
       on: (event: string, handler: Handler) => {
@@ -250,8 +253,8 @@ describe("orca.pi extension root entry", () => {
         switchSession,
       } as unknown as ExtensionCommandContext;
       const start = { type: "session_start", reason: "reload" };
+      await starts[3]?.[1](start, ctx);
       await starts[4]?.[1](start, ctx);
-      await starts[5]?.[1](start, ctx);
 
       const before = spawnOptions(ctx);
       expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));

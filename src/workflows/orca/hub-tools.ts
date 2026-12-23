@@ -7,7 +7,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { errorMessage } from "../../core/notice/api.ts";
-import { allowInDiscussion, trackCall } from "../../session/discuss/api.ts";
 import { userBehind } from "../../session/origin/api.ts";
 import { buildOf } from "./loop.ts";
 import { type Objective, phaseId } from "./objective.ts";
@@ -287,16 +286,10 @@ export function hubTools(
     ...toolPresentation(HUB_TOOL_LABELS[rest.name]),
     // One reply may create, message and build: in that order.
     executionMode: "sequential",
-    execute: (_id, params, given, _update, ctx) =>
-      trackCall(
-        rest.name,
-        params as Record<string, unknown>,
-        given,
-        async (signal) => {
-          signal?.throwIfAborted();
-          return execute(params, ctx, signal);
-        },
-      ),
+    execute: async (_id, params, signal, _update, ctx) => {
+      signal?.throwIfAborted();
+      return execute(params, ctx, signal);
+    },
   });
 
   const look = tool({
@@ -600,5 +593,5 @@ export function hubTools(
     },
   });
 
-  return [allowInDiscussion(look), create, send, start, stop];
+  return [look, create, send, start, stop];
 }

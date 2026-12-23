@@ -15,11 +15,6 @@ export interface Verb<Ctx> {
   /** One line: what the verb does. Shown in the usage and next to the verb in completion. */
   description: string;
   /**
-   * Whether the verb changes something, for these arguments when it depends
-   * on them. One that does is run through the spec's `guard`.
-   */
-  changes: boolean | ((rest: readonly string[]) => boolean);
-  /**
    * Runs the verb. `rest` is every word after the verb, empty when there is
    * none; `raw` is the text after the verb as it was typed, whitespace
    * and all, for a verb whose argument is prose. Throw a `UsageError` to
@@ -40,10 +35,7 @@ export interface Verb<Ctx> {
   ): AutocompleteItem[] | Promise<AutocompleteItem[]>;
 }
 
-/**
- * What bare invocation, `/name` with no verb, does. It shows or picks: it is
- * never put to `guard`, so what changes something is a verb.
- */
+/** What bare invocation, `/name` with no verb, does. */
 export interface Bare<Ctx> {
   /** One line, for the `/name` usage row. */
   description: string;
@@ -63,12 +55,6 @@ export interface CommandSpec<Ctx> {
    * `UsageError` that verb threw, the verb list beside an unknown verb.
    */
   help(text: string, ctx: Ctx, error?: string): void;
-  /**
-   * Runs a verb that changes something, given the command as it is typed
-   * (`/name verb`), or does not: a returned reason, printed as an error,
-   * says why. Without it such a verb runs as any other.
-   */
-  guard?(what: string, run: () => Promise<void>): Promise<string | undefined>;
   /**
    * What bare invocation does. Without it, bare `/name` prints the usage;
    * with it, `/name help` is the way to the usage and the bare row of the
@@ -214,16 +200,8 @@ export function defineCommand<Ctx>(
       spec.help(error, ctx, error);
       return;
     }
-    const changes =
-      typeof def.changes === "function" ? def.changes(rest) : def.changes;
-    const run = async () => {
-      await def.run(rest, ctx, args.replace(/^\s*\S+/, ""));
-    };
     try {
-      if (changes && spec.guard !== undefined) {
-        const refusal = await spec.guard(`/${name} ${first}`, run);
-        if (refusal !== undefined) spec.help(refusal, ctx, refusal);
-      } else await run();
+      await def.run(rest, ctx, args.replace(/^\s*\S+/, ""));
     } catch (error) {
       if (!(error instanceof UsageError)) throw error;
       const message = `${first}: ${error.message}`;

@@ -41,7 +41,6 @@ export {
   questionsEnded,
   runCommand,
   tell,
-  withdrawQuestions,
 } from "./pick.ts";
 export { guardQuit } from "./quit.ts";
 export {

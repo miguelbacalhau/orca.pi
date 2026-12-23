@@ -194,13 +194,6 @@ function withdrawAll(): void {
   for (const withdraw of [...(state().dialogs ?? [])]) withdraw();
 }
 
-/** Withdraws the questions asked under one of `signals`, as its abort would. */
-export function withdrawQuestions(signals: ReadonlySet<AbortSignal>): void {
-  for (const pending of [...state().queue])
-    if (pending.request.signal && signals.has(pending.request.signal))
-      pending.settle(undefined, "aborted");
-}
-
 /**
  * Ends the questions of `ctx`'s session, which is shutting down: those that
  * wait are withdrawn, and what still runs of it can ask no more. Its context

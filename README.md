@@ -26,7 +26,7 @@ changes and gets an independent review.
 /obj loop [--until P<n>]          # build pending phases one by one, one commit each
 /obj status | stop | archive      # inspect, stop, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
-/discuss [off]                    # talk ideas through with every change refused
+/discuss [off]                    # have the model only discuss, without code changes
 ```
 
 From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives.
@@ -138,27 +138,20 @@ worktree's pull request; `:pr` is the alias. Only `/pr create` opens one, drafti
 body with a subagent. Everything degrades to silence when `gh`, auth, or a GitHub `origin` is
 missing.
 
-### Discuss mode
+### Only discussing
 
-`/discuss` (`:discuss`) lets you talk ideas and problems through with nothing changing under
-you. `/discuss off` ends it. The footer says `◆ discussing` for as long as it is on.
+`/discuss` (`:discuss`) is a switch for talking ideas and problems through. While it is on, the
+model reads one more sentence under each message you send, also one sent while it works: "Discuss
+only: talk this through and make no code changes." `/discuss off` ends it, and the footer says
+`◆ discussing` until then.
 
-- The model can read and search files and, inside an objective, read its records and ask you
-  a closed question. Every other tool is refused, whichever extension or MCP server it comes
-  from, and hidden from the model. When the mode ends, the tools are as they were before.
-- `!` and `!!` lines are refused, and so is every command here that changes something:
-  `/commit`, and the verbs of `/worktree`, `/pr`, `/orca` and `/obj` that do. The ones that only
-  show, open or switch still work, and so does `/obj stop`. Another extension's own commands are
-  not covered, nor is a command still running when you `/reload`: it goes on.
-- Entering it stops a turn in progress and waits for its tool calls to end. While a command that
-  changes something is still running, such as `/obj plan` or `/pr create`, it does not turn on
-  and names the command. A loop already building goes on, and its questions come to you instead of
-  the conversation; running spikes go on too.
-- `/obj draft` keeps what came out of it: it drafts the idea of a new objective, or edits to the
-  spec of the one you are in, and writes them only once you approve what it shows.
-- It belongs to the Pi session. `/reload`, `/resume`, `/fork` and a worktree switch keep it; a new
-  session starts without it. A session that is not saved yet cannot be forked while it is on.
-  Resuming right after `/discuss off` restores the earlier tools over a `--tools +name,-name` option.
+- It asks and blocks nothing: tools, commands and `!` lines work as always, and what runs goes on.
+- The chat shows what you typed. The sentence is part of the message, so you see it where Pi gives
+  you a message back, as `alt+up` and `/fork` do.
+- A line that starts with `/` goes without it: `/obj loop`, a skill or a prompt template means what
+  it says.
+- It belongs to the Pi session, over `/reload` and `/resume` too. The hub and each objective have
+  their own.
 
 ### A git view on `g`
 
@@ -264,8 +257,8 @@ is the **objective**:
 Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
-- `/obj` creates, drafts, opens, interviews, plans, builds, inspects and archives objectives: `new`,
-  `draft`, `open`, `close`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
+- `/obj` creates, opens, interviews, plans, builds, inspects and archives objectives: `new`,
+  `open`, `close`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -303,7 +296,7 @@ Inside, the input talks to the objective and to nothing else:
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
-- The footer says what the objective's session has to say, such as discuss mode, not the hub.
+- The footer says what the objective's session has to say, such as `◆ discussing`, not the hub.
 - A question of the objective you are in comes up in the input, as in any Pi. It
   takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
@@ -342,9 +335,8 @@ publishing and archiving. The hub says what waits and how to go in. It hears of 
 (a question, the end of a build) with your next message, and never starts to talk by itself.
 
 For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
-refused in the worktree of an objective and in Orca's records; `bash` is only told to keep out. In
-discuss mode the hub's model can only read objectives. All of this is there only in a Pi with a
-terminal that can host sessions and was not started in an objective's worktree.
+refused in the worktree of an objective and in Orca's records; `bash` is only told to keep out.
+All of this is there only in a Pi with a terminal that can host sessions and was not started in an objective's worktree.
 
 ### Objective verbs
 
@@ -362,10 +354,6 @@ terminal that can host sessions and was not started in an objective's worktree.
   - A removed design point's id is never given again.
   - When you say go and no decision is open, it plans (below), or builds when an installed
     plan still has phases to build.
-- `/obj draft` writes up the conversation so far. Inside an objective it drafts edits to the
-  spec and shows each entry added, changed, removed or reordered; in the hub it drafts the idea of a new
-  objective. Nothing is written until you confirm, and edits are refused if the objective changed
-  since they were drafted. It works in [discuss mode](#discuss-mode).
 - `/obj open [<slug>]` [goes into an objective](#going-in-and-out-of-an-objective). Without a
   slug it opens a picker. One that another Pi owns is not gone into: the refusal names the owner.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective into that session
@@ -436,7 +424,7 @@ terminal that can host sessions and was not started in an objective's worktree.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
-`new`, `draft`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
+`new`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
 `stop` and `spike` are said to the objective itself: go in first, or
 [ask the hub](#managing-objectives-by-chatting-in-the-hub) to build or stop.
 
@@ -910,7 +898,7 @@ pick the change up. [`demo/README.md`](demo/README.md) lists the demo harnesses,
 Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
-  picker, menu, layout, command, policy, questions, state, theme, workflow, execution,
+  picker, menu, layout, command, questions, state, theme, workflow, execution,
   provision, and notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
