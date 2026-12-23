@@ -380,11 +380,10 @@ describe("what is typed in a room", () => {
   it("does Pi's keys in the room, and never runs a shortcut of the hub's", async () => {
     const a = fakeRoom("a");
     enterRoom(a.room);
-    h.send(ESC, ctrl("p"), ctrl("o"), ctrl("t"), ctrl("x"), `${ESC}[Z`);
+    h.send(ctrl("p"), ctrl("o"), ctrl("t"), ctrl("x"), `${ESC}[Z`);
     h.send(`${ESC}[1;3A`, ctrl("y"));
     await flush();
     expect(a.acts).toEqual([
-      "app.interrupt",
       "app.model.cycleForward",
       "app.tools.expand",
       "app.thinking.toggle",
@@ -395,13 +394,27 @@ describe("what is typed in a room", () => {
     expect(h.hub).toEqual([]);
   });
 
-  it("aborts the room's run with :abort and Esc, and puts what was queued back", async () => {
+  it("goes out with Esc from normal mode, one step at a time, and stops nothing", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("i", ..."new", ESC);
+    // The first Esc only leaves insert mode, as in the hub.
+    expect(currentRoom()).toBe(a.room);
+    h.send(ESC);
+    await flush();
+    expect(currentRoom()).toBeUndefined();
+    expect(a.room.input.draft).toBe("new");
+    expect(a.acts).toEqual([]);
+    // In the hub it has nowhere to go.
+    h.send(ESC);
+    expect(h.hub).toEqual([]);
+  });
+
+  it("aborts the room's run with :abort, and puts what was queued back", async () => {
     const a = fakeRoom("a");
     a.state.back = "queued";
     enterRoom(a.room);
     h.send("i", ..."new", ESC);
-    // The first Esc only leaves insert mode, as in the hub.
-    expect(a.acts).toEqual([]);
     h.send(":", ..."abort", ENTER);
     await flush();
     expect(a.acts).toEqual(["app.interrupt"]);

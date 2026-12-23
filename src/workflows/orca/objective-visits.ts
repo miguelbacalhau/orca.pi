@@ -646,7 +646,7 @@ export class Visits {
     text: string,
   ): Sent {
     if (visit.shell !== undefined)
-      return { refused: `Still running ${visit.shell}: esc stops it` };
+      return { refused: `Still running ${visit.shell}: :abort stops it` };
     const excludeFromContext = text.startsWith("!!");
     const command = text.slice(excludeFromContext ? 2 : 1).trim();
     if (command === "") return undefined;
@@ -842,7 +842,7 @@ export class Visits {
     const { session, objective, why } = visit;
     if (visit.shell !== undefined)
       return [
-        `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· esc stops it")}`,
+        `${theme.fg("accent", "Running")} ${visit.shell.replace(/\s+/g, " ")} ${theme.fg("dim", "· :abort stops it")}`,
       ];
     if (session && !session.over) {
       if (session.state.name === "ready")

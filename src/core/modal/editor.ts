@@ -1259,8 +1259,8 @@ class ModalEditor extends CustomEditor {
     }
     // The Esc contract is the editor's, applied before any mode handler sees
     // the keystroke: a mode may consume Esc; otherwise it pops to normal.
-    // Neither path ever aborts an agent of the hub's. In a room Esc in normal
-    // mode interrupts what runs there.
+    // Neither path ever aborts an agent: Esc only steps out, and from normal
+    // mode in a room that is out to the hub. `:abort` is what stops things.
     if (this.kb.matches(data, "app.interrupt")) {
       if (modeByName(this.modeName)?.onEscape?.(this.modeContext) === true) {
         this.tui.requestRender();
@@ -1273,8 +1273,7 @@ class ModalEditor extends CustomEditor {
         // Esc of ours may ever reach an abort handler.
         this.forwardToStockEditor(data);
       }
-      const room = currentRoom();
-      if (room && this.modeName === NORMAL) this.act(room, "app.interrupt");
+      if (this.modeName === NORMAL) leaveRoom();
       this.switchTo(NORMAL);
       return;
     }

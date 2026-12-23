@@ -283,8 +283,8 @@ The Pi you start is the hub: a conversation of its own, tied to no objective. Ea
 its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
 place of the chat. The first row says which objective it is, what it does (needs you, building, working, waits for a prompt),
-and the way out: **`ctrl+r`** in any mode, or **`:hub`**. Going out stops nothing and answers
-nothing. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
+and the way out: **`esc`** in normal mode, **`ctrl+r`** in any, or **`:hub`**. Going out stops nothing
+and answers nothing; only `:abort` interrupts. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
 
 Inside, the input talks to the objective and to nothing else:
 
@@ -292,7 +292,7 @@ Inside, the input talks to the objective and to nothing else:
 |---|---|
 | a prompt | the objective; while it runs, it steers it |
 | `alt+enter`, `alt+up` | the objective: a follow-up, and what is queued back into the input |
-| `esc` in normal mode, or `:abort` | the objective: interrupts it, and puts what was queued back into the input |
+| `:abort` | the objective: interrupts it, and puts what was queued back into the input |
 | `/obj …`, `/commit`, `/pr`, skills, prompt templates | the objective |
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `!command`, `!!command` | a shell in the objective's worktree |
