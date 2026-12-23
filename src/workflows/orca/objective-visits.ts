@@ -782,7 +782,8 @@ export class Visits {
     height: number,
     theme: Theme,
   ): string[] {
-    const head = [this.title(visit, width, theme), ""];
+    // A blank row keeps the title off the terminal's edge.
+    const head = ["", this.title(visit, width, theme), ""];
     const below = this.below(visit, theme).flatMap((line) =>
       wrapTextWithAnsi(line, Math.max(1, width - 2)).map((row) => ` ${row}`),
     );
