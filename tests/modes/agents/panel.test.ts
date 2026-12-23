@@ -1,12 +1,16 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import type { LiveAgent } from "../../../src/core/subagents/api.ts";
+import { scratchName } from "../../../src/core/worktree/api.ts";
 import {
   agentLabel,
   box,
   PANE_MIN_HEIGHT,
   PANE_MIN_WIDTH,
   paneTitle,
+  ROSTER_WIDTH,
+  type RosterMark,
   renderRoster,
   rosterOrder,
   split,
@@ -18,8 +22,17 @@ import { liveAgent } from "../../session/agents/fixture.ts";
 const theme = {
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
+  bold: (text: string) => text,
   inverse: (text: string) => text,
   style: (text: string) => text,
+} as unknown as Theme;
+
+/** Shows what is drawn in which ink: `<error:…>`. */
+const inked = {
+  fg: (color: string, text: string) => `<${color}:${text}>`,
+  bg: (color: string, text: string) => `<${color}:${text}>`,
+  bold: (text: string) => `<bold:${text}>`,
+  style: (text: string) => `<accent:${text}>`,
 } as unknown as Theme;
 
 describe("tiling", () => {
@@ -72,6 +85,16 @@ describe("labels and titles", () => {
     );
   });
 
+  it("has no label for an agent in a temporary checkout", () => {
+    const agent = liveAgent("a", {
+      cwd: `/r/${scratchName("research-snapshot-1b2c")}`,
+      endedAt: 9_000,
+      status: "completed",
+    });
+    expect(agentLabel(agent)).toBeUndefined();
+    expect(paneTitle(agent, 0, true)[1]).toBe("scripted · 9s · ↑1.0k ↓500");
+  });
+
   it("gathers a run's agents where its first one started", () => {
     const run = { runId: "r1", phase: "p" };
     const order = rosterOrder([
@@ -89,32 +112,34 @@ describe("labels and titles", () => {
       workflow: { runId: "r", phase: "implement" },
       startedAt: 0,
     });
-    expect(paneTitle(agent, 252_000, true)).toMatch(
+    const title = (...args: Parameters<typeof paneTitle>) =>
+      paneTitle(...args).join(" · ");
+    expect(title(agent, 252_000, true)).toMatch(
       /^. implement · W3 · scripted · 4m12s · ↑1\.0k ↓500$/,
     );
     const done = { ...agent, status: "completed" as const, endedAt: 9_000 };
-    expect(paneTitle(done, 252_000, false)).toBe(
-      "✓ implement · W3 · scripted · 9s · ↑1.0k ↓500 · scrolled",
+    expect(title(done, 252_000, false)).toBe(
+      "✓ implement · scrolled · W3 · scripted · 9s · ↑1.0k ↓500",
     );
     // Nothing reported yet is not zero tokens; a reported zero is.
     const nothing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     const quiet = { ...done.transcript, usage: nothing };
     expect(
-      paneTitle(
+      title(
         { ...done, transcript: { ...quiet, usageReported: false } },
         0,
         true,
       ),
     ).toBe("✓ implement · W3 · scripted · 9s");
     expect(
-      paneTitle(
+      title(
         { ...done, transcript: { ...quiet, usageReported: true } },
         0,
         true,
       ),
     ).toBe("✓ implement · W3 · scripted · 9s · ↑0 ↓0");
-    expect(paneTitle({ ...agent, status: "aborted" }, 0, true)).toMatch(/^■/);
-    expect(paneTitle({ ...agent, status: "failed" }, 0, true)).toMatch(/^✕/);
+    expect(title({ ...agent, status: "aborted" }, 0, true)).toMatch(/^■/);
+    expect(title({ ...agent, status: "failed" }, 0, true)).toMatch(/^✕/);
   });
 
   it("formats times compactly", () => {
@@ -133,10 +158,123 @@ describe("labels and titles", () => {
     );
     expect(lines).toHaveLength(5);
     for (const line of lines) expect(visibleWidth(line)).toBe(30);
+    for (const width of [2, 3, 5, 14, 15, 16, 17, 30, 60])
+      for (const line of box(
+        "✓ name",
+        ["x"],
+        width,
+        3,
+        theme,
+        false,
+        "W3 · 9s",
+      ))
+        expect(visibleWidth(line)).toBe(width);
+    // Cut once, though a wide character leaves a column free.
+    const [top = ""] = box("✓ 計画を見直す人", [], 16, 2, theme, false, "9s");
+    expect(visibleWidth(top)).toBe(16);
+    expect(top.match(/…/g)).toHaveLength(1);
+  });
+
+  it("draws a pane's name bold, in the accent with focus, and the rest muted", () => {
+    const top = (focused: boolean) =>
+      box("✓ plan", [], 60, 2, inked, focused, "scrolled · W3")[0];
+    expect(top(false)).toContain(
+      "<text:<bold: ✓ plan>><muted: · scrolled · W3 >",
+    );
+    expect(top(true)).toContain(
+      "<accent:<bold: ✓ plan>><muted: · scrolled · W3 >",
+    );
   });
 });
 
 describe("the roster", () => {
+  /** The one row of a roster as wide as the mode's, without its borders. */
+  const row = (
+    name: string,
+    cwd: string,
+    options: {
+      status?: LiveAgent["status"];
+      mark?: RosterMark;
+      cursor?: boolean;
+      theme?: Theme;
+    } = {},
+  ) => {
+    const agent = liveAgent("a", {
+      name,
+      cwd,
+      status: options.status ?? "running",
+      workflow: { runId: "r", phase: "p" },
+    });
+    return (
+      renderRoster(
+        [{ agent, mark: options.mark ?? "shown" }],
+        options.cursor ? "a" : undefined,
+        true,
+        ROSTER_WIDTH,
+        3,
+        options.theme ?? theme,
+      )[1] ?? ""
+    );
+  };
+
+  it("gives the name its columns first, and the label what is left", () => {
+    for (const name of [
+      "orca-research",
+      "orca-planner",
+      "orca-plan-review",
+      "orca-implement",
+      "orca-code-review",
+      "orca-verify",
+      "orca-doctor",
+    ]) {
+      const only = `│ ● ${name.padEnd(19)}│`;
+      expect(row(name, "/r/orca..research-snapshot-1b2c")).toBe(only);
+      // Of a long directory, too little would be left to tell it by.
+      expect(row(name, "/r/orca-add-rate-limiting")).toBe(only);
+      expect(row(name, "/r/orca-add-rate-limiting-W3")).toBe(
+        `│ ● ${name.padEnd(17)}W3│`,
+      );
+    }
+    expect(row("scout", "/r/orca-add-rate-limiting")).toBe(
+      "│ ● scout orca-add-rat…│",
+    );
+    expect(row("scout", "/r/main")).toBe("│ ● scout          main│");
+    expect(row("a-name-beyond-every-column", "/r/x-W3")).toBe(
+      "│ ● a-name-beyond-ever…│",
+    );
+    for (const name of ["計画を見直す人", "計画を見直す人と書く人"])
+      expect(visibleWidth(row(name, "/r/orca-x-W3"))).toBe(ROSTER_WIDTH);
+  });
+
+  it("keeps a row's colors to its end, on the cursor and with a cut name too", () => {
+    const codes: Record<string, number> = { error: 31, dim: 32, muted: 33 };
+    const colored = {
+      ...theme,
+      fg: (color: string, text: string) =>
+        `\x1b[${codes[color] ?? 34}m${text}\x1b[39m`,
+      bg: (_color: string, text: string) => `\x1b[44m${text}\x1b[49m`,
+    } as unknown as Theme;
+    const name = "a-name-beyond-every-column";
+    const cut = "a-name-beyond-ever…";
+    const drawn = (options: Parameters<typeof row>[2]) =>
+      row(name, "/r/x", { ...options, theme: colored });
+    for (const cursor of [false, true]) {
+      const [on, off] = cursor ? ["\x1b[44m", "\x1b[49m"] : ["", ""];
+      // No reset within: a cut name's `…` would bring one.
+      expect(drawn({ status: "failed", cursor })).toContain(
+        `${on} \x1b[31m✕ ${cut}\x1b[39m\x1b[33m\x1b[39m${off}`,
+      );
+      expect(drawn({ mark: "hidden", cursor })).toContain(
+        `${on} \x1b[32m○ ${cut}\x1b[39m\x1b[32m\x1b[39m${off}`,
+      );
+    }
+    // The label is muted, and as dim as its name when the agent is hidden.
+    const short = (mark: RosterMark) =>
+      row("plan", "/r/orca-x-W3", { mark, theme: colored });
+    expect(short("shown")).toContain("\x1b[33mW3\x1b[39m");
+    expect(short("hidden")).toContain("\x1b[32mW3\x1b[39m");
+  });
+
   it("keeps the cursor's agent on screen in a long roster", () => {
     const rows = Array.from({ length: 15 }, (_, i) => ({
       agent: liveAgent(`agent-${i}`),

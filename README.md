@@ -174,7 +174,8 @@ the pull request.
 
 The screen fills with the live transcripts of every subagent this session is running, Orca's
 stage agents included. They sit side by side and are drawn like the chat: markdown replies,
-tool calls with their results, and tokens as they stream. A roster on the left lists them.
+tool calls with their results, and tokens as they stream. A roster on the left lists them by
+name, with the work item or the directory each runs in beside it where there is room.
 
 | Key | Action |
 |---|---|

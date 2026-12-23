@@ -375,13 +375,15 @@ export function createAgentsMode(
           const pane = openPane(agent);
           pane.height = Math.max(1, paneHeight - 2);
           const lines = pane.view.render(paneWidth - 2, paneHeight - 2, theme);
+          const [name, detail] = paneTitle(agent, now, pane.view.following);
           return box(
-            paneTitle(agent, now, pane.view.following),
+            name,
             lines,
             paneWidth,
             paneHeight,
             theme,
             agent.id === focus && region === "panes",
+            detail,
           );
         });
         body.push(...beside(blocks, paneHeight));
