@@ -7,7 +7,7 @@ import {
   type Ownership,
   OwnershipUnavailable,
 } from "../../core/execution/api.ts";
-import { executorLock, objectiveDir } from "./objective-store.ts";
+import { executorLock, objectiveDir, planningLock } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
 /**
@@ -93,6 +93,17 @@ export function executorRefusal(
 ): string {
   return (
     recovering(executorLock(repo, key), "the objective's build") ?? running
+  );
+}
+
+/** The same for the planning lock. */
+export function passRefusal(
+  repo: Repository,
+  key: string,
+  running: string,
+): string {
+  return (
+    recovering(planningLock(repo, key), "the objective's planning") ?? running
   );
 }
 

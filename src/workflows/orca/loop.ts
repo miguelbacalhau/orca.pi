@@ -78,7 +78,7 @@ import {
   VERIFY_RULED,
   verdict,
 } from "./objective.ts";
-import { executorRefusal } from "./objective-owner.ts";
+import { executorRefusal, passRefusal } from "./objective-owner.ts";
 import { type Base, currentBase, readAtTip } from "./objective-session.ts";
 import {
   objectiveBrief,
@@ -2762,7 +2762,11 @@ export class LoopExecutor {
       // the other, whatever began them.
       if (lockPresent(planningLock(repo, key)))
         throw new Error(
-          "The objective is being planned. Start its build once its plan is decided on.",
+          passRefusal(
+            repo,
+            key,
+            "The objective is being planned. Start its build once its plan is decided on.",
+          ),
         );
       ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
       if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
