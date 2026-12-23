@@ -106,6 +106,91 @@ describe("the view of a conversation", () => {
     expect(drawn).not.toContain("and more");
   });
 
+  it("draws calls in a row that join as one, until something comes between", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    let n = 0;
+    const call = (text: string, said = "", isError = false) => {
+      const id = `c${++n}`;
+      s.reply(said, [id, "own", {}]);
+      const content = [{ type: "text", text }];
+      const result = { toolCallId: id, toolName: "own", isError, content };
+      s.message({ role: "toolResult", ...result });
+    };
+    const view = viewOf(c, {
+      renderers: collectRenderers(() => {}, {
+        own: {
+          renderCall: () => new Text("CALL", 0, 0),
+          renderResult: ({ content }) =>
+            new Text(
+              content.map((b) => (b.type === "text" ? b.text : "")).join("\n"),
+              0,
+              0,
+            ),
+          join: (results) =>
+            results.some(({ content }) => content[0]?.text === "alone")
+              ? undefined
+              : {
+                  content: results.flatMap(({ content }) => content),
+                  isError: false,
+                },
+        },
+      }),
+    });
+    const rows = () =>
+      text(view)
+        .split("\n")
+        .map((row) => row.trim())
+        .filter((row) => row && row !== "scripted");
+    call("one");
+    expect(rows()).toEqual(["CALL", "one"]);
+    call("two");
+    call("three");
+    expect(rows()).toEqual(["CALL", "one", "two", "three"]);
+    call("bad", "", true);
+    call("four");
+    call("five", "Said between");
+    call("six");
+    call("alone");
+    const all = [
+      ...["CALL", "one", "two", "three", "CALL", "bad", "CALL", "four"],
+      ...["Said between", "CALL", "five", "six", "CALL", "alone"],
+    ];
+    expect(rows()).toEqual(all);
+    // Read later, it is the same.
+    await c.refresh();
+    expect(rows()).toEqual(all);
+  });
+
+  it("keeps a reader in place when the call at the top joins the one before", async () => {
+    const s = new FakeSession();
+    const c = follow(s);
+    await c.attach(s);
+    const view = viewOf(c, {
+      renderers: collectRenderers(() => {}, {
+        own: {
+          renderCall: () => new Text("CALL", 0, 0),
+          join: ([first]) => first,
+        },
+      }),
+    });
+    s.reply("", ["c1", "own", {}]);
+    s.result("c1", "own", "one");
+    s.reply("", ["c2", "own", {}]);
+    s.emit("message_start", { message: { role: "assistant", content: [] } });
+    s.delta("text_start", 0);
+    s.delta("text_delta", 0, { delta: "a\n\n".repeat(50) });
+    view.render(60, 12, theme);
+    view.toStart();
+    view.render(60, 12, theme);
+    view.scrollBy(6);
+    view.render(60, 12, theme);
+    s.result("c2", "own", "two");
+    view.render(60, 12, theme);
+    expect(view.following).toBe(false);
+  });
+
   it("draws one of everything", async () => {
     const { c } = await everything();
     const out = text(viewOf(c, { renderers }), 80, 200);

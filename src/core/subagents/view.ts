@@ -97,7 +97,13 @@ type ToolDefinition = ConstructorParameters<typeof ToolExecutionComponent>[4];
 export type ToolRenderers = Pick<
   NonNullable<ToolDefinition>,
   "renderShell" | "renderCall" | "renderResult"
->;
+> & {
+  /**
+   * The results of calls that came one after the other, as the one result
+   * their single row shows; undefined keeps a row for each.
+   */
+  join?(results: readonly ToolResult[]): ToolResult | undefined;
+};
 
 /**
  * Pi's built-in tools, whose renderers a tool component no longer looks up
@@ -115,6 +121,17 @@ function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
     ls: createLsToolDefinition(cwd),
   };
 }
+
+/** Whether an entry is a reply that only calls tools, which draws nothing. */
+const silent = (entry: Entry): boolean =>
+  entry.kind === "assistant" &&
+  !entry.streaming &&
+  entry.message.stopReason === "toolUse" &&
+  entry.message.content.every(
+    (block) =>
+      block.type === "toolCall" ||
+      !(block.type === "text" ? block.text : block.thinking).trim(),
+  );
 
 /** The least text a streaming reply is drawn from, however small the pane. */
 const STREAMING_MIN_CHARS = 2048;
@@ -608,7 +625,59 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     }
   }
 
-  const entries = (): readonly Entry[] => agent.transcript.entries;
+  /** Calls drawn as one, by the id of the first: `of` says which, as they were. */
+  let runs = new Map<number, { of: string; entry: ToolEntry }>();
+  /** The entry that draws another's result, by the other's id. */
+  let drawnBy = new Map<number, number>();
+
+  /** The source's entries, with calls in a row that join (`ToolRenderers.join`) as one. */
+  function entries(): readonly Entry[] {
+    const out: Entry[] = [];
+    const nextRuns: typeof runs = new Map();
+    const nextDrawnBy: typeof drawnBy = new Map();
+    let run: { at: number; calls: ToolEntry[] } | undefined;
+    for (const entry of agent.transcript.entries) {
+      if (entry.kind !== "tool") {
+        if (!silent(entry)) run = undefined;
+        out.push(entry);
+        continue;
+      }
+      const join = options.tool?.(entry.name)?.join;
+      const settled =
+        entry.result !== undefined &&
+        !entry.partial &&
+        !entry.result.isError &&
+        entry.interrupted === undefined;
+      if (!join || !settled) {
+        run = undefined;
+        out.push(entry);
+        continue;
+      }
+      const [first] = run?.calls ?? [];
+      if (run && first?.name === entry.name) {
+        const calls = [...run.calls, entry];
+        const of = calls.map(({ id, rev }) => `${id}:${rev}`).join();
+        const known = runs.get(first.id);
+        const result =
+          known?.of === of
+            ? known.entry.result
+            : join(calls.flatMap(({ result }) => result ?? []));
+        if (result) {
+          const joined = known?.of === of ? known.entry : { ...first, result };
+          out[run.at] = joined;
+          nextRuns.set(first.id, { of, entry: joined });
+          nextDrawnBy.set(entry.id, first.id);
+          run.calls = calls;
+          continue;
+        }
+      }
+      run = { at: out.length, calls: [entry] };
+      out.push(entry);
+    }
+    runs = nextRuns;
+    drawnBy = nextDrawnBy;
+    return out;
+  }
 
   /** The anchor of the top row while following, for a viewport `height` tall. */
   function followAnchor(width: number, height: number): Anchor | undefined {
@@ -654,6 +723,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     sweep(list);
 
     if (anchor !== undefined) {
+      // Its call has since joined the one before it.
+      anchor.entryId = drawnBy.get(anchor.entryId) ?? anchor.entryId;
       const start = list.findIndex((entry) => entry.id === anchor?.entryId);
       if (start < 0) anchor = undefined;
       else {

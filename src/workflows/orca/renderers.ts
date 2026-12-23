@@ -9,6 +9,7 @@ import { registerMentionsRenderer } from "../../core/mentions/api.ts";
 import { markNotes } from "../../core/modal/api.ts";
 import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
 import { registerRulesRenderer } from "../../core/rules/api.ts";
+import type { ToolRenderers } from "../../core/subagents/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import { GITHUB_NOTICE } from "../../session/github/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
@@ -119,6 +120,29 @@ export function toolPresentation(
   };
 }
 
+/** Tools the discussion often calls several times in a row: such calls share one row. */
+const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>([
+  "obj_update",
+  "obj_decide",
+]);
+
+/** The results of calls in a row as one, a line each, when the same models made them. */
+const joinResults: NonNullable<ToolRenderers["join"]> = (results) => {
+  const all = results.map(({ details }) => details as ToolDetails | undefined);
+  const [first] = all;
+  const models = first?.models ?? [];
+  if (
+    all.some(
+      (details) =>
+        details?.summary === undefined ||
+        (details.models ?? []).join() !== models.join(),
+    )
+  )
+    return undefined;
+  const summary = all.map((details) => details?.summary).join("\n");
+  return { content: [], details: { summary, models }, isError: false };
+};
+
 /** Registers how Orca's own messages and entries draw. */
 export function registerRenderers(pi: RendererRegistry): void {
   // Padded as pi pads its own messages; expanded, it says what was asked.
@@ -169,7 +193,10 @@ export function objectiveRenderers(): ConversationRenderers {
     Object.fromEntries(
       Object.entries(TOOL_LABELS).map(([name, label]) => [
         name,
-        toolPresentation(label),
+        {
+          ...toolPresentation(label),
+          ...(JOINED.has(name) ? { join: joinResults } : {}),
+        },
       ]),
     ),
   );
