@@ -124,6 +124,7 @@ export function toolPresentation(
 const JOINED: ReadonlySet<string> = new Set<ObjectiveTool>([
   "obj_update",
   "obj_decide",
+  "obj_investigate",
 ]);
 
 /** The results of calls in a row as one, a line each, when the same models made them. */

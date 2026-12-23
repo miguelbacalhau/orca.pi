@@ -73,6 +73,7 @@ import {
   interviewBrief,
   interviewMessage,
 } from "./objective-interview.ts";
+import { InvestigationRunner } from "./objective-investigations.ts";
 import { hostingRefused, liesIn } from "./objective-launch.ts";
 import {
   ObjectiveOwner,
@@ -90,11 +91,7 @@ import {
   planningSummary,
   planObjective,
 } from "./objective-planning.ts";
-import {
-  investigateObjective,
-  researchObjective,
-  type SnapshotAgent,
-} from "./objective-research.ts";
+import { researchObjective, type SnapshotAgent } from "./objective-research.ts";
 import {
   holdCheckout,
   objectiveAtPath,
@@ -143,7 +140,11 @@ import {
   selectObjective,
 } from "./selection.ts";
 import { stageRunner } from "./stage-runner.ts";
-import { indicatorColor, PLANNING_INDICATOR } from "./status.ts";
+import {
+  indicatorColor,
+  investigatingIndicator,
+  PLANNING_INDICATOR,
+} from "./status.ts";
 import { NotBareLayout, type Repository, repository } from "./store.ts";
 
 /** What the model is told when it starts a build nobody asked for. */
@@ -246,6 +247,48 @@ export default function orcaExtension(
         "error",
       ),
   });
+  const investigations = new InvestigationRunner(
+    (ctx, repo, key, request, end) => {
+      indicateInvestigations(ctx, key);
+      if (ended || loadedObjective(repo) !== key) return;
+      const what = request.kind === "audit" ? "Audit" : "Investigation";
+      const asked = JSON.stringify(request.question);
+      const [summary, content] =
+        "record" in end
+          ? [
+              `${what} ${end.record.number} ${end.record.status}`,
+              `${what} ${end.record.number} of ${asked} is over and saved with the objective. Tell the user what it means for the discussion, as far as they do not know it yet:\n\n${JSON.stringify(end.record, null, 2)}`,
+            ]
+          : "stopped" in end
+            ? [
+                `${what} stopped`,
+                `The user stopped the ${what.toLowerCase()} of ${asked}. It found nothing; do not start it again unless they ask.`,
+              ]
+            : [
+                `${what} failed`,
+                `The ${what.toLowerCase()} of ${asked} is over, and could not be recorded: ${errorMessage(end.error)}. Tell the user.`,
+              ];
+      // Without the instructions, which the conversation has: several may end at once.
+      pi.sendMessage(
+        {
+          customType: "orca:context",
+          content,
+          display: true,
+          details: { summary, request: request.question },
+        },
+        { triggerTurn: !("stopped" in end), deliverAs: "followUp" },
+      );
+    },
+  );
+  /** Says in the footer how many investigations run on objective `key`. */
+  const indicateInvestigations = (ctx: ExtensionContext, key: string) => {
+    if (ended) return;
+    const { length } = investigations.of(key);
+    ctx.ui.setStatus(
+      "investigations",
+      length ? investigatingIndicator(length) : undefined,
+    );
+  };
   const owner = new ObjectiveOwner(
     (key) =>
       !ended &&
@@ -256,6 +299,7 @@ export default function orcaExtension(
       ...[...spikes.active.values()]
         .filter((s) => s.key === key)
         .map((s) => `spike ${s.spike.id}`),
+      ...investigations.of(key).map(() => "an investigation"),
     ],
     () => {
       const ctx = currentCtx;
@@ -399,6 +443,9 @@ export default function orcaExtension(
           proposal: records.proposal ?? null,
           research: loadResearch(repo, key) ?? null,
           investigations: loadInvestigations(repo, key).length,
+          // What runs beside the conversation, and reports to it by itself.
+          investigating: investigations.of(key).map((one) => one.question),
+          planning: passes.has(key),
           // Each spike's verdict and answer; `read: spikes` has the rest.
           spikes: records.spikes.map(spikeSummary),
         },
@@ -854,6 +901,7 @@ export default function orcaExtension(
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
   setStatusColor("objectives", indicatorColor);
+  setStatusColor("investigations", indicatorColor);
   const orca = createOrcaCommand({
     pi,
     getRepo,
@@ -889,6 +937,7 @@ export default function orcaExtension(
     provision,
     goOn,
     planning: (key) => passes.get(key),
+    investigations,
     loops,
     spikes,
     hosted: () => hostedObjective(pi),
@@ -942,7 +991,7 @@ export default function orcaExtension(
     objTool({
       name: "obj_investigate",
       description:
-        "Run a read-only research agent for codebase questions or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Findings are saved with the objective.",
+        "Run a read-only research agent for codebase questions or an independent audit agent for the loaded objective (pass `objective`, its key), in an isolated snapshot of the objective branch's tip. Returns at launch; a message brings the findings when it ends, and they are saved with the objective.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -954,14 +1003,23 @@ export default function orcaExtension(
       execute: async (id, params, signal, _update, ctx, repo) => {
         const { objective, kind, question } = params;
         const key = requireObjective(repo, objective);
-        const investigation = await investigateObjective(
-          snapshotAgent(ctx, repo, signal, id),
-          key,
-          { kind, question },
-        );
+        const row = kind === "audit" ? "plan-review" : "research";
+        const model =
+          resolveModels(ctx, repo).models[row].model ?? sessionModel(ctx);
+        signal?.throwIfAborted();
+        await investigations.start(snapshotAgent(ctx, repo, undefined), key, {
+          kind,
+          question,
+        });
+        indicateInvestigations(ctx, key);
+        if (model !== undefined) workers.get(id)?.(canonicalModel(model));
         return toolResult(
-          investigation,
-          `${kind === "audit" ? "Audit" : "Research"} ${investigation.status} · findings saved with the objective`,
+          {
+            objective: key,
+            status: "started",
+            next: "A message brings the findings when it ends. Until then say nothing that rests on them, and do not ask for it again",
+          },
+          `${kind === "audit" ? "Audit" : "Investigation"} started · ${question}`,
         );
       },
     }),
@@ -1309,7 +1367,7 @@ export default function orcaExtension(
       name: "obj_stop",
       executionMode: "sequential",
       description:
-        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked. While the objective is planned it stops the planning, at once and only when the user asks for it.",
+        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked. Without a build it stops the planning or, without one, the investigations that run: at once, and only when the user asks for it.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1346,6 +1404,21 @@ export default function orcaExtension(
               what: "the planning; nothing was installed",
             },
             "Planning stopped",
+          );
+        }
+        if (!loop && investigations.of(key).length) {
+          if (!userBehind())
+            throw new Error(
+              "Not stopped: only the user stops an investigation, and this turn did not come from them.",
+            );
+          const count = investigations.stop(key);
+          return toolResult(
+            {
+              objective: key,
+              status: "stopped",
+              what: `${count} investigation${count === 1 ? "" : "s"}`,
+            },
+            `Stopped ${count} investigation${count === 1 ? "" : "s"}`,
           );
         }
         if (!loop) {
@@ -1552,9 +1625,11 @@ export default function orcaExtension(
     try {
       // First, so each records why it ended before its scope is cancelled.
       const spiked = spikes.stopAll("Its session ended before it did");
+      const investigated = investigations.stopAll();
       for (const scope of researchScopes) scope.cancel();
       await loops.stopAll();
       await spiked;
+      await investigated;
       await Promise.all([...researchScopes].map((scope) => scope.drain()));
     } finally {
       // What has not drained, or waits for an answer, keeps its lease.

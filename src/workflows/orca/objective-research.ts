@@ -283,6 +283,8 @@ export async function investigateObjective(
   run: SnapshotAgent,
   key: string,
   request: InvestigationRequest,
+  /** Hears that nothing refuses it: whatever fails from here on is recorded. */
+  begun?: () => void,
 ): Promise<ObjectiveInvestigation> {
   run.signal?.throwIfAborted();
   if (!request.question.trim())
@@ -303,6 +305,7 @@ export async function investigateObjective(
         ? { proposed: proposed, ...loadProposal(repo, key, proposed).plan }
         : (plan ?? null),
   };
+  begun?.();
   try {
     const findings = validate(
       investigationSchema,

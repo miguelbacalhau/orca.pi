@@ -25,7 +25,8 @@ each, hunt:
 Read the code where a question depends on it, in the objective's own checkout: the
 data's `worktree`, on `branch`. The session may stand in another worktree, whose
 code is not what the objective builds on; when it does, read under that path, or
-ask `obj_investigate` a research question, which reads the branch's tip. A question
+ask `obj_investigate` a research question, which reads the branch's tip and answers in a
+later message: go on with the points that do not depend on it. A question
 the code answers is not a question: write what the code says into the point and ask only what is the user's to
 choose. A section that holds up gets one line saying so, never an invented question.
 Open decisions (`open`) are questions already raised: settle them where the walk

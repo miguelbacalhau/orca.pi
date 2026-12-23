@@ -171,6 +171,10 @@ export function executorIndicator(
 /** The footer's indicator while an objective is planned in this session. */
 export const PLANNING_INDICATOR = `${statusRow("running").symbol} orca planning`;
 
+/** The same for the investigations that run. */
+export const investigatingIndicator = (count: number): string =>
+  `${statusRow("running").symbol} ${count} investigation${count === 1 ? "" : "s"}`;
+
 /** What is known of an objective beside its records, for `standingOf`. */
 export interface StandingFacts {
   /** The session this Pi hosts for it, the last one launched. */

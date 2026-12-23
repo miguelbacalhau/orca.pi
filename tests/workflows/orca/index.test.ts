@@ -637,6 +637,7 @@ describe("Orca commands and conversation tools", () => {
         kind: "research",
         question: "Where?",
       });
+      await vi.waitFor(() => expect(agent).toHaveBeenCalledTimes(2));
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("model");
       expect(agent.mock.calls[1][0].options).not.toHaveProperty("thinking");
     } finally {
@@ -1323,18 +1324,25 @@ describe("Orca objectives", () => {
         }),
       );
       expect(decided.decision.id).toBe("D1");
-      const investigated = data(
-        await h.call("obj_investigate", {
-          objective: key,
-          kind: "research",
-          question: "Where do retries live?",
-        }),
-      );
-      expect(investigated).toMatchObject({
-        number: 1,
-        status: "completed",
-        findings,
+      const started = await h.call("obj_investigate", {
+        objective: key,
+        kind: "research",
+        question: "Where do retries live?",
       });
+      expect(data(started).status).toBe("started");
+      await vi.waitFor(() =>
+        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
+          "Investigation 1 completed",
+        ),
+      );
+      const [{ content }] = h.sendMessage.mock.calls.at(-1) ?? [];
+      expect(JSON.parse(content.slice(content.indexOf("\n\n{")))).toMatchObject(
+        {
+          number: 1,
+          status: "completed",
+          findings,
+        },
+      );
 
       await h.obj("status");
       const status = String(
@@ -1513,6 +1521,104 @@ describe("Orca objectives", () => {
       await expect(
         h.call("obj_plan", { objective: "20261106-120000-other" }),
       ).rejects.toThrow("not the one loaded");
+    } finally {
+      await h.stop();
+    }
+  });
+  it("investigates beside the conversation, several at once, and brings each one's findings alone", async () => {
+    const answers: (() => void)[] = [];
+    const h = await harness((async (request: { stage: string }) => {
+      if (!["research", "plan-review"].includes(request.stage))
+        return discussion(request as never);
+      if (!asking) return discussion(request as never);
+      await new Promise<void>((resolve) => answers.push(resolve));
+      return findings;
+    }) as never);
+    let asking = false;
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
+    try {
+      await h.begin("Two files");
+      const key = loadedObjective(h.repo) as string;
+      asking = true;
+      const ask = async (question: string, kind = "research") => {
+        const n = answers.length;
+        const said = await h.call("obj_investigate", {
+          objective: key,
+          kind,
+          question,
+        });
+        await vi.waitFor(() => expect(answers).toHaveLength(n + 1));
+        return data(said).status;
+      };
+      const status = () =>
+        vi
+          .mocked(h.ctx.ui.setStatus)
+          .mock.calls.filter(([name]) => name === "investigations")
+          .at(-1)?.[1];
+      const last = () => h.sendMessage.mock.calls.at(-1) ?? [];
+      const snapshots = () =>
+        fs.readdirSync(h.repo.root).filter((n) => n.includes("-snapshot-"));
+      await expect(
+        h.call("obj_investigate", {
+          objective: key,
+          kind: "research",
+          question: " ",
+        }),
+      ).rejects.toThrow("question is required");
+
+      expect(await ask("Where?")).toBe("started");
+      expect(await ask("Is it sound?", "audit")).toBe("started");
+      expect(status()).toContain("2 investigations");
+      const context = data(await h.call("obj_context", {}));
+      expect(context.objective.investigating).toEqual([
+        "Where?",
+        "Is it sound?",
+      ]);
+      h.sendMessage.mockClear();
+      answers[1]();
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(1));
+      expect(last()[0].details).toEqual({
+        summary: "Audit 1 completed",
+        request: "Is it sound?",
+      });
+      expect(last()[0].content).toContain(findings.explanation);
+      // The conversation has the instructions already.
+      expect(last()[0].content).not.toContain("# Orca conversation");
+      expect(last()[1].triggerTurn).toBe(true);
+      expect(status()).toContain("1 investigation");
+
+      // Stopped by the user alone, and nothing of it is kept.
+      const stop = () => h.call("obj_stop", { objective: key });
+      await expect(stop()).rejects.toThrow("only the user stops");
+      behind.mockReturnValue(true);
+      expect(data(await stop())).toMatchObject({
+        status: "stopped",
+        what: "1 investigation",
+      });
+      answers[0]();
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(2));
+      expect(last()[0].details.summary).toBe("Investigation stopped");
+      expect(last()[1].triggerTurn).toBe(false);
+      expect(status()).toBeUndefined();
+      expect(objectiveStore.loadInvestigations(h.repo, key)).toHaveLength(1);
+      expect(snapshots()).toEqual([]);
+      await ask("And now?");
+      await h.obj("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Stopping what is investigated…",
+        "info",
+      );
+      answers[2]();
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(3));
+
+      // One the session's end stops tells nobody, and leaves nothing.
+      await ask("Too late?");
+      const over = h.stop();
+      answers[3]();
+      await over;
+      expect(h.sendMessage).toHaveBeenCalledTimes(3);
+      expect(snapshots()).toEqual([]);
+      expect(objectiveStore.loadInvestigations(h.repo, key)).toHaveLength(1);
     } finally {
       await h.stop();
     }

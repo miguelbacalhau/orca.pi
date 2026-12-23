@@ -43,9 +43,12 @@ session has ended, the next change made here takes it over: read the records aga
   (`[]` clears them). Evidence must name spikes the objective has.
 - `obj_investigate {objective, kind, question}`: a read-only agent in an isolated
   snapshot of the objective branch's tip. `research` answers a codebase question;
-  `audit` checks a plan against the objective and its decisions. Findings are saved
-  with the objective. Use it when evidence is insufficient to recommend a choice;
-  don't repeat one without a new question.
+  `audit` checks a plan against the objective and its decisions. It returns at launch; a
+  message brings the findings when it ends, and they are saved with the objective. Say
+  in a line what is looked into, and go on with what does not rest on it, or end your
+  turn: do not poll, guess at the findings, or look for them yourself meanwhile. The
+  user may talk to you: answer. Use it when evidence is insufficient to recommend a
+  choice; don't repeat one without a new question.
 - `obj_spike {objective, question, minutes?}`: a spike, one question answered by
   experiment. A writing agent works in a scratch worktree at the objective branch's
   tip, running and editing whatever the experiment needs, inside a timebox of
@@ -296,7 +299,7 @@ pick: say in a line or two what you would build, and wait. Once the user says so
 
 Never implement phases yourself. While it runs, answer from the digest; the user rules
 on stop points in the pick, not in chat. When the user says to stop, call `obj_stop`, which
-also stops the planning while it runs
+also stops the planning, or an investigation, while no build runs
 (with `mode` when they said now or after this phase, and `after: P<n>` for "stop after
 P4"). When the user asks for a small piece of work outside the plan (`/obj start
 <instructions>` sends it), write one ad-hoc phase from it: a short title, the goal, and

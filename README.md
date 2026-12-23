@@ -412,7 +412,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
-- `/obj stop` stops the planning at once, or the running build: at once, or after its current phase. The objective stays, and
+- `/obj stop` stops the running build, at once or after its current phase. Without a build it stops
+  the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
   scratch worktree is removed, and the conversation is told its question is still open. Only
@@ -576,7 +577,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_research` | the one research pass |
 | `obj_update` | reads the digest or a section; writes the outcome, requirements, non-goals, constraints and design |
 | `obj_decide` | adds or updates a decision |
-| `obj_investigate` | runs a read-only research or audit agent at the branch tip |
+| `obj_investigate` | runs a read-only research or audit agent at the branch tip, in the background |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree |
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_ask` | puts one question to you as a pick of two to four options, or your own words |
@@ -584,7 +585,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
 | `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
 | `obj_start` | starts or resumes the build of the installed plan |
-| `obj_stop` | stops the planning or the running build (`/obj stop`) |
+| `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
 
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
@@ -755,8 +756,8 @@ misses what a phase touches beyond them, and ad hoc phases, which name none.
 
 You can read the transcript of each agent, also of a session in the background or in another Pi. Those are read from their `.jsonl` recordings, about once a second, so a reply
 shows once it is finished and not as it is written. An agent of the Pi you are in streams live. The
-[`a` mode](#live-agents-on-a) has only the latter: it cannot show, hide or dismiss an agent of a
-background session.
+[`a` mode](#live-agents-on-a) has the agents of the conversation you are in: this Pi's, or inside an
+objective those of its background session.
 
 A line in the chat, wherever you are, says once when an objective you are not in asks you something,
 when its build finishes, blocks or fails, and when its session ends by itself, with how to go in. Nothing is said of
@@ -877,7 +878,8 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 | pick | yellow | `warning` |
 | no mode: the `SKILL` and `RULES` chips | mint | `syntaxType` |
 
-The same colors tint each mode's chip in the chat. Git's orange colors every branch name, in the
+The same colors tint each mode's chip in the chat. Every message you sent
+has the chip of the mode you sent it from over it, and says `user` where other rows name a model. Git's orange colors every branch name, in the
 footer, the git view, and the `o` view. The `:` line draws a recognized command name in blue,
 or in Pi's `accent` under a light theme. Each light-theme key in the table is picked for its hue
 in Pi's built-in themes.

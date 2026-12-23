@@ -75,6 +75,7 @@ import {
 import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
 import type { ObjectiveSession } from "./objective-host.ts";
+import type { InvestigationRunner } from "./objective-investigations.ts";
 import {
   type ObjectiveOwner,
   ObjectiveUnavailable,
@@ -143,6 +144,8 @@ export interface OrcaCommandDeps {
   ): Promise<ActiveLoop | undefined>;
   /** The planning pass this session runs for objective `key`. */
   planning(key: string): { stop(): void } | undefined;
+  /** The investigations this session runs: an archive stops the objective's first. */
+  investigations: Pick<InvestigationRunner, "of" | "stop">;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
@@ -231,6 +234,7 @@ export function createObjCommand(
     provision,
     goOn,
     planning,
+    investigations,
     loops,
     spikes,
     hosted,
@@ -311,6 +315,9 @@ export function createObjCommand(
           else await ctx.waitForIdle();
           return owner.during(repo, key, "/obj archive", async () => {
             await spikes.stop(key, "The objective was archived");
+            const investigating = investigations.of(key);
+            investigations.stop(key);
+            await Promise.allSettled(investigating.map(({ done }) => done));
             return archive();
           });
         },
@@ -926,7 +933,7 @@ export function createObjCommand(
       stop: noArgs({
         usage: "",
         description:
-          "stop the planning, or the running build, now or after its current phase; the objective stays, and /obj start goes on with it",
+          "stop the running build, now or after its current phase, else the planning, else the investigations; the objective stays, and /obj start goes on with it",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -939,6 +946,10 @@ export function createObjCommand(
           if (!loop && pass) {
             pass.stop();
             ctx.ui.notify("Stopping the planning…", "info");
+            return;
+          }
+          if (!loop && investigations.stop(key)) {
+            ctx.ui.notify("Stopping what is investigated…", "info");
             return;
           }
           if (!loop) {

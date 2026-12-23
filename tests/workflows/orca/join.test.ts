@@ -10,7 +10,7 @@ describe("objective calls in a row", () => {
   });
 
   it("join as one row with a line each", () => {
-    for (const name of ["obj_decide", "obj_update"])
+    for (const name of ["obj_decide", "obj_update", "obj_investigate"])
       expect(tools[name]?.join?.([result("One"), result("Two")])).toMatchObject(
         { details: { summary: "One\nTwo", models: ["a/opus"] } },
       );
