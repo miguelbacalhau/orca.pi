@@ -82,6 +82,7 @@ import {
   runningBuild,
   sessionLock,
 } from "./objective-owner.ts";
+import { PlanningRunner } from "./objective-passes.ts";
 import {
   approvalSummary,
   NoPlan,
@@ -154,13 +155,6 @@ const NOT_ASKED =
 /** What refuses a build while the objective is planned. */
 const PLANNING =
   "Not started: the objective is being planned. Its plan is put to the user when it is ready, and the build follows their approval; obj_stop, or /obj stop, stops the planning";
-
-/** A planning pass this session runs. */
-interface PlanningPass {
-  /** Whether the user had it stopped. */
-  stopped: boolean;
-  stop(): void;
-}
 
 /** The session's own model, `provider/id`, as a spawn from it inherits it. */
 const sessionModel = (ctx: ExtensionContext) =>
@@ -445,7 +439,7 @@ export default function orcaExtension(
           investigations: loadInvestigations(repo, key).length,
           // What runs beside the conversation, and reports to it by itself.
           investigating: investigations.of(key).map((one) => one.question),
-          planning: passes.has(key),
+          planning: passes.active.has(key),
           // Each spike's verdict and answer; `read: spikes` has the rest.
           spikes: records.spikes.map(spikeSummary),
         },
@@ -580,44 +574,19 @@ export default function orcaExtension(
       signal,
     };
   };
-  /** The planning passes this session runs, by objective key. */
-  const passes = new Map<string, PlanningPass>();
+  const passes = new PlanningRunner(owner);
   /**
    * The planning gate for objective `key`, approved in this session's UI;
-   * an installed plan earns its chat line, whichever entry ran the gate. It is
-   * bound to no turn: the conversation goes on beside it, and only `stop` of
-   * its pass, or the session's end, ends it early. `begun` hears that nothing
-   * refused it.
+   * an installed plan earns its chat line, whichever entry ran the gate.
+   * `begun` hears that nothing refused it.
    */
-  const plan = async (
+  const plan = (
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
     begun?: () => void,
-  ): Promise<PlanningOutcome | { status: "stopped" }> => {
-    if (passes.has(key))
-      throw new Error("A planning pass for this objective is already running");
-    const release = owner.hold(repo, key, "its planning");
-    const controller = new AbortController();
-    const pass: PlanningPass = {
-      stopped: false,
-      stop: () => {
-        pass.stopped = true;
-        controller.abort(new Error("Planning was stopped"));
-      },
-    };
-    passes.set(key, pass);
-    try {
-      return await runGate(ctx, repo, key, controller.signal, begun);
-    } catch (error) {
-      if (pass.stopped && !(error instanceof NotBuilt))
-        return { status: "stopped" };
-      throw error;
-    } finally {
-      passes.delete(key);
-      release();
-    }
-  };
+  ): Promise<PlanningOutcome | { status: "stopped" }> =>
+    passes.run(repo, key, (signal) => runGate(ctx, repo, key, signal, begun));
   const runGate = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -818,7 +787,7 @@ export default function orcaExtension(
     requireUI(ctx);
     same();
     let because: string | undefined;
-    if (passes.has(key)) throw new Error(PLANNING);
+    if (passes.active.has(key)) throw new Error(PLANNING);
     if (until !== undefined || !planFirst(loadRecords(repo, key)))
       try {
         return await loops.start(ctx, repo, key, {
@@ -936,7 +905,7 @@ export default function orcaExtension(
     loadContext,
     provision,
     goOn,
-    planning: (key) => passes.get(key),
+    planning: (key) => passes.active.get(key),
     investigations,
     loops,
     spikes,
@@ -1310,7 +1279,7 @@ export default function orcaExtension(
         if (!userBehind()) throw new Error(NOT_ASKED);
         requireUI(ctx);
         const key = requireObjective(repo, params.objective);
-        if (passes.has(key)) throw new Error(PLANNING);
+        if (passes.active.has(key)) throw new Error(PLANNING);
         const loop = await loops.start(ctx, repo, key, {
           resume: !params.phase,
           ...(params.until ? { until: params.until } : {}),
@@ -1410,7 +1379,7 @@ export default function orcaExtension(
             "Build stopped before it began",
           );
         }
-        const pass = passes.get(key);
+        const pass = passes.active.get(key);
         if (!loop && pass) {
           if (!userBehind())
             throw new Error(
@@ -1646,10 +1615,12 @@ export default function orcaExtension(
       // First, so each records why it ended before its scope is cancelled.
       const spiked = spikes.stopAll("Its session ended before it did");
       const investigated = investigations.stopAll();
+      const planned = passes.stopAll();
       for (const scope of researchScopes) scope.cancel();
       await loops.stopAll();
       await spiked;
       await investigated;
+      await planned;
       await Promise.all([...researchScopes].map((scope) => scope.drain()));
     } finally {
       // What has not drained, or waits for an answer, keeps its lease.

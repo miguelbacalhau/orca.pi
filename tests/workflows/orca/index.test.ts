@@ -1764,6 +1764,23 @@ describe("Orca objectives", () => {
         "Stopping the build before it begins…",
         "info",
       );
+      await vi.waitFor(async () =>
+        expect(data(await h.call("obj_context", {})).objective.planning).toBe(
+          false,
+        ),
+      );
+
+      // The session's end ends one too, and leaves nothing of it.
+      await planning();
+      const over = h.stop();
+      draftIt();
+      await over;
+      expect(
+        fs.readdirSync(h.repo.root).filter((n) => n.includes("plan-snapshot")),
+      ).toEqual([]);
+      expect(fs.existsSync(objectiveStore.planningLock(h.repo, key))).toBe(
+        false,
+      );
     } finally {
       await h.stop();
     }

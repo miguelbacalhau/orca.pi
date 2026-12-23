@@ -231,25 +231,17 @@ describe("the owner of an objective", () => {
     expect([ownerPid(), ownerPid(next)]).toEqual([undefined, process.pid]);
   });
 
-  it("stays while a replaced session waits for an answer", async () => {
+  it("goes with a session that ends while it asks about a plan", async () => {
     const session = await start(f.bare.main);
     await load(session, key);
     specify();
-    let confirm: (choice: string) => void = () => {};
-    session.ui.select.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          confirm = resolve;
-        }),
-    );
+    session.ui.select.mockImplementationOnce(() => new Promise(() => {}));
     const planned = session.say("/obj start");
     await vi.waitFor(() => expect(session.ui.select).toHaveBeenCalled());
-    await session.runtime.newSession();
-    expect(loadedObjective(repo)).toBeUndefined();
-    expect((await other()).said).toContain("is owned by another Pi session");
-    confirm("Save plan");
+    await session.session.reload();
     await planned;
-    // A plan pass does not outlive its session, but its lease lasts until it ends.
+    // Nobody answers it any more, and nothing of the pass is left.
+    expect(loadedObjective(repo)).toBeUndefined();
     expect(loadPlan(repo, key)).toBeUndefined();
     expect(ownerPid()).toBeUndefined();
     expect((await other()).said).toBe("owned");

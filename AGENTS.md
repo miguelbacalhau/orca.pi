@@ -280,9 +280,9 @@ the loaded objective and are named `obj_*`. Where things live:
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
 - Whoever starts goes by the plan as they saw it (`planSeen`, taken before any wait): `goOn` and
   `LoopExecutor.start` do nothing once a plan or proposal is another or a planning pass ended.
-- A planning pass runs beside the conversation (`passes` in `index.ts`), bound to no turn and no
+- A planning pass runs beside the conversation (`PlanningRunner`), bound to no turn and no
   tool call. So whatever it was made for may change under it: `planObjective` compares before it
-  asks the user, and again as it installs. Whoever starts a build looks at `passes` first.
+  asks the user, and again as it installs. Whoever starts a build looks at its `active` first.
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
   what they found. The one research pass of a new objective does not: nothing comes before it.
 - `obj_stop` cancels at once only while the user is behind the run, and stops no build that
