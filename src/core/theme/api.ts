@@ -20,6 +20,7 @@ export const ONE_DARK = {
   cyan: parseColor("#56b6c2"),
   magenta: parseColor("#c678dd"),
   pink: parseColor("#ff87af"),
+  mint: parseColor("#5fd7af"),
 } as const;
 
 /**
@@ -47,6 +48,15 @@ export type Ink = ThemeColor | Color;
 export const GIT_COLOR: CustomModeColor = {
   hue: ONE_DARK.orange,
   fallback: "syntaxString",
+};
+
+/**
+ * The color of guidance the model was given: the SKILL and RULES chips. No
+ * mode's own. Mint, else pi's type color.
+ */
+export const GUIDANCE_COLOR: CustomModeColor = {
+  hue: ONE_DARK.mint,
+  fallback: "syntaxType",
 };
 
 /**

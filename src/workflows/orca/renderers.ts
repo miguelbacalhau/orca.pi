@@ -8,6 +8,7 @@ import {
 import { registerMentionsRenderer } from "../../core/mentions/api.ts";
 import { markNotes } from "../../core/modal/api.ts";
 import { ChipLines, chip, registerNotices } from "../../core/notice/api.ts";
+import { registerRulesRenderer } from "../../core/rules/api.ts";
 import { AGENTS, AGENTS_NOTICE } from "../../session/agents/api.ts";
 import { GITHUB_NOTICE } from "../../session/github/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
@@ -158,6 +159,7 @@ export function objectiveRenderers(): ConversationRenderers {
   return collectRenderers(
     (registry) => {
       registerMentionsRenderer(registry);
+      registerRulesRenderer(registry);
       registerNotices(registry, AGENTS_NOTICE, AGENTS);
       registerNotices(registry, GITHUB_NOTICE, GIT);
       registerNotices(registry, WORKTREE_NOTICE, GIT);

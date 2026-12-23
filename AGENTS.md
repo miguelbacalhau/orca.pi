@@ -73,8 +73,8 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and five leaf registrars that hold no read
-  model (`footer`, `header`, `mentions`, `rules`, `claude-provider`).
+  and calls. These are the modal substrate (`modal`) and six leaf registrars that hold no read
+  model (`footer`, `header`, `mentions`, `rules`, `skills`, `claude-provider`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any

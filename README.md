@@ -202,6 +202,14 @@ directory is kept apart from `.git` (`git init --separate-git-dir`, where Git ca
 linked worktree where the main checkout is), the directory is `~/.orca/logs/<hash>/` instead. Directories are private to you (`0700`), files `0600`.
 Objectives and workflow journals refer to a recording by its session id.
 
+### Claude Code's skills
+
+Pi looks for skills in `.pi/skills` and `.agents/skills`. The extension adds Claude Code's:
+`~/.claude/skills/`, and `.claude/skills/` from the worktree's top level down to where Pi runs. The
+model sees each one's name and description and loads it when a task matches; `/skill:name` loads
+it by hand. A project's skills are left out while you do not trust the project. After adding a
+skill, run `/reload`.
+
 ### A status footer
 
 From left to right the footer shows:
@@ -236,6 +244,8 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
 - `AGENTS` when a subagent of this session fails and no workflow owns it, unless its spawner
   reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
+- `SKILL` on a skill the model loads or `/skill:name` hands it.
+- `RULES` on a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
 
 A `✓`, `!`, or `✕` after the chip gives the outcome. These lines are session entries, so they
 come back on `/resume` and never reach the model. Progress lines and replies to a query stay
@@ -865,6 +875,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 | obj (and the `OBJECTIVE` and `ORCA` chips) | purple | `customMessageLabel` |
 | agents | pink | `thinkingMedium` |
 | pick | yellow | `warning` |
+| no mode: the `SKILL` and `RULES` chips | mint | `syntaxType` |
 
 The same colors tint each mode's chip in the chat. Git's orange colors every branch name, in the
 footer, the git view, and the `o` view. The `:` line draws a recognized command name in blue,
@@ -893,7 +904,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
   picker, menu, layout, command, questions, state, theme, workflow, execution,
-  provision, and notice. It also holds the modal editor and the footer, header, mentions, and rules
+  provision, and notice. It also holds the modal editor and the footer, header, mentions, rules, and skills
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
   read models, `/worktree`, `/commit`, `/pr`, the agents' notices, and

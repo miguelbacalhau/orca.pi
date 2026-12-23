@@ -43,7 +43,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, mentions, rules, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, mentions, rules, skills, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -67,6 +67,9 @@ describe("orca.pi extension root entry", () => {
       registerTool: (tool: { name: string }) => {
         calls.push(["registerTool", tool.name]);
       },
+      registerToolRenderer: () => {
+        calls.push(["registerToolRenderer", ""]);
+      },
       registerFlag: (name: string) => {
         calls.push(["registerFlag", name]);
       },
@@ -87,11 +90,14 @@ describe("orca.pi extension root entry", () => {
       ["on", "input"],
       ["on", "before_agent_start"],
       ["registerMessageRenderer", "mentions"],
+      ["registerEntryRenderer", "rules:notice"],
       ["on", "session_start"],
       ["on", "before_agent_start"],
       ["on", "tool_result"],
       ["on", "session_compact"],
       ["on", "session_tree"],
+      ["registerToolRenderer", ""],
+      ["on", "resources_discover"],
       ["registerCommand", "worktree"],
       ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
@@ -169,7 +175,7 @@ describe("orca.pi extension root entry", () => {
     expect(modeByName("agents")?.entryKey).toBe("a");
   });
 
-  it("wires the Claude Code provider between rules and the session modules when it is turned on", () => {
+  it("wires the Claude Code provider between skills and the session modules when it is turned on", () => {
     vi.stubEnv("ORCA_CLAUDE_PROVIDER", "1");
     const calls: string[] = [];
     const record =
@@ -184,7 +190,7 @@ describe("orca.pi extension root entry", () => {
     );
     const at = calls.indexOf("registerProvider claude-code");
     expect(calls.slice(at - 1, at + 4)).toEqual([
-      "on session_tree",
+      "on resources_discover",
       "registerProvider claude-code",
       "on session_start",
       "on session_shutdown",
@@ -220,6 +226,7 @@ describe("orca.pi extension root entry", () => {
       registerMarkdownTransformer: () => {},
       registerTool: () => {},
       registerFlag: () => {},
+      registerToolRenderer: () => {},
       on: (event: string, handler: Handler) => {
         handlers.push([event, handler]);
       },

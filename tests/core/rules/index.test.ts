@@ -46,11 +46,14 @@ type Handler = (event: unknown, ctx: unknown) => unknown;
 function wired(initial: SessionEntry[] = []) {
   const handlers = new Map<string, Handler>();
   let entries = initial;
+  const appendEntry = vi.fn();
   const pi = {
     on: (event: string, handler: Handler) => {
       handlers.set(event, handler);
     },
     exec: async () => ({ stdout: `${repo}\n`, stderr: "", code: 0 }),
+    registerEntryRenderer: () => {},
+    appendEntry,
   } as unknown as ExtensionAPI;
   rulesExtension(pi);
   const notify = vi.fn();
@@ -63,6 +66,7 @@ function wired(initial: SessionEntry[] = []) {
     handlers.get(event)?.({ type: event, ...payload }, ctx);
   return {
     notify,
+    appendEntry,
     setEntries: (next: SessionEntry[]) => {
       entries = next;
     },
@@ -172,6 +176,18 @@ describe("rules wiring", () => {
     });
     expect(await result("read", "src/b.ts")).toBeUndefined();
     expect(await result("edit", join(repo, "src", "a.ts"))).toBeUndefined();
+  });
+
+  it("says in the chat which rule it attached, once", async () => {
+    const { start, result, appendEntry } = wired();
+    await start();
+    await result("read", "README.md");
+    expect(appendEntry).not.toHaveBeenCalled();
+    await result("read", "src/a.ts");
+    await result("read", "src/b.ts");
+    expect(appendEntry.mock.calls).toEqual([
+      ["rules:notice", { level: "info", text: "ts.md · src/**/*.ts" }],
+    ]);
   });
 
   it("attaches once across interleaved sibling calls", async () => {
@@ -302,6 +318,7 @@ describe("rules wiring", () => {
     const pi = {
       on: (event: string, handler: Handler) => handlers.set(event, handler),
       exec: async () => ({ stdout: "", stderr: "fatal", code: 128 }),
+      registerEntryRenderer: () => {},
     } as unknown as ExtensionAPI;
     rulesExtension(pi);
     const notify = vi.fn();

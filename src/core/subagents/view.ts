@@ -17,6 +17,7 @@ import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import { Check } from "typebox/value";
 import { plainText } from "../layout/api.ts";
 import { clipRows } from "../notice/api.ts";
+import { skillReadRenderers } from "../skills/api.ts";
 import type {
   AssistantReply,
   EntryBase,
@@ -104,7 +105,7 @@ export type ToolRenderers = Pick<
  */
 function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
   return {
-    read: createReadToolDefinition(cwd),
+    read: skillReadRenderers(createReadToolDefinition(cwd)),
     bash: createBashToolDefinition(cwd),
     edit: createEditToolDefinition(cwd),
     write: createWriteToolDefinition(cwd),

@@ -7,6 +7,7 @@ import type {
 import { bashPaths, existingFiles } from "./bash.ts";
 import { discoverRules } from "./discover.ts";
 import { canonicalPath, matchingGlob, resolveToolPath } from "./match.ts";
+import { announceRules, registerRulesRenderer } from "./notice.ts";
 import type { Rule } from "./parse.ts";
 import {
   type Match,
@@ -112,7 +113,8 @@ async function worktreeTop(pi: ExtensionAPI, cwd: string): Promise<string> {
  * turn, before the model acts on the file. The session log is the durable record of which
  * scoped rules the model has: `session_start`, `session_compact`, and
  * `session_tree` rebuild it from the context entries, so a rule compacted or
- * navigated away attaches again on the next matching file.
+ * navigated away attaches again on the next matching file. A RULES line in
+ * the chat says which were attached; the model never sees it.
  *
  * Not covered: `.claude/rules/` below `cwd`, `@import` inside a rule, and
  * `--no-context-files`, which an extension cannot tell apart from a project
@@ -122,6 +124,7 @@ export default function rulesExtension(pi: ExtensionAPI): void {
   let always: Rule[] = [];
   let scoped: Rule[] = [];
   let injected = new Set<string>();
+  registerRulesRenderer(pi);
 
   const rebuild = (ctx: ExtensionContext) => {
     injected = rebuildInjected(ctx.sessionManager.buildContextEntries());
@@ -167,6 +170,7 @@ export default function rulesExtension(pi: ExtensionAPI): void {
       }
     }
     if (matches.length === 0) return undefined;
+    announceRules(pi, matches);
     return {
       content: [
         ...event.content,

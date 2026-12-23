@@ -25,6 +25,7 @@ export {
   spawnClaude,
   thinkingOptions as claudeThinking,
 } from "./harness/claude.ts";
+export { worktreeDirectories } from "./harness/claude-project.ts";
 export {
   createProcessHost,
   type HostSystem,
