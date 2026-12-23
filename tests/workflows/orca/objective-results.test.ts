@@ -12,7 +12,7 @@ const session = () => {
   });
   const results = new HeldResults(send);
   const add = (content: string, message = async () => said(content)) =>
-    results.add({ ctx, message, failed });
+    results.add({ ctx, key: "a", message, failed });
   const told = () => send.mock.calls.map(([{ content }]) => content);
   return { state, results, send, failed, add, told };
 };
@@ -39,6 +39,24 @@ it("tells each result in a turn of its own once the session is idle, in order", 
   s.state.idle = true;
   await looks();
   expect(s.told()).toEqual(["one", "two"]);
+});
+
+it("counts one as pending until its turn began, or came to nothing", async () => {
+  const s = session();
+  const pending = () => s.results.pending.length;
+  s.add("one");
+  s.add("two");
+  expect(pending()).toBe(2);
+  await looks();
+  expect([s.told(), pending()]).toEqual([["one"], 2]);
+  s.results.begun();
+  expect(pending()).toBe(1);
+  s.state.idle = true;
+  await looks();
+  expect([s.told(), pending()]).toEqual([["one", "two"], 1]);
+  // Pi began no turn over it.
+  s.state.idle = true;
+  expect(pending()).toBe(0);
 });
 
 it("holds one that a run came before, and words it anew after that", async () => {

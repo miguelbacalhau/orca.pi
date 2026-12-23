@@ -328,6 +328,23 @@ describe("objective screens", () => {
     },
   );
 
+  it("shows the last line of a reply, cut to the width, in the row and in the details", () => {
+    const session = { state: { name: "ready" }, over: false } as const;
+    const standing = standingOf({
+      session: { ...session, up: true, busy: false },
+      reply: { says: `Which ${"long ".repeat(50)}`, read: true },
+    });
+    const details = objectivePanel({ standing });
+    for (const [text, said] of [
+      [draw(overview, objectiveList([row({ standing })]), 80, 12), "○ "],
+      [draw({}, details, 80, 40), "session "],
+    ]) {
+      expect(text).toContain(`${said}your turn: Which long`);
+      for (const line of text.split("\n"))
+        expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+    }
+  });
+
   it("cuts what is long, never the state, and scrolls to the cursor", () => {
     const rows = Array.from({ length: 30 }, (_, i) =>
       row({

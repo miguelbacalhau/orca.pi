@@ -57,8 +57,8 @@ import {
   objectiveDir,
 } from "./objective-store.ts";
 import {
+  needsOf,
   objectiveStanding,
-  questionTitle,
   refreshObjectives,
   standingShown,
 } from "./objective-view.ts";
@@ -129,7 +129,7 @@ export const visitedObjective = () => {
 /** Whether a session can be talked to. */
 const usable = (session: ObjectiveSession | undefined) => session?.up === true;
 
-/** The questions of `session` that can be answered. */
+/** The dialogs of `session` that can be answered. */
 const waiting = (session: ObjectiveSession): OpenQuestion[] =>
   usable(session) ? session.questions : [];
 
@@ -178,6 +178,7 @@ export class Visits {
     host.listen((event) => this.hear(event));
     this.unlisten = onRoomChange(() => {
       host.visiting = this.here?.at;
+      this.read();
       this.tellWaiting();
     });
     this.tellWaiting();
@@ -191,6 +192,14 @@ export class Visits {
   /** The key of the objective the user is in. */
   get current(): string | undefined {
     return this.here?.objective.key;
+  }
+
+  /** The user has seen what the session they are in replied. */
+  private read(): void {
+    const { here } = this;
+    const session = here && this.deps.host.get(here.repo, here.objective.key);
+    for (const reply of [session?.reply, session?.ending])
+      if (reply) reply.read = true;
   }
 
   /** Back in the objective the user was in when the hub was reloaded. */
@@ -355,6 +364,7 @@ export class Visits {
     const mine = visit?.session === session ? visit : undefined;
     if (event.type === "record") {
       mine?.conversation.read(event.record);
+      if (event.record.type === "message_end") this.read();
       // The footer draws it.
       if (event.record.method === "setStatus" && mine === this.here)
         renderRoom();
@@ -368,6 +378,7 @@ export class Visits {
       else this.deps.ctx.ui.notify(text, "warning");
       return;
     }
+    this.read();
     if (mine) this.settle(mine);
     if (visit) visit.standing = undefined;
     this.tellNews(session);
@@ -592,7 +603,7 @@ export class Visits {
     const here = this.here?.session;
     const names = this.deps.host
       .all()
-      .filter((session) => session !== here && waiting(session).length > 0)
+      .filter((session) => session !== here && needsOf(session).length > 0)
       .map(slugOf);
     const { symbol } = statusRow("needs-input");
     this.others =
@@ -939,16 +950,10 @@ function readCommand(text: string): { name?: string; args: string } {
 export function newsOf(session: ObjectiveSession): News[] {
   const { state, notes, generation } = session;
   const { news } = notes;
-  for (const question of waiting(session)) {
-    const { request } = question;
-    if (notes.questions.has(request)) continue;
-    notes.questions.add(request);
-    news.push({
-      what: "needs you",
-      says: questionTitle(question),
-      level: "warning",
-      request,
-    });
+  for (const { id, says } of needsOf(session)) {
+    if (notes.questions.has(id)) continue;
+    notes.questions.add(id);
+    news.push({ what: "needs you", says, level: "warning", request: id });
   }
   const ended = buildEnd(session);
   if (ended) {

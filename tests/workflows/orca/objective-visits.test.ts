@@ -37,14 +37,16 @@ import {
   keyPressed,
   targetOf,
 } from "../../../src/core/modal/room.ts";
-import type { OpenQuestion } from "../../../src/core/rpc/api.ts";
+import type { OpenQuestion, RpcRecord } from "../../../src/core/rpc/api.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
+import type { Beside } from "../../../src/workflows/orca/objective-child.ts";
 import {
   type HostEvent,
   type Notes,
   type ObjectiveHost,
   type ObjectiveSession,
   objectiveHost,
+  type Reply,
   type SessionState,
 } from "../../../src/workflows/orca/objective-host.ts";
 import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
@@ -54,9 +56,13 @@ import {
   loadObjective,
   objectiveDir,
   objectiveKeys,
+  planningLock,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
-import { followObjectives } from "../../../src/workflows/orca/objective-view.ts";
+import {
+  followObjectives,
+  objectiveStanding,
+} from "../../../src/workflows/orca/objective-view.ts";
 import {
   besides,
   building,
@@ -64,6 +70,7 @@ import {
   Visits,
 } from "../../../src/workflows/orca/objective-visits.ts";
 import { loadedObjective } from "../../../src/workflows/orca/selection.ts";
+import { standingText } from "../../../src/workflows/orca/status.ts";
 import { startPi } from "../../session/fixture.ts";
 import {
   alive,
@@ -139,6 +146,10 @@ class FakeSession {
   readonly calls: string[] = [];
   refuse: string | undefined;
   readonly statuses = new Map<string, string>();
+  beside: Beside[] = [];
+  queued: string[] = [];
+  reply: Reply | undefined;
+  ending: Reply | undefined;
   busy = false;
   stopped = false;
   readonly generation = 1;
@@ -210,6 +221,10 @@ function fakeHost() {
       const session = sessions.get(key) as FakeSession;
       session.state = state;
       tell(session, { type: "state" });
+    },
+    /** It says something. */
+    say(key: string, record: RpcRecord) {
+      tell(sessions.get(key) as FakeSession, { type: "record", record });
     },
     /** It does something else now. */
     act(key: string, over: Partial<FakeSession> = {}) {
@@ -568,6 +583,135 @@ describe("the questions of the objectives", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a reply the user has not read", () => {
+  let replies = 0;
+  /** What a session that finished a turn has. */
+  const replied = (says: string): { busy: boolean; reply: Reply } => ({
+    busy: false,
+    reply: { id: `r${++replies}`, says, read: false },
+  });
+  const reload = (h: ReturnType<typeof start>) => {
+    h.visits.close();
+    visits = new Visits({
+      ctx: h.ctx,
+      notice: h.notice,
+      host: h.host,
+      obj: h.obj,
+      orca: h.orca,
+    });
+    visits.resume();
+    return visits;
+  };
+  const does = (h: ReturnType<typeof start>, key: string) =>
+    standingText(
+      objectiveStanding(
+        f.repo,
+        key,
+        h.session(key) as unknown as ObjectiveSession,
+      ),
+    );
+  const line = (says: string) =>
+    `Stream the export · needs you: ${says} · /obj open stream-export`;
+
+  it("needs them, said once, until they go in, and is their turn once they left", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    expect(does(h, a)).toBe("waits for a prompt");
+    h.act(a, { busy: true });
+    expect(h.waiting()).toBeUndefined();
+    h.act(a, replied("Which format?"));
+    h.act(a);
+    expect(does(h, a)).toBe("needs you: Which format?");
+    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(h.told).toEqual([line("Which format?")]);
+    const again = reload(h);
+    expect(h.told).toHaveLength(1);
+    expect(h.waiting()).toBe("! stream-export needs you");
+    again.enter(f.repo, a);
+    expect(h.waiting()).toBeUndefined();
+    expect(screen()).toContain("· waits for a prompt");
+    leaveRoom();
+    expect(does(h, a)).toBe("your turn: Which format?");
+    expect(h.waiting()).toBeUndefined();
+    // Another one is another.
+    h.act(a, replied("Which format?"));
+    expect(h.told).toHaveLength(2);
+  });
+
+  it("has been read when it came while they were there, over a reload too", async () => {
+    const h = start();
+    await inside(h, a);
+    h.act(a, replied("Done"));
+    expect(screen()).toContain("· waits for a prompt");
+    leaveRoom();
+    expect(does(h, a)).toBe("your turn: Done");
+    h.visits.enter(f.repo, a);
+    h.visits.close();
+    // Nobody hears of it before the hub is back.
+    Object.assign(h.session(a), replied("Done again"));
+    reload(h);
+    leaveRoom();
+    expect(does(h, a)).toBe("your turn: Done again");
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+  });
+
+  it("has been read when they left between it and the end of its turn", async () => {
+    const h = start();
+    await inside(h, a);
+    const { reply } = replied("Done");
+    h.act(a, { busy: true, ending: reply });
+    reply.read = false;
+    h.say(a, { type: "message_end" });
+    leaveRoom();
+    h.act(a, { busy: false, ending: undefined, reply });
+    expect(does(h, a)).toBe("your turn: Done");
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+  });
+
+  it("waits until the worktree is set up", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    h.change(a, { name: "provisioning" });
+    h.act(a, replied("Done"));
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+    h.change(a, { name: "ready" });
+    expect(does(h, a)).toBe("needs you: Done");
+    expect(h.told).toEqual([line("Done")]);
+  });
+
+  it("waits for what else of the objective runs", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    const work = { id: "1", what: "an investigation" };
+    h.act(a, { ...replied("I will report"), beside: [work] });
+    expect(does(h, a)).toBe("waits for a prompt");
+    // Then a message of the hub's has its turn first.
+    h.act(a, { beside: [], queued: ["Hi"] });
+    const planning = acquireOwnership(planningLock(f.repo, a));
+    h.act(a, { queued: [] });
+    planning.release();
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
+    h.act(a);
+    expect(h.told).toEqual([line("I will report")]);
+    expect(h.waiting()).toBe("! stream-export needs you");
+  });
+
+  it("goes with its session", async () => {
+    const h = start();
+    await inside(h, a);
+    leaveRoom();
+    h.act(a, replied("Which format?"));
+    h.told.length = 0;
+    h.act(a, { stopped: true });
+    h.change(a, { name: "exited", reason: "Stopped" });
+    expect(does(h, a)).toBe("not running");
+    expect([h.told, h.waiting()]).toEqual([[], undefined]);
   });
 });
 

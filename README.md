@@ -231,8 +231,11 @@ The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a 
 the session name gives way first, then the token totals. The share stays with
 the model.
 
-When an objective you are not in asks you something, the footer names it:
-`! add-rate-limiting needs you`.
+When an objective you are not in needs you, the footer names it:
+`! add-rate-limiting needs you`. It does when it asks you something, and, like an unread message,
+when its session finished a reply you have not seen and nothing else of it runs: no build, planning,
+investigation or spike. One line in the chat says so too, once. Going into it clears it. This is
+said of the sessions this Pi runs, not of those in another Pi.
 
 While this session runs an Orca build, the footer also shows a short indicator in its
 status color: `⠋ orca P3/6 review`, `! orca needs you`, or
@@ -353,7 +356,7 @@ You can also stay in the hub and tell its model what you want:
 
 What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
 publishing and archiving. The hub says what waits and how to go in. It hears of what it asked for
-(a question, the end of a build) with your next message, and never starts to talk by itself.
+(a question, a reply you have not read, the end of a build) with your next message, and never starts to talk by itself.
 
 For small work that needs no objective the hub has Pi's normal tools. Its `edit` and `write` are
 refused in the worktree of an objective and in Orca's records; `bash` is only told to keep out.
@@ -733,11 +736,13 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 | The row says | Meaning |
 |---|---|
 | `! needs you: <question>` | it asked something and waits for the answer |
+| `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
 | `● working` | the model has the turn, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
-| `○ waits for a prompt` | its session runs and does nothing |
+| `○ your turn: <last line>` | the same reply once you have been in and left, until its next turn |
+| `○ waits for a prompt` | its session runs and does nothing: it has said nothing since it was opened, its last turn failed or was interrupted, or you are in it |
 | `◇ in another Pi: …` | another Pi owns it; the row says which |
 | `○ this conversation` | this Pi was started in its worktree |
 | `✕ ended: …`, `✕ did not start: …` | why its session is gone |

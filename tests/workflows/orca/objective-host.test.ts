@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ObjectiveSession } from "../../../src/workflows/orca/objective-host.ts";
+import type { RpcRecord } from "../../../src/core/rpc/api.ts";
+import {
+  lastLine,
+  type ObjectiveSession,
+} from "../../../src/workflows/orca/objective-host.ts";
 import {
   ObjectiveOwner,
   sessionLock,
@@ -73,6 +77,14 @@ describe("an objective's session", { timeout: 60000 }, () => {
     expect(f.journal(key)).toContain("provisioned");
     const { entries } = await session.entries();
     expect(entries.filter((e) => e.type === "message")).toEqual([]);
+    // A build may end before it said anything: that it ended is told.
+    const cleared = hub.events.findIndex(
+      (e) =>
+        e.type === "record" &&
+        e.record.statusKey === "orca" &&
+        e.record.statusText === undefined,
+    );
+    expect(hub.events[cleared + 1]?.type).toBe("activity");
     // Nothing of the handshake is left for a view to draw.
     expect(
       JSON.stringify(hub.events.map((e) => e.type === "record" && e.record)),
@@ -189,6 +201,8 @@ describe("an objective's session", { timeout: 60000 }, () => {
       expect(session.answer(request, "Large")).toBe(false);
     });
     expect(await lastResult()).toContain("Large");
+    expect(session.reply).toMatchObject({ says: "ok", read: false });
+    session.reply = undefined;
     await run(async () => {
       await session.fromUser(ask);
       const { request } = await asked();
@@ -200,6 +214,69 @@ describe("an objective's session", { timeout: 60000 }, () => {
       await vi.waitFor(() => expect(session.questions).toEqual([]), wait);
       expect(session.answer(request, "Large")).toBe(false);
     });
+    // A turn that was aborted replied nothing.
+    expect(session.reply).toBeUndefined();
+  });
+
+  it("keeps the reply each turn ended with, and none of one that failed", async () => {
+    await run(() => session.fromUser("Hello"));
+    const first = session.reply;
+    expect(first).toMatchObject({ says: "ok", read: false });
+    // Unread, it stays so, whatever comes of the hub's next message.
+    await run(() => session.fromHub(call(["fail", {}])));
+    expect(session.reply).toBe(first);
+    await run(() => session.fromHub("Hello again"));
+    expect(session.reply?.id).not.toBe(first?.id);
+    if (session.reply) session.reply.read = true;
+    await run(() => session.fromUser(call(["fail", {}])));
+    expect(session.reply).toBeUndefined();
+  });
+
+  it("counts what was read before its turn was over, and nothing of one aborted then", () => {
+    // Pi compacts between the message and the end of the turn.
+    const host = session as unknown as { keepRun(record: RpcRecord): boolean };
+    const hear = (record: RpcRecord) => host.keepRun(record);
+    const says = (text: string) => {
+      hear({ type: "agent_start" });
+      const content = [{ type: "text", text }];
+      hear({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "stop", content },
+      });
+    };
+    says("One");
+    if (session.ending) session.ending.read = true;
+    hear({ type: "agent_settled", aborted: false });
+    expect(session.reply).toMatchObject({ says: "One", read: true });
+    says("Two");
+    hear({ type: "agent_settled", aborted: false });
+    const unread = session.reply;
+    expect(unread).toMatchObject({ says: "Two", read: false });
+    says("Three");
+    hear({ type: "agent_settled", aborted: true });
+    expect(session.reply).toBe(unread);
+  });
+
+  it.each([
+    [
+      "Two ways:\n\n1. a\n2.  \x1b[31mb\x1b[0m\tor\x07 c?\n```\n\n",
+      "2. b or c?",
+    ],
+    ["x".repeat(400), `${"x".repeat(300)}…`],
+    ["", ""],
+  ])("takes the last line of %j", (text, says) => {
+    const content = [{ type: "text" as const, text }];
+    expect(lastLine({ content, stopReason: "stop" })).toBe(says);
+    for (const stopReason of ["error", "aborted", "toolUse"] as const)
+      expect(lastLine({ content, stopReason })).toBeUndefined();
+  });
+
+  it("takes the last line of a reply in parts", () => {
+    const content = ["Done.", "Which one?"].map((text) => ({
+      type: "text" as const,
+      text,
+    }));
+    expect(lastLine({ content, stopReason: "stop" })).toBe("Which one?");
   });
 
   it("holds the hub's message until the user's run has settled, one cut short included", async () => {

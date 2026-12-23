@@ -12,6 +12,7 @@ import {
   slugOf,
   unreadableObjective,
 } from "./objective-store.ts";
+import { needsOf } from "./objective-view.ts";
 import { named, newsOf } from "./objective-visits.ts";
 import type { Repository } from "./store.ts";
 
@@ -123,25 +124,35 @@ function archived(repo: Repository, key: string): boolean {
 
 /**
  * What is new of the objectives the hub's model asked something of, which it
- * then has heard. A question is none once it was answered.
+ * then has heard. A question is none once it was answered, nor a reply once the
+ * user read it.
  */
 export function hubNews(host: ObjectiveHost): object[] {
   return host.all().flatMap((session) => {
-    const { notes, key, questions } = session;
+    const { notes, key, reply } = session;
     if (notes.heard === undefined) return [];
     const news = newsOf(session).slice(notes.heard);
     notes.heard += news.length;
+    const needs = needsOf(session);
+    // Also while something runs, when it does not need them: it is told once.
+    const unread = session.up && reply?.read === false ? reply.id : undefined;
     return news
       .filter(
         ({ request, heard }) =>
           !heard &&
           (request === undefined ||
-            questions.some((question) => question.request === request)),
+            request === unread ||
+            needs.some(({ id }) => id === request)),
       )
-      .map(({ what, says }) => ({
+      .map(({ what, says, request }) => ({
         objective: key,
         title: line(named(session).title, 120),
-        event: what === "needs you" ? "waits for the user's answer" : what,
+        event:
+          what !== "needs you"
+            ? what
+            : request === unread
+              ? "replied, and the user has not read it"
+              : "waits for the user's answer",
         ...(says === undefined ? {} : { says: line(says, 300) }),
       }));
   });

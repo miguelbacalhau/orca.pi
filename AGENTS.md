@@ -170,8 +170,15 @@ the loaded objective and are named `obj_*`. Where things live:
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.
 - What an objective does is said by `standingOf` (`status.ts`) alone, from facts that
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
-  build is `buildLabel` in the footer too. Only an open question needs the user. A new surface or
-  state goes through it.
+  build is `buildLabel` in the footer too. A new surface or state goes through it.
+- Two things of a hosted session need the user (`needsOf`): what it asked and waits with, whatever
+  runs meanwhile (`asked` in `objective-view.ts`, the one place for a new kind of such a question),
+  and a finished reply they have not read, once nothing else of the objective runs. The host hears a
+  turn's end by itself (`ObjectiveSession.reply`): the model signals nothing, and no text is
+  searched for a question. Being in the room reads it (`Visits.read`), and after that it is "your
+  turn". A turn that failed or was aborted is no reply. The session says what runs beside it before
+  its turn is heard to end, and a result counts as running until the turn that tells it began
+  (`HeldResults.pending`): otherwise the user is called for a moment, and told, for nothing.
 - Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
   not it beats. A question about ending something names it by identity (the lock's token, the `Work`
   of a session), and a Yes covers that alone: when anything else runs by then, ask anew. What else a

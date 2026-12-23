@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   ExecutionScope,
   holderOf,
@@ -7,6 +8,7 @@ import {
   type Ownership,
   probeOwnership,
 } from "../../core/execution/api.ts";
+import { plainText } from "../../core/layout/api.ts";
 import type { RoomInput } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { QUESTION_STATUS } from "../../core/questions/api.ts";
@@ -119,7 +121,7 @@ export interface News {
   level: NoticeLevel;
   /** Its standing does not show this. */
   unseen?: boolean;
-  /** The question it is about: news for as long as that waits. */
+  /** The question or the reply it is about: news for as long as that waits. */
   request?: string;
   /** The launch whose end it is. */
   launch?: number;
@@ -141,12 +143,43 @@ export interface Notes {
    * conversation asks something of the objective.
    */
   heard?: number;
-  /** What is in `news` already: the questions, */
+  /** What is in `news` already: the questions and the replies, by id, */
   readonly questions: Set<string>;
   /** when the last build that was looked at ended, */
   build: string;
   /** and the last launch whose end was. */
   ended: number;
+}
+
+/** The last reply of a session, once the turn it ended was over. */
+export interface Reply {
+  id: string;
+  /** Its last line, cleaned and bounded; empty when it has no words. */
+  says: string;
+  /** Whether the user was in the session's room since. */
+  read: boolean;
+}
+
+/** How much of a reply's last line is kept. */
+const LINE_CAP = 300;
+
+/**
+ * The last line with words in it, so not the end of a block, of an assistant's
+ * `message`; undefined when it failed, was aborted, or only called tools.
+ */
+export function lastLine({
+  stopReason,
+  content,
+}: Partial<AssistantMessage>): string | undefined {
+  if (stopReason !== "stop" && stopReason !== "length") return undefined;
+  const said = (content ?? [])
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
+  const line = plainText(said)
+    .split("\n")
+    .findLast((text) => /[\p{L}\p{N}]/u.test(text));
+  const flat = (line ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > LINE_CAP ? `${flat.slice(0, LINE_CAP)}…` : flat;
 }
 
 /**
@@ -176,6 +209,16 @@ export class ObjectiveSession {
   private readonly doing: Work[] = [];
   /** What it runs beside its conversation, as it last said. */
   beside: readonly Beside[] = [];
+  /**
+   * The reply its last turn ended with, since this launch. A new turn takes
+   * one that was read with it: what comes of that turn is what counts then.
+   */
+  reply: Reply | undefined;
+  /**
+   * What the turn in progress said last, if that ended well: the reply once the
+   * turn is over. It is on screen before that, a compaction long.
+   */
+  ending: Reply | undefined;
   /**
    * When it took the objective, and when it was stopped or gone. It owns the
    * objective in between, so what was built then it built.
@@ -389,6 +432,8 @@ export class ObjectiveSession {
           const beside = readBeside(record);
           if (beside) {
             this.beside = beside;
+            // The end of it may be what a reply waited for to need the user.
+            this.tell({ session: this, type: "activity" });
             return;
           }
           const said = readAnnouncement(record);
@@ -417,7 +462,7 @@ export class ObjectiveSession {
   /**
    * It says a status only as it changes, and whoever draws it may come later,
    * after a reload of the hub. This hears every record from the first. Returns
-   * whether its build began or ended by it.
+   * whether its build began or ended by it: one may end before it said a word.
    */
   private keepStatus({ method, statusKey, statusText }: RpcRecord): boolean {
     if (method !== "setStatus" || statusKey === QUESTION_STATUS) return false;
@@ -426,15 +471,31 @@ export class ObjectiveSession {
     if (typeof statusText === "string")
       this.statuses.set(key, statusText.slice(0, 1024));
     else this.statuses.delete(key);
-    return key === "orca" && had !== this.statuses.has(key);
+    return key === "orca" && !(had && this.statuses.has(key));
   }
 
-  /** Whether it went to work or stopped by `record`. */
-  private keepRun({ type }: RpcRecord): boolean {
+  /** Whether it went to work or stopped by `record`, or finished a turn. */
+  private keepRun({ type, message, aborted }: RpcRecord): boolean {
     const { busy } = this;
-    if (type === "agent_start") this.begin("agent", "the turn it is in");
-    else if (type === "agent_settled") this.finish("agent");
-    else if (type === "compaction_start")
+    if (type === "agent_start") {
+      this.begin("agent", "the turn it is in");
+      this.ending = undefined;
+      if (this.reply?.read) this.reply = undefined;
+    } else if (type === "message_end") {
+      const said = message as Partial<AssistantMessage> | undefined;
+      if (said?.role === "assistant") {
+        const says = lastLine(said);
+        this.ending =
+          says === undefined
+            ? undefined
+            : { id: randomUUID(), says, read: false };
+      }
+    } else if (type === "agent_settled") {
+      this.finish("agent");
+      if (this.ending && aborted !== true) this.reply = this.ending;
+      this.ending = undefined;
+      return true;
+    } else if (type === "compaction_start")
       this.begin("compaction", "its compaction");
     else if (type === "compaction_end") this.finish("compaction");
     return busy !== this.busy;
@@ -577,6 +638,8 @@ export class ObjectiveSession {
     } finally {
       this.undelivered.delete(id);
       this.sending.delete(id);
+      // Its turn may be over already.
+      this.tell({ session: this, type: "activity" });
     }
   }
   /** The hub's messages it has not read yet, oldest first. */

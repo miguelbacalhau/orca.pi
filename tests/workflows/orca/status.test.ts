@@ -93,6 +93,7 @@ describe("what an objective does", () => {
     busy: false,
   } as const;
   const build = { phase: "P3", total: 6, stage: "code-review", round: 2 };
+  const unread = { says: "Which one?", read: false };
   const ended = (name: "failed" | "exited", stopped = false) => ({
     state: { name, reason: "Killed" },
     over: true,
@@ -101,7 +102,7 @@ describe("what an objective does", () => {
     stopped,
   });
   it.each<[StandingFacts, number, string]>([
-    // Only an open question needs the user, a build beside it or not.
+    // An open question needs the user, a build beside it or not.
     [{ session: up, build, question: "Which?" }, 0, "needs you: Which?"],
     [{ session: up, build }, 1, "building P3/6 code-review r2"],
     [
@@ -123,6 +124,27 @@ describe("what an objective does", () => {
       "working: /obj start",
     ],
     [{ session: up }, 2, "waits for a prompt"],
+    // So does a reply they have not read, once nothing runs.
+    [{ session: up, reply: unread }, 0, "needs you: Which one?"],
+    [{ session: up, reply: { says: "", read: false } }, 0, "needs you"],
+    [
+      { session: up, reply: { ...unread, read: true } },
+      2,
+      "your turn: Which one?",
+    ],
+    [{ session: { ...up, busy: true }, reply: unread }, 1, "working"],
+    [{ session: up, planning: true, reply: unread }, 1, "planning"],
+    [
+      { session: up, build: { total: 6 }, reply: unread },
+      1,
+      "building final acceptance",
+    ],
+    [
+      { session: up, reply: unread, question: "First?" },
+      0,
+      "needs you: First?",
+    ],
+    [{ session: ended("exited"), reply: unread }, 3, "ended: Killed"],
     [
       { session: { ...up, up: false, state: { name: "launching" } } },
       1,

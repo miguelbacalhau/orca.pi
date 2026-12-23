@@ -120,6 +120,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "message_end"],
       ["on", "tool_execution_end"],
       ["on", "agent_settled"],
+      ["on", "agent_settled"],
       ["registerMessageRenderer", "orca:context"],
       ["registerMessageRenderer", "orca:hub"],
       ["registerEntryRenderer", "orca:notice"],

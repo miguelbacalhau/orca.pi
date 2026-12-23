@@ -190,6 +190,11 @@ export interface StandingFacts {
   };
   /** The title of the first question of that session the user can answer. */
   question?: string;
+  /**
+   * The last line of that session's last reply, while the user is not in its
+   * room and nothing runs beside its conversation.
+   */
+  reply?: { says: string; read: boolean };
   build?: Build;
   /** A planning pass runs. */
   planning?: boolean;
@@ -212,12 +217,13 @@ export interface Standing {
 
 /**
  * What an objective's session does. The first row of the objective, the
- * footer, the `o` view, the picker and the notices all ask this. Only an open
- * question needs the user, and a build that runs is what counts beside it: the
- * conversation takes prompts meanwhile.
+ * footer, the `o` view, the picker and the notices all ask this. An open
+ * question needs the user whatever runs, and a reply they have not read once
+ * nothing does. A build that runs is what counts beside the conversation, which
+ * takes prompts meanwhile.
  */
 export function standingOf(facts: StandingFacts): Standing {
-  const { session, question, build, planning, here, owner } = facts;
+  const { session, question, reply, build, planning, here, owner } = facts;
   const { symbol, word, color } = statusRow("needs-input");
   if (question !== undefined)
     return { rank: 0, symbol, word, color, detail: question };
@@ -252,13 +258,24 @@ export function standingOf(facts: StandingFacts): Standing {
       word: "in another Pi",
       detail: owner,
     };
-  if (session?.up)
-    return session.busy
-      ? {
-          ...{ rank: 1, symbol: "●", word: "working", color: "accent" },
-          ...(session.command === undefined ? {} : { detail: session.command }),
-        }
-      : { rank: 2, symbol: "○", word: "waits for a prompt", color: "muted" };
+  if (session?.up) {
+    if (session.busy)
+      return {
+        ...{ rank: 1, symbol: "●", word: "working", color: "accent" },
+        ...(session.command === undefined ? {} : { detail: session.command }),
+      };
+    if (!reply)
+      return {
+        ...{ rank: 2, symbol: "○", color: "muted" },
+        word: "waits for a prompt",
+      };
+    return {
+      ...(reply.read
+        ? { rank: 2, symbol: "○", word: "your turn", color: "muted" }
+        : { rank: 0, symbol, word, color }),
+      ...(reply.says === "" ? {} : { detail: reply.says }),
+    };
+  }
   if (here)
     return { rank: 2, symbol: "○", word: "this conversation", color: "muted" };
   return { rank: 3, symbol: "·", word: "not running", color: "dim" };

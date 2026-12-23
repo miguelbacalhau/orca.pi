@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { Exec } from "../../core/execution/api.ts";
 import { probeOwnership } from "../../core/execution/api.ts";
 import { plainText } from "../../core/layout/api.ts";
+import { currentRoom } from "../../core/modal/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { defineStore } from "../../core/state/api.ts";
 import type { RecordingSummary } from "../../core/subagents/api.ts";
@@ -24,7 +25,12 @@ import {
   spikeMark,
   verdict,
 } from "./objective.ts";
-import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
+import {
+  besideOf,
+  type ObjectiveSession,
+  objectiveHost,
+  type Reply,
+} from "./objective-host.ts";
 import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
 import {
   behindBase,
@@ -56,6 +62,7 @@ import {
   type PhaseActivity,
   phaseActivity,
   type Standing,
+  type StandingFacts,
   standingOf,
   statusRow,
 } from "./status.ts";
@@ -305,10 +312,8 @@ export function objectiveStanding(
 ): Standing {
   if (session && !("reason" in session.state))
     return standingOf({
-      session,
-      question: openQuestion(session),
-      build: buildOf(repo, key),
-      planning: lockPresent(planningLock(repo, key)),
+      ...sessionFacts(session),
+      question: asked(session)[0]?.says,
     });
   const here = loadedObjective(repo) === key;
   const owner = otherOwner(repo, key);
@@ -342,13 +347,59 @@ export const questionTitle = ({
   return plainText(question?.title || title || "A question");
 };
 
-/** The first question `session` can be answered, by its title. */
-export const openQuestion = (
-  session: Pick<ObjectiveSession, "up" | "questions">,
-): string | undefined => {
-  const [first] = session.up ? session.questions : [];
-  return first && questionTitle(first);
-};
+/** One thing of a session that needs the user. */
+export interface Need {
+  /** No other has it, over every launch. */
+  id: string;
+  /** In a line. */
+  says: string;
+}
+
+/**
+ * What `session` asked and waits for the user's answer to, whatever runs
+ * meanwhile, oldest first. Whatever else comes to wait for one is added here,
+ * and every surface says it.
+ */
+const asked = (session: ObjectiveSession): Need[] =>
+  session.up
+    ? session.questions.map((question) => ({
+        id: question.request,
+        says: questionTitle(question),
+      }))
+    : [];
+
+/**
+ * The last reply of `session` as its standing counts it: not while the user is
+ * in its room, nor while its worktree is being set up, something runs beside
+ * its conversation, or a message of the hub's is about to begin another turn.
+ */
+const replyOf = (session: ObjectiveSession): Reply | undefined =>
+  session.reply &&
+  session.state.name === "ready" &&
+  besideOf(session).length === 0 &&
+  session.queued.length === 0 &&
+  currentRoom()?.id !== objectiveDir(session.repo, session.key)
+    ? session.reply
+    : undefined;
+
+/** What a session this Pi hosts does, but for what it asked. */
+const sessionFacts = (session: ObjectiveSession): StandingFacts => ({
+  session,
+  reply: replyOf(session),
+  build: buildOf(session.repo, session.key),
+  planning: lockPresent(planningLock(session.repo, session.key)),
+});
+
+/** What needs the user in `session` now: what it asked, and a reply they have not read. */
+export function needsOf(session: ObjectiveSession): Need[] {
+  const { reply } = session;
+  const unread =
+    reply?.read === false && standingOf(sessionFacts(session)).rank === 0;
+  return [
+    ...asked(session),
+    ...(unread ? [{ id: reply.id, says: reply.says }] : []),
+  ];
+}
 
 /** The objective's view, from its records and the journals its executors write. */
 export async function objectiveView(
@@ -669,7 +720,8 @@ export function objectiveSignature(
       session.state,
       session.over,
       session.command ?? session.busy,
-      openQuestion(session),
+      asked(session)[0],
+      replyOf(session),
     ]);
   for (const key of objectiveKeys(repo)) {
     parts.push(key, recordsStamp(repo, key));

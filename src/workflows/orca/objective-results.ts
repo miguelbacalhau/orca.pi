@@ -8,6 +8,8 @@ type Message = Parameters<ExtensionAPI["sendMessage"]>[0];
 /** What came of something that ran beside the conversation, and begins a turn. */
 export interface Result {
   ctx: ExtensionContext;
+  /** The objective it is of. */
+  key: string;
   /** What the conversation is told, as things stand by then; nothing when it is moot. */
   message(): Promise<Message | undefined>;
   failed(error: unknown): void;
@@ -24,6 +26,8 @@ const HELD_MS = 50;
  */
 export class HeldResults {
   private readonly held: Result[] = [];
+  /** The last one told, whose turn may be about to begin. */
+  private told: Result | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private delivering = false;
 
@@ -34,9 +38,20 @@ export class HeldResults {
     void this.deliver();
   }
 
+  /** Those whose turn is still to come: nobody else hears of it before that. */
+  get pending(): Result[] {
+    const begins = this.told && !this.told.ctx.isIdle() ? [this.told] : [];
+    return [...begins, ...this.held];
+  }
+  /** A turn began. */
+  begun(): void {
+    this.told = undefined;
+  }
+
   /** Lets go of them as the session ends: the objective's records have them. */
   clear(): void {
     this.held.length = 0;
+    this.told = undefined;
     clearTimeout(this.timer);
   }
 
@@ -53,7 +68,10 @@ export class HeldResults {
           // A run began meanwhile: it is told after that one, as it is then.
           if (message && !next.ctx.isIdle()) break;
           this.held.shift();
-          if (message) this.send(message);
+          if (message) {
+            this.told = next;
+            this.send(message);
+          }
         } catch (error) {
           if (this.held[0] === next) this.held.shift();
           next.failed(error);

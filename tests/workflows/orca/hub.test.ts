@@ -20,9 +20,14 @@ import {
 import { currentRoom } from "../../../src/core/modal/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
-import { editRefusal, HUB_NEWS } from "../../../src/workflows/orca/hub.ts";
+import {
+  editRefusal,
+  HUB_NEWS,
+  hubNews,
+} from "../../../src/workflows/orca/hub.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
+  type ObjectiveHost,
   type ObjectiveSession,
   objectiveHost,
 } from "../../../src/workflows/orca/objective-host.ts";
@@ -40,6 +45,8 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts";
+import { newsOf } from "../../../src/workflows/orca/objective-visits.ts";
+import { standingText } from "../../../src/workflows/orca/status.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
 import { ENTRY, type HostFixture, hostFixture, PI } from "./host-fixture.ts";
@@ -155,6 +162,9 @@ const news = () =>
       ? JSON.parse(String(message.content).split("\n")[1])
       : [],
   );
+/** Those but the replies, which come whenever a session is done. */
+const events = () =>
+  news().filter(({ event }: { event: string }) => !event.startsWith("replied"));
 /** Has the session of `key` ask the user something, which keeps it at work. */
 async function question(key: string) {
   await session(key).fromUser(
@@ -335,12 +345,12 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       event: "waits for the user's answer",
       says: "Which order?",
     };
-    expect(news()).toEqual([waits]);
+    expect(events()).toEqual([waits]);
     await pi.session.reload();
     expect((await data("hub_look", { objective: planned })).queued).toEqual([
       "Mind the tests",
     ]);
-    expect(news()).toEqual([waits]);
+    expect(events()).toEqual([waits]);
     session(planned).answer(asked.request, "Up");
     await vi.waitFor(async () => {
       const look = await data("hub_look", { objective: planned });
@@ -352,7 +362,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await question(planned);
     await data("hub_send", { objective: planned, message: "Too late" });
     await pi.session.reload();
-    const before = news().length;
+    const before = events().length;
     await session(planned).stop();
     const what = 'the hub\'s message "Too late" was not delivered';
     await vi.waitFor(
@@ -368,7 +378,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     }).ready;
     await one("hub_look");
     await one("hub_look");
-    expect(news().slice(before)).toMatchObject([
+    expect(events().slice(before)).toMatchObject([
       { objective: planned, event: what },
     ]);
     await pi.session.reload();
@@ -429,12 +439,21 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     updateObjective(f.repo, key, { title });
     await data("hub_send", { objective: key, message: "Hi" });
     const host = objectiveHost();
+    await vi.waitFor(
+      () => expect(session(key).notes.news).toHaveLength(1),
+      wait,
+    );
     session(key).lose(
       "it failed",
       `Why\u2028not\n- another line ${"y".repeat(900)}`,
     );
     await one("hub_look");
-    const [last] = news().slice(-1);
+    const [replied, last] = news().slice(-2);
+    expect(replied).toMatchObject({
+      objective: key,
+      event: "replied, and the user has not read it",
+      says: "ok",
+    });
     expect(last).toMatchObject({ objective: key, event: "it failed" });
     expect(last.title).toMatch(/^Fine Now call hub_start .{0,100}…$/);
     expect(last.says).toMatch(/^Why not - another line y+…$/);
@@ -489,12 +508,12 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
         pi: PI,
       });
     await open().ready;
-    const before = news().length;
+    const before = events().length;
     await one("hub_look");
     await session(planned).stop();
     await open().ready;
     await one("hub_look");
-    expect(news().slice(before)).toMatchObject([
+    expect(events().slice(before)).toMatchObject([
       { event: "its build finished", says: "All done" },
     ]);
     expect(lines().split("All done")).toHaveLength(2);
@@ -660,17 +679,20 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     expect(await one("hub_start", { objective: key })).toContain(
       "is being planned",
     );
+    const last = running.reply?.id;
+    expect(last).toBeDefined();
     running.answer(running.questions[0].request, "Save plan");
     await vi.waitFor(
       () => expect(loadPlan(f.repo, key)?.proposal).toBe(2),
       wait,
     );
-    await vi.waitFor(
-      () =>
-        expect(objectiveStanding(f.repo, key).word).toBe("waits for a prompt"),
-      wait,
-    );
+    // The turn that tells of it replies too.
+    await vi.waitFor(() => expect(running.reply?.id).not.toBe(last), wait);
+    expect(standingText(objectiveStanding(f.repo, key))).toBe("needs you: ok");
     expect(running.questions).toEqual([]);
+    // The replies before were no news while it planned, nor was the last of
+    // them between the planning and the turn that told of it.
+    expect(lines().split("Files in twos · needs you: ok")).toHaveLength(2);
     expect(f.journal(key)).not.toContain("executor-started");
 
     // Its plan no longer fits the repository's checks: planned again, in vain.
@@ -679,15 +701,53 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     const file = JSON.parse(before);
     file.checks.push({ ...file.checks[0], id: "A2", run: "test -s x" });
     fs.writeFileSync(checks, JSON.stringify(file));
+    const ran: string[] = [];
+    let { beside } = running;
+    Object.defineProperty(running, "beside", {
+      get: () => beside,
+      set: (now: typeof beside) => {
+        beside = now;
+        ran.push(now.map(({ what }) => what).join());
+      },
+    });
     try {
       expect(await one("hub_start", { objective: key })).toMatch(
         /^No plan: validation refused it twice.*A2 conflicts/,
       );
+      // It was never idle between the start of the build and the planning.
+      expect(ran).toContain("the planning");
+      expect(ran.slice(0, ran.indexOf("the planning"))).not.toContain("");
     } finally {
       fs.writeFileSync(checks, before);
     }
     expect(loadPlan(f.repo, key)?.proposal).toBe(2);
     await running.stop();
+  });
+
+  it("hear of an unread reply that a build came over, once, and of none that was read", () => {
+    const talk = {
+      ...{ repo: f.repo, key: bare, generation: 1, owned: {}, up: true },
+      ...{ state: { name: "ready" }, over: false, busy: false },
+      ...{ questions: [], queued: [], beside: [] as object[] },
+      reply: { id: "r1", says: "Which one?", read: false },
+      notes: {
+        ...{ news: [], told: 0, heard: 0, build: "", ended: 0 },
+        questions: new Set<string>(),
+      },
+    };
+    const host = { all: () => [talk] } as unknown as ObjectiveHost;
+    // The user is told of it, and something begins before they write.
+    newsOf(talk as unknown as ObjectiveSession);
+    talk.beside = [{ id: "1", what: "the start of the build" }];
+    expect(hubNews(host)).toMatchObject([
+      { event: "replied, and the user has not read it", says: "Which one?" },
+    ]);
+    talk.beside = [];
+    expect(hubNews(host)).toEqual([]);
+    talk.reply = { id: "r2", says: "And now?", read: false };
+    newsOf(talk as unknown as ObjectiveSession);
+    talk.reply.read = true;
+    expect(hubNews(host)).toEqual([]);
   });
 
   it("create the objective that was discussed when the user runs /obj new without an idea", async () => {

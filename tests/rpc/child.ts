@@ -26,7 +26,7 @@ const entry = fileURLToPath(import.meta.url);
  * root entry wires it, which takes no scripted agents, and a scripted model. A prompt
  * that is a JSON list of `[tool, arguments]` pairs makes the model call
  * those tools in one turn; it answers anything else, and every result, with
- * `ok`. An implementer never answers: its build goes on until it is stopped.
+ * `ok`; a pair named `fail` has that very reply fail. An implementer never answers: its build goes on until it is stopped.
  * Not a test file.
  */
 export default function child(pi: ExtensionAPI): void {
@@ -199,14 +199,19 @@ export default function child(pi: ExtensionAPI): void {
       const cut = cutNext && calls.length === 0;
       if (calls.length > 0) cutNext = calls.some(([name]) => name === "cut");
       else cutNext = false;
+      const fails = calls.some(([name]) => name === "fail");
       faux.setResponses([
         fauxAssistantMessage(
-          calls.length > 0
+          calls.length > 0 && !fails
             ? calls
                 .filter(([name]) => name !== "cut")
                 .map(([name, args]) => fauxToolCall(name, args))
             : "ok",
-          cut ? { stopReason: "length" } : {},
+          fails
+            ? { stopReason: "error", errorMessage: "No credit" }
+            : cut
+              ? { stopReason: "length" }
+              : {},
         ),
       ]);
       return faux.streamSimple(model, context, options);

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   acquireOwnership,
   type Exec,
@@ -9,6 +9,11 @@ import {
 import { openMainRecording } from "../../../src/core/subagents/api.ts";
 import { loopDir } from "../../../src/workflows/orca/loop.ts";
 import { intentDigest } from "../../../src/workflows/orca/objective.ts";
+import {
+  type ObjectiveSession,
+  objectiveHost,
+  type Reply,
+} from "../../../src/workflows/orca/objective-host.ts";
 import {
   runningBuild,
   sessionLock,
@@ -423,6 +428,35 @@ describe("objective listing", () => {
 });
 
 describe("objective signal", () => {
+  it("moves with a reply that counts, and once it was read", () => {
+    const repo = repository();
+    const session = {
+      repo,
+      key: objective(repo),
+      up: true,
+      state: { name: "ready" },
+      questions: [],
+      queued: [],
+      beside: [{ id: "1", what: "a spike" }],
+      reply: undefined as Reply | undefined,
+    };
+    const all = vi
+      .spyOn(objectiveHost(), "all")
+      .mockReturnValue([session as unknown as ObjectiveSession]);
+    try {
+      const idle = objectiveSignature(repo);
+      session.reply = { id: "r1", says: "Which one?", read: false };
+      expect(objectiveSignature(repo)).toBe(idle);
+      session.beside = [];
+      const unread = objectiveSignature(repo);
+      expect(unread).not.toBe(idle);
+      session.reply.read = true;
+      expect([idle, unread]).not.toContain(objectiveSignature(repo));
+    } finally {
+      all.mockRestore();
+    }
+  });
+
   it("publishes only when what the surfaces read changed", () => {
     const repo = repository();
     const key = objective(repo);

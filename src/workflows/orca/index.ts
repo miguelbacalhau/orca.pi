@@ -185,7 +185,7 @@ export default function orcaExtension(
     },
     ...(deps.agent ? { agent: deps.agent } : {}),
     onStarting: () => {
-      if (currentCtx) sayBeside(currentCtx);
+      if (currentCtx) sayBesideSoon(currentCtx);
     },
     // The ended loop's state rides along with the next message.
     onEnd: (ctx, repo, key, outcome) => {
@@ -245,7 +245,7 @@ export default function orcaExtension(
   });
   const investigations = new InvestigationRunner(
     (ctx, repo, key, request, end) => {
-      indicateInvestigations(ctx, key);
+      setImmediate(indicateInvestigations, ctx, key);
       if (ended || loadedObjective(repo) !== key) return;
       const what = request.kind === "audit" ? "Audit" : "Investigation";
       const asked = JSON.stringify(request.question);
@@ -277,6 +277,7 @@ export default function orcaExtension(
       }
       results.add({
         ctx,
+        key,
         message: async () =>
           ended || loadedObjective(repo) !== key ? undefined : message,
         failed: (error) =>
@@ -562,6 +563,7 @@ export default function orcaExtension(
     const moot = () => ended || key !== loadedObjective(repo);
     results.add({
       ctx,
+      key: key ?? "",
       message: async () => {
         if (moot()) return undefined;
         const message = await contextMessage(ctx, repo, request, summary);
@@ -642,7 +644,7 @@ export default function orcaExtension(
         sayBeside(ctx);
         return runGate(ctx, repo, key, signal, begun);
       })
-      .finally(() => sayBeside(ctx));
+      .finally(() => sayBesideSoon(ctx));
   const runGate = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -852,6 +854,12 @@ export default function orcaExtension(
       key: one.key,
       what: `spike ${one.spike.id}`,
     })),
+    // What one of them came to, until the conversation has its turn over it.
+    ...results.pending.map((one) => ({
+      one,
+      key: one.key,
+      what: "the report of what just ended",
+    })),
   ];
   const besideIds = new WeakMap<object, string>();
   let besideSaid = "[]";
@@ -868,6 +876,14 @@ export default function orcaExtension(
     announceBeside(ctx, work);
     besideSaid = said;
   };
+  /**
+   * The same once what goes on from here has begun: the planning in place of a
+   * build, the report of what ended. The hub never takes the session for idle
+   * in between.
+   */
+  const sayBesideSoon = (ctx: ExtensionContext) => setImmediate(sayBeside, ctx);
+  // Before the hub hears that the turn is over: what it started goes on.
+  pi.on("agent_settled", (_event, ctx) => sayBeside(ctx));
   const goOn = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -1395,6 +1411,7 @@ export default function orcaExtension(
   /** What ran as the model was last asked for a reply: all it can mean. */
   let known: Set<unknown> | undefined;
   pi.on("turn_start", () => {
+    results.begun();
     known = new Set([
       ...[...loops.active.values()].map(({ asked }) => asked),
       ...loops.starting.values(),
