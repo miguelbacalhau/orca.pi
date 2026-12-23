@@ -22,6 +22,7 @@ import {
   journal,
   loadRecords,
   objectiveDir,
+  planningLock,
   saveDecision,
   saveProposal,
   settleFinalAcceptance,
@@ -438,6 +439,12 @@ describe("objective signal", () => {
       refreshObjectives(repo);
       refreshObjectives(repo);
       expect(seen).toHaveLength(1);
+      // A planning pass that is stopped leaves nothing in the records.
+      const unplanned = objectiveSignature(repo);
+      const planning = acquireOwnership(planningLock(repo, key));
+      expect(objectiveSignature(repo)).not.toBe(unplanned);
+      planning.release();
+      expect(objectiveSignature(repo)).toBe(unplanned);
       const before = objectiveSignature(repo, [key]);
       updatePhase(repo, key, "P1", {
         state: "active",

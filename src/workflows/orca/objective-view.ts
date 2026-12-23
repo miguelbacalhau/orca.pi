@@ -676,7 +676,11 @@ export function objectiveSignature(
     ]);
   for (const key of objectiveKeys(repo)) {
     parts.push(key, recordsStamp(repo, key));
-    for (const lock of [sessionLock(repo, key), executorLock(repo, key)]) {
+    for (const lock of [
+      sessionLock(repo, key),
+      executorLock(repo, key),
+      planningLock(repo, key),
+    ]) {
       const { verdict, beating, owner } = probeOwnership(lock);
       parts.push(verdict, beating, owner?.token);
     }
