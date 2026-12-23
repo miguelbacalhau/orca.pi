@@ -110,6 +110,43 @@ describe("archiving an objective", () => {
     acquireOwnership(executorLock(f.repo, f.key)).release();
   });
 
+  it("keeps what was written in a landed objective's worktree while it asked", async () => {
+    const f = await setup();
+    built(f);
+    git(f.bare.main, "merge", "--ff-only", "feature/ship-it");
+    const landed = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(landed.landed).toBe(true);
+    const late = path.join(f.objective.worktree, "late.txt");
+    fs.writeFileSync(late, "late");
+    await expect(
+      archiveObjectiveWorktree(exec, f.repo, landed),
+    ).rejects.toThrow("uncommitted changes since the question; archive again");
+    expect(fs.readFileSync(late, "utf8")).toBe("late");
+    expect(branchExists(f, "feature/ship-it")).toBe(true);
+    expect(loadObjective(f.repo, f.key).archive).toBeUndefined();
+    // Written once that was looked at, git keeps it.
+    fs.rmSync(late);
+    let looks = 0;
+    const racing: typeof exec = {
+      exec: async (command, args, options) => {
+        const result = await exec.exec(command, args, options);
+        if (args.includes("--porcelain") && ++looks === 1)
+          fs.writeFileSync(late, "late");
+        return result;
+      },
+    };
+    await expect(
+      archiveObjectiveWorktree(racing, f.repo, landed),
+    ).rejects.toThrow();
+    expect(looks).toBe(1);
+    expect(fs.readFileSync(late, "utf8")).toBe("late");
+    expect(branchExists(f, "feature/ship-it")).toBe(true);
+    // Asked again, it is said to be dirty, and kept as a commit.
+    const again = await inspectArchive(exec, f.repo, f.key, f.bare.main);
+    expect(again).toMatchObject({ landed: false, dirty: ["?? late.txt"] });
+    const { wip } = await archiveObjectiveWorktree(exec, f.repo, again);
+    expect(git(f.bare.main, "show", `${wip}:late.txt`)).toBe("late");
+  });
   it("sets aside one not landed: a dirty tree as one wip commit, its tip kept, then undo and reopen", async () => {
     const f = await setup();
     const commit = built(f);

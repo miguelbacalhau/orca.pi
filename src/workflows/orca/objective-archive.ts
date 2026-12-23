@@ -265,6 +265,16 @@ async function remove(
       throw new Error(
         `${objective.branch} moved since the question; archive again`,
       );
+    // The question said that nothing uncommitted would go: an answer to it
+    // covers nothing written since, by the session that just ended either.
+    if (
+      inspection.landed &&
+      inspection.worktree &&
+      (await porcelain(exec, objective.worktree)).length
+    )
+      throw new Error(
+        `${path.basename(objective.worktree)} has uncommitted changes since the question; archive again`,
+      );
     let tip = inspection.tip;
     let wip: string | undefined;
     if (!inspection.landed && inspection.worktree) {
@@ -288,8 +298,14 @@ async function remove(
       if (held !== undefined && held !== tip) ref = archiveRef(objective.key);
       await git.run(["update-ref", ref, tip]);
     }
+    // Unforced, git itself refuses a landed one that was written to since the
+    // look above. It never removes one with submodules that way.
     if (inspection.worktree)
-      await git.removeWorktree(objective.worktree, { force: true });
+      await git.removeWorktree(objective.worktree, {
+        force:
+          !inspection.landed ||
+          fs.existsSync(path.join(objective.worktree, ".gitmodules")),
+      });
     await git.pruneWorktrees().catch(() => undefined);
     if (inspection.tip !== undefined)
       await git.run(["branch", "-D", objective.branch]);
