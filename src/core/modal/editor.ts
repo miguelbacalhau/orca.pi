@@ -500,6 +500,8 @@ class ModalEditor extends CustomEditor {
   /** While Pi reads the draft to queue it as a follow-up. */
   private queueing = false;
   private seen = false;
+  /** Pi's container this editor was last in, where its dialogs go instead. */
+  private slot: Component | undefined;
   private readonly unlisten: () => void;
   private readonly roomHost = {
     insert: (room: Room, text: string) => {
@@ -626,8 +628,12 @@ class ModalEditor extends CustomEditor {
       col: 0,
       width: "100%",
       nonCapturing: true,
-      // Pi's own dialogs take the editor's place, below any overlay.
-      visible: () => editor.mounted(),
+      // Pi's own dialogs take the editor's place, below any overlay. A room
+      // stays above one: without it the hub's chat would show, as if the user
+      // had gone out.
+      visible: () =>
+        editor.mounted() ||
+        (currentRoom() !== undefined && editor.heightOverDialog() > 0),
       get maxHeight() {
         return Math.max(0, editor.screenHeight());
       },
@@ -770,6 +776,10 @@ class ModalEditor extends CustomEditor {
       (child) => isContainer(child) && child.children.includes(this),
     );
     this.seen ||= found;
+    if (found)
+      this.slot = this.tui.children.find(
+        (child) => isContainer(child) && child.children.includes(this),
+      );
     // One that another extension wrapped is never found.
     return found || !this.seen;
   }
@@ -1394,6 +1404,7 @@ class ModalEditor extends CustomEditor {
    * this frame's `render()` has recorded the editor's height.
    */
   private screenHeight(): number {
+    if (!this.mounted()) return this.heightOverDialog();
     const { above, below } = this.dockRows();
     return (
       this.tui.terminal.rows -
@@ -1401,6 +1412,29 @@ class ModalEditor extends CustomEditor {
       (this.layout.height - this.layout.pad) -
       below
     );
+  }
+
+  /**
+   * Rows above a dialog of Pi's that has this editor's place; 0 where it is not
+   * at the bottom, in regular mode before the chat fills the terminal. Nothing
+   * is kept: this editor draws no frame meanwhile.
+   */
+  private heightOverDialog(): number {
+    const { children, terminal } = this.tui;
+    const index = this.slot ? children.indexOf(this.slot) : -1;
+    if (index < 0) return 0;
+    const heightOf = (list: Component[]) =>
+      list.reduce(
+        (total, child) => total + child.render(terminal.columns).length,
+        0,
+      );
+    const dialog = heightOf(children.slice(index));
+    if (
+      this.tui.mode !== "fullscreen" &&
+      heightOf(children.slice(0, index)) + dialog < terminal.rows
+    )
+      return 0;
+    return Math.max(0, terminal.rows - dialog);
   }
 
   /** The active mode's screen rows, else the room's, fitted to the overlay's height. */

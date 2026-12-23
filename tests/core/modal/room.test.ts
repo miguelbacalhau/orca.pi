@@ -801,6 +801,24 @@ describe("going in and out", () => {
     expect(rows().input.length).toBeLessThan(10);
   });
 
+  it("stays on screen above a dialog of Pi's that has the input's place", () => {
+    enterRoom(fakeRoom("a").room);
+    h.editor.render(80);
+    const tui = h.tui as unknown as { mode: string; children: unknown[] };
+    tui.mode = "fullscreen";
+    const slot = tui.children[1] as { children: unknown[]; render: unknown };
+    slot.children = [];
+    slot.render = () => ["Your answer", "> ", ""];
+    const [screen] = h.overlays;
+    expect(screen?.options?.visible?.(80, 30)).toBe(true);
+    const rows = screen?.component.render(80) ?? [];
+    expect(rows[0]).toContain("ROOM a");
+    expect(rows).toHaveLength(27);
+    // In the hub nothing covers its chat.
+    leaveRoom();
+    expect(h.overlays).toEqual([]);
+  });
+
   it("keeps the draft and the history of a room and the hub's draft over a reload", () => {
     const a = fakeRoom("a");
     h.editor.setText("of the hub");
