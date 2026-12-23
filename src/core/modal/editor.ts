@@ -400,7 +400,7 @@ const INSERT = {
 
 /** Insert mode: the stock editor. Another `spec` makes one that adds a note. */
 export function createInsertMode(
-  spec: Pick<ModeDefinition, "name" | "entryKey" | "color"> & {
+  spec: Pick<ModeDefinition, "name" | "label" | "entryKey" | "color"> & {
     note: string;
   } = INSERT,
 ): ModeDefinition {
@@ -1472,7 +1472,7 @@ class ModalEditor extends CustomEditor {
 
   /**
    * The three rows of the fixed-width bordered box holding the uppercased mode
-   * name. A mode that carries a color — normal, though built-in and
+   * name, or the mode's shorter `label`. A mode that carries a color — normal, though built-in and
    * definition-less, counts as "success" — renders the whole box in that
    * color: border glyphs and label alike through `theme.fg`, no inverse fill
    * (a filled block loses the borders; a middle-row chip leaves the border
@@ -1483,12 +1483,13 @@ class ModalEditor extends CustomEditor {
    */
   private modeBox(color: Ink | undefined): string[] {
     const cellWidth = BOX_WIDTH - 2;
+    const label = modeByName(this.modeName)?.label ?? this.modeName;
     // `truncateToWidth` closes a real clip with a `\x1b[0m`, which would end the
     // tinted span mid-row and leave the padding past the clip uncolored. The
     // cell has to be raw before it is colored, so the reset comes straight back
     // off; a mode name is plain text, so this strips nothing else.
     const clipped = stripTerminalSequences(
-      truncateToWidth(this.modeName.toUpperCase(), cellWidth, ""),
+      truncateToWidth(label.toUpperCase(), cellWidth, ""),
     );
     const labelWidth = visibleWidth(clipped);
     const leftPad = Math.floor((cellWidth - labelWidth) / 2);

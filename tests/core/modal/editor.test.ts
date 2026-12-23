@@ -1727,6 +1727,18 @@ describe("the floating insert popup", () => {
     expect(overlay.hide).toHaveBeenCalledOnce();
   });
 
+  it("renders a mode's label in place of its name, centered", () => {
+    registerMode({
+      ...createInsertMode(),
+      name: "discuss",
+      label: "disc",
+      entryKey: "d",
+    });
+    const { editor } = insertingEditor();
+    send(editor, ESC, "d");
+    expect(labelRow(editor)).toContain("│  DISC  │");
+  });
+
   it("lifts the popup rows out of the frame into the insert-colored box", () => {
     const { frame, lines, fg } = popupEditor(files(["a.ts", "b.ts"], 0));
 

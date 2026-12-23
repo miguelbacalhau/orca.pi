@@ -138,7 +138,7 @@ missing.
 
 ### Only discussing
 
-`d` in normal mode is insert under another name, DISCUSS, for talking ideas and problems through.
+`d` in normal mode is insert under another name, DISC, for talking ideas and problems through.
 The model reads one more sentence under each message you send from it, also one sent while it
 works: "Discuss only: talk this through and make no code changes."
 

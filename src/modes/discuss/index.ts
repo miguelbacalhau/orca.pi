@@ -18,6 +18,7 @@ export default function discussExtension(pi: ExtensionAPI): void {
     registerMode(
       createInsertMode({
         name: "discuss",
+        label: "disc",
         entryKey: "d",
         color: { hue: ONE_DARK.cyan, fallback: "syntaxVariable" },
         note: "Discuss only: talk this through and make no code changes.",

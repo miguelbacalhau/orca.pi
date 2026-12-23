@@ -43,6 +43,8 @@ export interface ModeMenu {
 export interface ModeDefinition {
   /** Unique lowercase id; the indicator renders it uppercased. */
   name: string;
+  /** What the indicator renders instead, for a name its box cannot center. */
+  label?: string;
   /** Single printable char that enters this mode from normal mode. */
   entryKey?: string;
   /** It works in a room too (`room.ts`): it acts on the conversation the input
