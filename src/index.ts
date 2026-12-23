@@ -21,8 +21,7 @@ import wireOrca from "./workflows/orca/index.ts";
  * module that registers something with pi exposes a wiring function
  * (`<layer>/<name>/index.ts`, default export `(pi: ExtensionAPI) => void`),
  * and this entry calls each one explicitly, in a fixed order that follows
- * the layers: the registering core modules (`claude-provider` registers
- * nothing unless it is turned on), then the session modules
+ * the layers: the registering core modules, then the session modules
  * (`session/<domain>`, which own the read models everything above reads),
  * then application workflows (`workflows/<name>`), then modal-editor modes
  * (`modes/<name>`). There is no runtime discovery of any of these

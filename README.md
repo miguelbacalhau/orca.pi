@@ -523,14 +523,9 @@ and the servers are left out with a notice.
 
 ### Claude Code as the session's model
 
-Experimental, and off unless Pi starts with `ORCA_CLAUDE_PROVIDER=1`:
-
-```sh
-ORCA_CLAUDE_PROVIDER=1 pi --provider claude-code --model claude-opus-5-6
-```
-
-`/model` then offers Claude Code's models under the provider `claude-code`, and you can switch
-to and from them in the middle of a session. Pi stays in charge: it keeps the conversation,
+Experimental. `/model` offers Claude Code's models under the provider `claude-code`, and you can
+switch to and from them in the middle of a session. `ctrl+s` on one there makes it the default for
+new sessions; `pi --provider claude-code --model claude-opus-5-6` starts on it once. Pi stays in charge: it keeps the conversation,
 runs every tool, compacts and forks, while your own signed-in `claude` only answers. It needs
 the same two things as a `claude` row, and loads none of your Claude Code settings, tools,
 memory or MCP servers: its instructions are the ones Pi and Orca give any model. Orca reads no sign-in data and puts nothing between `claude` and

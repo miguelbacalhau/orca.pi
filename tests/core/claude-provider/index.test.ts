@@ -2,10 +2,8 @@ import type {
   ExtensionAPI,
   ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import wireClaudeProvider from "../../../src/core/claude-provider/index.ts";
-
-afterEach(() => vi.unstubAllEnvs());
 
 function wire() {
   const providers: Array<[string, ProviderConfig]> = [];
@@ -19,16 +17,7 @@ function wire() {
 }
 
 describe("the Claude Code provider's wiring", () => {
-  it.each([undefined, "", "0", "true"])(
-    "registers nothing with the flag %o",
-    (flag) => {
-      vi.stubEnv("ORCA_CLAUDE_PROVIDER", flag);
-      expect(wire()).toEqual({ providers: [], events: [] });
-    },
-  );
-
-  it("offers the harness's models with the flag at 1", () => {
-    vi.stubEnv("ORCA_CLAUDE_PROVIDER", "1");
+  it("offers the harness's models", () => {
     const { providers, events } = wire();
     expect(providers).toHaveLength(1);
     const [name, config] = providers[0] ?? [];

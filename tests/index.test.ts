@@ -7,7 +7,7 @@ import type {
   SessionStartEvent,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { modeByName } from "../src/core/modal/api.ts";
 import { readRecordings } from "../src/core/subagents/api.ts";
 import orcaExtension from "../src/index.ts";
@@ -17,10 +17,6 @@ import { spawnScripted } from "./core/subagents/fixtures/children.ts";
 import { createConventionalRepo, exec, git } from "./core/worktree/fixture.ts";
 
 describe("orca.pi extension root entry", () => {
-  // Off, whatever the shell the tests run in says.
-  beforeEach(() => vi.stubEnv("ORCA_CLAUDE_PROVIDER", ""));
-  afterEach(() => vi.unstubAllEnvs());
-
   it("draws nothing in Pi's chat that a view of an objective's session cannot", () => {
     const messages: string[] = [];
     const entries: string[] = [];
@@ -43,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, mentions, rules, skills, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, mentions, rules, skills, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -66,6 +62,9 @@ describe("orca.pi extension root entry", () => {
       },
       registerTool: (tool: { name: string }) => {
         calls.push(["registerTool", tool.name]);
+      },
+      registerProvider: (name: string) => {
+        calls.push(["registerProvider", name]);
       },
       registerToolRenderer: () => {
         calls.push(["registerToolRenderer", ""]);
@@ -98,6 +97,9 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_tree"],
       ["registerToolRenderer", ""],
       ["on", "resources_discover"],
+      ["registerProvider", "claude-code"],
+      ["on", "session_start"],
+      ["on", "session_shutdown"],
       ["registerCommand", "worktree"],
       ["registerCommand", "commit"],
       ["registerFlag", "worktree"],
@@ -157,45 +159,22 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[7]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[8]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
+    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[9]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[10]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    starts[11]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");
-  });
-
-  it("wires the Claude Code provider between skills and the session modules when it is turned on", () => {
-    vi.stubEnv("ORCA_CLAUDE_PROVIDER", "1");
-    const calls: string[] = [];
-    const record =
-      (kind: string) =>
-      (named: string | { name: string }): void => {
-        calls.push(`${kind} ${typeof named === "string" ? named : named.name}`);
-      };
-    orcaExtension(
-      new Proxy({} as ExtensionAPI, {
-        get: (_target, kind) => record(String(kind)),
-      }),
-    );
-    const at = calls.indexOf("registerProvider claude-code");
-    expect(calls.slice(at - 1, at + 4)).toEqual([
-      "on resources_discover",
-      "registerProvider claude-code",
-      "on session_start",
-      "on session_shutdown",
-      "registerCommand worktree",
-    ]);
   });
 
   it("keeps the session's children recording when /worktree init moves the log root and the switch is declined", async () => {
@@ -227,6 +206,7 @@ describe("orca.pi extension root entry", () => {
       registerTool: () => {},
       registerFlag: () => {},
       registerToolRenderer: () => {},
+      registerProvider: () => {},
       on: (event: string, handler: Handler) => {
         handlers.push([event, handler]);
       },
@@ -262,8 +242,8 @@ describe("orca.pi extension root entry", () => {
         switchSession,
       } as unknown as ExtensionCommandContext;
       const start = { type: "session_start", reason: "reload" };
-      await starts[3]?.[1](start, ctx);
       await starts[4]?.[1](start, ctx);
+      await starts[5]?.[1](start, ctx);
 
       const before = spawnOptions(ctx);
       expect(before.logRoot).toBe(path.join(repo.root, ".git", "orca", "logs"));
@@ -308,7 +288,7 @@ describe("orca.pi extension root entry", () => {
       finish();
       expect((await running.wait()).status).toBe("completed");
       // The agents module's shutdown ends the session's own recording.
-      shutdowns[0]?.[1]({ type: "session_shutdown" }, ctx);
+      shutdowns[1]?.[1]({ type: "session_shutdown" }, ctx);
 
       const ids = [running.id, fresh.id, before.recording ?? ""];
       expect(fs.readdirSync(after).sort()).toEqual(

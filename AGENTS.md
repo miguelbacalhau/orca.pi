@@ -369,8 +369,7 @@ the loaded objective and are named `obj_*`. Where things live:
   launch and records on the first `session.input`. A project file is read only through
   `projectFile`: a regular file that resolves inside the worktree. Never write or read workspace
   trust in `~/.claude.json`.
-- `core/claude-provider` offers Claude Code as the model of Pi's own session, and registers nothing
-  unless `ORCA_CLAUDE_PROVIDER=1`. Pi owns the history and runs every tool: Claude Code gets no
+- `core/claude-provider` offers Claude Code as the model of Pi's own session. Pi owns the history and runs every tool: Claude Code gets no
   tool, setting or memory of its own, and a call waits in an in-process MCP server (`live.ts`) for
   Pi's result. The main conversation continues its one process only while Pi's history is exactly
   what that process holds (`continuation` in `stream.ts`) and is otherwise rebuilt from it
