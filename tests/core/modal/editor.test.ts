@@ -986,7 +986,7 @@ describe("the mode box's colors", () => {
 
 describe("fixed box geometry", () => {
   it("clips a long mode name into the same 10 columns", () => {
-    registerMode({ name: "workflow", entryKey: "w", handleInput: () => {} });
+    registerMode({ name: "workflows", entryKey: "w", handleInput: () => {} });
     const { editor } = createEditor();
 
     send(editor, "w");
@@ -994,18 +994,15 @@ describe("fixed box geometry", () => {
     const row = lines[1] ?? "";
 
     // The clip leaves no escape sequence behind, so the cell is exactly its
-    // eight raw columns — one-space margins included.
-    expect(row.startsWith("│ WORKFL │")).toBe(true);
+    // eight raw columns.
+    expect(row.startsWith("│WORKFLOW│")).toBe(true);
     expect(visibleWidth(row)).toBe(80);
     expect(lines[0]?.startsWith("╭────────╮ ╭")).toBe(true);
   });
 
   it("chips the whole cell of a clipped colored name, reset-free", () => {
-    // The names the registry exists for — `subagent`, `workflow` — are longer
-    // than the six columns the label cell fits, so the clipped-and-colored
-    // case is the sibling case, not a corner one.
     registerMode({
-      name: "subagent",
+      name: "subagents",
       entryKey: "s",
       color: "accent",
       handleInput: () => {},
@@ -1016,7 +1013,7 @@ describe("fixed box geometry", () => {
     editor.render(80);
 
     // A `\x1b[0m` anywhere in the row would end the tinted span mid-row.
-    expect(fg).toHaveBeenCalledWith("accent", "│ SUBAGE │");
+    expect(fg).toHaveBeenCalledWith("accent", "│SUBAGENT│");
     expect(inverse).not.toHaveBeenCalled();
   });
 

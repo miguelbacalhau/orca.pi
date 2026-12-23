@@ -9,7 +9,6 @@ import { currentExecutionScope } from "../../src/core/execution/api.ts";
 import { runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import wireAgents from "../../src/session/agents/index.ts";
-import wireDiscuss from "../../src/session/discuss/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
 import wireWorktrees from "../../src/session/worktrees/index.ts";
 import { approveDocument } from "../../src/workflows/orca/approval.ts";
@@ -60,7 +59,6 @@ export default function child(pi: ExtensionAPI): void {
       }),
     close: async () => {},
   });
-  wireDiscuss(pi);
   wireWorktrees(pi);
   wireAgents(pi);
   wireOrigin(pi);

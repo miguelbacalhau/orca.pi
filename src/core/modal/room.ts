@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
+import { withoutNotes } from "./note.ts";
 
 /**
  * The conversation the input talks to. Without a room it is Pi's own, the
@@ -208,8 +209,9 @@ export function detachRoomHost(last: RoomHost): void {
 }
 /** Puts `text` back in the input of `to`: to be sent again. */
 export function giveBack(to: Room, text: string): void {
-  if (host) host.insert(to, text);
-  else to.input.draft = inFront(text, to.input.draft);
+  const typed = withoutNotes(text);
+  if (host) host.insert(to, typed);
+  else to.input.draft = inFront(typed, to.input.draft);
 }
 /**
  * Why Pi must not replace its editor now, as a reload and another session do:

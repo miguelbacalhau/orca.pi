@@ -11,7 +11,7 @@ import {
   userBehind,
 } from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
-import { type PiOptions, type PiSession, startPi } from "../discuss/fixture.ts";
+import { type PiOptions, type PiSession, startPi } from "../fixture.ts";
 
 let root: string;
 let cwd: string;

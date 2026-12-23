@@ -24,6 +24,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
+import { withNote, withoutNotes } from "./note.ts";
 import {
   attachPickHost,
   detachPickHost,
@@ -248,6 +249,12 @@ function isCommandLine(text: string): boolean {
   return first === "/" || first === "!";
 }
 
+/** `text` as it is sent, with `note` if it is a message. */
+const noted = (text: string, note: string | undefined): string =>
+  note && text.trim() !== "" && !isCommandLine(text)
+    ? withNote(text, note)
+    : text;
+
 /** The normal-mode keys for a refused line: `/reload` → `:reload`, `!ls` → `!ls` (shell mode). */
 function cmdHint(text: string): string {
   const line = text.trim();
@@ -360,6 +367,8 @@ type Surface = Pick<
 interface Origin {
   draft: Surface;
   room?: Room;
+  /** What the mode the key was pressed in puts under what it sends. */
+  note?: string;
 }
 
 /** How long a room's paste holds off a reload; Pi does not say that it ended. */
@@ -379,21 +388,35 @@ const SCROLL_KEYS = [
   ["tui.altScreen.bottom", "end"],
 ] as const;
 
-/** Insert mode: the stock editor, reached from normal with `i`. */
-export function createInsertMode(): ModeDefinition {
+/** Insert, reached from normal with `i`. */
+const INSERT = {
+  name: "insert",
+  entryKey: "i",
+  // Blue, else pi's link blue: pi's own accent is violet in its built-in
+  // themes, orca's color.
+  color: { hue: ONE_DARK.blue, fallback: "mdLink" },
+  note: "",
+} as const;
+
+/** Insert mode: the stock editor. Another `spec` makes one that adds a note. */
+export function createInsertMode(
+  spec: Pick<ModeDefinition, "name" | "entryKey" | "color"> & {
+    note: string;
+  } = INSERT,
+): ModeDefinition {
   return {
-    name: "insert",
+    ...spec,
     textInput: true,
     inRoom: true,
-    entryKey: "i",
-    // Blue, else pi's link blue: pi's own accent is violet in its built-in
-    // themes, orca's color.
-    color: { hue: ONE_DARK.blue, fallback: "mdLink" },
     handleInput(data, mode) {
       mode.passthrough(data);
     },
   };
 }
+
+/** Whether the mode named `name` edits the draft, as insert does. */
+const inserts = (name: string | undefined): boolean =>
+  name !== undefined && modeByName(name)?.note !== undefined;
 
 /**
  * The editor that owns mode state. Every keystroke is claimed by Esc, routed
@@ -474,6 +497,8 @@ class ModalEditor extends CustomEditor {
   private retired = false;
   /** While Pi is handed a line that is not the draft. */
   private submitting = false;
+  /** While Pi reads the draft to queue it as a follow-up. */
+  private queueing = false;
   private seen = false;
   private readonly unlisten: () => void;
   private readonly roomHost = {
@@ -495,7 +520,7 @@ class ModalEditor extends CustomEditor {
     open: () => {
       if (this.modeName === PICK) return true;
       // A line half typed in another mode would be lost: it comes after that.
-      if (this.modeName !== "insert" && this.typing) return false;
+      if (!inserts(this.modeName) && this.typing) return false;
       this.pickReturn = this.modeName;
       this.switchTo(PICK);
       return true;
@@ -700,7 +725,12 @@ class ModalEditor extends CustomEditor {
   /** The conversation the input talks to. */
   private get origin(): Origin {
     const room = currentRoom();
-    return room ? { room, draft: this.draftOf(room) } : { draft: this.hub };
+    // A key typed under a question is for the mode it came over (`typeOn`).
+    const mode = this.modeName === PICK ? this.pickReturn : this.modeName;
+    const note = mode === undefined ? undefined : modeByName(mode)?.note;
+    return room
+      ? { room, draft: this.draftOf(room), note }
+      : { draft: this.hub, note };
   }
   /** Where what happens now was started. */
   private get started(): Origin {
@@ -771,14 +801,14 @@ class ModalEditor extends CustomEditor {
    * own Alt+Enter call. A line pi would dispatch as a `/` or `!` command is
    * refused and put back — the callers emptied the buffer before calling —
    * with a hint at its cmd- or shell-mode spelling; anything else goes to the
-   * conversation the input talks to, and a submit from insert mode drops back
-   * to normal mode.
+   * conversation the input talks to, under it the note of the mode it was sent
+   * from, and a submit from insert mode drops back to normal mode.
    */
   private readonly submitGate = (text: string): void =>
     this.submitText(text, "prompt");
 
   private submitText(text: string, how: "prompt" | "followUp"): void {
-    const { room, draft } = this.started;
+    const { room, draft, note } = this.started;
     if (isCommandLine(text)) {
       draft.setText(text);
       this.ctx.ui.notify(
@@ -789,7 +819,7 @@ class ModalEditor extends CustomEditor {
     }
     // The user may be elsewhere by now, and typing there.
     if (room === currentRoom()) {
-      if (this.modeName === "insert") this.switchTo(NORMAL);
+      if (inserts(this.modeName)) this.switchTo(NORMAL);
       else if (this.modeName === PICK) this.pickReturn = NORMAL;
     }
     if (room) {
@@ -797,10 +827,10 @@ class ModalEditor extends CustomEditor {
       this.draftOf(room).addToHistory(text);
       remember(room.input, text);
     }
-    void targetOf(room, (text) => {
-      if (!this.isOver(text)) this.submitHandler?.(text);
+    void targetOf(room, (line) => {
+      if (!this.isOver(text)) this.submitHandler?.(line);
     })
-      .deliver(text, how)
+      .deliver(noted(text, note), how)
       .then((taken) => {
         if (!taken && room) giveBack(room, text);
       });
@@ -982,15 +1012,20 @@ class ModalEditor extends CustomEditor {
   /** Hand `data` to the stock editor path: the wrapped base, else `super`. */
   private passthroughInput(data: string): void {
     if (this.handleQuit(data)) return;
-    this.press(() => {
-      const room = currentRoom();
-      // Without a base the hub's draft is CustomEditor's, which runs the
-      // app-action layer itself.
-      const done = room
-        ? this.handleRoomAction(room, data)
-        : this.base !== undefined && this.handleAppAction(data);
-      if (!done) this.draft.handleInput(data);
-    });
+    this.queueing = this.kb.matches(data, "app.message.followUp");
+    try {
+      this.press(() => {
+        const room = currentRoom();
+        // Without a base the hub's draft is CustomEditor's, which runs the
+        // app-action layer itself.
+        const done = room
+          ? this.handleRoomAction(room, data)
+          : this.base !== undefined && this.handleAppAction(data);
+        if (!done) this.draft.handleInput(data);
+      });
+    } finally {
+      this.queueing = false;
+    }
   }
 
   /**
@@ -1171,7 +1206,7 @@ class ModalEditor extends CustomEditor {
     }
     if (
       this.covering() ||
-      (this.modeName === "insert" && this.isShowingAutocomplete())
+      (inserts(this.modeName) && this.isShowingAutocomplete())
     )
       return false;
     const scroll = SCROLL_KEYS.find(([id]) => this.kb.matches(data, id));
@@ -1203,7 +1238,7 @@ class ModalEditor extends CustomEditor {
    * the draft the question came over, and lost if it came over none.
    */
   private typeOn(data: string): void {
-    if (this.pickReturn !== "insert") return;
+    if (!inserts(this.pickReturn)) return;
     if (!this.kb.matches(data, "app.interrupt")) this.passthroughInput(data);
     else {
       if (this.draft.isShowingAutocomplete()) this.forwardToStockEditor(data);
@@ -1231,7 +1266,7 @@ class ModalEditor extends CustomEditor {
         this.tui.requestRender();
         return;
       }
-      if (this.modeName === "insert" && this.isShowingAutocomplete()) {
+      if (inserts(this.modeName) && this.isShowingAutocomplete()) {
         // With a popup open, the stock editor routes Esc to dismissal rather
         // than to the abort handler, so forwarding is safe and both effects
         // land in this one keystroke. It bypasses the app-action layer: no
@@ -1453,7 +1488,7 @@ class ModalEditor extends CustomEditor {
     // cell has to be raw before it is colored, so the reset comes straight back
     // off; a mode name is plain text, so this strips nothing else.
     const clipped = stripTerminalSequences(
-      truncateToWidth(this.modeName.toUpperCase(), BOX_WIDTH - 4, ""),
+      truncateToWidth(this.modeName.toUpperCase(), cellWidth, ""),
     );
     const labelWidth = visibleWidth(clipped);
     const leftPad = Math.floor((cellWidth - labelWidth) / 2);
@@ -1858,11 +1893,15 @@ class ModalEditor extends CustomEditor {
     // Pi's constructor chain sets the text before there is a hub.
     if (this.hub === undefined) super.setText(text);
     else if (this.submitting && text === "") return;
-    else this.started.draft.setText(text);
+    // What Pi puts here may be a message that was sent: taken back, forked.
+    else this.started.draft.setText(withoutNotes(text));
   }
 
   getExpandedText(): string {
-    return this.started.draft.getExpandedText();
+    const { draft, note } = this.started;
+    const text = draft.getExpandedText();
+    // Pi queues a follow-up itself, past the submit gate.
+    return this.queueing ? noted(text, note) : text;
   }
 
   getCursor(): { line: number; col: number } {
@@ -1901,7 +1940,8 @@ class ModalEditor extends CustomEditor {
   }
 
   /** History follows the buffer it replays into, for the same reason. */
-  addToHistory(text: string): void {
+  addToHistory(sent: string): void {
+    const text = withoutNotes(sent);
     if (this.base !== undefined) {
       this.base.addToHistory?.(text);
       return;

@@ -18,8 +18,6 @@ import {
   vi,
 } from "vitest";
 import { currentRoom } from "../../../src/core/modal/api.ts";
-import { DISCUSS_NOTE } from "../../../src/session/discuss/api.ts";
-import wireDiscuss from "../../../src/session/discuss/index.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { prepareSession } from "../../../src/session/worktrees/session.ts";
 import { editRefusal, HUB_NEWS } from "../../../src/workflows/orca/hub.ts";
@@ -42,7 +40,7 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { git } from "../../core/worktree/fixture.ts";
-import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
+import { type PiSession, startPi } from "../../session/fixture.ts";
 import { ENTRY, type HostFixture, hostFixture, PI } from "./host-fixture.ts";
 
 /**
@@ -71,7 +69,6 @@ const start = (
     mode: options.mode ?? "tui",
     ...(options.before ? { before: options.before } : {}),
     wire: (api) => {
-      wireDiscuss(api);
       wireOrigin(api);
       wireOrca(api, {
         sessions: { entry: options.entry ?? ENTRY, pi: options.pi ?? PI },
@@ -516,12 +513,9 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     expect(
       await one("hub_start", { objective: planned, until: "P9" }),
     ).toContain("No phase P9 in the plan");
-    // The switch in its session blocks nothing.
-    await session(planned).fromUser("/discuss");
 
     const first = await data("hub_start", { objective: planned });
     expect(first).toMatchObject({ status: "started", phases: ["P1", "P2"] });
-    await session(planned).fromUser("/discuss off");
     expect(pi.ui.confirm).not.toHaveBeenCalled();
     expect(runningBuild(f.repo, planned)?.startsWith(first.build)).toBe(true);
     expect((await data("hub_look", { objective: planned })).build).toBe(
@@ -704,29 +698,6 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await pi.say("/obj new");
     expect(pi.said().at(-1)).toContain("needs an idea: nothing was discussed");
     expect(pi.requests).toHaveLength(requests);
-  });
-
-  it("discuss apart from the sessions they run in, and what they send them carries no note", async () => {
-    const said = async () =>
-      JSON.stringify((await session(planned).entries()).entries);
-    await pi.say("/discuss");
-    expect(
-      await data("hub_send", { objective: planned, message: "From the hub" }),
-    ).toMatchObject({ status: "delivered" });
-    expect(pi.requests.at(-1)).toContain(DISCUSS_NOTE);
-    await session(planned).fromUser("Typed there");
-    expect(await said()).toContain("Typed there");
-    expect(await said()).not.toContain(DISCUSS_NOTE);
-    await pi.say("/discuss off");
-    await session(planned).fromUser("/discuss");
-    await session(planned).fromUser("And there");
-    await data("hub_send", { objective: planned, message: "Again" });
-    expect((await said()).split(DISCUSS_NOTE)).toHaveLength(2);
-    pi.script(fauxAssistantMessage("ok"));
-    await pi.say("Typed here");
-    expect(pi.requests.at(-1)).not.toContain(`Typed here\\n\\n${DISCUSS_NOTE}`);
-    await session(planned).fromUser("/discuss off");
-    await session(planned).stop();
   });
 
   it("say why a session did not start, or whose it is, and send nothing", async () => {

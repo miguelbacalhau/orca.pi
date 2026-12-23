@@ -61,7 +61,7 @@ import {
   Visits,
 } from "../../../src/workflows/orca/objective-visits.ts";
 import { loadedObjective } from "../../../src/workflows/orca/selection.ts";
-import { startPi } from "../../session/discuss/fixture.ts";
+import { startPi } from "../../session/fixture.ts";
 import {
   alive,
   ENTRY,
@@ -164,7 +164,7 @@ class FakeSession {
   control = (type: string, options: object = {}) =>
     type === "get_commands"
       ? Promise.resolve({
-          commands: [{ name: "obj" }, { name: "discuss" }, { name: "orca" }],
+          commands: [{ name: "obj" }, { name: "commit" }, { name: "orca" }],
         })
       : this.took(
           `${type} ${JSON.stringify(options)}`,
@@ -303,7 +303,7 @@ describe("an objective the user is in", () => {
     expect(await to("hi")).toEqual(["steer: hi"]);
     expect(await to("then", "followUp")).toEqual(["followUp: then"]);
     expect(await to("/obj start")).toEqual(["prompt: /obj start"]);
-    expect(await to("/discuss")).toEqual(["prompt: /discuss"]);
+    expect(await to("/commit")).toEqual(["prompt: /commit"]);
     expect(await to("/compact keep it")).toEqual([
       'compact {"customInstructions":"keep it"}',
     ]);
@@ -413,11 +413,11 @@ describe("an objective the user is in", () => {
     const h = start();
     await inside(h, a);
     await inside(h, b);
-    h.session(b).statuses.set("discuss", "discuss");
+    h.session(b).statuses.set("orca", "working");
     h.ask(a, select("q1", "Of a?"));
     const said = [
       ["objectives", "! stream-export needs you"],
-      ["discuss", "discuss"],
+      ["orca", "working"],
     ];
     expect([...room().statuses]).toEqual(said);
     h.visits.close();

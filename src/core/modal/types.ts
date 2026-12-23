@@ -50,6 +50,11 @@ export interface ModeDefinition {
   inRoom?: boolean;
   /** This mode accepts text in the input; enables a blinking caret when focused. */
   textInput?: boolean;
+  /**
+   * The mode edits the draft as insert does (`createInsertMode`), and this goes
+   * under each message sent from it. Insert's own is empty.
+   */
+  note?: string;
   /** Semantic theme color for the mode-box label (e.g. "accent", "error"),
    *  or a key of the mode's own with a fallback. Omitted → the label renders
    *  dim. Never a literal ANSI code. */

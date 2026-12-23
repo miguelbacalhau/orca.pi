@@ -9,6 +9,7 @@ import {
   modalEditorFactory,
 } from "./editor.ts";
 import { dropHeld, hearNotices, holdHubUI } from "./held.ts";
+import { markNotes } from "./note.ts";
 import { createPickMode, endQuestions } from "./pick.ts";
 import {
   commandByName,
@@ -211,6 +212,7 @@ function installEditor(ctx: ExtensionContext): () => void {
  */
 export default function modalExtension(pi: ExtensionAPI): void {
   let disposeEditor: (() => void) | undefined;
+  markNotes(pi);
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") {
       // A passive takeover, not a command: elsewhere there is nothing to do

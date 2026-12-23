@@ -405,19 +405,17 @@ describe("an objective's session", { timeout: 60000 }, () => {
     expect(alive(-shell)).toBe(false);
   });
 
-  it("sends nothing before the session owns its objective, and keeps the discuss switch from its first command", async () => {
+  it("sends nothing before the session owns its objective", async () => {
     const fresh = await f.objective("Fresh thing");
     const first = hub.open(fresh);
-    await expect(first.fromUser("/discuss")).rejects.toThrow("still starting");
+    await expect(first.fromUser("/obj status")).rejects.toThrow(
+      "still starting",
+    );
     await expect(first.fromHub("Hello")).rejects.toThrow("still starting");
     await expect(first.abort()).rejects.toThrow("still starting");
     await first.ready;
-    await first.fromUser("/discuss");
+    await first.fromUser("/obj status");
     await first.stop();
-    const again = hub.open(fresh);
-    await again.ready;
-    expect(again.statuses.get("discuss")).toBe("◆ discussing");
-    await again.stop();
   });
 
   it("is refused for what no session could run in", async () => {

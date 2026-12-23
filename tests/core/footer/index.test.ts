@@ -150,8 +150,8 @@ describe("single-line footer", () => {
     } as unknown as Room);
     try {
       expect(row().trim()).toBe("/repo/orca-stream · feature/stream");
-      statuses.set("discuss", "discuss: changes refused");
-      expect(row()).toContain("discuss: changes refused");
+      statuses.set("other", "other: something");
+      expect(row()).toContain("other: something");
       expect(row()).not.toContain("Running job");
     } finally {
       leaveRoom();

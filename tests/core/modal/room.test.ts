@@ -47,6 +47,7 @@ const PAGE_UP = "\x1b[5~";
 const ENTER = "\r";
 const ALT_ENTER = "\x1b\r";
 const UP = "\x1b[A";
+const ALT_UP = "\x1b[1;3A";
 const TAB = "\t";
 const ctrl = (key: string) => String.fromCharCode(key.charCodeAt(0) - 96);
 const EXIT = ctrl("r");
@@ -609,6 +610,106 @@ describe("what is typed in a room", () => {
       "The input it was pasted in is gone: paste it again",
       "Not sent, for the conversation it was typed in is over: /compact",
     ]);
+  });
+});
+
+describe("a mode with a note under what it sends", () => {
+  const noted = (text: string) => `${text}\n\nOnly look.`;
+  const sent = (text: string) => `submit ${text}`;
+  beforeEach(() =>
+    registerMode(
+      createInsertMode({ name: "look", entryKey: "l", note: "Only look." }),
+    ),
+  );
+
+  it("sends the hub each message with it, and what insert or normal sends without", () => {
+    h.send("l", "l", "i", ENTER);
+    expect(h.screen()).toContain("NORMAL");
+    h.send("i", "b", ENTER);
+    // The mode the draft is sent from decides, not the one it was typed in.
+    h.send("l", "c", ESC, "i", ENTER, "i", "d", ESC, "l", ENTER);
+    h.send("l", "e", ESC, ENTER);
+    expect(h.hub).toEqual([noted("li"), "b", "c", noted("d"), "e"].map(sent));
+  });
+
+  it("sends a room it, and the room's history has none", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    h.send("l", ..."hi", ENTER, "l", paste("two\nlines"), ALT_ENTER);
+    h.send("i", "x", ENTER);
+    await flush();
+    expect(a.sent).toEqual([
+      noted("hi"),
+      `followUp: ${noted("two\nlines")}`,
+      "x",
+    ]);
+    expect(a.room.input.history).toEqual(["hi", "two\nlines", "x"]);
+  });
+
+  it("gives a message back without it: taken back, refused, or from the history", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    a.state.back = `${noted("one")}\n\n${noted("two")}`;
+    h.send("l", ALT_UP);
+    await flush();
+    expect(a.room.input.draft).toBe("one\n\ntwo");
+    a.state.answer = { refused: "Not now" };
+    h.send(ENTER);
+    await flush();
+    expect(a.sent).toEqual([noted("one\n\ntwo")]);
+    expect(a.room.input.draft).toBe("one\n\ntwo");
+    leaveRoom();
+    h.editor.setText(noted("queued"));
+    expect(h.editor.getText()).toBe("queued");
+    h.send("i", ENTER);
+    h.editor.addToHistory(noted("before"));
+    h.send("i", UP, ENTER);
+    expect(h.hub).toEqual(["submit queued", "submit before"]);
+  });
+
+  it("has Pi queue a follow-up with it, once, and edit the draft elsewhere without", () => {
+    const read: string[] = [];
+    const { editor } = h;
+    editor.onAction("app.editor.external", () =>
+      read.push(editor.getExpandedText()),
+    );
+    // As Pi does while the model works, then as when it is idle.
+    editor.onAction("app.message.followUp", () =>
+      read.push(editor.getExpandedText()),
+    );
+    h.send("l", ALT_ENTER, "a", ctrl("g"), ALT_ENTER, ESC, "i", ALT_ENTER);
+    expect(read).toEqual(["", "a", noted("a"), "a"]);
+    editor.onAction("app.message.followUp", () =>
+      editor.onSubmit?.(editor.getExpandedText()),
+    );
+    h.send(ESC, "l", ALT_ENTER);
+    expect(h.hub).toEqual([sent(noted("a"))]);
+  });
+
+  it("puts none under a command or shell line", () => {
+    h.send("l", ..."/x", ENTER, ctrl("c"), "!", ENTER);
+    expect(h.hub).toEqual([]);
+    expect(h.notes).toHaveLength(2);
+    h.send(ESC, ":", ..."foreign", ENTER, "!", ..."ls", ENTER);
+    expect(h.hub).toEqual(["foreign", "submit !ls"]);
+  });
+
+  it("lets a question over it and comes back, and a line sent under one has it", async () => {
+    h.send("l", "a");
+    const first = pick(h.ctx, { title: "Which?", choices });
+    expect(h.screen()).toContain("Which?");
+    pause();
+    h.send(ENTER);
+    await expect(first).resolves.toBe("First");
+    expect(h.screen()).toContain("LOOK");
+    vi.restoreAllMocks();
+    const second = pick(h.ctx, { title: "Which?", choices });
+    h.send("b", ENTER);
+    expect(h.hub).toEqual([sent(noted("ab"))]);
+    pause();
+    h.send(ESC);
+    await second;
+    expect(h.screen()).toContain("NORMAL");
   });
 });
 

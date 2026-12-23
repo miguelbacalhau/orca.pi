@@ -28,7 +28,7 @@ Formatting is Biome with 2-space indentation, repository-wide.
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
-  chat, and its commands (`discuss`, `worktrees`, `github`, `agents`, `origin`). State that lives as
+  chat, and its commands (`worktrees`, `github`, `agents`, `origin`). State that lives as
   long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -313,8 +313,8 @@ the loaded objective and are named `obj_*`. Where things live:
   only at import scope. A store may instead hold a deliberately non-durable pointer to durable
   facts, which its owner resets in `session_start`, as Orca's loaded objective. Whoever changes
   what a read model mirrors calls its owner's refresh afterwards, in-process.
-- `/discuss` (`session/discuss`) only puts a sentence under what the user types, and nothing asks
-  whether it is on. A message a command of ours sends goes without it.
+- A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
+  sent message back only through `giveBack` or `setText`, which take it off.
 - Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never `ctx.ui`
   directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the
   one place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question

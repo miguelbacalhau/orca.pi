@@ -17,6 +17,7 @@ export const ONE_DARK = {
   orange: parseColor("#d19a66"),
   yellow: parseColor("#e5c07b"),
   blue: parseColor("#61afef"),
+  cyan: parseColor("#56b6c2"),
   magenta: parseColor("#c678dd"),
   pink: parseColor("#ff87af"),
 } as const;

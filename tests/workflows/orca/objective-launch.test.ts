@@ -319,11 +319,10 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
     const key = await f.objective("Two files");
     const { args } = await argsFor(key);
     const file = conversationFile(f.repo, key);
-    // A conversation in which something was said, and the discuss switch is on.
+    // A conversation in which something was said.
     const talk = f.hub().open(key);
     await talk.ready;
     await talk.fromUser("Hello");
-    await talk.fromUser("/discuss");
     await talk.stop();
     const before = fs.readFileSync(file, "utf8");
     expect(before).toContain("Hello");
@@ -342,7 +341,7 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
       cwd: loadObjective(f.repo, key).worktree,
       listener: { record: (record) => said.push(readAnnouncement(record)) },
     });
-    const sent = [child.prompt("/discuss off"), child.prompt("Me too")];
+    const sent = [child.prompt("/obj status"), child.prompt("Me too")];
     const results = await Promise.allSettled(sent);
     expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
     expect(await child.exited).toMatchObject({ code: 0, how: "unexpected" });

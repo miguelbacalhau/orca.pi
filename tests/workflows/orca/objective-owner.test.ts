@@ -32,7 +32,7 @@ import type { AgentRequest } from "../../../src/workflows/orca/stage-runner.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
-import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
+import { type PiSession, startPi } from "../../session/fixture.ts";
 import { fixture, scriptRunner } from "./fixture.ts";
 import { decision, draft, objective } from "./objective-fixture.ts";
 

@@ -281,8 +281,12 @@ export function createConversationView(
     if (!queue && pending > 0) rows.push(`${pending} queued`);
     if (queued.length > QUEUED)
       rows.push(`… ${queued.length - QUEUED} more queued`);
+    // The first line of each, as Pi shows them.
     const lines = rows.map((row) =>
-      truncateToWidth(theme.fg("dim", ` ${flat(row)}`), width),
+      truncateToWidth(
+        theme.fg("dim", ` ${flat(row.split("\n", 1)[0] ?? "")}`),
+        width,
+      ),
     );
     if (conversation.problem !== undefined)
       lines.push(

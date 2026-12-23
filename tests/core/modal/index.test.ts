@@ -54,6 +54,7 @@ type SessionStartHandler = (
 function wire(): SessionStartHandler {
   let handler: SessionStartHandler | undefined;
   const pi = {
+    registerMarkdownTransformer: () => {},
     on: (event: string, registered: unknown) => {
       if (event === "session_start") {
         handler = registered as SessionStartHandler;

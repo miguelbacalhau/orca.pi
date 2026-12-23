@@ -91,6 +91,7 @@ function mount(source: FakeSource, width = 160, height = 40) {
     | ((event: SessionStartEvent, ctx: ExtensionContext) => void)
     | undefined;
   wireModal({
+    registerMarkdownTransformer: () => {},
     on: (event: string, handler: never) => {
       if (event === "session_start") start = handler;
     },

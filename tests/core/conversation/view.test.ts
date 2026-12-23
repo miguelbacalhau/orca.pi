@@ -71,7 +71,10 @@ async function everything() {
     message: `Said ${odd}`,
     notifyType: "warning",
   });
-  s.emit("queue_update", { steering: [`Later ${odd}`], followUp: ["Then"] });
+  s.emit("queue_update", {
+    steering: [`Later ${odd}`],
+    followUp: ["Then\n\nmore rows"],
+  });
   await c.refresh();
   return { s, c };
 }
@@ -124,6 +127,8 @@ describe("the view of a conversation", () => {
     ])
       expect(out).toContain(part);
     expect(out).not.toContain("Not drawn");
+    // Of a queued message its first line, as in Pi.
+    expect(out).not.toContain("more rows");
     // As in Pi: opened, a call shows what it hides.
     const view = viewOf(c, { renderers, toolsExpanded: true });
     expect(text(view, 80, 300)).toContain("Left red");

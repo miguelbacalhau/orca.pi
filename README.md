@@ -24,10 +24,10 @@ changes and gets an independent review.
 /obj start                        # plan it for your approval, then build it, one commit per phase
 /obj stop | status | archive      # stop the build, inspect, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
-/discuss [off]                    # have the model only discuss, without code changes
 ```
 
-From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives.
+From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives; `d` types a
+message that asks the model to only discuss.
 
 It is the Pi counterpart of [orca](https://github.com/miguelbacalhau/orca), the Claude Code
 plugin, and shares a repository's provisioning script and secrets with it.
@@ -96,7 +96,7 @@ The extension takes over Pi's editor with four modes:
   references.
 
 From normal mode, `g` opens the git view, `a` the live agents, and `o` the objectives (the
-obj mode).
+obj mode). `d` is insert for [only discussing](#only-discussing).
 
 When a command asks for a decision, the input switches to pick mode (labelled PICK). The input
 holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
@@ -138,18 +138,16 @@ missing.
 
 ### Only discussing
 
-`/discuss` (`:discuss`) is a switch for talking ideas and problems through. While it is on, the
-model reads one more sentence under each message you send, also one sent while it works: "Discuss
-only: talk this through and make no code changes." `/discuss off` ends it, and the footer says
-`◆ discussing` until then.
+`d` in normal mode is insert under another name, DISCUSS, for talking ideas and problems through.
+The model reads one more sentence under each message you send from it, also one sent while it
+works: "Discuss only: talk this through and make no code changes."
 
 - It asks and blocks nothing: tools, commands and `!` lines work as always, and what runs goes on.
-- The chat shows what you typed. The sentence is part of the message, so you see it where Pi gives
-  you a message back, as `alt+up` and `/fork` do.
-- A line that starts with `/` goes without it: `/obj start`, a skill or a prompt template means what
-  it says.
-- It belongs to the Pi session, over `/reload` and `/resume` too. The hub and each objective have
-  their own.
+- The mode you press `enter` in decides, not the one you typed in. As from insert, sending goes back
+  to normal mode: `d` again for the next one, or `i` for a plain one. Nothing stays on.
+- It works on the conversation you are in, the hub's or an objective's.
+- The chat shows a dim `◆ discuss` under the message instead of the sentence. A message you get back,
+  as with `alt+up` and `/fork`, is what you typed.
 
 ### A git view on `g`
 
@@ -283,7 +281,7 @@ Inside, the input talks to the objective and to nothing else:
 | a prompt | the objective; while it runs, it steers it |
 | `alt+enter`, `alt+up` | the objective: a follow-up, and what is queued back into the input |
 | `esc` in normal mode, or `:abort` | the objective: interrupts it, and puts what was queued back into the input |
-| `/obj …`, `/discuss`, `/commit`, `/pr`, skills, prompt templates | the objective |
+| `/obj …`, `/commit`, `/pr`, skills, prompt templates | the objective |
 | `/compact`, `/model <provider>/<id>`, the keys for the next model and thinking level, copying the last reply | the objective |
 | `!command`, `!!command` | a shell in the objective's worktree |
 | `@file`, a pasted image, the external editor | the draft you are in; files are those of the worktree |
@@ -294,7 +292,7 @@ Inside, the input talks to the objective and to nothing else:
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
-- The footer says what the objective's session has to say, such as `◆ discussing`, not the hub.
+- The footer says what the objective's session has to say, not the hub.
 - A question of the objective you are in comes up in the input, as in any Pi. It
   takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
@@ -860,6 +858,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 | Mode | Color | Under a light theme |
 |---|---|---|
 | insert | blue | `mdLink` |
+| discuss | cyan | `syntaxVariable` |
 | cmd | red | `error` |
 | shell | yellow | `warning` |
 | git | orange | `syntaxString` |
@@ -897,10 +896,10 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, mentions, and rules
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, `/discuss`, the agents' notices, and
+  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, and
   whether you are behind the current run.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
-- `modes/` holds three modes, which own only their view.
+- `modes/` holds four modes, which own no more than their view.
 
 `src/index.ts` wires them in a fixed order; nothing is discovered at runtime. Each module is
 consumed only through its `api.ts`. The rules are in [`AGENTS.md`](AGENTS.md). Tests live under
