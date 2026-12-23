@@ -914,21 +914,27 @@ describe("questions and dialogs beside a room", () => {
     await expect(answer).resolves.toBe("Second");
   });
 
-  it("keeps the hub's pick for the hub, and says that it waits", async () => {
-    const a = fakeRoom("a");
-    enterRoom(a.room);
-    const answer = pick(h.ctx, { title: "Of the hub?", choices });
-    expect(h.screen()).not.toContain("Of the hub?");
-    expect(hubWaits()).toBe(true);
-    h.send("i", "x", ENTER);
-    await flush();
-    expect(a.sent).toEqual(["x"]);
-    h.send(EXIT);
-    expect(h.screen()).toContain("Of the hub?");
-    pause();
-    h.send(TAB, ENTER);
-    await expect(answer).resolves.toBe("Second");
-  });
+  it.each([
+    ["the exit key", [EXIT]],
+    ["esc", [ESC, ESC]],
+  ])(
+    "keeps the hub's pick for the hub until %s, and says that it waits",
+    async (_, out) => {
+      const a = fakeRoom("a");
+      enterRoom(a.room);
+      const answer = pick(h.ctx, { title: "Of the hub?", choices });
+      expect(h.screen()).not.toContain("Of the hub?");
+      expect(hubWaits()).toBe(true);
+      h.send("i", "x", ENTER);
+      await flush();
+      expect(a.sent).toEqual(["x"]);
+      h.send(...out);
+      expect(h.screen()).toContain("Of the hub?");
+      pause();
+      h.send(TAB, ENTER);
+      await expect(answer).resolves.toBe("Second");
+    },
+  );
 
   it("holds the dialogs of other extensions until the user is out", async () => {
     const a = fakeRoom("a");

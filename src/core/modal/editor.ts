@@ -1283,8 +1283,9 @@ class ModalEditor extends CustomEditor {
         // Esc of ours may ever reach an abort handler.
         this.forwardToStockEditor(data);
       }
+      // Out of a room, the hub's waiting question may take the input (`moved`).
       if (this.modeName === NORMAL) leaveRoom();
-      this.switchTo(NORMAL);
+      else this.switchTo(NORMAL);
       return;
     }
 
