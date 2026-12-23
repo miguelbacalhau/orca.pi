@@ -12,7 +12,6 @@ import {
   Editor,
   type EditorComponent,
   type EditorTheme,
-  matchesKey,
   type OverlayHandle,
   type OverlayOptions,
   stripTerminalSequences,
@@ -40,7 +39,6 @@ import {
   attachRoomHost,
   currentRoom,
   detachRoomHost,
-  EXIT_KEY,
   giveBack,
   inFront,
   inRoom,
@@ -1106,7 +1104,7 @@ class ModalEditor extends CustomEditor {
     if (!done) {
       const what = this.kb.getDefinition(id as never)?.description ?? id;
       this.ctx.ui.notify(
-        `"${what}" works in the hub only: ${EXIT_KEY} goes there`,
+        `"${what}" works in the hub only: :hub goes there`,
         "warning",
       );
       return;
@@ -1212,10 +1210,6 @@ class ModalEditor extends CustomEditor {
 
   /** The keys a room has in every mode, a question on screen included. */
   private handleRoomKey(room: Room, data: string): boolean {
-    if (matchesKey(data, EXIT_KEY)) {
-      leaveRoom();
-      return true;
-    }
     if (
       this.covering() ||
       (inserts(this.modeName) && this.isShowingAutocomplete())
@@ -1286,7 +1280,7 @@ class ModalEditor extends CustomEditor {
       if (action.kind === "enter") {
         if (currentRoom() && !modeByName(action.mode)?.inRoom)
           this.ctx.ui.notify(
-            `${action.mode.toUpperCase()} mode is about the hub: ${EXIT_KEY} goes there`,
+            `${action.mode.toUpperCase()} mode is about the hub: esc goes there`,
             "warning",
           );
         else this.switchTo(action.mode);

@@ -20,7 +20,7 @@ changes and gets an independent review.
 /worktree init [<url> [<path>]]   # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
 /obj new [<idea>]                 # go into a session of its own that researches and discusses it
-/obj open [<slug>]                # go into an objective's session; ctrl+r goes back out
+/obj open [<slug>]                # go into an objective's session; :hub goes back out
 /obj start                        # plan it for your approval, then build it, one commit per phase
 /obj stop | status | archive      # stop the build, inspect, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
@@ -74,7 +74,7 @@ TypeScript directly.
    throwaway worktree, and asks for your approval.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
-   the code and starts the discussion. `ctrl+r` goes back to where you were.
+   the code and starts the discussion. `:hub` goes back to where you were.
 5. **Plan and build.** Say go or run `/obj start`. It proposes a plan, and builds it once you
    choose **Approve and build**.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
@@ -289,8 +289,8 @@ No verb belongs to both, and a verb given to the wrong one gets the usual unknow
 The Pi you start is the hub: a conversation of its own, tied to no objective. Each objective has
 its own session, a Pi in the background in the objective's worktree. `/obj new <idea>` and
 `/obj open [<slug>]` go into it, starting it when it does not run, and its conversation takes the
-place of the chat. The first row says which objective it is, what it does (needs you, building, working, waits for a prompt),
-and the way out: **`esc`** in normal mode, **`ctrl+r`** in any, or **`:hub`**. Going out stops nothing
+place of the chat. The first row says which objective it is and what it does (needs you, building, working, waits for a prompt).
+**`esc`** in normal mode or **`:hub`** goes back out; from any other mode `esc` leads to normal mode first. Going out stops nothing
 and answers nothing; only `:abort` interrupts. [`o`](#the-o-view) or `:obj open <slug>` goes straight from one objective to another.
 
 Inside, the input talks to the objective and to nothing else:
@@ -318,7 +318,7 @@ Inside, the input talks to the objective and to nothing else:
 - A question of the objective you are in comes up in the input, as in any Pi. It
   takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
-  `ctrl+r` leaves it open and goes out, and `o` works from there. What the hub asks meanwhile waits until
+  `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
 - When a session ends or crashes, its conversation stays on screen with the reason, and
   `:obj open <slug>` starts it again. Nothing restarts by itself. After a crash the objective can

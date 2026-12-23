@@ -12,9 +12,6 @@ import { withoutNotes } from "./note.ts";
  * the wrong one is decided here, by `Target`, and nowhere else.
  */
 
-/** The key that goes out of a room, whatever mode the editor is in. */
-export const EXIT_KEY = "ctrl+r";
-
 /** What a room keeps of its input: plain data, so it can outlive a reload. */
 export interface RoomInput {
   draft: string;

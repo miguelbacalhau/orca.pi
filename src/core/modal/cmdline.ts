@@ -19,7 +19,7 @@ import {
 import { tell } from "./pick.ts";
 import { quit } from "./quit.ts";
 import { commandByName, modalRegistry } from "./registry.ts";
-import { currentRoom, EXIT_KEY, giveBack, leaveRoom } from "./room.ts";
+import { currentRoom, giveBack, leaveRoom } from "./room.ts";
 import type {
   CommandDefinition,
   ModeContext,
@@ -129,7 +129,7 @@ function executeLine(buffer: string, mode: ModeContext): void {
   if (command !== undefined) {
     if (room && !command.inRoom) {
       mode.ctx.ui.notify(
-        `:${name} works in the hub only: ${EXIT_KEY} goes there`,
+        `:${name} works in the hub only: esc goes there`,
         "warning",
       );
       return;
@@ -732,7 +732,8 @@ export function builtinCommands(): CommandDefinition[] {
     },
     {
       name: "hub",
-      description: `Go out to the hub, Pi's own conversation (${EXIT_KEY})`,
+      description:
+        "Go out to the hub, Pi's own conversation (esc in normal mode)",
       inRoom: "only",
       execute: (_args, ctx) => {
         if (currentRoom()) leaveRoom();

@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { pick } from "./pick.ts";
+import { pick, pickShown } from "./pick.ts";
 import { onRoomChange } from "./room.ts";
 
 /** What quitting would stop: each thing as itself, and all in words. */
@@ -9,15 +9,17 @@ interface Stops {
 }
 /** Says what quitting now would stop; undefined when nothing. */
 let stops: (() => Stops | undefined) | undefined;
-let asking = false;
+/** What withdraws the question whether to quit, while it is asked. */
+let asking: AbortController | undefined;
 
 /** Has the user asked before Pi quits, while `why` names something. */
 export function guardQuit(why: typeof stops): void {
   stops = why;
 }
 
-/** Whether the user is being asked, or will be once that question's turn comes. */
-export const askingToQuit = (): boolean => asking;
+/** Whether that question is on screen, not one it waits behind. */
+export const askingToQuit = (): boolean =>
+  asking !== undefined && pickShown(asking.signal);
 
 const QUIT = "Quit";
 
@@ -47,9 +49,9 @@ function stopped(): Stops | undefined {
 
 /** Asks about `named`, and again when by the answer something else would stop. */
 function ask(ctx: ExtensionContext, leave: () => void, named: Stops): void {
-  asking = true;
   // It was asked where the user was: elsewhere it would wait unseen.
   const moved = new AbortController();
+  asking = moved;
   const unlisten = onRoomChange(() => moved.abort());
   pick(ctx, {
     title: "Quit Pi?",
@@ -58,7 +60,7 @@ function ask(ctx: ExtensionContext, leave: () => void, named: Stops): void {
     signal: moved.signal,
   })
     .finally(() => {
-      asking = false;
+      asking = undefined;
       unlisten();
     })
     .then((choice) => {

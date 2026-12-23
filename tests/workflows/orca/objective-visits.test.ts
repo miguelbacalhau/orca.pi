@@ -27,6 +27,7 @@ import {
   attachPickHost,
   createPickMode,
   detachPickHost,
+  pick,
 } from "../../../src/core/modal/pick.ts";
 import { registerMode } from "../../../src/core/modal/registry.ts";
 import {
@@ -279,7 +280,7 @@ describe("an objective the user is in", () => {
     h.visits.enter(f.repo, a);
     await settled();
     expect(screen()).toContain("Stream the export · starting");
-    expect(screen()).toContain("ctrl+r back to the hub");
+    expect(screen()).not.toContain("back to the hub");
     expect(screen()).toContain("Starting the session…");
     expect(room().send("early", "prompt")).toEqual({
       refused: expect.stringContaining("still starting"),
@@ -292,6 +293,23 @@ describe("an objective the user is in", () => {
     expect(screen()).toContain("· waits for a prompt");
     expect(screen()).toContain("Setup failed: no bun");
     expect(h.told).toEqual([]);
+  });
+
+  it("says on its first row that the hub waits, however narrow it is", async () => {
+    const h = start();
+    await inside(h, a);
+    const row = (width: number) => room().render(width, 24, theme)[1];
+    expect(row(30)).toBe(" waits for a prompt");
+    const answered = new AbortController();
+    void pick(h.ctx, {
+      title: "Of the hub?",
+      choices: [{ label: "Yes" }],
+      signal: answered.signal,
+    });
+    expect(row(100)).toMatch(/Stream the export · .* ! the hub needs you$/);
+    expect(row(30)).toContain("! the hub needs you");
+    answered.abort();
+    expect(row(100)).not.toContain("the hub needs you");
   });
 
   it("decides for every kind of input where it goes", async () => {
@@ -491,7 +509,8 @@ describe("the questions of the objectives", () => {
     expect(asked()).not.toContain("Of a?");
     h.ask(b, select("q2", "Of b?"));
     expect(asked()).toContain("Of b?");
-    leaveRoom();
+    mode.onEscape?.(modeContext);
+    expect(currentRoom()).toBeUndefined();
     expect(asked()).not.toMatch(/Of [ab]/);
     expect(h.waiting()).toBe("! stream-export, sort-list need you");
     h.visits.enter(f.repo, a);
@@ -1209,7 +1228,7 @@ describe("/obj in a hub", () => {
       expect(loadObjective(f.repo, key).archive).toBeDefined();
       expect(path.basename(room().id)).toBe(key);
       expect(pi.said().join("\n")).toContain(
-        "is archived: ctrl+r goes to the hub",
+        "is archived: :hub goes to the hub",
       );
     } finally {
       detachRoomHost(editor);

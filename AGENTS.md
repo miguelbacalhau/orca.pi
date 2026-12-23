@@ -193,7 +193,8 @@ the loaded objective and are named `obj_*`. Where things live:
   is news only when the hosted session ran it (`owned`).
 - A question takes no key before the user paused (`pickTakesKeys`), with it on screen and the
   editor holding the keys: whatever they press until then goes on to the draft it came over, or
-  nowhere.
+  nowhere. `esc` is no, but on what a room's conversation asks (`PickRequest.room`) it goes out and
+  leaves the question waiting.
 - What moves the user into or out of a room later than the key that asked for it checks
   `movable(whenGiven())` first: whoever moved or types since stays, and reads which command goes in.
 - `core/conversation` is what another Pi's chat would show: a model (`Conversation`) and its view.

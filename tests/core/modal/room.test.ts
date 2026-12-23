@@ -36,6 +36,7 @@ import {
 import {
   currentRoom,
   enterRoom,
+  inRoom,
   leaveRoom,
   type Room,
   reloadPi,
@@ -50,7 +51,6 @@ const UP = "\x1b[A";
 const ALT_UP = "\x1b[1;3A";
 const TAB = "\t";
 const ctrl = (key: string) => String.fromCharCode(key.charCodeAt(0) - 96);
-const EXIT = ctrl("r");
 const paste = (text: string) => `${ESC}[200~${text}${ESC}[201~`;
 /** The user has read what is on screen. */
 const pause = () => {
@@ -397,7 +397,7 @@ describe("what is typed in a room", () => {
   it("sends the same keys to the hub alone once out of it", async () => {
     const a = fakeRoom("a");
     enterRoom(a.room);
-    h.send(EXIT);
+    h.send(ESC);
     h.send("i", "h", "i", ENTER);
     h.send(":", ..."obj status", ENTER);
     h.send("!", ..."ls", ENTER);
@@ -414,9 +414,9 @@ describe("what is typed in a room", () => {
     h.send(ctrl("l"));
     await flush();
     expect(a.said).toEqual([
-      "warning: GIT mode is about the hub: ctrl+r goes there",
-      "warning: :foreign works in the hub only: ctrl+r goes there",
-      'warning: "app.model.select" works in the hub only: ctrl+r goes there',
+      "warning: GIT mode is about the hub: esc goes there",
+      "warning: :foreign works in the hub only: esc goes there",
+      'warning: "app.model.select" works in the hub only: :hub goes there',
     ]);
     expect([h.hub, a.sent]).toEqual([[], []]);
   });
@@ -784,20 +784,26 @@ describe("going in and out", () => {
     expect(h.screen()).toContain("of a");
     h.send("i", ctrl("c"), UP);
     expect(a.room.input.draft).toBe("sent in a");
-    h.send(EXIT);
+    h.send(ESC, ESC);
     expect(h.screen()).toContain("of the hub");
     h.send("i", ctrl("c"), UP);
     expect(h.editor.getText()).not.toContain("sent in a");
   });
 
-  it("goes out with the key in every mode, and with :hub", () => {
+  it("goes out with esc from normal mode, where it leads from any other, and with :hub", () => {
     const a = fakeRoom("a");
-    for (const keys of [[], ["i"], [":"], ["!"]]) {
-      enterRoom(a.room);
-      h.send(...keys, EXIT);
-      expect(currentRoom()).toBeUndefined();
-    }
     enterRoom(a.room);
+    for (const key of ["i", ":", "!"]) {
+      h.send(key, ESC);
+      expect(currentRoom()).toBe(a.room);
+      expect(h.screen()).toContain("NORMAL");
+    }
+    h.send(ESC);
+    expect(currentRoom()).toBeUndefined();
+    enterRoom(a.room);
+    // A key of no meaning here.
+    h.send(ctrl("r"));
+    expect(currentRoom()).toBe(a.room);
     h.send(":", ..."hub", ENTER);
     expect(currentRoom()).toBeUndefined();
     expect([a.sent, a.acts, h.hub]).toEqual([[], [], []]);
@@ -815,7 +821,7 @@ describe("going in and out", () => {
     expect(h.screen()).not.toContain("ROOM a");
     held?.children.splice(0, 1, h.editor);
     expect(h.screen()).toContain("ROOM a");
-    h.send(EXIT);
+    h.send(ESC, ESC);
     expect(h.screen()).not.toContain("ROOM a");
   });
 
@@ -881,7 +887,7 @@ describe("going in and out", () => {
 const choices = [{ label: "First" }, { label: "Second" }];
 
 describe("questions and dialogs beside a room", () => {
-  it("shows a room's question only there, and leaves it open on the way out", async () => {
+  it("shows a room's question only there, and leaves it waiting on esc", async () => {
     const a = fakeRoom("a");
     const answered = vi.fn();
     h.send("i", "x");
@@ -892,14 +898,48 @@ describe("questions and dialogs beside a room", () => {
     expect(h.hub).toEqual(["submit x"]);
     enterRoom(a.room);
     expect(h.screen()).toContain("Which?");
-    h.send(EXIT);
+    expect(h.screen()).toContain("esc hub · ctrl+c cancel");
+    pause();
+    h.send(ESC);
     await flush();
+    expect(currentRoom()).toBeUndefined();
     expect(answered).not.toHaveBeenCalled();
     expect(h.screen()).toContain("NORMAL");
     enterRoom(a.room);
     pause();
     h.send(TAB, ENTER);
     await expect(answer).resolves.toBe("Second");
+    const cancelled = pick(h.ctx, { title: "Which?", choices, room: "a" });
+    pause();
+    h.send(ctrl("c"));
+    await expect(cancelled).resolves.toBeUndefined();
+    expect(currentRoom()).toBe(a.room);
+  });
+
+  it("shows every key of a room's question at 80 columns, beside its title or below", () => {
+    enterRoom(fakeRoom("a").room);
+    const rows = () => h.editor.render(80);
+    const row = (text: string) =>
+      rows().findIndex((line) => line.includes(text));
+    void pick(h.ctx, { title: "Which?", choices, room: "a" });
+    expect(row("esc hub · ctrl+c cancel")).toBe(row("Which?"));
+    pause();
+    h.send(ctrl("c"));
+    const title = "Open draft pull request";
+    for (const _ of [1, 2]) void pick(h.ctx, { title, choices, room: "a" });
+    expect(row("esc hub · ctrl+c cancel")).toBe(row(title) + 1);
+    expect(rows().join("")).toContain("1 more waiting");
+  });
+
+  it("takes esc as no to what the user asked for from a room", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    const answer = inRoom(() => pick(h.ctx, { title: "Archive?", choices }));
+    expect(h.screen()).toContain("enter pick · esc cancel");
+    pause();
+    h.send(ESC);
+    await expect(answer).resolves.toBeUndefined();
+    expect(currentRoom()).toBe(a.room);
   });
 
   it("goes on with the draft when a question comes up under the typing", async () => {
@@ -958,27 +998,21 @@ describe("questions and dialogs beside a room", () => {
     await expect(answer).resolves.toBe("Second");
   });
 
-  it.each([
-    ["the exit key", [EXIT]],
-    ["esc", [ESC, ESC]],
-  ])(
-    "keeps the hub's pick for the hub until %s, and says that it waits",
-    async (_, out) => {
-      const a = fakeRoom("a");
-      enterRoom(a.room);
-      const answer = pick(h.ctx, { title: "Of the hub?", choices });
-      expect(h.screen()).not.toContain("Of the hub?");
-      expect(hubWaits()).toBe(true);
-      h.send("i", "x", ENTER);
-      await flush();
-      expect(a.sent).toEqual(["x"]);
-      h.send(...out);
-      expect(h.screen()).toContain("Of the hub?");
-      pause();
-      h.send(TAB, ENTER);
-      await expect(answer).resolves.toBe("Second");
-    },
-  );
+  it("keeps the hub's pick for the hub until the user is out, and says that it waits", async () => {
+    const a = fakeRoom("a");
+    enterRoom(a.room);
+    const answer = pick(h.ctx, { title: "Of the hub?", choices });
+    expect(h.screen()).not.toContain("Of the hub?");
+    expect(hubWaits()).toBe(true);
+    h.send("i", "x", ENTER);
+    await flush();
+    expect(a.sent).toEqual(["x"]);
+    h.send(ESC, ESC);
+    expect(h.screen()).toContain("Of the hub?");
+    pause();
+    h.send(TAB, ENTER);
+    await expect(answer).resolves.toBe("Second");
+  });
 
   it("holds the dialogs of other extensions until the user is out", async () => {
     const a = fakeRoom("a");
@@ -991,7 +1025,7 @@ describe("questions and dialogs beside a room", () => {
     stopping.abort();
     await expect(dropped).resolves.toBeUndefined();
     expect([h.hub, hubWaits()]).toEqual([[], true]);
-    h.send(EXIT);
+    h.send(ESC);
     await flush();
     expect(h.hub).toEqual(["confirm Delete?"]);
     h.answers[0]?.(true);
@@ -1139,6 +1173,24 @@ describe("quitting", () => {
       expect(h.hub).toEqual([done]);
     },
   );
+
+  it("leaves ctrl+c to a room's question that it waits behind", async () => {
+    enterRoom(fakeRoom("a").room);
+    guardQuit(() => stopping("A"));
+    h.send(":", ..."qu");
+    const answer = pick(h.ctx, { title: "Which?", choices, room: "a" });
+    h.send(..."it", ENTER);
+    expect(h.screen()).toContain("Which?");
+    pause();
+    h.send(ctrl("c"));
+    await expect(answer).resolves.toBeUndefined();
+    expect(h.screen()).toContain("It stops the build of A");
+    pause();
+    h.send(ctrl("c"));
+    await flush();
+    expect(h.screen()).toContain("It stops the build of A");
+    expect(h.hub).toEqual([]);
+  });
 
   it("asks again before it stops what began while it asked", async () => {
     let build = "first";

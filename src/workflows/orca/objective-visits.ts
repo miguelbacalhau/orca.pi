@@ -23,7 +23,6 @@ import {
 } from "../../core/conversation/api.ts";
 import {
   currentRoom,
-  EXIT_KEY,
   enterRoom,
   hubWaits,
   inRoom,
@@ -637,14 +636,15 @@ export class Visits {
       // The settings are the repository's, and nobody has to go out for them.
       if (words(args)[0] !== "config")
         return {
-          refused: `Only /orca config works here: ${EXIT_KEY} goes to the hub, which runs the rest`,
+          refused:
+            "Only /orca config works here: esc goes to the hub, which runs the rest",
         };
       this.deps.orca(args);
       return undefined;
     }
     if (name !== undefined && REPOSITORY.includes(name))
       return {
-        refused: `/${name} is about the repository, not this objective: ${EXIT_KEY} goes to the hub, which runs it`,
+        refused: `/${name} is about the repository, not this objective: esc goes to the hub, which runs it`,
       };
     const { session } = visit;
     if (!session || session.over)
@@ -726,7 +726,7 @@ export class Visits {
     if (visit.commands.some((command) => command.name === name))
       return run(session.fromUser(text));
     return {
-      refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and :quit are; the others work in the hub: ${EXIT_KEY} goes there`,
+      refused: `/${name} is no command here. Of Pi's own only ${BUILTINS.map((b) => `/${b.name}`).join(", ")} and :quit are; the others work in the hub: esc goes there`,
     };
   }
 
@@ -817,26 +817,24 @@ export class Visits {
     return [...head, ...visit.view.render(width, room, theme), ...below];
   }
 
-  /** Which objective it is, how it stands, and the way out. */
+  /** Which objective it is, how it stands, and whether the hub waits. */
   private title(visit: Visit, width: number, theme: Theme): string {
     const { objective } = visit;
     const dim = (text: string) => theme.fg("dim", text);
     const { rank, symbol, word, color } = this.standing(visit);
     const state = theme.fg(color, rank === 0 ? `${symbol} ${word}` : word);
-    const out = [
-      ...(hubWaits() ? [theme.fg("warning", "! the hub needs you")] : []),
-      `${theme.fg("accent", EXIT_KEY)} ${dim("back to the hub")}`,
-    ].join(dim(" · "));
+    const hub = hubWaits() ? theme.fg("warning", "! the hub needs you") : "";
     const lead = ` ${chip(theme, OBJECTIVE)} `;
     const tail = `${dim(" · ")}${state}`;
     const room =
-      width - visibleWidth(lead) - visibleWidth(tail) - visibleWidth(out) - 3;
-    // The way out stays, however narrow it is.
-    if (room < 8) return truncateToWidth(` ${out}${tail}`, width);
+      width - visibleWidth(lead) - visibleWidth(tail) - visibleWidth(hub) - 3;
+    // Who waits stays, however narrow it is.
+    if (room < 8)
+      return truncateToWidth(hub ? ` ${hub}${tail}` : ` ${state}`, width);
     const name = truncateToWidth(objective.title, room);
     const left = `${lead}${theme.bold(name)}${tail}`;
-    const gap = width - visibleWidth(left) - visibleWidth(out) - 1;
-    return `${left}${" ".repeat(gap)}${out}`;
+    const gap = width - visibleWidth(left) - visibleWidth(hub) - 1;
+    return `${left}${" ".repeat(gap)}${hub}`;
   }
 
   /**

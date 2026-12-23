@@ -15,7 +15,6 @@ import {
 import { openMenu, setSettings } from "../../core/menu/api.ts";
 import {
   confirm,
-  EXIT_KEY,
   inRoom,
   leaveRoom,
   movable,
@@ -346,7 +345,7 @@ export function createObjCommand(
       if (movable(from)) leaveRoom();
       else
         ctx.ui.notify(
-          `${objective.title} is archived: ${EXIT_KEY} goes to the hub`,
+          `${objective.title} is archived: :hub goes to the hub`,
           "info",
         );
     }

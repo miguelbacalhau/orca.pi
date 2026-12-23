@@ -17,7 +17,7 @@ import {
 } from "../questions/api.ts";
 import { ONE_DARK } from "../theme/api.ts";
 import { modeByName } from "./registry.ts";
-import { askingRoom, currentRoom } from "./room.ts";
+import { askingRoom, currentRoom, leaveRoom } from "./room.ts";
 import type { ModeDefinition } from "./types.ts";
 
 /** The built-in mode a pending pick holds the input in. */
@@ -54,14 +54,18 @@ export interface PickRequest {
   onWithdraw?(): void;
   /**
    * The id of the room whose conversation asks: it waits until the user is
-   * there. Otherwise the hub asks, or the room the user asked for it from.
+   * there, and Esc goes out to the hub and leaves it waiting. Otherwise the
+   * hub asks, or the room the user asked for it from.
    */
   room?: string;
 }
 
 /** A pick waiting in the queue, and the way to resolve it. */
 interface Pending {
-  request: Pick<PickRequest, "title" | "message" | "choices" | "signal">;
+  request: Pick<
+    PickRequest,
+    "title" | "message" | "choices" | "signal" | "room"
+  >;
   selected: number;
   /** The id of the room it is asked in; undefined for the hub. */
   room?: string;
@@ -142,6 +146,10 @@ function here(): Pending[] {
 function current(): Pending | undefined {
   return here()[0];
 }
+
+/** Whether the pick on screen is the one asked with `signal`. */
+export const pickShown = (signal: AbortSignal): boolean =>
+  current()?.request.signal === signal;
 
 /**
  * Whether a question of this session waits for the user: a pick, or any
@@ -559,17 +567,19 @@ export async function input(
  * Pick mode: no entry key, so only a pick reaches it. The input holds the
  * question, its message, and the choices — inside the input rather than
  * floating over the chat, whose last lines are often what the pick is
- * about. ↑↓, j/k, or Tab move,
- * Enter picks, and Esc or Ctrl+C cancel. Every other key is swallowed, so a
- * waiting draft is kept as it was. The editor gives it no key before
- * `pickTakesKeys`.
+ * about. ↑↓, j/k, or Tab move, Enter picks, and Esc or Ctrl+C cancel. Only
+ * where a room's conversation asks does Esc go out to the hub instead, and
+ * leave the question waiting. Every other key is swallowed, so a waiting draft
+ * is kept as it was. The editor gives it no key before `pickTakesKeys`.
  */
 export function createPickMode(): ModeDefinition {
   return {
     name: PICK,
     color: { hue: ONE_DARK.yellow, fallback: "warning" },
     onEscape() {
-      current()?.settle(undefined);
+      const pending = current();
+      if (pending?.request.room !== undefined) leaveRoom();
+      else pending?.settle(undefined);
       return true;
     },
     handleInput(data, mode) {
@@ -606,17 +616,24 @@ export function createPickMode(): ModeDefinition {
       const pending = current();
       if (pending === undefined) return [""];
       const waiting = here().length - 1;
-      const hint = theme.fg(
-        "dim",
-        `  ↑↓ choose · enter pick · esc cancel${waiting > 0 ? ` · ${waiting} more waiting` : ""}`,
-      );
+      const ofRoom = pending.request.room !== undefined;
+      const out = ofRoom ? "esc hub · ctrl+c cancel" : "esc cancel";
+      const hint = `↑↓ choose · enter pick · ${out}${waiting > 0 ? ` · ${waiting} more waiting` : ""}`;
+      const title = theme.bold(pending.request.title);
+      const head = `${title}${theme.fg("dim", `  ${hint}`)}`;
       const message = pending.request.message?.replace(/\n+$/, "");
       const { choices } = pending.request;
       const labelWidth = Math.max(
         ...choices.map((choice) => visibleWidth(choice.label)),
       );
       return [
-        `${theme.bold(pending.request.title)}${hint}`,
+        // Its end names the one key that cancels a room's question.
+        ...(ofRoom && visibleWidth(head) > width
+          ? [
+              title,
+              ...wrapTextWithAnsi(theme.fg("dim", hint), Math.max(1, width)),
+            ]
+          : [head]),
         ...(message
           ? message
               .split("\n")

@@ -58,7 +58,6 @@ export {
 } from "./registry.ts";
 export {
   currentRoom,
-  EXIT_KEY,
   enterRoom,
   giveBack,
   inRoom,
