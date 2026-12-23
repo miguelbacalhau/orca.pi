@@ -70,8 +70,12 @@ const command = (name: string, script: string) => {
   fs.chmodSync(path.join(bin, name), 0o755);
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
 };
-/** The extensions' commands in a Pi started with `args` in `cwd`: name and file. */
-async function commands(cwd: string, args: string[]) {
+/** The commands of `from` in a Pi started with `args` in `cwd`: name and file. */
+async function commands(
+  cwd: string,
+  args: string[],
+  from: "extension" | "skill" = "extension",
+) {
   const child = new RpcChild({ command: PI, args, cwd, listener: {} });
   try {
     const { commands } = (await child.request({ type: "get_commands" })) as {
@@ -82,7 +86,7 @@ async function commands(cwd: string, args: string[]) {
       }[];
     };
     return commands
-      .filter(({ source }) => source === "extension")
+      .filter(({ source }) => source === from)
       .map(({ name, sourceInfo }) => [name, sourceInfo.path]);
   } finally {
     await child.stop(5000);
@@ -199,6 +203,31 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
     const decided = fs.readFileSync(file, "utf8");
     expect(await trusts()).toBe(true);
     expect(fs.readFileSync(file, "utf8")).toBe(decided);
+  });
+
+  it("load the skills of .claude/skills as a Pi started there does, unless the user distrusts it", async () => {
+    const key = await f.objective("Two files");
+    const { worktree } = loadObjective(f.repo, key);
+    write(
+      path.join(worktree, ".claude/skills/play/SKILL.md"),
+      "---\nname: play\ndescription: Starts the game.\n---\n",
+    );
+    const store = new ProjectTrustStore(f.agentDir);
+    const offered = async (flags: string[]) => {
+      const { args, problems } = await argsFor(key, undefined, ORCA_ENTRY);
+      expect(args.filter((arg) => arg.endsWith("approve"))).toEqual(flags);
+      expect(problems).toEqual([]);
+      const names = (await commands(worktree, args, "skill")).map(
+        ([name]) => name,
+      );
+      return names.includes("skill:play");
+    };
+    // Nothing decided, and nothing there that Pi would ask about.
+    expect(await offered([])).toBe(true);
+    store.set(f.bare.main, false);
+    expect(await offered(["--no-approve"])).toBe(false);
+    store.set(worktree, true);
+    expect(await offered(["--approve"])).toBe(true);
   });
 
   it("are found without installing or running anything, each missing package reported", async () => {

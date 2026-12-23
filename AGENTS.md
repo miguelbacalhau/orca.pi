@@ -207,7 +207,8 @@ the loaded objective and are named `obj_*`. Where things live:
   each): the hub's own Orca by real path, then whatever else Pi would load there, without any other
   package named `orca.pi`. Finding them only reads files. It never writes a trust decision, but goes
   by the one the user stored for that worktree, or else for the hub's directory in this repository,
-  and never by the trust the hub runs with. It refuses an Orca that lies in a worktree of the
+  and never by the trust the hub runs with. With neither, and nothing there that Pi asks about, it
+  passes no flag and Pi decides, so that `.claude/skills` load as in a Pi started there. It refuses an Orca that lies in a worktree of the
   repository the objective is in. So with `.pi/extensions` loaded, this repository's own objectives
   cannot be hosted: start the hub with an Orca installed elsewhere and `--no-approve`.
 - `--orca-objective` makes a session an objective's (`hostedObjective`). Whatever would replace

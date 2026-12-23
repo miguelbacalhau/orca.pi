@@ -70,19 +70,27 @@ function isOrca(file: string): boolean {
  * the user stored, never by the trust a Pi happens to run with. The one Pi
  * would apply to that path comes first, then the one for the directory `hub`
  * runs in, when that is in this repository. Nothing is decided here.
+ *
+ * Undefined with no decision and nothing in the worktree that Pi asks about:
+ * it is Pi's to say then, as for a `pi` started there. Told that it is not
+ * trusted, the session would go without the skills of `.claude/skills`, which
+ * Pi knows nothing of and so never asks about.
  */
 async function trusts(
   exec: Exec,
   repo: Repository,
   worktree: string,
   hub: string,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
   const store = new ProjectTrustStore(getAgentDir());
   const decided = store.get(worktree);
   if (decided !== null) return decided;
-  if (store.get(hub) !== true) return false;
-  const at = await repository(exec, hub).catch(() => undefined);
-  return at?.commonDir === repo.commonDir;
+  const around = store.get(hub);
+  if (around !== null) {
+    const at = await repository(exec, hub).catch(() => undefined);
+    if (at?.commonDir === repo.commonDir) return around;
+  }
+  return hasTrustRequiringProjectResources(worktree) ? false : undefined;
 }
 
 /**
@@ -203,16 +211,20 @@ export async function sessionArgs(
   if (refused !== undefined) throw new Error(refused);
   const trusted = await trusts(exec, repo, worktree, options.hub);
   scope.assertOpen();
-  if (!trusted && hasTrustRequiringProjectResources(worktree))
+  if (trusted === false && hasTrustRequiringProjectResources(worktree))
     options.problem(
       `The session runs without the project's own settings and extensions: ${worktree} is not trusted. To load them, run /trust in a Pi there and open the objective again`,
     );
-  const others = await otherExtensions(worktree, trusted, options.problem);
+  const others = await otherExtensions(
+    worktree,
+    trusted === true,
+    options.problem,
+  );
   scope.assertOpen();
   return [
     "--mode",
     "rpc",
-    trusted ? "--approve" : "--no-approve",
+    ...(trusted === undefined ? [] : [trusted ? "--approve" : "--no-approve"]),
     "--no-extensions",
     // First, so its handlers run before those of the others.
     ...[entry, ...others].flatMap((file) => ["-e", file]),
