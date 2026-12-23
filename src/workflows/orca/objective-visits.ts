@@ -43,12 +43,13 @@ import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { Objective } from "./objective.ts";
-import type {
-  HostEvent,
-  News,
-  ObjectiveHost,
-  ObjectiveSession,
-  OpenObjective,
+import {
+  besideOf,
+  type HostEvent,
+  type News,
+  type ObjectiveHost,
+  type ObjectiveSession,
+  type OpenObjective,
 } from "./objective-host.ts";
 import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
 import {
@@ -1029,7 +1030,7 @@ export const besides = (
     .all()
     .filter((session) => !session.over)
     .flatMap((session) =>
-      session.beside
+      besideOf(session)
         .filter(
           ({ starts }) =>
             !starts || runningBuild(session.repo, session.key) === undefined,

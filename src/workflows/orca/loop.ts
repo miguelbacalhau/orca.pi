@@ -2462,6 +2462,8 @@ export interface LoopDeps {
     ctx: ExtensionContext,
     manifest: Pick<Manifest, "options">,
   ) => Promise<void>;
+  /** Told when `starting` changed. */
+  onStarting?: () => void;
   /** Told when a loop ends, after its notice. */
   onEnd?: (
     ctx: ExtensionContext,
@@ -2506,7 +2508,7 @@ export class LoopExecutor {
     else if (this.starting.get(key) !== options.asked)
       throw new Error(ALREADY_STARTING);
     const asked = options.asked ?? new AbortController();
-    this.starting.set(key, asked);
+    this.expect(key, asked);
     try {
       return await this.begin(ctx, repo, key, options, asked);
     } catch (error) {
@@ -2526,18 +2528,26 @@ export class LoopExecutor {
     if (this.active.has(key)) throw new Error(ALREADY_RUNNING);
     if (this.starting.has(key)) throw new Error(ALREADY_STARTING);
     const asked = new AbortController();
-    this.starting.set(key, asked);
+    this.expect(key, asked);
     return asked;
+  }
+  /** Has `asked` count as the build that was asked for, again if it did before. */
+  expect(key: string, asked: BuildRequest): void {
+    this.starting.set(key, asked);
+    this.deps.onStarting?.();
   }
   /** Stops the one that was asked for, if any: another may be from now on. */
   cancel(key: string): boolean {
     const asked = this.starting.get(key);
-    this.starting.delete(key);
-    asked?.abort();
-    return asked !== undefined;
+    if (asked === undefined) return false;
+    asked.abort();
+    this.forget(key, asked);
+    return true;
   }
   forget(key: string, asked: BuildRequest): void {
-    if (this.starting.get(key) === asked) this.starting.delete(key);
+    if (this.starting.get(key) !== asked) return;
+    this.starting.delete(key);
+    this.deps.onStarting?.();
   }
 
   /** `start`, which writes nothing before `asked` was last looked at. */

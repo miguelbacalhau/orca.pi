@@ -916,8 +916,11 @@ describe("LoopExecutor", () => {
 
   it("lets a stop win over the need for a plan, and an approved plan's build over one asked for before", async () => {
     const s = await setup(scripted().agent);
-    const executor = new LoopExecutor(s.pi, {
+    /** What was asked for, each time that changed. */
+    const told: number[] = [];
+    const executor: LoopExecutor = new LoopExecutor(s.pi, {
       agent: scriptRunner(scripted().agent),
+      onStarting: () => told.push(executor.starting.size),
     });
     type Begin = (
       ctx: unknown,
@@ -945,7 +948,7 @@ describe("LoopExecutor", () => {
     expect(executor.starting.get(s.key)).toBe(approved);
     ends[1](new NeedsPlan("P1 is gone"));
     await expect(second).rejects.toBeInstanceOf(NeedsPlan);
-    expect(executor.starting.size).toBe(0);
+    expect(told).toEqual([1, 0, 1, 0]);
   });
 
   it("begins no build while the objective is planned", async () => {

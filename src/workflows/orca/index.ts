@@ -61,6 +61,7 @@ import {
 } from "./objective.ts";
 import {
   announce,
+  announceBeside,
   BEGIN_FLAG,
   beginsObjective,
   HOSTED_REFUSAL,
@@ -84,7 +85,7 @@ import {
   runningBuild,
   sessionLock,
 } from "./objective-owner.ts";
-import { PlanningRunner } from "./objective-passes.ts";
+import { type PlanningPass, PlanningRunner } from "./objective-passes.ts";
 import {
   approvalSummary,
   NoPlan,
@@ -192,6 +193,9 @@ export default function orcaExtension(
       assertLive();
     },
     ...(deps.agent ? { agent: deps.agent } : {}),
+    onStarting: () => {
+      if (currentCtx) sayBeside(currentCtx);
+    },
     // The ended loop's state rides along with the next message.
     onEnd: (ctx, repo, key, outcome) => {
       if (ended || loadedObjective(repo) !== key) return;
@@ -629,6 +633,8 @@ export default function orcaExtension(
     };
   };
   const passes = new PlanningRunner(owner);
+  /** The passes whose last step is now the start of the build they were for. */
+  const approved = new WeakSet<PlanningPass>();
   /**
    * The planning gate for objective `key`, approved in this session's UI;
    * an installed plan earns its chat line, whichever entry ran the gate.
@@ -729,6 +735,8 @@ export default function orcaExtension(
       try {
         signal.throwIfAborted();
         requireObjective(repo, key);
+        const pass = passes.active.get(key);
+        if (pass) approved.add(pass);
         await loops.start(ctx, repo, key, { approval: outcome.approval });
       } catch (error) {
         throw new NotBuilt(errorMessage(error));
@@ -840,9 +848,8 @@ export default function orcaExtension(
       what: "the start of the build",
       starts: true as const,
     })),
-    // Its last step is the start of the build it was approved for.
     ...[...passes.active.values()]
-      .filter(({ key }) => !loops.starting.has(key))
+      .filter((pass) => !approved.has(pass))
       .map((one) => ({ one, key: one.key, what: "the planning" })),
     ...[...investigations.active.keys()].map((one) => ({
       one,
@@ -867,7 +874,7 @@ export default function orcaExtension(
     });
     const said = JSON.stringify(work);
     if (said === besideSaid) return;
-    announce(ctx, { state: "beside", work });
+    announceBeside(ctx, work);
     besideSaid = said;
   };
   const goOn = async (
@@ -887,7 +894,6 @@ export default function orcaExtension(
       if (build.signal.aborted)
         throw new Error("Stopped before anything was started");
     };
-    sayBeside(ctx);
     try {
       requireUI(ctx);
       same();
@@ -907,7 +913,7 @@ export default function orcaExtension(
             );
           because = error.why;
           // `start` forgot it, and what follows can be stopped too.
-          loops.starting.set(key, build);
+          loops.expect(key, build);
         }
       planning(because);
       // What is planned is what a turn in progress leaves.
@@ -917,7 +923,6 @@ export default function orcaExtension(
     } finally {
       // It builds, came to nothing, or it is the planning that a stop ends.
       loops.forget(key, build);
-      sayBeside(ctx);
     }
     let outcome: Awaited<ReturnType<typeof plan>>;
     try {

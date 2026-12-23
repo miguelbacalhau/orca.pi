@@ -992,6 +992,13 @@ describe("/obj in a hub", () => {
       await pi.say(`/obj close ${key}`);
       expect(session.over).toBe(true);
       expect(besides(objectiveHost())).toEqual([]);
+      // The host outlives a reload that brings another Orca.
+      const old = { ...session, over: false, beside: undefined };
+      expect(
+        besides({ all: () => [old] } as unknown as ReturnType<
+          typeof objectiveHost
+        >),
+      ).toEqual([]);
     } finally {
       leaveRoom();
       await objectiveHost().stopAll(3000);

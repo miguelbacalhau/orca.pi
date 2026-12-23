@@ -25,6 +25,7 @@ import {
   hubPrompt,
   isHubPrompt,
   readAnnouncement,
+  readBeside,
 } from "./objective-child.ts";
 import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
 import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
@@ -147,6 +148,14 @@ export interface Notes {
   /** and the last launch whose end was. */
   ended: number;
 }
+
+/**
+ * What `session` runs beside its conversation. The host outlives a reload that
+ * brings another Orca, and a session of an older one says nothing of it.
+ */
+export const besideOf = (session: {
+  beside?: readonly Beside[];
+}): readonly Beside[] => session.beside ?? [];
 
 /** One launch of an objective's session. */
 export class ObjectiveSession {
@@ -377,12 +386,16 @@ export class ObjectiveSession {
       cwd: objective.worktree,
       listener: {
         record: (record) => {
+          const beside = readBeside(record);
+          if (beside) {
+            this.beside = beside;
+            return;
+          }
           const said = readAnnouncement(record);
           if (said?.state === "undelivered") this.undelivered.add(said.id);
           else if (said?.state === "answered") this.answered.set(said.id, said);
           else if (said?.state === "planning")
             this.planning.get(said.id)?.(said.because);
-          else if (said?.state === "beside") this.beside = said.work;
           else if (said) this.hear(said);
           else {
             const changed = this.keepStatus(record) || this.keepRun(record);
@@ -455,7 +468,7 @@ export class ObjectiveSession {
   private hear(
     said: Exclude<
       Announcement,
-      { state: "undelivered" | "planning" | "answered" | "beside" }
+      { state: "undelivered" | "planning" | "answered" }
     >,
   ): void {
     const { repo, key } = this.request;

@@ -552,6 +552,21 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await session(planned).stop();
   });
 
+  it("tell of no failed start when the session that plans is stopped", async () => {
+    const key = await f.objective("Stopped as it plans", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    expect(await data("hub_start", { objective: key })).toMatchObject({
+      status: "planning, nothing is built yet",
+    });
+    const planning = session(key);
+    await vi.waitFor(() => expect(planning.questions).toHaveLength(1), wait);
+    expect(planning.beside.map(({ what }) => what)).toEqual(["the planning"]);
+    await planning.stop();
+    expect(planning.notes.news.map(({ what }) => what)).not.toContain(
+      "it was not started",
+    );
+  });
+
   it("have an objective planned that has no plan, or none that still builds, and leave the approval to the user", async () => {
     const key = await f.objective("Two more files", true);
     const waits = async (proposal: string) => {

@@ -76,7 +76,7 @@ import {
 } from "./objective-archive.ts";
 import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
-import type { ObjectiveSession } from "./objective-host.ts";
+import { besideOf, type ObjectiveSession } from "./objective-host.ts";
 import type { InvestigationRunner } from "./objective-investigations.ts";
 import {
   type ObjectiveOwner,
@@ -690,7 +690,7 @@ export function createObjCommand(
       const shown = buildOf(repo, key);
       ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
     }
-    for (const { id, what, starts } of session.beside)
+    for (const { id, what, starts } of besideOf(session))
       if (!starts || build === undefined) ends.set(id, what);
     for (const work of session.work) ends.set(work, work.what);
     return ends;

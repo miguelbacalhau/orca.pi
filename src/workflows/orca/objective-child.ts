@@ -73,8 +73,6 @@ export type Announcement =
   /** With what went wrong in the worktree's provisioning, if anything did. */
   | { state: "ready"; warning?: string }
   | { state: "failed"; reason: string }
-  /** Not of its start: all it runs beside its conversation now, which its end stops. */
-  | { state: "beside"; work: Beside[] }
   /** Not of its start: the hub's message `id` will not be delivered. */
   | { state: "undelivered"; id: string }
   /** Nor this: the hub's request `id` has the objective planned, `because` its plan no longer builds. */
@@ -86,6 +84,31 @@ export type Announcement =
 export function announce(ctx: ExtensionContext, said: Announcement): void {
   ctx.ui.setStatus(STATUS, JSON.stringify({ v: VERSION, ...said }));
   ctx.ui.setStatus(STATUS, undefined);
+}
+
+/**
+ * The status key under which a session says what it runs beside its
+ * conversation. One of its own: a hub keeps its host over an update of Orca, and
+ * one that does not know this takes it for any other status.
+ */
+const BESIDE_STATUS = "orca.pi/beside";
+
+/** Tells the hub all that this session runs beside its conversation now. */
+export function announceBeside(ctx: ExtensionContext, work: Beside[]): void {
+  ctx.ui.setStatus(BESIDE_STATUS, JSON.stringify(work));
+  ctx.ui.setStatus(BESIDE_STATUS, undefined);
+}
+
+/** What `announceBeside` said in a record of the session's output, if it is one. */
+export function readBeside(
+  record: Record<string, unknown>,
+): Beside[] | undefined {
+  return record.type === "extension_ui_request" &&
+    record.method === "setStatus" &&
+    record.statusKey === BESIDE_STATUS &&
+    typeof record.statusText === "string"
+    ? JSON.parse(record.statusText)
+    : undefined;
 }
 
 /** The announcement in a record of the session's output, if it is one. */
