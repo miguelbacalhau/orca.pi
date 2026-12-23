@@ -218,6 +218,69 @@ export function writeObjective(
   });
 }
 
+/** Entries of one list named with their text; past these, their ids alone. */
+const NAMED = 3;
+/** The most of an entry's text a row of the conversation shows. */
+const ROW_CHARS = 160;
+
+/** What a write made of `prior`, a line for each change, for its row in the conversation. */
+export function objectiveChanges(prior: Objective, saved: Objective): string {
+  const row = (label: string, text: string) => {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return `${label} · ${flat.length > ROW_CHARS ? `${flat.slice(0, ROW_CHARS - 1).trimEnd()}…` : flat}`;
+  };
+  const lines: string[] = [];
+  for (const [field, name] of [
+    ["title", "Title"],
+    ["outcome", "Outcome"],
+  ] as const)
+    if (prior[field] !== saved[field])
+      lines.push(row(name, saved[field] || "cleared"));
+  const told = (entries: { id: string; text: string }[], verb: string) => {
+    if (entries.length > NAMED)
+      lines.push(`${entries.map(({ id }) => id).join(", ")} ${verb}`);
+    else
+      lines.push(...entries.map(({ id, text }) => row(`${id} ${verb}`, text)));
+  };
+  for (const list of ["requirements", "constraints", "design"] as const) {
+    const entries = (objective: Objective) =>
+      objective[list].map((entry) => ({
+        id: entry.id,
+        text: "title" in entry ? entry.title : entry.text,
+        // In a fixed order: a stored entry's keys and a written one's differ in it.
+        whole: JSON.stringify(
+          "title" in entry
+            ? [entry.title, entry.text, entry.evidence ?? []]
+            : entry.text,
+        ),
+      }));
+    const [before, after] = [entries(prior), entries(saved)];
+    const was = new Map(before.map((entry) => [entry.id, entry.whole]));
+    const kept = new Set(after.map(({ id }) => id));
+    told(
+      after.filter(({ id }) => !was.has(id)),
+      "added",
+    );
+    told(
+      after.filter(({ id, whole }) => was.has(id) && was.get(id) !== whole),
+      "changed",
+    );
+    told(
+      before.filter(({ id }) => !kept.has(id)),
+      "removed",
+    );
+  }
+  for (const [goals, others, verb] of [
+    [saved.nonGoals, prior.nonGoals, "added"],
+    [prior.nonGoals, saved.nonGoals, "removed"],
+  ] as const) {
+    const moved = goals.filter((goal) => !others.includes(goal));
+    if (moved.length > NAMED) lines.push(`${moved.length} non-goals ${verb}`);
+    else lines.push(...moved.map((goal) => row(`Non-goal ${verb}`, goal)));
+  }
+  return lines.join("\n") || "Nothing changed";
+}
+
 /** One section of the objective, as the conversation reads it. */
 export function readSection(
   repo: Repository,

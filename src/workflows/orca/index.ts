@@ -110,11 +110,13 @@ import {
   loadResearch,
   planSeen,
   provisioningOutcome,
+  withRecords,
 } from "./objective-store.ts";
 import {
   decide,
   decideParameters,
   listRevisions,
+  objectiveChanges,
   objectiveParameters,
   readSection,
   writeObjective,
@@ -1022,19 +1024,25 @@ export default function orcaExtension(
       executionMode: "sequential",
       execute: async (_id, params, _signal, _update, _ctx, repo) => {
         const key = requireObjective(repo, params.objective);
-        const saved =
-          params.write &&
-          writeObjective(repo, key, params.write, params.revisions);
+        const { write } = params;
+        // Read under the same lock, so the row tells this write's changes only.
+        const written =
+          write &&
+          withRecords(repo, key, () => {
+            const prior = loadObjective(repo, key);
+            const saved = writeObjective(repo, key, write, params.revisions);
+            return { saved, changes: objectiveChanges(prior, saved) };
+          });
         // Of the lists written only: the digest does not show the others.
-        const revisions = saved && {
-          revisions: listRevisions(saved, params.write),
+        const revisions = written && {
+          revisions: listRevisions(written.saved, write),
         };
         const section = params.read ?? "digest";
         if (section === "digest") {
           const { state, digest } = await objectiveDigest(pi, repo, key);
           return toolResult(
             { objective: key, state, digest, ...revisions },
-            params.write ? "Objective saved" : digest.split("\n")[0],
+            written ? written.changes : digest.split("\n")[0],
           );
         }
         const read = readSection(repo, key, section);
@@ -1046,7 +1054,7 @@ export default function orcaExtension(
               ? { revisions: listRevisions(read as Objective) }
               : revisions),
           },
-          params.write ? "Objective saved" : `Objective · ${section}`,
+          written ? written.changes : `Objective · ${section}`,
         );
       },
     }),

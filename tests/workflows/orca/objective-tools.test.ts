@@ -18,6 +18,7 @@ import {
   listRevisions,
   numberEntries,
   type ObjectiveWrite,
+  objectiveChanges,
   objectiveParameters,
   readSection,
   writeObjective as writeAt,
@@ -91,6 +92,47 @@ describe("numberEntries", () => {
       { id: "C6", text: "x" },
       { id: "C5", text: "y" },
     ]);
+  });
+});
+
+describe("objectiveChanges", () => {
+  it("tells what a write added, changed and removed, and nothing it left", () => {
+    const repo = created();
+    const first = loadObjective(repo, KEY);
+    const many = writeObjective(repo, KEY, {
+      outcome: `Two\n files ${"x".repeat(300)}`,
+      requirements: ["a", "b", "c", "d"].map((text) => ({ text })),
+      nonGoals: ["No UI"],
+      design: [{ title: "Lines", text: "One line each" }],
+    });
+    const [outcome, ...rest] = objectiveChanges(first, many).split("\n");
+    expect(outcome).toMatch(/^Outcome · Two files x+…$/);
+    expect(outcome.length).toBeLessThan(180);
+    expect(rest).toEqual([
+      "R1, R2, R3, R4 added",
+      "G1 added · Lines",
+      "Non-goal added · No UI",
+    ]);
+    const next = writeObjective(repo, KEY, {
+      title: "Three files",
+      requirements: [
+        { id: "R1", text: "a" },
+        { id: "R2", text: "B" },
+        { id: "R3", text: "c" },
+        { text: "e" },
+      ],
+      nonGoals: [],
+      design: [{ id: "G1", title: "Lines", text: "Two lines each" }],
+    });
+    expect(objectiveChanges(many, next).split("\n")).toEqual([
+      "Title · Three files",
+      "R5 added · e",
+      "R2 changed · B",
+      "R4 removed · d",
+      "G1 changed · Lines",
+      "Non-goal removed · No UI",
+    ]);
+    expect(objectiveChanges(next, next)).toBe("Nothing changed");
   });
 });
 
