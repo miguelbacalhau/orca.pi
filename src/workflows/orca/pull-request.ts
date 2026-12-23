@@ -135,7 +135,7 @@ export function pullRequestRefusal(
       (p) =>
         `${p.id} ${p.state}${p.state === "blocked" ? ` on ${p.blockedOn}` : ""}`,
     )
-    .join(", ")}. Build or replan it first (/obj loop, /obj plan).`;
+    .join(", ")}. Finish it first with /obj start.`;
 }
 
 /** The drafting document of a finished objective: outcome, decisions, report. */

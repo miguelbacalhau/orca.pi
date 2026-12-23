@@ -80,7 +80,7 @@ describe("a hub", { timeout: 60000 }, () => {
   });
 
   it("that is killed leaves no session behind, and its build's stop is recorded", async () => {
-    await pi.prompt(`/host user ${key} /obj loop`);
+    await pi.prompt(`/host user ${key} /obj start`);
     expect(f.journal(key)).toContain("executor-started");
     pi.kill();
     await pi.exited;

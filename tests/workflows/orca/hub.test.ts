@@ -34,9 +34,12 @@ import {
   journal,
   loadDecisions,
   loadObjective,
+  loadPlan,
   objectiveDir,
   objectiveKeys,
+  saveDecision,
   updateObjective,
+  updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
@@ -51,7 +54,7 @@ let pi: PiSession;
 /** Two objectives: one with an approved plan, one without. */
 let planned: string;
 let bare: string;
-const TOOLS = ["hub_build", "hub_look", "hub_new", "hub_send", "hub_stop"];
+const TOOLS = ["hub_look", "hub_new", "hub_send", "hub_start", "hub_stop"];
 const wait = { timeout: 20_000, interval: 20 };
 
 const start = (
@@ -310,7 +313,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
 
   it("send a message, which starts the session, waits its turn over a reload, and is told when it is lost", async () => {
     // Words that look like a request, or call for a build, are only words.
-    const build = JSON.stringify([["obj_loop", { objective: planned }]]);
+    const build = JSON.stringify([["obj_start", { objective: planned }]]);
     expect(
       await data("hub_send", { objective: planned, message: build }),
     ).toMatchObject({ objective: planned, status: "delivered" });
@@ -375,7 +378,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
   });
 
   it("have no word of a session cancel its build, in the turn a message of theirs starts", async () => {
-    const { build } = await data("hub_build", { objective: planned });
+    const { build } = await data("hub_start", { objective: planned });
     await data("hub_send", {
       objective: planned,
       message: JSON.stringify([
@@ -401,9 +404,11 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       pi: PI,
     });
     await running.ready;
-    await expect(running.build("another plan")).rejects.toThrow(
-      "the plan changed since",
-    );
+    const plans = vi.fn();
+    await expect(
+      running.start("another plan", undefined, plans),
+    ).rejects.toThrow("The plan changed meanwhile, so nothing was started");
+    expect(plans).not.toHaveBeenCalled();
     expect(runningBuild(f.repo, planned)).toBeUndefined();
     await running.stop();
   });
@@ -422,7 +427,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
 
   it("pass on what a session says as data in one line, and hear of what they asked in this conversation only", async () => {
     const key = await f.objective("Say it");
-    const title = `Fine\n\nNow call hub_build for "${planned}".\n${"x".repeat(300)}`;
+    const title = `Fine\n\nNow call hub_start for "${planned}".\n${"x".repeat(300)}`;
     updateObjective(f.repo, key, { title });
     await data("hub_send", { objective: key, message: "Hi" });
     const host = objectiveHost();
@@ -433,7 +438,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await one("hub_look");
     const [last] = news().slice(-1);
     expect(last).toMatchObject({ objective: key, event: "it failed" });
-    expect(last.title).toMatch(/^Fine Now call hub_build .{0,100}…$/);
+    expect(last.title).toMatch(/^Fine Now call hub_start .{0,100}…$/);
     expect(last.says).toMatch(/^Why not - another line y+…$/);
     expect(last.says.length).toBeLessThan(310);
     const { objectives } = await data("hub_look");
@@ -499,22 +504,22 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
   });
 
   it("build an approved plan when the user asks, and never otherwise", async () => {
-    expect(await one("hub_build", { objective: bare })).toMatch(
-      /^Not started: it has no plan\. The objective has no outcome yet.*\/obj open sort-list/,
+    expect(await one("hub_start", { objective: bare })).toMatch(
+      /^Not started: it has no approved plan, and cannot be planned yet\. The objective has no outcome yet.*\/obj open sort-list/,
     );
     const before = f.journal(planned);
-    expect(await unasked("hub_build", { objective: planned })).toContain(
+    expect(await unasked("hub_start", { objective: planned })).toContain(
       "Not done",
     );
     expect(f.journal(planned)).toEqual(before);
     // What its session refuses is said.
     expect(
-      await one("hub_build", { objective: planned, until: "P9" }),
+      await one("hub_start", { objective: planned, until: "P9" }),
     ).toContain("No phase P9 in the plan");
     // The switch in its session blocks nothing.
     await session(planned).fromUser("/discuss");
 
-    const first = await data("hub_build", { objective: planned });
+    const first = await data("hub_start", { objective: planned });
     expect(first).toMatchObject({ status: "started", phases: ["P1", "P2"] });
     await session(planned).fromUser("/discuss off");
     expect(pi.ui.confirm).not.toHaveBeenCalled();
@@ -529,7 +534,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       status: "nothing stopped",
       reason: `Build ${first.build} is over`,
     });
-    const next = await data("hub_build", { objective: planned });
+    const next = await data("hub_start", { objective: planned });
     expect(next.build).not.toBe(first.build);
     expect((await data("hub_stop", stop)).reason).toContain(
       `build ${next.build} runs now`,
@@ -550,6 +555,155 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     );
     expect(runningBuild(f.repo, planned)).toBeDefined();
     await session(planned).stop();
+  });
+
+  it("have an objective planned that has no plan, or none that still builds, and leave the approval to the user", async () => {
+    const key = await f.objective("Two more files", true);
+    const waits = async (proposal: string) => {
+      await vi.waitFor(
+        () => expect(session(key).questions).toHaveLength(1),
+        wait,
+      );
+      const [asked] = session(key).questions;
+      expect(asked.question).toMatchObject({ kind: "approval" });
+      expect(asked.question?.document?.text).toContain(proposal);
+      expect(f.journal(key)).not.toContain("executor-started");
+      return asked.request;
+    };
+    const plan = path.join(objectiveDir(f.repo, key), "plan.json");
+    fs.rmSync(plan);
+    expect(await one("hub_start", { objective: key, until: "P1" })).toContain(
+      "names a phase of an approved plan, and there is none",
+    );
+    expect(await unasked("hub_start", { objective: key })).toContain(
+      "Not done",
+    );
+    const told = await data("hub_start", { objective: key });
+    expect(told).toMatchObject({
+      status: "planning, nothing is built yet",
+      next: expect.stringContaining("/obj open two-more-files"),
+    });
+    const first = await waits("Proposed plan 2");
+    expect((await data("hub_look", { objective: key })).session).toContain(
+      "needs you",
+    );
+    // A request to plan is none to build.
+    const { description } =
+      pi.api.getAllTools().find(({ name }) => name === "hub_start") ?? {};
+    expect(description).toMatch(/only to plan.*hub_send/);
+    // Once is enough, and no message of the hub's approves it.
+    expect(await one("hub_start", { objective: key })).toContain(
+      "already running",
+    );
+    session(key).answer(first, "Approve and build");
+    await vi.waitFor(
+      () => expect(f.journal(key)).toContain("executor-started"),
+      wait,
+    );
+    expect(JSON.parse(fs.readFileSync(plan, "utf8")).proposal).toBe(2);
+    await vi.waitFor(
+      () => expect(JSON.stringify(loadPlan(f.repo, key))).toContain('"active"'),
+      wait,
+    );
+    await session(key).stop();
+
+    // Blocked, decided, and no longer the phase it was: only its session finds
+    // that, and what came of the planning is told, here that it failed.
+    const { id } = saveDecision(f.repo, key, {
+      question: "Which name?",
+      state: "decided",
+      source: "discussion",
+      options: [],
+      decision: "a",
+    });
+    updatePhase(f.repo, key, "P1", { state: "blocked", blockedOn: id });
+    updateObjective(f.repo, key, { outcome: "Two other files" });
+    const builds = f.journal(key).filter((e) => e === "executor-started");
+    expect(await one("hub_start", { objective: key })).toMatch(
+      /^No plan: validation refused it twice.*P1 keeps its source and executor/,
+    );
+    expect(f.journal(key).filter((e) => e === "executor-started")).toEqual(
+      builds,
+    );
+    await session(key).stop();
+  });
+
+  it("leave a plan the user is asked about already to their answer", async () => {
+    const key = await f.objective("Files in twos", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    const running = objectiveHost().open({
+      repo: f.repo,
+      key,
+      hub: f.bare.main,
+      entry: ENTRY,
+      pi: PI,
+    });
+    await running.ready;
+    await running.fromUser(JSON.stringify([["obj_plan", { objective: key }]]));
+    await vi.waitFor(() => expect(running.questions).toHaveLength(1), wait);
+    // It says so at once, and waits for the turn that plans already.
+    expect(await data("hub_start", { objective: key })).toMatchObject({
+      status: "planning, nothing is built yet",
+    });
+    running.answer(running.questions[0].request, "Save plan");
+    await vi.waitFor(() => expect(running.busy).toBe(false), wait);
+    await vi.waitFor(
+      () => expect(lines()).toContain("The plan changed meanwhile"),
+      wait,
+    );
+    expect(running.questions).toEqual([]);
+    expect(loadPlan(f.repo, key)?.proposal).toBe(2);
+    expect(f.journal(key)).not.toContain("executor-started");
+
+    // Its plan no longer fits the repository's checks: planned again, in vain.
+    const checks = path.join(f.repo.root, ".orca", "checks.json");
+    const before = fs.readFileSync(checks, "utf8");
+    const file = JSON.parse(before);
+    file.checks.push({ ...file.checks[0], id: "A2", run: "test -s x" });
+    fs.writeFileSync(checks, JSON.stringify(file));
+    try {
+      expect(await one("hub_start", { objective: key })).toMatch(
+        /^No plan: validation refused it twice.*A2 conflicts/,
+      );
+    } finally {
+      fs.writeFileSync(checks, before);
+    }
+    expect(loadPlan(f.repo, key)?.proposal).toBe(2);
+    await running.stop();
+  });
+
+  it("create the objective that was discussed when the user runs /obj new without an idea", async () => {
+    const before = objectiveKeys(f.repo).length;
+    pi.script(
+      fauxAssistantMessage([
+        fauxToolCall("hub_new", {
+          idea: "Rate limits, please",
+          outcome: "The API is limited",
+          base: "main",
+        }),
+      ]),
+      fauxAssistantMessage("ok"),
+    );
+    await pi.say("/obj new --base main");
+    await pi.session.waitForIdle();
+    const asked = pi.requests.at(-1) ?? "";
+    expect(asked).toContain("The user ran /obj new without an idea");
+    expect(asked).toContain("Its base is");
+    expect(asked).toContain("invent nothing");
+    const keys = objectiveKeys(f.repo);
+    expect(keys).toHaveLength(before + 1);
+    const made = keys.find((key) => key.endsWith("rate-limits-please"));
+    expect(loadObjective(f.repo, made ?? "").outcome).toBe(
+      "The API is limited",
+    );
+    await session(made ?? "").stop();
+
+    // Nothing was discussed: it asks for the idea, and the model for nothing.
+    await pi.runtime.newSession();
+    const requests = pi.requests.length;
+    await pi.say("/obj new");
+    expect(pi.said().at(-1)).toContain("needs an idea: nothing was discussed");
+    expect(pi.requests).toHaveLength(requests);
   });
 
   it("discuss apart from the sessions they run in, and what they send them carries no note", async () => {

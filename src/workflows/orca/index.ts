@@ -43,7 +43,9 @@ import {
   type ActiveLoop,
   askStopMode,
   LoopExecutor,
+  NeedsPlan,
   notRunning,
+  PLAN_CHANGED,
 } from "./loop.ts";
 import { objectiveLines, objNotice } from "./notice.ts";
 import type { Objective } from "./objective.ts";
@@ -81,6 +83,10 @@ import {
 } from "./objective-owner.ts";
 import {
   approvalSummary,
+  NoPlan,
+  NotBuilt,
+  type PlanningOutcome,
+  planFirst,
   planningSummary,
   planObjective,
 } from "./objective-planning.ts";
@@ -100,7 +106,9 @@ import {
   loadInvestigations,
   loadObjective,
   loadPlan,
+  loadRecords,
   loadResearch,
+  planSeen,
   provisioningOutcome,
 } from "./objective-store.ts";
 import {
@@ -138,7 +146,7 @@ import { NotBareLayout, type Repository, repository } from "./store.ts";
 
 /** What the model is told when it starts a build nobody asked for. */
 const NOT_ASKED =
-  "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_loop without asking again.";
+  "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.";
 
 /** The session's own model, `provider/id`, as a spawn from it inherits it. */
 const sessionModel = (ctx: ExtensionContext) =>
@@ -174,14 +182,14 @@ export default function orcaExtension(
       loadContext(
         ctx,
         repo,
-        `The loop stopped: ${outcome.reason}`,
+        `The build stopped: ${outcome.reason}`,
         false,
-        `Loop stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
+        `Build stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
       ).catch((error) =>
         // The loop's end is recorded; only telling the conversation failed.
         tell(
           ctx,
-          `The loop stopped (${outcome.reason}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
+          `The build stopped (${outcome.reason}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
           "warning",
         ),
       );
@@ -231,7 +239,7 @@ export default function orcaExtension(
       currentRepo !== undefined &&
       loadedObjective(currentRepo) === key,
     (key) => [
-      ...(loops.active.has(key) ? ["its loop"] : []),
+      ...(loops.active.has(key) ? ["its build"] : []),
       ...[...spikes.active.values()]
         .filter((s) => s.key === key)
         .map((s) => `spike ${s.spike.id}`),
@@ -586,11 +594,97 @@ export default function orcaExtension(
         /* observer only */
       }
     if (outcome.status === "installed" && outcome.approval) {
-      signal?.throwIfAborted();
-      requireObjective(repo, key);
-      await loops.start(ctx, repo, key, { approval: outcome.approval });
+      try {
+        signal?.throwIfAborted();
+        requireObjective(repo, key);
+        await loops.start(ctx, repo, key, { approval: outcome.approval });
+      } catch (error) {
+        throw new NotBuilt(errorMessage(error));
+      }
     }
     return outcome;
+  };
+  /**
+   * The gate as no turn asked for it: the user is told what came of it, and
+   * the conversation with the next message, after `why`.
+   */
+  const planAndTell = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    why: string,
+  ) => {
+    requireUI(ctx);
+    const outcome = await plan(ctx, repo, key);
+    const summary = planningSummary(outcome);
+    // An installed plan has its chat line already.
+    if (outcome.status !== "installed") ctx.ui.notify(summary, "warning");
+    await loadContext(
+      ctx,
+      repo,
+      `${why} ${
+        outcome.status === "installed"
+          ? `They approved the plan: it is installed${outcome.approval ? ", and its build was started" : ""}. Summarize it in a line or two.`
+          : outcome.status === "declined"
+            ? "They did not approve the proposed plan. Ask what to change, record it, and plan again when they say go."
+            : `No plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`
+      }`,
+      false,
+      summary.split("\n")[0],
+    );
+    return outcome;
+  };
+  /**
+   * Goes on with objective `key` by where it stands, for `/obj start` and for
+   * the hub: plans it when no plan is installed, one waits, or only a new one
+   * goes on, and builds it otherwise. With `until`, which is about the
+   * installed plan, it never plans. Whoever asked saw the plan as `seen`
+   * (`planSeen`): nothing is done once it is another. `planning` hears that it
+   * plans. Resolves with the build, or with nothing once a plan was decided on;
+   * what it throws says how far it came.
+   */
+  const goOn = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    { seen, until, why }: { seen: string; until?: string; why: string },
+    planning: (because?: string) => void,
+  ): Promise<ActiveLoop | undefined> => {
+    const same = () => {
+      if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
+    };
+    requireUI(ctx);
+    same();
+    let because: string | undefined;
+    if (until !== undefined || !planFirst(loadRecords(repo, key)))
+      try {
+        return await loops.start(ctx, repo, key, {
+          resume: true,
+          ...(until === undefined ? {} : { until }),
+        });
+      } catch (error) {
+        if (until !== undefined || !(error instanceof NeedsPlan))
+          throw new Error(
+            `Orca could not start the build: ${errorMessage(error)}`,
+          );
+        because = error.why;
+      }
+    planning(because);
+    // What is planned is what a turn in progress leaves.
+    await asObjContext(ctx).waitForIdle();
+    assertLive();
+    same();
+    let outcome: PlanningOutcome;
+    try {
+      outcome = await planAndTell(ctx, repo, key, why);
+    } catch (error) {
+      if (error instanceof NotBuilt) throw error;
+      throw new Error(
+        `Orca could not plan, and installed nothing: ${errorMessage(error)}`,
+      );
+    }
+    if (outcome.status === "invalid") throw new NoPlan(outcome);
+    return undefined;
   };
   registerRenderers(pi);
   pi.registerFlag(OBJECTIVE_FLAG, {
@@ -611,10 +705,10 @@ export default function orcaExtension(
     if (start) setImmediate(() => void start());
   });
   /**
-   * What the hub asks of this session itself. The user is behind a build it
+   * What the hub asks of this session itself. The user is behind a start it
    * asks for, as the hub saw to; that it may run is decided here.
    */
-  receiveHubMessages(pi, async (ctx, asked: HubRequest) => {
+  receiveHubMessages(pi, async (ctx, asked: HubRequest, planning) => {
     const repo = await getRepo(ctx);
     const key = requireObjective(repo, hostedObjective(pi) ?? "");
     if ("stop" in asked) {
@@ -625,16 +719,21 @@ export default function orcaExtension(
       const after = loop.current();
       return after === undefined ? {} : { after };
     }
-    const { plan, until } = asked.build;
-    const { phases } = await owner.during(repo, key, "a build", async () => {
-      requireUI(ctx);
-      return loops.start(ctx, repo, key, {
-        resume: true,
-        plan,
-        ...(until === undefined ? {} : { until }),
-      });
-    });
-    return { phases, build: runningBuild(repo, key) ?? "" };
+    const loop = await owner.during(repo, key, "a start", () =>
+      goOn(
+        ctx,
+        repo,
+        key,
+        {
+          ...asked.start,
+          why: "The user asked the hub to start this objective.",
+        },
+        planning,
+      ),
+    );
+    return (
+      loop && { phases: loop.phases, build: runningBuild(repo, key) ?? "" }
+    );
   });
   // The footer indicator wears its status table row's color.
   setStatusColor("orca", indicatorColor);
@@ -672,10 +771,11 @@ export default function orcaExtension(
     load,
     loadContext,
     provision,
-    plan: (ctx, repo, key) => plan(ctx, repo, key),
+    goOn,
     loops,
     spikes,
     hosted: () => hostedObjective(pi),
+    hub: () => pi.getActiveTools().includes("hub_new"),
     visits: () => visits,
     created: (repo, key) => objectiveHost().created(repo, key),
     refused: (repo, worktree) =>
@@ -714,7 +814,7 @@ export default function orcaExtension(
   registerSlashAlias(pi, {
     name: "obj",
     description:
-      "Objectives: :obj [new|open|close|interview|plan|loop|stop|spike|status|archive] …",
+      "Objectives: :obj [new|open|close|start|stop|status|spike|archive] …",
     verbs: { names: obj.verbs },
     run: (args) => void runObj(args),
   });
@@ -971,7 +1071,7 @@ export default function orcaExtension(
       name: "obj_plan",
       executionMode: "sequential",
       description:
-        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open. Pass `objective`, the loaded objective's key.",
+        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open, or asks for the installed plan to be changed. Pass `objective`, the loaded objective's key.",
       parameters: Type.Object(
         { objective: objectiveKeySchema },
         { additionalProperties: false },
@@ -995,10 +1095,10 @@ export default function orcaExtension(
   );
   pi.registerTool(
     objTool({
-      name: "obj_loop",
+      name: "obj_start",
       executionMode: "sequential",
       description:
-        "Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the loop then builds that phase and stops, unless until names a later phase to go on to; refused while a phase is active. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
+        "Start or resume the build of the loaded objective, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. Optional until stops after a named phase. Optional phase adds one requested ad hoc phase, which names in design the design points it realizes ([] for none); the build then ends with that phase, unless until names a later phase to go on to; refused while a phase is active. It plans nothing: without an installed plan it is refused, and obj_plan comes first. Final acceptance covers the full delivery. A blocked phase resumes after its answer if scope is unchanged. Never launch again after Approve and build.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1036,7 +1136,7 @@ export default function orcaExtension(
             phases: loop.phases,
             adHoc: loop.adHoc?.id ?? null,
           },
-          `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
+          `Build started · ${loop.phases.join(", ") || "final acceptance"}`,
         );
       },
     }),
@@ -1080,7 +1180,7 @@ export default function orcaExtension(
       name: "obj_stop",
       executionMode: "sequential",
       description:
-        "Stop the loaded objective loop after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked.",
+        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1118,13 +1218,13 @@ export default function orcaExtension(
           if (loops.active.get(key) !== loop)
             return toolResult(
               { objective: key, status: "not-running" },
-              "The loop has ended already",
+              "The build has ended already",
             );
         }
         if (!mode)
           return toolResult(
             { objective: key, status: "running" },
-            "Loop keeps running",
+            "Build keeps running",
           );
         loop.stop(mode, after);
         return toolResult(
@@ -1135,8 +1235,8 @@ export default function orcaExtension(
             ...(after ? { after } : {}),
           },
           mode === "now"
-            ? "Loop stopping at its next checkpoint"
-            : `Loop stops after ${after ?? loop.current() ?? "the current phase"}`,
+            ? "Build stopping at its next checkpoint"
+            : `Build stops after ${after ?? loop.current() ?? "the current phase"}`,
         );
       },
     }),
@@ -1210,7 +1310,7 @@ export default function orcaExtension(
           ? undefined
           : {
               what: builds.map(({ build }) => build),
-              message: `It stops the build of ${builds.map(({ title }) => title).join(", ")}. What it has done is kept, and /obj loop goes on with it.`,
+              message: `It stops the build of ${builds.map(({ title }) => title).join(", ")}. What it has done is kept, and /obj start goes on with it.`,
             };
       });
     }

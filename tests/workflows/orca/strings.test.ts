@@ -42,4 +42,12 @@ describe("names the objective workflow left behind", () => {
       ),
     ).toEqual([]);
   });
+
+  it("names no verb or tool that /obj start and the discussion took over", () => {
+    expect(
+      matches(
+        /[/:]obj (plan|loop|interview|sync|draft)\b|\bobj_loop\b|\bhub_build\b/,
+      ),
+    ).toEqual([]);
+  });
 });

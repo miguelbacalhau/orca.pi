@@ -85,6 +85,5 @@ Something beside the idea is a non-goal, not a question.
 ## Stop
 
 When a full pass raises nothing new, say so in one line and return to the
-discussion: offer planning when no decision is open. The user may stop at any
-section: every answer so far is already written, and the interview can be run again
-on the whole spec or on one section.
+discussion, or go on to the planning the user already asked for. They may stop at any
+section, or say to just plan: every answer so far is already written.

@@ -156,7 +156,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
 
   it("puts a plan up with its document, starting on Later, and keeps the document", async () => {
     await specify();
-    const planned = pi.prompt("/obj plan");
+    const planned = pi.prompt("/obj start");
     const [approval] = await pi.questions(1);
     const { question } = approval;
     expect(question).toMatchObject({
@@ -233,7 +233,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
 
   it("ends a command whose approval went with its session without an error", async () => {
     await specify();
-    void pi.prompt("/obj plan").catch(() => {});
+    void pi.prompt("/obj start").catch(() => {});
     const [approval] = await pi.questions(1);
     await pi.request({ type: "new_session" });
     expect(pi.withdrawn()).toEqual([

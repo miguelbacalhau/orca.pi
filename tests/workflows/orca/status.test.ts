@@ -110,9 +110,9 @@ describe("what an objective does", () => {
     ],
     [{ session: { ...up, busy: true } }, 1, "working"],
     [
-      { session: { ...up, busy: true, command: "/obj plan" } },
+      { session: { ...up, busy: true, command: "/obj start" } },
       1,
-      "working: /obj plan",
+      "working: /obj start",
     ],
     [{ session: up }, 2, "waits for a prompt"],
     [

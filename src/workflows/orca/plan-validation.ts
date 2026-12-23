@@ -75,7 +75,7 @@ export interface PlanContext {
    */
   residue?: ReadonlySet<string>;
   /**
-   * The new phase the loop adds ad hoc (`/obj loop <instructions>`): it
+   * The new phase the loop adds ad hoc (`/obj start <instructions>`): it
    * comes from the loop (`source: "loop"`, or `"verify"` for the fix phase
    * of a failed final acceptance) rather than the planner.
    */

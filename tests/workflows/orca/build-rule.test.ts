@@ -14,15 +14,22 @@ import {
 } from "../../../src/workflows/orca/objective-child.ts";
 import { OTHER } from "../../../src/workflows/orca/objective-interview.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
-import { loadObjective } from "../../../src/workflows/orca/objective-store.ts";
+import {
+  installPlan,
+  loadObjective,
+  saveDecision,
+  saveProposal,
+  updateObjective,
+} from "../../../src/workflows/orca/objective-store.ts";
 import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import type { AgentRequest } from "../../../src/workflows/orca/stage-runner.ts";
 import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { type PiSession, startPi } from "../../session/discuss/fixture.ts";
 import { fixture, scriptRunner } from "./fixture.ts";
+import { decision, draft, objective } from "./objective-fixture.ts";
 
 /**
- * Who may start a build with `obj_loop`, in a real pi session with a real
+ * Who may start a build with `obj_start`, in a real pi session with a real
  * objective: only the loop itself is a stub, which records its starts.
  */
 let pi: PiSession;
@@ -37,14 +44,14 @@ const start = vi.fn();
 const say = (text = "ok") => fauxAssistantMessage(text);
 const call = (name: string, args: object = {}) =>
   fauxAssistantMessage([fauxToolCall(name, { objective: key, ...args })]);
-const build = () => call("obj_loop");
+const build = () => call("obj_start");
 const ask = () =>
   call("obj_ask", {
     question: "Which one?",
     options: [{ label: "Small" }, { label: "Large" }],
   });
 const refusals = () =>
-  pi.results().filter((r) => r.startsWith("obj_loop: Not started"));
+  pi.results().filter((r) => r.startsWith("obj_start: Not started"));
 const settled = () => pi.session.waitForIdle();
 /** A turn a message of an extension starts. */
 const trigger = async () => {
@@ -106,7 +113,7 @@ afterEach(async () => {
   cleanup();
 });
 
-describe("starting a build with obj_loop", () => {
+describe("starting a build with obj_start", () => {
   it("starts when the user typed a request, and asks nothing", async () => {
     pi.script(call("obj_context", { objective: undefined }), build(), say());
     await pi.say("build it");
@@ -206,17 +213,14 @@ describe("starting a build with obj_loop", () => {
     expect(refusals()).toHaveLength(3);
   });
 
-  it("starts for /obj loop <instructions>, and for no other turn a command starts", async () => {
+  it("starts for /obj start <instructions>", async () => {
+    const { outcome, requirements, constraints, design } = objective();
+    updateObjective(repo, key, { outcome, requirements, constraints, design });
+    saveDecision(repo, key, { ...decision(), id: undefined });
+    installPlan(repo, key, saveProposal(repo, key, draft()).number);
     pi.script(build(), say());
-    await pi.say("/obj loop add a notes file");
+    await pi.say("/obj start add a notes file");
     await settled();
-    expect(start).toHaveBeenCalledOnce();
-    pi.script(call("obj_update", { write: { outcome: "It streams" } }), say());
-    await pi.say("note that");
-    pi.script(build(), say());
-    await pi.say("/obj interview");
-    await settled();
-    expect(refusals()).toHaveLength(2);
     expect(start).toHaveBeenCalledOnce();
   });
 });

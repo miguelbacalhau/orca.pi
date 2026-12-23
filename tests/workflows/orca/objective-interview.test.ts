@@ -195,7 +195,7 @@ describe("the spec interview", () => {
     // phase active: final acceptance.
     const loop = acquireOwnership(executorLock(repo, KEY));
     expect(() => interviewBrief(repo, KEY)).toThrow(
-      "A loop is running against the spec; interview once it has stopped",
+      "A build is running against the spec; interview once it has stopped",
     );
     loop.release();
     expect(interviewBrief(repo, KEY).objective).toBe(KEY);

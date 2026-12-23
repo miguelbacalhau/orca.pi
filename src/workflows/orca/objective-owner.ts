@@ -91,7 +91,9 @@ export function executorRefusal(
   key: string,
   running: string,
 ): string {
-  return recovering(executorLock(repo, key), "the objective's loop") ?? running;
+  return (
+    recovering(executorLock(repo, key), "the objective's build") ?? running
+  );
 }
 
 /**

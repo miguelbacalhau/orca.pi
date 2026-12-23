@@ -66,6 +66,8 @@ export type Announcement =
   | { state: "failed"; reason: string }
   /** Not of its start: the hub's message `id` will not be delivered. */
   | { state: "undelivered"; id: string }
+  /** Nor this: the hub's request `id` has the objective planned, `because` its plan no longer builds. */
+  | { state: "planning"; id: string; because?: string }
   /** Nor this: what came of the hub's request `id`, or why it was refused. */
   | { state: "answered"; id: string; result?: unknown; refused?: string };
 
@@ -109,11 +111,15 @@ export const isHubPrompt = (text: string): boolean =>
 /**
  * What a hub asks of the session itself, and not of its model: things of their
  * own kind, so that no words of a message are ever taken for one. The hub asks
- * for a build only while the user is behind its run.
+ * for a start only while the user is behind its run.
  */
 export type HubRequest =
-  /** Start or resume the build of the installed plan, if it is still this one (`planDigest`). */
-  | { build: { plan: string; until?: string } }
+  /**
+   * Go on with the objective as `/obj start` does, if its plan is still what
+   * the hub saw (`planSeen`). It answers once it builds, or once the user
+   * decided on the plan it made, having said that it plans.
+   */
+  | { start: { seen: string; until?: string } }
   /** Stop the build whose lock has this token after its current phase. */
   | { stop: string };
 
@@ -146,7 +152,11 @@ const HELD_MS = 50;
  */
 export function receiveHubMessages(
   pi: ExtensionAPI,
-  answer: (ctx: ExtensionContext, asked: HubRequest) => Promise<unknown>,
+  answer: (
+    ctx: ExtensionContext,
+    asked: HubRequest,
+    planning: (because?: string) => void,
+  ) => Promise<unknown>,
 ): void {
   const held: { id: string; said: string; sent: boolean; done(): void }[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -194,7 +204,9 @@ export function receiveHubMessages(
       Buffer.from(text.slice(HUB_PROMPT.length), "base64").toString("utf8"),
     );
     if (asked !== undefined) {
-      const answered = await answer(ctx, asked).then(
+      const answered = await answer(ctx, asked, (because) =>
+        announce(ctx, { state: "planning", id, because }),
+      ).then(
         (result) => ({ result }),
         (error) => ({ refused: errorMessage(error) }),
       );

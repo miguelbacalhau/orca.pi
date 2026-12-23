@@ -98,7 +98,7 @@ import {
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
-  planDigest,
+  planSeen,
   readableRecords,
   recordFinalFailure,
   restoreDeliverable,
@@ -214,7 +214,7 @@ export class PhaseBlocked extends Error {
   }
 }
 
-/** `/obj loop [--until P<n>] [instructions]`'s words. */
+/** `/obj start [--until P<n>] [instructions]`'s words. */
 export function parseLoop(words: readonly string[]): {
   until?: string;
   instructions: string;
@@ -255,6 +255,17 @@ export function nextPhase(plan: InstalledPlan): Phase | undefined {
 }
 
 /**
+ * Why a build goes on only by a new plan. `/obj start`, which the message
+ * names, makes one then.
+ */
+export class NeedsPlan extends Error {
+  constructor(readonly why: string) {
+    super(`${why}. /obj start plans it again`);
+    this.name = "NeedsPlan";
+  }
+}
+
+/**
  * Why no phase starts while one is blocked, or undefined when none is: the
  * blocked phases with the decision each waits on, and what lifts the stop:
  * deciding what is still undecided, then replanning, which rewrites the
@@ -263,7 +274,7 @@ export function nextPhase(plan: InstalledPlan): Phase | undefined {
 export function blockedStop(
   plan: InstalledPlan,
   decisions: readonly Decision[],
-): string | undefined {
+): Error | undefined {
   const blocked = plan.phases.filter((p) => p.state === "blocked");
   if (!blocked.length) return undefined;
   const decided = new Set(
@@ -282,23 +293,23 @@ export function blockedStop(
     `${first.id} is blocked on ${first.blockedOn}`,
     ...rest.map((p) => `${p.id} on ${p.blockedOn}`),
   ].join(", ");
-  if (
-    blocked.length === 1 &&
-    first.executor?.kind === "loop" &&
-    undecided.length
-  )
-    return `${names}: no phase starts while one is blocked. Decide ${undecided[0]} in the discussion, then /obj loop retries the unchanged phase`;
-  return `${names}: no phase starts while one is blocked. ${
-    undecided.length
-      ? `Decide ${undecided.join(", ")} in the discussion, then /obj plan rewrites ${ids} as pending`
-      : `What ${blocked.length === 1 ? "it waits" : "they wait"} on is decided: /obj plan rewrites ${ids} as pending`
-  }`;
+  const why = `${names}: no phase starts while one is blocked`;
+  if (!undecided.length)
+    return new NeedsPlan(
+      `${why}, and what ${blocked.length === 1 ? "it waits" : "they wait"} on is decided`,
+    );
+  const retries = blocked.length === 1 && first.executor?.kind === "loop";
+  return new Error(
+    `${why}. Decide ${undecided.join(", ")} in the discussion, then /obj start ${retries ? "retries the unchanged phase" : `plans ${ids} again`}`,
+  );
 }
 
 const APPROVAL_CHANGED =
-  "The objective changed after the build was approved, so nothing was built. Check /obj status, then /obj plan or /obj loop";
+  "The objective changed after the build was approved, so nothing was built. Check /obj status, then /obj start";
 const RETRY_CHANGED =
-  "The blocked phase contract changed or cannot be proven. Use /obj plan before retrying.";
+  "The blocked phase's contract changed or cannot be proven";
+export const NO_PLAN =
+  "No plan is installed: /obj start alone plans the objective first";
 const NO_OUTCOME =
   "The objective has no outcome: write it in the discussion before building";
 /**
@@ -310,11 +321,13 @@ const NO_OUTCOME =
 export function staleStop(
   plan: InstalledPlan,
   design: readonly DesignPoint[],
-): string | undefined {
+): NeedsPlan | undefined {
   const next = nextPhase(plan);
   const stale = staleDesign(plan, design).find((s) => s.phase === next?.id);
   return stale
-    ? `${staleDesignLine(stale)}: the phase was planned for the design as it read then, so it does not start. /obj plan replans it`
+    ? new NeedsPlan(
+        `${staleDesignLine(stale)}: the phase was planned for the design as it read then, so it does not start`,
+      )
     : undefined;
 }
 
@@ -325,19 +338,19 @@ export function staleStop(
  * only a phase the loop left active still resumes past it, and no ad-hoc
  * phase is added), a next phase whose design changed since it was planned
  * (`staleStop`), an `until` that names no phase still to build, or
- * nothing to run. `adHoc`: an ad-hoc phase is about to be added, so there
- * is something to run.
+ * nothing to run. It is a `NeedsPlan` where only a new plan helps. `adHoc`:
+ * an ad-hoc phase is about to be added, so there is something to run.
  */
 export function loopRefusal(
   records: Pick<ObjectiveRecords, "objective" | "decisions" | "plan">,
   options: { until?: string; adHoc?: boolean; finalPending?: boolean } = {},
-): string | undefined {
+): Error | undefined {
   const { objective, decisions, plan } = records;
-  if (objective.archive) return `Objective ${objective.title} is archived`;
-  if (!plan)
-    return "No plan is installed: plan the objective first with /obj plan";
+  if (objective.archive)
+    return new Error(`Objective ${objective.title} is archived`);
+  if (!plan) return new Error(NO_PLAN);
   // Every stage is held to the outcome; nothing stands in for one.
-  if (!objective.outcome.trim()) return NO_OUTCOME;
+  if (!objective.outcome.trim()) return new Error(NO_OUTCOME);
   const blockedOn = new Set(
     plan.phases.flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
@@ -353,7 +366,9 @@ export function loopRefusal(
     );
   });
   if (open.length)
-    return `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before building`;
+    return new Error(
+      `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before building`,
+    );
   const stop = blockedStop(plan, decisions);
   if (stop && (options.adHoc || nextPhase(plan)?.state !== "active"))
     return stop;
@@ -361,21 +376,24 @@ export function loopRefusal(
   // phase would not be built alone, nor first.
   const active = plan.phases.find((p) => p.state === "active");
   if (options.adHoc && active)
-    return `${active.id} is being built: resume it with obj_loop and let it finish before an ad-hoc phase`;
+    return new Error(
+      `${active.id} is being built: resume it with /obj start and let it finish before an ad-hoc phase`,
+    );
   // An ad-hoc phase goes first, planned now; the stale one stops the loop
   // when its turn comes.
   const stale = options.adHoc ? undefined : staleStop(plan, objective.design);
   if (stale) return stale;
   if (options.until !== undefined) {
     const target = plan.phases.find((p) => p.id === options.until);
-    if (!target) return `No phase ${options.until} in the plan`;
-    if (target.state === "done") return `${target.id} is already done`;
+    if (!target) return new Error(`No phase ${options.until} in the plan`);
+    if (target.state === "done")
+      return new Error(`${target.id} is already done`);
     if (target.state === "blocked")
-      return `${target.id} is blocked on ${target.blockedOn}`;
+      return new Error(`${target.id} is blocked on ${target.blockedOn}`);
   }
   if (options.adHoc || nextPhase(plan) || options.finalPending)
     return undefined;
-  return "Every phase is done; nothing to run";
+  return new Error("Every phase is done; nothing to run");
 }
 
 /**
@@ -447,7 +465,7 @@ const RULE = {
   carry:
     "Carry on with it red, this phase only (unverified until final acceptance passes)",
   commit: "Commit anyway (the deliverable becomes unverified)",
-  block: "Block: open a decision and stop the loop",
+  block: "Block: open a decision and stop the build",
   agree: "Decline it: the repair is right, and your decline settles it",
   fix: "Fix it: send it back to repair with your reason",
 } as const;
@@ -571,7 +589,7 @@ async function askRuling(
     signal.throwIfAborted();
     if (choice === undefined)
       throw new Error(
-        `The ruling on ${phase.id} was put off; /obj loop asks again`,
+        `The ruling on ${phase.id} was put off; /obj start asks again`,
       );
     if (stop.round < 4 && choice === continueLabel(stop))
       return { kind: "continue" };
@@ -660,7 +678,7 @@ const clip = (value: string, limit = 400) =>
 
 const ASK = {
   answer: "Answer it: your answer goes back to the stage",
-  later: "Decide later: open a decision and stop the loop",
+  later: "Decide later: open a decision and stop the build",
 } as const;
 /** What asking a question may choose: answer it, or leave it open. */
 export const questionChoices: PickChoice[] = [
@@ -698,7 +716,7 @@ async function askQuestions(
       signal.throwIfAborted();
       if (choice === undefined)
         throw new Error(
-          `The ${who}'s ${questions.length === 1 ? "question" : "questions"} on ${phase.id} ${questions.length === 1 ? "was" : "were"} put off; /obj loop asks again`,
+          `The ${who}'s ${questions.length === 1 ? "question" : "questions"} on ${phase.id} ${questions.length === 1 ? "was" : "were"} put off; /obj start asks again`,
         );
       if (choice === ASK.later) return { answers, later: question };
       const answer = (
@@ -1889,10 +1907,10 @@ export function fixPhase(
 
 const VERIFY = {
   fix: "Fix it: add a fix phase and run it",
-  discuss: "Discuss: open a decision and stop the loop",
+  discuss: "Discuss: open a decision and stop the build",
   failed: "Accept it as it is (the deliverable becomes unverified)",
   delivered: "Accept: the outcome is delivered as it stands",
-  stop: "Stop: record nothing; the next /obj loop runs final acceptance again",
+  stop: "Stop: record nothing; the next /obj start runs final acceptance again",
 } as const;
 /**
  * What a ruling on a failed final acceptance may choose: a fix phase when
@@ -1946,7 +1964,7 @@ async function askVerifyRuling(
   if (choice === VERIFY.failed || choice === VERIFY.delivered) return "accept";
   if (choice === VERIFY.stop) return "stop";
   throw new Error(
-    "The ruling on final acceptance was put off; /obj loop asks again",
+    "The ruling on final acceptance was put off; /obj start asks again",
   );
 }
 /**
@@ -2360,16 +2378,11 @@ function committedAnyway(
 }
 
 export type StopMode = "now" | "after";
-const PLAN_CHANGED =
-  "Not started: the plan changed since this build was asked for. Ask again to build the plan as it is now.";
+export const PLAN_CHANGED =
+  "The plan changed meanwhile, so nothing was started. /obj start goes on with it as it is now.";
 
 export interface LoopStartOptions {
   resume?: boolean;
-  /**
-   * The installed plan the build is asked for, by `planDigest`: the one
-   * installed as `start` is called unless given. Another one is not built.
-   */
-  plan?: string | null;
   approval?: string;
   finalOnly?: boolean;
   /** Stop once this phase is done. */
@@ -2424,7 +2437,7 @@ export interface LoopDeps {
 }
 
 /**
- * Starts and stops objective loops in this session. A loop holds the
+ * Starts and stops objective loops in this session. A build holds the
  * objective's executor lock (heartbeat included) while it runs, so another
  * session's loop, or a run, cannot start beside it.
  */
@@ -2449,9 +2462,9 @@ export class LoopExecutor {
   ): Promise<ActiveLoop> {
     const { pi } = this;
     if (this.active.has(key))
-      throw new Error("A loop is already running for this objective here");
-    const { plan: asked = planDigest(loadPlan(repo, key)) } = options;
-    // This may take minutes, in which another plan may be installed.
+      throw new Error("A build is already running for this objective here");
+    const seen = planSeen(repo, key);
+    // This may take minutes, in which another plan may be made or installed.
     await this.deps.prepared?.(key);
     let { records } = await readAtTip(pi, repo, readableRecords(repo, key));
     // `until` may name the ad-hoc phase about to be added: the id it would
@@ -2510,21 +2523,31 @@ export class LoopExecutor {
         adHoc: options.adHoc !== undefined,
         finalPending: finalPending(),
       });
-      if (refusal) throw new Error(refusal);
+      if (refusal) throw refusal;
     };
     refuse();
     const read = readChecks(repo.root);
     if (read.state === "absent")
       throw new Error(
-        "No .orca/checks.json: the loop has no checks to gate phases on. Run /orca doctor to derive them.",
+        "No .orca/checks.json: a build has no checks to gate phases on. Run /orca doctor to derive them.",
       );
     if (read.state === "invalid")
       throw new Error(
         `.orca/checks.json is invalid (${read.reason}). Run /orca doctor.`,
       );
     const checks = read.file.checks;
+    // A plan in progress, and what of one is done, are carried into the next.
+    const planned = records.plan?.phases ?? [];
+    const replannable = planned.some((p) => p.state === "active")
+      ? []
+      : [
+          ...planned
+            .filter((p) => p.state !== "done")
+            .flatMap((p) => p.acceptance),
+          ...(records.plan?.finalAcceptance ?? []),
+        ];
     for (const command of [
-      ...(records.plan?.phases.flatMap((p) => p.acceptance) ?? []),
+      ...planned.flatMap((p) => p.acceptance),
       ...(records.plan?.finalAcceptance ?? []),
       ...(options.adHoc?.acceptance ?? []),
     ]) {
@@ -2533,10 +2556,12 @@ export class LoopExecutor {
         project &&
         (command.command !== "bash" ||
           JSON.stringify(command.args) !== JSON.stringify(["-c", project.run]))
-      )
-        throw new Error(
-          `Check ${command.id} conflicts with ${project.run}: ${commandLine(command)}. Replan this acceptance.`,
-        );
+      ) {
+        const why = `Check ${command.id} is ${project.run} in .orca/checks.json now, and ${commandLine(command)} in the plan`;
+        throw replannable.includes(command)
+          ? new NeedsPlan(why)
+          : new Error(`${why}: give one of them another id`);
+      }
     }
     if (!checks.some((c) => c.gate === "phase"))
       throw new Error(
@@ -2647,7 +2672,7 @@ export class LoopExecutor {
     });
     try {
       ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
-      if (planDigest(records.plan) !== asked) throw new Error(PLAN_CHANGED);
+      if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
       refuse();
       const currentChecks = readChecks(repo.root);
       /** What a build approval was given for (`planObjective`), as of `at`. */
@@ -2690,7 +2715,7 @@ export class LoopExecutor {
           );
       }
       const retry = retryable();
-      const changed = new Error(RETRY_CHANGED);
+      const changed = new NeedsPlan(RETRY_CHANGED);
       /** Refuses the retry of `retry` unless its ended attempt's contract is the one a new attempt would freeze from `records`. */
       proveRetry = (retry, head) => {
         if (!records.plan) throw changed;
@@ -2704,8 +2729,8 @@ export class LoopExecutor {
         // name, never compared.
         const prior = readAttempt(directory);
         if (head.code !== 0 || head.stdout.trim() !== prior.baseCommit)
-          throw new Error(
-            `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched. Use /obj plan before retrying.`,
+          throw new NeedsPlan(
+            `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched`,
           );
         const expected = objectiveSpec(
           records.objective,
@@ -2872,7 +2897,7 @@ export class LoopExecutor {
       const changed = await changes(pi, cwd);
       if (changed.length)
         return {
-          reason: `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj loop runs it`,
+          reason: `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj start runs it`,
           level: "warning",
         };
       const tip = (
@@ -2920,7 +2945,7 @@ export class LoopExecutor {
           fresh = await freshOptions(FINAL_ROWS);
         } catch (error) {
           return {
-            reason: `Final acceptance did not start: ${errorMessage(error)}. The next /obj loop runs it`,
+            reason: `Final acceptance did not start: ${errorMessage(error)}. The next /obj start runs it`,
             level: "error",
           };
         }
@@ -2929,7 +2954,7 @@ export class LoopExecutor {
         if (stopping)
           return {
             reason:
-              "Stopped before final acceptance; the next /obj loop runs it",
+              "Stopped before final acceptance; the next /obj start runs it",
           };
         chosen = choose(fresh);
         if ("stop" in chosen) return { reason: chosen.stop, level: "warning" };
@@ -2963,11 +2988,11 @@ export class LoopExecutor {
       if (result.status === "aborted")
         return {
           reason:
-            "Stopped during final acceptance; the next /obj loop runs it again",
+            "Stopped during final acceptance; the next /obj start runs it again",
         };
       if (result.status !== "completed")
         return {
-          reason: `Final acceptance stopped: ${result.error}. Nothing is recorded; the next /obj loop resumes it`,
+          reason: `Final acceptance stopped: ${result.error}. Nothing is recorded; the next /obj start resumes it`,
           level: "error",
         };
       if (
@@ -2976,7 +3001,7 @@ export class LoopExecutor {
           tip
       )
         throw new Error(
-          "Final candidate changed. Inspect the worktree and retry /obj loop.",
+          "Final candidate changed. Inspect the worktree and retry /obj start.",
         );
       // Concluded last: an attempt interrupted before this is settled again.
       const conclude = (outcome: string) =>
@@ -2996,7 +3021,7 @@ export class LoopExecutor {
           conclude("obsolete");
           return {
             reason:
-              "The spec or a decision changed during final acceptance, so its result is of the objective as it was. Nothing is recorded; the next /obj loop runs it again",
+              "The spec or a decision changed during final acceptance, so its result is of the objective as it was. Nothing is recorded; the next /obj start runs it again",
             level: "warning",
           };
         }
@@ -3079,21 +3104,21 @@ export class LoopExecutor {
           );
           return {
             added,
-            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj loop runs it, then final acceptance again`,
+            reason: `Final acceptance failed: ${why}. Fix phase ${added.id} is pending; /obj start runs it, then final acceptance again`,
             level: "warning",
           };
         }
         if (kind === "discuss") {
           conclude("discuss");
           return {
-            reason: `Final acceptance failed: ${why}. ${decision?.id} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
+            reason: `Final acceptance failed: ${why}. ${decision?.id} is open: decide it, and ask for a changed plan if it takes one; /obj start runs final acceptance again`,
             level: "warning",
           };
         }
         if (kind === "stop") {
           conclude("stopped");
           return {
-            reason: `Final acceptance failed: ${why}. The next /obj loop runs it again`,
+            reason: `Final acceptance failed: ${why}. The next /obj start runs it again`,
             level: "warning",
           };
         }
@@ -3141,7 +3166,8 @@ export class LoopExecutor {
           if (!phase) {
             if (!finalPending()) {
               reason =
-                blockedStop(plan, records.decisions) ?? "Every phase is done";
+                blockedStop(plan, records.decisions)?.message ??
+                "Every phase is done";
               break;
             }
             const final = await finalAcceptance();
@@ -3156,7 +3182,7 @@ export class LoopExecutor {
           }
           const stale = staleStop(plan, records.objective.design);
           if (stale) {
-            reason = stale;
+            reason = stale.message;
             level = "warning";
             break;
           }
@@ -3199,7 +3225,7 @@ export class LoopExecutor {
           const left = saved && (await movedFrom(pi, cwd, saved, head));
           if (left) {
             const kept = await dirty(pi, cwd);
-            reason = `${objective.branch} is no longer on ${left.slice(0, 7)}, where ${phase.id} left it: it was rebased, merged or committed to since, and ${phase.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj loop; what was committed since stays in git reflog. Rebase or merge once ${phase.id} is done`;
+            reason = `${objective.branch} is no longer on ${left.slice(0, 7)}, where ${phase.id} left it: it was rebased, merged or committed to since, and ${phase.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj start; what was committed since stays in git reflog. Rebase or merge once ${phase.id} is done`;
             level = "warning";
             break;
           }
@@ -3209,7 +3235,7 @@ export class LoopExecutor {
             reason =
               phase.state === "pending"
                 ? `Stopped before ${phase.id} started`
-                : `Stopped; ${phase.id} stays active and the next /obj loop resumes it`;
+                : `Stopped; ${phase.id} stays active and the next /obj start resumes it`;
             break;
           }
           // Under the records lock from this read to the activation: the
@@ -3229,7 +3255,7 @@ export class LoopExecutor {
                   const again = retryable();
                   try {
                     if (again?.id !== phase.id || !again.retryDecision)
-                      throw new Error(RETRY_CHANGED);
+                      throw new NeedsPlan(RETRY_CHANGED);
                     proveRetry(again, { code: 0, stdout: head });
                   } catch (error) {
                     return { stop: errorMessage(error) };
@@ -3266,7 +3292,7 @@ export class LoopExecutor {
                   records.plan,
                   records.objective.design,
                 );
-                if (changed) return { stop: changed };
+                if (changed) return { stop: changed.message };
                 const manifest = createAttempt(
                   records,
                   repo,
@@ -3319,11 +3345,11 @@ export class LoopExecutor {
           await handle.drain();
           handle = undefined;
           if (result.status === "aborted") {
-            reason = `Stopped now; ${phase.id} stays active and the next /obj loop resumes it`;
+            reason = `Stopped now; ${phase.id} stays active and the next /obj start resumes it`;
             break;
           }
           if (result.status === "failed") {
-            reason = `${phase.id} stopped: ${result.error}. It stays active; /obj loop resumes it`;
+            reason = `${phase.id} stopped: ${result.error}. It stays active; /obj start resumes it`;
             level = "error";
             break;
           }
@@ -3337,7 +3363,7 @@ export class LoopExecutor {
             const question = loadDecisions(repo, key).find(
               (d) => d.id === value.decision,
             )?.question;
-            reason = `${phase.id} is blocked on ${value.decision}; settle it, then /obj loop (replan if the scope changed)`;
+            reason = `${phase.id} is blocked on ${value.decision}; settle it, then /obj start`;
             level = "warning";
             objNotice(
               pi,
@@ -3420,13 +3446,13 @@ export class LoopExecutor {
               `${d.id} ${d.decision ?? d.question}${d.why ? ` · ${d.why}` : ""}`,
           );
         const summary = [
-          `Loop stopped · ${objective.title}`,
+          `Build stopped · ${objective.title}`,
           `${objective.branch} ${tip.slice(0, 12)} · ${verdict(currentRecords.report, currentRecords.verification)}`,
           done.length ? `Completed ${done.join(", ")}` : "",
           ...decisions,
           reason,
           currentRecords.verification.pending
-            ? "Final acceptance pending · /obj loop"
+            ? "Final acceptance pending · /obj start"
             : "",
         ]
           .filter(Boolean)
@@ -3456,7 +3482,7 @@ export class LoopExecutor {
             until === undefined ? phases.length - 1 : phases.indexOf(until);
           if (at < 0 || at > limit)
             throw new Error(
-              `${phase} is not a phase this loop builds: it stops after ${phases[limit] ?? "the current phase"} at the latest`,
+              `${phase} is not a phase this build covers: it stops after ${phases[limit] ?? "the current phase"} at the latest`,
             );
           // One this loop is past never completes again: a boundary there
           // would be no boundary at all.
@@ -3538,7 +3564,7 @@ export class LoopExecutor {
  */
 export async function askStopMode(
   ctx: ExtensionContext,
-  loop: Pick<ActiveLoop, "key" | "current" | "done">,
+  loop: Pick<ActiveLoop, "key" | "title" | "current" | "done">,
   signal?: AbortSignal,
 ): Promise<{ mode: StopMode; after?: string } | undefined> {
   const shown = loop.current();
@@ -3548,12 +3574,12 @@ export async function askStopMode(
   const choice = await pick(ctx, {
     kind: "stop",
     objective: loop.key,
-    title: "Stop the loop?",
+    title: `Stop the build of ${loop.title}?`,
     choices: [
-      { label: after, description: `${phase} commits, then the loop stops` },
+      { label: after, description: `${phase} commits, then the build stops` },
       {
         label: now,
-        description: `stops at the next checkpoint; ${phase} stays active and the next /obj loop resumes it`,
+        description: `stops at the next checkpoint; ${phase} stays active and the next /obj start resumes it`,
       },
     ],
     until: loop.done,
@@ -3564,7 +3590,7 @@ export async function askStopMode(
   if (shown === undefined) return { mode: "after" };
   if (loop.current() !== shown)
     throw new Error(
-      `The loop is past ${shown} already${loop.current() ? ` and works on ${loop.current()}` : ""}; it was not stopped`,
+      `The build is past ${shown} already${loop.current() ? ` and works on ${loop.current()}` : ""}; it was not stopped`,
     );
   return { mode: "after", after: shown };
 }
@@ -3573,7 +3599,7 @@ export async function askStopMode(
 export function notRunning(plan: InstalledPlan | undefined): string {
   const active = plan?.phases.find((p) => p.state === "active");
   if (active?.executor?.kind === "loop")
-    return `No loop runs in this session; ${active.id} was interrupted and the next /obj loop resumes it.`;
+    return `No build runs in this session; ${active.id} was interrupted and the next /obj start resumes it.`;
   if (active) return `${active.id} is active under another executor.`;
-  return "No loop is running for this objective.";
+  return "No build is running for this objective.";
 }

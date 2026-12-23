@@ -27,9 +27,9 @@ Formatting is Biome with 2-space indentation, repository-wide.
   `pi.extensions` names it and nothing else.
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
-- `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in
-  the chat, and its commands (`discuss`, `worktrees`, `github`, `agents`, `origin`). State that lives as long as a
-  session instance and that more than a mode reads belongs here.
+- `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
+  chat, and its commands (`discuss`, `worktrees`, `github`, `agents`, `origin`). State that lives as
+  long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
   import sessions, workflows, or modes, or register anything with Pi.
@@ -40,19 +40,16 @@ Formatting is Biome with 2-space indentation, repository-wide.
   SDK's bundled `claude` binaries. It ships; nothing imports it.
 - `demo/<name>/` — manual harnesses, loaded only by a `demo:<name>` script; never reached from
   the entry.
-- `tests/` — Vitest suites mirroring `src/` without the `src` segment: `tests/core/<name>/`,
-  `tests/session/<domain>/`, `tests/workflows/<name>/`, `tests/modes/<name>/`,
+- `tests/` — Vitest suites mirroring `src/` without the `src` segment (`tests/core/<name>/`), plus
   `tests/demo/<name>/`, `tests/themes/` for the shipped themes (validated against the installed
-  pi's theme schema), `tests/index.test.ts` for the entry, and `tests/rpc/` for Orca
-  in a real `pi --mode rpc` child, a hub that hosts others included. Nothing under `tests/` or
-  `demo/` ships.
+  pi's theme schema), and `tests/rpc/` for Orca in a real `pi --mode rpc` child, a hub that hosts
+  others included. Nothing under `tests/` or `demo/` ships.
 
 ## Layers
 
 Imports point downward only: `core` ← `session` ← `workflows` ← `modes`. Each layer may import
-any layer below it and none above; `agents/` is importable from `session/` and `workflows/`.
-Nothing under `core/`, `session/`, `agents/`, or `workflows/`, tests included, imports anything
-under `modes/`; nothing under `core/` imports `session/`, `workflows/`, or `agents/`.
+any layer below it and none above, tests included; `agents/` is importable from `session/` and
+`workflows/` only, and imports nothing of `modes/`.
 
 1. **Core is pure in the sense of no hidden inputs, not of no I/O.** A core function receives
    everything it reads as an argument: an `Exec`, paths, commits, a snapshot, a `signal`, a
@@ -83,39 +80,34 @@ A core module is one of two kinds:
   `worktree`, `github`) registers nothing and has no `index.ts`. Its value is its `api.ts`; any
   registration it offers, like `registerNotices`, runs only when its caller's wiring calls it.
 
-Across a module boundary, a module is consumed only through its `api.ts`, by relative path with
-an explicit `.ts` extension (`../<name>/api.ts` from inside `core/` or between session modules,
-`../../core/<name>/api.ts` or `../../session/<domain>/api.ts` from a session module, workflow,
-or mode, `../../src/<layer>/<name>/api.ts` from a demo, `../../../src/<layer>/<name>/…` from a
-test). Never import `component.ts`, `store.ts`, `types.ts`, `registry.ts`, or any other
-internal file across a boundary. The one exception is the root entry, which imports wiring
-functions from `index.ts` files. Inside a module the boundary does not apply: a module's own
-tests import its `index.ts` and internals directly, and are the only code that may seed its
-store.
+Across a module boundary, a module is consumed only through its `api.ts`, by relative path with an
+explicit `.ts` extension (`../<name>/api.ts`, `../../core/<name>/api.ts`). Never import
+`component.ts`, `store.ts`, `types.ts`, `registry.ts`, or any other internal file across a boundary.
+The one exception is the root entry, which imports wiring functions from `index.ts` files. Inside a
+module the boundary does not apply: a module's own tests import its `index.ts` and internals
+directly, and are the only code that may seed its store.
 
-Session modules and workflows consume agents through `../../agents/<name>.ts`. A mode imports
-`../../core/<name>/api.ts`, `../../session/<domain>/api.ts`, and `../../workflows/<name>/api.ts`.
-A mode has no `api.ts` unless something outside it consumes one. Session modules, workflows,
-and modes that register with Pi follow the same `index.ts` wiring shape as a registering core
-module.
+Session modules and workflows consume agents through `../../agents/<name>.ts`. A mode has no
+`api.ts` unless something outside it consumes one. Session modules, workflows, and modes that
+register with Pi follow the same `index.ts` wiring shape as a registering core module.
 
 ## Wiring order
 
-The root entry calls every wiring function explicitly, in a fixed order, and nothing discovers
-`core/*`, `session/*`, `workflows/*`, or `modes/*` at runtime. Registering core modules go
+The root entry calls every wiring function explicitly, in a fixed order, and nothing is
+discovered at runtime. Registering core modules go
 first, then session modules, then workflows, then modes, then `modal` last: its `session_start`
 wiring adopts whatever editor factory is already in the slot as its delegation base, so
 anything that installs an editor must be wired before it. Within a pi event, handlers run in
-wiring order, and one that waits holds up those after it: a session module's `session_start` has
-filled its read model before a workflow or mode reads it. `tests/index.test.ts` pins the exact call
+wiring order, each waiting for the one before: a session module's `session_start` has filled its
+read model before a workflow or mode reads it. `tests/index.test.ts` pins the exact call
 sequence through a recording `pi` stub; extend it whenever a wiring line is added.
 
 ## Orca workflow
 
 `src/workflows/orca/` is the one workflow; `README.md` describes it for users. Its unit of work
 is the objective. It registers two commands, split by one rule: `/orca` is about the repository
-(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `close`, `interview`, `plan`,
-`loop`, `stop`, `spike`, `status`, `archive`); no verb belongs to both. The conversation tools work on
+(`init`, `doctor`, `config`), `/obj` is about an objective (`new`, `open`, `close`, `start`, `stop`,
+`status`, `spike`, `archive`); no verb belongs to both. The conversation tools work on
 the loaded objective and are named `obj_*`. Where things live:
 
 - Records: `objective.ts` (schemas, derived state, pure), `plan-validation.ts` (the planning
@@ -133,7 +125,7 @@ the loaded objective and are named `obj_*`. Where things live:
   nor the execution spec.
 - No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
   `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
-  never migrated or read leniently. Remove a dead field; do not keep a shim.
+  never migrated or read leniently. Remove a dead field or name; do not keep a shim.
 - `withRecords` is the per-objective records lock: every write of the intent, the plan, the
   journal and the spikes takes it, and whoever reads the records to decide and then acts
   does both inside it. It is synchronous, reentrant and innermost: await nothing under it.
@@ -142,9 +134,8 @@ the loaded objective and are named `obj_*`. Where things live:
   lease is the process's: each extension instance is asked whether it needs it (the objective is
   loaded, a loop or a spike runs, an action is in flight), and it goes once none does. So an
   action a replaced session left running may still write: its lease lasts until it settles.
-  Whatever changes an objective runs in `during`: `objTool` does it for every tool call but one the
-  tool's own `reads` says changes nothing, `onLoaded` for the commands, so a new one needs no check
-  of its own.
+  Whatever changes an objective runs in `during`: `objTool` sees to it for every tool call that its
+  `reads` does not except, `onLoaded` for the commands.
   A command that waits for idle does so before `onLoaded`, which decides the objective. Load only
   through `load` in `index.ts`. `/worktree remove` asks through `registerRemovalClaim` and holds
   every objective that may own the checkout, unreadable ones included (`holdCheckout`); no other
@@ -165,14 +156,14 @@ the loaded objective and are named `obj_*`. Where things live:
   this hub created (`ObjectiveHost.created`), while its conversation is empty (`beginsObjective`).
 - The input talks to one conversation: the hub's, or that of the room the user is in
   (`core/modal/room.ts`, which knows nothing of objectives). What is typed leaves the input only
-  through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever
-  the user is by then. A mode uses `mode.target`, a `:` command the `target` it is run with, and
-  never `pi.sendUserMessage`: `room.ts` holds the room of this copy of the modules only. What was
-  typed in a room is never handed back to Pi as a line: what the hub does for it is a call. A mode
-  or `:` command heeds rooms by declaring `inRoom`; any other is refused in one. The editor runs
-  every key it passes on in the context of its conversation (`press`), so a late submit, paste or
-  `setText` finds it; what comes with no context is the hub's. What the hub
-  asks waits until the user is out (`held.ts`), unless they started it from the room (`inRoom()`).
+  through a `Target`, taken when the key is pressed: what comes of it later goes there, wherever the
+  user is by then. A mode uses `mode.target`, a `:` command the `target` it is run with, and never
+  `pi.sendUserMessage`. What was typed in a room is never handed back to Pi as a line: what the hub
+  does for it is a call. A mode or `:` command heeds rooms by declaring `inRoom`; any other is
+  refused in one. The editor runs every key it passes on in the context of its conversation
+  (`press`), so a late submit, paste or `setText` finds it; what comes with no context is the hub's.
+  What the hub asks waits until the user is out (`held.ts`), unless they started it from the room
+  (`inRoom()`).
 - `objective-visits.ts` is the policy of an objective's room: where each kind of input goes, its
   questions, and what the screen says. The host keeps only what a reload must bring back: the
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.
@@ -207,30 +198,29 @@ the loaded objective and are named `obj_*`. Where things live:
   model equals one attached afresh. An event only fills in what no response holds yet, by the
   order in which Pi saves and sends (top of `model.ts`). Prefer a row gone for a moment to code
   that matches harder.
-  Everything it keeps is cleaned and bounded as it comes in (`retain.ts`), so nothing that draws
-  it has to be careful. It draws through `core/subagents`' transcript view, the one scrolled
-  drawing of a session, with Pi's components, and knows none of Orca's types: those come from
-  `objectiveRenderers()` in `renderers.ts`. Whatever a session of ours writes into its chat must
-  have its renderer there too, since Pi lets nobody ask for the registered ones.
+  Everything it keeps is cleaned and bounded as it comes in (`retain.ts`). It draws through
+  `core/subagents`' transcript view, the one scrolled drawing of a session, and knows none of Orca's
+  types: whatever a session of ours writes into its chat must have its renderer in
+  `objectiveRenderers()` (`renderers.ts`) too, since Pi lets nobody ask for the registered ones.
 - `objective-launch.ts` gives a session its whole extension list (`--no-extensions` and one `-e`
-  each): the hub's own Orca by real path, then whatever else Pi would load there, without any
-  other package named `orca.pi`. Finding them only reads files: it installs and runs nothing, and never
-  writes a trust decision, but goes by the one the user stored for that worktree, or else for
-  the hub's directory in this repository, and never by the trust the hub runs with. It refuses an Orca that lies in a worktree of the repository
-  the objective is in. So with `.pi/extensions` loaded, this repository's own objectives cannot
-  be hosted: start the hub with an Orca installed elsewhere and `--no-approve`.
+  each): the hub's own Orca by real path, then whatever else Pi would load there, without any other
+  package named `orca.pi`. Finding them only reads files. It never writes a trust decision, but goes
+  by the one the user stored for that worktree, or else for the hub's directory in this repository,
+  and never by the trust the hub runs with. It refuses an Orca that lies in a worktree of the
+  repository the objective is in. So with `.pi/extensions` loaded, this repository's own objectives
+  cannot be hosted: start the hub with an Orca installed elsewhere and `--no-approve`.
 - `--orca-objective` makes a session an objective's (`hostedObjective`). Whatever would replace
   such a session or load another objective in it is refused with `HOSTED_REFUSAL`: give a new
   command of that kind the check. What the hub itself says goes through `fromHub`, never
   `fromUser`: only what the user typed counts as theirs, and may run a command. The session holds
   a hub's message until it is idle, so it never joins a run the user is behind.
-- The hub's model has the `hub_*` tools (`hub-tools.ts`), `hub.md` as a section of the system prompt,
-  which Pi sends once, and the limits of its `edit` and `write` (`editRefusal`). `registerHub`
+- The hub's model has the `hub_*` tools (`hub-tools.ts`), `hub.md` as a section of the system prompt
+  and the limits of its `edit` and `write` (`editRefusal`). `registerHub`
   registers all three as a session starts, only where it is a hub: a terminal that can host sessions,
   outside every objective's worktree. The tools read the records and, but for `hub_new`, never write
-  them: a build and a stop are asked of the session (`HubRequest`), a kind of their own that no
-  message can become, and it makes every check. The session cannot know who is behind the hub's
-  run, so `hub_build` checks `userBehind` right before it asks. A stop names its build by the
+  them: a start and a stop are asked of the session (`HubRequest`), a kind of their own that no
+  message can become; it makes every check, and says whether it plans or builds. It cannot know who
+  is behind the hub's run, so `hub_start` checks `userBehind` right before it asks. A stop names its build by the
   lock's token. Give the model no tool for what is the user's: approving, answering, cancelling,
   publishing, archiving. What a session says reaches the model as bounded JSON fields only.
   What is new of an objective is one list in the host (`Notes`), over every launch of its session:
@@ -243,18 +233,16 @@ the loaded objective and are named `obj_*`. Where things live:
   or the plan, and those that steer a loop, run `sequential`.
 - Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
   `conversation.md`, the instructions every context message carries; it names only tools that
-  `index.ts` registers. Its Actions section is the hub: investigate, spike, interview, a
-  small change, go. `objective-interview.ts` and `interview.md` are the spec interview
-  (`/obj interview`, `obj_interview`), whose message carries `interview.md` alone, refused
-  at the tool while a phase is active or a loop runs, and `obj_ask` (`askFork`), which is never journaled and throws without a UI.
-- Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like
-  `doctor` that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own
-  lock taken under the records lock. Its scratch worktree is created exclusively under a
-  random name with its identity recorded; cleanup removes that directory and no other and
-  prunes no other registration. `sweepSpikes` settles what a dead session left, before each
-  new spike and in an archive, which refuses while another session runs one (this session's
-  are stopped first). Only the user stops one early (`/obj spike stop`); no tool does. An
-  undrained scratch worktree is never removed automatically.
+  `index.ts` registers. `objective-interview.ts` and `interview.md` are the spec interview
+  (`obj_interview`, a tool only), refused while a phase is active or a loop runs, and `obj_ask`
+  (`askFork`), which is never journaled and throws without a UI.
+- Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `doctor`
+  that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
+  records lock. Its scratch worktree is created exclusively under a random name with its identity
+  recorded; cleanup removes that directory and registration and no other. `sweepSpikes` settles what
+  a dead session left, before each new spike and in an archive, which refuses while another session
+  runs one (this session's are stopped first). Only the user stops one early (`/obj spike stop`); no
+  tool does. An undrained scratch worktree is never removed automatically.
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.
@@ -288,15 +276,19 @@ the loaded objective and are named `obj_*`. Where things live:
   write (`changeSettings`): decide on what is stored inside it.
 - Planning can install a plan alone or launch one approved build. Bind approval to the plan,
   tip, checks, requirements and decisions. Loading or reporting never grants execution.
-- A build is of the plan installed when it was asked for (`LoopStartOptions.plan`): `start` may
-  wait for the worktree, and refuses another plan under the executor lock.
+- Whoever starts goes by the plan as they saw it (`planSeen`, taken before any wait): `goOn` and
+  `LoopExecutor.start` do nothing once a plan or proposal is another or a planning pass ended.
 - `obj_stop` cancels at once only while the user is behind the run, and stops no build that
   started since the model was asked for its reply.
-- `obj_loop` starts a build only while the user is behind the run (`userBehind`), and asks for no
-  confirmation. Of our commands, only `/obj loop <instructions>` sends the model
-  a turn for that (`loadContext`'s `for-user`); `/obj loop` and **Approve and build** start
-  the loop themselves. Everything else that triggers a turn (`/obj new`, `/obj interview`, a
-  spike's end, a check decision) may not.
+- `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
+  `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
+  two tools for it, by who may use them: `obj_plan`, whose plan the user approves, and `obj_start`,
+  which builds the installed plan only while the user is behind the run (`userBehind`), and asks for
+  no confirmation.
+- Of our commands, only `/obj start <instructions>` and `/obj new` without an idea send the model a
+  turn as the user's (`fromUser`). `/obj start` and **Approve and build** start the loop themselves.
+  Whatever else triggers a turn (a new objective's first, a spike's end, a check decision) may
+  start no build.
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The
   `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
   its effect. No conversation decision grants a waiver or permission to publish.
@@ -311,30 +303,28 @@ the loaded objective and are named `obj_*`. Where things live:
 
 ## Rules
 
-- Adding a core module, session module, workflow, or mode must require zero edits to
-  `package.json`, `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any other module. A
-  registering module is one import-and-call line in `src/index.ts` plus the matching line in
-  `tests/index.test.ts`; a pure library module touches the entry not at all. If a change seems
-  to need a configuration edit, that is a bug in the configuration, not a reason to edit it ad hoc.
+- Adding a core module, session module, workflow, or mode takes no edit to `package.json`,
+  `tsconfig.json`, `biome.json`, `vitest.config.ts`, or any other module; one that seems to need it
+  shows a bug in the configuration. A registering module is one import-and-call line in
+  `src/index.ts` plus the matching line in `tests/index.test.ts`; a pure library touches neither.
 - A store is never the sole home of a fact. Every session replacement — `/reload`, `/new`,
   `/resume`, `/fork`, a worktree switch — re-imports the extension and recreates every store at
-  its initial value, which is why its owner fills it from git, a file, or pi's session (layer
-  rule 5), never only at import scope. A store may instead hold a deliberately non-durable
-  pointer to durable facts, which its owner resets in `session_start`; Orca's loaded objective
-  is the example. Whoever changes what a read model mirrors calls its owner's refresh
-  afterwards, in-process: an Orca loop never outlives the session instance that started
-  it, so the closure it calls is always live.
+  its initial value, so its owner fills it from git, a file, or pi's session (layer rule 5), never
+  only at import scope. A store may instead hold a deliberately non-durable pointer to durable
+  facts, which its owner resets in `session_start`, as Orca's loaded objective. Whoever changes
+  what a read model mirrors calls its owner's refresh afterwards, in-process.
 - `/discuss` (`session/discuss`) only puts a sentence under what the user types, and nothing asks
   whether it is on. A message a command of ours sends goes without it.
-- Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never
-  `ctx.ui` directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the one place where the terminal
-  and a client over RPC (`ctx.mode` is `rpc`) part: there the question goes out as Pi's own
-  request, with a `core/questions` record right before it, and waits in the pick queue, so
-  `pickPending` counts it. Nothing may be written between the two, and whatever ends a question
-  but an answer tells the client it is withdrawn. The default is the same in both. A session that
-  ended asks nothing more (`endQuestions`), and a command it cut short at a question ends
-  quietly: register a command that asks through `runCommand`. Bump `QUESTION_VERSION` for an incompatible record. A
-  question a tool asks takes the call's `signal`, which withdraws it. A command that opens a `picker` or a `menu` first asks `withoutTerminal`.
+- Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never `ctx.ui`
+  directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the
+  one place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question
+  goes out as Pi's own request, with a `core/questions` record right before it, and waits in the
+  pick queue, so `pickPending` counts it. Nothing may be written between the two, and whatever ends
+  a question but an answer tells the client it is withdrawn. The default is the same in both. A
+  session that ended asks nothing more (`endQuestions`), and a command it cut short at a question
+  ends quietly: register a command that asks through `runCommand`. Bump `QUESTION_VERSION` for an
+  incompatible record. A question a tool asks takes the call's `signal`, which withdraws it. A
+  command that opens a `picker` or a `menu` first asks `withoutTerminal`.
 - `session/origin` alone answers whether the user is behind the current run: from a message of
   theirs until the reply that answers it. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with
@@ -346,22 +336,17 @@ the loaded objective and are named `obj_*`. Where things live:
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the
   editor factory the substrate found in the slot, the git and obj mode hosts,
   `core/subagents`'s live agents, Orca's table of held objective leases, and its host of
-  objective sessions with the drafts typed to them. None of them holds a fact:
-  the live registry holds running children and their in-memory transcripts, whose durable record
-  stays each session's `<id>.jsonl` recording; the pick queue holds only questions still waiting
-  for an answer, those over RPC included, and a session that ends declines them; a mode host holds the current instance's
-  `pi`, which each `session_start` replaces; the lease table holds the handles of locks that are on
-  disk, and which instances need them; the host holds running children, whose ownership is those
-  leases and whose conversations are files.
+  objective sessions with the drafts typed to them. None of them is the only home of a fact: each
+  holds running children or handles whose record is on disk, questions that a session declines as it
+  ends, or the current instance's `pi`, which each `session_start` replaces.
 - Every recording goes to the session's log root, `<git-common-dir>/orca/logs/<session-id>.jsonl`
-  (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, and
-  when git cannot locate every checkout, as with `--separate-git-dir`), and never into a
-  worktree. `session/agents` owns it: it resolves it in `session_start`, opens the session's own
-  recording there, and hands both to every spawn through `spawnOptions(ctx)`. Whoever moves the
-  Git common directory calls `refreshLogRoot` afterwards. A journal stores a session's id, never
-  a path; readers resolve it under the log root, count a repeated reference once, and leave the
-  session's own recording out of an objective's agents. A pi child loads no discovered
-  extension, so it never opens a recording of its own.
+  (or `~/.orca/logs/<hash>/` outside Git, when a checkout could stage the common directory, or git
+  cannot locate every checkout), and never into a worktree. `session/agents` owns it: it resolves it
+  in `session_start`, opens the session's own recording there, and hands both to every spawn through
+  `spawnOptions(ctx)`. Whoever moves the Git common directory calls `refreshLogRoot` afterwards. A
+  journal stores a session's id, never a path; readers resolve it under the log root, count a
+  repeated reference once, and leave the session's own recording out of an objective's agents. A pi
+  child loads no discovered extension, so it never opens a recording of its own.
 - A harness is an adapter under `src/core/subagents/harness/`, registered in `registry.ts`:
   `pi` and `claude`. Every process of a launch, a version probe included, starts on the
   `ProcessHost` the runner hands the adapter, never through a spawn of the adapter's own; it
@@ -370,48 +355,41 @@ the loaded objective and are named `obj_*`. Where things live:
   reaches a recording. It never inspects a login, selects credentials, or falls back to
   another harness.
 - The Claude adapter (`claude.ts`, `claude-events.ts`, `claude-project.ts`) imports
-  `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`, so a `pi` row never loads it.
-  It is a dependency, pinned to the version that matches the supported `claude`, beside its
-  own required peers (`SDK_PEERS`): Pi installs a package with `--omit=peer`, so they are
-  listed too. Never list it in `devDependencies` as well: `--omit=dev` then drops it. The
-  `overrides` (and `pnpm.overrides`) replace its per-platform packages, each a bundled
-  `claude` of over 300 MB, with the empty `stubs/no-claude-binary`; the adapter always passes
-  `pathToClaudeCodeExecutable`, so the bundled binary never runs. On a pin bump, recheck the
-  SDK's `optionalDependencies` against those overrides. `CLAUDE_VERSION_FLOOR` moves only
-  when an option the adapter uses needs a newer `claude`. Tests drive it through an injected
+  `@anthropic-ai/claude-agent-sdk` only by dynamic `import()`, so a `pi` row never loads it. It is a
+  dependency, pinned to the version that matches the supported `claude`, with its required peers
+  (`SDK_PEERS`) listed too, since Pi installs with `--omit=peer`, and never in `devDependencies` as
+  well, since `--omit=dev` then drops it. The `overrides` (and `pnpm.overrides`) replace its
+  per-platform packages, each a bundled `claude` of over 300 MB, with the empty
+  `stubs/no-claude-binary`; the adapter always passes `pathToClaudeCodeExecutable`. On a pin bump,
+  recheck the SDK's `optionalDependencies` against those overrides. `CLAUDE_VERSION_FLOOR` moves
+  only when an option the adapter uses needs a newer `claude`. Tests drive it through an injected
   query (`createClaudeAdapter`'s `loadSdk`) and never start a real `claude`. Its stages load the
-  repository's Claude setup and none of the user's, pass MCP servers to writing stages only,
-  and get their project instructions from Orca (`readProjectInstructions`), which the runner
-  reads once per launch and records on the first `session.input`. A project file is read
-  only through `projectFile`: a regular file that resolves inside the worktree. Never write
-  or read workspace trust in `~/.claude.json`.
-- `core/claude-provider` offers Claude Code as the model of Pi's own session, and registers
-  nothing unless `ORCA_CLAUDE_PROVIDER=1`. Pi owns the history and runs every tool: Claude Code
-  gets no tool, setting or memory of its own, and a call waits in an in-process MCP server
-  (`live.ts`) for Pi's result. The main conversation continues its one process only while Pi's
-  history is exactly what that process holds (`continuation` in `stream.ts`) and is otherwise
-  rebuilt from it (`history.ts`). An abort interrupts the running turn and keeps the process,
-  whose one difference from Pi's history is then the cut answer; an interrupt that does not end
-  the turn as `aborted_streaming` in time closes it. Any other request, told apart by its
-  session id and cache retention, gets a process that ends with its answer. A rebuild resumes a
-  private file that is deleted once read; never use the SDK's `sessionStore`, which copies the
-  user's login to a temporary directory. Never put a proxy between `claude` and its API. Processes start through
-  `core/subagents`' `prepareClaude`, `spawnClaude` and process host, and `session_shutdown`
-  waits until all are gone.
-  A pi child loads no extension and so lacks this provider: `resolveRow` runs a row that
-  takes such a session's model on the `claude` harness instead, and keeps what the row says in
-  `configured`, which is what rows inherit and edits are judged by.
-- Never add `src`, `src/core`, `src/session`, `src/modes`, `src/workflows`, or any other
-  directory to `pi.extensions`, and never point `.pi/extensions` at them. The `index.ts` files
-  there are discovery-shaped: anything that makes Pi scan those directories loads `modal`,
-  `git`, or `agents` as separate extensions again, re-seeding the modal registry or registering
-  a second `g` or `a` mode.
+  repository's Claude setup and none of the user's, pass MCP servers to writing stages only, and get
+  their project instructions from Orca (`readProjectInstructions`), which the runner reads once per
+  launch and records on the first `session.input`. A project file is read only through
+  `projectFile`: a regular file that resolves inside the worktree. Never write or read workspace
+  trust in `~/.claude.json`.
+- `core/claude-provider` offers Claude Code as the model of Pi's own session, and registers nothing
+  unless `ORCA_CLAUDE_PROVIDER=1`. Pi owns the history and runs every tool: Claude Code gets no
+  tool, setting or memory of its own, and a call waits in an in-process MCP server (`live.ts`) for
+  Pi's result. The main conversation continues its one process only while Pi's history is exactly
+  what that process holds (`continuation` in `stream.ts`) and is otherwise rebuilt from it
+  (`history.ts`). An abort interrupts the running turn and keeps the process, whose one difference
+  from Pi's history is then the cut answer; an interrupt that does not end the turn as
+  `aborted_streaming` in time closes it. Any other request, told apart by its session id and cache
+  retention, gets a process that ends with its answer. A rebuild resumes a private file that is
+  deleted once read; never use the SDK's `sessionStore`, which copies the user's login to a
+  temporary directory. Never put a proxy between `claude` and its API. Processes start through
+  `core/subagents`' `prepareClaude`, `spawnClaude` and process host, and `session_shutdown` waits
+  until all are gone. A pi child loads no extension and so lacks this provider: `resolveRow` runs a
+  row that takes such a session's model on the `claude` harness instead, and keeps what the row says
+  in `configured`, which is what rows inherit and edits are judged by.
+- Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
+  `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
+  re-seeding the modal registry or registering a second `g` or `a` mode.
 - `.pi/extensions` is a committed relative symlink to `..` used for dogfooding: Pi finds the root
-  `package.json` through it and loads `src/index.ts` as exactly one extension. Never add
-  real files under `.pi/`; every tool config excludes that directory so files are not seen twice
-  via the symlink.
-- Demo scripts pass `--no-extensions` so a demo runs against exactly the harness, plus a
-  registering module or mode loaded on its own with a further `-e src/core/<name>/index.ts`,
-  `-e src/session/<domain>/index.ts`, or `-e src/modes/<name>/index.ts` when the walk-through
-  needs it. A mode needs the modal substrate too, loaded last with `-e src/core/modal/index.ts`,
-  as the wiring order requires.
+  `package.json` through it and loads `src/index.ts` as exactly one extension. Never add real files
+  under `.pi/`, which every tool config excludes so that no file is seen twice.
+- Demo scripts pass `--no-extensions` so a demo runs against exactly the harness, plus each
+  registering module or mode it needs with a further `-e src/<layer>/<name>/index.ts`. A mode needs
+  the modal substrate too, loaded last with `-e src/core/modal/index.ts`.

@@ -83,7 +83,7 @@ export class CheckDecisions {
       ctx.sessionManager.getSessionId() === session;
     const stopped = () =>
       new DecisionUnavailable(
-        "Check decision paused. Inspect the failure and resume with /obj loop.",
+        "Check decision paused. Inspect the failure and resume with /obj start.",
       );
     await validate();
     if (!available() || question.remaining < 1 || this.waiting) throw stopped();

@@ -802,6 +802,17 @@ export const journalPayloads = {
     revision: Type.Unknown(),
   }),
   "proposal-feedback": Type.Object({ number: count, feedback: text }),
+  /** A planning pass came to its end: the user answered, or no plan validated. */
+  "planning-ended": Type.Object(
+    {
+      status: Type.Union([
+        Type.Literal("installed"),
+        Type.Literal("declined"),
+        Type.Literal("invalid"),
+      ]),
+    },
+    { additionalProperties: false },
+  ),
   "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),
   "plan-installed": Type.Object(
     {
@@ -1019,7 +1030,7 @@ export function transitionPhase(phase: Phase, change: PhaseChange): Phase {
   return next;
 }
 /**
- * What the session writes for an ad-hoc phase (`/obj loop <instructions>`),
+ * What the session writes for an ad-hoc phase (`/obj start <instructions>`),
  * and the loop for the fix phase of a failed final acceptance.
  */
 export type AdHocPhase = Pick<
@@ -1283,12 +1294,12 @@ export function verificationLine(
 ): string {
   const { pending, last, failure } = verification;
   if (failure)
-    return `failed on ${failure.commit.slice(0, length)} (${failure.failure}) · /obj loop retries`;
+    return `failed on ${failure.commit.slice(0, length)} (${failure.failure}) · /obj start retries`;
   const was = last
     ? `${last.passed ? "passed" : "failed"} on ${last.commit.slice(0, length)}`
     : undefined;
   if (pending)
-    return `pending${was ? ` (last ${was}${verification.changed ? "; the spec or a decision changed since" : verification.moved ? "; the branch changed since" : ""})` : ""}; /obj loop runs it`;
+    return `pending${was ? ` (last ${was}${verification.changed ? "; the spec or a decision changed since" : verification.moved ? "; the branch changed since" : ""})` : ""}; /obj start runs it`;
   if (!last) return "not run";
   return last.passed ? (was as string) : `${was}, accepted as it is`;
 }

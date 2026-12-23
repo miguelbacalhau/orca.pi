@@ -394,7 +394,7 @@ function phaseRows(
         "dim",
         objective.view.planned
           ? "(no phases)"
-          : "(no plan yet · /obj plan writes one)",
+          : "(no plan yet · /obj start plans it)",
       ),
     ];
   const focused = view.focus === "items";

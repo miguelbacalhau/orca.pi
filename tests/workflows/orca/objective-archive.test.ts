@@ -308,14 +308,14 @@ describe("archiving an objective", () => {
     const lock = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       inspectArchive(exec, f.repo, f.key, f.bare.main),
-    ).rejects.toThrow("A loop holds Ship it; stop it first");
+    ).rejects.toThrow("A build holds Ship it; stop it first");
     // Taken between the question and the archive: refused, nothing removed.
     lock.release();
     const inspection = await inspectArchive(exec, f.repo, f.key, f.bare.main);
     const again = acquireOwnership(executorLock(f.repo, f.key));
     await expect(
       archiveObjectiveWorktree(exec, f.repo, inspection),
-    ).rejects.toThrow("A loop holds Ship it");
+    ).rejects.toThrow("A build holds Ship it");
     again.release();
     expect(fs.existsSync(f.objective.worktree)).toBe(true);
 

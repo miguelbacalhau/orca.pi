@@ -28,10 +28,11 @@ import {
   LoopExecutor,
   latestAttempt,
   loopDir,
-  loopRefusal,
+  NeedsPlan,
   nextPhase,
   parseLoop,
   phaseReport,
+  loopRefusal as refusalOf,
   rulingChoices,
   staleStop,
   verifyFailure,
@@ -59,6 +60,7 @@ import {
   saveProposal,
   stateOf,
   updateObjective,
+  updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { findingsTurnRules } from "../../../src/workflows/orca/prompts.ts";
 import { Runtime } from "../../../src/workflows/orca/runtime.ts";
@@ -347,6 +349,10 @@ const run = async (s: Setup, options = {}) => {
   return { loop, outcome: await loop.done };
 };
 
+/** What `loopRefusal` says. */
+const loopRefusal = (...args: Parameters<typeof refusalOf>) =>
+  refusalOf(...args)?.message;
+
 describe("askStopMode", () => {
   it("withdraws its question when the call that asked is cancelled", async () => {
     const f = await fixture();
@@ -358,7 +364,12 @@ describe("askStopMode", () => {
     const controller = new AbortController();
     const asked = askStopMode(
       f.ctx,
-      { key: "k", current: () => "P1", done: new Promise(() => {}) },
+      {
+        key: "k",
+        title: "Two files",
+        current: () => "P1",
+        done: new Promise(() => {}),
+      },
       controller.signal,
     );
     controller.abort();
@@ -373,8 +384,12 @@ describe("askStopMode", () => {
     const done = new Promise<never>((_resolve, reject) => {
       end = () => reject(new Error("over"));
     });
-    const loop = { key: "k", current: () => current, done };
-    f.ctx.ui.select = async () => "After P1";
+    const loop = { key: "k", title: "Two files", current: () => current, done };
+    f.ctx.ui.select = async (title, labels) => {
+      expect(title).toContain("Stop the build of Two files?");
+      expect(labels).toEqual(["After P1", "Now"]);
+      return "After P1";
+    };
     await expect(askStopMode(f.ctx, loop)).resolves.toEqual({
       mode: "after",
       after: "P1",
@@ -385,7 +400,7 @@ describe("askStopMode", () => {
     };
     current = "P1";
     await expect(askStopMode(f.ctx, loop)).rejects.toThrow(
-      "The loop is past P1 already and works on P2; it was not stopped",
+      "The build is past P1 already and works on P2; it was not stopped",
     );
     f.ctx.ui.select = (_title, _labels, options) =>
       new Promise((resolve) =>
@@ -595,12 +610,12 @@ describe("loop choice and refusals", () => {
       }),
     };
     expect(loopRefusal(reworded)).toBe(
-      "G1 changed under P2: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+      "G1 changed under P2: the phase was planned for the design as it read then, so it does not start. /obj start plans it again",
     );
     expect(
       loopRefusal({ ...planned, objective: objective({ design: [] }) }),
     ).toBe(
-      "G1 removed under P2: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+      "G1 removed under P2: the phase was planned for the design as it read then, so it does not start. /obj start plans it again",
     );
     // An ad-hoc phase is planned now and goes first.
     expect(loopRefusal(reworded, { adHoc: true })).toBeUndefined();
@@ -630,7 +645,7 @@ describe("loop choice and refusals", () => {
     ];
     const waits = { ...records(held), decisions: [decision(), open] };
     const refusal =
-      "P1 is blocked on D2: no phase starts while one is blocked. Decide D2 in the discussion, then /obj plan rewrites P1 as pending";
+      "P1 is blocked on D2: no phase starts while one is blocked. Decide D2 in the discussion, then /obj start plans P1 again";
     expect(loopRefusal(waits)).toBe(refusal);
     expect(loopRefusal(waits, { until: "P3" })).toBe(refusal);
     expect(loopRefusal(waits, { adHoc: true })).toBe(refusal);
@@ -641,7 +656,7 @@ describe("loop choice and refusals", () => {
         decisions: [decision(), { ...open, state: "decided", decision: "LF" }],
       }),
     ).toBe(
-      "P1 is blocked on D2: no phase starts while one is blocked. What it waits on is decided: /obj plan rewrites P1 as pending",
+      "P1 is blocked on D2: no phase starts while one is blocked, and what it waits on is decided. /obj start plans it again",
     );
     expect(
       loopRefusal({
@@ -653,7 +668,7 @@ describe("loop choice and refusals", () => {
         ]),
       }),
     ).toBe(
-      "P1 is blocked on D2, P4 on D3: no phase starts while one is blocked. Decide D2, D3 in the discussion, then /obj plan rewrites P1, P4 as pending",
+      "P1 is blocked on D2, P4 on D3: no phase starts while one is blocked. Decide D2, D3 in the discussion, then /obj start plans P1, P4 again",
     );
     // An interrupted phase resumes, but no ad-hoc phase joins it.
     const resuming = {
@@ -678,7 +693,7 @@ describe("loop choice and refusals", () => {
         { adHoc: true },
       ),
     ).toBe(
-      "P1 is being built: resume it with obj_loop and let it finish before an ad-hoc phase",
+      "P1 is being built: resume it with /obj start and let it finish before an ad-hoc phase",
     );
     expect(loopRefusal(resuming, { adHoc: true })).toMatch(
       /^P1 is blocked on D2: no phase starts/,
@@ -728,7 +743,7 @@ describe("loop choice and refusals", () => {
       "Continue: one more repair round",
       "Decline a finding, with a reason",
       "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(
       labels({
@@ -740,7 +755,7 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: one more repair round",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     // A repair's decline of a blocking finding is settled or sent back.
     expect(
@@ -755,7 +770,7 @@ describe("loop choice and refusals", () => {
     ).toEqual([
       "Decline it: the repair is right, and your decline settles it",
       "Fix it: send it back to repair with your reason",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     // Failing checks may be accepted: as red at the base when the repair
     // said so, or for the phase. Where only a check fails again, carrying
@@ -783,7 +798,7 @@ describe("loop choice and refusals", () => {
           "Carry on with it red, this phase only (unverified until final acceptance passes)",
         description: "lint, test",
       },
-      { label: "Block: open a decision and stop the loop" },
+      { label: "Block: open a decision and stop the build" },
     ]);
     expect(
       rulingChoices(
@@ -795,7 +810,7 @@ describe("loop choice and refusals", () => {
       "Decline a finding, with a reason",
       "Carry on with it red, this phase only (unverified until final acceptance passes)",
       "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     // A phase that changed nothing has no finding to decline and no tree
     // to commit.
@@ -809,7 +824,7 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: one more repair round",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     // A refused commit is never committed over: a hook is not bypassed.
     expect(
@@ -822,7 +837,7 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: one more repair round",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(
       labels({
@@ -834,7 +849,7 @@ describe("loop choice and refusals", () => {
       }),
     ).toEqual([
       "Continue: go on to review",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
   });
 });
@@ -852,7 +867,7 @@ describe("LoopExecutor", () => {
       },
     });
     await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      "the plan changed since this build was asked for",
+      "The plan changed meanwhile, so nothing was started",
     );
     expect(executor.active.size).toBe(0);
     expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
@@ -1263,7 +1278,7 @@ describe("LoopExecutor", () => {
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     const outcome = await loop.done;
     expect(outcome.reason).toBe(
-      "Stopped now; P1 stays active and the next /obj loop resumes it",
+      "Stopped now; P1 stays active and the next /obj start resumes it",
     );
     expect(s.state("P1")).toMatchObject({ state: "active" });
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("active");
@@ -1414,7 +1429,7 @@ describe("LoopExecutor", () => {
       "Continue: one more repair round",
       "Decline a finding, with a reason",
       "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(asked[1][0]).toMatch(/· round 2: the review rounds stalled\n/);
     expect(calls("repair", "P1")).toHaveLength(3);
@@ -1600,7 +1615,7 @@ describe("LoopExecutor", () => {
     expect(asked[0].slice(1)).toEqual([
       "Continue: one more repair round",
       "Carry on with it red, this phase only (unverified until final acceptance passes)",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "P1",
@@ -2099,7 +2114,7 @@ describe("LoopExecutor", () => {
     expect(asked[0].slice(1)).toEqual([
       "Decline it: the repair is right, and your decline settles it",
       "Fix it: send it back to repair with your reason",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     // Settled: the re-raised finding gates nothing and reaches no repair.
     expect(calls("repair", "P1")).toHaveLength(1);
@@ -2782,7 +2797,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toContain("hook says no");
     expect(asked[0].slice(1)).toEqual([
       "Continue: one more repair round",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(refusals(s).map((r) => [r.attempt, r.site, r.kind])).toEqual([
       [0, "round-0", "hook"],
@@ -2884,7 +2899,7 @@ describe("LoopExecutor", () => {
     );
     expect(asked[0].slice(1)).toEqual([
       "Continue: one more repair round",
-      "Block: open a decision and stop the loop",
+      "Block: open a decision and stop the build",
     ]);
     expect(s.state("P1")?.state).toBe("blocked");
     expect(s.state("P1")?.commit).toBeUndefined();
@@ -2974,7 +2989,7 @@ describe("LoopExecutor", () => {
     // while P1 is blocked: what it waits on may change P2's scope.
     git(s.worktree, "reset", "--hard");
     git(s.worktree, "clean", "-fd");
-    const refusal = `P1 is blocked on ${open?.id}: no phase starts while one is blocked. Decide ${open?.id} in the discussion, then /obj loop retries the unchanged phase`;
+    const refusal = `P1 is blocked on ${open?.id}: no phase starts while one is blocked. Decide ${open?.id} in the discussion, then /obj start retries the unchanged phase`;
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
       refusal,
     );
@@ -3130,16 +3145,16 @@ describe("LoopExecutor", () => {
     expect(outcome).toMatchObject({
       done: ["P1", "P2"],
       reason:
-        "Final acceptance failed: R2 unmet. The next /obj loop runs it again",
+        "Final acceptance failed: R2 unmet. The next /obj start runs it again",
       level: "warning",
     });
     // A gap is no regression: no fix phase is offered or added.
     expect(asked).toEqual([
       [
         "Final acceptance after P2 failed\nR2 unmet",
-        "Discuss: open a decision and stop the loop",
+        "Discuss: open a decision and stop the build",
         "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj loop runs final acceptance again",
+        "Stop: record nothing; the next /obj start runs final acceptance again",
       ],
     ]);
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
@@ -3197,14 +3212,14 @@ describe("LoopExecutor", () => {
     const asked = ruling(s, () => "Stop");
     const { outcome } = await run(s);
     expect(outcome.reason).toBe(
-      "Final acceptance failed: spec: G7 Own name. The next /obj loop runs it again",
+      "Final acceptance failed: spec: G7 Own name. The next /obj start runs it again",
     );
     expect(asked).toEqual([
       [
         "Final acceptance after P2 failed\nspec: G7 Own name",
-        "Discuss: open a decision and stop the loop",
+        "Discuss: open a decision and stop the build",
         "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj loop runs final acceptance again",
+        "Stop: record nothing; the next /obj start runs final acceptance again",
       ],
     ]);
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
@@ -3223,7 +3238,7 @@ describe("LoopExecutor", () => {
         "Final acceptance after P2 failed: R2 unmet. How should the objective go on?",
     });
     expect(outcome.reason).toBe(
-      `Final acceptance failed: R2 unmet. ${open?.id} is open: discuss it, then /obj plan what it asks for; /obj loop runs final acceptance again`,
+      `Final acceptance failed: R2 unmet. ${open?.id} is open: decide it, and ask for a changed plan if it takes one; /obj start runs final acceptance again`,
     );
     expect(finals(s)).toEqual([]);
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
@@ -3404,9 +3419,9 @@ describe("LoopExecutor", () => {
       [
         "Final acceptance after P2 failed\ncheck A1; check final; conflict: G7 vs D1 — the code follows D1; b.txt is thinner than the outcome reads",
         "Fix it: add a fix phase and run it",
-        "Discuss: open a decision and stop the loop",
+        "Discuss: open a decision and stop the build",
         "Accept it as it is (the deliverable becomes unverified)",
-        "Stop: record nothing; the next /obj loop runs final acceptance again",
+        "Stop: record nothing; the next /obj start runs final acceptance again",
       ],
     ]);
     const p3 = s.state("P3");
@@ -3441,13 +3456,13 @@ describe("LoopExecutor", () => {
     expect(asked).toEqual([
       [
         "Final acceptance after P2 failed\nR1 unmet; R2 unmet; spec: G7 Own name",
-        "Discuss: open a decision and stop the loop",
+        "Discuss: open a decision and stop the build",
         "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj loop runs final acceptance again",
+        "Stop: record nothing; the next /obj start runs final acceptance again",
       ],
     ]);
     expect(outcome.reason).toBe(
-      "Final acceptance failed: R1 unmet; R2 unmet; spec: G7 Own name. The next /obj loop runs it again",
+      "Final acceptance failed: R1 unmet; R2 unmet; spec: G7 Own name. The next /obj start runs it again",
     );
   });
 
@@ -3483,9 +3498,9 @@ describe("LoopExecutor", () => {
       [
         "Final acceptance after P3 failed again\ncheck e2e",
         "Fix it: add a fix phase and run it",
-        "Discuss: open a decision and stop the loop",
+        "Discuss: open a decision and stop the build",
         "Accept it as it is (the deliverable becomes unverified)",
-        "Stop: record nothing; the next /obj loop runs final acceptance again",
+        "Stop: record nothing; the next /obj start runs final acceptance again",
       ],
     ]);
     expect(outcome).toMatchObject({
@@ -3573,7 +3588,7 @@ describe("LoopExecutor", () => {
       ],
     });
     const refusal =
-      "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj plan replans it";
+      "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj start plans it again";
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
       refusal,
     );
@@ -3640,7 +3655,7 @@ describe("LoopExecutor", () => {
     // A stop names a phase this loop builds, or it is refused.
     for (const beyond of ["P1", "P2", "P3", "P99"])
       expect(() => loop.stop("after", beyond)).toThrow(
-        `${beyond} is not a phase this loop builds: it stops after P4 at the latest`,
+        `${beyond} is not a phase this build covers: it stops after P4 at the latest`,
       );
     const outcome = await loop.done;
     expect(outcome).toMatchObject({
@@ -3657,7 +3672,7 @@ describe("LoopExecutor", () => {
     // A stop may shorten a longer loop, and only that.
     const longer = await executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     expect(() => longer.stop("after", "P2")).toThrow(
-      "P2 is not a phase this loop builds",
+      "P2 is not a phase this build covers",
     );
     longer.stop("now");
     await longer.done;
@@ -3684,7 +3699,7 @@ describe("LoopExecutor", () => {
     expect(await loop.done).toMatchObject({
       done: [],
       reason:
-        "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj plan replans it",
+        "G7 changed under P1: the phase was planned for the design as it read then, so it does not start. /obj start plans it again",
       level: "warning",
     });
     expect(s.state("P1")?.state).toBe("pending");
@@ -3829,7 +3844,7 @@ describe("LoopExecutor", () => {
     expect(
       renderDigest(loadRecords(s.repo, s.key), "verify").split("\n").at(-1),
     ).toMatch(
-      /^Final acceptance: pending \(last passed on [a-f0-9]{7}; the spec or a decision changed since\); \/obj loop runs it$/,
+      /^Final acceptance: pending \(last passed on [a-f0-9]{7}; the spec or a decision changed since\); \/obj start runs it$/,
     );
     expect((await run(s)).outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
@@ -3881,7 +3896,7 @@ describe("LoopExecutor", () => {
     expect(outcome).toMatchObject({
       level: "error",
       reason: expect.stringContaining(
-        "The ruling on final acceptance was put off; /obj loop asks again",
+        "The ruling on final acceptance was put off; /obj start asks again",
       ),
     });
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
@@ -4074,7 +4089,7 @@ describe("LoopExecutor", () => {
     s.ctx.ui.input = input as never;
     const put = await run(s, { until: "P1" });
     expect(put.outcome.reason).toContain(
-      "The implementer's question on P1 was put off; /obj loop asks again",
+      "The implementer's question on P1 was put off; /obj start asks again",
     );
     expect(s.state("P1")?.state).toBe("active");
     expect(loadDecisions(s.repo, s.key)).toHaveLength(1);
@@ -4447,7 +4462,7 @@ describe("LoopExecutor", () => {
     trunk(s, "t.txt");
     onto.rebase(s);
     await expect(run(s)).rejects.toThrow(
-      /is no longer on .* where P1 began: .* Use \/obj plan before retrying/,
+      /is no longer on .* where P1 began: .*\. \/obj start plans it again/,
     );
     expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(true);
   });
@@ -4481,6 +4496,48 @@ describe("LoopExecutor", () => {
     expect(
       journalEvents(s.repo, s.key).some((e) => e.type === "executor-started"),
     ).toBe(false);
+  });
+});
+
+describe("a repository check that changed since the plan", () => {
+  it("asks for a new plan where one can follow it, and not for what a new plan keeps", async () => {
+    const s = await setup(scripted().agent);
+    const now = (id: string) =>
+      fs.writeFileSync(
+        checksFile(s.repo.root),
+        JSON.stringify({
+          ...CHECKS,
+          checks: [
+            ...CHECKS.checks,
+            { id, run: "test -s x", timeout: 60, gate: "phase" },
+          ],
+        }),
+      );
+    const refused = () =>
+      s.executor.start(s.ctx, s.repo, s.key).then(
+        () => undefined,
+        (error) => error,
+      );
+    now("A2");
+    const stale = await refused();
+    expect(stale).toBeInstanceOf(NeedsPlan);
+    expect(stale.why).toContain("Check A2 is test -s x");
+    // A phase in progress is carried into any plan, and so is one that is done.
+    updatePhase(s.repo, s.key, "P1", {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    now("A1");
+    for (const state of ["active", "done"] as const) {
+      if (state === "done")
+        updatePhase(s.repo, s.key, "P1", {
+          state,
+          commit: git(s.worktree, "rev-parse", "HEAD"),
+        });
+      const kept = await refused();
+      expect(kept).not.toBeInstanceOf(NeedsPlan);
+      expect(kept.message).toContain("give one of them another id");
+    }
   });
 });
 
@@ -4977,7 +5034,7 @@ describe("the rows an attempt freezes", () => {
     expect(first.outcome).toMatchObject({
       done: ["P1", "P2"],
       reason:
-        "Final acceptance did not start: No verify model on bare: choose one with /orca config. The next /obj loop runs it",
+        "Final acceptance did not start: No verify model on bare: choose one with /orca config. The next /obj start runs it",
       level: "error",
     });
     expect(calls("verify")).toHaveLength(0);
@@ -5095,7 +5152,7 @@ describe("the rows an attempt freezes", () => {
     const loop = await racing.start(s.ctx, s.repo, s.key, { until: "P1" });
     expect(await loop.done).toMatchObject({
       done: [],
-      reason: expect.stringContaining("The blocked phase contract changed"),
+      reason: expect.stringContaining("The blocked phase's contract changed"),
       level: "warning",
     });
     // Never reopened: it is proven, reopened and activated in one step.
@@ -5306,7 +5363,7 @@ describe("the rows an attempt freezes", () => {
     await expect(
       s.executor.start(s.ctx, s.repo, s.key, { adHoc }),
     ).rejects.toThrow(
-      "P1 is being built: resume it with obj_loop and let it finish before an ad-hoc phase",
+      "P1 is being built: resume it with /obj start and let it finish before an ad-hoc phase",
     );
     // No executor start journaled, no phase added, no step run.
     expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
@@ -5381,7 +5438,7 @@ describe("the rows an attempt freezes", () => {
     const outcome = await loop.done;
     expect(outcome).toMatchObject({
       done: ["P1", "P2"],
-      reason: "Stopped before final acceptance; the next /obj loop runs it",
+      reason: "Stopped before final acceptance; the next /obj start runs it",
     });
     expect(calls("verify")).toHaveLength(0);
     expect(fs.existsSync(path.join(loopDir(s.repo, s.key), "final"))).toBe(

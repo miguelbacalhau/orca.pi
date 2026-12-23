@@ -453,7 +453,7 @@ export function holdCheckout(
           executorRefusal(
             repo,
             key,
-            `Objective ${key} has a loop running in another Orca build: stop it there first`,
+            `Objective ${key} has a build running in another Orca build: stop it there first`,
           ),
         );
     }

@@ -19,12 +19,10 @@ changes and gets an independent review.
 ```text
 /worktree init [<url> [<path>]]   # adopt the bare-repo layout (once per repository)
 /orca init                        # set the repository up: provisioning script and checks
-/obj new <idea>                   # go into a session of its own that researches and discusses it
+/obj new [<idea>]                 # go into a session of its own that researches and discusses it
 /obj open [<slug>]                # go into an objective's session; ctrl+r goes back out
-/obj interview [<section>]        # walk the spec with you, section by section
-/obj plan                         # propose a reviewed phase plan for you to approve
-/obj loop [--until P<n>]          # build pending phases one by one, one commit each
-/obj status | stop | archive      # inspect, stop, or retire an objective
+/obj start                        # plan it for your approval, then build it, one commit per phase
+/obj stop | status | archive      # stop the build, inspect, or retire an objective
 /pr create                        # open a pull request drafted from the objective's report
 /discuss [off]                    # have the model only discuss, without code changes
 ```
@@ -77,8 +75,8 @@ TypeScript directly.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `ctrl+r` goes back to where you were.
-5. **Plan and build.** Say go or run `/obj plan`. Review the proposal and choose **Approve
-   and build** to start immediately, or **Save plan** and run `/obj loop` later.
+5. **Plan and build.** Say go or run `/obj start`. It proposes a plan, and builds it once you
+   choose **Approve and build**.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
 7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
@@ -125,7 +123,7 @@ beside it.
   confirms first.
 - `/worktree` picks a worktree to switch to. `switch`, `default`, `add`, `remove`, and `merge`
   do what they say. `:wt` is the modal alias. `remove` refuses the worktree of an objective
-  another session owns, or that a loop, a spike, planning or provisioning works on.
+  another session owns, or that a build, a spike, planning or provisioning works on.
 - `/commit` commits everything pending. When no message is given, a subagent drafts it.
 - `pi --worktree <name>` starts in a worktree.
 
@@ -148,7 +146,7 @@ only: talk this through and make no code changes." `/discuss off` ends it, and t
 - It asks and blocks nothing: tools, commands and `!` lines work as always, and what runs goes on.
 - The chat shows what you typed. The sentence is part of the message, so you see it where Pi gives
   you a message back, as `alt+up` and `/fork` do.
-- A line that starts with `/` goes without it: `/obj loop`, a skill or a prompt template means what
+- A line that starts with `/` goes without it: `/obj start`, a skill or a prompt template means what
   it says.
 - It belongs to the Pi session, over `/reload` and `/resume` too. The hub and each objective have
   their own.
@@ -223,7 +221,7 @@ the model.
 When an objective you are not in asks you something, the footer names it:
 `! add-rate-limiting needs you`.
 
-While this session executes an Orca loop, the footer also shows a short indicator in its
+While this session runs an Orca build, the footer also shows a short indicator in its
 status color: `⠋ orca P3/6 review`, `! orca needs you`, or
 `■ orca stopping`.
 
@@ -232,7 +230,7 @@ status color: `⠋ orca P3/6 review`, `! orca needs you`, or
 What a mode leaves in the chat starts with a solid chip in that mode's color:
 
 - `OBJECTIVE` on an objective's context lines and its tool calls, a plan put to you or
-  installed, a phase done or blocked, a loop's end, and an archive.
+  installed, a phase done or blocked, a build's end, and an archive.
 - `ORCA` on the repository's setup: the doctor's report and what came of it, and a lock taken
   over.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
@@ -257,8 +255,8 @@ is the **objective**:
 Two commands split the work: **`/orca` is about the repository, `/obj` is about an objective.**
 
 - `/orca` sets a repository up, checks it and configures it: `init`, `doctor`, `config`.
-- `/obj` creates, opens, interviews, plans, builds, inspects and archives objectives: `new`,
-  `open`, `close`, `interview`, `plan`, `loop`, `stop`, `spike`, `status`, `archive`.
+- `/obj` is for one objective at a time: `new`, `open`, `close`, `start`, `stop`, `status`,
+  `spike`, `archive`.
 
 No verb belongs to both, and a verb given to the wrong one gets the usual unknown-verb line.
 `:orca` and `:obj` are the modal aliases.
@@ -320,14 +318,16 @@ You can also stay in the hub and tell its model what you want:
 
 - **Ask where things stand.** It reads every objective, and of one its spec, plan, decisions, report,
   last answer and what it waits for. Reading starts nothing.
-- **Have an objective created** from what you discussed. It writes down what was settled, and the
-  objective's session starts with the research. You stay where you are.
+- **Have an objective created** from what you discussed: say so, or run `/obj new` without an idea.
+  It writes down what was settled, and the objective's session starts with the research. You stay
+  where you are.
 - **Pass something on** to an objective, whose session starts when it does not run (when its
   worktree is missing, `/obj open` adds it back first). The message
   arrives as the hub's, not as yours, and waits until the session is done with what it does. One still
   waiting when Pi quits is lost.
-- **Have an approved plan built.** It starts at once, without asking back, and only when you asked
-  for it in the hub.
+- **Have an objective started**, without being asked back, and only when you asked for it in the
+  hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
+  session for your approval. Asked only for a plan, the hub passes that on and builds nothing.
 - **Have a build stop** after its current phase.
 
 What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
@@ -340,10 +340,12 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 
 ### Objective verbs
 
-- `/obj new [--base <ref>] <idea>` creates an objective: the branch `feature/<slug>` from the
+- `/obj new [--base <ref>] [<idea>]` creates an objective: the branch `feature/<slug>` from the
   base (the default worktree's branch unless you name one), the worktree `orca-<slug>`
   provisioned in the background, and its records. Then it goes into the objective's session,
   which starts with the research. It refuses a branch or worktree that already exists.
+  - Without an idea, in the hub, its model creates the objective from what you discussed there, and
+    you stay in the hub. When nothing was settled it asks you.
   - Research runs once, in an isolated snapshot of the base.
   - Your idea is kept as you typed it, in `objective.md`. The discussion never rewrites it.
   - The discussion follows in the objective's conversation, a few questions per round. It writes the
@@ -352,13 +354,14 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     also writes one decision `D*` per question, either raised (`open`) or settled
     (`decided`). No phases, interfaces or file ownership are written during the discussion.
   - A removed design point's id is never given again.
-  - When you say go and no decision is open, it plans (below), or builds when an installed
-    plan still has phases to build.
+  - Before planning it interviews you about the spec's real gaps, section by section, and whenever
+    you ask it to. Tell it to just plan to skip that.
+  - When you say go and no decision is open, it plans or builds, as `/obj start` does.
 - `/obj open [<slug>]` [goes into an objective](#going-in-and-out-of-an-objective). Without a
   slug it opens a picker. One that another Pi owns is not gone into: the refusal names the owner.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective into that session
     instead. `/new`, `/resume`, `/fork`, `/reload`, or a switch elsewhere unloads it.
-  - The session that has an objective loaded owns it, and keeps it while its loop or a spike
+  - The session that has an objective loaded owns it, and keeps it while its build or a spike
     still runs there. A second session can load the same objective to read it: the digest, the
     records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
     has ended, the next change or `/obj open` in the second session takes it.
@@ -366,46 +369,38 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 - `/obj close [<slug>]` stops the background session of the objective you are in, or of the one you name.
   When that would stop a build, a spike or a turn at work, it says so and asks first, and again
   if something else began before you answered. The conversation
-  and the records stay, `/obj open` starts the session again, and `/obj loop` goes on with the build.
-- `/obj interview [<section>]` starts a walk through the spec in the conversation, one
-  section at a time, each answer written at once as a spec edit or a decision. A choice
-  between known options comes as a pick; open questions come two or three a round at most.
-  - A section is `outcome`, `requirements`, `non-goals`, `constraints`, `design` or
-    `decisions`, or one design point's id (`G2`). Without one it walks the whole spec.
-  - It starts from the spec as it stands, your idea, the open and settled decisions and the
-    phases an edit could still disturb.
-  - It is refused for an archived objective, while a phase is active, while a loop runs, and
-    before the objective has an outcome.
-- `/obj plan`, or saying go in the discussion, runs the planning gate.
-  - The planner explores a read-only snapshot of the objective branch and writes the whole
-    plan. Each phase is sized as one reviewable commit and is independent where possible.
-  - Each phase lists its dependencies, which always point at earlier phases, so file order is a
-    valid sequence. It also lists its files, the requirements, decisions and design points
-    it realizes, and its acceptance commands.
-  - A design point binds the phases that cite it, and only those: their implementer and
-    reviewer get its text. The approval lists the points no phase cites.
-  - The plan also restates the shared interfaces, constraints and direction for the code, with
-    citations to constraints and decisions, and gives the final acceptance.
-  - A plan that fails validation goes back to the planner once.
-  - The plan review checks the plan against the objective, its decisions and the code. Critical
-    or high findings get one revision, which is final.
-  - **Approve and build** records approval and starts one loop against the reviewed branch
-    tip, plan, requirements, decisions and checks. **Save plan** installs the plan without
-    starting a build. **Request changes** records feedback. **Later** keeps the proposal.
-    Reopening an unchanged proposal reuses its review. Chat alone cannot approve a plan.
-  - Replanning retains completed work. Planning waits for active phases and for open
-    decisions, other than one a blocked phase waits on, and needs a written outcome and at
-    least one requirement.
-  - The plan records each cited design point as it read when the plan was installed. A
-    pending phase whose points changed or were removed since does not start until you
-    replan, and the digest says so (`G2 changed under P2: replan`).
-- `/obj loop [--until P<n>] [<instructions>]` builds one phase at a time in the objective
-  worktree. Use `--until` to stop after a specific phase. Run the loop again to resume it.
-  - Give instructions to add a small ad hoc phase to an installed plan, ahead of the pending
-    phases. The loop then builds that one phase and stops, leaving the planned phases pending, unless `--until` names a later phase. An ad
-    hoc phase is refused while a phase is active: resume that one first.
-- `/obj stop` offers immediate cancellation, stopping at a checkpoint or finishing the
-  current phase. A stopped loop never restarts by itself.
+  and the records stay, `/obj open` starts the session again, and `/obj start` goes on with the build.
+- `/obj start` takes the objective forward from where it stands:
+
+  | It has | `/obj start` |
+  |---|---|
+  | no plan | plans, without an interview, and asks you to approve the plan |
+  | a proposed plan that waits | shows it again, or a new one when the spec changed or you asked for changes |
+  | an approved plan | builds it phase by phase in the objective's worktree, or resumes, then runs final acceptance |
+  | a plan that no longer fits: a design point the next phase cites or a repository check changed, or a blocked phase cannot go on unchanged | plans again and asks you |
+  | an open decision, no outcome or no requirements | says what is missing |
+
+  - Nothing is built from a plan you did not approve. When the plan changes while `/obj start` waits
+    for the objective to finish a turn, it does nothing and says so: run it again. To change a plan that is fine, tell the
+    objective what should change.
+  - `--until P<n>` stops after that phase. `/obj start <instructions>` adds one small phase of its
+    own to the plan, ahead of the pending ones, builds that one and stops, unless `--until` names a
+    later phase. It is refused while a phase is active. With either, `/obj start` only ever builds
+    the installed plan, and is refused when there is none.
+  - **The plan.** The planner explores a read-only snapshot of the objective branch and writes the
+    whole plan. Each phase is one reviewable commit, with its dependencies, files, acceptance
+    commands, and the requirements, decisions and design points it realizes. A design point binds
+    only the phases that cite it, and the approval lists those that none does.
+  - A plan that fails validation goes back to the planner once. The plan review checks it against the
+    objective, its decisions and the code; critical or high findings get one revision, which is final.
+  - **Approve and build** starts one build of exactly what you reviewed. **Save plan** installs the
+    plan for a later `/obj start`. **Request changes** records feedback. **Later** keeps the
+    proposal. Chat alone cannot approve a plan.
+  - Planning again keeps completed work. It waits for active phases and for open decisions, other
+    than one a blocked phase waits on.
+  - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
+- `/obj stop` stops the running build: at once, or after its current phase. The objective stays, and
+  `/obj start` goes on. A stopped build never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
   scratch worktree is removed, and the conversation is told its question is still open. Only
   you can stop a spike; the conversation cannot.
@@ -418,15 +413,15 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     `feature/<slug>` is merged into the trunk, and nothing is uncommitted.
   - Any other objective is set aside: a dirty tree becomes one `wip:` commit, the tip is kept
     at `refs/orca/archive/<slug>`, then the worktree and branch go.
-  - It refuses while another session owns the objective, while a loop or planning pass holds it,
+  - It refuses while another session owns the objective, while a build or planning pass holds it,
     while another session runs one of its spikes, and from inside the objective worktree. This
     session's spikes are stopped once you confirm, and what interrupted spikes left behind is removed.
   - `/obj archive --undo [<slug>]` recreates the branch from the kept tip; without a slug it
     opens a picker. The next `/obj open` adds the worktree back, provisioned.
 
-`new`, `open`, `close`, `status <slug>` and `archive` work from the hub. `interview`, `plan`, `loop`,
-`stop` and `spike` are said to the objective itself: go in first, or
-[ask the hub](#managing-objectives-by-chatting-in-the-hub) to build or stop.
+`new`, `open`, `close`, `status <slug>` and `archive` work from the hub. `start`, `stop` and `spike`
+are said to the objective itself: go in first, or
+[ask the hub](#managing-objectives-by-chatting-in-the-hub) to start or stop it.
 
 ### Repository verbs
 
@@ -470,7 +465,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/commit` and
   `/pr create` draft on the default row.
 
-  Each loop attempt freezes the rows it can use when it starts: a phase its `implement` and
+  Each attempt freezes the rows it can use when it starts: a phase its `implement` and
   `review` rows, final acceptance its `verify` and `review` rows. An interrupted
   attempt resumes on what it froze. Every new attempt, a retry and a fix phase included,
   reads the table as it is then, and is checked before its phase becomes active: a pi row
@@ -553,15 +548,15 @@ holds:
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
-| `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj loop` runs it |
+| `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj start` runs it |
 | `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed or was accepted |
 
-Only one loop can hold an objective. Wait for it or use `/obj stop` before planning again.
+Only one build can hold an objective. Wait for it or use `/obj stop` before planning again.
 
 To take in what landed on the trunk, tell the objective's conversation, "rebase against main" or
 "merge main", or do it yourself in the worktree. Do it between phases, with no build running.
-Finished phases stay finished, failures are compared with the new base, and `/obj loop` runs final
-acceptance again. A phase that was interrupted does not go on from another commit: the loop then
+Finished phases stay finished, failures are compared with the new base, and `/obj start` runs final
+acceptance again. A phase that was interrupted does not go on from another commit: the build then
 says how to put the branch back.
 
 ### The conversation
@@ -575,13 +570,13 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_decide` | adds or updates a decision |
 | `obj_investigate` | runs a read-only research or audit agent at the branch tip |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree |
-| `obj_interview` | starts the spec interview (`/obj interview`) |
+| `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_ask` | puts one question to you as a pick of two to four options, or your own words |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
-| `obj_plan` | runs the planning gate (`/obj plan`) |
+| `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval |
 | `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
-| `obj_loop` | starts or resumes the loop (`/obj loop`) |
-| `obj_stop` | stops the running loop (`/obj stop`) |
+| `obj_start` | starts or resumes the build of the installed plan |
+| `obj_stop` | stops the running build (`/obj stop`) |
 
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
@@ -595,9 +590,9 @@ you can always choose another:
 |---|---|
 | Investigate (`obj_investigate`) | the answer is in code the research did not cover, or a plan wants an independent audit |
 | Spike (`obj_spike`) | only building or running something gives the evidence |
-| Interview (`obj_interview`) | a spec draft exists and may have gaps |
-| A small change (`obj_loop` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
-| Go (`obj_plan` or `obj_loop`) | no decision is open: plan, or build the pending phases you ask for |
+| Interview (`obj_interview`) | the spec has real gaps, or you ask for one |
+| A small change (`obj_start` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
+| Go (`obj_plan` or `obj_start`) | no decision is open: plan, or build the pending phases you ask for |
 
 What a route finds is written as decisions and design points, never left in chat. `obj_ask`
 needs an interactive session and fails with a clear error without one. Its answer is not
@@ -628,7 +623,7 @@ the spike ends, if its objective is still loaded in that session. They are saved
 requirement; a requirement is never dropped. This rule is fixed in the planner's, implementer's
 and reviewer's prompts, and the reviewer does not count that reading as a defect. When
 the reading an implementer chose changes behavior, it is recorded as a decided decision
-(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. In a loop,
+(`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. In a build,
 a decision the narrower reading cannot make, because only you can choose between two readings
 that ship different behavior, is put to you as the stage's question instead.
 
@@ -642,12 +637,12 @@ answers, and a commit hook's refusal go to it as a further turn, while every rev
 fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
 failed turn a new session takes over from a brief of the phase, its open findings and the
 work in the tree. Stalled reviews and unresolved issues can require a ruling. A block records an
-open decision and stops the loop. After deciding it, resume with `/obj loop`. The implementer
-gets the answer and existing edits. Changes to the contract require `/obj plan`.
+open decision and stops the build. After deciding it, resume with `/obj start`. The implementer
+gets the answer and existing edits. When the contract changed, `/obj start` plans again.
 
 An attempt has at most five review rounds. When a check fails again after a repair, the
 conversation can request a further repair within that limit or ask you for a ruling. A pending
-choice survives in the attempt journal. If the conversation was interrupted, resume the loop
+choice survives in the attempt journal. If the conversation was interrupted, resume the build
 and ask the conversation to read `obj_context`. Only you can authorize an exception.
 A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.
 A commit hook that rewrites the candidate requires fresh
@@ -761,13 +756,13 @@ what you stopped, of a build another Pi ran, or of an objective whose row or det
 
 ### Stopping and recovery
 
-`/obj loop` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor` to
+`/obj start` requires a valid `.orca/checks.json` with a phase check. Use `/orca doctor` to
 derive checks. Each agent runs in its own Pi process with restricted tools. These tools do
 not provide an operating-system sandbox.
 
 Agent stages and phase and final checks get two attempts for execution errors. A red result
 goes to assessment. If execution fails twice, fix the outage and explicitly resume with
-`/obj loop` to grant that step two more attempts. The attempt journal tracks this allowance.
+`/obj start` to grant that step two more attempts. The attempt journal tracks this allowance.
 Reopening the objective alone grants nothing. Finish interrupted attempts from an older
 contract with the build that created them before upgrading.
 
@@ -779,7 +774,7 @@ first.
 Checks receive a separate `ORCA_OUTPUT_DIR` under the attempt's evidence directory. Keep
 reports there or use ignored caches. A changed HEAD, index, tracked file or visible untracked
 file invalidates the candidate. Inspect the named paths and preserve any work elsewhere,
-restore the checked state, then run `/obj loop`. Final acceptance also requires a clean tree.
+restore the checked state, then run `/obj start`. Final acceptance also requires a clean tree.
 
 The executor holds the objective's lock and touches it every two seconds. If Pi dies abruptly:
 

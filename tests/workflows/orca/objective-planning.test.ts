@@ -412,7 +412,7 @@ describe("planObjective", () => {
     const executor = acquireOwnership(executorLock(s.repo, s.key));
     try {
       await expect(planObjective(s.gate, s.key)).rejects.toThrow(
-        "An executor (loop) is running for this objective",
+        "A build is running for this objective",
       );
     } finally {
       executor.release();
@@ -600,7 +600,7 @@ describe("approvalDocument", () => {
         return "save";
       });
       await expect(planObjective(s.gate, s.key)).rejects.toThrow(
-        "An executor (loop) started during approval",
+        "A build started during approval",
       );
     } finally {
       child?.kill("SIGKILL");

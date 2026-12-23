@@ -32,7 +32,7 @@ export const TOOL_LABELS = {
   obj_update: "Update",
   obj_decide: "Decision",
   obj_plan: "Plan",
-  obj_loop: "Loop",
+  obj_start: "Start",
   obj_choose: "Choose",
   obj_stop: "Stop",
 } as const;
@@ -41,7 +41,7 @@ export const HUB_TOOL_LABELS = {
   hub_look: "Look",
   hub_new: "New",
   hub_send: "Message",
-  hub_build: "Build",
+  hub_start: "Start",
   hub_stop: "Stop",
 } as const;
 export type HubTool = keyof typeof HUB_TOOL_LABELS;

@@ -16,10 +16,12 @@ import {
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   executorLock,
+  installPlan,
   loadObjective,
   loadPlan,
   objectiveDir,
   saveDecision,
+  saveProposal,
   updateObjective,
 } from "../../../src/workflows/orca/objective-store.ts";
 import {
@@ -54,6 +56,12 @@ const create = async (idea: string) =>
       cwd: f.bare.main,
     })
   ).key;
+/** Gives the objective what a plan needs. */
+const specify = () => {
+  const { outcome, requirements, constraints } = objective();
+  updateObjective(repo, key, { outcome, requirements, constraints });
+  saveDecision(repo, key, { ...decision(), id: undefined });
+};
 const worktree = (of = key) => loadObjective(repo, of).worktree;
 const ownerPid = (of = key) => probeOwnership(sessionLock(repo, of)).owner?.pid;
 
@@ -226,9 +234,7 @@ describe("the owner of an objective", () => {
   it("stays while a replaced session waits for an answer", async () => {
     const session = await start(f.bare.main);
     await load(session, key);
-    const { outcome, requirements, constraints } = objective();
-    updateObjective(repo, key, { outcome, requirements, constraints });
-    saveDecision(repo, key, { ...decision(), id: undefined });
+    specify();
     let confirm: (choice: string) => void = () => {};
     session.ui.select.mockImplementationOnce(
       () =>
@@ -236,7 +242,7 @@ describe("the owner of an objective", () => {
           confirm = resolve;
         }),
     );
-    const planned = session.say("/obj plan");
+    const planned = session.say("/obj start");
     await vi.waitFor(() => expect(session.ui.select).toHaveBeenCalled());
     await session.runtime.newSession();
     expect(loadedObjective(repo)).toBeUndefined();
@@ -265,9 +271,11 @@ describe("the owner of an objective", () => {
       },
     );
     const next = await create("Sort the list");
+    specify();
+    installPlan(repo, key, saveProposal(repo, key, draft()).number);
     const session = await start(f.bare.main);
     await load(session, key);
-    await session.say("/obj loop");
+    await session.say("/obj start");
     await load(session, next);
     // Past the tick that releases what nothing needs.
     await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -276,7 +284,7 @@ describe("the owner of an objective", () => {
     const at = worktree();
     const remove = `/worktree remove ${path.basename(at)}`;
     await session.say(remove);
-    expect(session.errors.at(-1)).toContain("is in use here by its loop");
+    expect(session.errors.at(-1)).toContain("is in use here by its build");
     expect(fs.existsSync(at)).toBe(true);
     end();
     await vi.waitFor(() => expect(ownerPid()).toBeUndefined(), 10_000);
@@ -335,16 +343,14 @@ describe("a session that does not own it", () => {
       obj_update: { write: { outcome: "Mine" } },
       obj_decide: { question: "Which?", state: "open" },
       obj_plan: {},
-      obj_loop: {},
+      obj_start: {},
       obj_choose: { id: "x", action: "ask", reason: "x" },
       obj_stop: { mode: "now" },
     }))
       expect(await use(name, args), name).toContain(refusal);
     for (const line of [
-      "interview",
-      "plan",
-      "loop",
-      "loop add a file",
+      "start",
+      "start add a file",
       "stop",
       "spike stop S1",
       "archive",
@@ -396,40 +402,37 @@ describe("a session that does not own it", () => {
     fs.rmSync(lock, { recursive: true });
     plantLock(lock, { pid: await deadPid() }, 3000);
     expect(executorRefusal(repo, key, "A loop runs")).toMatch(
-      /ended while it held the objective's loop, which is being recovered: try again in about 12 s/,
+      /ended while it held the objective's build, which is being recovered: try again in about 12 s/,
     );
   });
 });
 
 describe("a command that waits for the model", () => {
-  it.each(["interview", "plan", "loop"])(
-    "decides /obj %s's objective, and its owner, once it acts",
-    async (verb) => {
-      const owner = await other();
-      const session = await start(f.bare.main);
-      const before = loadObjective(repo, key);
-      let answer: () => void = () => {};
-      session.script(async () => {
-        await new Promise<void>((resolve) => {
-          answer = resolve;
-        });
-        return fauxAssistantMessage("ok");
+  it("decides /obj start's objective, and its owner, once it acts", async () => {
+    const owner = await other();
+    const session = await start(f.bare.main);
+    const before = loadObjective(repo, key);
+    let answer: () => void = () => {};
+    session.script(async () => {
+      await new Promise<void>((resolve) => {
+        answer = resolve;
       });
-      const turn = session.say("think");
-      await vi.waitFor(() => expect(session.requests).toHaveLength(1));
-      session.ui.select.mockResolvedValue("Save plan");
-      const line = session.say(`/obj ${verb}`);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      // Loaded while the command waits, as an `/obj open` before it does.
-      selectObjective(repo, key);
-      answer();
-      await Promise.all([turn, line]);
-      expect(loadObjective(repo, key)).toEqual(before);
-      expect(ownerPid()).toBe(owner.pid);
-      expect(session.ui.select).not.toHaveBeenCalled();
-      expect(session.said().at(-1)).toContain("is owned by another");
-    },
-  );
+      return fauxAssistantMessage("ok");
+    });
+    const turn = session.say("think");
+    await vi.waitFor(() => expect(session.requests).toHaveLength(1));
+    session.ui.select.mockResolvedValue("Save plan");
+    const line = session.say("/obj start");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // Loaded while the command waits, as an `/obj open` before it does.
+    selectObjective(repo, key);
+    answer();
+    await Promise.all([turn, line]);
+    expect(loadObjective(repo, key)).toEqual(before);
+    expect(ownerPid()).toBe(owner.pid);
+    expect(session.ui.select).not.toHaveBeenCalled();
+    expect(session.said().at(-1)).toContain("is owned by another");
+  });
 });
 
 describe("/worktree remove", () => {
@@ -473,7 +476,7 @@ describe("/worktree remove", () => {
     );
     const removal = session.say(`/worktree remove ${path.basename(at)}`);
     await vi.waitFor(() => expect(session.ui.confirm).toHaveBeenCalled());
-    await session.say("/obj plan");
+    await session.say("/obj start");
     expect(session.said().at(-1)).toContain("in use here by /worktree remove");
     answer(false);
     await removal;
@@ -511,7 +514,7 @@ describe("/worktree remove", () => {
     const loop = await other();
     fs.renameSync(sessionLock(repo, key), executorLock(repo, key));
     await session.say(remove);
-    expect(session.errors.at(-1)).toContain("has a loop running in another");
+    expect(session.errors.at(-1)).toContain("has a build running in another");
     expect(ownerPid()).toBeUndefined();
     expect(fs.existsSync(at)).toBe(true);
     await loop.crash();
@@ -569,7 +572,7 @@ describe("/worktree remove", () => {
       const loop = await other();
       fs.renameSync(sessionLock(repo, key), executorLock(repo, key));
       await session.say(remove);
-      expect(session.errors.at(-1)).toContain("has a loop running in another");
+      expect(session.errors.at(-1)).toContain("has a build running in another");
       expect(ownerPid()).toBeUndefined();
       expect(fs.existsSync(at)).toBe(true);
       await loop.crash();

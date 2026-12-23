@@ -102,7 +102,7 @@ export function interviewBrief(
         executorRefusal(
           repo,
           key,
-          "A loop is running against the spec; interview once it has stopped",
+          "A build is running against the spec; interview once it has stopped",
         ),
       );
     if (!objective.outcome.trim())

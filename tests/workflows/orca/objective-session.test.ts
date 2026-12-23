@@ -321,7 +321,7 @@ describe("derived state", () => {
     const pending = await objectiveDigest(exec, f.repo, objective.key);
     expect(pending.state).toBe("verify");
     expect(pending.digest).toContain(
-      "Final acceptance: pending; /obj loop runs it",
+      "Final acceptance: pending; /obj start runs it",
     );
     settleFinalAcceptance(
       f.repo,

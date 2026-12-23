@@ -573,7 +573,7 @@ describe("verificationOf", () => {
     });
     const pending = verificationOf(installed([done]), [moved], "i1");
     expect(pending).toEqual({ pending: true });
-    expect(verificationLine(pending)).toBe("pending; /obj loop runs it");
+    expect(verificationLine(pending)).toBe("pending; /obj start runs it");
     const passed = verificationOf(
       installed([done]),
       [moved, settled(true)],
@@ -597,7 +597,7 @@ describe("verificationOf", () => {
     );
     expect(stale.pending).toBe(true);
     expect(verificationLine(stale)).toBe(
-      "pending (last failed on bbbbbbb); /obj loop runs it",
+      "pending (last failed on bbbbbbb); /obj start runs it",
     );
   });
   it("is pending again once the branch's tip is not the one last judged, unless it landed", () => {
@@ -617,7 +617,7 @@ describe("verificationOf", () => {
     expect(at(other)).toEqual([
       true,
       "stale",
-      `pending (last ${passed}; the branch changed since); /obj loop runs it`,
+      `pending (last ${passed}; the branch changed since); /obj start runs it`,
     ]);
     expect(at(other, true)).toEqual([false, "stale", passed]);
     // A branch that is gone cannot be judged.
@@ -634,7 +634,7 @@ describe("verificationOf", () => {
       last: { commit: SHA, passed: true },
     });
     expect(verificationLine(changed)).toBe(
-      "pending (last passed on bbbbbbb; the spec or a decision changed since); /obj loop runs it",
+      "pending (last passed on bbbbbbb; the spec or a decision changed since); /obj start runs it",
     );
     // Not publishable on the unchanged tip.
     expect(verdict(emptyReport(), changed)).toBe("pending");

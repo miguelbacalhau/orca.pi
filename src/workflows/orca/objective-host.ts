@@ -178,6 +178,8 @@ export class ObjectiveSession {
     string,
     Extract<Announcement, { state: "answered" }>
   >();
+  /** Who hears that it plans for a request, until its response. */
+  private readonly planning = new Map<string, (because?: string) => void>();
   private launchLock: Ownership | undefined;
   private starting: ReturnType<typeof setTimeout> | undefined;
   /** Whether it owns the objective and its Pi answered a request. */
@@ -375,6 +377,8 @@ export class ObjectiveSession {
           const said = readAnnouncement(record);
           if (said?.state === "undelivered") this.undelivered.add(said.id);
           else if (said?.state === "answered") this.answered.set(said.id, said);
+          else if (said?.state === "planning")
+            this.planning.get(said.id)?.(said.because);
           else if (said) this.hear(said);
           else {
             const changed = this.keepStatus(record) || this.keepRun(record);
@@ -445,7 +449,10 @@ export class ObjectiveSession {
   }
 
   private hear(
-    said: Exclude<Announcement, { state: "undelivered" | "answered" }>,
+    said: Exclude<
+      Announcement,
+      { state: "undelivered" | "planning" | "answered" }
+    >,
   ): void {
     const { repo, key } = this.request;
     if (said.state === "provisioning" || said.state === "ready") {
@@ -559,9 +566,13 @@ export class ObjectiveSession {
   }
 
   /** Asks the session itself; rejects with why it refused. */
-  private async ask(asked: HubRequest): Promise<unknown> {
+  private async ask(
+    asked: HubRequest,
+    planning?: (because?: string) => void,
+  ): Promise<unknown> {
     const id = randomUUID();
     try {
+      if (planning) this.planning.set(id, planning);
       await this.running.prompt(hubPrompt(id, { asked }));
       const answer = this.answered.get(id);
       if (!answer)
@@ -570,23 +581,36 @@ export class ObjectiveSession {
       return answer.result;
     } finally {
       this.answered.delete(id);
+      this.planning.delete(id);
     }
   }
 
   /**
-   * Starts or resumes the build of the installed plan, with every check of the
-   * session's own; resolves once it runs, which its worktree's setup may
-   * delay. `plan` is the one that is meant: no other is built. Only for a run
-   * of the hub the user is behind, which the caller has checked: nothing here
-   * can.
+   * Has the session go on with its objective, which decides itself whether to
+   * plan or to build, with every check of its own: nothing when the plan is no
+   * longer the one `seen` (`planSeen`). Resolves with the build once it runs,
+   * which its worktree's setup may delay. It says at once when it plans
+   * instead, and resolves with nothing once the user decided. Rejects with
+   * what went wrong. Only for a run of the hub the user is behind, which the
+   * caller has checked: nothing here can.
    */
-  async build(
-    plan: string,
-    until?: string,
-  ): Promise<{ phases: string[]; build: string }> {
-    return (await this.ask({
-      build: { plan, ...(until === undefined ? {} : { until }) },
-    })) as { phases: string[]; build: string };
+  async start(
+    seen: string,
+    until: string | undefined,
+    planning: (because?: string) => void,
+  ): Promise<{ phases: string[]; build: string } | undefined> {
+    const over = Promise.withResolvers<void>();
+    try {
+      return (await this.ask(
+        { start: { seen, ...(until === undefined ? {} : { until }) } },
+        (because) => {
+          void this.working("planning", over.promise);
+          planning(because);
+        },
+      )) as { phases: string[]; build: string } | undefined;
+    } finally {
+      over.resolve();
+    }
   }
 
   /**

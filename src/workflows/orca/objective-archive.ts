@@ -117,7 +117,7 @@ export async function inspectArchive(
       executorRefusal(
         repo,
         objective.key,
-        `A loop holds ${objective.title}; stop it first (/obj stop)`,
+        `A build holds ${objective.title}; stop it first (/obj stop)`,
       ),
     );
   if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
@@ -229,7 +229,7 @@ export async function archiveObjectiveWorktree(
         executorRefusal(
           repo,
           objective.key,
-          `A loop holds ${objective.title}; stop it first (/obj stop)`,
+          `A build holds ${objective.title}; stop it first (/obj stop)`,
         ),
       );
     throw error;

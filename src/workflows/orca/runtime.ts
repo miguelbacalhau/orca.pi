@@ -253,7 +253,7 @@ export class Runtime {
                 if (previous.attempt >= allowed())
                   return {
                     action: "manual",
-                    reason: `Attempt limit reached for ${id}. Run /obj loop to retry this step.`,
+                    reason: `Attempt limit reached for ${id}. Run /obj start to retry this step.`,
                   };
                 return result;
               },
@@ -296,7 +296,7 @@ export class Runtime {
     )?.data as { identity: string } | undefined;
     if (previous && previous.identity !== (await this.git.workDigest(cwd)))
       throw new ManualRecovery(
-        "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj loop.",
+        "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj start.",
       );
     return previous !== undefined;
   }
@@ -349,7 +349,7 @@ export class Runtime {
       (await git.trackedDigest(cwd)) !== candidate.bytes
     )
       throw new ManualRecovery(
-        `${command}: candidate changed (${extra || diff || "HEAD, index or tracked contents"}). Inspect and restore the checked state, then /obj loop.`,
+        `${command}: candidate changed (${extra || diff || "HEAD, index or tracked contents"}). Inspect and restore the checked state, then /obj start.`,
       );
   }
 

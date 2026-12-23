@@ -34,6 +34,7 @@ import {
   type RowKeys,
   thinkingChoices,
 } from "../../session/agents/api.ts";
+import { fromUser } from "../../session/origin/api.ts";
 import {
   announceWorktreeAdded,
   refreshWorktrees,
@@ -50,9 +51,11 @@ import {
 } from "./config.ts";
 import { canonicalModel, stages } from "./contracts.ts";
 import {
+  type ActiveLoop,
   askStopMode,
   buildOf,
   type LoopExecutor,
+  NO_PLAN,
   notRunning,
   parseLoop,
 } from "./loop.ts";
@@ -73,24 +76,24 @@ import { newObjective } from "./objective-checkout.ts";
 import { HOSTED_REFUSAL } from "./objective-child.ts";
 import type { ObjectiveSession } from "./objective-host.ts";
 import {
-  type InterviewBrief,
-  interviewBrief,
-  interviewMessage,
-} from "./objective-interview.ts";
-import {
   type ObjectiveOwner,
   ObjectiveUnavailable,
   ownedElsewhere,
   runningBuild,
 } from "./objective-owner.ts";
-import { type PlanningOutcome, planningSummary } from "./objective-planning.ts";
+import { NoPlan } from "./objective-planning.ts";
 import {
   findObjective,
   objectiveDigest,
   parseNew,
 } from "./objective-session.ts";
 import type { SpikeRunner } from "./objective-spike.ts";
-import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
+import {
+  loadObjective,
+  loadPlan,
+  loadSpikes,
+  planSeen,
+} from "./objective-store.ts";
 import { liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
@@ -127,20 +130,25 @@ export interface OrcaCommandDeps {
    */
   provision(repo: Repository, objective: Objective): void;
   /**
-   * Run the planning gate for objective `key`: planner, validation, plan
-   * review, one revision, then the user's approval.
+   * Goes on with objective `key`: plans it for the user's approval, which
+   * `planning` hears, or builds it, which it resolves with. It does nothing
+   * once its plan is not the one `seen` (`planSeen`).
    */
-  plan(
+  goOn(
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-  ): Promise<PlanningOutcome>;
+    asked: { seen: string; until?: string; why: string },
+    planning: (because?: string) => void,
+  ): Promise<ActiveLoop | undefined>;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
   /** The one objective this session is for, when a hub hosts it. */
   hosted(): string | undefined;
+  /** Whether the model here can create an objective: only the hub's can. */
+  hub(): boolean;
   /** The objectives' sessions as the user goes in and out of them; none outside a terminal. */
   visits(): Pick<Visits, "enter" | "current"> | undefined;
   /** Tells the host of a new objective, for whenever its session starts. */
@@ -219,10 +227,11 @@ export function createObjCommand(
     load,
     loadContext,
     provision,
-    plan,
+    goOn,
     loops,
     spikes,
     hosted,
+    hub,
     visits,
     refused,
     session,
@@ -269,7 +278,7 @@ export function createObjCommand(
     const from = whenGiven();
     if (loops.active.has(key)) {
       ctx.ui.notify(
-        "A loop of this objective is running here; stop it first (/obj stop).",
+        "A build of this objective is running here; stop it first (/obj stop).",
         "warning",
       );
       return;
@@ -484,6 +493,41 @@ export function createObjCommand(
   };
 
   /**
+   * `/obj new` without an idea: the hub's model creates the objective, from
+   * what its conversation settled. No other conversation is one it can read.
+   */
+  const fromDiscussion = (ctx: ObjContext, base: string | undefined): void => {
+    if (hosted() !== undefined) {
+      ctx.ui.notify(HOSTED_REFUSAL, "warning");
+      return;
+    }
+    if (!hub() || visits()?.current !== undefined)
+      throw new UsageError(
+        "needs an idea here: only in the hub can it be made from the conversation",
+      );
+    if (
+      !ctx.sessionManager
+        .getBranch()
+        .some(
+          (entry) => entry.type === "message" && entry.message.role === "user",
+        )
+    )
+      throw new UsageError(
+        "needs an idea: nothing was discussed yet to make it from",
+      );
+    const request = `The user ran /obj new without an idea: create one objective from this conversation, with hub_new, at once and without asking back. Give it everything that was settled here and nothing that was not: the idea as the user put it, the outcome, requirements, non-goals, constraints, design and decisions, and as decisions without an answer the questions still open.${base === undefined ? "" : ` Its base is ${JSON.stringify(base)}, which the user named.`} When nothing was settled that could be built, create none and invent nothing: ask the user what it should be.`;
+    pi.sendMessage(
+      fromUser({
+        customType: "orca:context",
+        content: request,
+        display: true,
+        details: { summary: "New objective · from this conversation", request },
+      }),
+      { triggerTurn: true, deliverAs: "followUp" },
+    );
+  };
+
+  /**
    * Adds back the worktree of `objective`, which `/obj archive --undo` left
    * without one, or which was removed by hand.
    */
@@ -682,7 +726,7 @@ export function createObjCommand(
           !(await confirm(
             ctx,
             `Stop the session of ${title}?`,
-            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : ", and /obj loop goes on with the build"}.`,
+            `This stops ${[...ends.values()].join(" and ")}. The conversation and what is done are kept${build === undefined ? "" : ", and /obj start goes on with the build"}.`,
             { objective: key },
           ))
         )
@@ -797,9 +841,9 @@ export function createObjCommand(
     },
     verbs: {
       new: {
-        usage: "[--base <ref>] <idea>",
+        usage: "[--base <ref>] [idea]",
         description:
-          "create an objective: branch feature/<slug>, worktree orca-<slug>, research and discussion",
+          "create an objective: branch feature/<slug>, worktree orca-<slug>, research and discussion; in the hub, without an idea, from what was discussed there",
         run: async (_rest, ctx, raw) => {
           let parsed: ReturnType<typeof parseNew>;
           try {
@@ -807,90 +851,20 @@ export function createObjCommand(
           } catch (error) {
             throw new UsageError(errorMessage(error));
           }
-          if (parsed.idea === "") throw new UsageError("needs an idea");
+          if (parsed.idea === "") {
+            fromDiscussion(ctx, parsed.base);
+            return;
+          }
           const repo = await getRepo(ctx);
           await create(ctx, repo, parsed.idea, parsed.base);
         },
       },
       open,
       close,
-      interview: {
-        usage: "[section]",
-        description:
-          "stress-test the objective's spec section by section (or one: outcome, requirements, non-goals, constraints, design, decisions, G<n>), writing each answer as it is given",
-        run: async (rest, ctx) => {
-          if (rest.length > 1) throw new UsageError("takes at most a section");
-          // Whatever is still running or queued settles first: the interview
-          // starts from the spec, and the phases, as they are then.
-          await ctx.waitForIdle();
-          await onLoaded(ctx, "/obj interview", async (repo, key) => {
-            let brief: InterviewBrief;
-            try {
-              brief = interviewBrief(repo, key, rest[0]);
-            } catch (error) {
-              ctx.ui.notify(
-                `Orca cannot interview it: ${errorMessage(error)}`,
-                "warning",
-              );
-              return;
-            }
-            // The interview is the session's own turn: its instructions and
-            // the spec as it stands, with the conversation it already has.
-            pi.sendMessage(
-              {
-                customType: "orca:context",
-                content: interviewMessage(brief),
-                display: true,
-                details: {
-                  summary: `Interview · ${brief.section === "all" ? "the whole spec" : brief.section}`,
-                  request: `/obj interview${rest[0] ? ` ${rest[0]}` : ""}`,
-                },
-              },
-              { triggerTurn: true, deliverAs: "followUp" },
-            );
-          });
-        },
-      },
-      plan: noArgs({
-        usage: "",
-        description:
-          "plan the objective: phases, plan review and one revision, then your approval",
-        run: async (_rest, ctx) => {
-          await ctx.waitForIdle();
-          await onLoaded(ctx, "/obj plan", async (repo, key) => {
-            requireUI(ctx);
-            let outcome: PlanningOutcome;
-            try {
-              outcome = await plan(ctx, repo, key);
-            } catch (error) {
-              ctx.ui.notify(
-                `Orca could not plan: ${errorMessage(error)}`,
-                "error",
-              );
-              return;
-            }
-            const summary = planningSummary(outcome);
-            // An installed plan has its chat line already.
-            if (outcome.status !== "installed")
-              ctx.ui.notify(summary, "warning");
-            await loadContext(
-              ctx,
-              repo,
-              outcome.status === "installed"
-                ? "The user ran /obj plan and approved the plan; it is installed. Summarize it in a line or two."
-                : outcome.status === "declined"
-                  ? "The user ran /obj plan and declined the proposed plan. Ask what to change, record it, and plan again when they say go."
-                  : `The user ran /obj plan and no plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`,
-              false,
-              summary.split("\n")[0],
-            );
-          });
-        },
-      }),
-      loop: {
+      start: {
         usage: "[--until P<n>] [instructions]",
         description:
-          "build the objective's pending phases in order, one commit each; instructions first add one ad-hoc phase",
+          "take the objective forward: plan it for your approval, or build the approved plan, one commit per phase; instructions build one small phase of their own",
         run: async (rest, ctx) => {
           let parsed: ReturnType<typeof parseLoop>;
           try {
@@ -899,35 +873,49 @@ export function createObjCommand(
             throw new UsageError(errorMessage(error));
           }
           const { until, instructions } = parsed;
+          // The user goes by the plan as it is now, not once the turn is over.
+          const repo = await getRepo(ctx);
+          const asked = loadedObjective(repo);
+          const seen = asked ? planSeen(repo, asked) : "";
           // Instructions are the model's to act on, queued behind its turn.
           if (!instructions) await ctx.waitForIdle();
-          await onLoaded(ctx, "/obj loop", async (repo, key) => {
+          await onLoaded(ctx, "/obj start", async (repo, key) => {
             requireUI(ctx);
             if (instructions) {
-              // The session writes the ad-hoc phase, then starts the loop.
+              if (!loadPlan(repo, key)) {
+                ctx.ui.notify(NO_PLAN, "error");
+                return;
+              }
+              // The session writes the ad-hoc phase, then starts the build.
               await loadContext(
                 ctx,
                 repo,
-                `The user ran /obj loop${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_loop with it${until ? ` and until ${until}` : ""}.`,
+                `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
                 "for-user",
-                "Loop · writing the ad-hoc phase",
+                "Build · writing the ad-hoc phase",
               );
               return;
             }
             try {
-              const loop = await loops.start(ctx, repo, key, {
-                resume: true,
-                ...(until ? { until } : {}),
-              });
-              ctx.ui.notify(
-                `Loop started · ${loop.phases.join(", ") || "final acceptance"}`,
-                "info",
+              const loop = await goOn(
+                ctx,
+                repo,
+                key,
+                { seen, until, why: "The user ran /obj start." },
+                (because) => {
+                  if (because !== undefined)
+                    ctx.ui.notify(`Planning again: ${because}`, "info");
+                },
               );
+              if (loop)
+                ctx.ui.notify(
+                  `Build started · ${loop.phases.join(", ") || "final acceptance"}`,
+                  "info",
+                );
             } catch (error) {
-              ctx.ui.notify(
-                `Orca could not start the loop: ${errorMessage(error)}`,
-                "error",
-              );
+              // Why no plan validated is told already.
+              if (!(error instanceof NoPlan))
+                ctx.ui.notify(errorMessage(error), "error");
             }
           });
         },
@@ -935,7 +923,7 @@ export function createObjCommand(
       stop: noArgs({
         usage: "",
         description:
-          "stop the objective's build: now, or after the work in flight",
+          "stop the running build, now or after its current phase; the objective stays, and /obj start goes on with it",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -962,19 +950,20 @@ export function createObjCommand(
             return;
           }
           if (loops.active.get(key) !== loop) {
-            ctx.ui.notify("The loop has ended already.", "info");
+            ctx.ui.notify("The build has ended already.", "info");
             return;
           }
           if (!stop) return;
           loop.stop(stop.mode, stop.after);
           ctx.ui.notify(
             stop.mode === "now"
-              ? "Loop stopping at its next checkpoint"
-              : `Loop stops after ${stop.after ?? "the current phase"}`,
+              ? "Build stopping at its next checkpoint"
+              : `Build stops after ${stop.after ?? "the current phase"}`,
             "info",
           );
         },
       }),
+      status,
       spike: {
         usage: "stop <S<n>>",
         description:
@@ -999,7 +988,6 @@ export function createObjCommand(
             .filter((candidate) => candidate.startsWith(word))
             .map((candidate) => ({ value: candidate, label: candidate })),
       },
-      status,
       archive: {
         usage: "[slug] | --undo [slug]",
         description:

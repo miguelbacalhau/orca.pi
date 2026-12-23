@@ -108,7 +108,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
   });
 
   it("counts what the user typed as the user's, and never what the hub says", async () => {
-    const build = call(["obj_loop", { objective: key, until: "P9" }]);
+    const build = call(["obj_start", { objective: key, until: "P9" }]);
     await run(() => session.fromHub(build));
     expect(await lastResult()).toContain("Not started: a build starts only");
     const { entries } = await session.entries();
@@ -220,7 +220,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
       ),
     );
     await vi.waitFor(() => expect(session.questions).toHaveLength(1), wait);
-    const build = call(["obj_loop", { objective: key, until: "P9" }]);
+    const build = call(["obj_start", { objective: key, until: "P9" }]);
     let delivered = 0;
     const sent = [build, "And this"].map((text) =>
       session.fromHub(text).then(() => {
@@ -324,8 +324,8 @@ describe("an objective's session", { timeout: 60000 }, () => {
   });
 
   it("records the stop of a build when it is stopped, and restores its conversation", async () => {
-    await session.fromUser("/obj loop");
-    expect(notified(hub.events, session).at(-1)).toMatch(/^Loop started/);
+    await session.fromUser("/obj start");
+    expect(notified(hub.events, session).at(-1)).toMatch(/^Build started/);
     // The answer to a command waits as long as the user does.
     let over = false;
     const stopping = session.fromUser("/obj stop").finally(() => {
@@ -363,7 +363,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
   });
 
   it("reports a crash with its reason, withdraws its questions, and starts nothing again", async () => {
-    await session.fromUser("/obj loop");
+    await session.fromUser("/obj start");
     void session.fromUser("/obj stop").catch(() => {});
     await vi.waitFor(() => expect(session.questions).toHaveLength(1), wait);
     process.kill(f.pid(key), "SIGKILL");

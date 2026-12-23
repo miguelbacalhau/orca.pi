@@ -311,6 +311,22 @@ export function pendingProposal(
     : undefined;
 }
 
+/**
+ * What whoever asks to start objective `key` has seen of its plan: another as
+ * soon as a plan or a proposal is, or a planning pass ended, whatever the user
+ * said to it. Their answer to that is the last word, not what they asked before.
+ */
+export function planSeen(repo: Repository, key: string): string {
+  const plan = loadPlan(repo, key);
+  return digest([
+    key,
+    planDigest(plan),
+    pendingProposal(repo, key, plan) ?? null,
+    journalEvents(repo, key).filter(({ type }) => type === "planning-ended")
+      .length,
+  ]);
+}
+
 /** Everything the objective's state, digest and documents read. */
 export interface ObjectiveRecords {
   objective: Objective;

@@ -245,7 +245,7 @@ describe("objective screens", () => {
         executor: undefined,
       }),
     );
-    expect(fresh).toContain("(no plan yet · /obj plan writes one)");
+    expect(fresh).toContain("(no plan yet · /obj start plans it)");
     expect(fresh).not.toContain("deliverable");
     expect(fresh).not.toContain("spikes ");
     expect(

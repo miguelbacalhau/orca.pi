@@ -99,7 +99,7 @@ async function commitReviewed(
     if ((await git.tree(actual)) !== tree) return true;
     if (!(await git.clean(cwd)))
       throw new ManualRecovery(
-        "The reviewed commit is intact but the checkout changed. Inspect git status and restore a clean tree before /obj loop.",
+        "The reviewed commit is intact but the checkout changed. Inspect git status and restore a clean tree before /obj start.",
       );
     return false;
   };

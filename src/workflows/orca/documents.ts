@@ -377,7 +377,7 @@ export function renderDigest(
       : []),
     ...(proposal !== undefined
       ? [
-          `Proposed plan ${proposal} not approved (declined or interrupted); /obj plan plans again`,
+          `Proposed plan ${proposal} not approved (declined or interrupted); /obj start goes on with it`,
         ]
       : []),
   ].join("\n");

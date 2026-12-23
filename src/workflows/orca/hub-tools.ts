@@ -18,13 +18,14 @@ import {
   ownedElsewhere,
   runningBuild,
 } from "./objective-owner.ts";
-import { planningRefusal } from "./objective-planning.ts";
+import { planFirst, planningRefusal } from "./objective-planning.ts";
 import { findObjective } from "./objective-session.ts";
 import {
   conversationFile,
   loadRecords,
+  type ObjectiveRecords,
   objectiveDir,
-  planDigest,
+  planSeen,
 } from "./objective-store.ts";
 import {
   decide,
@@ -51,8 +52,8 @@ import type { Repository } from "./store.ts";
 
 /**
  * What the hub's model may do with the objectives: read them all, create one,
- * message a session, start the build of an approved plan and ask one to stop
- * after its phase. Whatever is the user's alone has no tool here: approving,
+ * message a session, have it plan or build, and ask a build to stop after its
+ * phase. Whatever is the user's alone has no tool here: approving,
  * answering, cancelling, publishing, archiving. The records are read as every
  * surface reads them, and written only while an objective is created; the rest
  * is asked of its session, which decides.
@@ -68,8 +69,8 @@ export interface HubDeps {
 
 /** How long a message may take to be read before it counts as queued. */
 const DELIVERY_MS = 1000;
-/** How long a build may take to start before the tool leaves it to the session. */
-const BUILD_MS = 15_000;
+/** How long a start may take before the tool leaves it to the session. */
+const START_MS = 15_000;
 /** The most of a session's last answer that is shown: its end, where it asks. */
 const ANSWER = 3000;
 /** The most of a digest. */
@@ -193,18 +194,28 @@ function lastWords(
   return unanswered === undefined ? {} : { unanswered };
 }
 
-/** The digest of the plan the user approved; throws what is missing when there is none. */
-function approvedPlan(repo: Repository, { key, slug }: Objective): string {
-  const records = loadRecords(repo, key);
-  const plan = planDigest(records.plan);
-  if (plan !== null) return plan;
+/**
+ * Throws what is missing for a start, before a session is launched in vain:
+ * whether it then plans or builds is the session's to decide.
+ */
+function assertStarts(
+  records: ObjectiveRecords,
+  until: string | undefined,
+): void {
+  // `reach` says it of an archived one.
+  if (records.objective.archive) return;
+  if (until !== undefined && !records.plan)
+    throw new Error(
+      "Not started: `until` names a phase of an approved plan, and there is none. Without it, its session plans the objective first",
+    );
   const missing =
-    records.proposal !== undefined
-      ? `its proposed plan ${records.proposal} waits for the user's approval`
-      : `it has no plan. ${planningRefusal(records) ?? "It can be planned now"}`;
-  throw new Error(
-    `Not started: ${missing}. Only the user approves a plan, in its session: ${goIn({ slug })}, then /obj plan`,
-  );
+    until === undefined && planFirst(records)
+      ? planningRefusal(records)
+      : undefined;
+  if (missing !== undefined)
+    throw new Error(
+      `Not started: it has no approved plan, and cannot be planned yet. ${missing}. That is discussed in its session: ${goIn(records.objective)}`,
+    );
 }
 
 export function hubTools(
@@ -500,9 +511,9 @@ export function hubTools(
   });
 
   const start = tool({
-    name: "hub_build",
+    name: "hub_start",
     description:
-      "Start or resume the build of an objective's approved plan, as soon as the user asks for it and without confirming; refused in a turn that did not come from them. Optional `until` stops it after that phase.",
+      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and shows the plan there, which only the user approves. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
     parameters: Type.Object(
       { objective, until: Type.Optional(phaseId) },
       strict,
@@ -511,18 +522,29 @@ export function hubTools(
       if (!userBehind()) throw new Error(NOT_ASKED);
       const found = find(repo, ref);
       const { key, title } = found;
-      const plan = approvedPlan(repo, found);
+      const seen = planSeen(repo, key);
+      assertStarts(loadRecords(repo, key), until);
       const session = await reach(found, signal);
       // The launch took its time, and a call may outlive the run that made it.
       if (!userBehind()) throw new Error(NOT_ASKED);
-      const asked = session.build(plan, until).catch((error) => {
-        throw new Error(why(error));
-      });
-      const begun = await within(asked, BUILD_MS, signal);
-      if (!begun) {
-        asked.catch((error) =>
-          session.lose("the build did not start", errorMessage(error)),
+      const plans = Promise.withResolvers<{ because?: string }>();
+      const asked = session
+        .start(seen, until, (because) => plans.resolve({ because }))
+        .catch((error) => {
+          throw new Error(why(error));
+        });
+      /** What fails after this has returned is told as news. */
+      const leave = () =>
+        void asked.catch((error) =>
+          session.lose("it was not started", errorMessage(error)),
         );
+      const begun = await within(
+        Promise.race([plans.promise, asked]),
+        START_MS,
+        signal,
+      );
+      if (!begun) {
+        leave();
         return toolResult(
           {
             objective: key,
@@ -530,7 +552,22 @@ export function hubTools(
             session: standing(key),
             next: "Its session starts it once the worktree is set up, or says why not. Do not ask for it again",
           },
-          `Build of ${line(title, 60)} asked for`,
+          `Start of ${line(title, 60)} asked for`,
+        );
+      }
+      if (!begun.value || !("build" in begun.value)) {
+        // What it refuses, it refuses at once.
+        if (!(await within(asked, DELIVERY_MS, signal))) leave();
+        const because = begun.value?.because;
+        return toolResult(
+          {
+            objective: key,
+            status: "planning, nothing is built yet",
+            ...(because === undefined ? {} : { because: line(because, 300) }),
+            session: standing(key),
+            next: `The plan waits in its session for the user's approval, which you cannot give: they go in with ${goIn(found)}. Do not ask for it again`,
+          },
+          `Planning ${line(title, 60)} · to approve it: ${goIn(found)}`,
         );
       }
       const { phases, build } = begun.value;
@@ -550,7 +587,7 @@ export function hubTools(
   const stop = tool({
     name: "hub_stop",
     description:
-      "Ask a running build to stop once its current phase is done. `build` is the one that is meant, as hub_build or hub_look returned it: no later one is stopped. Cancelling at once is the user's.",
+      "Ask a running build to stop once its current phase is done. `build` is the one that is meant, as hub_start or hub_look returned it: no later one is stopped. Cancelling at once is the user's.",
     parameters: Type.Object({ objective, build: text }, strict),
     execute: async ({ objective: ref, build: meant }) => {
       const found = find(repo, ref);

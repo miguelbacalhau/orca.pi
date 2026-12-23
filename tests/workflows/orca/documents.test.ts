@@ -326,7 +326,7 @@ describe("objective documents", () => {
         "Phases: 1/2 done",
         "  P1 Create a · ✓ done bbbbbbb",
         "  P2 Create b · ✕ blocked on D2",
-        "Proposed plan 2 not approved (declined or interrupted); /obj plan plans again",
+        "Proposed plan 2 not approved (declined or interrupted); /obj start goes on with it",
       ].join("\n"),
     );
   });

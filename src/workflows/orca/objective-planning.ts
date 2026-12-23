@@ -122,6 +122,17 @@ export function planningRefusal(
 }
 
 /**
+ * Whether a plan comes before any build: there is none, or a proposal waits
+ * for the user, which a phase in progress goes before.
+ */
+export const planFirst = ({
+  plan,
+  proposal,
+}: Pick<ObjectiveRecords, "plan" | "proposal">): boolean =>
+  !plan ||
+  (proposal !== undefined && !plan.phases.some((p) => p.state === "active"));
+
+/**
  * The attempted, unfinished phases whose work may remain in a worktree,
  * for `validatePlan`'s `residue`: a loop's phase while the objective
  * worktree is dirty. A worktree whose status cannot be read counts as dirty.
@@ -209,7 +220,7 @@ export async function planObjective(
         executorRefusal(
           repo,
           key,
-          "An executor (loop) is running for this objective. Plan again once it has stopped.",
+          "A build is running for this objective. Plan again once it has stopped.",
         ),
       );
     return records;
@@ -290,8 +301,12 @@ export async function planObjective(
             cached?.type === "proposal-feedback" ? prior?.feedback : undefined,
           ),
         );
-    if ("refusals" in drafted)
+    const ended = (status: PlanningOutcome["status"]) =>
+      journal(repo, key, "planning-ended", { status });
+    if ("refusals" in drafted) {
+      ended("invalid");
       return { status: "invalid", refusals: drafted.refusals };
+    }
     const { proposal, findings, revision } = drafted;
     if (!reuse)
       journal(repo, key, "proposal-reviewed", {
@@ -316,13 +331,15 @@ export async function planObjective(
         number: proposal.number,
         feedback: approved ? approved.feedback : "Revise the declined plan.",
       });
-    if (!approved || approved === "later" || typeof approved === "object")
+    if (!approved || approved === "later" || typeof approved === "object") {
+      ended("declined");
       return {
         status: "declined",
         proposal: proposal.number,
         findings,
         revision,
       };
+    }
     const tip = await integrationGit(exec, repo.commonDir).resolve(
       `refs/heads/${objective.branch}`,
     );
@@ -337,7 +354,7 @@ export async function planObjective(
           executorRefusal(
             repo,
             key,
-            "An executor (loop) started during approval. Plan again once it has stopped.",
+            "A build started during approval. Plan again once it has stopped.",
           ),
         );
       const current = loadRecords(repo, key);
@@ -353,9 +370,10 @@ export async function planObjective(
         current.proposal !== proposal.number
       )
         throw new Error(
-          "The tip or objective changed during approval. Review /obj plan again.",
+          "The tip or objective changed during approval. /obj start shows a plan for it as it is now.",
         );
       const plan = installPlan(repo, key, proposal.number, { residue });
+      ended("installed");
       const approval =
         approved === "build"
           ? digest({ tip, plan, objective, decisions, checks: frozenChecks })
@@ -539,6 +557,21 @@ export function approvalSummary(document: string): string {
       );
     })
     .join("\n");
+}
+
+/** No plan validated: nothing was saved, and why was told. */
+export class NoPlan extends Error {
+  constructor(outcome: PlanningOutcome) {
+    super(planningSummary(outcome));
+    this.name = "NoPlan";
+  }
+}
+/** The plan was approved and installed, and then its build did not start. */
+export class NotBuilt extends Error {
+  constructor(why: string) {
+    super(`The plan is installed, but its build did not start: ${why}`);
+    this.name = "NotBuilt";
+  }
 }
 
 /** The gate's outcome in one line, then any refusals. */

@@ -302,7 +302,7 @@ describe("an objective the user is in", () => {
     // The objective's session.
     expect(await to("hi")).toEqual(["steer: hi"]);
     expect(await to("then", "followUp")).toEqual(["followUp: then"]);
-    expect(await to("/obj plan")).toEqual(["prompt: /obj plan"]);
+    expect(await to("/obj start")).toEqual(["prompt: /obj start"]);
     expect(await to("/discuss")).toEqual(["prompt: /discuss"]);
     expect(await to("/compact keep it")).toEqual([
       'compact {"customInstructions":"keep it"}',
@@ -864,7 +864,7 @@ describe("/obj in a hub", () => {
       });
       expect(room().send("/obj archive", "prompt")).toBeUndefined();
       await vi.waitFor(() =>
-        expect(pi.said().at(-1)).toContain("A loop holds Cache the answers"),
+        expect(pi.said().at(-1)).toContain("A build holds Cache the answers"),
       );
       expect([room().id, alive(pid)]).toEqual([id, true]);
       expect(loadObjective(f.repo, key).archive).toBeUndefined();
@@ -893,7 +893,7 @@ describe("/obj in a hub", () => {
       );
       const inside = room();
       await vi.waitFor(async () =>
-        expect(await inside.send("/obj loop", "prompt")).toBeUndefined(),
+        expect(await inside.send("/obj start", "prompt")).toBeUndefined(),
       );
       await vi.waitFor(() => expect(screen()).toContain("· building P1/2"), {
         timeout: 20_000,
@@ -905,7 +905,7 @@ describe("/obj in a hub", () => {
       await pi.say(`/obj close ${key}`);
       expect(
         String((pi.ui.confirm.mock.calls as unknown[][]).at(-1)?.[1]),
-      ).toMatch(/^This stops its build \(P1\/2.*\)\. .*\/obj loop goes on/);
+      ).toMatch(/^This stops its build \(P1\/2.*\)\. .*\/obj start goes on/);
       expect(alive(pid)).toBe(true);
       pi.ui.confirm.mockResolvedValueOnce(true);
       await pi.say(`/obj close ${key}`);
@@ -919,7 +919,7 @@ describe("/obj in a hub", () => {
       // The verbs that need an objective say where they work; status names one.
       await pi.say("/obj status build-two-files");
       expect(pi.said().at(-1)).toContain("Build two files");
-      await pi.say("/obj plan");
+      await pi.say("/obj start");
       expect(pi.said().at(-1)).toContain("Go into one with /obj open");
       const other = f.hub().open(key);
       await other.ready;
