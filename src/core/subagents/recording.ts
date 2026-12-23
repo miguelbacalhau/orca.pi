@@ -1,12 +1,13 @@
 /**
  * A session's durable record: one append-only JSONL file per session, each
  * line a normalized `SessionRecord` (`events.ts`). The writer here is the
- * only thing that appends to one; a listing reads only its first and last
- * record; a replay applies the whole of it to the live transcript reducer.
+ * only thing that appends to one; a listing reads only its two ends; a
+ * replay applies the whole of it to the live transcript reducer.
  */
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { stepText } from "./activity.ts";
 import {
   type ContentBlock,
   type HarnessEvent,
@@ -218,7 +219,15 @@ export function createRecording(
   );
 }
 
-/** A recording as a listing shows it: its first record and, once ended, its last. */
+/** What a running agent last did, as far as its recording says. */
+export interface RecordedActivity {
+  /** One short line, safe to draw. */
+  text: string;
+  /** ISO-8601, when it was recorded. */
+  at: string;
+}
+
+/** A recording as a listing shows it, by its first record and its last ones. */
 export interface RecordingSummary {
   id: string;
   /** The recording itself. */
@@ -244,6 +253,11 @@ export interface RecordingSummary {
   status: "running" | "completed" | "failed" | "aborted";
   /** Set on `aborted`: the run's owner killed it. */
   abortReason?: "owner";
+  /**
+   * Absent once it ended, and whenever the end of the recording that a
+   * listing reads does not say.
+   */
+  activity?: RecordedActivity;
   startedAt: string;
   endedAt?: string;
   exitCode?: number | null;
@@ -341,23 +355,23 @@ const LF = 0x0a;
 const TAIL_WINDOW = 2 * RECORD_CAP + 1;
 
 /**
- * A recording's first record and its last complete one, read from either
+ * A recording's first record and its last complete lines, read from either
  * end of the file and never from its middle. An incomplete trailing line
  * is ignored, as a replay ignores it, while it leaves the record before it
- * inside the window; so is a last line longer than `RECORD_CAP`, which no
- * `session.end` is.
+ * inside the window; so is a line that began before the window, which no
+ * `session.end` is long enough to do.
  */
 function readEnds(
   fd: number,
   size: number,
 ): {
   start: Record<string, unknown> | undefined;
-  last: Record<string, unknown> | undefined;
+  tail: string[];
 } {
   const head = Buffer.alloc(Math.min(size, RECORD_CAP));
   const headRead = fs.readSync(fd, head, 0, head.length, 0);
   const headEnd = head.subarray(0, headRead).indexOf(LF);
-  if (headEnd < 0) return { start: undefined, last: undefined };
+  if (headEnd < 0) return { start: undefined, tail: [] };
   const start = parse(head.subarray(0, headEnd).toString("utf8"));
 
   const length = Math.min(size, TAIL_WINDOW);
@@ -366,12 +380,47 @@ function readEnds(
   const window = tail.subarray(0, tailRead);
   // What follows the last LF is still being written, or torn: not a record.
   const end = window.lastIndexOf(LF);
-  if (end < 0) return { start, last: undefined };
-  const previous = end === 0 ? -1 : window.lastIndexOf(LF, end - 1);
-  // The line began before the window, so it is longer than any last record.
-  if (previous < 0 && length < size) return { start, last: undefined };
-  const last = parse(window.subarray(previous + 1, end).toString("utf8"));
-  return { start, last };
+  const first = length < size ? window.indexOf(LF) + 1 : 0;
+  if (end < first) return { start, tail: [] };
+  return { start, tail: window.toString("utf8", first, end).split("\n") };
+}
+
+/**
+ * What the agent last did, by the last of the lines `tail` that says so. A
+ * line that cannot be made out ends the search: what is before it may be long
+ * past.
+ */
+function lastActivity(
+  tail: readonly string[],
+  cwd: string,
+): RecordedActivity | undefined {
+  for (const line of tail.toReversed()) {
+    const record = parse(line);
+    if (typeof record?.type !== "string") return undefined;
+    // Notices, prompts and the like are nothing the agent did.
+    if (record.type !== "message" && record.type !== "tool.result") continue;
+    if (record.role === "user") continue;
+    const step = replayable(record);
+    // A partial one is written as the session is settled.
+    if (step === undefined || record.partial === true) return undefined;
+    if (step.type === "message") {
+      const { content } = record;
+      if (!Array.isArray(content) || content.length !== step.content.length)
+        return undefined;
+    } else if (
+      step.type !== "tool.result" ||
+      typeof record.name !== "string" ||
+      typeof record.isError !== "boolean"
+    )
+      return undefined;
+    const text = stepText(step, cwd);
+    if (text === undefined) continue;
+    const at = typeof record.at === "string" ? Date.parse(record.at) : NaN;
+    return Number.isNaN(at)
+      ? undefined
+      : { text, at: new Date(at).toISOString() };
+  }
+  return undefined;
 }
 
 interface Cached {
@@ -404,8 +453,13 @@ function cached(file: string): Cached | undefined {
   try {
     // The size the ends are read at, which a writer may have moved since.
     const { size, mtimeMs } = fs.fstatSync(fd);
-    const { start, last } = readEnds(fd, size);
-    const entry = { size, mtimeMs, summary: summarize(file, start, last) };
+    const { start, tail } = readEnds(fd, size);
+    const summary = summarize(file, start, parse(tail.at(-1) ?? ""));
+    if (summary?.status === "running") {
+      const activity = lastActivity(tail, summary.cwd);
+      if (activity !== undefined) summary.activity = activity;
+    }
+    const entry = { size, mtimeMs, summary };
     cache.set(file, entry);
     return entry;
   } catch {
@@ -418,8 +472,8 @@ function cached(file: string): Cached | undefined {
 
 /**
  * One recording's summary, or undefined for a file that is missing,
- * unreadable or not a recording. Only its first and last record are read,
- * and only when its size or mtime moved since the last look.
+ * unreadable or not a recording. Only its two ends are read, and only when
+ * its size or mtime moved since the last look.
  */
 export function readRecording(file: string): RecordingSummary | undefined {
   return cached(file)?.summary;

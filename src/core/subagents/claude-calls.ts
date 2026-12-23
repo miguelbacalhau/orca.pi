@@ -24,7 +24,7 @@ export interface ClaudeCall {
  * A path as Pi's models give it, relative to where the agent works: Claude
  * names most of them in full.
  */
-function near(file: unknown, cwd: string): unknown {
+export function near(file: unknown, cwd: string): unknown {
   if (typeof file !== "string" || !path.isAbsolute(file)) return file;
   const relative = path.relative(cwd, file);
   return /^\.\.(?:\/|$)/.test(relative) ? file : relative || ".";

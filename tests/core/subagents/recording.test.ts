@@ -515,6 +515,101 @@ describe("bounded listing", () => {
   });
 });
 
+describe("activity", () => {
+  const now = () => new Date("2026-08-30T14:05:09.000Z");
+  const at = "2026-08-30T14:05:09.000Z";
+  const call = (name: string, args: Record<string, unknown>) => ({
+    type: "message" as const,
+    role: "assistant" as const,
+    content: [{ type: "toolCall" as const, id: "c1", name, arguments: args }],
+    stopReason: "toolUse" as const,
+  });
+  const result = (text = "") => ({
+    type: "tool.result" as const,
+    callId: "c1",
+    name: "bash",
+    content: [{ type: "text" as const, text }],
+    isError: false,
+  });
+  const activity = (recording: RecordingWriter) =>
+    readRecording(recording.file)?.activity;
+
+  it("is the last complete record that says what the agent did, until it ended", () => {
+    const recording = createRecording(makeTempDir(), start, now);
+    recording.write({ type: "session.input", prompt: "go", cwd: "/p" });
+    expect(activity(recording)).toBeUndefined();
+
+    recording.write(call("read", { path: "/some/project/src/foo.ts" }));
+    expect(activity(recording)).toEqual({ text: "Read src/foo.ts", at });
+    recording.write(result());
+    expect(activity(recording)).toEqual({ text: "Bash finished", at });
+    // Neither is anything the agent did.
+    recording.write({ type: "notice", level: "stderr", lines: ["hm"] });
+    recording.write({ type: "session.input", prompt: "on", cwd: "/p" });
+    expect(activity(recording)).toEqual({ text: "Bash finished", at });
+
+    recording.end({ status: "completed", exitCode: 0 });
+    expect(readRecording(recording.file)).not.toHaveProperty("activity");
+  });
+
+  it("leaves out a line still being written, and one longer than the tail", () => {
+    const recording = createRecording(makeTempDir(), start, now);
+    recording.write(call("bash", { command: "ls" }));
+    const whole = fs.readFileSync(recording.file);
+    fs.appendFileSync(recording.file, '{"seq":2,"type":"tool.result","na');
+    expect(activity(recording)?.text).toBe("Bash ls");
+    fs.appendFileSync(recording.file, "x".repeat(3 * RECORD_CAP));
+    expect(activity(recording)).toBeUndefined();
+
+    // The call is no longer the last thing it did, and what is does not show.
+    fs.writeFileSync(recording.file, whole);
+    recording.write(result("o".repeat(3 * RECORD_CAP)));
+    expect(activity(recording)).toBeUndefined();
+    recording.write({ type: "notice", level: "stderr", lines: ["hm"] });
+    expect(activity(recording)).toBeUndefined();
+    recording.write(call("bash", { command: "pwd" }));
+    expect(activity(recording)?.text).toBe("Bash pwd");
+  });
+
+  it.each([
+    "not json",
+    "[1]",
+    "{}",
+    `{"at":"${at}","type":"message","role":"system","content":[]}`,
+    `{"at":"${at}","type":"message","role":"assistant","content":"nope"}`,
+    `{"at":"${at}","type":"message","role":"assistant","content":[{"type":"text","text":"a"},{"type":"toolCall"}]}`,
+    `{"at":"${at}","type":"message","role":"assistant","partial":true,"content":[{"type":"text","text":"a"}]}`,
+    `{"at":"${at}","type":"tool.result","callId":"c1","isError":false}`,
+    `{"at":"${at}","type":"tool.result","callId":"c1","name":"bash"}`,
+    '{"type":"tool.result","callId":"c1","name":"bash","isError":false}',
+    '{"at":"soon","type":"tool.result","callId":"c1","name":"bash","isError":false}',
+  ])("says nothing rather than what came before: %s", (line) => {
+    const recording = createRecording(makeTempDir(), start, now);
+    recording.write(call("bash", { command: "ls" }));
+    fs.appendFileSync(recording.file, `${line}\n`);
+    expect(readRecording(recording.file)).toMatchObject({ status: "running" });
+    expect(activity(recording)).toBeUndefined();
+  });
+
+  it("takes no read of its own, and none while the recording stands", () => {
+    const recording = createRecording(makeTempDir(), start, now);
+    for (let i = 0; i < 200; i++) recording.write(result("r".repeat(200)));
+    reads.sizes = [];
+    try {
+      expect(activity(recording)?.text).toBe("Bash finished");
+      expect(reads.sizes).toEqual([RECORD_CAP, 2 * RECORD_CAP + 1]);
+      reads.sizes = [];
+      expect(activity(recording)?.text).toBe("Bash finished");
+      expect(reads.sizes).toEqual([]);
+      recording.write(call("bash", { command: "ls" }));
+      expect(activity(recording)?.text).toBe("Bash ls");
+      expect(reads.sizes).toEqual([RECORD_CAP, 2 * RECORD_CAP + 1]);
+    } finally {
+      reads.sizes = undefined;
+    }
+  });
+});
+
 describe("refresh", () => {
   it("reads a recording again only when its size or mtime moved", () => {
     const dir = makeTempDir();

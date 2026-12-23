@@ -9,6 +9,7 @@ import type {
   SubagentSession,
 } from "./types.ts";
 
+export { liveActivity } from "./activity.ts";
 export type {
   MainSession,
   SessionEvent,
@@ -67,6 +68,7 @@ export {
   type FollowedRecording,
   followRecording,
   listRecordings,
+  type RecordedActivity,
   type RecordingSummary,
   type ReplayedSession,
   readRecording,
