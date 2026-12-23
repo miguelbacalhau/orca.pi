@@ -174,7 +174,9 @@ the loaded objective and are named `obj_*`. Where things live:
   state goes through it.
 - Whatever would end a build asks `runningBuild`: a live process holds the executor lock, whether or
   not it beats. A question about ending something names it by identity (the lock's token, the `Work`
-  of a session), and a Yes covers that alone: when anything else runs by then, ask anew.
+  of a session), and a Yes covers that alone: when anything else runs by then, ask anew. What else a
+  session runs beside its conversation is `beside` in `index.ts`, which a hosted one announces to its
+  hub: whatever new runs there is added to it.
 - `:obj` and the `o` mode's keys call the `/obj` handler (`SlashAlias.run`), never through Pi's queue,
   which loses the key that `movable` compares with. Nobody awaits such a call, and it may outlive its
   session: `runCommand` ends it quietly, `tell` reports what nobody waits for, and `assertLive`

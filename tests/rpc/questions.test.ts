@@ -235,18 +235,22 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     await specify();
     void pi.prompt("/obj start").catch(() => {});
     const [approval] = await pi.questions(1);
+    // A new session would end the planning, and is refused.
     await pi.request({ type: "new_session" });
+    expect(pi.said().at(-1)).toContain("That would stop the planning of");
+    expect(pi.withdrawn()).toEqual([]);
+    await pi.prompt("/again");
     expect(pi.withdrawn()).toEqual([
       {
         type: "withdrawn",
         id: approval.question?.id,
-        reason: "session-ended",
+        reason: "aborted",
       },
     ]);
     await pi.prompt("/obj help");
     expect(pi.errors()).toEqual([]);
     // Nobody declined it, and nobody is told so.
-    expect(pi.said().join("\n")).not.toContain("declined");
+    expect(pi.said().join("\n")).not.toMatch(/declined|could not plan/);
     const journal = fs.readFileSync(
       path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
       "utf8",

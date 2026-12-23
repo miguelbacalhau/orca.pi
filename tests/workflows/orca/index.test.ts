@@ -1679,7 +1679,15 @@ describe("Orca objectives", () => {
       });
 
       // The call is over while the planner works, and the tools still answer.
+      expect(await hookResult(h, "session_before_switch")).toBeUndefined();
       await planning();
+      // Whatever would end the session says what goes with it.
+      for (const event of ["session_before_switch", "session_before_fork"])
+        expect(await hookResult(h, event)).toEqual({ cancel: true });
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "That would stop the planning of Two files. Wait until it is over, or stop it first with /obj stop.",
+        "warning",
+      );
       expect(h.ctx.ui.setStatus).toHaveBeenLastCalledWith(
         "orca",
         expect.stringContaining("orca planning"),
@@ -1763,6 +1771,13 @@ describe("Orca objectives", () => {
       ).rejects.toThrow("only starting");
       behind.mockReturnValue(false);
       await expect(stop()).rejects.toThrow("cancels a build that is starting");
+      await hookResult(h, "session_before_switch");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /^That would stop the start of the build of Two files\./,
+        ),
+        "warning",
+      );
       behind.mockReturnValue(true);
       expect(data(await stop())).toMatchObject({
         status: "stopped",

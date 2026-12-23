@@ -56,6 +56,15 @@ const VERSION = 1;
 /** The status key it is sent under. */
 const STATUS = "orca.pi/objective";
 
+/** One thing a session runs beside its conversation: that thing by its `id`. */
+export interface Beside {
+  id: string;
+  /** In a few words, for the user: `the planning`. */
+  what: string;
+  /** It is the start of a build, which is the build itself once that has its lock. */
+  starts?: true;
+}
+
 /** Where a session's start stands, as it says itself. */
 export type Announcement =
   /** It holds the objective's lease, the one with this token. */
@@ -64,6 +73,8 @@ export type Announcement =
   /** With what went wrong in the worktree's provisioning, if anything did. */
   | { state: "ready"; warning?: string }
   | { state: "failed"; reason: string }
+  /** Not of its start: all it runs beside its conversation now, which its end stops. */
+  | { state: "beside"; work: Beside[] }
   /** Not of its start: the hub's message `id` will not be delivered. */
   | { state: "undelivered"; id: string }
   /** Nor this: the hub's request `id` has the objective planned, `because` its plan no longer builds. */

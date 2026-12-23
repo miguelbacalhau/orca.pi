@@ -149,6 +149,8 @@ export interface OrcaCommandDeps {
     },
     planning: (because?: string) => void,
   ): Promise<ActiveLoop | undefined>;
+  /** Whether this session instance has ended: what it cut short is no news. */
+  over(): boolean;
   /** The planning pass this session runs for objective `key`. */
   planning(key: string): { stop(): void } | undefined;
   /** The investigations this session runs: an archive stops the objective's first. */
@@ -171,7 +173,7 @@ export interface OrcaCommandDeps {
   session(
     repo: Repository,
     key: string,
-  ): Pick<ObjectiveSession, "stop" | "work"> | undefined;
+  ): Pick<ObjectiveSession, "stop" | "work" | "beside"> | undefined;
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
@@ -240,6 +242,7 @@ export function createObjCommand(
     loadContext,
     provision,
     goOn,
+    over,
     planning,
     investigations,
     loops,
@@ -678,7 +681,7 @@ export function createObjCommand(
   const stops = (
     repo: Repository,
     key: string,
-    session: Pick<ObjectiveSession, "work">,
+    session: Pick<ObjectiveSession, "work" | "beside">,
   ): Map<unknown, string> => {
     const ends = new Map<unknown, string>();
     const build = runningBuild(repo, key);
@@ -686,8 +689,8 @@ export function createObjCommand(
       const shown = buildOf(repo, key);
       ends.set(build, `its build${shown ? ` (${buildLabel(shown)})` : ""}`);
     }
-    for (const { id, state } of loadSpikes(repo, key))
-      if (state === "running") ends.set(id, `spike ${id}`);
+    for (const { id, what, starts } of session.beside)
+      if (!starts || build === undefined) ends.set(id, what);
     for (const work of session.work) ends.set(work, work.what);
     return ends;
   };
@@ -945,7 +948,7 @@ export function createObjCommand(
                   );
               } catch (error) {
                 // Why no plan validated is told already.
-                if (!(error instanceof NoPlan))
+                if (!(error instanceof NoPlan) && !over())
                   ctx.ui.notify(errorMessage(error), "error");
               }
             });

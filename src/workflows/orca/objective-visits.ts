@@ -1021,6 +1021,22 @@ export const building = (
     return build === undefined ? [] : [{ build, title: titleOf(session) }];
   });
 
+/** What ending the sessions of `host` would stop besides: which, and what of which objective. */
+export const besides = (
+  host: ObjectiveHost,
+): { id: string; what: string; title: string }[] =>
+  host
+    .all()
+    .filter((session) => !session.over)
+    .flatMap((session) =>
+      session.beside
+        .filter(
+          ({ starts }) =>
+            !starts || runningBuild(session.repo, session.key) === undefined,
+        )
+        .map(({ id, what }) => ({ id, what, title: titleOf(session) })),
+    );
+
 export function named(session: ObjectiveSession): {
   title: string;
   slug: string;

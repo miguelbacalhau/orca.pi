@@ -51,11 +51,13 @@ import {
   executorLock,
   journal,
   loadObjective,
+  objectiveDir,
   objectiveKeys,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { followObjectives } from "../../../src/workflows/orca/objective-view.ts";
 import {
+  besides,
   building,
   type VisitDeps,
   Visits,
@@ -939,6 +941,57 @@ describe("/obj in a hub", () => {
       expect(pi.said().at(-1)).toContain(`pid ${f.pid(key)}`);
       expect(currentRoom()).toBeUndefined();
       await other.stop();
+    } finally {
+      leaveRoom();
+      await objectiveHost().stopAll(3000);
+      await pi.dispose();
+    }
+  }, 60_000);
+
+  it("asks about the planning that closing or quitting would stop", async () => {
+    const key = await f.objective("Plan beside", true);
+    fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
+    const pi = await hub(ENTRY);
+    try {
+      await pi.say(`/obj open ${key}`);
+      const session = objectiveHost().get(f.repo, key) as ObjectiveSession;
+      await session.ready;
+      leaveRoom();
+      const plans = async () => {
+        await session.fromUser(
+          JSON.stringify([["obj_plan", { objective: key }]]),
+        );
+        await vi.waitFor(() => expect(session.questions).toHaveLength(1), {
+          timeout: 20_000,
+          interval: 50,
+        });
+        await vi.waitFor(() => expect(session.busy).toBe(false), 10_000);
+      };
+      await plans();
+      const [first] = session.beside;
+      expect(session.beside).toEqual([
+        { id: expect.any(String), what: "the planning" },
+      ]);
+      expect(besides(objectiveHost())).toEqual([
+        { ...first, title: "Plan beside" },
+      ]);
+      // Another pass is another thing: a Yes to the first does not cover it.
+      session.answer(session.questions[0].request, "Later");
+      await vi.waitFor(() => expect(session.beside).toEqual([]), 10_000);
+      await plans();
+      expect(session.beside[0].id).not.toBe(first.id);
+      pi.ui.confirm.mockResolvedValueOnce(false);
+      await pi.say(`/obj close ${key}`);
+      expect(
+        String((pi.ui.confirm.mock.calls as unknown[][]).at(-1)?.[1]),
+      ).toBe(
+        "This stops the planning. The conversation and what is done are kept.",
+      );
+      expect(session.over).toBe(false);
+      pi.ui.confirm.mockResolvedValueOnce(true);
+      await pi.say(`/obj close ${key}`);
+      expect(session.over).toBe(true);
+      expect(besides(objectiveHost())).toEqual([]);
     } finally {
       leaveRoom();
       await objectiveHost().stopAll(3000);

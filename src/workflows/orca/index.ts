@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import type {
   ExtensionAPI,
@@ -126,7 +127,12 @@ import {
   refreshObjectives,
   resetObjectives,
 } from "./objective-view.ts";
-import { building, type VisitDeps, Visits } from "./objective-visits.ts";
+import {
+  besides,
+  building,
+  type VisitDeps,
+  Visits,
+} from "./objective-visits.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
   type ObjectiveTool,
@@ -290,6 +296,7 @@ export default function orcaExtension(
   /** Says in the footer how many investigations run on objective `key`. */
   const indicateInvestigations = (ctx: ExtensionContext, key: string) => {
     if (ended) return;
+    sayBeside(ctx);
     const { length } = investigations.of(key);
     ctx.ui.setStatus(
       "investigations",
@@ -625,7 +632,12 @@ export default function orcaExtension(
     key: string,
     begun?: () => void,
   ): Promise<PlanningOutcome | { status: "stopped" }> =>
-    passes.run(repo, key, (signal) => runGate(ctx, repo, key, signal, begun));
+    passes
+      .run(repo, key, (signal) => {
+        sayBeside(ctx);
+        return runGate(ctx, repo, key, signal, begun);
+      })
+      .finally(() => sayBeside(ctx));
   const runGate = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -807,6 +819,49 @@ export default function orcaExtension(
    * plans. Resolves with the build, or with nothing once a plan was decided on;
    * what it throws says how far it came.
    */
+  /** What runs here beside the conversation, builds aside: this session's end stops it. */
+  const beside = (): {
+    one: object;
+    key: string;
+    what: string;
+    starts?: true;
+  }[] => [
+    ...[...loops.starting].map(([key, one]) => ({
+      one,
+      key,
+      what: "the start of the build",
+      starts: true as const,
+    })),
+    // Its last step is the start of the build it was approved for.
+    ...[...passes.active.values()]
+      .filter(({ key }) => !loops.starting.has(key))
+      .map((one) => ({ one, key: one.key, what: "the planning" })),
+    ...[...investigations.active.keys()].map((one) => ({
+      one,
+      key: one.key,
+      what: "an investigation",
+    })),
+    ...[...spikes.active.values()].map((one) => ({
+      one,
+      key: one.key,
+      what: `spike ${one.spike.id}`,
+    })),
+  ];
+  const besideIds = new WeakMap<object, string>();
+  let besideSaid = "[]";
+  /** Has the hub know what it would stop with this session, when that changed. */
+  const sayBeside = (ctx: ExtensionContext) => {
+    if (ended || hostedObjective(pi) === undefined) return;
+    const work = beside().map(({ one, what, starts }) => {
+      const id = besideIds.get(one) ?? randomUUID();
+      besideIds.set(one, id);
+      return { id, what, ...(starts ? { starts } : {}) };
+    });
+    const said = JSON.stringify(work);
+    if (said === besideSaid) return;
+    announce(ctx, { state: "beside", work });
+    besideSaid = said;
+  };
   const goOn = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -824,6 +879,7 @@ export default function orcaExtension(
       if (build?.signal.aborted)
         throw new Error("Stopped before anything was started");
     };
+    sayBeside(ctx);
     try {
       requireUI(ctx);
       same();
@@ -850,12 +906,11 @@ export default function orcaExtension(
       await asObjContext(ctx).waitForIdle();
       assertLive();
       same();
-    } catch (error) {
+    } finally {
+      // It builds, came to nothing, or it is the planning that a stop ends.
       if (build) loops.forget(key, build);
-      throw error;
+      sayBeside(ctx);
     }
-    // From here on it is the planning that a stop ends.
-    if (build) loops.forget(key, build);
     let outcome: Awaited<ReturnType<typeof plan>>;
     try {
       outcome = await planAndTell(ctx, repo, key, why);
@@ -955,6 +1010,7 @@ export default function orcaExtension(
     loadContext,
     provision,
     goOn,
+    over: () => ended,
     planning: (key) => passes.active.get(key),
     investigations,
     loops,
@@ -1070,6 +1126,7 @@ export default function orcaExtension(
               : { minutes: params.minutes }),
           },
         );
+        sayBeside(ctx);
         // The row names the spike's model, not the session's.
         const model = row.model ?? sessionModel(ctx);
         if (model !== undefined) workers.get(id)?.(canonicalModel(model));
@@ -1548,6 +1605,7 @@ export default function orcaExtension(
     };
     if (refreshTimer) clearInterval(refreshTimer);
     ended = false;
+    besideSaid = "[]";
     currentRepo = undefined;
     currentCtx = ctx;
     // Selection lives as long as this session instance: nothing is restored.
@@ -1584,12 +1642,27 @@ export default function orcaExtension(
             title: build.title,
           })),
         ];
-        return builds.length === 0
-          ? undefined
-          : {
-              what: builds.map(({ build }) => build),
-              message: `It stops the build of ${builds.map(({ title }) => title).join(", ")}. What it has done is kept, and /obj start goes on with it.`,
-            };
+        const others = [
+          ...besides(objectiveHost()).map(({ id, what, title }) => ({
+            one: id,
+            says: `${what} of ${title}`,
+          })),
+          ...beside().map((own) => ({ one: own.one, says: ofTitle(own) })),
+        ];
+        if (!builds.length && !others.length) return undefined;
+        const stops = [
+          ...(builds.length
+            ? [`the build of ${builds.map(({ title }) => title).join(", ")}`]
+            : []),
+          ...others.map(({ says }) => says),
+        ];
+        return {
+          what: [
+            ...builds.map(({ build }) => build),
+            ...others.map(({ one }) => one),
+          ],
+          message: `It stops ${stops.join(" and ")}.${builds.length ? " What a build has done is kept, and /obj start goes on with it." : ""}`,
+        };
       });
     }
     try {
@@ -1598,6 +1671,7 @@ export default function orcaExtension(
       const tick = () => {
         try {
           owner.settle();
+          sayBeside(ctx);
           refreshObjectives(repo);
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;
@@ -1702,15 +1776,26 @@ export default function orcaExtension(
   // and quitting cannot be refused and still stop it in shutdown.
   // An objective session has one conversation in one worktree, so none of
   // them is for it, a worktree switch included.
+  /** "the planning of Two files", for what `beside` lists. */
+  const ofTitle = ({ key, what }: { key: string; what: string }) => {
+    try {
+      return `${what} of ${loadObjective(currentRepo as Repository, key).title}`;
+    } catch {
+      return `${what} of ${key}`;
+    }
+  };
   const guard = (_event: unknown, ctx: ExtensionContext) => {
     if (hostedObjective(pi) !== undefined) {
       ctx.ui.notify(HOSTED_REFUSAL, "warning");
       return { cancel: true };
     }
-    const building = [...loops.active.values()];
-    if (!building.length) return;
+    const running = [
+      ...[...loops.active.values()].map(({ title }) => `the build of ${title}`),
+      ...beside().map(ofTitle),
+    ];
+    if (!running.length) return;
     ctx.ui.notify(
-      `Orca is building ${building.map((executor) => executor.title).join(", ")} here. Wait for it, or stop it with /obj stop.`,
+      `That would stop ${running.join(", ")}. Wait until it is over, or stop it first with /obj stop${spikes.active.size ? " or /obj spike stop <S<n>>" : ""}.`,
       "warning",
     );
     return { cancel: true };

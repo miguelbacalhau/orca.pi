@@ -20,6 +20,7 @@ import { findOnPath } from "../../core/subagents/api.ts";
 import type { Objective } from "./objective.ts";
 import {
   type Announcement,
+  type Beside,
   type HubRequest,
   hubPrompt,
   isHubPrompt,
@@ -164,6 +165,8 @@ export class ObjectiveSession {
   readonly statuses = new Map<string, string>();
   /** What it does now, oldest first. */
   private readonly doing: Work[] = [];
+  /** What it runs beside its conversation, as it last said. */
+  beside: readonly Beside[] = [];
   /**
    * When it took the objective, and when it was stopped or gone. It owns the
    * objective in between, so what was built then it built.
@@ -379,6 +382,7 @@ export class ObjectiveSession {
           else if (said?.state === "answered") this.answered.set(said.id, said);
           else if (said?.state === "planning")
             this.planning.get(said.id)?.(said.because);
+          else if (said?.state === "beside") this.beside = said.work;
           else if (said) this.hear(said);
           else {
             const changed = this.keepStatus(record) || this.keepRun(record);
@@ -451,7 +455,7 @@ export class ObjectiveSession {
   private hear(
     said: Exclude<
       Announcement,
-      { state: "undelivered" | "planning" | "answered" }
+      { state: "undelivered" | "planning" | "answered" | "beside" }
     >,
   ): void {
     const { repo, key } = this.request;
@@ -465,6 +469,8 @@ export class ObjectiveSession {
       probeOwnership(sessionLock(repo, key)).owner?.token === said.token
     ) {
       this.releaseLaunch();
+      // Said by each instance as it starts, which runs nothing yet.
+      this.beside = [];
       this.enter({ name: "owned" });
       // Pi reads no request before every extension's start is over.
       this.child?.request({ type: "get_state" }).then(

@@ -319,8 +319,9 @@ Inside, the input talks to the objective and to nothing else:
 - `/reload` comes back to the same objective, its session still running. Drafts and input history
   are kept, and the scroll position is not. Pi reloads only while the hub is idle and nothing
   you paste into an objective is still on its way.
-- Quitting ends every session. While a build runs in any of them, Pi asks once, naming it. It
-  cannot ask when it is ended by a signal or by another extension.
+- Quitting ends every session. While a build, planning, an investigation or a spike runs in any
+  of them, Pi asks once, naming it. It cannot ask when it is ended by a signal or by another
+  extension.
 - `/obj open` hosts no session when Pi runs an Orca that lies in a worktree of the same
   repository, whose code an objective may change. Start Pi with another Orca, or work in the
   worktree itself: `cd orca-<slug> && pi` loads the objective as its own conversation.
@@ -373,14 +374,16 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 - `/obj open [<slug>]` [goes into an objective](#going-in-and-out-of-an-objective). Without a
   slug it opens a picker. One that another Pi owns is not gone into: the refusal names the owner.
   - Starting Pi in `orca-<slug>`, or switching into it, loads the objective into that session
-    instead. `/new`, `/resume`, `/fork`, `/reload`, or a switch elsewhere unloads it.
+    instead. `/new`, `/resume`, `/fork`, `/reload`, or a switch elsewhere unloads it. All but
+    `/reload` are refused while a build, planning, an investigation or a spike runs there.
   - The session that has an objective loaded owns it, and keeps it while its build or a spike
     still runs there. A second session can load the same objective to read it: the digest, the
     records and the `o` view. Whatever changes it is refused, naming the owner. Once the owner
     has ended, the next change or `/obj open` in the second session takes it.
   - Opening never authorizes planning or execution.
 - `/obj close [<slug>]` stops the background session of the objective you are in, or of the one you name.
-  When that would stop a build, a spike or a turn at work, it says so and asks first, and again
+  When that would stop a build, planning, an investigation, a spike or a turn at work, it says so
+  and asks first, and again
   if something else began before you answered. The conversation
   and the records stay, `/obj open` starts the session again, and `/obj start` goes on with the build.
 - `/obj start` takes the objective forward from where it stands:
