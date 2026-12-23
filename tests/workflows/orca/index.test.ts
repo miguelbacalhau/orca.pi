@@ -1802,9 +1802,19 @@ describe("Orca objectives", () => {
       const idle = Promise.withResolvers<void>();
       waitForIdle.mockImplementationOnce(() => idle.promise);
       const builds = begin.mock.calls.length;
+      waitForIdle.mockClear();
       const asked = h.obj("start");
-      await vi.waitFor(() => expect(waitForIdle).toHaveBeenCalled());
+      // However long the start looks for its repository, the stop comes after.
       await h.obj("stop");
+      expect(waitForIdle).toHaveBeenCalledOnce();
+      // One asked for since is another, and waits for nothing of the first.
+      const since = Promise.withResolvers<void>();
+      waitForIdle.mockImplementationOnce(() => since.promise);
+      const again = h.obj("start");
+      await vi.waitFor(() => expect(waitForIdle).toHaveBeenCalledTimes(2));
+      await h.obj("stop");
+      since.resolve();
+      await again;
       idle.resolve();
       await asked;
       expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(

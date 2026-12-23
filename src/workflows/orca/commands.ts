@@ -52,6 +52,7 @@ import {
 import { canonicalModel, stages } from "./contracts.ts";
 import {
   type ActiveLoop,
+  ALREADY_RUNNING,
   askStopMode,
   type BuildRequest,
   buildOf,
@@ -156,7 +157,7 @@ export interface OrcaCommandDeps {
   /** The investigations this session runs: an archive stops the objective's first. */
   investigations: Pick<InvestigationRunner, "of" | "stop">;
   /** The loops this session runs, by objective key. */
-  loops: Pick<LoopExecutor, "start" | "active" | "starting" | "ask" | "forget">;
+  loops: Pick<LoopExecutor, "start" | "active" | "ask" | "cancel" | "forget">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
   /** The one objective this session is for, when a hub hosts it. */
@@ -893,6 +894,11 @@ export function createObjCommand(
             throw new UsageError(errorMessage(error));
           }
           const { until, instructions } = parsed;
+          // Looked at before any wait, in which that build may end or be stopped.
+          if (!instructions && loops.active.has(loadedKey() ?? "")) {
+            ctx.ui.notify(ALREADY_RUNNING, "error");
+            return;
+          }
           // The user goes by the plan as it is now, not once the turn is over.
           const repo = await getRepo(ctx);
           const asked = loadedObjective(repo);
@@ -902,7 +908,7 @@ export function createObjCommand(
           let build: BuildRequest | undefined;
           try {
             // From here on `/obj stop` stops it.
-            if (waits && !loops.active.has(asked)) build = loops.ask(asked);
+            if (waits) build = loops.ask(asked);
           } catch (error) {
             ctx.ui.notify(errorMessage(error), "error");
             return;
@@ -972,9 +978,7 @@ export function createObjCommand(
             return;
           }
           const loop = loops.active.get(key);
-          const starting = loops.starting.get(key);
-          if (!loop && starting) {
-            starting.abort();
+          if (!loop && loops.cancel(key)) {
             // It may wait for its turn while the objective is still planned.
             planning(key)?.stop();
             ctx.ui.notify("Stopping the build before it begins…", "info");

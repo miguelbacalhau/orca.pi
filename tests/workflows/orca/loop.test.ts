@@ -901,9 +901,9 @@ describe("LoopExecutor", () => {
       await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
         "already starting",
       );
-      executor.starting.get(s.key)?.abort();
-      // The setup, which may take minutes, is not waited for.
-      if (!setsUp) held.resolve();
+      expect(executor.cancel(s.key)).toBe(true);
+      expect(executor.cancel(s.key)).toBe(false);
+      // Neither may take its time over it: another may be started at once.
       await refused;
       expect(executor.starting.size + executor.active.size).toBe(0);
       expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
@@ -989,6 +989,8 @@ describe("LoopExecutor", () => {
     fs.writeFileSync(file, before);
     const active = await launch();
     await expect(launch()).rejects.toThrow(/already running/);
+    // Nor is one taken to go on once this one is over.
+    expect(() => s.executor.ask(s.key)).toThrow(/already running/);
     expect((await active.done).done).toEqual(["P1", "P2"]);
     expect(approve).toHaveBeenCalledOnce();
     expect(trace).toEqual([

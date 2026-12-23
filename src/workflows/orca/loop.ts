@@ -2408,6 +2408,8 @@ export const PLAN_CHANGED =
 /** A build that was asked for: `abort` stops it while it does not run yet. */
 export type BuildRequest = AbortController;
 const NOT_BEGUN = "The build was stopped before it began";
+export const ALREADY_RUNNING =
+  "A build is already running for this objective here";
 const ALREADY_STARTING =
   "A build is already starting for this objective here; /obj stop stops it";
 export interface LoopStartOptions {
@@ -2498,10 +2500,9 @@ export class LoopExecutor {
     key: string,
     options: LoopStartOptions = {},
   ): Promise<ActiveLoop> {
-    if (this.active.has(key))
-      throw new Error("A build is already running for this objective here");
+    if (this.active.has(key)) throw new Error(ALREADY_RUNNING);
     if (options.asked?.signal.aborted) throw new Error(NOT_BEGUN);
-    if (options.approval) this.starting.get(key)?.abort();
+    if (options.approval) this.cancel(key);
     else if (this.starting.get(key) !== options.asked)
       throw new Error(ALREADY_STARTING);
     const asked = options.asked ?? new AbortController();
@@ -2521,10 +2522,19 @@ export class LoopExecutor {
    * a stop meanwhile holds for it. Whoever asks calls `forget` in the end.
    */
   ask(key: string): BuildRequest {
+    // Taken now, it would go on once that build is over, or was stopped.
+    if (this.active.has(key)) throw new Error(ALREADY_RUNNING);
     if (this.starting.has(key)) throw new Error(ALREADY_STARTING);
     const asked = new AbortController();
     this.starting.set(key, asked);
     return asked;
+  }
+  /** Stops the one that was asked for, if any: another may be from now on. */
+  cancel(key: string): boolean {
+    const asked = this.starting.get(key);
+    this.starting.delete(key);
+    asked?.abort();
+    return asked !== undefined;
   }
   forget(key: string, asked: BuildRequest): void {
     if (this.starting.get(key) === asked) this.starting.delete(key);
@@ -2543,14 +2553,17 @@ export class LoopExecutor {
     const goesOn = () => {
       if (stopped.aborted) throw new Error(NOT_BEGUN);
     };
+    const over = new Promise<never>((_, reject) =>
+      stopped.addEventListener("abort", () => reject(new Error(NOT_BEGUN)), {
+        once: true,
+      }),
+    );
+    over.catch(() => {});
+    /** `work`, which nothing waits for any more once it is stopped. */
+    const unlessStopped = <V>(work: V) => Promise.race([work, over]);
     const seen = planSeen(repo, key);
     // This may take minutes, in which another plan may be made or installed.
-    await Promise.race([
-      this.deps.prepared?.(key),
-      new Promise<void>((resolve) =>
-        stopped.addEventListener("abort", () => resolve(), { once: true }),
-      ),
-    ]);
+    await unlessStopped(this.deps.prepared?.(key));
     goesOn();
     let { records } = await readAtTip(pi, repo, readableRecords(repo, key));
     // `until` may name the ad-hoc phase about to be added: the id it would
@@ -2696,7 +2709,9 @@ export class LoopExecutor {
       (!options.adHoc && records.plan?.phases.every((p) => p.state === "done"))
         ? [...FINAL_ROWS]
         : [...PHASE_ROWS, ...(endsBeforeFinal ? [] : FINAL_ROWS)];
-    const preflight = this.deps.preflight ?? validateModels;
+    const check = this.deps.preflight ?? validateModels;
+    const preflight: NonNullable<LoopDeps["preflight"]> = (ctx, manifest) =>
+      unlessStopped(check(ctx, manifest));
     /**
      * The options a fresh attempt freezes: the settings as they are now,
      * resolved and checked for `rows`. Every new attempt calls this, so a
@@ -3651,7 +3666,7 @@ export class LoopExecutor {
 
   /** Stops every loop now and waits for them: the session is ending. */
   async stopAll(): Promise<void> {
-    for (const starting of this.starting.values()) starting.abort();
+    for (const key of [...this.starting.keys()]) this.cancel(key);
     const loops = [...this.active.values()];
     for (const loop of loops) loop.stop("now");
     await Promise.all(loops.map((loop) => loop.done.catch(() => undefined)));

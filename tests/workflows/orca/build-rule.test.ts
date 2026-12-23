@@ -289,7 +289,7 @@ describe("stopping a build with obj_stop", () => {
     pi.script(call("obj_stop"), say());
     await pi.say("Stop it");
     expect(since.signal.aborted).toBe(true);
-    executor.starting.delete(key);
+    expect(executor.starting.size).toBe(0);
   });
 });
 

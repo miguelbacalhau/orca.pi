@@ -430,9 +430,17 @@ export default function orcaExtension(
   const unregisterClaim = registerRemovalClaim(async (ctx, path) =>
     holdCheckout(owner, await getRepo(ctx), path),
   );
-  const getRepo = async (ctx: ExtensionContext) => {
-    currentRepo = await repository(pi, ctx.cwd);
-    return currentRepo;
+  let looked: Promise<unknown> = Promise.resolve();
+  /** Answers in the order it was asked, so that no stop overtakes the start before it. */
+  const getRepo = (ctx: ExtensionContext): Promise<Repository> => {
+    const before = looked;
+    const found = repository(pi, ctx.cwd);
+    const repo = Promise.allSettled([found, before]).then(async () => {
+      currentRepo = await found;
+      return currentRepo;
+    });
+    looked = repo.catch(() => {});
+    return repo;
   };
   /**
    * The loaded objective as the conversation reads it: its digest and
@@ -870,13 +878,13 @@ export default function orcaExtension(
       seen,
       until,
       why,
-      build = loops.active.has(key) ? undefined : loops.ask(key),
+      build = loops.ask(key),
     }: { seen: string; until?: string; why: string; build?: BuildRequest },
     planning: (because?: string) => void,
   ): Promise<ActiveLoop | undefined> => {
     const same = () => {
       if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
-      if (build?.signal.aborted)
+      if (build.signal.aborted)
         throw new Error("Stopped before anything was started");
     };
     sayBeside(ctx);
@@ -889,7 +897,7 @@ export default function orcaExtension(
         try {
           return await loops.start(ctx, repo, key, {
             resume: true,
-            ...(build ? { asked: build } : {}),
+            asked: build,
             ...(until === undefined ? {} : { until }),
           });
         } catch (error) {
@@ -899,7 +907,7 @@ export default function orcaExtension(
             );
           because = error.why;
           // `start` forgot it, and what follows can be stopped too.
-          if (build) loops.starting.set(key, build);
+          loops.starting.set(key, build);
         }
       planning(because);
       // What is planned is what a turn in progress leaves.
@@ -908,7 +916,7 @@ export default function orcaExtension(
       same();
     } finally {
       // It builds, came to nothing, or it is the planning that a stop ends.
-      if (build) loops.forget(key, build);
+      loops.forget(key, build);
       sayBeside(ctx);
     }
     let outcome: Awaited<ReturnType<typeof plan>>;
@@ -1492,8 +1500,8 @@ export default function orcaExtension(
             throw new Error(
               "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
             );
-          starting.abort();
-          passes.active.get(key)?.stop();
+          loops.cancel(key);
+          if (!known || known.has(pass)) pass?.stop();
           return toolResult(
             {
               objective: key,
