@@ -89,17 +89,12 @@ function atOnce(repo: Repository, n: string): void {
   } as unknown as ExtensionContext;
   setSetting(repo.root, configDefinition(ctx, repo), checksAtOnceKey, n);
 }
-/** Another process at `repo`. */
+/** Another process at `repo`: on bun, since Node 26 runs no TypeScript that needs a transform. */
 function child(repo: Repository, ...args: string[]): ChildProcess {
   const script = fileURLToPath(new URL("check-slot-child.ts", import.meta.url));
-  const started = spawn(
-    process.execPath,
-    [
-      ...["--no-warnings", "--experimental-transform-types"],
-      ...[script, repo.commonDir, ...args],
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
+  const started = spawn("bun", [script, repo.commonDir, ...args], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   children.push(started);
   return started;
 }
