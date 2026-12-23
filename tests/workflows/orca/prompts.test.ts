@@ -167,6 +167,11 @@ describe("the agents and the design", () => {
     ])
       expect(prompt).toContain(hunted);
     expect(prompt).toContain("Drop one you cannot cite");
+    // The audits of the conversation share this agent, and validate nothing.
+    expect(prompt).toContain(
+      "In a plan review, validation has already checked",
+    );
+    expect(prompt).toContain("In an objective audit nothing has");
   });
   it("binds the implementer and the reviewer to the design points of the phase", () => {
     const implement = flat(implementAgent.systemPrompt);

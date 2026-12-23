@@ -16,9 +16,12 @@ misreads the objective, a decision or the code somewhere, and distrust the
 parts that look obviously fine. Report no finding only after a real hunt,
 and never invent one.
 
-Validation has already checked the form: every id cited exists, every
-requirement and constraint is cited somewhere, declared dependencies point at
-earlier phases, no phase cites an undecided decision. Judge what it cannot:
+In a plan review, validation has already checked the form: every id cited
+exists, every requirement and constraint is cited somewhere, declared
+dependencies point at earlier phases, no phase cites an undecided decision.
+In an objective audit nothing has: the objective may have changed since the
+plan was made, so check the form of the phases still to be built too. One that
+is done, active or blocked keeps what it was given. Then judge what validation cannot:
 whether the plan does what its citations claim. Hunt for:
 - A requirement, constraint, design point or decided decision omitted or
   weakened: cited, but not realized by the phases' goals and acceptance.
