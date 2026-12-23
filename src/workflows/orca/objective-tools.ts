@@ -223,6 +223,27 @@ const NAMED = 3;
 /** The most of an entry's text a row of the conversation shows. */
 const ROW_CHARS = 160;
 
+const LISTS = {
+  requirements: "Requirements",
+  constraints: "Constraints",
+  design: "Design points",
+} as const;
+/** What of `list` is in `others` too, each matched once: a non-goal has no id, and may repeat. */
+const compared = (list: string[], others: string[]) => {
+  const left = [...others];
+  const kept: string[] = [];
+  const own: string[] = [];
+  for (const entry of list) {
+    const at = left.indexOf(entry);
+    if (at >= 0) left.splice(at, 1);
+    (at < 0 ? own : kept).push(entry);
+  }
+  return { kept, own };
+};
+/** Whether the same entries come in another order, which is part of the intent. */
+const moved = (before: string[], after: string[]): boolean =>
+  before.join("\0") !== after.join("\0");
+
 /** What a write made of `prior`, a line for each change, for its row in the conversation. */
 export function objectiveChanges(prior: Objective, saved: Objective): string {
   const row = (label: string, text: string) => {
@@ -269,15 +290,26 @@ export function objectiveChanges(prior: Objective, saved: Objective): string {
       before.filter(({ id }) => !kept.has(id)),
       "removed",
     );
+    const stayed = after.filter(({ id }) => was.has(id)).map(({ id }) => id);
+    if (
+      moved(
+        before.map(({ id }) => id).filter((id) => kept.has(id)),
+        stayed,
+      )
+    )
+      lines.push(row(`${LISTS[list]} reordered`, stayed.join(", ")));
   }
-  for (const [goals, others, verb] of [
-    [saved.nonGoals, prior.nonGoals, "added"],
-    [prior.nonGoals, saved.nonGoals, "removed"],
+  const now = compared(saved.nonGoals, prior.nonGoals);
+  const then = compared(prior.nonGoals, saved.nonGoals);
+  for (const [changed, verb] of [
+    [now.own, "added"],
+    [then.own, "removed"],
   ] as const) {
-    const moved = goals.filter((goal) => !others.includes(goal));
-    if (moved.length > NAMED) lines.push(`${moved.length} non-goals ${verb}`);
-    else lines.push(...moved.map((goal) => row(`Non-goal ${verb}`, goal)));
+    if (changed.length > NAMED)
+      lines.push(`${changed.length} non-goals ${verb}`);
+    else lines.push(...changed.map((goal) => row(`Non-goal ${verb}`, goal)));
   }
+  if (moved(then.kept, now.kept)) lines.push("Non-goals reordered");
   return lines.join("\n") || "Nothing changed";
 }
 

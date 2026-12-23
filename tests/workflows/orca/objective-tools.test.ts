@@ -133,6 +133,26 @@ describe("objectiveChanges", () => {
       "Non-goal removed · No UI",
     ]);
     expect(objectiveChanges(next, next)).toBe("Nothing changed");
+    // Their order is part of the intent that acceptance judges.
+    const turned = writeObjective(repo, KEY, {
+      requirements: [
+        { id: "R2", text: "B" },
+        { id: "R1", text: "a" },
+        { id: "R3", text: "c" },
+        { id: "R5", text: "e" },
+      ],
+      nonGoals: ["No UI", "No API"],
+    });
+    expect(objectiveChanges(next, turned).split("\n")).toEqual([
+      "Requirements reordered · R2, R1, R3, R5",
+      "Non-goal added · No UI",
+      "Non-goal added · No API",
+    ]);
+    const goals = writeObjective(repo, KEY, { nonGoals: ["No API", "No UI"] });
+    expect(objectiveChanges(turned, goals)).toBe("Non-goals reordered");
+    // One given twice is taken out once.
+    const twice = { ...goals, nonGoals: ["No API", "No UI", "No API"] };
+    expect(objectiveChanges(twice, goals)).toBe("Non-goal removed · No API");
   });
 });
 
