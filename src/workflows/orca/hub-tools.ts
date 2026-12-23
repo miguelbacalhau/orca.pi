@@ -533,11 +533,12 @@ export function hubTools(
         .catch((error) => {
           throw new Error(why(error));
         });
-      /** What fails after this has returned is told as news. */
+      /** What fails after this has returned is told as news, as the end of its session is. */
       const leave = () =>
-        void asked.catch((error) =>
-          session.lose("it was not started", errorMessage(error)),
-        );
+        void asked.catch((error) => {
+          if (!session.over)
+            session.lose("it was not started", errorMessage(error));
+        });
       const begun = await within(
         Promise.race([plans.promise, asked]),
         START_MS,
