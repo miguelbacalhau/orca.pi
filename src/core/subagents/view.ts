@@ -19,6 +19,7 @@ import { plainText } from "../layout/api.ts";
 import { clipRows } from "../notice/api.ts";
 import { shellRenderers } from "../shell/api.ts";
 import { skillReadRenderers } from "../skills/api.ts";
+import { CLAUDE_CALLS, type ClaudeCall } from "./claude-calls.ts";
 import type {
   AssistantReply,
   EntryBase,
@@ -28,6 +29,7 @@ import type {
   TranscriptEntry,
   UserEntry,
 } from "./transcript.ts";
+import { writtenJson, writtenValue } from "./written-reply.ts";
 
 /** An entry only its owner knows how to draw, through `TranscriptViewOptions.draw`. */
 export interface OwnEntry extends EntryBase {
@@ -82,10 +84,13 @@ export interface TranscriptViewOptions<Own extends OwnEntry = never> {
   /** Pi's `outputPad` setting. Default: 1, as Pi's. */
   outputPad?: number;
   /**
-   * Draws a streaming reply whole, as the chat does, and not only the end a
-   * pane can show: whoever scrolls up in it finds all of it, and stays put.
+   * The user's own conversation with a Pi, not an agent's log. A streaming
+   * reply is drawn whole, as the chat does, and not only the end a pane can
+   * show: whoever scrolls up in it finds all of it, and stays put. Calls and
+   * replies are drawn as they are: only a log turns Claude's calls into Pi's
+   * rows and an answer in JSON into a written one.
    */
-  wholeReplies?: boolean;
+  chat?: boolean;
   /** How a tool draws that is none of Pi's built-in ones. */
   tool?(name: string): ToolRenderers | undefined;
   /** An entry of the source's own; undefined draws nothing. Made again for a new `rev`, theme or `expanded`. */
@@ -119,6 +124,70 @@ function builtinDefinitions(cwd: string): Record<string, ToolDefinition> {
     grep: createGrepToolDefinition(cwd),
     find: createFindToolDefinition(cwd),
     ls: createLsToolDefinition(cwd),
+  };
+}
+
+/** Pi's short row, for a call in a log that no renderer is for or can take. */
+const SHORT_ROW = {} as ToolDefinition;
+
+/** The tool Claude gives an answer through that must fit a schema. */
+const ANSWER_TOOL = "StructuredOutput";
+
+const fields = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** The arguments given: some models give null for one they leave out. */
+const given = (args: unknown): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(fields(args)).filter(([, arg]) => arg !== null),
+  );
+
+/** How deep a value is drawn: the renderers' recursion ends with it. */
+const VALUE_DEPTH = 24;
+
+/** Any JSON value with its texts safe to draw. */
+function plainValue<T>(value: T, depth?: number): T;
+function plainValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return plainText(value);
+  if (typeof value !== "object" || value === null) return value;
+  if (depth > VALUE_DEPTH) return "…";
+  if (Array.isArray(value))
+    return value.map((item) => plainValue(item, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      plainText(key),
+      plainValue(item, depth + 1),
+    ]),
+  );
+}
+
+/** Whether a call ended well, with its final result. */
+const succeeded = (entry: ToolEntry): boolean =>
+  entry.result !== undefined &&
+  !entry.partial &&
+  !entry.result.isError &&
+  entry.interrupted === undefined;
+
+/** A reply that ended well and is nothing but JSON, as a written one. */
+function writtenReply(reply: AssistantReply): AssistantReply | undefined {
+  if (reply.stopReason !== "stop" || reply.error !== undefined)
+    return undefined;
+  const text = writtenJson(
+    // Joined as the Pi harness joins them to read the answer.
+    reply.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n"),
+  );
+  if (text === undefined || reply.content.some((b) => b.type === "toolCall"))
+    return undefined;
+  return {
+    ...reply,
+    content: [
+      ...reply.content.filter((block) => block.type !== "text"),
+      { type: "text", text },
+    ],
   };
 }
 
@@ -307,7 +376,8 @@ export function createTranscriptView<Own extends OwnEntry = never>(
 
   /** What a streaming reply is drawn from: enough text to overfill the pane. */
   function drawn(message: AssistantReply, streaming: boolean) {
-    if (!streaming || options.wholeReplies) return chatMessage(message);
+    if (options.chat) return chatMessage(message);
+    if (!streaming) return chatMessage(writtenReply(message) ?? message);
     const chars = Math.max(
       STREAMING_MIN_CHARS,
       (lastWidth ?? 80) * Math.max(lastHeight, 1) * 2,
@@ -346,6 +416,63 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     return new Text(text, 1, 0);
   }
 
+  /** How Pi draws the entry's call, when it is one of Claude's in a log. */
+  const claudeCall = (entry: ToolEntry): ClaudeCall | undefined =>
+    options.chat || options.tool?.(entry.name) !== undefined
+      ? undefined
+      : CLAUDE_CALLS.get(entry.name);
+
+  /** A call's arguments as its reply has them: the entry's own are cut to a cap. */
+  function wholeArgs(entry: ToolEntry): unknown {
+    const list = agent.transcript.entries;
+    for (let index = list.length - 1; index >= 0; index--) {
+      const other = list[index];
+      if (other?.kind !== "assistant") continue;
+      for (const block of other.message.content)
+        if (block.type === "toolCall" && block.id === entry.callId)
+          return block.arguments;
+    }
+    return undefined;
+  }
+
+  /** The arguments a call Pi has a renderer for is checked and drawn with. */
+  const argsOf = (entry: ToolEntry) =>
+    given(
+      claudeCall(entry) === undefined
+        ? entry.args
+        : (wholeArgs(entry) ?? entry.args),
+    );
+
+  /** The answer a call gave, as a written reply, once it was taken. */
+  function answer(entry: ToolEntry): AssistantReply | undefined {
+    if (options.chat || entry.name !== ANSWER_TOOL) return undefined;
+    if (!entry.argsComplete || !succeeded(entry)) return undefined;
+    const text = writtenValue(wholeArgs(entry));
+    return text === undefined
+      ? undefined
+      : { content: [{ type: "text", text }], stopReason: "stop" };
+  }
+
+  /** The arguments a tool's component is given. */
+  function shownArgs(entry: ToolEntry, generic: boolean): unknown {
+    if (options.chat) return entry.args;
+    if (generic) return plainValue(entry.args);
+    const args = argsOf(entry);
+    return plainValue(claudeCall(entry)?.args(args, agent.cwd) ?? args);
+  }
+
+  /** The result a tool's component is given, once there is one. */
+  function shownResult(
+    entry: ToolEntry,
+    generic: boolean,
+  ): ToolResult | undefined {
+    const result =
+      entry.interrupted === undefined ? entry.result : interruptedResult(entry);
+    if (options.chat || result === undefined) return result;
+    const call = generic || result.isError ? undefined : claudeCall(entry);
+    return plainValue(call?.result?.(result, argsOf(entry)) ?? result);
+  }
+
   /**
    * Whether pi's own renderer for the tool cannot take the entry's
    * arguments: a session of another harness can call a tool by the same
@@ -355,15 +482,30 @@ export function createTranscriptView<Own extends OwnEntry = never>(
   function misfit(entry: ToolEntry): boolean {
     const definition = definitions[entry.name];
     if (options.tool?.(entry.name) !== undefined) return false;
+    const call = claudeCall(entry);
+    // A log's short row takes any arguments.
+    if (call === undefined && definition === undefined) return !options.chat;
+    if (!entry.argsComplete && entry.result === undefined) return false;
+    const args = options.chat ? entry.args : argsOf(entry);
+    if (call !== undefined)
+      return call.needs.some((name) => typeof fields(args)[name] !== "string");
     if (definition === undefined || !("parameters" in definition)) return false;
     const { parameters } = definition;
-    if (!entry.argsComplete && entry.result === undefined) return false;
     try {
-      return !Check(parameters, entry.args);
+      return !Check(parameters, args);
     } catch {
       return true;
     }
   }
+
+  /**
+   * Whether a log's call was over before it was first drawn as started. Told
+   * of the start only then, Pi's row would time the drawing: "Took 0.0s".
+   */
+  const over = (entry: ToolEntry): boolean =>
+    !options.chat &&
+    (entry.interrupted !== undefined ||
+      (entry.result !== undefined && !entry.partial));
 
   /**
    * A tool entry's slot. Pi's own renderer draws a tool it knows, unless
@@ -371,26 +513,30 @@ export function createTranscriptView<Own extends OwnEntry = never>(
    */
   function toolSlot(entry: ToolEntry, generic: boolean): Slot {
     let slot: Slot | undefined;
+    const renderers = generic
+      ? undefined
+      : (options.tool?.(entry.name) ??
+        definitions[claudeCall(entry)?.as ?? entry.name]);
     const component = new ToolExecutionComponent(
-      entry.name,
+      options.chat ? entry.name : plainText(entry.name),
       entry.callId,
-      entry.args,
+      shownArgs(entry, generic),
       { showImages: false, outputPad },
-      generic
-        ? undefined
-        : (options.tool?.(entry.name) ?? definitions[entry.name]),
+      renderers ?? (options.chat ? undefined : SHORT_ROW),
       uiFor(() => slot),
       agent.cwd,
     );
     component.setExpanded(toolsExpanded);
-    if (entry.started) component.markExecutionStarted();
+    if (entry.started && !over(entry)) component.markExecutionStarted();
     // Never setArgsComplete() here: for an edit it reads the file to
     // preview the change, and the worktree may since have been edited
     // or deleted. A settled result carries its own diff.
-    if (entry.interrupted !== undefined)
-      component.updateResult(interruptedResult(entry));
-    else if (entry.result !== undefined)
-      component.updateResult(entry.result, entry.partial);
+    const result = shownResult(entry, generic);
+    if (result !== undefined)
+      component.updateResult(
+        result,
+        entry.interrupted === undefined && entry.partial,
+      );
     slot = {
       entry,
       component,
@@ -422,6 +568,23 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     return undefined;
   }
 
+  /** The slot of what draws as a reply: one, or a call that gave the answer. */
+  function replySlot(
+    entry: Entry,
+    message: AssistantReply,
+    streaming: boolean,
+  ): Slot {
+    const component = new AssistantMessageComponent(
+      undefined,
+      hideThinking,
+      markdownTheme(),
+      undefined,
+      outputPad,
+    );
+    component.updateContent(drawn(message, streaming), streaming);
+    return { entry, component, rev: entry.rev, dirty: false };
+  }
+
   /** A component for an entry the view has not drawn before. */
   function hydrate(entry: Entry): Slot {
     syncing = true;
@@ -448,27 +611,18 @@ export function createTranscriptView<Own extends OwnEntry = never>(
             rev: entry.rev,
             dirty: false,
           };
-        case "assistant": {
-          const component = new AssistantMessageComponent(
-            undefined,
-            hideThinking,
-            markdownTheme(),
-            undefined,
-            outputPad,
-          );
-          component.updateContent(
-            drawn(entry.message, entry.streaming),
-            entry.streaming,
-          );
-          return { entry, component, rev: entry.rev, dirty: false };
-        }
-        case "tool":
+        case "assistant":
+          return replySlot(entry, entry.message, entry.streaming);
+        case "tool": {
+          const reply = answer(entry);
+          if (reply !== undefined) return replySlot(entry, reply, false);
           try {
             return toolSlot(entry, misfit(entry));
           } catch {
             // Pi's renderer could not take these arguments.
             return toolSlot(entry, true);
           }
+        }
       }
     } finally {
       syncing = false;
@@ -480,10 +634,11 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     entry: ToolEntry,
     component: ToolExecutionComponent,
     applied: ToolApplied,
+    generic: boolean,
   ): void {
     if (!applied.argsComplete) {
       if (entry.args !== applied.args) {
-        component.updateArgs(entry.args);
+        component.updateArgs(shownArgs(entry, generic));
         applied.args = entry.args;
       }
       if (entry.argsComplete) {
@@ -495,12 +650,13 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       }
     }
     if (entry.started && !applied.started) {
-      component.markExecutionStarted();
+      if (!over(entry)) component.markExecutionStarted();
       applied.started = true;
     }
     if (entry.interrupted !== undefined) {
       if (applied.interrupted === undefined) {
-        component.updateResult(interruptedResult(entry));
+        const result = shownResult(entry, generic);
+        if (result !== undefined) component.updateResult(result);
         applied.interrupted = entry.interrupted;
         applied.result = entry.result;
         applied.partial = false;
@@ -508,11 +664,19 @@ export function createTranscriptView<Own extends OwnEntry = never>(
       return;
     }
     if (entry.result !== applied.result || entry.partial !== applied.partial) {
-      if (entry.result !== undefined)
-        component.updateResult(entry.result, entry.partial);
+      const result = shownResult(entry, generic);
+      if (result !== undefined) component.updateResult(result, entry.partial);
       applied.result = entry.result;
       applied.partial = entry.partial;
     }
+  }
+
+  /**
+   * Keeps whoever had scrolled into an answer while it came in at the start
+   * of it, once it is written out: its rows so far say nothing of the new ones.
+   */
+  function toTopOf(entry: Entry): void {
+    if (anchor?.entryId === entry.id) anchor.rowOffset = 0;
   }
 
   /** The entry's slot, brought up to its current rev. */
@@ -528,11 +692,20 @@ export function createTranscriptView<Own extends OwnEntry = never>(
     slot.entry = entry;
     syncing = true;
     try {
-      if (entry.kind === "assistant") {
+      const reply = entry.kind === "tool" ? answer(entry) : undefined;
+      if (reply !== undefined && slot.tool !== undefined) {
+        slot = replySlot(entry, reply, false);
+        slots.set(entry.id, slot);
+        toTopOf(entry);
+      } else if (entry.kind === "assistant") {
+        const shown = drawn(entry.message, entry.streaming);
         (slot.component as AssistantMessageComponent).updateContent(
-          drawn(entry.message, entry.streaming),
+          shown,
           entry.streaming,
         );
+        // Settled, and yet not its own content: it was written out.
+        if (!entry.streaming && shown.content !== entry.message.content)
+          toTopOf(entry);
       } else if (entry.kind === "tool" && slot.tool !== undefined) {
         if (!slot.generic && misfit(entry))
           Object.assign(slot, toolSlot(entry, true));
@@ -542,6 +715,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
               entry,
               slot.component as ToolExecutionComponent,
               slot.tool,
+              slot.generic === true,
             );
           } catch (error) {
             if (slot.generic) throw error;
@@ -646,12 +820,7 @@ export function createTranscriptView<Own extends OwnEntry = never>(
         continue;
       }
       const join = options.tool?.(entry.name)?.join;
-      const settled =
-        entry.result !== undefined &&
-        !entry.partial &&
-        !entry.result.isError &&
-        entry.interrupted === undefined;
-      if (!join || !settled) {
+      if (!join || !succeeded(entry)) {
         run = undefined;
         out.push(entry);
         continue;

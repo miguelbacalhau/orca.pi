@@ -205,6 +205,9 @@ the loaded objective and are named `obj_*`. Where things live:
   `core/subagents`' transcript view, the one scrolled drawing of a session, and knows none of Orca's
   types: whatever a session of ours writes into its chat must have its renderer in
   `objectiveRenderers()` (`renderers.ts`) too, since Pi lets nobody ask for the registered ones.
+- An agent's log is drawn as a chat would be, by that view alone (`claude-calls.ts`,
+  `written-reply.ts`): the transcript and the recording keep what the agent said. `chat` leaves all
+  of this out, for a conversation of the user's.
 - `objective-launch.ts` gives a session its whole extension list (`--no-extensions` and one `-e`
   each): the hub's own Orca by real path, then whatever else Pi would load there, without any other
   package named `orca.pi`. Finding them only reads files. It never writes a trust decision, but goes

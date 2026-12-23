@@ -197,6 +197,11 @@ line per event of the session, from its `session.start` to its `session.end`. To
 recorded, never a cost. The interactive session records itself the same way, one recording per
 session instance, holding only what happens while that instance runs.
 
+A log reads like the chat, whichever harness ran the agent. Claude Code's calls have the rows of
+Pi's own tools, folded the same way; an edit shows the replaced text without line numbers, which
+Claude does not report. Any other tool has Pi's short row, and an agent's answer in JSON is drawn
+as a written reply, with headings and lists.
+
 Every recording of a repository goes to one directory, `<git-common-dir>/orca/logs/`: `.git`
 in an ordinary clone, `.bare` in the bare layout. Linked worktrees share it, and no checkout
 ever holds a log, so `/commit` cannot pick one up. Outside Git, and for a checkout whose git

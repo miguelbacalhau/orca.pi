@@ -226,7 +226,7 @@ export function createConversationView(
       toolsExpanded: options.toolsExpanded ?? false,
       hideThinking: options.hideThinking ?? false,
       outputPad,
-      wholeReplies: true,
+      chat: true,
       tool: (name) =>
         renderers && Object.hasOwn(renderers.tools, name)
           ? renderers.tools[name]
