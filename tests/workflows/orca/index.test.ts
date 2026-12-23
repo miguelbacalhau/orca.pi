@@ -1734,8 +1734,10 @@ describe("Orca objectives", () => {
         .mockImplementation(
           (...args) =>
             new Promise((_, reject) =>
-              (args[4] as AbortSignal).addEventListener("abort", () =>
-                reject(new Error("The build was stopped before it began")),
+              (args[4] as AbortController).signal.addEventListener(
+                "abort",
+                () =>
+                  reject(new Error("The build was stopped before it began")),
               ),
             ),
         );
@@ -1754,7 +1756,7 @@ describe("Orca objectives", () => {
       behind.mockReturnValue(true);
       expect(data(await stop())).toMatchObject({
         status: "stopped",
-        what: "the build, before it began; the plan stays installed",
+        what: "the build, before it began; an installed plan stays",
       });
       await told(/The plan is installed, but its build did not start/);
       expect(loadPlan(h.repo, key)).toBeDefined();
@@ -1769,6 +1771,22 @@ describe("Orca objectives", () => {
           false,
         ),
       );
+
+      // So does one that still waits for the turn it was given in.
+      const { waitForIdle } = h.ctx as unknown as { waitForIdle: Mock };
+      const idle = Promise.withResolvers<void>();
+      waitForIdle.mockImplementationOnce(() => idle.promise);
+      const builds = begin.mock.calls.length;
+      const asked = h.obj("start");
+      await vi.waitFor(() => expect(waitForIdle).toHaveBeenCalled());
+      await h.obj("stop");
+      idle.resolve();
+      await asked;
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Stopped before anything was started",
+        "error",
+      );
+      expect(begin).toHaveBeenCalledTimes(builds);
 
       // The session's end ends one too, and leaves nothing of it.
       await planning();

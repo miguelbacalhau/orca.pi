@@ -2403,7 +2403,14 @@ export type StopMode = "now" | "after";
 export const PLAN_CHANGED =
   "The plan changed meanwhile, so nothing was started. /obj start goes on with it as it is now.";
 
+/** A build that was asked for: `abort` stops it while it does not run yet. */
+export type BuildRequest = AbortController;
+const NOT_BEGUN = "The build was stopped before it began";
+const ALREADY_STARTING =
+  "A build is already starting for this objective here; /obj stop stops it";
 export interface LoopStartOptions {
+  /** Its request, when that came before (`LoopExecutor.ask`). */
+  asked?: BuildRequest;
   resume?: boolean;
   approval?: string;
   finalOnly?: boolean;
@@ -2426,6 +2433,8 @@ export interface LoopOutcome {
 /** A loop running in this session. */
 export interface ActiveLoop {
   key: string;
+  /** What asked for it, by which it is the same build from before it began. */
+  asked: BuildRequest;
   title: string;
   /** The phases it means to run, in order (the active one first). */
   phases: string[];
@@ -2465,8 +2474,8 @@ export interface LoopDeps {
  */
 export class LoopExecutor {
   readonly active = new Map<string, ActiveLoop>();
-  /** The builds that were asked for and do not run yet, by objective key: `abort` stops one. */
-  readonly starting = new Map<string, AbortController>();
+  /** The builds that were asked for and do not run yet, by objective key. */
+  readonly starting = new Map<string, BuildRequest>();
   constructor(
     readonly pi: ExtensionAPI,
     readonly deps: LoopDeps = {},
@@ -2477,7 +2486,9 @@ export class LoopExecutor {
    * `loopRefusal`, plus a missing or invalid `.orca/checks.json`, an
    * unusable objective worktree, another executor, or an ad-hoc phase that
    * does not validate. Resolves once it runs; `done` settles when it stops.
-   * Until then it is in `starting`, and ends without a trace when stopped.
+   * Until then it is in `starting`, and ends without a trace when stopped. An
+   * approved plan's takes the place of one asked for before: that was about
+   * another plan.
    */
   async start(
     ctx: ExtensionContext,
@@ -2487,29 +2498,48 @@ export class LoopExecutor {
   ): Promise<ActiveLoop> {
     if (this.active.has(key))
       throw new Error("A build is already running for this objective here");
-    if (this.starting.has(key))
-      throw new Error("A build is already starting for this objective here");
-    const starting = new AbortController();
-    this.starting.set(key, starting);
+    if (options.asked?.signal.aborted) throw new Error(NOT_BEGUN);
+    if (options.approval) this.starting.get(key)?.abort();
+    else if (this.starting.get(key) !== options.asked)
+      throw new Error(ALREADY_STARTING);
+    const asked = options.asked ?? new AbortController();
+    this.starting.set(key, asked);
     try {
-      return await this.begin(ctx, repo, key, options, starting.signal);
+      return await this.begin(ctx, repo, key, options, asked);
+    } catch (error) {
+      // Whatever it came to, nobody goes on from there: to plan again, say.
+      throw asked.signal.aborted ? new Error(NOT_BEGUN) : error;
     } finally {
-      this.starting.delete(key);
+      this.forget(key, asked);
     }
   }
 
-  /** `start`, which writes nothing before `stopped` was last looked at. */
+  /**
+   * Has a build count as asked for before `start`, which takes it as `asked`:
+   * a stop meanwhile holds for it. Whoever asks calls `forget` in the end.
+   */
+  ask(key: string): BuildRequest {
+    if (this.starting.has(key)) throw new Error(ALREADY_STARTING);
+    const asked = new AbortController();
+    this.starting.set(key, asked);
+    return asked;
+  }
+  forget(key: string, asked: BuildRequest): void {
+    if (this.starting.get(key) === asked) this.starting.delete(key);
+  }
+
+  /** `start`, which writes nothing before `asked` was last looked at. */
   private async begin(
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
     options: LoopStartOptions,
-    stopped: AbortSignal,
+    asked: BuildRequest,
   ): Promise<ActiveLoop> {
     const { pi } = this;
+    const stopped = asked.signal;
     const goesOn = () => {
-      if (stopped.aborted)
-        throw new Error("The build was stopped before it began");
+      if (stopped.aborted) throw new Error(NOT_BEGUN);
     };
     const seen = planSeen(repo, key);
     // This may take minutes, in which another plan may be made or installed.
@@ -3524,6 +3554,7 @@ export class LoopExecutor {
     };
     const active: ActiveLoop = {
       key,
+      asked,
       title: objective.title,
       phases,
       ...(adHoc ? { adHoc } : {}),

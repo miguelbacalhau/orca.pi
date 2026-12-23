@@ -913,6 +913,40 @@ describe("LoopExecutor", () => {
     },
   );
 
+  it("lets a stop win over the need for a plan, and an approved plan's build over one asked for before", async () => {
+    const s = await setup(scripted().agent);
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(scripted().agent),
+    });
+    type Begin = (
+      ctx: unknown,
+      repo: unknown,
+      key: string,
+      options: unknown,
+      asked: AbortController,
+    ) => Promise<never>;
+    const ends: ((error: Error) => void)[] = [];
+    const begin = vi
+      .spyOn(executor as unknown as { begin: Begin }, "begin")
+      .mockImplementation(() => new Promise((_, reject) => ends.push(reject)));
+    const first = executor.start(s.ctx, s.repo, s.key);
+    first.catch(() => {});
+    const second = executor.start(s.ctx, s.repo, s.key, { approval: "a" });
+    second.catch(() => {});
+    const [old, approved] = begin.mock.calls.map((args) => args[4]);
+    expect([old, approved].map((one) => one.signal.aborted)).toEqual([
+      true,
+      false,
+    ]);
+    // Nobody plans again for one that was stopped, whatever it came to.
+    ends[0](new NeedsPlan("P1 is gone"));
+    await expect(first).rejects.toThrow("stopped before it began");
+    expect(executor.starting.get(s.key)).toBe(approved);
+    ends[1](new NeedsPlan("P1 is gone"));
+    await expect(second).rejects.toBeInstanceOf(NeedsPlan);
+    expect(executor.starting.size).toBe(0);
+  });
+
   it("binds one build approval to the plan, gate assignments and tip", async () => {
     const { agent, trace } = scripted();
     const s = await setup(agent, { plan: false });

@@ -53,6 +53,7 @@ import { canonicalModel, stages } from "./contracts.ts";
 import {
   type ActiveLoop,
   askStopMode,
+  type BuildRequest,
   buildOf,
   type LoopExecutor,
   NO_PLAN,
@@ -139,7 +140,13 @@ export interface OrcaCommandDeps {
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-    asked: { seen: string; until?: string; why: string },
+    asked: {
+      seen: string;
+      until?: string;
+      why: string;
+      /** What a stop holds for already, by whoever forgets it. */
+      build?: BuildRequest;
+    },
     planning: (because?: string) => void,
   ): Promise<ActiveLoop | undefined>;
   /** The planning pass this session runs for objective `key`. */
@@ -147,7 +154,7 @@ export interface OrcaCommandDeps {
   /** The investigations this session runs: an archive stops the objective's first. */
   investigations: Pick<InvestigationRunner, "of" | "stop">;
   /** The loops this session runs, by objective key. */
-  loops: Pick<LoopExecutor, "start" | "active" | "starting">;
+  loops: Pick<LoopExecutor, "start" | "active" | "starting" | "ask" | "forget">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
   /** The one objective this session is for, when a hub hosts it. */
@@ -888,46 +895,66 @@ export function createObjCommand(
           const asked = loadedObjective(repo);
           const seen = asked ? planSeen(repo, asked) : "";
           // Instructions are the model's to act on, queued behind its turn.
-          if (!instructions) await ctx.waitForIdle();
-          await onLoaded(ctx, "/obj start", async (repo, key) => {
-            requireUI(ctx);
-            if (instructions) {
-              if (!loadPlan(repo, key)) {
-                ctx.ui.notify(NO_PLAN, "error");
+          const waits = !instructions && asked !== undefined;
+          let build: BuildRequest | undefined;
+          try {
+            // From here on `/obj stop` stops it.
+            if (waits && !loops.active.has(asked)) build = loops.ask(asked);
+          } catch (error) {
+            ctx.ui.notify(errorMessage(error), "error");
+            return;
+          }
+          const start = () =>
+            onLoaded(ctx, "/obj start", async (repo, key) => {
+              requireUI(ctx);
+              if (instructions) {
+                if (!loadPlan(repo, key)) {
+                  ctx.ui.notify(NO_PLAN, "error");
+                  return;
+                }
+                // The session writes the ad-hoc phase, then starts the build.
+                await loadContext(
+                  ctx,
+                  repo,
+                  `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
+                  "for-user",
+                  "Build · writing the ad-hoc phase",
+                );
                 return;
               }
-              // The session writes the ad-hoc phase, then starts the build.
-              await loadContext(
-                ctx,
-                repo,
-                `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
-                "for-user",
-                "Build · writing the ad-hoc phase",
-              );
-              return;
-            }
-            try {
-              const loop = await goOn(
-                ctx,
-                repo,
-                key,
-                { seen, until, why: "The user ran /obj start." },
-                (because) => {
-                  if (because !== undefined)
-                    ctx.ui.notify(`Planning again: ${because}`, "info");
-                },
-              );
-              if (loop)
-                ctx.ui.notify(
-                  `Build started · ${loop.phases.join(", ") || "final acceptance"}`,
-                  "info",
+              try {
+                const loop = await goOn(
+                  ctx,
+                  repo,
+                  key,
+                  {
+                    seen,
+                    until,
+                    why: "The user ran /obj start.",
+                    build: key === asked ? build : undefined,
+                  },
+                  (because) => {
+                    if (because !== undefined)
+                      ctx.ui.notify(`Planning again: ${because}`, "info");
+                  },
                 );
-            } catch (error) {
-              // Why no plan validated is told already.
-              if (!(error instanceof NoPlan))
-                ctx.ui.notify(errorMessage(error), "error");
-            }
-          });
+                if (loop)
+                  ctx.ui.notify(
+                    `Build started · ${loop.phases.join(", ") || "final acceptance"}`,
+                    "info",
+                  );
+              } catch (error) {
+                // Why no plan validated is told already.
+                if (!(error instanceof NoPlan))
+                  ctx.ui.notify(errorMessage(error), "error");
+              }
+            });
+          try {
+            if (!instructions) await ctx.waitForIdle();
+            await start();
+          } finally {
+            if (asked && build) loops.forget(asked, build);
+          }
         },
       },
       stop: noArgs({
@@ -945,6 +972,8 @@ export function createObjCommand(
           const starting = loops.starting.get(key);
           if (!loop && starting) {
             starting.abort();
+            // It may wait for its turn while the objective is still planned.
+            planning(key)?.stop();
             ctx.ui.notify("Stopping the build before it begins…", "info");
             return;
           }

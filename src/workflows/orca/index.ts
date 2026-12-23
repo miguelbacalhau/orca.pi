@@ -42,6 +42,7 @@ import { registerHub } from "./hub.ts";
 import {
   type ActiveLoop,
   askStopMode,
+  type BuildRequest,
   LoopExecutor,
   NeedsPlan,
   notRunning,
@@ -778,34 +779,51 @@ export default function orcaExtension(
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-    { seen, until, why }: { seen: string; until?: string; why: string },
+    {
+      seen,
+      until,
+      why,
+      build = loops.active.has(key) ? undefined : loops.ask(key),
+    }: { seen: string; until?: string; why: string; build?: BuildRequest },
     planning: (because?: string) => void,
   ): Promise<ActiveLoop | undefined> => {
     const same = () => {
       if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
+      if (build?.signal.aborted)
+        throw new Error("Stopped before anything was started");
     };
-    requireUI(ctx);
-    same();
-    let because: string | undefined;
-    if (passes.active.has(key)) throw new Error(PLANNING);
-    if (until !== undefined || !planFirst(loadRecords(repo, key)))
-      try {
-        return await loops.start(ctx, repo, key, {
-          resume: true,
-          ...(until === undefined ? {} : { until }),
-        });
-      } catch (error) {
-        if (until !== undefined || !(error instanceof NeedsPlan))
-          throw new Error(
-            `Orca could not start the build: ${errorMessage(error)}`,
-          );
-        because = error.why;
-      }
-    planning(because);
-    // What is planned is what a turn in progress leaves.
-    await asObjContext(ctx).waitForIdle();
-    assertLive();
-    same();
+    try {
+      requireUI(ctx);
+      same();
+      let because: string | undefined;
+      if (passes.active.has(key)) throw new Error(PLANNING);
+      if (until !== undefined || !planFirst(loadRecords(repo, key)))
+        try {
+          return await loops.start(ctx, repo, key, {
+            resume: true,
+            ...(build ? { asked: build } : {}),
+            ...(until === undefined ? {} : { until }),
+          });
+        } catch (error) {
+          if (until !== undefined || !(error instanceof NeedsPlan))
+            throw new Error(
+              `Orca could not start the build: ${errorMessage(error)}`,
+            );
+          because = error.why;
+          // `start` forgot it, and what follows can be stopped too.
+          if (build) loops.starting.set(key, build);
+        }
+      planning(because);
+      // What is planned is what a turn in progress leaves.
+      await asObjContext(ctx).waitForIdle();
+      assertLive();
+      same();
+    } catch (error) {
+      if (build) loops.forget(key, build);
+      throw error;
+    }
+    // From here on it is the planning that a stop ends.
+    if (build) loops.forget(key, build);
     let outcome: Awaited<ReturnType<typeof plan>>;
     try {
       outcome = await planAndTell(ctx, repo, key, why);
@@ -1370,11 +1388,12 @@ export default function orcaExtension(
               "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
             );
           starting.abort();
+          passes.active.get(key)?.stop();
           return toolResult(
             {
               objective: key,
               status: "stopped",
-              what: "the build, before it began; the plan stays installed",
+              what: "the build, before it began; an installed plan stays",
             },
             "Build stopped before it began",
           );
