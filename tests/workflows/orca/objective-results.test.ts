@@ -1,0 +1,82 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { expect, it, vi } from "vitest";
+import { HeldResults } from "../../../src/workflows/orca/objective-results.ts";
+
+const session = () => {
+  const state = { idle: true };
+  const ctx = { isIdle: () => state.idle } as unknown as ExtensionContext;
+  const failed = vi.fn();
+  // Each begins a turn, as Pi does at once.
+  const send = vi.fn((_message: { content: unknown }) => {
+    state.idle = false;
+  });
+  const results = new HeldResults(send);
+  const add = (content: string, message = async () => said(content)) =>
+    results.add({ ctx, message, failed });
+  const told = () => send.mock.calls.map(([{ content }]) => content);
+  return { state, results, send, failed, add, told };
+};
+const said = (content: string) => ({
+  customType: "test",
+  content,
+  display: true,
+  details: undefined,
+});
+/** Longer than a result waits before it looks again. */
+const looks = () => new Promise((resolve) => setTimeout(resolve, 130));
+
+it("tells each result in a turn of its own once the session is idle, in order", async () => {
+  const s = session();
+  s.state.idle = false;
+  s.add("one");
+  s.add("moot", async () => undefined as never);
+  s.add("two");
+  await looks();
+  expect(s.told()).toEqual([]);
+  s.state.idle = true;
+  await looks();
+  expect(s.told()).toEqual(["one"]);
+  s.state.idle = true;
+  await looks();
+  expect(s.told()).toEqual(["one", "two"]);
+});
+
+it("holds one that a run came before, and words it anew after that", async () => {
+  const s = session();
+  let made = 0;
+  s.add("", async () => {
+    made += 1;
+    if (made === 1) s.state.idle = false;
+    return said(`as of ${made}`);
+  });
+  await looks();
+  expect([made, s.told()]).toEqual([1, []]);
+  s.state.idle = true;
+  await looks();
+  expect(s.told()).toEqual(["as of 2"]);
+});
+
+it("says what could not be told and goes on, and tells nothing once cleared", async () => {
+  const s = session();
+  const gone = new Error("gone");
+  s.add("", () => Promise.reject(gone));
+  s.add("next");
+  await looks();
+  expect(s.failed.mock.calls).toEqual([[gone]]);
+  expect(s.told()).toEqual(["next"]);
+  s.add("held");
+  s.results.clear();
+  s.state.idle = true;
+  let made = () => {};
+  s.add(
+    "late",
+    () =>
+      new Promise((resolve) => {
+        made = () => resolve(said("late"));
+      }),
+  );
+  s.results.clear();
+  made();
+  await looks();
+  expect(s.told()).toEqual(["next"]);
+});

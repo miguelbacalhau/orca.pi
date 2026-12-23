@@ -284,7 +284,8 @@ the loaded objective and are named `obj_*`. Where things live:
   tool call. So whatever it was made for may change under it: `planObjective` compares before it
   asks the user, and again as it installs. Whoever starts a build looks at its `active` first.
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
-  what they found. The one research pass of a new objective does not: nothing comes before it.
+  what they found, as the planning does: a result that begins a turn goes through `HeldResults`, never
+  Pi's queue, which the user may clear. The one research pass of a new objective does not: nothing comes before it.
 - `obj_stop` cancels at once only while the user is behind the run, and stops nothing that
   started since the model was asked for its reply (`known`).
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws

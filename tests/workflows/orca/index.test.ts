@@ -1576,7 +1576,14 @@ describe("Orca objectives", () => {
         "Is it sound?",
       ]);
       h.sendMessage.mockClear();
+      // It waits for the turn in progress, in no queue the user may clear.
+      let idle = false;
+      Object.assign(h.ctx, { isIdle: () => idle });
       answers[1]();
+      await vi.waitFor(() => expect(status()).toContain("1 investigation"));
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(h.sendMessage).not.toHaveBeenCalled();
+      idle = true;
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(1));
       expect(last()[0].details).toEqual({
         summary: "Audit 1 completed",

@@ -94,6 +94,7 @@ import {
   planObjective,
 } from "./objective-planning.ts";
 import { researchObjective, type SnapshotAgent } from "./objective-research.ts";
+import { HeldResults } from "./objective-results.ts";
 import {
   holdCheckout,
   objectiveAtPath,
@@ -219,19 +220,18 @@ export default function orcaExtension(
           "warning",
         );
       if (ended || outcome.stopped || loadedObjective(repo) !== key) return;
-      loadContext(
+      tellResult(
         ctx,
         repo,
         `Spike ${spike.id} ended: ${spikeLine(spike)}. Its findings are in obj_update read: spikes. Tell the user what it found; cite it as \`evidence\` on the decision or design point that rests on it.`,
-        true,
         `Spike ${spikeMark(spike)}`,
-      ).catch((error) =>
         // The spike is recorded; only telling the conversation failed.
-        tell(
-          ctx,
-          `Spike ${spike.id} ended (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
-          "warning",
-        ),
+        (error) =>
+          tell(
+            ctx,
+            `Spike ${spike.id} ended (${spikeLine(spike)}) but its findings could not be sent: ${errorMessage(error)}. /obj status shows it`,
+            "warning",
+          ),
       );
     },
     // Also while the session shuts down: a lost end is never silent.
@@ -264,15 +264,27 @@ export default function orcaExtension(
                 `The ${what.toLowerCase()} of ${asked} is over, and could not be recorded: ${errorMessage(end.error)}. Tell the user.`,
               ];
       // Without the instructions, which the conversation has: several may end at once.
-      pi.sendMessage(
-        {
-          customType: "orca:context",
-          content,
-          display: true,
-          details: { summary, request: request.question },
-        },
-        { triggerTurn: !("stopped" in end), deliverAs: "followUp" },
-      );
+      const message = {
+        customType: "orca:context",
+        content,
+        display: true,
+        details: { summary, request: request.question },
+      };
+      if ("stopped" in end) {
+        pi.sendMessage(message, { triggerTurn: false, deliverAs: "followUp" });
+        return;
+      }
+      results.add({
+        ctx,
+        message: async () =>
+          ended || loadedObjective(repo) !== key ? undefined : message,
+        failed: (error) =>
+          tell(
+            ctx,
+            `${summary}, but the conversation could not be told: ${errorMessage(error)}`,
+            "warning",
+          ),
+      });
     },
   );
   /** Says in the footer how many investigations run on objective `key`. */
@@ -523,6 +535,32 @@ export default function orcaExtension(
       });
   };
   /**
+   * `loadContext` for what came of something that ran beside the conversation:
+   * in a turn of its own, once the session is idle.
+   */
+  const results = new HeldResults((message) =>
+    pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" }),
+  );
+  const tellResult = (
+    ctx: ExtensionContext,
+    repo: Repository,
+    request: string,
+    summary: string,
+    failed: (error: unknown) => void,
+  ) => {
+    const key = loadedObjective(repo);
+    const moot = () => ended || key !== loadedObjective(repo);
+    results.add({
+      ctx,
+      message: async () => {
+        if (moot()) return undefined;
+        const message = await contextMessage(ctx, repo, request, summary);
+        return moot() ? undefined : message;
+      },
+      failed,
+    });
+  };
+  /**
    * Each new objective's provisioning, by key, while this session instance
    * lives: research waits for it after its own pass, so both run at once.
    * A later session reads the outcome from the objective's journal.
@@ -719,13 +757,11 @@ export default function orcaExtension(
     // An installed plan has its chat line already, and who stopped it knows.
     if (!asked && !["installed", "stopped"].includes(outcome.status))
       ctx.ui.notify(summary, "warning");
-    await loadContext(
-      ctx,
-      repo,
-      `${why} ${planningTold(outcome, summary)}`,
-      asked && outcome.status !== "stopped",
-      summary.split("\n")[0],
-    );
+    const told = `${why} ${planningTold(outcome, summary)}`;
+    const [title] = summary.split("\n");
+    if (asked && outcome.status !== "stopped")
+      tellResult(ctx, repo, told, title, () => tell(ctx, summary, "warning"));
+    else await loadContext(ctx, repo, told, false, title);
     return outcome;
   };
   /**
@@ -746,23 +782,19 @@ export default function orcaExtension(
         begun.resolve();
       },
     });
-    pass.catch(async (error) => {
+    pass.catch((error) => {
       if (!plans || ended) return;
       const why =
         error instanceof NotBuilt
           ? errorMessage(error)
           : `Orca could not plan, and installed nothing: ${errorMessage(error)}`;
-      try {
-        await loadContext(
-          ctx,
-          repo,
-          `The planning is over. ${why}. Tell the user in plain terms.`,
-          true,
-          why.split("\n")[0],
-        );
-      } catch {
-        tell(ctx, why, "error");
-      }
+      tellResult(
+        ctx,
+        repo,
+        `The planning is over. ${why}. Tell the user in plain terms.`,
+        why.split("\n")[0],
+        () => tell(ctx, why, "error"),
+      );
     });
     await Promise.race([begun.promise, pass]);
   };
@@ -1647,6 +1679,7 @@ export default function orcaExtension(
   const stop = async () => {
     ended = true;
     decisions.cancel();
+    results.clear();
     if (refreshTimer) clearInterval(refreshTimer);
     try {
       // First, so each records why it ended before its scope is cancelled.
