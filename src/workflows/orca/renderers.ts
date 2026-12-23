@@ -28,7 +28,6 @@ export const TOOL_LABELS = {
   obj_investigate: "Investigate",
   obj_spike: "Spike",
   obj_interview: "Interview",
-  obj_ask: "Ask",
   obj_context: "Context",
   obj_research: "Research",
   obj_update: "Update",

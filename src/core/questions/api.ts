@@ -42,8 +42,6 @@ export type QuestionKind =
   | "approval"
   /** What a build waits on: a ruling, or a stage's question. */
   | "ruling"
-  /** The conversation's own closed question (`obj_ask`). */
-  | "ask"
   /** How to stop a build. */
   | "stop"
   /** Yes or no. */

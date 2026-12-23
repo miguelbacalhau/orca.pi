@@ -355,28 +355,6 @@ const loopRefusal = (...args: Parameters<typeof refusalOf>) =>
   refusalOf(...args)?.message;
 
 describe("askStopMode", () => {
-  it("withdraws its question when the call that asked is cancelled", async () => {
-    const f = await fixture();
-    cleanups.push(f.bare.cleanup);
-    f.ctx.ui.select = (_title, _labels, options) =>
-      new Promise((resolve) =>
-        options?.signal?.addEventListener("abort", () => resolve(undefined)),
-      );
-    const controller = new AbortController();
-    const asked = askStopMode(
-      f.ctx,
-      {
-        key: "k",
-        title: "Two files",
-        current: () => "P1",
-        done: new Promise(() => {}),
-      },
-      controller.signal,
-    );
-    controller.abort();
-    await expect(asked).resolves.toBeUndefined();
-  });
-
   it("withdraws its question when the loop ends, and binds the answer to the phase it showed", async () => {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);

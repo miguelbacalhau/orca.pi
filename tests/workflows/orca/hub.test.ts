@@ -160,7 +160,7 @@ async function question(key: string) {
   await session(key).fromUser(
     JSON.stringify([
       [
-        "obj_ask",
+        "question",
         {
           objective: key,
           question: "Which order?",
@@ -341,7 +341,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       "Mind the tests",
     ]);
     expect(news()).toEqual([waits]);
-    session(planned).answer(asked.request, "1. Up");
+    session(planned).answer(asked.request, "Up");
     await vi.waitFor(async () => {
       const look = await data("hub_look", { objective: planned });
       expect(look.queued).toBeUndefined();

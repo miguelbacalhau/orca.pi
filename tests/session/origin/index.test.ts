@@ -5,11 +5,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  expectAnswer,
-  fromUser,
-  userBehind,
-} from "../../../src/session/origin/api.ts";
+import { fromUser, userBehind } from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { type PiOptions, type PiSession, startPi } from "../fixture.ts";
 
@@ -188,23 +184,6 @@ describe("whether the user is behind the run", () => {
     pi.api.sendMessage(theirs(), { triggerTurn: true });
     await settled();
     expect(seen).toEqual([true, false, true]);
-  });
-
-  it("counts an answer for the run that asked, and for no later one", async () => {
-    await start();
-    let answered = () => {};
-    during = () => {
-      if (seen.length === 0) answered = expectAnswer();
-      else if (seen.length === 1) answered();
-    };
-    pi.script(probe(), probe(), done());
-    pi.api.sendMessage(theirs(), { triggerTurn: true });
-    await settled();
-    during = () => answered();
-    pi.script(probe(), done());
-    pi.api.sendMessage(theirs(), { triggerTurn: true });
-    await settled();
-    expect(seen).toEqual([false, true, false]);
   });
 
   it("keeps the origin through a retry, whatever arrives before it", async () => {

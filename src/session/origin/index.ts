@@ -15,7 +15,7 @@ export default function originExtension(pi: ExtensionAPI): void {
   /** The current reply's calls that did not end the run themselves. */
   const calls = new Set<string>();
   const nobody = () => {
-    origin.run = { user: false };
+    origin.user = false;
   };
 
   pi.on("session_start", nobody);
@@ -24,7 +24,7 @@ export default function originExtension(pi: ExtensionAPI): void {
       message.role === "user" ||
       (message.role === "custom" && isFromUser(message.details))
     )
-      origin.run.user = true;
+      origin.user = true;
   });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
@@ -33,11 +33,11 @@ export default function originExtension(pi: ExtensionAPI): void {
     if (["error", "aborted", "length"].includes(message.stopReason)) return;
     for (const part of message.content)
       if (part.type === "toolCall") calls.add(part.id);
-    if (calls.size === 0) origin.run.user = false;
+    if (calls.size === 0) origin.user = false;
   });
   pi.on("tool_execution_end", ({ toolCallId, result }) => {
     if (result?.terminate !== true || !calls.delete(toolCallId)) return;
-    if (calls.size === 0) origin.run.user = false;
+    if (calls.size === 0) origin.user = false;
   });
   // Also after an abort, so what starts the next run decides about it.
   pi.on("agent_settled", nobody);

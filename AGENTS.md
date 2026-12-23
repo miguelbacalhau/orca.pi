@@ -238,8 +238,8 @@ the loaded objective and are named `obj_*`. Where things live:
 - Discussion: `objective-session.ts`, `objective-research.ts`, `objective-tools.ts`, and
   `conversation.md`, the instructions every context message carries; it names only tools that
   `index.ts` registers. `objective-interview.ts` and `interview.md` are the spec interview
-  (`obj_interview`, a tool only), refused while a phase is active or a loop runs, and `obj_ask`
-  (`askFork`), which is never journaled and throws without a UI.
+  (`obj_interview`, a tool only), refused while a phase is active or a loop runs. Both ask in
+  prose, which ends the turn: the user's next message is the answer, and no tool asks for them.
 - Spikes: `objective-spike.ts` and `agents/spike.ts`, on the `spike` row, a tool row like `doctor`
   that no attempt manifest freezes. A spike is `spikes/S<n>.json`, with its own lock taken under the
   records lock. Its scratch worktree is created exclusively under a random name with its identity
@@ -289,7 +289,8 @@ the loaded objective and are named `obj_*`. Where things live:
   what they found, as the planning does: a result that begins a turn goes through `HeldResults`, never
   Pi's queue, which the user may clear. The one research pass of a new objective does not: nothing comes before it.
 - `obj_stop` cancels at once only while the user is behind the run, and stops nothing that
-  started since the model was asked for its reply (`known`).
+  started since the model was asked for its reply (`known`). It opens no picker: a call that does not
+  say when to stop a build is refused, and the model asks in the chat.
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
   `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
   two tools for it, by who may use them: `obj_plan`, whose plan the user approves, and `obj_start`,
@@ -341,9 +342,8 @@ the loaded objective and are named `obj_*`. Where things live:
 - `session/origin` alone answers whether the user is behind the current run: from a message of
   theirs until the reply that answers it. Whatever only the user may start checks
   `userBehind()` where it starts. A command that sends a message for the user marks it with
-  `fromUser`; a tool that asks them something takes `expectAnswer()` before it asks. Every user
-  message counts as theirs, over RPC too, so never send a notice of ours with
-  `sendUserMessage`: it only relays a command line.
+  `fromUser`. Every user message counts as theirs, over RPC too, so never send a notice of ours
+  with `sendUserMessage`: it only relays a command line.
 - Process state that must outlive the re-import is anchored on `globalThis` under a
   `Symbol.for("orca.pi/…")` key, and only these: the modal registry, the modal pick queue, the
   modal alias dispatchers (one per alias, each a callable carrying the alias's verb table), the

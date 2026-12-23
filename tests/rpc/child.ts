@@ -5,8 +5,9 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { currentExecutionScope } from "../../src/core/execution/api.ts";
-import { runCommand } from "../../src/core/modal/api.ts";
+import { input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import wireAgents from "../../src/session/agents/index.ts";
 import wireOrigin from "../../src/session/origin/index.ts";
@@ -121,6 +122,46 @@ export default function child(pi: ExtensionAPI): void {
   pi.registerCommand("boom", {
     handler: async () => {
       throw new Error("It broke");
+    },
+  });
+
+  // A tool that asks the user: options to pick from, then their own words.
+  pi.registerTool({
+    name: "question",
+    label: "question",
+    description: "question",
+    parameters: Type.Object({
+      objective: Type.String(),
+      question: Type.String(),
+      options: Type.Array(
+        Type.Object({
+          label: Type.String(),
+          description: Type.Optional(Type.String()),
+        }),
+      ),
+    }),
+    execute: async (
+      _id,
+      { objective, question, options },
+      signal,
+      _update,
+      ctx,
+    ) => {
+      const picked = await pick(ctx, {
+        objective,
+        title: question,
+        choices: [...options, { label: "Other…" }],
+        signal,
+      });
+      const answer =
+        picked === "Other…"
+          ? await input(ctx, question, "your answer", { signal, objective })
+          : picked;
+      signal?.throwIfAborted();
+      return {
+        content: [{ type: "text", text: JSON.stringify({ answer }) }],
+        details: {},
+      };
     },
   });
 

@@ -71,14 +71,6 @@ session has ended, the next change made here takes it over: read the records aga
   `decisions`, or a design point's `G<n>`); follow them. It refuses while a phase is
   being built (that phase is held to the spec as its attempt froze it) and before an
   outcome is written.
-- `obj_ask {objective, question, options}`: asks the user one closed question as a
-  pick: two to four concrete `options` (each a `label`, optionally a `description`),
-  the narrowest first. The result is the option chosen, the user's own words
-  (`other`), or `dismissed`; a dismissed question is not asked again as a pick. Only
-  for a fork already narrowed to concrete options, as an interview raises them. Never
-  for an open direction question: its options are the discussion's to find, and
-  canned ones turn it into multiple choice. It needs an interactive session; when it
-  refuses, ask in prose.
 - `obj_choose {objective, id, action, reason}` answers only the current failed-check request.
   Get its exact id from the request or `obj_context`'s pendingChoice after compaction.
   Choose `repair` for one more in-scope repair within the remaining budget or `ask` to
@@ -126,9 +118,11 @@ session has ended, the next change made here takes it over: read the records aga
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
   later phase is done); `now` cancels: it stops at the next checkpoint and leaves the
   phase `active` for the next build to resume. Only the user may have that done, so `now`
-  is refused in a turn that did not come from them. Without `mode` they are asked. Without
-  a build it stops the planning or the investigations at once, for the user only, and never
-  with `after`. Whatever started after you decided to stop something is not stopped.
+  is refused in a turn that did not come from them. While a build runs, a call with
+  neither is refused: when they did not say which, ask in the chat first, after the phase
+  it is in, by its id (`after: P<n>`), or now. Without a build it stops the planning or
+  the investigations at once, for the user only, and never with `after`. Whatever started
+  after you decided to stop something is not stopped.
 
 ## A new objective
 
@@ -144,8 +138,12 @@ once and continue from the idea.
 
 Discuss in the main conversation, two or three open questions per round, each
 grounded in the last answer, the research and the code; never re-ask what is
-answered, and never administer a topic list as a form. Open questions are asked in
-prose; `obj_ask` is only for a closed fork. Write as you go, never one
+answered, and never administer a topic list as a form. Ask in prose and end your turn
+there: the user's next message is the answer, a number or their own words. A fork
+already narrowed to two to four concrete options is asked alone, the options numbered,
+the narrowest first; an open direction question gets none, since finding them is the
+discussion's work and canned ones turn it into multiple choice. A question they pass
+over is not asked again: leave it as an open decision. Write as you go, never one
 document at the end:
 
 - the outcome, the requirements `R*`, explicit non-goals, constraints `C*`, and the
@@ -288,22 +286,21 @@ again, `obj_plan` does it once the user says go.
 
 When the user tells you to build, call `obj_start` at once, or `obj_plan` while no plan is
 installed: the build follows its approval. An explicit request ("build it", "go on with
-P3", "resume") is enough: never ask them to confirm it, in prose or with `obj_ask`. A
-question about building ("could we build this now?", "what would P3 change?") is not a
-request, and neither is talk of a build: answer it and start nothing. For “build up to
-P4” use `until: P4`.
+P3", "resume") is enough: never ask them to confirm it. A question about building
+("could we build this now?", "what would P3 change?") is not a request, and neither is
+talk of a build: answer it and start nothing. For “build up to P4” use `until: P4`.
 
 Never start a build on your own. A spike's findings, a build's end, a check decision or
 any other message the user did not write asks for none, and `obj_start` refuses in the
-turn it starts. When it refuses, do not call it again in that turn and ask nothing in a
-pick: say in a line or two what you would build, and wait. Once the user says so, build.
+turn it starts. When it refuses, do not call it again in that turn: say in a line or two
+what you would build, and wait. Once the user says so, build.
 
 Never implement phases yourself. While it runs, answer from the digest; the user rules
 on stop points in the pick, not in chat. When the user says to stop, call `obj_stop`, which
 also stops the planning, or an investigation, while no build runs
-(with `mode` when they said now or after this phase, and `after: P<n>` for "stop after
-P4"). When the user asks for a small piece of work outside the plan (`/obj start
-<instructions>` sends it), write one ad-hoc phase from it: a short title, the goal, and
+(with `mode` for now or after this phase, and `after: P<n>` for "stop after P4"; when a
+build runs and they said none of these, ask which first). When the user asks for a small
+piece of work outside the plan (`/obj start <instructions>` sends it), write one ad-hoc phase from it: a short title, the goal, and
 1–3 acceptance commands that prove it; cite nothing you do not know exists; then call
 `obj_start` with it as `phase`. Ambiguity in a phase is settled by the smaller-scope
 rule, never by a question from you: readings that change behavior are recorded as

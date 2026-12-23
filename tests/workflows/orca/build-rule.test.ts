@@ -12,7 +12,6 @@ import {
   BEGIN_FLAG,
   OBJECTIVE_FLAG,
 } from "../../../src/workflows/orca/objective-child.ts";
-import { OTHER } from "../../../src/workflows/orca/objective-interview.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   installPlan,
@@ -45,11 +44,6 @@ const say = (text = "ok") => fauxAssistantMessage(text);
 const call = (name: string, args: object = {}) =>
   fauxAssistantMessage([fauxToolCall(name, { objective: key, ...args })]);
 const build = () => call("obj_start");
-const ask = () =>
-  call("obj_ask", {
-    question: "Which one?",
-    options: [{ label: "Small" }, { label: "Large" }],
-  });
 const refusals = () =>
   pi.results().filter((r) => r.startsWith("obj_start: Not started"));
 const settled = () => pi.session.waitForIdle();
@@ -196,23 +190,6 @@ describe("starting a build with obj_start", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it("starts after an answered obj_ask, not after a dismissed one", async () => {
-    pi.script(ask(), build(), say());
-    await trigger();
-    expect(pi.results()).toContainEqual(expect.stringContaining("dismissed"));
-    // Their own words, left empty, answer nothing either.
-    pi.ui.select.mockResolvedValueOnce(OTHER);
-    pi.script(ask(), build(), say());
-    await trigger();
-    expect(refusals()).toHaveLength(3);
-    expect(start).not.toHaveBeenCalled();
-    pi.ui.select.mockResolvedValueOnce("1. Small");
-    pi.script(ask(), build(), say());
-    await trigger();
-    expect(start).toHaveBeenCalledOnce();
-    expect(refusals()).toHaveLength(3);
-  });
-
   it("starts for /obj start <instructions>", async () => {
     const { outcome, requirements, constraints, design } = objective();
     updateObjective(repo, key, { outcome, requirements, constraints, design });
@@ -231,7 +208,8 @@ describe("stopping a build with obj_stop", () => {
   const running = () => {
     const [executor] = start.mock.contexts as LoopExecutor[];
     const asked = new AbortController();
-    const loop = { key, stop, asked } as unknown as ActiveLoop;
+    const current = () => "P1";
+    const loop = { key, stop, asked, current } as unknown as ActiveLoop;
     executor.active.set(key, loop);
     return executor.active;
   };
@@ -253,6 +231,20 @@ describe("stopping a build with obj_stop", () => {
     pi.script(call("obj_stop", { mode: "now" }), say());
     await pi.say("Cancel it");
     expect(stop.mock.calls.at(-1)).toEqual(["now", undefined]);
+  });
+
+  it("refuses to stop one without being told when, and opens no picker", async () => {
+    running();
+    pi.script(call("obj_stop"), say());
+    await pi.say("Stop it");
+    expect(pi.results().at(-1)).toContain(
+      "Ask the user in the chat which they want, after P1 or now, and call again with after: P1 or mode now",
+    );
+    expect(pi.ui.select).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    pi.script(call("obj_stop", { after: "P1" }), say());
+    await pi.say("After this phase");
+    expect(stop.mock.calls).toEqual([["after", "P1"]]);
   });
 
   it("stops none that started after the model decided it", async () => {

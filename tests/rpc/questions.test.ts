@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 
 const ask = (question: string, ...labels: string[]): [string, object] => [
-  "obj_ask",
+  "question",
   {
     objective: key,
     question,
@@ -99,21 +99,20 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     // The calls run side by side, so either may ask first.
     const both = await pi.questions(2);
     const about = (text: string) =>
-      both.find((q) => q.question?.message?.startsWith(text)) as Asked;
+      both.find((q) => q.question?.title === text) as Asked;
     const [size, color] = [about("Which size?"), about("Which color?")];
     expect(size).toMatchObject({
       method: "select",
       question: {
-        kind: "ask",
+        kind: "pick",
         objective: key,
-        title: "Orca asks",
-        message: expect.stringMatching(/^Which size\?\n[\s\S]*about Large$/),
+        title: "Which size?",
         choices: [
-          { label: "1. Small" },
-          { label: "2. Large" },
-          { label: "Other…", description: "answer in your own words" },
+          { label: "Small", description: "about Small" },
+          { label: "Large", description: "about Large" },
+          { label: "Other…" },
         ],
-        default: "1. Small",
+        default: "Small",
       },
     });
     // The record right after each announcement is the request it is about.
@@ -123,7 +122,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
       expect(pi.records[at + 1]).toMatchObject({ statusKey: QUESTION_STATUS });
       expect(pi.records[at + 1]).not.toHaveProperty("statusText");
     }
-    pi.answer(color.request, { value: "2. Blue" });
+    pi.answer(color.request, { value: "Blue" });
     pi.answer(size.request, { value: "Other…" });
     const [, , words] = await pi.questions(3);
     expect(words).toMatchObject({
@@ -147,8 +146,8 @@ describe("a question over RPC", { timeout: 60000 }, () => {
       { type: "withdrawn", id: size.question?.id, reason: "aborted" },
     ]);
     const before = await results();
-    expect(before.at(-1)).not.toContain('"chosen"');
-    pi.answer(size.request, { value: "1. Small" });
+    expect(before.at(-1)).not.toContain('"answer"');
+    pi.answer(size.request, { value: "Small" });
     expect(await results()).toEqual(before);
     expect(pi.events).toHaveLength(2);
     expect(pi.errors()).toEqual([]);
@@ -269,7 +268,7 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     // The new session's own questions still come.
     const over = turn(ask("Which size?", "Small", "Large"));
     const [size] = await pi.questions(1);
-    pi.answer(size.request, { value: "1. Small" });
+    pi.answer(size.request, { value: "Small" });
     await over;
   });
 

@@ -3691,7 +3691,6 @@ export class LoopExecutor {
 export async function askStopMode(
   ctx: ExtensionContext,
   loop: Pick<ActiveLoop, "key" | "title" | "current" | "done">,
-  signal?: AbortSignal,
 ): Promise<{ mode: StopMode; after?: string } | undefined> {
   const shown = loop.current();
   const phase = shown ?? "the current phase";
@@ -3709,7 +3708,6 @@ export async function askStopMode(
       },
     ],
     until: loop.done,
-    ...(signal ? { signal } : {}),
   });
   if (choice === now) return { mode: "now" };
   if (choice !== after) return undefined;

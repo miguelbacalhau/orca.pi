@@ -338,11 +338,8 @@ export const questionTitle = ({
   question,
   record,
 }: Pick<OpenQuestion, "question" | "record">): string => {
-  // The title of what the conversation asks names nobody's question.
-  const asks =
-    question?.kind === "ask" ? question.message?.split("\n")[0] : undefined;
   const title = typeof record.title === "string" ? record.title : "";
-  return plainText(asks || question?.title || title || "A question");
+  return plainText(question?.title || title || "A question");
 };
 
 /** The first question `session` can be answered, by its title. */

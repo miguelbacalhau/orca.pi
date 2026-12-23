@@ -807,7 +807,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   await own.send(
     JSON.stringify([
       [
-        "obj_ask",
+        "question",
         {
           objective: a,
           question: "Which format?",
@@ -832,7 +832,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   );
   expect(asked()).not.toContain("Which format?");
   // The conversation stays.
-  expect(screen()).toContain("obj_ask");
+  expect(screen()).toContain("question");
   expect(screen()).toMatch(/being\s+recovered: try again in about/);
   f.expire(sessionLock(f.repo, a));
 }, 40_000);

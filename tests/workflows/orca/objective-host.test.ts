@@ -169,7 +169,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
 
   it("shows its questions, takes the user's answer, and withdraws one that is aborted", async () => {
     const ask = call([
-      "obj_ask",
+      "question",
       {
         objective: key,
         question: "Which size?",
@@ -183,10 +183,10 @@ describe("an objective's session", { timeout: 60000 }, () => {
     await run(async () => {
       await session.fromUser(ask);
       const { question, request } = await asked();
-      expect(question).toMatchObject({ kind: "ask", objective: key });
+      expect(question).toMatchObject({ kind: "pick", objective: key });
       expect(() => session.answer(request, "Medium")).toThrow("Not an answer");
-      expect(session.answer(request, "2. Large")).toBe(true);
-      expect(session.answer(request, "2. Large")).toBe(false);
+      expect(session.answer(request, "Large")).toBe(true);
+      expect(session.answer(request, "Large")).toBe(false);
     });
     expect(await lastResult()).toContain("Large");
     await run(async () => {
@@ -198,7 +198,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
         followUp: [],
       });
       await vi.waitFor(() => expect(session.questions).toEqual([]), wait);
-      expect(session.answer(request, "2. Large")).toBe(false);
+      expect(session.answer(request, "Large")).toBe(false);
     });
   });
 
@@ -209,7 +209,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     await session.fromUser(
       call(
         [
-          "obj_ask",
+          "question",
           {
             objective: key,
             question: "Which?",
@@ -231,7 +231,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     await session.fromUser("/obj status");
     await session.fromUser("Steer this");
     expect(delivered).toBe(0);
-    session.answer(session.questions[0].request, "1. A");
+    session.answer(session.questions[0].request, "A");
     await Promise.all(sent);
     await vi.waitFor(() => expect(settled(hub.events.slice(at))).toBe(3), wait);
     expect(await lastResult()).toContain("Not started: a build starts only");
@@ -251,7 +251,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
       wait,
     );
     const ask = call([
-      "obj_ask",
+      "question",
       {
         objective: key,
         question: "Which?",
@@ -289,7 +289,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
   it("fails a held hub's message at once when the session is reloaded, and goes on", async () => {
     await session.fromUser(
       call([
-        "obj_ask",
+        "question",
         {
           objective: key,
           question: "Which?",
@@ -304,7 +304,7 @@ describe("an objective's session", { timeout: 60000 }, () => {
     // It reloads the moment the run is over, before the message's turn.
     const reloaded = session.fromUser("/again");
     await session.entries();
-    session.answer(session.questions[0].request, "1. A");
+    session.answer(session.questions[0].request, "A");
     await reloaded;
     await lost;
     await vi.waitFor(() => expect(session.state.name).toBe("ready"), wait);

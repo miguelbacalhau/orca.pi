@@ -64,7 +64,7 @@ describe("objective calls in a row", () => {
       expect(tools[name]?.join?.([result("One"), result("Two")])).toMatchObject(
         { details: { summary: "One\nTwo", models: ["a/opus"] } },
       );
-    expect(tools.obj_ask?.join).toBeUndefined();
+    expect(tools.obj_context?.join).toBeUndefined();
   });
 
   it("stay apart when another model made one", () => {

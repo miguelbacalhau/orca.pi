@@ -19,11 +19,7 @@ import {
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
 import { registerPullRequestContext } from "../../session/github/api.ts";
-import {
-  expectAnswer,
-  fromUser,
-  userBehind,
-} from "../../session/origin/api.ts";
+import { fromUser, userBehind } from "../../session/origin/api.ts";
 import {
   registerRemovalClaim,
   worktrees,
@@ -42,7 +38,6 @@ import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHub } from "./hub.ts";
 import {
   type ActiveLoop,
-  askStopMode,
   type BuildRequest,
   LoopExecutor,
   NeedsPlan,
@@ -71,11 +66,7 @@ import {
   receiveHubMessages,
 } from "./objective-child.ts";
 import { objectiveHost } from "./objective-host.ts";
-import {
-  askFork,
-  interviewBrief,
-  interviewMessage,
-} from "./objective-interview.ts";
+import { interviewBrief, interviewMessage } from "./objective-interview.ts";
 import { InvestigationRunner } from "./objective-investigations.ts";
 import { hostingRefused, liesIn } from "./objective-launch.ts";
 import {
@@ -1182,51 +1173,6 @@ export default function orcaExtension(
   );
   pi.registerTool(
     objTool({
-      name: "obj_ask",
-      reads: () => true,
-      description:
-        "Ask the user one closed question about the loaded objective (pass `objective`, its key) as a pick in the input: two to four concrete `options` (a `label`, an optional `description`), the narrowest first. The user picks one, answers in their own words, or dismisses it. Only for a fork already narrowed to concrete options; open questions are asked in prose. Needs an interactive session.",
-      parameters: Type.Object(
-        {
-          objective: objectiveKeySchema,
-          question: Type.String({ minLength: 1 }),
-          options: Type.Array(
-            Type.Object(
-              {
-                label: Type.String({ minLength: 1 }),
-                description: Type.Optional(Type.String()),
-              },
-              { additionalProperties: false },
-            ),
-            { minItems: 2, maxItems: 4 },
-          ),
-        },
-        { additionalProperties: false },
-      ),
-      execute: async (_id, params, signal, _update, ctx, repo) => {
-        requireObjective(repo, params.objective);
-        const answered = expectAnswer();
-        const answer = await askFork(
-          ctx,
-          {
-            question: params.question,
-            options: params.options,
-            objective: params.objective,
-          },
-          signal,
-        );
-        if (answer.status !== "dismissed") answered();
-        return toolResult(
-          answer,
-          answer.status === "dismissed"
-            ? "Question dismissed"
-            : `Answered · ${answer.answer.split("\n")[0]}`,
-        );
-      },
-    }),
-  );
-  pi.registerTool(
-    objTool({
       name: "obj_context",
       reads: () => true,
       description:
@@ -1468,7 +1414,7 @@ export default function orcaExtension(
       name: "obj_stop",
       executionMode: "sequential",
       description:
-        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked. Without a build it stops the planning or, without one, the investigations that run: at once, and only when the user asks for it.",
+        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. While a build runs it takes one of these: when the user did not say which, ask them in the chat first. Without a build it stops the planning or, without one, the investigations that run: at once, and only when the user asks for it.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1479,11 +1425,10 @@ export default function orcaExtension(
         },
         { additionalProperties: false },
       ),
-      execute: async (_id, params, signal, _update, ctx, repo) => {
+      execute: async (_id, params, _signal, _update, _ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const loop = loops.active.get(key);
         if (loop) assertKnown(loop.asked, "another build");
-        // Without a mode they are asked, and answer for themselves.
         if (loop && params.mode === "now" && !userBehind())
           throw new Error(
             "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
@@ -1557,21 +1502,13 @@ export default function orcaExtension(
             message,
           );
         }
-        let { mode = params.after ? "after" : undefined, after } = params;
+        const { mode = params.after ? "after" : undefined, after } = params;
         if (!mode) {
-          requireUI(ctx);
-          ({ mode, after } = (await askStopMode(ctx, loop, signal)) ?? {});
-          if (loops.active.get(key) !== loop)
-            return toolResult(
-              { objective: key, status: "not-running" },
-              "The build has ended already",
-            );
-        }
-        if (!mode)
-          return toolResult(
-            { objective: key, status: "running" },
-            "Build keeps running",
+          const phase = loop.current();
+          throw new Error(
+            `Not stopped: a build runs, and the call does not say when to stop it. Ask the user in the chat which they want, after ${phase ?? "the current phase"} or now, and call again with ${phase ? `after: ${phase}` : "mode after"} or mode now.`,
           );
+        }
         loop.stop(mode, after);
         return toolResult(
           {

@@ -590,7 +590,6 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_investigate` | runs a read-only research or audit agent at the branch tip, in the background |
 | `obj_spike` | starts a spike: one question answered by experiment in a scratch worktree |
 | `obj_interview` | starts an interview about the spec, or one section of it |
-| `obj_ask` | puts one question to you as a pick of two to four options, or your own words |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
 | `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
@@ -613,9 +612,9 @@ you can always choose another:
 | A small change (`obj_start` with an ad hoc phase) | you want one small piece of work built now, outside the plan |
 | Go (`obj_plan` or `obj_start`) | no decision is open: plan, or build the pending phases you ask for |
 
-What a route finds is written as decisions and design points, never left in chat. `obj_ask`
-needs an interactive session and fails with a clear error without one. Its answer is not
-written to the objective's records: the decision written after it is the record.
+What the discussion asks, it asks in the chat, with the options numbered when there are some, and
+your next message is the answer: a number or your own words. Your answers, like what a route finds,
+are written as decisions and design points, never left in chat.
 
 **Spikes.** A spike answers one question by experiment. A writing agent works in a scratch
 worktree at the objective branch's tip, inside a timebox (20 minutes unless asked otherwise,

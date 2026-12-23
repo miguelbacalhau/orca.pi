@@ -38,13 +38,13 @@ it in its why, no longer binds: the later one does.
 
 ## Ask
 
-One section at a time, its questions together, and the next section only once this
-one's answers are written.
+One section at a time, and the next only once this one's answers are written. Ask in
+prose and end your turn there: the user's next message is the answer.
 
-- A fork the spec has narrowed to two to four concrete options: `obj_ask`, the
-  narrowest option first, each a real shape the point could take.
-- A question whose options are not known yet: prose, grounded in what the spec says
-  and what the code does, two or three a round at most.
+- A fork the spec has narrowed to two to four concrete options: one at a time, the
+  options numbered, the narrowest first, each a real shape the point could take.
+- A question whose options are not known yet: grounded in what the spec says and what
+  the code does, two or three a round at most.
 
 Every question names the gap it found (the two readings, the missing case), never a
 generic "anything to add?". Never ask what the idea, the spec or a decided decision

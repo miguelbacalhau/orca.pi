@@ -429,7 +429,6 @@ describe("Orca commands and conversation tools", () => {
       expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
-        "obj_ask",
         "obj_choose",
         "obj_context",
         "obj_decide",
@@ -896,7 +895,7 @@ describe("Orca commands and conversation tools", () => {
       await h.stop();
     }
   });
-  it("hands the model a spec interview with obj_interview, and asks closed questions with obj_ask", async () => {
+  it("hands the model a spec interview with obj_interview", async () => {
     const h = await harness();
     try {
       await h.begin("--base main Add retry backoff");
@@ -934,32 +933,7 @@ describe("Orca commands and conversation tools", () => {
       expect((told.details as { summary: string }).summary).toBe(
         "Interview · G1",
       );
-      // A closed fork goes to the user as a pick; without a UI it refuses.
-      const select = vi.fn(async () => "1. Capped at 30 s");
-      Object.assign(h.ctx.ui, { select });
-      const asked = {
-        objective: key,
-        question: "Cap the backoff?",
-        options: [{ label: "Capped at 30 s" }, { label: "Uncapped" }],
-      };
-      expect(data(await h.call("obj_ask", asked))).toEqual({
-        status: "chosen",
-        answer: "Capped at 30 s",
-      });
-      expect(select.mock.calls[0]?.slice(0, 2)).toEqual([
-        "Orca asks\nCap the backoff?\n\n1. Capped at 30 s\n2. Uncapped",
-        ["1. Capped at 30 s", "2. Uncapped", "Other…"],
-      ]);
-      await expect(
-        h.call("obj_ask", { ...asked, objective: "20200101-000000-other" }),
-      ).rejects.toThrow();
-      Object.assign(h.ctx, { hasUI: false });
-      await expect(h.call("obj_ask", asked)).rejects.toThrow(
-        "No interactive session to ask in",
-      );
-      expect(select).toHaveBeenCalledOnce();
     } finally {
-      Object.assign(h.ctx, { hasUI: true });
       await h.stop();
     }
   });
@@ -2119,11 +2093,7 @@ describe("Orca objectives", () => {
         new Promise((resolve) =>
           opts?.signal?.addEventListener("abort", () => resolve(undefined)),
         );
-      const [, unanswered] = await Promise.all([
-        h.obj("stop"),
-        h.call("obj_stop", { objective: key }),
-      ]);
-      expect(data(unanswered)).toMatchObject({ status: "not-running" });
+      await h.obj("stop");
       expect(h.ctx.ui.notify).toHaveBeenCalledWith(
         "The build has ended already.",
         "info",

@@ -1,7 +1,5 @@
 import * as fs from "node:fs";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { probeOwnership } from "../../core/execution/api.ts";
-import { input, pick } from "../../core/modal/api.ts";
 import {
   type Decision,
   isVerifyRuling,
@@ -19,11 +17,11 @@ import { type ListRevisions, listRevisions } from "./objective-tools.ts";
 import type { Repository } from "./store.ts";
 
 /**
- * The spec interview, and the closed question it asks with. The interview
- * is a walk of the objective's spec by the conversation itself: this module
- * decides whether one may start (never beside a phase being built), and
- * hands over its instructions with the spec as it stands. Every answer is
- * written through the discussion's own tools, so nothing here writes.
+ * The spec interview: a walk of the objective's spec by the conversation
+ * itself. This module decides whether one may start (never beside a phase
+ * being built), and hands over its instructions with the spec as it stands.
+ * Every answer is written through the discussion's own tools, so nothing
+ * here writes.
  */
 
 /** The parts of the spec an interview can be narrowed to. */
@@ -160,93 +158,4 @@ export function interviewBrief(
 /** The interview as one message: its instructions over the brief. */
 export function interviewMessage(brief: InterviewBrief): string {
   return `${interviewInstructions()}\n\n## Interview data\n\n${JSON.stringify(brief, null, 2)}`;
-}
-
-/** A label as a one-row choice shows it. */
-const cut = (label: string): string =>
-  label.length > 40 ? `${label.slice(0, 39)}…` : label;
-/** The pick's one-row title; the question itself is its message. */
-export const FORK_TITLE = "Orca asks";
-/** The choice that lets the user answer in their own words. */
-export const OTHER = "Other…";
-
-export interface ForkOption {
-  label: string;
-  description?: string;
-}
-export interface ForkRequest {
-  question: string;
-  /** The key of the objective it is about. */
-  objective?: string;
-  /** Two to four concrete options, the narrowest first. */
-  options: ForkOption[];
-}
-/** What the user answered: an option, their own words, or nothing. */
-export type ForkAnswer =
-  | { status: "chosen"; answer: string }
-  | { status: "other"; answer: string }
-  | { status: "dismissed"; message: string };
-
-/**
- * Asks the user a closed question in the input: the options, then one to
- * answer in their own words. Refuses without an interactive session rather
- * than wait for an answer nobody can give; a dismissed question is an
- * answer too, and says so.
- */
-export async function askFork(
-  ctx: ExtensionContext,
-  request: ForkRequest,
-  signal?: AbortSignal,
-): Promise<ForkAnswer> {
-  if (!ctx.hasUI)
-    throw new Error(
-      "No interactive session to ask in: ask the question in prose instead",
-    );
-  const labels = request.options.map((option) => option.label.trim());
-  if (labels.length < 2 || labels.length > 4)
-    throw new Error("A closed question takes two to four options");
-  if (labels.some((label) => !label) || new Set(labels).size !== labels.length)
-    throw new Error("Each option needs its own label");
-  if (labels.includes(OTHER))
-    throw new Error(`"${OTHER}" is offered already; name the options only`);
-  signal?.throwIfAborted();
-  const dismissed: ForkAnswer = {
-    status: "dismissed",
-    message:
-      "The user dismissed the question without answering. Do not ask it again as a pick: go on in prose, or leave it as an open decision.",
-  };
-  // The question and every option in full go under the title, where the
-  // input wraps them: a title and a choice are one row each, and cut what
-  // does not fit. The choices are numbered, so two options that begin alike
-  // still read apart.
-  const numbered = request.options.map((option, index) => ({
-    answer: labels[index] as string,
-    choice: `${index + 1}. ${cut(labels[index] as string)}`,
-    line: `${index + 1}. ${labels[index]}${option.description?.trim() ? ` — ${option.description.trim()}` : ""}`,
-  }));
-  const { objective } = request;
-  const picked = await pick(ctx, {
-    kind: "ask",
-    objective,
-    title: FORK_TITLE,
-    message: [request.question, "", ...numbered.map((o) => o.line)].join("\n"),
-    choices: [
-      ...numbered.map((o) => ({ label: o.choice })),
-      { label: OTHER, description: "answer in your own words" },
-    ],
-    ...(signal ? { signal } : {}),
-  });
-  const choice =
-    numbered.find((o) => o.choice === picked)?.answer ??
-    (picked === OTHER ? OTHER : undefined);
-  // A pick or an input a cancelled call closed resolves like one the user
-  // dismissed: the call was cancelled, the user answered nothing.
-  signal?.throwIfAborted();
-  if (choice === undefined) return dismissed;
-  if (choice !== OTHER) return { status: "chosen", answer: choice };
-  const words = (
-    await input(ctx, request.question, "your answer", { signal, objective })
-  )?.trim();
-  signal?.throwIfAborted();
-  return words ? { status: "other", answer: words } : dismissed;
 }
