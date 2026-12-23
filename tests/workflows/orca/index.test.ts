@@ -156,6 +156,18 @@ async function harness(agent: StageScript | StageRunner = research) {
     selectObjective(f.repo, key);
     await obj("open", key);
   };
+  /** `obj_plan`, and the message that says what came of it. */
+  const plan = async (key: string) => {
+    const before = sendMessage.mock.calls.length;
+    const started = data(await call("obj_plan", { objective: key }));
+    expect(started).toMatchObject({ objective: key, status: "started" });
+    await vi.waitFor(() =>
+      expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
+    );
+    const [message, delivery] = sendMessage.mock.calls.at(-1) ?? [];
+    expect(message.details.request).toMatch(/^The planning is over\. /);
+    return { message, delivery };
+  };
   const start = (reason = "startup") =>
     hooks.get("session_start")?.(
       { type: "session_start", reason } as never,
@@ -174,6 +186,7 @@ async function harness(agent: StageScript | StageRunner = research) {
     hooks,
     exec,
     call,
+    plan,
     command,
     orca,
     obj,
@@ -1474,16 +1487,17 @@ describe("Orca objectives", () => {
       h.ctx.ui.select = answer((_title, labels) =>
         labels.find((l) => l === "Save plan"),
       );
-      const planned = data(await h.call("obj_plan", { objective: key }));
-      expect(planned).toMatchObject({
-        objective: key,
-        status: "installed",
-        proposal: 1,
-        revision: { status: "none" },
-        state: "ready",
+      const planned = await h.plan(key);
+      // The model asked for it, so it speaks of it without being prompted.
+      expect(planned.delivery.triggerTurn).toBe(true);
+      expect(planned.message.details).toMatchObject({
+        summary: "Plan 1 installed · 2 phases",
+        request: expect.stringContaining("They approved the plan"),
       });
-      expect(planned.plan).toBeUndefined();
-      expect(planned.digest).toContain("Phases: 0/2 done");
+      expect(contextJson(planned.message).objective).toMatchObject({
+        state: "ready",
+        digest: expect.stringContaining("Phases: 0/2 done"),
+      });
       // An installed plan says so in the chat, with its phases.
       expect(h.appendEntry).toHaveBeenCalledWith("obj:notice", {
         level: "success",
@@ -1499,6 +1513,103 @@ describe("Orca objectives", () => {
       await expect(
         h.call("obj_plan", { objective: "20261106-120000-other" }),
       ).rejects.toThrow("not the one loaded");
+    } finally {
+      await h.stop();
+    }
+  });
+  it("plans beside the conversation: it can be stopped, and a plan the discussion outran is not put to the user", async () => {
+    let draftIt = () => {};
+    let planned = 0;
+    const h = await harness((async (request: { stage: string }) => {
+      if (request.stage === "plan-review") return { findings: [] };
+      if (request.stage !== "planner") return discussion(request as never);
+      planned += 1;
+      await new Promise<void>((resolve) => {
+        draftIt = resolve;
+      });
+      return draft();
+    }) as never);
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(false);
+    const select = vi.fn(decline);
+    h.ctx.ui.select = select;
+    try {
+      await h.begin("Two files");
+      const key = loadedObjective(h.repo) as string;
+      const write = (outcome: string) =>
+        h.call("obj_update", { objective: key, write: { outcome } });
+      const planning = async () => {
+        const n = planned;
+        const started = await h.call("obj_plan", { objective: key });
+        expect(data(started).status).toBe("started");
+        await vi.waitFor(() => expect(planned).toBe(n + 1));
+      };
+      const told = (request: RegExp) =>
+        vi.waitFor(() => {
+          const [message, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
+          expect(message.details.request).toMatch(request);
+          return delivery.triggerTurn;
+        });
+      await h.call("obj_update", {
+        objective: key,
+        write: {
+          outcome: "Two files",
+          requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
+          constraints: [{ text: "Write nothing else" }],
+        },
+      });
+      await h.call("obj_decide", {
+        objective: key,
+        question: "Which line ending?",
+        state: "decided",
+        decision: "LF",
+      });
+
+      // The call is over while the planner works, and the tools still answer.
+      await planning();
+      expect(h.ctx.ui.setStatus).toHaveBeenLastCalledWith(
+        "orca",
+        expect.stringContaining("orca planning"),
+      );
+      await write("Two other files");
+      await expect(h.call("obj_plan", { objective: key })).rejects.toThrow(
+        "already running",
+      );
+      await h.obj("start");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringContaining("is being planned"),
+        "error",
+      );
+      draftIt();
+      expect(await told(/changed while plan 1 was made/)).toBe(true);
+      expect(select).not.toHaveBeenCalled();
+      expect(loadPlan(h.repo, key)).toBeUndefined();
+      expect(h.ctx.ui.setStatus).toHaveBeenLastCalledWith("orca", undefined);
+
+      // Only the user stops it: by the tool in a turn of theirs, or the command.
+      await planning();
+      const stop = () => h.call("obj_stop", { objective: key });
+      await expect(stop()).rejects.toThrow("only the user stops the planning");
+      behind.mockReturnValue(true);
+      await expect(h.call("obj_start", { objective: key })).rejects.toThrow(
+        "is being planned",
+      );
+      expect(data(await stop()).status).toBe("stopped");
+      draftIt();
+      expect(await told(/The planning was stopped/)).toBe(false);
+      await planning();
+      await h.obj("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Stopping the planning…",
+        "info",
+      );
+      h.sendMessage.mockClear();
+      draftIt();
+      await told(/The planning was stopped/);
+      // Nothing of a stopped pass is left to inspect.
+      expect(
+        fs.readdirSync(h.repo.root).filter((n) => n.includes("plan-snapshot")),
+      ).toEqual([]);
+      expect(select).not.toHaveBeenCalled();
     } finally {
       await h.stop();
     }
@@ -1604,7 +1715,7 @@ describe("Orca objectives", () => {
         ),
       ).toBe(0);
       choose("Later");
-      const pass = () => h.call("obj_plan", { objective: key });
+      const pass = () => h.plan(key);
       expect(await meanwhile(pass)).toBe(1);
       const waiting = objectiveStore.pendingProposal(h.repo, key);
       expect(await meanwhile(pass)).toBe(0);
@@ -1750,7 +1861,7 @@ describe("Orca objectives", () => {
       h.ctx.ui.select = answer((_title, labels) =>
         labels.find((l) => l === "Save plan"),
       );
-      await h.call("obj_plan", { objective: key });
+      await h.plan(key);
       await expect(h.call("obj_start", { objective: key })).rejects.toThrow(
         "/orca doctor",
       );

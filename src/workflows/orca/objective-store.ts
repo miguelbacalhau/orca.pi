@@ -107,6 +107,10 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
 export function executorLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "executor");
 }
+/** The lock a planning pass holds over an objective, from its start to the user's answer. */
+export function planningLock(repo: Repository, key: string): string {
+  return path.join(objectiveDir(repo, key), "planning-owner");
+}
 /**
  * The saved conversation of the objective's own session: a Pi session file,
  * which Pi alone writes. Its place says whose it is, so nothing records that,

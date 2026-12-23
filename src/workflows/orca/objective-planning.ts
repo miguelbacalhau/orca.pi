@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { type Static, Type } from "typebox";
 import {
   acquireOwnership,
@@ -35,7 +34,7 @@ import {
   loadProposal,
   loadRecords,
   type ObjectiveRecords,
-  objectiveDir,
+  planningLock,
   readableRecords,
   saveProposal,
   saveReview,
@@ -165,6 +164,8 @@ async function worktreeDirty(exec: Exec, worktree: string): Promise<boolean> {
 }
 
 export interface PlanningGate extends SnapshotAgent {
+  /** Hears that nothing refuses the pass: from here on it plans. */
+  begun?(): void;
   /** Puts the proposal to the user; true installs it. */
   approve(
     title: string,
@@ -188,13 +189,15 @@ export type PlanningOutcome =
       plan?: InstalledPlan;
       approval?: string;
     }
+  /** What it was made for changed meanwhile: kept, and never put to the user. */
+  | { status: "outdated"; proposal: number }
   /** No plan validated after one round of refusals; nothing was saved. */
   | { status: "invalid"; refusals: PlanRefusal[] };
 
 const PLAN =
   "Write the whole next plan for this objective as the requested JSON, following your instructions. `installed` is the plan installed now (null for the first plan); `nextPhase` is the id the first new phase takes.";
 const DECLINED =
-  "`declined` is the last proposal, which the user declined; what they want changed is in the objective and decisions as they stand now. Reuse what still holds.";
+  "`declined` is the last proposal, which the user declined or which the objective changed under; what they want changed is in the objective and decisions as they stand now. Reuse what still holds.";
 const REFUSED =
   "Validation refused `previousPlan` for the reasons in `refusals`. Fix every one and write the whole plan again. This is the last attempt.";
 const REVISE =
@@ -228,9 +231,7 @@ export async function planObjective(
   ready();
   let owner: ReturnType<typeof acquireOwnership>;
   try {
-    owner = acquireOwnership(
-      path.join(objectiveDir(repo, key), "planning-owner"),
-    );
+    owner = acquireOwnership(planningLock(repo, key));
   } catch (error) {
     if (error instanceof OwnershipUnavailable)
       throw new Error("A planning pass for this objective is already running");
@@ -267,6 +268,25 @@ export async function planObjective(
       previous,
       checks: frozenChecks,
     });
+    /** Whether the objective is another than the one `number` was made for. */
+    const changed = (tip: string, number: number) => {
+      const current = loadRecords(repo, key);
+      return (
+        identity !==
+          digest({
+            commit: tip,
+            objective: current.objective,
+            decisions: current.decisions,
+            previous: current.plan,
+            checks: readChecks(repo.root),
+          }) || current.proposal !== number
+      );
+    };
+    const tipNow = () =>
+      integrationGit(exec, repo.commonDir).resolve(
+        `refs/heads/${objective.branch}`,
+      );
+    gate.begun?.();
     const history = journalEvents(repo, key);
     const cached = history.findLast(
       (e) => e.type === "proposal-reviewed" || e.type === "proposal-feedback",
@@ -316,6 +336,12 @@ export async function planObjective(
         revision,
       });
     gate.signal?.throwIfAborted();
+    // The discussion goes on while it plans: nobody is asked to approve a
+    // plan that could not be installed.
+    if (changed(await tipNow(), proposal.number)) {
+      ended("outdated");
+      return { status: "outdated", proposal: proposal.number };
+    }
     const approved = await gate.approve(
       `Plan for ${objective.title}`,
       approvalDocument(
@@ -340,9 +366,7 @@ export async function planObjective(
         revision,
       };
     }
-    const tip = await integrationGit(exec, repo.commonDir).resolve(
-      `refs/heads/${objective.branch}`,
-    );
+    const tip = await tipNow();
     // Under the records lock from this read to the installation: the plan
     // is installed, and its design digests taken, from the objective and
     // decisions that were approved, or not at all.
@@ -357,18 +381,7 @@ export async function planObjective(
             "A build started during approval. Plan again once it has stopped.",
           ),
         );
-      const current = loadRecords(repo, key);
-      if (
-        identity !==
-          digest({
-            commit: tip,
-            objective: current.objective,
-            decisions: current.decisions,
-            previous: current.plan,
-            checks: readChecks(repo.root),
-          }) ||
-        current.proposal !== proposal.number
-      )
+      if (changed(tip, proposal.number))
         throw new Error(
           "The tip or objective changed during approval. /obj start shows a plan for it as it is now.",
         );
@@ -581,6 +594,8 @@ export function planningSummary(outcome: PlanningOutcome): string {
       return `Plan ${outcome.proposal} installed · ${outcome.plan?.phases.length ?? 0} phases`;
     case "declined":
       return `Plan ${outcome.proposal} declined · kept as a proposal; the objective is planning`;
+    case "outdated":
+      return `Plan ${outcome.proposal} is out of date · the objective changed while it was planned`;
     default:
       return `No plan: validation refused it twice\n${describeRefusals(outcome.refusals)}`;
   }

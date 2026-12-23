@@ -143,12 +143,23 @@ import {
   selectObjective,
 } from "./selection.ts";
 import { stageRunner } from "./stage-runner.ts";
-import { indicatorColor } from "./status.ts";
+import { indicatorColor, PLANNING_INDICATOR } from "./status.ts";
 import { NotBareLayout, type Repository, repository } from "./store.ts";
 
 /** What the model is told when it starts a build nobody asked for. */
 const NOT_ASKED =
   "Not started: a build starts only when the user asks for it, and this turn did not come from them. Do not try again now. Say in a line or two what you would build, and wait: once they tell you to, call obj_start without asking again.";
+
+/** What refuses a build while the objective is planned. */
+const PLANNING =
+  "Not started: the objective is being planned. Its plan is put to the user when it is ready, and the build follows their approval; obj_stop, or /obj stop, stops the planning";
+
+/** A planning pass this session runs. */
+interface PlanningPass {
+  /** Whether the user had it stopped. */
+  stopped: boolean;
+  stop(): void;
+}
 
 /** The session's own model, `provider/id`, as a spawn from it inherits it. */
 const sessionModel = (ctx: ExtensionContext) =>
@@ -522,20 +533,61 @@ export default function orcaExtension(
       signal,
     };
   };
+  /** The planning passes this session runs, by objective key. */
+  const passes = new Map<string, PlanningPass>();
   /**
    * The planning gate for objective `key`, approved in this session's UI;
-   * an installed plan earns its chat line, whichever entry ran the gate.
+   * an installed plan earns its chat line, whichever entry ran the gate. It is
+   * bound to no turn: the conversation goes on beside it, and only `stop` of
+   * its pass, or the session's end, ends it early. `begun` hears that nothing
+   * refused it.
    */
   const plan = async (
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
-    signal?: AbortSignal,
-    call?: string,
-  ) => {
+    begun?: () => void,
+  ): Promise<PlanningOutcome | { status: "stopped" }> => {
+    if (passes.has(key))
+      throw new Error("A planning pass for this objective is already running");
+    const release = owner.hold(repo, key, "its planning");
+    const controller = new AbortController();
+    const pass: PlanningPass = {
+      stopped: false,
+      stop: () => {
+        pass.stopped = true;
+        controller.abort(new Error("Planning was stopped"));
+      },
+    };
+    passes.set(key, pass);
+    try {
+      return await runGate(ctx, repo, key, controller.signal, begun);
+    } catch (error) {
+      if (pass.stopped && !(error instanceof NotBuilt))
+        return { status: "stopped" };
+      throw error;
+    } finally {
+      passes.delete(key);
+      release();
+    }
+  };
+  const runGate = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    signal: AbortSignal,
+    begun?: () => void,
+  ): Promise<PlanningOutcome> => {
+    let planned = false;
     const outcome = await planObjective(
       {
-        ...snapshotAgent(ctx, repo, signal, call),
+        ...snapshotAgent(ctx, repo, signal),
+        discard: true,
+        begun: () => {
+          planned = true;
+          ctx.ui.setStatus("orca", PLANNING_INDICATOR);
+          begun?.();
+        },
         approve: async (title, document) => {
           const choice = await decideDocument(
             pi,
@@ -580,7 +632,10 @@ export default function orcaExtension(
         },
       },
       key,
-    );
+    ).finally(() => {
+      // A build that follows says its own, as one that refused this does.
+      if (planned && !ended) ctx.ui.setStatus("orca", undefined);
+    });
     if (outcome.status === "installed")
       try {
         objNotice(
@@ -597,7 +652,7 @@ export default function orcaExtension(
       }
     if (outcome.status === "installed" && outcome.approval) {
       try {
-        signal?.throwIfAborted();
+        signal.throwIfAborted();
         requireObjective(repo, key);
         await loops.start(ctx, repo, key, { approval: outcome.approval });
       } catch (error) {
@@ -606,35 +661,93 @@ export default function orcaExtension(
     }
     return outcome;
   };
+  /** What came of a planning pass, as the model is told. */
+  const planningTold = (
+    outcome: Awaited<ReturnType<typeof plan>>,
+    summary: string,
+  ): string => {
+    switch (outcome.status) {
+      case "installed":
+        return `They approved the plan: it is installed${outcome.approval ? ", and its build was started" : ""}. Summarize it in a line or two.`;
+      case "declined":
+        return "They did not approve the proposed plan. Ask what to change, record it, and plan again when they say go.";
+      case "outdated":
+        return `The objective, its decisions, its branch or the repository's checks changed while plan ${outcome.proposal} was made, so it was not put to the user. It is kept as a proposal. Say in a line what changed, and ask whether to plan again.`;
+      case "stopped":
+        return "The planning was stopped, and nothing was installed. Plan again when they say go.";
+      default:
+        return `No plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`;
+    }
+  };
   /**
-   * The gate as no turn asked for it: the user is told what came of it, and
-   * the conversation with the next message, after `why`.
+   * The gate, and then the conversation told what came of it, after `why`:
+   * with the next message, or in a turn of its own when the model asked for
+   * the plan (`asked`) and would otherwise never speak of it. The user is told
+   * by a line where no turn tells them.
    */
   const planAndTell = async (
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
     why: string,
+    { asked = false, begun }: { asked?: boolean; begun?: () => void } = {},
   ) => {
     requireUI(ctx);
-    const outcome = await plan(ctx, repo, key);
-    const summary = planningSummary(outcome);
-    // An installed plan has its chat line already.
-    if (outcome.status !== "installed") ctx.ui.notify(summary, "warning");
+    const outcome = await plan(ctx, repo, key, begun);
+    if (ended) return outcome;
+    const summary =
+      outcome.status === "stopped"
+        ? "Planning stopped"
+        : planningSummary(outcome);
+    // An installed plan has its chat line already, and who stopped it knows.
+    if (!asked && !["installed", "stopped"].includes(outcome.status))
+      ctx.ui.notify(summary, "warning");
     await loadContext(
       ctx,
       repo,
-      `${why} ${
-        outcome.status === "installed"
-          ? `They approved the plan: it is installed${outcome.approval ? ", and its build was started" : ""}. Summarize it in a line or two.`
-          : outcome.status === "declined"
-            ? "They did not approve the proposed plan. Ask what to change, record it, and plan again when they say go."
-            : `No plan validated:\n${summary}\nExplain what blocked it in plain terms; plan again when they say go.`
-      }`,
-      false,
+      `${why} ${planningTold(outcome, summary)}`,
+      asked && outcome.status !== "stopped",
       summary.split("\n")[0],
     );
     return outcome;
+  };
+  /**
+   * Starts the gate for the model and returns once it plans, or throws why it
+   * cannot. What comes of it reaches the conversation when it is over.
+   */
+  const planBeside = async (
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+  ): Promise<void> => {
+    const begun = Promise.withResolvers<void>();
+    let plans = false;
+    const pass = planAndTell(ctx, repo, key, "The planning is over.", {
+      asked: true,
+      begun: () => {
+        plans = true;
+        begun.resolve();
+      },
+    });
+    pass.catch(async (error) => {
+      if (!plans || ended) return;
+      const why =
+        error instanceof NotBuilt
+          ? errorMessage(error)
+          : `Orca could not plan, and installed nothing: ${errorMessage(error)}`;
+      try {
+        await loadContext(
+          ctx,
+          repo,
+          `The planning is over. ${why}. Tell the user in plain terms.`,
+          true,
+          why.split("\n")[0],
+        );
+      } catch {
+        tell(ctx, why, "error");
+      }
+    });
+    await Promise.race([begun.promise, pass]);
   };
   /**
    * Goes on with objective `key` by where it stands, for `/obj start` and for
@@ -658,6 +771,7 @@ export default function orcaExtension(
     requireUI(ctx);
     same();
     let because: string | undefined;
+    if (passes.has(key)) throw new Error(PLANNING);
     if (until !== undefined || !planFirst(loadRecords(repo, key)))
       try {
         return await loops.start(ctx, repo, key, {
@@ -676,7 +790,7 @@ export default function orcaExtension(
     await asObjContext(ctx).waitForIdle();
     assertLive();
     same();
-    let outcome: PlanningOutcome;
+    let outcome: Awaited<ReturnType<typeof plan>>;
     try {
       outcome = await planAndTell(ctx, repo, key, why);
     } catch (error) {
@@ -774,6 +888,7 @@ export default function orcaExtension(
     loadContext,
     provision,
     goOn,
+    planning: (key) => passes.get(key),
     loops,
     spikes,
     hosted: () => hostedObjective(pi),
@@ -1082,24 +1197,26 @@ export default function orcaExtension(
       name: "obj_plan",
       executionMode: "sequential",
       description:
-        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Call it when the user says go and no decision is open, or asks for the installed plan to be changed. Pass `objective`, the loaded objective's key.",
+        "Run the loaded objective's planning gate: the planner writes phases with dependencies, files and acceptance in a read-only snapshot of the objective branch, validation refusals go back to it once, the plan review gets one final revision for critical or high findings, and the user approves or declines the plan in a dialog. Only an approved plan is installed. Returns at launch; a message says what came of it when it ends. The conversation goes on meanwhile, but a change to the objective or its decisions puts the plan out of date. Call it when the user says go and no decision is open, or asks for the installed plan to be changed. Pass `objective`, the loaded objective's key.",
       parameters: Type.Object(
         { objective: objectiveKeySchema },
         { additionalProperties: false },
       ),
-      execute: async (id, params, signal, _update, ctx, repo) => {
+      execute: async (id, params, _signal, _update, ctx, repo) => {
         requireUI(ctx);
         const key = requireObjective(repo, params.objective);
-        const outcome = await plan(ctx, repo, key, signal, id);
-        const { state, digest } = await objectiveDigest(pi, repo, key);
-        // The digest lists the installed phases; the plan itself stays on disk.
-        const { plan: _installed, ...told } =
-          outcome.status === "invalid"
-            ? { ...outcome, plan: undefined }
-            : outcome;
+        // The row names the planner's model, not the session's.
+        const model =
+          resolveModels(ctx, repo).models.spec.model ?? sessionModel(ctx);
+        await planBeside(ctx, repo, key);
+        if (model !== undefined) workers.get(id)?.(canonicalModel(model));
         return toolResult(
-          { objective: key, ...told, state, digest },
-          planningSummary(outcome).split("\n")[0],
+          {
+            objective: key,
+            status: "started",
+            next: "The user decides on the plan in a dialog when it is ready, and a message says what came of it. Say in a line that it plans, and wait: do not call this again",
+          },
+          "Planning started",
         );
       },
     }),
@@ -1135,6 +1252,7 @@ export default function orcaExtension(
         if (!userBehind()) throw new Error(NOT_ASKED);
         requireUI(ctx);
         const key = requireObjective(repo, params.objective);
+        if (passes.has(key)) throw new Error(PLANNING);
         const loop = await loops.start(ctx, repo, key, {
           resume: !params.phase,
           ...(params.until ? { until: params.until } : {}),
@@ -1191,7 +1309,7 @@ export default function orcaExtension(
       name: "obj_stop",
       executionMode: "sequential",
       description:
-        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked.",
+        "Stop the running build of the loaded objective after the current phase, after a named phase, or now, which only the user may ask for. Without mode they are asked. While the objective is planned it stops the planning, at once and only when the user asks for it.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
@@ -1214,6 +1332,22 @@ export default function orcaExtension(
           throw new Error(
             "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
           );
+        const pass = passes.get(key);
+        if (!loop && pass) {
+          if (!userBehind())
+            throw new Error(
+              "Not stopped: only the user stops the planning, and this turn did not come from them. Say in a line why it should stop, and wait.",
+            );
+          pass.stop();
+          return toolResult(
+            {
+              objective: key,
+              status: "stopped",
+              what: "the planning; nothing was installed",
+            },
+            "Planning stopped",
+          );
+        }
         if (!loop) {
           const plan = loadPlan(repo, key);
           const message = notRunning(plan);

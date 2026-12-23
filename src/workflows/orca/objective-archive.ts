@@ -18,8 +18,8 @@ import {
   loadObjective,
   loadPlan,
   namesObjective,
-  objectiveDir,
   objectiveKeys,
+  planningLock,
   readableRecords,
   unreadableObjective,
   withRecords,
@@ -120,8 +120,10 @@ export async function inspectArchive(
         `A build holds ${objective.title}; stop it first (/obj stop)`,
       ),
     );
-  if (lockPresent(path.join(objectiveDir(repo, key), "planning-owner")))
-    throw new Error(`A planning pass for ${objective.title} is running`);
+  if (lockPresent(planningLock(repo, key)))
+    throw new Error(
+      `${objective.title} is being planned; stop that first (/obj stop)`,
+    );
   const phases = loadPlan(repo, key)?.phases ?? [];
   const worktree = fs.existsSync(objective.worktree);
   if (worktree && contains(objective.worktree, cwd))

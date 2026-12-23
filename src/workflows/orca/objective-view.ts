@@ -41,6 +41,7 @@ import {
   type ObjectiveRecords,
   objectiveDir,
   objectiveKeys,
+  planningLock,
   slugOf,
   unreadableObjective,
 } from "./objective-store.ts";
@@ -58,7 +59,7 @@ import {
   standingOf,
   statusRow,
 } from "./status.ts";
-import { digest, events, type Repository } from "./store.ts";
+import { digest, events, lockPresent, type Repository } from "./store.ts";
 
 /**
  * An objective as the `o` view and `/obj status` show it while it lives:
@@ -307,6 +308,7 @@ export function objectiveStanding(
       session,
       question: openQuestion(session),
       build: buildOf(repo, key),
+      planning: lockPresent(planningLock(repo, key)),
     });
   const here = loadedObjective(repo) === key;
   const owner = otherOwner(repo, key);
@@ -315,6 +317,8 @@ export function objectiveStanding(
   return standingOf({
     session,
     build: running ? buildOf(repo, key) : undefined,
+    planning:
+      (here || owner !== undefined) && lockPresent(planningLock(repo, key)),
     here: here && owner === undefined,
     owner,
   });

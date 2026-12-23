@@ -141,6 +141,8 @@ export interface OrcaCommandDeps {
     asked: { seen: string; until?: string; why: string },
     planning: (because?: string) => void,
   ): Promise<ActiveLoop | undefined>;
+  /** The planning pass this session runs for objective `key`. */
+  planning(key: string): { stop(): void } | undefined;
   /** The loops this session runs, by objective key. */
   loops: Pick<LoopExecutor, "start" | "active">;
   /** The spikes this session runs: an archive stops the objective's first. */
@@ -228,6 +230,7 @@ export function createObjCommand(
     loadContext,
     provision,
     goOn,
+    planning,
     loops,
     spikes,
     hosted,
@@ -923,7 +926,7 @@ export function createObjCommand(
       stop: noArgs({
         usage: "",
         description:
-          "stop the running build, now or after its current phase; the objective stays, and /obj start goes on with it",
+          "stop the planning, or the running build, now or after its current phase; the objective stays, and /obj start goes on with it",
         run: async (_rest, ctx) => {
           const repo = await getRepo(ctx);
           const key = loadedObjective(repo);
@@ -932,6 +935,12 @@ export function createObjCommand(
             return;
           }
           const loop = loops.active.get(key);
+          const pass = planning(key);
+          if (!loop && pass) {
+            pass.stop();
+            ctx.ui.notify("Stopping the planning…", "info");
+            return;
+          }
           if (!loop) {
             const plan = loadPlan(repo, key);
             // A loop belongs to its owner, who alone can stop it.

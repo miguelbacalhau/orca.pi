@@ -809,6 +809,7 @@ export const journalPayloads = {
         Type.Literal("installed"),
         Type.Literal("declined"),
         Type.Literal("invalid"),
+        Type.Literal("outdated"),
       ]),
     },
     { additionalProperties: false },

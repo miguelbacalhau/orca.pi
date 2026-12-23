@@ -39,6 +39,7 @@ import {
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { objectiveStanding } from "../../../src/workflows/orca/objective-view.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
 import { ENTRY, type HostFixture, hostFixture, PI } from "./host-fixture.ts";
@@ -587,7 +588,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     expect(description).toMatch(/only to plan.*hub_send/);
     // Once is enough, and no message of the hub's approves it.
     expect(await one("hub_start", { objective: key })).toContain(
-      "already running",
+      "is being planned",
     );
     session(key).answer(first, "Approve and build");
     await vi.waitFor(
@@ -635,18 +636,26 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await running.ready;
     await running.fromUser(JSON.stringify([["obj_plan", { objective: key }]]));
     await vi.waitFor(() => expect(running.questions).toHaveLength(1), wait);
-    // It says so at once, and waits for the turn that plans already.
-    expect(await data("hub_start", { objective: key })).toMatchObject({
-      status: "planning, nothing is built yet",
-    });
-    running.answer(running.questions[0].request, "Save plan");
+    // The session takes prompts meanwhile, and no other start.
     await vi.waitFor(() => expect(running.busy).toBe(false), wait);
+    expect(objectiveStanding(f.repo, key).word).toBe("needs you");
+    await running.fromUser("Say something");
+    await vi.waitFor(() => expect(running.busy).toBe(false), wait);
+    expect(running.questions).toHaveLength(1);
+    expect(await one("hub_start", { objective: key })).toContain(
+      "is being planned",
+    );
+    running.answer(running.questions[0].request, "Save plan");
     await vi.waitFor(
-      () => expect(lines()).toContain("The plan changed meanwhile"),
+      () => expect(loadPlan(f.repo, key)?.proposal).toBe(2),
+      wait,
+    );
+    await vi.waitFor(
+      () =>
+        expect(objectiveStanding(f.repo, key).word).toBe("waits for a prompt"),
       wait,
     );
     expect(running.questions).toEqual([]);
-    expect(loadPlan(f.repo, key)?.proposal).toBe(2);
     expect(f.journal(key)).not.toContain("executor-started");
 
     // Its plan no longer fits the repository's checks: planned again, in vain.

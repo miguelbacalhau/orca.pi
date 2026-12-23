@@ -115,6 +115,7 @@ describe("what an objective does", () => {
       1,
       "building P3/6, waits for the checks of Two files",
     ],
+    [{ session: { ...up, busy: true }, planning: true }, 1, "planning"],
     [{ session: { ...up, busy: true } }, 1, "working"],
     [
       { session: { ...up, busy: true, command: "/obj start" } },

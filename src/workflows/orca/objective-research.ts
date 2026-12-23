@@ -51,6 +51,8 @@ export const researchOutputSchema = Type.Object({
 });
 
 export interface SnapshotAgent {
+  /** Whether a stop by `signal` leaves nothing to inspect, whatever ran in the snapshot. */
+  discard?: boolean;
   exec: Exec;
   ctx: ExtensionContext;
   repo: Repository;
@@ -93,7 +95,8 @@ export interface Snapshot {
  * Runs `body` against a fresh detached worktree at `commit`, provisioned
  * without secrets, and removes the worktree once `body` returned. When
  * `body` throws, the worktree is kept for inspection and the error names it,
- * unless it was stopped before an agent or a check ran in it.
+ * unless it was stopped before an agent or a check ran in it, or by one who
+ * wants none of it (`discard`).
  */
 export async function withSnapshot<R>(
   run: SnapshotAgent,
@@ -111,6 +114,9 @@ export async function withSnapshot<R>(
   const keep = () => {
     used = true;
   };
+  const unwanted = () =>
+    scope.signal.aborted &&
+    (!used || (run.discard === true && signal?.aborted === true));
   // One resolution serves every agent of the operation.
   const rows = run.rows ?? resolveModels(ctx, repo).models;
   try {
@@ -174,7 +180,7 @@ export async function withSnapshot<R>(
     try {
       output = await body({ cwd, provisioning, keep, ask });
     } catch (error) {
-      if (scope.signal.aborted && !used) throw error;
+      if (unwanted()) throw error;
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; the snapshot is kept at ${cwd}`,
       );
@@ -185,7 +191,7 @@ export async function withSnapshot<R>(
   } finally {
     scope.close();
     await scope.drain();
-    if (scope.signal.aborted && !used) {
+    if (unwanted()) {
       // The stop ended the scope: git needs one of its own.
       const removal = new ExecutionScope();
       const exec = { exec: scopedExec(removal) };

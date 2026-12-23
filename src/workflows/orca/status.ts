@@ -168,6 +168,9 @@ export function executorIndicator(
   return `${statusRow("running", frame).symbol} orca ${buildLabel(indicator)}`;
 }
 
+/** The footer's indicator while an objective is planned in this session. */
+export const PLANNING_INDICATOR = `${statusRow("running").symbol} orca planning`;
+
 /** What is known of an objective beside its records, for `standingOf`. */
 export interface StandingFacts {
   /** The session this Pi hosts for it, the last one launched. */
@@ -184,6 +187,8 @@ export interface StandingFacts {
   /** The title of the first question of that session the user can answer. */
   question?: string;
   build?: Build;
+  /** A planning pass runs. */
+  planning?: boolean;
   /** This very conversation is the objective's. */
   here?: boolean;
   /** Which other Pi owns it. */
@@ -208,7 +213,7 @@ export interface Standing {
  * conversation takes prompts meanwhile.
  */
 export function standingOf(facts: StandingFacts): Standing {
-  const { session, question, build, here, owner } = facts;
+  const { session, question, build, planning, here, owner } = facts;
   const { symbol, word, color } = statusRow("needs-input");
   if (question !== undefined)
     return { rank: 0, symbol, word, color, detail: question };
@@ -230,6 +235,11 @@ export function standingOf(facts: StandingFacts): Standing {
     return {
       ...{ rank: 1, symbol: "●", color: "accent" },
       word: `building ${buildLabel(build)}`,
+      ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
+    };
+  if (planning)
+    return {
+      ...{ rank: 1, symbol: "●", word: "planning", color: "accent" },
       ...(owner === undefined ? {} : { detail: `in another Pi, ${owner}` }),
     };
   if (owner !== undefined)

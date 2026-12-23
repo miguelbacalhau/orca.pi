@@ -412,7 +412,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
-- `/obj stop` stops the running build: at once, or after its current phase. The objective stays, and
+- `/obj stop` stops the planning at once, or the running build: at once, or after its current phase. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its
   scratch worktree is removed, and the conversation is told its question is still open. Only
@@ -581,10 +581,10 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_ask` | puts one question to you as a pick of two to four options, or your own words |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
-| `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval |
+| `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
 | `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
 | `obj_start` | starts or resumes the build of the installed plan |
-| `obj_stop` | stops the running build (`/obj stop`) |
+| `obj_stop` | stops the planning or the running build (`/obj stop`) |
 
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
