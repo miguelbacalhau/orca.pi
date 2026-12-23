@@ -1695,6 +1695,9 @@ describe("Orca objectives", () => {
       // Only the user stops it: by the tool in a turn of theirs, or the command.
       await planning();
       const stop = () => h.call("obj_stop", { objective: key });
+      await expect(
+        h.call("obj_stop", { objective: key, mode: "after" }),
+      ).rejects.toThrow("now there is only the planning");
       await expect(stop()).rejects.toThrow("only the user stops the planning");
       behind.mockReturnValue(true);
       await expect(h.call("obj_start", { objective: key })).rejects.toThrow(

@@ -26,7 +26,7 @@ export interface ActiveInvestigation extends InvestigationRequest {
  * one early, and then nothing of it is kept.
  */
 export class InvestigationRunner {
-  private readonly active = new Map<ActiveInvestigation, AbortController>();
+  readonly active = new Map<ActiveInvestigation, AbortController>();
 
   constructor(
     /** Called once one is over; not for those the session's end stopped. */

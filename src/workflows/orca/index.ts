@@ -1344,11 +1344,23 @@ export default function orcaExtension(
       },
     }),
   );
-  /** The builds that ran as the model was last asked for a reply: all it can mean. */
-  let known: Set<ActiveLoop> | undefined;
+  /** What ran as the model was last asked for a reply: all it can mean. */
+  let known: Set<unknown> | undefined;
   pi.on("turn_start", () => {
-    known = new Set(loops.active.values());
+    known = new Set([
+      ...[...loops.active.values()].map(({ asked }) => asked),
+      ...loops.starting.values(),
+      ...passes.active.values(),
+      ...investigations.active.keys(),
+    ]);
   });
+  /** Refuses to stop `one` when it began since. */
+  const assertKnown = (one: unknown, what: string) => {
+    if (known && !known.has(one))
+      throw new Error(
+        `Not stopped: what you meant is over, and ${what} started since. Leave it alone unless the user asks to stop that one.`,
+      );
+  };
   pi.registerTool(
     objTool({
       name: "obj_stop",
@@ -1368,21 +1380,25 @@ export default function orcaExtension(
       execute: async (_id, params, signal, _update, ctx, repo) => {
         const key = requireObjective(repo, params.objective);
         const loop = loops.active.get(key);
-        if (loop && known && !known.has(loop))
-          throw new Error(
-            "Not stopped: the build you meant is over, and another one started since. Leave it alone unless the user asks to stop that one.",
-          );
+        if (loop) assertKnown(loop.asked, "another build");
         // Without a mode they are asked, and answer for themselves.
         if (loop && params.mode === "now" && !userBehind())
           throw new Error(
             "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
           );
         const starting = loops.starting.get(key);
+        const pass = passes.active.get(key);
+        const investigating = investigations.of(key);
+        if (
+          !loop &&
+          (params.after || params.mode === "after") &&
+          (starting || pass || investigating.length)
+        )
+          throw new Error(
+            `Not stopped: only a build that runs has a phase to stop after, and ${starting ? "this one is only starting" : `now there is only ${pass ? "the planning" : "an investigation"}`}. Stop that at once if the user asks for it.`,
+          );
         if (!loop && starting) {
-          if (params.after || params.mode === "after")
-            throw new Error(
-              "Not stopped: the build is only starting, and has no phase to stop after yet. Try again once it runs, or stop it at once if the user asks for that.",
-            );
+          assertKnown(starting, "another build");
           if (!userBehind())
             throw new Error(
               "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
@@ -1398,8 +1414,8 @@ export default function orcaExtension(
             "Build stopped before it began",
           );
         }
-        const pass = passes.active.get(key);
         if (!loop && pass) {
+          assertKnown(pass, "a planning pass");
           if (!userBehind())
             throw new Error(
               "Not stopped: only the user stops the planning, and this turn did not come from them. Say in a line why it should stop, and wait.",
@@ -1414,7 +1430,9 @@ export default function orcaExtension(
             "Planning stopped",
           );
         }
-        if (!loop && investigations.of(key).length) {
+        if (!loop && investigating.length) {
+          for (const one of investigating)
+            assertKnown(one, "another investigation");
           if (!userBehind())
             throw new Error(
               "Not stopped: only the user stops an investigation, and this turn did not come from them.",

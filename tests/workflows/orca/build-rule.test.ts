@@ -230,7 +230,8 @@ describe("stopping a build with obj_stop", () => {
   /** A build that runs, as the executor keeps it. */
   const running = () => {
     const [executor] = start.mock.contexts as LoopExecutor[];
-    const loop = { key, stop } as unknown as ActiveLoop;
+    const asked = new AbortController();
+    const loop = { key, stop, asked } as unknown as ActiveLoop;
     executor.active.set(key, loop);
     return executor.active;
   };
@@ -264,9 +265,31 @@ describe("stopping a build with obj_stop", () => {
         return call("obj_stop", { mode });
       }, say());
       await pi.say("Stop it");
-      expect(pi.results().at(-1)).toContain("another one started since");
+      expect(pi.results().at(-1)).toContain("another build started since");
     }
     expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("stops no build that was asked for after the model decided it, nor what else runs in a build's place", async () => {
+    const active = running();
+    const [executor] = start.mock.contexts as LoopExecutor[];
+    const since = new AbortController();
+    pi.script(() => {
+      active.delete(key);
+      executor.starting.set(key, since);
+      return call("obj_stop", { mode: "now" });
+    }, say());
+    await pi.say("Stop it");
+    expect(pi.results().at(-1)).toContain("another build started since");
+    pi.script(call("obj_stop", { mode: "after" }), say());
+    await pi.say("Stop it after this phase");
+    expect(pi.results().at(-1)).toContain("this one is only starting");
+    expect(since.signal.aborted).toBe(false);
+    // It is the one meant once the model knew of it.
+    pi.script(call("obj_stop"), say());
+    await pi.say("Stop it");
+    expect(since.signal.aborted).toBe(true);
+    executor.starting.delete(key);
   });
 });
 

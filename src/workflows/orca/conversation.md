@@ -126,8 +126,9 @@ session has ended, the next change made here takes it over: read the records aga
   `after` lets the current phase commit, then stops (`after: P<n>` stops once that
   later phase is done); `now` cancels: it stops at the next checkpoint and leaves the
   phase `active` for the next build to resume. Only the user may have that done, so `now`
-  is refused in a turn that did not come from them. Without `mode` they are asked. A build
-  that started after you decided to stop one is not stopped.
+  is refused in a turn that did not come from them. Without `mode` they are asked. Without
+  a build it stops the planning or the investigations at once, for the user only, and never
+  with `after`. Whatever started after you decided to stop something is not stopped.
 
 ## A new objective
 

@@ -285,8 +285,8 @@ the loaded objective and are named `obj_*`. Where things live:
   asks the user, and again as it installs. Whoever starts a build looks at its `active` first.
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
   what they found. The one research pass of a new objective does not: nothing comes before it.
-- `obj_stop` cancels at once only while the user is behind the run, and stops no build that
-  started since the model was asked for its reply.
+- `obj_stop` cancels at once only while the user is behind the run, and stops nothing that
+  started since the model was asked for its reply (`known`).
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
   `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
   two tools for it, by who may use them: `obj_plan`, whose plan the user approves, and `obj_start`,
