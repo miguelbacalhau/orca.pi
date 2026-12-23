@@ -876,6 +876,43 @@ describe("LoopExecutor", () => {
     );
   });
 
+  it.each(["the worktree is set up", "its models are checked"])(
+    "begins no build that was stopped while %s",
+    async (when) => {
+      const s = await setup(scripted().agent);
+      const held = Promise.withResolvers<void>();
+      const reached = vi.fn();
+      const wait = () => {
+        reached();
+        return held.promise;
+      };
+      const setsUp = when === "the worktree is set up";
+      const executor = new LoopExecutor(s.pi, {
+        agent: scriptRunner(scripted().agent),
+        preflight: setsUp ? async () => {} : wait,
+        ...(setsUp ? { prepared: wait } : {}),
+      });
+      const started = executor.start(s.ctx, s.repo, s.key);
+      const refused = expect(started).rejects.toThrow(
+        "The build was stopped before it began",
+      );
+      await vi.waitFor(() => expect(reached).toHaveBeenCalled());
+      await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+        "already starting",
+      );
+      executor.starting.get(s.key)?.abort();
+      // The setup, which may take minutes, is not waited for.
+      if (!setsUp) held.resolve();
+      await refused;
+      expect(executor.starting.size + executor.active.size).toBe(0);
+      expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
+      expect(journalEvents(s.repo, s.key).map((e) => e.type)).not.toContain(
+        "executor-started",
+      );
+      held.resolve();
+    },
+  );
+
   it("binds one build approval to the plan, gate assignments and tip", async () => {
     const { agent, trace } = scripted();
     const s = await setup(agent, { plan: false });

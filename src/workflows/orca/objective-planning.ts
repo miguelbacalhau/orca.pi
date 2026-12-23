@@ -371,6 +371,9 @@ export async function planObjective(
     // is installed, and its design digests taken, from the objective and
     // decisions that were approved, or not at all.
     const { plan, approval } = withRecords(repo, key, () => {
+      // Stopped since the answer: whoever stopped it was told that nothing is
+      // installed.
+      gate.signal?.throwIfAborted();
       // An executor that started since reads the plan it finds: none is
       // installed under one.
       if (lockPresent(executorLock(repo, key)))

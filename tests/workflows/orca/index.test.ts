@@ -24,6 +24,7 @@ import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
+import { LoopExecutor } from "../../../src/workflows/orca/loop.ts";
 import type { Phase } from "../../../src/workflows/orca/objective.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
@@ -1716,6 +1717,53 @@ describe("Orca objectives", () => {
         fs.readdirSync(h.repo.root).filter((n) => n.includes("plan-snapshot")),
       ).toEqual([]);
       expect(select).not.toHaveBeenCalled();
+
+      // Approved, its build may take minutes to begin: a stop ends that too.
+      select.mockImplementation(
+        answer((_title, labels) =>
+          labels.find((l) => l === "Approve and build"),
+        ),
+      );
+      const begin = vi
+        .spyOn(
+          LoopExecutor.prototype as unknown as {
+            begin(...args: unknown[]): Promise<never>;
+          },
+          "begin",
+        )
+        .mockImplementation(
+          (...args) =>
+            new Promise((_, reject) =>
+              (args[4] as AbortSignal).addEventListener("abort", () =>
+                reject(new Error("The build was stopped before it began")),
+              ),
+            ),
+        );
+      const starting = async () => {
+        const n = begin.mock.calls.length;
+        await planning();
+        draftIt();
+        await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(n + 1));
+      };
+      await starting();
+      await expect(
+        h.call("obj_stop", { objective: key, after: "P1" }),
+      ).rejects.toThrow("only starting");
+      behind.mockReturnValue(false);
+      await expect(stop()).rejects.toThrow("cancels a build that is starting");
+      behind.mockReturnValue(true);
+      expect(data(await stop())).toMatchObject({
+        status: "stopped",
+        what: "the build, before it began; the plan stays installed",
+      });
+      await told(/The plan is installed, but its build did not start/);
+      expect(loadPlan(h.repo, key)).toBeDefined();
+      await starting();
+      await h.obj("stop");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        "Stopping the build before it begins…",
+        "info",
+      );
     } finally {
       await h.stop();
     }

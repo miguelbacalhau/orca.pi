@@ -568,6 +568,30 @@ describe("approvalDocument", () => {
     );
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
   });
+  it("installs nothing once it is stopped while the approved tip is resolved", async () => {
+    const { agent } = scripted({ plans: [draft()] });
+    const s = await setup(agent);
+    const stop = new AbortController();
+    let approved = false;
+    s.approve.mockImplementation(async () => {
+      approved = true;
+      return "save";
+    });
+    const gate: PlanningGate = {
+      ...s.gate,
+      signal: stop.signal,
+      exec: {
+        exec: (...args) => {
+          if (approved) stop.abort(new Error("Planning was stopped"));
+          return s.gate.exec.exec(...args);
+        },
+      },
+    };
+    await expect(planObjective(gate, s.key)).rejects.toThrow(
+      "Planning was stopped",
+    );
+    expect(loadPlan(s.repo, s.key)).toBeUndefined();
+  });
   it("installs nothing under an executor that started while it waited for the records", async () => {
     const { agent } = scripted({ plans: [draft()] });
     const s = await setup(agent);

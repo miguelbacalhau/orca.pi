@@ -1390,6 +1390,26 @@ export default function orcaExtension(
           throw new Error(
             "Not stopped: only the user cancels a build at once, and this turn did not come from them. Do not try again now: stop it after its current phase, with mode after, or say in a line why it should stop and wait.",
           );
+        const starting = loops.starting.get(key);
+        if (!loop && starting) {
+          if (params.after || params.mode === "after")
+            throw new Error(
+              "Not stopped: the build is only starting, and has no phase to stop after yet. Try again once it runs, or stop it at once if the user asks for that.",
+            );
+          if (!userBehind())
+            throw new Error(
+              "Not stopped: only the user cancels a build that is starting, and this turn did not come from them. Say in a line why it should stop, and wait.",
+            );
+          starting.abort();
+          return toolResult(
+            {
+              objective: key,
+              status: "stopped",
+              what: "the build, before it began; the plan stays installed",
+            },
+            "Build stopped before it began",
+          );
+        }
         const pass = passes.get(key);
         if (!loop && pass) {
           if (!userBehind())

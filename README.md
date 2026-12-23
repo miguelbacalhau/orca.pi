@@ -412,7 +412,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
-- `/obj stop` stops the running build, at once or after its current phase. Without a build it stops
+- `/obj stop` stops the running build, at once or after its current phase. One that is still
+  starting never begins, and its plan stays installed. Without a build it stops
   the planning or, without that, the investigations, at once. The objective stays, and
   `/obj start` goes on. A stopped build never restarts by itself.
 - `/obj spike stop <S<n>>` stops a spike this session runs. It is recorded as abandoned, its

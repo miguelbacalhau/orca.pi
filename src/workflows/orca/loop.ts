@@ -2465,6 +2465,8 @@ export interface LoopDeps {
  */
 export class LoopExecutor {
   readonly active = new Map<string, ActiveLoop>();
+  /** The builds that were asked for and do not run yet, by objective key: `abort` stops one. */
+  readonly starting = new Map<string, AbortController>();
   constructor(
     readonly pi: ExtensionAPI,
     readonly deps: LoopDeps = {},
@@ -2475,6 +2477,7 @@ export class LoopExecutor {
    * `loopRefusal`, plus a missing or invalid `.orca/checks.json`, an
    * unusable objective worktree, another executor, or an ad-hoc phase that
    * does not validate. Resolves once it runs; `done` settles when it stops.
+   * Until then it is in `starting`, and ends without a trace when stopped.
    */
   async start(
     ctx: ExtensionContext,
@@ -2482,12 +2485,41 @@ export class LoopExecutor {
     key: string,
     options: LoopStartOptions = {},
   ): Promise<ActiveLoop> {
-    const { pi } = this;
     if (this.active.has(key))
       throw new Error("A build is already running for this objective here");
+    if (this.starting.has(key))
+      throw new Error("A build is already starting for this objective here");
+    const starting = new AbortController();
+    this.starting.set(key, starting);
+    try {
+      return await this.begin(ctx, repo, key, options, starting.signal);
+    } finally {
+      this.starting.delete(key);
+    }
+  }
+
+  /** `start`, which writes nothing before `stopped` was last looked at. */
+  private async begin(
+    ctx: ExtensionContext,
+    repo: Repository,
+    key: string,
+    options: LoopStartOptions,
+    stopped: AbortSignal,
+  ): Promise<ActiveLoop> {
+    const { pi } = this;
+    const goesOn = () => {
+      if (stopped.aborted)
+        throw new Error("The build was stopped before it began");
+    };
     const seen = planSeen(repo, key);
     // This may take minutes, in which another plan may be made or installed.
-    await this.deps.prepared?.(key);
+    await Promise.race([
+      this.deps.prepared?.(key),
+      new Promise<void>((resolve) =>
+        stopped.addEventListener("abort", () => resolve(), { once: true }),
+      ),
+    ]);
+    goesOn();
     let { records } = await readAtTip(pi, repo, readableRecords(repo, key));
     // `until` may name the ad-hoc phase about to be added: the id it would
     // get now. The one it is given, under the records lock, is what counts.
@@ -2660,6 +2692,7 @@ export class LoopExecutor {
       checks,
       [],
     );
+    goesOn();
     let lock: Ownership;
     try {
       lock = acquireOwnership(executorLock(repo, key));
@@ -2814,6 +2847,8 @@ export class LoopExecutor {
         prior && readManifest(prior, active ? PHASE_ROWS : FINAL_ROWS);
       if (pinned) await preflight(ctx, { options: pinned.options });
       else await freshOptions(needed);
+      // Nothing is awaited from here until it runs, and can be stopped as such.
+      goesOn();
       if (retry?.retryDecision && records.plan) {
         // Not reopened yet: what follows reads the plan as it will be.
         retrying = retry.id;
@@ -3573,6 +3608,7 @@ export class LoopExecutor {
 
   /** Stops every loop now and waits for them: the session is ending. */
   async stopAll(): Promise<void> {
+    for (const starting of this.starting.values()) starting.abort();
     const loops = [...this.active.values()];
     for (const loop of loops) loop.stop("now");
     await Promise.all(loops.map((loop) => loop.done.catch(() => undefined)));

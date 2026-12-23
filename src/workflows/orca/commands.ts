@@ -147,7 +147,7 @@ export interface OrcaCommandDeps {
   /** The investigations this session runs: an archive stops the objective's first. */
   investigations: Pick<InvestigationRunner, "of" | "stop">;
   /** The loops this session runs, by objective key. */
-  loops: Pick<LoopExecutor, "start" | "active">;
+  loops: Pick<LoopExecutor, "start" | "active" | "starting">;
   /** The spikes this session runs: an archive stops the objective's first. */
   spikes: Pick<SpikeRunner, "active" | "stop">;
   /** The one objective this session is for, when a hub hosts it. */
@@ -942,6 +942,12 @@ export function createObjCommand(
             return;
           }
           const loop = loops.active.get(key);
+          const starting = loops.starting.get(key);
+          if (!loop && starting) {
+            starting.abort();
+            ctx.ui.notify("Stopping the build before it begins…", "info");
+            return;
+          }
           const pass = planning(key);
           if (!loop && pass) {
             pass.stop();
