@@ -466,8 +466,8 @@ are said to the objective itself: go in first, or
   |---|---|
   | `research` | objective research |
   | `spec` | the objective planner |
-  | `reconcile` | plan review |
-  | `implement`, `review` | phase work: the implementer, which also fixes what its reviews find, and the reviewer |
+  | `plan-review` | the review of a proposed plan, before you approve it, and audits of a plan |
+  | `implement`, `code-review` | phase work: the implementer, which also fixes what its reviews find, and the reviewer |
   | `verify` | final acceptance |
   | `doctor` | the setup agent |
   | `spike` | a spike's experiment |
@@ -476,7 +476,7 @@ are said to the objective itself: go in first, or
   `/pr create` draft on the default row.
 
   Each attempt freezes the rows it can use when it starts: a phase its `implement` and
-  `review` rows, final acceptance its `verify` and `review` rows. An interrupted
+  `code-review` rows, final acceptance its `verify` and `code-review` rows. An interrupted
   attempt resumes on what it froze. Every new attempt, a retry and a fix phase included,
   reads the table as it is then, and is checked before its phase becomes active: a pi row
   needs its model and key, a row on another harness only that the harness can be launched.

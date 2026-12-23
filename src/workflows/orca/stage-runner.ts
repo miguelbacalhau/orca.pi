@@ -1,10 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Static, TSchema } from "typebox";
+import { codeReviewAgent } from "../../agents/code-review.ts";
 import { doctorAgent } from "../../agents/doctor.ts";
 import { implementAgent } from "../../agents/implement.ts";
-import { reconcileAgent } from "../../agents/reconcile.ts";
+import { planReviewAgent } from "../../agents/plan-review.ts";
 import { researchAgent } from "../../agents/research.ts";
-import { reviewAgent } from "../../agents/review.ts";
 import { plannerAgent } from "../../agents/spec.ts";
 import { spikeAgent } from "../../agents/spike.ts";
 import { verifyAgent } from "../../agents/verify.ts";
@@ -27,9 +27,9 @@ export type AgentKind = Exclude<Stage, "spec"> | "doctor" | "planner" | "spike";
 
 const agents: Record<AgentKind, AgentDefinition> = {
   research: researchAgent,
-  reconcile: reconcileAgent,
+  "plan-review": planReviewAgent,
   implement: implementAgent,
-  review: reviewAgent,
+  "code-review": codeReviewAgent,
   verify: verifyAgent,
   doctor: doctorAgent,
   planner: plannerAgent,

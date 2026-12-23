@@ -1010,7 +1010,7 @@ export async function reviewAndCommit<T extends TSchema>(
           ? { findings: [] }
           : await runtime.withoutSecrets(cwd, () =>
               runtime.stage(
-                "review",
+                "code-review",
                 `${key}/review/round-${round}`,
                 cwd,
                 {

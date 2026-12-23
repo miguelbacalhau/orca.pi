@@ -196,7 +196,11 @@ describe("an objective's agents outside a workflow", () => {
         .map((e) => e.data),
     ).toEqual([
       { sessionId: research.spawned[0], name: "research", stage: "research" },
-      { sessionId: audit.spawned[0], name: "reconcile", stage: "reconcile" },
+      {
+        sessionId: audit.spawned[0],
+        name: "plan-review",
+        stage: "plan-review",
+      },
     ]);
     expect(objectiveSessions(s.repo, s.objective.key)).toEqual([
       research.spawned[0],
@@ -280,7 +284,7 @@ describe("investigateObjective", () => {
       kind: "audit",
       question: "Does the plan cover R1?",
     });
-    expect(agent.mock.calls[1][0].stage).toBe("reconcile");
+    expect(agent.mock.calls[1][0].stage).toBe("plan-review");
     expect(audit.number).toBe(2);
     expect(
       loadInvestigations(s.repo, s.objective.key).map((i) => i.number),

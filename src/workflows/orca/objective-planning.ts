@@ -56,7 +56,7 @@ import { digest, lockPresent, type Repository } from "./store.ts";
  * objective and made repeatable. The planner (the `spec` row) writes the
  * whole next plan in a read-only snapshot of the objective branch's HEAD;
  * `validatePlan` refusals go back to it once; the plan review (the
- * `reconcile` row) reads the saved proposal, and critical or high findings
+ * `plan-review` row) reads the saved proposal, and critical or high findings
  * get exactly one revision, final and validated like the first; then the
  * user approves it, which installs it as `plan.json`, or declines, which
  * keeps the proposal and leaves the objective `planning`. Never automatic.
@@ -471,8 +471,8 @@ async function draftAndReview(
   if (!planned.ok) return { refusals: planned.refusals };
   const reviewed = saveProposal(repo, key, planned.plan);
   const { findings: raw } = await snapshot.ask(
-    "reconcile",
-    "reconcile",
+    "plan-review",
+    "plan-review",
     JSON.stringify({
       instructions: REVIEW,
       ...subject,

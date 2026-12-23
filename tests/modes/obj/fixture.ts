@@ -75,7 +75,7 @@ export const objectiveView = (
       title: "Create b",
       state: "active",
       dependencies: ["P1"],
-      mark: "● implement · review r2 · loop",
+      mark: "● implement · code-review r2 · loop",
       worktree: "/r/orca-two-files-P2",
     },
     {
@@ -104,7 +104,7 @@ export const objectiveView = (
     agents: ["20260901-100000-implement-abc123"],
   },
   standing: standingOf({
-    build: { phase: "P2", total: 4, stage: "review", round: 2 },
+    build: { phase: "P2", total: 4, stage: "code-review", round: 2 },
     here: true,
   }),
   loaded: true,

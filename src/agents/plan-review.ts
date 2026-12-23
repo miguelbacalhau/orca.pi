@@ -1,9 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions, smallerScope } from "./instructions.ts";
 
-export const reconcileAgent: AgentDefinition = {
-  name: "orca-reconcile",
-  description: "Orca reconcile",
+export const planReviewAgent: AgentDefinition = {
+  name: "orca-plan-review",
+  description: "Orca plan review",
   systemPrompt: `
 Independently audit an Orca contract. The request's instructions name the audit.
 Read; never run a plan's commands to test it. Do not change scope, dependencies or

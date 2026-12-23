@@ -101,9 +101,9 @@ export const investigationRecordSchema = Type.Union([
 export const stages = [
   "research",
   "spec",
-  "reconcile",
+  "plan-review",
   "implement",
-  "review",
+  "code-review",
   "verify",
 ] as const;
 export type Stage = (typeof stages)[number];

@@ -560,7 +560,7 @@ export class Runtime {
           throw new ManualRecovery(
             "The objective HEAD changed. Inspect it before resuming.",
           );
-        if (!mutating && (label === "review" || label === "verify")) {
+        if (!mutating && (label === "code-review" || label === "verify")) {
           const checked = events(m.directory).findLast(
             (e) => e.type === "candidate",
           )?.data as Candidate | undefined;
@@ -591,7 +591,7 @@ export class Runtime {
             m.directory,
             mutating
               ? "plans"
-              : label === "review"
+              : label === "code-review"
                 ? "reviews"
                 : "verification",
             `${key.replaceAll("/", "-")}.json`,
@@ -831,8 +831,8 @@ export class Runtime {
                 reason: "The check does not fail the same way at the base",
               };
             const review = await snapshot.ask(
-              "review",
-              "review",
+              "code-review",
+              "code-review",
               JSON.stringify({
                 instruction:
                   "Compare the failing command at the objective base with its candidate failure. Ignore timings, paths, ordering and other run-to-run noise. Return same only when every failure in the candidate output is also present at the base; any additional failure means not same. Explain why.",

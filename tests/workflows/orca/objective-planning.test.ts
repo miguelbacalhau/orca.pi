@@ -77,7 +77,7 @@ function scripted(script: Script) {
       return structuredClone(
         script.plans[Math.min(planned++, script.plans.length - 1)],
       ) as never;
-    if (request.stage === "reconcile")
+    if (request.stage === "plan-review")
       return { findings: script.findings ?? [] } as never;
     throw new Error(`Unexpected stage ${request.stage}`);
   });
@@ -140,7 +140,7 @@ describe("planObjective", () => {
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
     const built = await planObjective(s.gate, s.key);
     expect(calls("planner")).toHaveLength(1);
-    expect(calls("reconcile")).toHaveLength(1);
+    expect(calls("plan-review")).toHaveLength(1);
     if (built.status !== "installed") throw new Error("Missing installation");
     expect(built.approval).toBeTruthy();
     expect(
@@ -186,7 +186,7 @@ describe("planObjective", () => {
       decisions: [{ id: "D1", state: "decided" }],
     });
     expect(asked.declined).toBeUndefined();
-    const [review] = calls("reconcile");
+    const [review] = calls("plan-review");
     expect(review.options).toMatchObject({ model: "fake/model" });
     expect(review.options.cwd).toBe(planner.options.cwd);
     expect(JSON.parse(review.prompt)).toMatchObject({
@@ -229,7 +229,7 @@ describe("planObjective", () => {
     if (outcome.status !== "invalid") return;
     expect(outcome.refusals.map((r) => r.rule)).toContain("uncited");
     expect(calls("planner")).toHaveLength(2);
-    expect(calls("reconcile")).toHaveLength(0);
+    expect(calls("plan-review")).toHaveLength(0);
     expect(s.approve).not.toHaveBeenCalled();
     expect(proposalNumbers(s.repo, s.key)).toEqual([]);
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
@@ -252,7 +252,7 @@ describe("planObjective", () => {
       proposal: 2,
       revision: { status: "revised", from: 1 },
     });
-    expect(calls("reconcile")).toHaveLength(1);
+    expect(calls("plan-review")).toHaveLength(1);
     const revision = JSON.parse(calls("planner")[1].prompt);
     expect(revision.instructions).toMatch(/This revision is final/);
     expect(revision.review.map((f: Finding) => f.id)).toEqual(["F1", "F2"]);
@@ -371,7 +371,7 @@ describe("planObjective", () => {
       why: "Simpler",
     });
     await planObjective(s.gate, s.key);
-    for (const stage of ["planner", "reconcile"])
+    for (const stage of ["planner", "plan-review"])
       expect(
         JSON.parse(calls(stage)[0].prompt).decisions.map(
           (d: { id: string }) => d.id,
@@ -626,7 +626,7 @@ describe("approvalDocument", () => {
     };
     expect(stale().map((x) => x.phase)).toEqual(["P1"]);
     expect((await planObjective(s.gate, s.key)).status).toBe("installed");
-    for (const stage of ["planner", "reconcile"]) {
+    for (const stage of ["planner", "plan-review"]) {
       const asked = JSON.parse(calls(stage).at(-1)?.prompt ?? "");
       expect(asked.changedDesign).toEqual(["G1 changed under P1"]);
       // The digests are the store's, not the planner's to copy.
@@ -649,7 +649,7 @@ describe("approvalDocument", () => {
     const outcome = await planObjective(s.gate, s.key);
     expect(outcome.status).toBe("installed");
     // The planner and the reviewer both read the design.
-    for (const stage of ["planner", "reconcile"])
+    for (const stage of ["planner", "plan-review"])
       expect(JSON.parse(calls(stage)[0].prompt).objective.design).toEqual([
         { id: "G1", title: "Own name", text: "Each file names itself" },
         { id: "G2", title: "Endings", text: "LF, never CRLF" },

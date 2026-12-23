@@ -44,8 +44,8 @@ describe("phase names", () => {
 describe("executor indicator", () => {
   it("says a loop's phase, its count and stage, a ruling awaited, and a stop", () => {
     expect(
-      executorIndicator({ phase: "P3", total: 6, stage: "review" }, 0),
-    ).toBe("⠋ orca P3/6 review");
+      executorIndicator({ phase: "P3", total: 6, stage: "code-review" }, 0),
+    ).toBe("⠋ orca P3/6 code-review");
     expect(executorIndicator({ phase: "P1", total: 2 }, 1)).toBe("⠙ orca P1/2");
     expect(executorIndicator({ total: 2 }, 0)).toBe("⠋ orca final acceptance");
     expect(
@@ -66,13 +66,16 @@ describe("phase activity", () => {
       stage("P1/plan", "plan"),
       stage("P1/implement", "implement"),
       stage("P2/implement", "implement"),
-      stage("P1/review/round-0", "review"),
+      stage("P1/review/round-0", "code-review"),
       stage("P1/repair/round-1", "repair"),
-      stage("P1/review/round-1", "review"),
+      stage("P1/review/round-1", "code-review"),
       { type: "review", data: { key: "P1" } },
       stage("P10/implement", "implement"),
     ];
-    expect(phaseActivity(history, "P1")).toEqual({ stage: "review", round: 2 });
+    expect(phaseActivity(history, "P1")).toEqual({
+      stage: "code-review",
+      round: 2,
+    });
     expect(phaseActivity(history, "P2")).toEqual({ stage: "implement" });
     expect(phaseActivity(history, "P3")).toEqual({});
     // A run's conflict repair belongs to its phase.
@@ -89,7 +92,7 @@ describe("what an objective does", () => {
     up: true,
     busy: false,
   } as const;
-  const build = { phase: "P3", total: 6, stage: "review", round: 2 };
+  const build = { phase: "P3", total: 6, stage: "code-review", round: 2 };
   const ended = (name: "failed" | "exited", stopped = false) => ({
     state: { name, reason: "Killed" },
     over: true,
@@ -100,8 +103,12 @@ describe("what an objective does", () => {
   it.each<[StandingFacts, number, string]>([
     // Only an open question needs the user, a build beside it or not.
     [{ session: up, build, question: "Which?" }, 0, "needs you: Which?"],
-    [{ session: up, build }, 1, "building P3/6 review r2"],
-    [{ session: { ...up, busy: true }, build }, 1, "building P3/6 review r2"],
+    [{ session: up, build }, 1, "building P3/6 code-review r2"],
+    [
+      { session: { ...up, busy: true }, build },
+      1,
+      "building P3/6 code-review r2",
+    ],
     [{ session: up, build: { total: 6 } }, 1, "building final acceptance"],
     [
       { session: up, build: { ...build, waitsFor: "Two files" } },
@@ -128,7 +135,7 @@ describe("what an objective does", () => {
     [
       { owner: "pid 7", build },
       1,
-      "building P3/6 review r2: in another Pi, pid 7",
+      "building P3/6 code-review r2: in another Pi, pid 7",
     ],
     [{ session: ended("exited"), owner: "pid 7" }, 2, "in another Pi: pid 7"],
     [{ here: true }, 2, "this conversation"],

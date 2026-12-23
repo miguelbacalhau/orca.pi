@@ -161,7 +161,7 @@ describe("objective screens", () => {
     const text = draw({}, objectivePanel());
     const order = [
       "┌ Objective",
-      "Two files  ·  active  ·  building P2/4 review r2",
+      "Two files  ·  active  ·  building P2/4 code-review r2",
       "branch feature/two-files  ·  base main (aaaaaaa)",
       "worktree /r/orca-two-files",
       "tokens ",
@@ -177,7 +177,9 @@ describe("objective screens", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // Each phase row form, with its dependencies.
     expect(text).toMatch(/P1 +✓ done bbbbbbb +Create a/);
-    expect(text).toMatch(/P2 +● implement · review r2 · loop +Create b +← P1/);
+    expect(text).toMatch(
+      /P2 +● implement · code-review r2 · loop +Create b +← P1/,
+    );
     expect(text).toMatch(/P3 +◌ pending +Create c/);
     expect(text).toMatch(/P4 +✕ blocked on D7 +Create d/);
     expect(text).not.toContain("›");
@@ -206,7 +208,7 @@ describe("objective screens", () => {
     expect(fg).toHaveBeenCalledWith("success", "✓ done bbbbbbb");
     expect(fg).toHaveBeenCalledWith(
       "customMessageLabel",
-      "● implement · review r2 · loop",
+      "● implement · code-review r2 · loop",
     );
     expect(fg).toHaveBeenCalledWith("dim", "◌ pending");
     expect(fg).toHaveBeenCalledWith("error", "✕ blocked on D7");

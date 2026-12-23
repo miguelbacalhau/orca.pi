@@ -188,13 +188,13 @@ describe("resolveModels", () => {
     expect(def.directory).toBe(path.join(r.root, ".orca", "configs"));
     setSetting(a.cwd, def, "default.model", "fake/other");
     setSetting(a.cwd, def, "default.thinking", "high");
-    setSetting(a.cwd, def, "review.model", "fake/model");
-    setSetting(a.cwd, def, "review.thinking", "inherit");
+    setSetting(a.cwd, def, "code-review.model", "fake/model");
+    setSetting(a.cwd, def, "code-review.thinking", "inherit");
     setSetting(a.cwd, def, "verify.thinking", "low");
 
     const resolved = resolveModels(b, r);
 
-    expect(resolved.models.review).toEqual({
+    expect(resolved.models["code-review"]).toEqual({
       harness: "pi",
       model: "fake/model",
       thinking: "high",
@@ -244,12 +244,12 @@ describe("resolveModels", () => {
       model: { provider: "claude-code", id: "claude-opus-5-6" },
     } as ExtensionContext;
     const resolved = resolveModels(a, r);
-    expect(resolved.models.review).toMatchObject({
+    expect(resolved.models["code-review"]).toMatchObject({
       harness: "claude",
       model: "claude-opus-5-6",
     });
-    expect(resolved.harnesses.review).toBe("pi");
-    expect(rowChoices(a, r, ["review"]).models).toContain("fake/other");
+    expect(resolved.harnesses["code-review"]).toBe("pi");
+    expect(rowChoices(a, r, ["code-review"]).models).toContain("fake/other");
     expect(renderModels(resolved)).toContain("claude · claude-opus-5-6");
   });
 
@@ -364,7 +364,7 @@ describe("resolveModels", () => {
       thinking: null,
     });
     expect(renderModels(resolved)).toContain(
-      "spec       pi · (no session model) · (no session thinking)",
+      "spec         pi · (no session model) · (no session thinking)",
     );
     // Nothing concrete to freeze: an attempt cannot start on this row.
     expect(() => concreteChoice("spec", resolved.models.spec)).toThrow(
@@ -388,19 +388,19 @@ describe("renderModels", () => {
     const r = repo();
     const text = renderModels({
       ...resolveModels(ctx(r.worktree), r),
-      fallbacks: ["review.model"],
+      fallbacks: ["code-review.model"],
     });
 
     expect(text.split("\n")).toEqual([
-      "research   pi · fake/model · medium",
-      "spec       pi · fake/model · medium",
-      "reconcile  pi · fake/model · medium",
-      "implement  pi · fake/model · medium",
-      "review     pi · fake/model · medium",
-      "verify     pi · fake/model · medium",
-      "doctor     pi · fake/model · medium",
-      "spike      pi · fake/model · medium",
-      "Ignored stored values no longer offered: review.model",
+      "research     pi · fake/model · medium",
+      "spec         pi · fake/model · medium",
+      "plan-review  pi · fake/model · medium",
+      "implement    pi · fake/model · medium",
+      "code-review  pi · fake/model · medium",
+      "verify       pi · fake/model · medium",
+      "doctor       pi · fake/model · medium",
+      "spike        pi · fake/model · medium",
+      "Ignored stored values no longer offered: code-review.model",
     ]);
   });
 });

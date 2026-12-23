@@ -353,7 +353,7 @@ const builder =
     const answers: Record<string, unknown> = {
       implement: change,
       repair: change,
-      review: { findings: [] },
+      "code-review": { findings: [] },
       verify: {
         coverage: [{ briefId: "R1", met: true, evidence: "a.txt" }],
         blockers: [],
@@ -529,7 +529,7 @@ describe("builds", { timeout: 30_000 }, () => {
           });
       let end = () => {};
       const agent = builder(async ({ stage }) => {
-        if (stage === "review")
+        if (stage === "code-review")
           end = await takeCheckSlot(
             f.repo,
             other,

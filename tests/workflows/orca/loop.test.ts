@@ -175,7 +175,7 @@ function scripted(script: Script = {}) {
   const mock = vi.fn<StageScript>(
     async <T extends TSchema>(request: StageScriptRequest<T>) => {
       if (
-        request.stage === "review" &&
+        request.stage === "code-review" &&
         request.prompt.includes("Compare the failing command")
       ) {
         // The reviewer's judgment, scripted: lines starting "time " are noise.
@@ -231,7 +231,7 @@ function scripted(script: Script = {}) {
             readings: [],
           } as Static<T>;
         }
-        case "review": {
+        case "code-review": {
           const round = reviews.get(item.id) ?? 0;
           reviews.set(item.id, round + 1);
           return {
@@ -909,9 +909,9 @@ describe("LoopExecutor", () => {
     expect(approve).toHaveBeenCalledOnce();
     expect(trace).toEqual([
       "implement",
-      "review",
+      "code-review",
       "implement",
-      "review",
+      "code-review",
       "verify",
     ]);
     expect(
@@ -935,7 +935,7 @@ describe("LoopExecutor", () => {
         hook(request, context) {
           if (
             site === "review" &&
-            request.stage === "review" &&
+            request.stage === "code-review" &&
             context.item &&
             (context.item as { id: string }).id === "P1"
           )
@@ -971,16 +971,16 @@ describe("LoopExecutor", () => {
   it("allows only two more calls on an explicit resume during a continuing outage", async () => {
     const { agent, calls } = scripted({
       hook(request) {
-        if (request.stage === "review") throw new Error("offline");
+        if (request.stage === "code-review") throw new Error("offline");
       },
     });
     const s = await setup(agent);
     await run(s);
     await run(s);
-    expect(calls("review")).toHaveLength(2);
+    expect(calls("code-review")).toHaveLength(2);
     await run(s, { resume: true });
     await run(s);
-    expect(calls("review")).toHaveLength(4);
+    expect(calls("code-review")).toHaveLength(4);
     expect(calls("implement")).toHaveLength(1);
   });
   it.each(["lint", "e2e"])(
@@ -1006,9 +1006,9 @@ describe("LoopExecutor", () => {
     const { loop, outcome } = await run(s);
     expect(trace).toEqual([
       "implement",
-      "review",
+      "code-review",
       "implement",
-      "review",
+      "code-review",
       "verify",
     ]);
     expect(loop.phases).toEqual(["P1", "P2"]);
@@ -1034,7 +1034,7 @@ describe("LoopExecutor", () => {
       "P2",
     ]);
     // Every phase check gates each review round with the phase's acceptance.
-    const review = contextOf(calls("review", "P1")[0]);
+    const review = contextOf(calls("code-review", "P1")[0]);
     expect(review.commands.map((c: { id: string }) => c.id)).toEqual([
       "A1",
       "lint",
@@ -1050,13 +1050,13 @@ describe("LoopExecutor", () => {
       `## Design\n\n${section}`,
     );
     expect(review.item.design).toEqual(bound);
-    expect(calls("review", "P1")[0].prompt).toContain(section);
+    expect(calls("code-review", "P1")[0].prompt).toContain(section);
     expect(contextOf(calls("implement", "P2")[0]).item.design).toEqual([]);
     // Nowhere in what P2's stages are sent: not as a section, not as
     // direction, not in the spec's other items.
     for (const request of [
       ...calls("implement", "P2"),
-      ...calls("review", "P2"),
+      ...calls("code-review", "P2"),
     ]) {
       expect(request.prompt).not.toContain("G7");
       expect(request.prompt).not.toContain("Each file names itself");
@@ -1071,7 +1071,7 @@ describe("LoopExecutor", () => {
       ),
     ).toEqual(["D1", "D1"]);
     expect(
-      calls("review", "P1")[0].prompt.split("Each file names itself"),
+      calls("code-review", "P1")[0].prompt.split("Each file names itself"),
     ).toHaveLength(2);
     // Final acceptance: phase and final checks, the plan's, then verify.
     expect(calls("verify")).toHaveLength(1);
@@ -1257,7 +1257,7 @@ describe("LoopExecutor", () => {
         },
       }),
     ).rejects.toThrow("no implementer");
-    expect(rows).toEqual([["implement", "review", "verify"]]);
+    expect(rows).toEqual([["code-review", "implement", "verify"]]);
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
   });
 
@@ -1266,7 +1266,7 @@ describe("LoopExecutor", () => {
     let stopped = false;
     const { agent, calls } = scripted({
       hook: (request) => {
-        if (request.stage === "review" && !stopped) {
+        if (request.stage === "code-review" && !stopped) {
           stopped = true;
           loop?.stop("now");
           throw new Error("killed");
@@ -1288,7 +1288,7 @@ describe("LoopExecutor", () => {
     expect(resumed.outcome.done).toEqual(["P1", "P2"]);
     expect(calls("plan")).toHaveLength(0);
     expect(calls("implement", "P1")).toHaveLength(1);
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
     expect(
       git(s.worktree, "show", "--format=%s", "-s", s.state("P1")?.commit ?? ""),
@@ -1345,7 +1345,9 @@ describe("LoopExecutor", () => {
     expect(resumed.outcome.done).toEqual(["P1"]);
     // The implementer never ran again; the reviewer saw the tree as it was.
     expect(calls("implement", "P1")).toHaveLength(1);
-    expect(contextOf(calls("review", "P1")[0]).diff).toContain("half done");
+    expect(contextOf(calls("code-review", "P1")[0]).diff).toContain(
+      "half done",
+    );
     const attempt = latestAttempt(s.repo, s.key, "P1") ?? "";
     expect(events(attempt).some((e) => e.type === "revalidated")).toBe(true);
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
@@ -1463,7 +1465,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual(["P1"]);
     expect(s.ctx.ui.select).not.toHaveBeenCalled();
     expect(calls("repair", "P1")).toHaveLength(4);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(5);
     // A later reviewer is told which IDs are taken: IDs match the rounds.
     expect(reviews[3].prompt).toContain(
@@ -1489,7 +1491,7 @@ describe("LoopExecutor", () => {
     await run(s, { until: "P1" });
     expect(choices).toHaveLength(1);
     expect(choices[0].some((l) => l.startsWith("Continue"))).toBe(false);
-    expect(calls("review", "P1")).toHaveLength(5);
+    expect(calls("code-review", "P1")).toHaveLength(5);
     expect(s.state("P1")?.state).toBe("blocked");
   });
   it("credits an earlier objective commit only after the later phase checks pass", async () => {
@@ -1567,7 +1569,7 @@ describe("LoopExecutor", () => {
       contextOf(repairs[1]).review.findings.map((f: Finding) => f.id),
     ).toEqual(["F3"]);
     expect(repairs[1].prompt).toContain("## No review follows");
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     // The commit holds the minor pass's edits, checked and unreviewed.
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "repair 1",
@@ -1600,7 +1602,7 @@ describe("LoopExecutor", () => {
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(calls("review", "P1")).toHaveLength(1);
+    expect(calls("code-review", "P1")).toHaveLength(1);
     const repairs = calls("repair", "P1");
     expect(repairs).toHaveLength(3);
     for (const repair of repairs)
@@ -1647,7 +1649,7 @@ describe("LoopExecutor", () => {
     const resumed = await run(s, { until: "P1" });
     expect(resumed.outcome.done).toEqual(["P1"]);
     expect(s.ctx.ui.select).not.toHaveBeenCalled();
-    expect(calls("review", "P1")).toHaveLength(1);
+    expect(calls("code-review", "P1")).toHaveLength(1);
     expect(calls("repair", "P1").at(-1)?.prompt).toContain(
       "## No review follows",
     );
@@ -1802,7 +1804,7 @@ describe("LoopExecutor", () => {
     expect(asked[0]).toContain("round 1: a check fails again");
     expect(asked[1]).toContain("round 2: a check fails again");
     expect(calls("repair", "P1")).toHaveLength(3);
-    expect(calls("review", "P1")).toHaveLength(4);
+    expect(calls("code-review", "P1")).toHaveLength(4);
   });
 
   it.each([
@@ -1832,13 +1834,18 @@ describe("LoopExecutor", () => {
       4,
       /Older attempt generation\. Finish it on the last build that ran it \(e218a76\)/,
     ],
+    // The generation that froze the reviewer's row as `review`.
+    [
+      5,
+      /Older attempt generation\. Finish it on the last build that ran it \(2dc5b72\)/,
+    ],
     [999, /Newer attempt generation 999/],
   ])(
     "refuses incompatible generation %s before touching an active attempt",
     async (generation, message) => {
       const { agent } = scripted({
         hook(request) {
-          if (request.stage === "review") throw new Error("offline");
+          if (request.stage === "code-review") throw new Error("offline");
         },
       });
       const s = await setup(agent);
@@ -1914,7 +1921,7 @@ describe("LoopExecutor", () => {
     expect(asked).toEqual([]);
     // Every prompt says the phase owns nothing; the repair gets the finding.
     const [implement] = calls("implement", "P1");
-    const [review] = calls("review", "P1");
+    const [review] = calls("code-review", "P1");
     const [repair] = calls("repair", "P1");
     for (const request of [implement, review, repair]) {
       expect(request.prompt).toContain("No files are owned exclusively");
@@ -1966,7 +1973,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual(["P1"]);
     // No repair round after the decline: the next review weighed it.
     expect(calls("repair", "P1")).toHaveLength(1);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(3);
     expect(contextOf(reviews[2]).declines).toEqual([
       { finding: "F1", reason: "a.txt holds its id on purpose" },
@@ -2010,7 +2017,7 @@ describe("LoopExecutor", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain("round 1: the review rounds stalled");
     expect(calls("repair", "P1")).toHaveLength(1);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(3);
     // The journaled context is what it always was; the prompt tells the
     // user's decline apart, as closed rather than open to rebuttal.
@@ -2078,7 +2085,7 @@ describe("LoopExecutor", () => {
       "F1 (high) at a.txt:1: Wrong content Declined by the user: F1 is how it should be",
     );
     expect(handed(repairs[3])).toEqual(["F2"]);
-    expect(calls("review", "P1")).toHaveLength(5);
+    expect(calls("code-review", "P1")).toHaveLength(5);
     expect(
       loadReport(s.repo, s.key).phases[0].unresolved.map((f) => f.id),
     ).toEqual([]);
@@ -2098,7 +2105,7 @@ describe("LoopExecutor", () => {
     s.ctx.ui.select = answer((title, labels) => {
       asked.push([title, ...labels]);
       // The ruling comes before any review of the repair's result.
-      expect(calls("review", "P1")).toHaveLength(1);
+      expect(calls("code-review", "P1")).toHaveLength(1);
       return labels.find((l) => l.startsWith("Decline it"));
     });
     // Just agreeing: the repair's reason is the decline's.
@@ -2121,7 +2128,7 @@ describe("LoopExecutor", () => {
     expect(calls("repair", "P1")[0].prompt).toContain(
       "declining one disputes it",
     );
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
     expect(reviews[1].prompt).toContain("## Settled by the user");
     expect(reviews[1].prompt).not.toContain("## Declined by the repair stage");
@@ -2174,7 +2181,7 @@ describe("LoopExecutor", () => {
       expect(repair.prompt).toContain("## Sent back by the user");
       expect(repair.prompt).toContain("F1: The requirement names another line");
     }
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(3);
     // No review is handed the repair's decline of it to weigh.
     for (const review of reviews.slice(1)) {
@@ -2207,7 +2214,7 @@ describe("LoopExecutor", () => {
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     expect(s.ctx.ui.select).not.toHaveBeenCalled();
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
     expect(contextOf(reviews[1]).declines).toEqual([
       { finding: "F2", reason: "Not worth it" },
@@ -2233,7 +2240,7 @@ describe("LoopExecutor", () => {
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     expect(s.ctx.ui.select).not.toHaveBeenCalled();
-    expect(calls("review", "P1")).toHaveLength(1);
+    expect(calls("code-review", "P1")).toHaveLength(1);
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
       { finding: "F2", reason: "Not worth it" },
     ]);
@@ -2247,7 +2254,7 @@ describe("LoopExecutor", () => {
       declines: () => [{ finding: "F1", reason: "It is right" }],
       // The session ends in the review that follows the ruling.
       hook: (request) => {
-        if (request.stage === "review" && ++seen === 2) {
+        if (request.stage === "code-review" && ++seen === 2) {
           loop?.stop("now");
           throw new Error("killed");
         }
@@ -2268,7 +2275,7 @@ describe("LoopExecutor", () => {
     expect(resumed.outcome.done).toEqual(["P1"]);
     expect(rulings).toBe(1);
     expect(calls("repair", "P1")).toHaveLength(1);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(3);
     expect(contextOf(reviews[2])).toEqual(contextOf(reviews[1]));
     expect(contextOf(reviews[2]).declines).toEqual([
@@ -2284,7 +2291,7 @@ describe("LoopExecutor", () => {
         key === "P1" ? [{ ...high(), rebuttal: "It is still wrong" }] : [],
       // The session ends in the review that follows the decline.
       hook: (request) => {
-        if (request.stage === "review" && ++seen === 3) {
+        if (request.stage === "code-review" && ++seen === 3) {
           loop?.stop("now");
           throw new Error("killed");
         }
@@ -2306,7 +2313,7 @@ describe("LoopExecutor", () => {
     // The ruling replays; the review asked again is told what it settled.
     expect(rulings).toBe(1);
     expect(calls("repair", "P1")).toHaveLength(1);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(4);
     expect(contextOf(reviews[3])).toEqual(contextOf(reviews[2]));
     expect(reviews[3].prompt).toContain(
@@ -2440,9 +2447,9 @@ describe("LoopExecutor", () => {
     });
     // P1 committed the tree its round reviewed; P2 never repaired or asked.
     expect(calls("repair", "P1")).toHaveLength(1);
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     expect(calls("repair", "P2")).toHaveLength(0);
-    const review = calls("review", "P2")[0];
+    const review = calls("code-review", "P2")[0];
     expect(review.prompt).toContain("### lint (`bash -c false`): FAILED");
     expect(review.prompt).toContain(
       "## Accepted red checks\n\nThe user accepted these failures: they do not gate this change",
@@ -2561,7 +2568,7 @@ describe("LoopExecutor", () => {
       hook: (request) => {
         // The session ends in P2's review, after P1's ruling and commit.
         if (
-          request.stage === "review" &&
+          request.stage === "code-review" &&
           contextOf(request)?.item?.id === "P2"
         ) {
           if (loop) {
@@ -2712,7 +2719,7 @@ describe("LoopExecutor", () => {
       },
     ]);
     expect(repairs[0].prompt).toContain("lint: a.txt holds bad");
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
     expect(contextOf(reviews[1]).diff).toContain("+good");
     const commit = s.state("P1")?.commit ?? "";
@@ -2741,7 +2748,7 @@ describe("LoopExecutor", () => {
     // No repair: the hook's output is checked and reviewed as it stands, and
     // the hook leaves that tree alone on the next commit.
     expect(calls("repair", "P1")).toHaveLength(0);
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
     expect(contextOf(reviews[0]).diff).toContain("+P1");
     expect(contextOf(reviews[1]).diff).toContain("+formatted");
@@ -2770,7 +2777,7 @@ describe("LoopExecutor", () => {
     ]);
     // No review followed the minor pass; one judged the hook's repair.
     expect(calls("repair", "P1")).toHaveLength(2);
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     expect(
       journal(s, "review").map(
         (e) => (e.data as { unreviewed?: boolean }).unreviewed,
@@ -2804,7 +2811,7 @@ describe("LoopExecutor", () => {
       [1, "round-1", "hook"],
     ]);
     expect(calls("repair", "P1")).toHaveLength(1);
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     expect(s.state("P1")?.state).toBe("blocked");
     expect(
       loadDecisions(s.repo, s.key).find((d) => d.state === "open")?.source,
@@ -2850,7 +2857,7 @@ describe("LoopExecutor", () => {
     // repair and the review of its result run.
     expect(refusals(s)).toHaveLength(1);
     expect(calls("implement", "P1")).toHaveLength(1);
-    expect(calls("review", "P1")).toHaveLength(2);
+    expect(calls("code-review", "P1")).toHaveLength(2);
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "good",
     );
@@ -2886,7 +2893,7 @@ describe("LoopExecutor", () => {
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual([]);
     // Green checks and no reviewer: the finding is the controller's own.
-    expect(calls("review", "P1")).toHaveLength(0);
+    expect(calls("code-review", "P1")).toHaveLength(0);
     const repairs = calls("repair", "P1");
     expect(repairs).toHaveLength(1);
     expect(contextOf(repairs[0]).review.findings).toEqual([
@@ -2943,7 +2950,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual(["P1"]);
     expect(asked).toEqual([]);
     // Only the tree that holds a change reaches a reviewer.
-    const reviews = calls("review", "P1");
+    const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(1);
     expect(contextOf(reviews[0]).diff).toContain("+P1 again");
     expect(
@@ -3115,7 +3122,7 @@ describe("LoopExecutor", () => {
       design: [],
       files: [],
     });
-    expect(calls("review", "P3")[0].prompt).toContain(
+    expect(calls("code-review", "P3")[0].prompt).toContain(
       "No files are owned exclusively",
     );
     expect(git(s.worktree, "show", `${s.state("P3")?.commit}:notes.txt`)).toBe(
@@ -3360,7 +3367,7 @@ describe("LoopExecutor", () => {
     expect(p3?.goal).not.toContain("b.txt does not name itself");
     for (const request of [
       ...calls("implement", "P3"),
-      ...calls("review", "P3"),
+      ...calls("code-review", "P3"),
     ])
       expect(request.prompt).not.toContain("b.txt does not name itself");
     expect(outcome.reason).toBe(
@@ -3434,7 +3441,7 @@ describe("LoopExecutor", () => {
     expect(p3?.goal).not.toContain("D1");
     // Nor is the ruling that recorded the failure direction for it: the
     // fix's stages never read the conflict.
-    const sent = [...calls("implement", "P3"), ...calls("review", "P3")];
+    const sent = [...calls("implement", "P3"), ...calls("code-review", "P3")];
     expect(sent.length).toBeGreaterThan(1);
     for (const request of sent) {
       expect(request.prompt).not.toContain("conflict");
@@ -3649,7 +3656,7 @@ describe("LoopExecutor", () => {
     });
     // P1 and P2 stay planned, so no final acceptance follows: its rows are
     // not asked for.
-    expect(rows[0]).toEqual(["implement", "review"]);
+    expect(rows[0]).toEqual(["code-review", "implement"]);
     expect(loop.adHoc?.id).toBe("P4");
     expect(loop.phases).toEqual(["P4"]);
     // A stop names a phase this loop builds, or it is refused.
@@ -3731,7 +3738,7 @@ describe("LoopExecutor", () => {
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
     ).toMatchObject({
-      generation: 5,
+      generation: 6,
       item: { id: "P1", design: [{ id: "G7" }] },
     });
     expect(calls("implement", "P1")).toHaveLength(1);
@@ -4035,7 +4042,7 @@ describe("LoopExecutor", () => {
       { key: "P1", site: "implement", round: 0, stage: "implement", answers },
     ]);
     // The review and the fresh repair that follow are told the answers.
-    expect(calls("review", "P1")[0].prompt).toContain(
+    expect(calls("code-review", "P1")[0].prompt).toContain(
       "- Tabs or spaces? → Spaces",
     );
     const [repair] = calls("repair", "P1");
@@ -4063,7 +4070,7 @@ describe("LoopExecutor", () => {
     let stopped = false;
     const { agent, calls } = scripted({
       hook: (request, context) => {
-        if (request.stage === "review" && !stopped) {
+        if (request.stage === "code-review" && !stopped) {
           stopped = true;
           loop?.stop("now");
           throw new Error("killed");
@@ -4138,7 +4145,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual([]);
     expect(outcome.reason).toMatch(/^P1 is blocked on D2/);
     // Nothing unbuilt is reviewed or repaired, and no later phase starts.
-    expect(calls("review")).toHaveLength(0);
+    expect(calls("code-review")).toHaveLength(0);
     expect(calls("repair")).toHaveLength(0);
     expect(calls("implement", "P2")).toHaveLength(0);
   });
@@ -4421,7 +4428,7 @@ describe("LoopExecutor", () => {
     let loop: ActiveLoop | undefined;
     const { agent, calls } = scripted({
       hook: (request) => {
-        if (request.stage !== "review" || !loop) return;
+        if (request.stage !== "code-review" || !loop) return;
         loop.stop("now");
         loop = undefined;
         throw new Error("killed");
@@ -4675,9 +4682,24 @@ describe("a loop's agents and the shared log root", () => {
       return recorded.find((agent) => agent.cwd === cwd);
     });
     expect(compared).toMatchObject([
-      { name: "review", objective: s.key, phase: "P1", status: "completed" },
-      { name: "review", objective: s.key, phase: "P2", status: "completed" },
-      { name: "review", objective: s.key, phase: "final", status: "completed" },
+      {
+        name: "code-review",
+        objective: s.key,
+        phase: "P1",
+        status: "completed",
+      },
+      {
+        name: "code-review",
+        objective: s.key,
+        phase: "P2",
+        status: "completed",
+      },
+      {
+        name: "code-review",
+        objective: s.key,
+        phase: "final",
+        status: "completed",
+      },
     ]);
     // Each is its attempt's own: the same attempt as that phase's stages.
     const p2 = recorded.find(
@@ -4860,15 +4882,15 @@ describe("the rows an attempt freezes", () => {
   const MIXED = {
     "implement.model": "fake/other",
     "implement.thinking": "high",
-    "review.harness": "scripted",
-    "review.model": "large",
-    "review.thinking": "low",
+    "code-review.harness": "scripted",
+    "code-review.model": "large",
+    "code-review.thinking": "low",
   };
   const CHANGED = {
     "implement.thinking": "low",
-    "review.harness": "pi",
-    "review.model": "fake/other",
-    "review.thinking": "xhigh",
+    "code-review.harness": "pi",
+    "code-review.model": "fake/other",
+    "code-review.thinking": "xhigh",
     "verify.harness": "scripted",
   };
   const pi = (model: string, thinking: string) => ({
@@ -4887,7 +4909,7 @@ describe("the rows an attempt freezes", () => {
     let stopped = false;
     const { agent, calls } = scripted({
       hook: (request) => {
-        if (request.stage === "review" && !stopped) {
+        if (request.stage === "code-review" && !stopped) {
           stopped = true;
           loop?.stop("now");
           throw new Error("killed");
@@ -4911,7 +4933,7 @@ describe("the rows an attempt freezes", () => {
     // No `repair` row: the fix turns continue the implementer's session.
     const saved = {
       implement: pi("fake/other", "high"),
-      review: scriptedLarge,
+      "code-review": scriptedLarge,
     };
     expect(frozen(s, "P1")).toEqual(saved);
 
@@ -4926,21 +4948,21 @@ describe("the rows an attempt freezes", () => {
     expect(checked[0]).toEqual(saved);
     expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
     expect(frozen(s, "P1")).toEqual(saved);
-    expect(ranOn(calls("review", "P1"))).toEqual([
+    expect(ranOn(calls("code-review", "P1"))).toEqual([
       scriptedLarge,
       scriptedLarge,
     ]);
     // A fresh attempt picks the change up.
     const changed = {
       implement: pi("fake/model", "low"),
-      review: pi("fake/other", "xhigh"),
+      "code-review": pi("fake/other", "xhigh"),
     };
     expect(frozen(s, "P2")).toEqual(changed);
     expect(ranOn(calls("implement", "P2"))).toEqual([changed.implement]);
-    expect(ranOn(calls("review", "P2"))).toEqual([changed.review]);
+    expect(ranOn(calls("code-review", "P2"))).toEqual([changed["code-review"]]);
     // Final acceptance froze its verifier and the baseline reviewer only.
     expect(checked.at(-1)).toEqual({
-      review: changed.review,
+      "code-review": changed["code-review"],
       verify: { harness: "scripted", model: "small", thinking: "off" },
     });
     expect(ranOn(calls("verify"))).toEqual([
@@ -5056,7 +5078,7 @@ describe("the rows an attempt freezes", () => {
     // The fix phase runs on the implement row, not the verifier's.
     expect(frozen(s, "P3")).toEqual({
       implement: pi("fake/other", "high"),
-      review: scriptedLarge,
+      "code-review": scriptedLarge,
     });
     expect(ranOn(calls("implement", "P3"))).toEqual([pi("fake/other", "high")]);
     expect(ranOn(calls("verify"))).toEqual([
@@ -5096,11 +5118,13 @@ describe("the rows an attempt freezes", () => {
     const executor = new LoopExecutor(s.pi, {
       agent: scriptRunner(agent),
       preflight: async () => {
-        throw new Error("Unavailable review harness scripted: not on PATH");
+        throw new Error(
+          "Unavailable code-review harness scripted: not on PATH",
+        );
       },
     });
     await expect(executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      "Unavailable review harness scripted: not on PATH",
+      "Unavailable code-review harness scripted: not on PATH",
     );
     expect(s.state("P2")?.state).toBe("pending");
     expect(latestAttempt(s.repo, s.key, "P2")).toBeUndefined();
@@ -5109,10 +5133,10 @@ describe("the rows an attempt freezes", () => {
   it("refuses to start on a row with nothing to run on, before anything is written", async () => {
     const { agent } = scripted();
     const s = await setup(agent);
-    configure(s, { "review.harness": "bare" });
+    configure(s, { "code-review.harness": "bare" });
     const journaled = journalEvents(s.repo, s.key).length;
     await expect(run(s)).rejects.toThrow(
-      "No review model on bare: choose one with /orca config",
+      "No code-review model on bare: choose one with /orca config",
     );
     expect(journalEvents(s.repo, s.key)).toHaveLength(journaled);
     expect(s.state("P1")?.state).toBe("pending");
@@ -5228,7 +5252,17 @@ describe("the rows an attempt freezes", () => {
       contract,
       JSON.stringify({
         ...JSON.parse(fs.readFileSync(contract, "utf8")),
-        generation: 1,
+        generation: 5,
+      }),
+    );
+    const manifest = path.join(blocked, "manifest.json");
+    const { options, ...rest } = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    const { implement, "code-review": review } = options.models;
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({
+        ...rest,
+        options: { ...options, models: { implement, review } },
       }),
     );
     saveDecision(s.repo, s.key, {
@@ -5247,10 +5281,10 @@ describe("the rows an attempt freezes", () => {
           "utf8",
         ),
       ).generation,
-    ).toBe(5);
+    ).toBe(6);
     expect(frozen(s, "P1")).toEqual({
       implement: pi("fake/other", "high"),
-      review: scriptedLarge,
+      "code-review": scriptedLarge,
     });
     expect(ranOn(calls("implement", "P1")).at(-1)).toEqual(
       pi("fake/other", "high"),
@@ -5323,7 +5357,7 @@ describe("the rows an attempt freezes", () => {
     let stopped = false;
     const { agent, calls } = scripted({
       hook: (request) => {
-        if (request.stage === "review" && !stopped) {
+        if (request.stage === "code-review" && !stopped) {
           stopped = true;
           loop?.stop("now");
           throw new Error("killed");
@@ -5341,7 +5375,7 @@ describe("the rows an attempt freezes", () => {
       '{"version":1,"at":"2026-09-01T00:00:00.000Z","type":"final-concluded","data":{"outcome":"x"}}\n',
     );
     const journaled = journalEvents(s.repo, s.key).length;
-    const reviews = calls("review", "P1").length;
+    const reviews = calls("code-review", "P1").length;
     const adHoc = {
       title: "Add notes",
       goal: "notes.txt exists",
@@ -5371,7 +5405,7 @@ describe("the rows an attempt freezes", () => {
       "P1",
       "P2",
     ]);
-    expect(calls("review", "P1")).toHaveLength(reviews);
+    expect(calls("code-review", "P1")).toHaveLength(reviews);
   });
 
   /** A preflight that can be held open, by the rows it is asked about. */
@@ -5494,7 +5528,7 @@ describe("the rows an attempt freezes", () => {
     return { s, agent, calls, directory };
   };
   const finalRows = {
-    review: scriptedLarge,
+    "code-review": scriptedLarge,
     verify: pi("fake/model", "off"),
   };
 
@@ -5502,7 +5536,7 @@ describe("the rows an attempt freezes", () => {
     const { s, agent, calls, directory } = await interruptedReverification();
     expect(fs.existsSync(path.join(directory, "manifest.json"))).toBe(true);
     // The settings can no longer start a verification at all.
-    configure(s, { "verify.harness": "bare", "review.harness": "bare" });
+    configure(s, { "verify.harness": "bare", "code-review.harness": "bare" });
     const checked: unknown[] = [];
     const executor = new LoopExecutor(s.pi, {
       agent: scriptRunner(agent),
@@ -5581,7 +5615,7 @@ describe("the rows an attempt freezes", () => {
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
     ).toEqual({
-      generation: 5,
+      generation: 6,
       spec: expect.anything(),
       item: null,
       intent: expect.any(String),
@@ -5598,7 +5632,7 @@ describe("the rows an attempt freezes", () => {
       JSON.parse(
         fs.readFileSync(path.join(directory, "contract.json"), "utf8"),
       ),
-    ).toMatchObject({ generation: 5, spec: expect.anything() });
+    ).toMatchObject({ generation: 6, spec: expect.anything() });
     expect(fs.readdirSync(final)).toHaveLength(1);
   }, 30000);
 
@@ -5657,7 +5691,7 @@ describe("the rows an attempt freezes", () => {
       const { agent, calls } = scripted({
         hook: (request) => {
           if (
-            request.stage === (kind === "phase" ? "review" : "verify") &&
+            request.stage === (kind === "phase" ? "code-review" : "verify") &&
             !stopped
           ) {
             stopped = true;
@@ -5678,7 +5712,7 @@ describe("the rows an attempt freezes", () => {
       // The reviewer's row is gone from the manifest, which still parses.
       const file = path.join(directory, "manifest.json");
       const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
-      delete manifest.options.models.review;
+      delete manifest.options.models["code-review"];
       fs.writeFileSync(file, JSON.stringify(manifest));
       const preflight = vi.fn(async () => {});
       const executor = new LoopExecutor(s.pi, {
@@ -5692,8 +5726,8 @@ describe("the rows an attempt freezes", () => {
         executor.start(s.ctx, s.repo, s.key, { resume: true }),
       ).rejects.toThrow(
         kind === "phase"
-          ? /Corrupt attempt .*: it froze the rows implement, not implement, review/
-          : /Corrupt attempt .*: it froze the rows verify, not review, verify/,
+          ? /Corrupt attempt .*: it froze the rows implement, not implement, code-review/
+          : /Corrupt attempt .*: it froze the rows verify, not code-review, verify/,
       );
       expect(preflight).not.toHaveBeenCalled();
       expect(events(directory)).toHaveLength(before);
@@ -5709,7 +5743,7 @@ describe("the rows an attempt freezes", () => {
     let stopped = false;
     const { agent } = scripted({
       hook: (request) => {
-        if (request.stage === "review" && !stopped) {
+        if (request.stage === "code-review" && !stopped) {
           stopped = true;
           loop?.stop("now");
           throw new Error("killed");
@@ -5740,7 +5774,7 @@ describe("the rows an attempt freezes", () => {
     fs.writeFileSync(contract, saved);
     const resumed = await run(s, { resume: true, until: "P1" });
     expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(frozen(s, "P1").review).toEqual(scriptedLarge);
+    expect(frozen(s, "P1")["code-review"]).toEqual(scriptedLarge);
   });
 });
 
@@ -5936,7 +5970,7 @@ describe("a phase's implementer session", () => {
     expect(refusal).toContain("### commit-hook: FAILED");
     expect(refusal).toContain("lint: a.txt holds bad");
     // Every review is a fresh one-shot agent; the session ends with the phase.
-    expect(f.calls("review", "P1")).toHaveLength(3);
+    expect(f.calls("code-review", "P1")).toHaveLength(3);
     expect(child.protocol.ended).toBe(true);
     expect(child.signals).toEqual([]);
 
@@ -6018,10 +6052,12 @@ describe("a phase's implementer session", () => {
         // The review of P3 lasts until the footer was drawn in it.
         hook: async (request, { item }) => {
           if (
-            request.stage === "review" &&
+            request.stage === "code-review" &&
             (item as { id: string }).id === "P3"
           )
-            await vi.waitFor(() => expect(footer).toContain("P3/3 review r1"));
+            await vi.waitFor(() =>
+              expect(footer).toContain("P3/3 code-review r1"),
+            );
           return undefined;
         },
       },
@@ -6059,7 +6095,7 @@ describe("a phase's implementer session", () => {
           fs.readFileSync(path.join(f.attempt("P3"), "manifest.json"), "utf8"),
         ).options.models,
       ),
-    ).toEqual(["implement", "review"]);
+    ).toEqual(["implement", "code-review"]);
   });
 
   it("makes the turn after a compaction the resume brief, in the same session", async () => {
@@ -6161,7 +6197,7 @@ describe("a phase's implementer session", () => {
         review: (_key, round) => (round === 0 ? [high()] : []),
         hook: (request) => {
           // The implementer's process dies while it is asked nothing.
-          if (request.stage === "review" && !crashed) {
+          if (request.stage === "code-review" && !crashed) {
             crashed = true;
             f.rpc.children[0].exit(1);
           }
@@ -6259,7 +6295,7 @@ describe("a phase's implementer session", () => {
     expect(resumed.outcome.reason).not.toContain("Edits changed");
     expect(resumed.outcome.done).toEqual(["P1"]);
     expect(f.sent.filter((turn) => turn.kind === "implement")).toHaveLength(2);
-    expect(f.calls("review", "P1")).toHaveLength(2);
+    expect(f.calls("code-review", "P1")).toHaveLength(2);
     expect(f.prompts(3).map((turn) => turn.kind)).toEqual(["repair"]);
     expect(f.prompts(3)[0].prompt).toContain("## Resuming this phase");
     expect(f.prompts(3)[0].prompt).toContain("- F1 (high, open) at a.txt:1");
@@ -6374,7 +6410,7 @@ describe("a phase's implementer session", () => {
     // The implement turn and the first review replay from the journal: the
     // new session is sent neither, only the turn that never completed.
     expect(f.sent.filter((turn) => turn.kind === "implement")).toHaveLength(1);
-    expect(f.calls("review", "P1")).toHaveLength(2);
+    expect(f.calls("code-review", "P1")).toHaveLength(2);
     expect(f.prompts(1).map((turn) => turn.kind)).toEqual(["repair"]);
     const brief = f.prompts(1)[0].prompt;
     expect(brief).toContain("## Resuming this phase");

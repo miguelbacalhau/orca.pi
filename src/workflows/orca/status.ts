@@ -125,7 +125,7 @@ export interface Build extends PhaseActivity {
   waitsFor?: string;
 }
 
-/** Where a build stands, the same words everywhere: `P3/6 review r2`. */
+/** Where a build stands, the same words everywhere: `P3/6 code-review r2`. */
 export function buildLabel(build: Build): string {
   const { phase, total, stage, round, silent, waitsFor } = build;
   const at =
@@ -135,7 +135,7 @@ export function buildLabel(build: Build): string {
           `${phase}/${total}`,
           // The last stage is over while it waits.
           ...(waitsFor === undefined
-            ? [stage, stage === "review" && round && `r${round}`]
+            ? [stage, stage === "code-review" && round && `r${round}`]
             : []),
         ];
   const waits =

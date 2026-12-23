@@ -57,7 +57,7 @@ describe("stageRunner", () => {
 
   it("hands the whole choice to the spawn, and leaves another harness's model as written", async () => {
     await stageRunner(ctx)({
-      stage: "review",
+      stage: "code-review",
       prompt: "go",
       schema: Type.Object({}),
       options: {

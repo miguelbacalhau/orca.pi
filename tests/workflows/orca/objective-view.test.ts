@@ -161,15 +161,15 @@ describe("phase row marks", () => {
       executor: { kind: "loop" },
     });
     expect(phaseRowMark(run, { stage: "implement", round: 2 })).toBe(
-      "● implement · review r2 · loop",
+      "● implement · code-review r2 · loop",
     );
     const loop = phase(1, { state: "active", executor: { kind: "loop" } });
-    expect(phaseRowMark(loop, { stage: "review", round: 2 })).toBe(
-      "● review r2 · loop",
+    expect(phaseRowMark(loop, { stage: "code-review", round: 2 })).toBe(
+      "● code-review r2 · loop",
     );
     expect(phaseRowMark(loop)).toBe("● starting · loop");
-    expect(phaseRowMark(loop, { stage: "review", round: 2 }, false)).toBe(
-      "● interrupted · review r2 · loop",
+    expect(phaseRowMark(loop, { stage: "code-review", round: 2 }, false)).toBe(
+      "● interrupted · code-review r2 · loop",
     );
   });
 });
@@ -190,7 +190,7 @@ describe("objective view", () => {
     });
     event(attempt, "stage", {
       key: "P1/review/round-0",
-      stage: "review",
+      stage: "code-review",
       cwd: "/w",
     });
     // The attempt's agents are what its workflow journals refer to; a
@@ -223,7 +223,7 @@ describe("objective view", () => {
           title: "Create a",
           state: "active",
           dependencies: [],
-          mark: "● review r1 · loop",
+          mark: "● code-review r1 · loop",
           worktree: path.join(repo.root, "orca-two-files"),
         },
         {
@@ -236,7 +236,7 @@ describe("objective view", () => {
         },
       ]);
       expect(await liveDigest(exec, repo, key, { stopping: true })).toMatch(
-        /\n {2}P1 Create a · ● review r1 · loop\n[\s\S]*\nExecutor: loop · running · stopping$/,
+        /\n {2}P1 Create a · ● code-review r1 · loop\n[\s\S]*\nExecutor: loop · running · stopping$/,
       );
     } finally {
       lock.release();
@@ -250,7 +250,7 @@ describe("objective view", () => {
     // Nobody holds the lock: the phase was interrupted.
     const after = await objectiveView(exec, repo, key);
     expect(after.executor).toMatchObject({ running: false });
-    expect(after.phases[0]?.mark).toBe("● interrupted · review r1 · loop");
+    expect(after.phases[0]?.mark).toBe("● interrupted · code-review r1 · loop");
     expect(await liveDigest(exec, repo, key)).toContain(
       "Executor: loop · interrupted",
     );
@@ -341,7 +341,7 @@ describe("objective view", () => {
     main.close();
     const done = recording(repo);
     done.end({ status: "completed", exitCode: 0, tokens: tokens(10) });
-    const failed = recording(repo, "review");
+    const failed = recording(repo, "code-review");
     failed.end({ status: "failed", exitCode: 1, tokens: tokens(5) });
     const agents = recordedAgents(logsOf(repo), [
       done.id,

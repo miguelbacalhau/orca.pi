@@ -201,7 +201,7 @@ function inSnapshot<T extends TSchema>(
   run: SnapshotAgent,
   key: string,
   commit: string,
-  stage: "research" | "reconcile",
+  stage: "research" | "plan-review",
   schema: T,
   prompt: (provisioning: string | undefined) => string,
 ) {
@@ -304,7 +304,7 @@ export async function investigateObjective(
         run,
         key,
         commit,
-        request.kind === "audit" ? "reconcile" : "research",
+        request.kind === "audit" ? "plan-review" : "research",
         investigationSchema,
         (provisioning) =>
           JSON.stringify({

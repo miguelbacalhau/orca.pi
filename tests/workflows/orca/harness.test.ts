@@ -100,7 +100,7 @@ describe("the config menu across harnesses", () => {
         .find((property) => property.key === key)
         ?.options.map((option) => option.value);
     expect(values("default.harness")).toEqual(["pi", "scripted", "bare"]);
-    expect(values("review.harness")).toEqual([
+    expect(values("code-review.harness")).toEqual([
       "inherit",
       "pi",
       "scripted",
@@ -138,16 +138,19 @@ describe("the config menu across harnesses", () => {
       "high",
     ]);
     // A stage row follows its own harness cell, else the default row's.
-    expect(offered("review.model", scripted)).toEqual([
+    expect(offered("code-review.model", scripted)).toEqual([
       "inherit",
       "small",
       "large",
     ]);
     expect(
-      offered("review.model", { ...scripted, "review.harness": "pi" }),
+      offered("code-review.model", {
+        ...scripted,
+        "code-review.harness": "pi",
+      }),
     ).toEqual(["inherit", "fake/model", "fake/other"]);
     expect(
-      offered("review.thinking", { ...pi, "review.harness": "bare" }),
+      offered("code-review.thinking", { ...pi, "code-review.harness": "bare" }),
     ).toEqual(["inherit", "off", "high"]);
     expect(availableModels(context, SCRIPTED)).toEqual(["small", "large"]);
   });
@@ -157,18 +160,18 @@ describe("the config menu across harnesses", () => {
     const { context } = ctx(r.worktree);
     const def = configDefinition(context, r);
     setSettings(context.cwd, def, [
-      ["review.model", "fake/other"],
-      ["review.thinking", "xhigh"],
+      ["code-review.model", "fake/other"],
+      ["code-review.thinking", "xhigh"],
       ["verify.model", "fake/model"],
     ]);
     // `scripted` offers neither the pi model nor `xhigh`.
     expect(
-      setSettings(context.cwd, def, [["review.harness", "scripted"]]),
-    ).toEqual(["review.model", "review.thinking"]);
+      setSettings(context.cwd, def, [["code-review.harness", "scripted"]]),
+    ).toEqual(["code-review.model", "code-review.thinking"]);
     expect(stored(r)).toMatchObject({
-      "review.harness": "scripted",
-      "review.model": "inherit",
-      "review.thinking": "inherit",
+      "code-review.harness": "scripted",
+      "code-review.model": "inherit",
+      "code-review.thinking": "inherit",
       "verify.model": "fake/model",
     });
     // The default row's harness governs every row that inherits it.
@@ -186,9 +189,9 @@ describe("resolveModels across harnesses", () => {
     const { context } = ctx(r.worktree);
     store(r, {
       "default.model": "fake/other",
-      "review.harness": "scripted",
-      "review.model": "large",
-      "review.thinking": "low",
+      "code-review.harness": "scripted",
+      "code-review.model": "large",
+      "code-review.thinking": "low",
       "verify.harness": "scripted",
       "doctor.harness": "bare",
     });
@@ -198,7 +201,7 @@ describe("resolveModels across harnesses", () => {
       model: "fake/other",
       thinking: "high",
     });
-    expect(resolved.models.review).toEqual({
+    expect(resolved.models["code-review"]).toEqual({
       harness: "scripted",
       model: "large",
       thinking: "low",
@@ -217,18 +220,21 @@ describe("resolveModels across harnesses", () => {
     expect(resolved.fallbacks).toEqual([]);
     expect(renderModels(resolved).split("\n")).toEqual(
       expect.arrayContaining([
-        "implement  pi · fake/other · high",
-        "review     scripted · large · low",
-        "doctor     bare · (no default model) · high",
+        "implement    pi · fake/other · high",
+        "code-review  scripted · large · low",
+        "doctor       bare · (no default model) · high",
       ]),
     );
     // A harness that names no default needs an explicit model to freeze.
     expect(() => concreteChoice("doctor", resolved.tools.doctor)).toThrow(
       "No doctor model on bare: choose one with /orca config",
     );
-    expect(Check(stageConfigSchema, resolved.models.review)).toBe(true);
+    expect(Check(stageConfigSchema, resolved.models["code-review"])).toBe(true);
     expect(
-      Check(stageConfigSchema, { ...resolved.models.review, harness: "nope" }),
+      Check(stageConfigSchema, {
+        ...resolved.models["code-review"],
+        harness: "nope",
+      }),
     ).toBe(false);
   });
 
@@ -238,21 +244,21 @@ describe("resolveModels across harnesses", () => {
     // Written by hand, or left from before the row changed harness.
     store(r, {
       "default.model": "fake/other",
-      "review.harness": "scripted",
-      "review.model": "fake/model",
+      "code-review.harness": "scripted",
+      "code-review.model": "fake/model",
     });
     const resolved = resolveModels(context, r);
-    expect(resolved.models.review).toEqual({
+    expect(resolved.models["code-review"]).toEqual({
       harness: "scripted",
       model: "small",
       thinking: "high",
     });
-    expect(resolved.fallbacks).toEqual(["review.model"]);
+    expect(resolved.fallbacks).toEqual(["code-review.model"]);
     expect(renderModels(resolved)).toContain(
-      "Ignored stored values no longer offered: review.model",
+      "Ignored stored values no longer offered: code-review.model",
     );
     // The file keeps what was written.
-    expect(stored(r)["review.model"]).toBe("fake/model");
+    expect(stored(r)["code-review.model"]).toBe("fake/model");
   });
 });
 
@@ -275,9 +281,12 @@ describe("/orca config across harnesses", () => {
     Object.assign(context, {
       model: { provider: "claude-code", id: "claude-opus-5-6" },
     });
-    await command(r).handler("config review fake/model", context);
+    await command(r).handler("config code-review fake/model", context);
     const { models } = resolveModels(context, r);
-    expect(models.review).toMatchObject({ harness: "pi", model: "fake/model" });
+    expect(models["code-review"]).toMatchObject({
+      harness: "pi",
+      model: "fake/model",
+    });
     expect(models.implement).toMatchObject({
       harness: "claude",
       model: "claude-opus-5-6",
@@ -287,34 +296,40 @@ describe("/orca config across harnesses", () => {
   it("sets a row's harness with its model, judged by that harness", async () => {
     const r = repo();
     const { context, notify } = ctx(r.worktree);
-    await command(r).handler("config review scripted large low", context);
+    await command(r).handler("config code-review scripted large low", context);
     expect(stored(r)).toEqual({
-      "review.harness": "scripted",
-      "review.model": "large",
-      "review.thinking": "low",
+      "code-review.harness": "scripted",
+      "code-review.model": "large",
+      "code-review.thinking": "low",
     });
-    expect(said(notify)).toContain("review     scripted · large · low");
+    expect(said(notify)).toContain("code-review  scripted · large · low");
     // A pi model is not one of the harness the row is on.
-    await command(r).handler("config review fake/model", context);
+    await command(r).handler("config code-review fake/model", context);
     expect(said(notify)).toMatch(
-      /^config: review: unknown model "fake\/model" on scripted; expected inherit or one of its models\nNothing was saved\./,
+      /^config: code-review: unknown model "fake\/model" on scripted; expected inherit or one of its models\nNothing was saved\./,
     );
-    await command(r).handler("config review scripted small xhigh", context);
+    await command(r).handler(
+      "config code-review scripted small xhigh",
+      context,
+    );
     expect(said(notify)).toContain(
-      'review: unknown thinking level "xhigh" on scripted; expected one of inherit, off, low, high',
+      'code-review: unknown thinking level "xhigh" on scripted; expected one of inherit, off, low, high',
     );
-    expect(stored(r)["review.model"]).toBe("large");
+    expect(stored(r)["code-review.model"]).toBe("large");
   });
 
   it("completes a row's models and thinking levels on the harness it is stored on, or the one typed", async () => {
     const r = repo();
-    store(r, { "review.harness": "scripted", "verify.harness": "scripted" });
+    store(r, {
+      "code-review.harness": "scripted",
+      "verify.harness": "scripted",
+    });
     const complete = async (line: string) =>
       (await command(r).getArgumentCompletions(line))?.map(
         (item) => item.label,
       );
     // A row already on `scripted` offers that harness's models, not pi's.
-    expect(await complete("config review ")).toEqual([
+    expect(await complete("config code-review ")).toEqual([
       "pi",
       "scripted",
       "bare",
@@ -331,7 +346,7 @@ describe("/orca config across harnesses", () => {
       "fake/other",
     ]);
     // Only the levels the row's harness accepts, typed or stored.
-    expect(await complete("config review large ")).toEqual([
+    expect(await complete("config code-review large ")).toEqual([
       "inherit",
       "off",
       "low",
@@ -372,16 +387,21 @@ describe("/orca config across harnesses", () => {
   it("checks every row of a bulk edit against its own harness before saving any", async () => {
     const r = repo();
     const { context, notify } = ctx(r.worktree);
-    store(r, { "review.harness": "scripted", "verify.harness": "scripted" });
+    store(r, {
+      "code-review.harness": "scripted",
+      "verify.harness": "scripted",
+    });
     const before = stored(r);
     // Valid for the two scripted rows, the first of which is not row one,
     // and for no pi row.
     await command(r).handler("config all small", context);
     const refused = said(notify);
-    for (const row of stages.filter((s) => s !== "review" && s !== "verify"))
+    for (const row of stages.filter(
+      (s) => s !== "code-review" && s !== "verify",
+    ))
       expect(refused).toContain(`${row}: unknown model "small" on pi`);
     expect(refused).toContain('doctor: unknown model "small" on pi');
-    expect(refused).not.toContain("review:");
+    expect(refused).not.toContain("code-review:");
     expect(refused).not.toContain("verify:");
     expect(refused).toContain("Nothing was saved.");
     expect(stored(r)).toEqual(before);
@@ -409,13 +429,13 @@ describe("/orca config across harnesses", () => {
     // A pin under a provider's old name, which still resolves, and one
     // whose model is gone, which is reported: neither is this edit's.
     const pins = {
-      "review.model": "azure-openai-responses/gpt-5",
+      "code-review.model": "azure-openai-responses/gpt-5",
       "verify.model": "gone/model",
     };
     store(r, pins);
     await command(r).handler("config doctor fake/model", wide);
     expect(stored(r)).toEqual({ ...pins, "doctor.model": "fake/model" });
-    expect(said(notify)).toContain("review     pi · azure/gpt-5 · high");
+    expect(said(notify)).toContain("code-review  pi · azure/gpt-5 · high");
     expect(said(notify)).not.toContain("Reset to their defaults");
     expect(said(notify)).toContain(
       "Ignored stored values no longer offered: verify.model",
@@ -435,14 +455,14 @@ describe("/orca config across harnesses", () => {
     expect(said(notify)).toContain(
       "Reset to their defaults, not offered by the row's harness: default.thinking, implement.model",
     );
-    expect(said(notify)).toContain("implement  scripted · small · high");
+    expect(said(notify)).toContain("implement    scripted · small · high");
   });
 });
 
 describe("the preflight across harnesses", () => {
   const rows = {
     implement: { harness: "pi", model: "fake/model", thinking: "high" },
-    review: { harness: SCRIPTED, model: "large", thinking: "low" },
+    "code-review": { harness: SCRIPTED, model: "large", thinking: "low" },
     repair: { harness: SCRIPTED, model: "small", thinking: "low" },
   } as const;
 
@@ -470,7 +490,7 @@ describe("the preflight across harnesses", () => {
         options: { models: rows },
       }),
     ).rejects.toThrow(
-      'Unavailable review harness scripted: "scripted" 1.0.0 is older than 2.0.0',
+      'Unavailable code-review harness scripted: "scripted" 1.0.0 is older than 2.0.0',
     );
     // A row the attempt does not use is not checked.
     await expect(
@@ -487,13 +507,13 @@ describe("the preflight across harnesses", () => {
     // `large` is no pi model; only a pi row would refuse it.
     await expect(
       validateModels(context as ExtensionContext, {
-        options: { models: { verify: rows.review } },
+        options: { models: { verify: rows["code-review"] } },
       }),
     ).resolves.toBeUndefined();
     await expect(
       validateModels(context as ExtensionContext, {
         options: {
-          models: { verify: { ...rows.review, harness: "pi" } },
+          models: { verify: { ...rows["code-review"], harness: "pi" } },
         },
       }),
     ).rejects.toThrow("Unavailable pinned verify model/authentication: large");

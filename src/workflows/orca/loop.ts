@@ -44,6 +44,7 @@ import {
   declineSchema,
   type Finding,
   IncompatibleRecord,
+  optionsSchema,
   type RunOptions,
   repairSchema,
   type Spec,
@@ -947,9 +948,9 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
  * The rows a phase's attempt can use: its implementer, whose session takes
  * the fix turns too, and its reviewer.
  */
-export const PHASE_ROWS: readonly Stage[] = ["implement", "review"];
+export const PHASE_ROWS: readonly Stage[] = ["implement", "code-review"];
 /** The rows final acceptance can use: its verifier, and the reviewer of its baseline comparisons. */
-export const FINAL_ROWS: readonly Stage[] = ["verify", "review"];
+export const FINAL_ROWS: readonly Stage[] = ["verify", "code-review"];
 
 /**
  * The run options one attempt freezes: the repository's checks and, for
@@ -1035,6 +1036,20 @@ function createAttempt(
   return manifest;
 }
 /**
+ * The manifest of an attempt that has ended, whose rows are neither run on
+ * again nor compared: an earlier generation may have named them otherwise.
+ */
+const endedManifestSchema = Type.Object(
+  {
+    ...manifestSchema.properties,
+    options: Type.Object(
+      { ...optionsSchema.properties, models: Type.Unknown() },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+/**
  * The manifest saved in `directory`, for an attempt that must have frozen
  * exactly `rows`: a manifest holding other rows is refused here, before a
  * preflight that would skip the missing one and before any step runs.
@@ -1045,7 +1060,10 @@ function createAttempt(
  * here first, so one that cannot be read is refused before anything is
  * written.
  */
-function readAttempt(directory: string): Manifest {
+function readAttempt<T extends TSchema>(
+  directory: string,
+  schema: T,
+): Static<T> {
   const file = path.join(directory, "manifest.json");
   // The brief inside carries a version of its own: named first, so it is
   // refused as another version and not as a corrupt manifest.
@@ -1054,7 +1072,7 @@ function readAttempt(directory: string): Manifest {
   } catch (error) {
     if (error instanceof IncompatibleRecord) throw error;
   }
-  const manifest = readJson(file, manifestSchema);
+  const manifest = readJson(file, schema);
   events(directory);
   return manifest;
 }
@@ -1076,7 +1094,7 @@ function readManifest(
         ? `Newer attempt generation ${generation}. Resume with the build that created it.`
         : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation] ?? LAST_BUILD[0]}).`,
     );
-  const manifest = readAttempt(directory);
+  const manifest = readAttempt(directory, manifestSchema);
   const saved = stages.filter((stage) => manifest.options.models[stage]);
   const expected = stages.filter((stage) => rows.includes(stage));
   if (saved.join() !== expected.join())
@@ -1616,14 +1634,17 @@ function phaseWorkflow(run: PhaseRun) {
  * 5: a final acceptance freezes the digest of the intent beside its spec,
  * and settles that intent alone. A generation 4 one froze none, so nothing
  * says which intent its spec is of.
+ * 6: the reviewer's row is `code-review`. A generation 5 attempt froze it as
+ * `review`.
  */
-const GENERATION = 5;
+const GENERATION = 6;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
  * 0. `2d7f11c` is the last commit that writes and reads generation 1,
  * `19a1c33` the last for generation 2, `29488dc` the last for generation 3,
- * and `e218a76` the last for generation 4.
+ * `e218a76` the last for generation 4, and `2dc5b72` the last for
+ * generation 5.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
@@ -1631,6 +1652,7 @@ const LAST_BUILD: Readonly<Record<number, string>> = {
   2: "19a1c33",
   3: "29488dc",
   4: "e218a76",
+  5: "2dc5b72",
 };
 /**
  * What an attempt is held to, frozen in `contract.json` when the attempt is
@@ -2727,7 +2749,7 @@ export class LoopExecutor {
         );
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
-        const prior = readAttempt(directory);
+        const prior = readAttempt(directory, endedManifestSchema);
         if (head.code !== 0 || head.stdout.trim() !== prior.baseCommit)
           throw new NeedsPlan(
             `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched`,

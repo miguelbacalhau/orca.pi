@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { codeReviewAgent } from "../../../src/agents/code-review.ts";
 import { implementAgent } from "../../../src/agents/implement.ts";
 import { smallerScope } from "../../../src/agents/instructions.ts";
-import { reconcileAgent } from "../../../src/agents/reconcile.ts";
-import { reviewAgent } from "../../../src/agents/review.ts";
+import { planReviewAgent } from "../../../src/agents/plan-review.ts";
 import { plannerAgent } from "../../../src/agents/spec.ts";
 import { verifyAgent } from "../../../src/agents/verify.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
@@ -143,7 +143,7 @@ describe("the agents and the design", () => {
     expect(prompt).toContain("A point no phase cites is shown to the user");
   });
   it("has the plan review hunt for a design point contradicted, ignored, extended or miscited", () => {
-    const prompt = flat(reconcileAgent.systemPrompt);
+    const prompt = flat(planReviewAgent.systemPrompt);
     expect(prompt).toContain(
       "Hunt for a design point contradicted, ignored or extended",
     );
@@ -163,7 +163,7 @@ describe("the agents and the design", () => {
     expect(implement).toContain(
       "A design point that reads as removed since the plan binds nothing.",
     );
-    const review = flat(reviewAgent.systemPrompt);
+    const review = flat(codeReviewAgent.systemPrompt);
     expect(review).toContain(
       "a change that contradicts a design point the item realizes",
     );
@@ -289,7 +289,7 @@ describe("review prompt", () => {
     expect(prompt).not.toContain("Re-raise a declined finding");
   });
   it("calibrates the reviewer: a trigger for each finding, no inflated severity", () => {
-    const prompt = reviewAgent.systemPrompt;
+    const prompt = codeReviewAgent.systemPrompt;
     expect(prompt).toContain("Every finding needs a trigger");
     expect(prompt).toContain(
       "a reachable but rare path, unless its impact is data loss",

@@ -363,8 +363,6 @@ describe("Orca commands and conversation tools", () => {
       // rebuilt argument string.
       expect((await complete("config re"))?.map((item) => item.value)).toEqual([
         "config research",
-        "config reconcile",
-        "config review",
       ]);
       expect(await complete("config research fa")).toEqual([]);
       await h.start();
@@ -379,10 +377,10 @@ describe("Orca commands and conversation tools", () => {
         (await complete("config default pi "))?.map((item) => item.label),
       ).toEqual(["session", "fake/model", "fake/other"]);
       expect(
-        (await complete("config review pi fake/model hi"))?.map(
+        (await complete("config code-review pi fake/model hi"))?.map(
           (item) => item.value,
         ),
-      ).toEqual(["config review pi fake/model high"]);
+      ).toEqual(["config code-review pi fake/model high"]);
       expect(
         (await complete("config all fake/model hi"))?.map((item) => item.value),
       ).toEqual(["config all fake/model high"]);
@@ -519,11 +517,11 @@ describe("Orca commands and conversation tools", () => {
         "research.model": "fake/other",
         "research.thinking": "high",
       });
-      expect(said()).toContain("research   pi · fake/other · high");
-      expect(said()).toContain("spec       pi · fake/model · off");
+      expect(said()).toContain("research     pi · fake/other · high");
+      expect(said()).toContain("spec         pi · fake/model · off");
       await h.orca("config", "default fake/other");
       expect(stored()["default.model"]).toBe("fake/other");
-      expect(said()).toContain("spec       pi · fake/other · off");
+      expect(said()).toContain("spec         pi · fake/other · off");
       await h.orca("config", "all inherit inherit");
       const everyStageInherits = {
         "default.model": "fake/other",
@@ -535,7 +533,7 @@ describe("Orca commands and conversation tools", () => {
         ),
       };
       expect(stored()).toEqual(everyStageInherits);
-      expect(said()).toContain("research   pi · fake/other · off");
+      expect(said()).toContain("research     pi · fake/other · off");
       for (const [args, message] of [
         ["bogus fake/model", 'config: unknown stage "bogus"'],
         ["research", "config: needs a harness (pi, claude), a model, or both"],
@@ -567,10 +565,10 @@ describe("Orca commands and conversation tools", () => {
       expect(said()).toContain("Nothing was saved.");
       expect(stored()).toEqual(everyStageInherits);
       // A harness word sets the row's harness, alone or before a model.
-      await h.orca("config", "review pi");
+      await h.orca("config", "code-review pi");
       expect(stored()).toEqual({
         ...everyStageInherits,
-        "review.harness": "pi",
+        "code-review.harness": "pi",
       });
       await h.orca("config", "default pi fake/model low");
       expect(stored()).toMatchObject({
@@ -578,7 +576,7 @@ describe("Orca commands and conversation tools", () => {
         "default.model": "fake/model",
         "default.thinking": "low",
       });
-      expect(said()).toContain("review     pi · fake/model · low");
+      expect(said()).toContain("code-review  pi · fake/model · low");
       expect(fs.existsSync(path.join(h.bare.main, ".pi"))).toBe(false);
       expect(h.sendMessage).not.toHaveBeenCalled();
     } finally {
@@ -1174,7 +1172,7 @@ describe("Orca commands and conversation tools", () => {
   });
   it("refuses unavailable pinned reviewers without substitution", async () => {
     const selected = options();
-    selected.models.review = {
+    selected.models["code-review"] = {
       harness: "pi",
       model: "missing/reviewer",
       thinking: "high",
@@ -1187,7 +1185,7 @@ describe("Orca commands and conversation tools", () => {
     } as unknown as ExtensionContext;
     await expect(
       runtime.validateModels(ctx, { options: selected }),
-    ).rejects.toThrow("Unavailable pinned review model");
+    ).rejects.toThrow("Unavailable pinned code-review model");
   });
 });
 
@@ -1397,7 +1395,7 @@ describe("Orca objectives", () => {
     const planning: StageRunner = async (request) =>
       (request.stage === "planner"
         ? draft()
-        : request.stage === "reconcile"
+        : request.stage === "plan-review"
           ? { findings: [] }
           : await discussion(request)) as never;
     const h = await harness(planning);
@@ -1511,7 +1509,7 @@ describe("Orca objectives", () => {
     let carried: Partial<Phase> = {};
     const h = await harness((async (request: { stage: string }) => {
       if (request.stage !== "planner")
-        return request.stage === "reconcile"
+        return request.stage === "plan-review"
           ? { findings: [] }
           : discussion(request as never);
       planned += 1;
@@ -1692,7 +1690,7 @@ describe("Orca objectives", () => {
       switch (request.stage) {
         case "planner":
           return draft() as never;
-        case "reconcile":
+        case "plan-review":
           return { findings: [] } as never;
         case "implement":
         case "repair":
@@ -1709,7 +1707,7 @@ describe("Orca objectives", () => {
             questions: [],
             declines: [],
           } as never;
-        case "review":
+        case "code-review":
           return { findings: [] } as never;
         case "verify":
           return {

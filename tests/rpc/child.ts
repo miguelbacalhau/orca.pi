@@ -38,7 +38,7 @@ export default function child(pi: ExtensionAPI): void {
   const agent = (async (request: { stage: string }) => {
     return request.stage === "planner"
       ? draft()
-      : request.stage === "reconcile"
+      : request.stage === "plan-review"
         ? { findings: [] }
         : {
             currentBehavior: "None",

@@ -120,7 +120,7 @@ const start = async (cwd: string) => {
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
           if (request.stage === "planner") return draft();
-          if (request.stage === "reconcile") return { findings: [] };
+          if (request.stage === "plan-review") return { findings: [] };
           await new Promise<void>((resolve) => {
             endSpike = resolve;
           });

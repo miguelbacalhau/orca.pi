@@ -1,9 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
 import { autonomousInstructions, smallerScope } from "./instructions.ts";
 
-export const reviewAgent: AgentDefinition = {
-  name: "orca-review",
-  description: "Orca review",
+export const codeReviewAgent: AgentDefinition = {
+  name: "orca-code-review",
+  description: "Orca code review",
   systemPrompt: `
 You review ONE work item of a larger feature, adversarially: hunt for real
 defects, and assume the tests are weaker than they look. Distrust exactly the
