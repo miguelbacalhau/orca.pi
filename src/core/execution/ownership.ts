@@ -139,8 +139,19 @@ function exists(entry: string): boolean {
 /** Which directory entry `entry` is, its device and inode; undefined when absent. */
 function identity(entry: string): string | undefined {
   try {
-    const { dev, ino } = fs.lstatSync(entry);
-    return `${dev}:${ino}`;
+    return inode(fs.lstatSync(entry, { bigint: true }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+/** From exact numbers: some filesystems use all 64 bits. */
+const inode = ({ dev, ino }: fs.BigIntStats) => `${dev}:${ino}`;
+
+/** Opens `directory`; undefined when absent. */
+function opened(directory: string): number | undefined {
+  try {
+    return fs.openSync(directory, "r");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
@@ -167,32 +178,44 @@ const staleTokens = new Map<string, string>();
 const PROBE_READS = 5;
 
 /**
- * What holds `directory`, read without spawning in a running session: an
- * `lstat`, a small read and a `stat`. Only a lock whose beat is old reads
+ * What holds `directory`, read without spawning in a running session: a
+ * `stat` and a small read. Only a lock whose beat is old reads
  * its owner's process, and only a live pid's start can take a spawn.
  */
 export function probeOwnership(directory: string): Probe {
   for (let attempt = 0; attempt < PROBE_READS; attempt++) {
-    const before = identity(directory);
-    if (before === undefined)
-      return { verdict: "free", reason: "no lock", beating: false };
     const read = readOwner(directory);
     if (read) return ownedProbe(read.owner, read.mtimeMs);
-    // Released, reclaimed, or replaced by a new lock between the lstat and
-    // the read. A lock has its record from the moment it is in place until
+    // Released, reclaimed or replaced by a new lock meanwhile, or never with
+    // a record. A lock has its record from the moment it is in place until
     // it leaves, so a directory without one that was in place, the same
     // one, both before and after that was looked for is one an older build
-    // left. Anything else changed hands under the probe: look again.
-    const recordless = !exists(path.join(directory, "owner.json"));
-    const after = identity(directory);
-    if (after === undefined)
+    // left. Anything else changed hands under the probe: look again. It is
+    // held open in between: Linux gives a removed one's inode to the next.
+    const fd = opened(directory);
+    if (fd === undefined)
       return { verdict: "free", reason: "no lock", beating: false };
-    if (after === before && recordless)
-      return {
-        verdict: "legacy",
-        reason: "left by an older Orca build",
-        beating: false,
-      };
+    try {
+      const before = inode(fs.fstatSync(fd, { bigint: true }));
+      const recordless = !exists(path.join(directory, "owner.json"));
+      const after = identity(directory);
+      if (after === undefined)
+        return { verdict: "free", reason: "no lock", beating: false };
+      // FUSE gives the inode of an open one away too: ask that one last.
+      const stays = fs.fstatSync(fd).nlink > 0;
+      if (after === before && recordless && stays)
+        return {
+          verdict: "legacy",
+          reason: "left by an older Orca build",
+          beating: false,
+        };
+    } catch (error) {
+      // What FUSE says of an open directory that is gone; Node has no code for it.
+      if ((error as NodeJS.ErrnoException).errno !== -os.constants.errno.ESTALE)
+        throw error;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
   return {
     verdict: "held",

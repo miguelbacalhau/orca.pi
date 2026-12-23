@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import * as fs from "node:fs";
+import nodeFs, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import {
   acquireOwnership,
   BEAT_MS,
   holderOf,
+  type Ownership,
   OwnershipUnavailable,
   probeOwnership,
 } from "../../../src/core/execution/api.ts";
@@ -227,6 +229,85 @@ describe("the reclaim mutex", () => {
       `being reclaimed by pid ${pid}`,
     );
     expect(probeOwnership(dir).owner?.token).toBe(token);
+  });
+});
+
+describe("probing a lock that changes hands", () => {
+  it("takes no lock that changes hands under it for an older build's, wherever that falls", () => {
+    const dir = path.join(temp(), "lock");
+    const { statSync, lstatSync, openSync, fstatSync, closeSync } = fs;
+    // As on Linux, a directory has the inode of one that is gone, unless that
+    // is still held open.
+    const inodes = new Map<bigint, bigint>();
+    const open = new Map<number, bigint>();
+    const exact = { bigint: true } as const;
+    const numbered = (stat: fs.BigIntStats) => {
+      if (!stat.isDirectory()) return stat;
+      if (!inodes.has(stat.ino)) {
+        const held = new Set([...open.values()].map((ino) => inodes.get(ino)));
+        inodes.set(stat.ino, held.has(1n) ? 2n : 1n);
+      }
+      return Object.assign(stat, { ino: inodes.get(stat.ino) });
+    };
+    /** Runs before each call of the probe's. */
+    let step: (() => void) | undefined;
+    const stepped =
+      <A extends unknown[], R>(call: (...args: A) => R) =>
+      (...args: A): R => {
+        const act = step;
+        step = undefined;
+        act?.();
+        step = act;
+        return call(...args);
+      };
+    Object.assign(nodeFs, {
+      statSync: stepped(statSync),
+      lstatSync: stepped((file: string) => numbered(lstatSync(file, exact))),
+      fstatSync: stepped((fd: number, options?: typeof exact) =>
+        options ? numbered(fstatSync(fd, exact)) : fstatSync(fd),
+      ),
+      openSync: stepped((...args: Parameters<typeof openSync>) => {
+        const fd = openSync(...args);
+        const { ino } = fstatSync(fd, exact);
+        if (args[0] === dir) {
+          if (!inodes.has(ino)) inodes.set(ino, 1n);
+          open.set(fd, ino);
+        }
+        return fd;
+      }),
+      closeSync: (fd: number) => {
+        open.delete(fd);
+        closeSync(fd);
+      },
+    });
+    syncBuiltinESMExports();
+    try {
+      const verdicts = new Set<string>();
+      // One comes, goes, and another comes: 0 is before the probe.
+      for (let came = 0; came <= 8; came++)
+        for (let gone = Math.max(came, 1); gone <= 8; gone++)
+          for (let taken = gone; taken <= 8; taken++) {
+            inodes.clear();
+            const locks: Ownership[] = [];
+            const take = () => locks.push(acquireOwnership(dir));
+            let count = 0;
+            if (came === 0) take();
+            step = () => {
+              count += 1;
+              if (count === came) take();
+              if (count === gone) locks[0].release();
+              if (count === taken) take();
+            };
+            verdicts.add(probeOwnership(dir).verdict);
+            step = undefined;
+            for (const lock of locks) lock.release();
+          }
+      expect([...verdicts].sort()).toEqual(["free", "held"]);
+    } finally {
+      const real = { statSync, lstatSync, openSync, fstatSync, closeSync };
+      Object.assign(nodeFs, real);
+      syncBuiltinESMExports();
+    }
   });
 });
 
