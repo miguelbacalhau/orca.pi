@@ -90,7 +90,7 @@ class ToolTitle implements Component {
   }
 }
 
-/** How the rows of an objective tool draw. */
+/** How the rows of an objective tool draw: its title, an empty row, what came of it. */
 export function toolPresentation(
   label: string,
 ): Pick<ToolDefinition, "renderCall" | "renderResult"> {
@@ -106,13 +106,15 @@ export function toolPresentation(
           .filter((part) => part.type === "text")
           .map((part) => part.text)
           .join("\n");
-      const text = context.isError
-        ? content()
-        : isPartial
-          ? "Working…"
-          : (details?.summary ?? content());
+      const text = (
+        context.isError
+          ? content()
+          : isPartial
+            ? "Working…"
+            : (details?.summary ?? content())
+      ).replace(/^(?:[ \t]*\n)+|^\s+$/, "");
       return new Text(
-        theme.fg(context.isError ? "error" : "muted", text),
+        text && `\n${theme.fg(context.isError ? "error" : "muted", text)}`,
         0,
         0,
       );

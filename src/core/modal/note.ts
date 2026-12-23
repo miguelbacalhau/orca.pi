@@ -32,20 +32,11 @@ const notedMode = (text: string): ModeDefinition | undefined =>
   );
 
 /**
- * Whether `text` starts as a plain paragraph, which can follow the chip on the
- * next row. Anything else (a list, a fence, a table, a rule, or a paragraph
- * that a row of `=` or `-` under it makes a heading) would be read with the
- * chip's row as one block, and gets an empty row between.
- */
-const startsPlain = (text: string): boolean =>
-  /^[\p{L}"'(¿¡@]|^\p{N}+(?![\p{N}.)])/u.test(text) &&
-  !/^ {0,3}(?:=+|-+)[ \t]*$/m.test(text.split(/\n[ \t]*\n/, 1)[0] ?? "");
-
-/**
  * Has a chat lead every message of the user's with a chip that names the mode
  * it was sent from, in that mode's color, and then says `user`, where other
  * rows name a model. The mode is the one whose note the message has, which the
- * chip replaces, or else insert.
+ * chip replaces, or else insert. An empty row parts it from what was typed,
+ * which Markdown could otherwise read with the chip's row as one block.
  */
 export function markMessages(
   registry: Pick<ExtensionAPI, "registerMarkdownTransformer">,
@@ -57,7 +48,7 @@ export function markMessages(
       const typed = withoutNotes(text);
       if (!theme || !name || !color) return typed;
       const lead = `${chip(theme, { name, color })} ${theme.fg("dim", "user")}`;
-      return `${lead}${startsPlain(typed) ? "\n" : "\n\n"}${typed}`;
+      return typed.trim() ? `${lead}\n\n${typed}` : lead;
     },
     { messageTypes: ["user"] },
   );

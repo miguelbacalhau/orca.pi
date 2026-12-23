@@ -107,9 +107,10 @@ describe("the SKILL chip", () => {
 
   it("leads a read that loads a skill, and no other", () => {
     const args = { path: ".claude/skills/trk/SKILL.md" };
-    expect(draw(args)).toBe(" SKILL  trk\nLoaded");
-    expect(draw(args, true)).toContain("the body");
-    expect(draw(args, false, true)).toContain("the body");
+    expect(draw(args)).toBe(" SKILL  trk\n\nLoaded");
+    // Pi's own result starts with that empty row.
+    expect(draw(args, true)).toBe(" SKILL  trk\n\nthe body");
+    expect(draw(args, false, true)).toBe(" SKILL  trk\n\nthe body");
     expect(draw({ path: "notes.md" })).toContain("read notes.md");
   });
 

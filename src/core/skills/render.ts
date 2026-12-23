@@ -36,9 +36,9 @@ function skillRead(args: unknown): string | undefined {
 
 /**
  * How `read` draws: a call that loads a skill as the chip and the skill's
- * name over one line of outcome, the shape of an objective tool's rows, and
- * any other call as `base` does. An error or an expanded row shows what
- * `base` shows of the result.
+ * name, an empty row and one line of outcome, the shape of an objective
+ * tool's rows, and any other call as `base` does. An error or an expanded row
+ * shows what `base` shows of the result, which starts with its own empty row.
  */
 export function skillReadRenderers<R extends Renderers>(base: R): R {
   const drawn: Renderers = {
@@ -58,7 +58,7 @@ export function skillReadRenderers<R extends Renderers>(base: R): R {
         context.isError)
         ? base.renderResult(result, options, theme, context)
         : new Text(
-            theme.fg("muted", options.isPartial ? "Loading…" : "Loaded"),
+            `\n${theme.fg("muted", options.isPartial ? "Loading…" : "Loaded")}`,
             0,
             0,
           ),

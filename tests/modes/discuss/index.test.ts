@@ -132,14 +132,15 @@ it("leads each message with a chip, which names the mode in the note's place, in
         .map((row) => stripTerminalSequences(row).trim())
         // The message's own padding.
         .slice(1, -1);
-    expect(rows(`Why?\n\n${NOTE}`)).toEqual(["DISCUSS  user", "Why?"]);
+    // Always one empty row, whatever the message starts with.
+    expect(rows(`Why?\n\n${NOTE}`)).toEqual(["DISCUSS  user", "", "Why?"]);
     expect(rows("Why?\nAnd how?")).toEqual([
       "INSERT  user",
+      "",
       "Why?",
       "And how?",
     ]);
-    expect(rows("3 of them")).toEqual(["INSERT  user", "3 of them"]);
-    // What the chip's row would become a part of stands apart.
+    expect(rows("3 of them")).toEqual(["INSERT  user", "", "3 of them"]);
     expect(rows("- a\n- b")).toEqual(["INSERT  user", "", "- a", "- b"]);
     expect(rows("2. b")).toEqual(["INSERT  user", "", "2. b"]);
     expect(rows("---")[0]).toBe("INSERT  user");
@@ -148,8 +149,12 @@ it("leads each message with a chip, which names the mode in the note's place, in
       "",
       "Why?",
     ]);
-    // A rule further down is no part of the first paragraph.
-    expect(rows("Why?\n\n---").slice(0, 2)).toEqual(["INSERT  user", "Why?"]);
-    expect(rows("```\nx\n```").slice(0, 2)).toEqual(["INSERT  user", ""]);
+    expect(rows("```\nx\n```").slice(0, 3)).toEqual([
+      "INSERT  user",
+      "",
+      "```",
+    ]);
+    // And none with nothing under it.
+    expect(rows(`\n\n${NOTE}`)).toEqual(["DISCUSS  user"]);
   }
 });
