@@ -637,3 +637,69 @@ export async function replayRecording(
     });
   return { summary, cwd: summary.cwd, transcript: reducer.transcript };
 }
+
+/** A recording read as it grows; see `followRecording`. */
+export interface FollowedRecording {
+  readonly transcript: Transcript;
+  /** Applies what was written since; whether there was anything. */
+  read(): boolean;
+}
+
+/**
+ * Reads the recording of session `id` through the live reducer as another
+ * process writes it: all there is now, then what each `read` finds after it.
+ * A line still being written waits for its end. A file that cannot be read
+ * says nothing new.
+ */
+export function followRecording(file: string, id: string): FollowedRecording {
+  const reducer = createTranscript({ id });
+  let offset = 0;
+  let ended = false;
+
+  const apply = (line: string): void => {
+    const record = parse(line);
+    if (record === undefined || ended) return;
+    if (record.type === "session.end") {
+      ended = true;
+      if (!endStatuses.includes(record.status)) return;
+      const tokens = tokensOf(record.tokens);
+      reducer.finalize({
+        status: record.status as SessionEnd["status"],
+        ...(tokens === undefined ? {} : { tokens }),
+      });
+      return;
+    }
+    const event = replayable(record);
+    if (event !== undefined) reducer.apply(event);
+  };
+
+  const read = (): boolean => {
+    if (ended) return false;
+    let fd: number;
+    try {
+      fd = fs.openSync(file, "r");
+    } catch {
+      return false;
+    }
+    let bytes: Buffer;
+    try {
+      const size = fs.fstatSync(fd).size - offset;
+      if (size <= 0) return false;
+      bytes = Buffer.alloc(size);
+      bytes = bytes.subarray(0, fs.readSync(fd, bytes, 0, size, offset));
+    } catch {
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
+    const end = bytes.lastIndexOf(LF) + 1;
+    if (end === 0) return false;
+    offset += end;
+    for (const line of bytes.toString("utf8", 0, end - 1).split("\n"))
+      apply(line);
+    return true;
+  };
+
+  read();
+  return { transcript: reducer.transcript, read };
+}

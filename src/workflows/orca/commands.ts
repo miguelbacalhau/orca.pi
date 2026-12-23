@@ -163,7 +163,7 @@ export interface OrcaCommandDeps {
   /** The loaded objective's key, for completion, which has no context. */
   loadedKey: () => string | undefined;
   /** Diagnose worktree provisioning and offer the doctor's deep pass. */
-  doctor(ctx: ExtensionCommandContext, mode: "init" | "doctor"): Promise<void>;
+  doctor(ctx: ExtensionContext, mode: "init" | "doctor"): Promise<void>;
   /**
    * The model and thinking values all of `rows` accept, each on `harness`
    * or else the harness it is stored on, for argument completion, which
@@ -1036,9 +1036,9 @@ export function createObjCommand(
  */
 export function createOrcaCommand(
   deps: Pick<OrcaCommandDeps, "pi" | "getRepo" | "doctor" | "rowChoices">,
-): DefinedCommand<ExtensionCommandContext> {
+): DefinedCommand<ObjContext> {
   const { pi, getRepo, doctor, rowChoices } = deps;
-  return defineCommand<ExtensionCommandContext>({
+  return defineCommand<ObjContext>({
     name: "orca",
     description:
       "Set up, check and configure Orca for this repository: /orca <verb>",

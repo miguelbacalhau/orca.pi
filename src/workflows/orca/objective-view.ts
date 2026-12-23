@@ -5,6 +5,7 @@ import { probeOwnership } from "../../core/execution/api.ts";
 import { plainText } from "../../core/layout/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { defineStore } from "../../core/state/api.ts";
+import type { RecordingSummary } from "../../core/subagents/api.ts";
 import { recordingsSignature } from "../../core/subagents/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import {
@@ -263,6 +264,36 @@ function currentExecutor(
     running,
     agents: attempt === undefined ? [] : attemptSessions(attempt),
   };
+}
+
+/** Who has the objective and since when, by which its agents' recordings are judged. */
+export type ObjectiveOwnership = Pick<ObjectiveView, "executor" | "ownedSince">;
+
+/** That of objective `key` now. */
+export function objectiveOwnership(
+  repo: Repository,
+  key: string,
+): ObjectiveOwnership {
+  const executor = currentExecutor(repo, key, loadPlan(repo, key));
+  const owned = probeOwnership(sessionLock(repo, key));
+  return {
+    ...(executor ? { executor } : {}),
+    ...(owned.beating && owned.owner ? { ownedSince: owned.owner.at } : {}),
+  };
+}
+
+/**
+ * Whether a recording without its `session.end` is of an agent that runs. It
+ * reads `running` forever when the Pi that ran the agent died, so it runs only
+ * while the Pi that has the objective now had it when the agent started, and
+ * one of the executor's only while that runs.
+ */
+export function recordingRuns(
+  agent: Pick<RecordingSummary, "id" | "startedAt">,
+  { executor, ownedSince }: ObjectiveOwnership,
+): boolean {
+  const owned = ownedSince !== undefined && agent.startedAt >= ownedSince;
+  return owned && (!executor?.agents.includes(agent.id) || executor.running);
 }
 
 /** What the session of objective `key` does, seen from this Pi, which may host it. */

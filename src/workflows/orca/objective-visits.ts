@@ -81,7 +81,7 @@ const BUILTINS: SlashCommand[] = [
   { name: "reload", description: "Reload the hub; the sessions go on" },
 ];
 /** What is the repository's, not an objective's: the hub's to do. */
-const REPOSITORY = ["orca", "worktree"];
+const REPOSITORY = ["worktree"];
 
 /** The status of who waits for the user. */
 const WAITING = "objectives";
@@ -118,6 +118,14 @@ interface Visit {
   commands: SlashCommand[];
 }
 
+/** Which objective each room is of. */
+const objectives = new WeakMap<Room, { repo: Repository; key: string }>();
+/** The objective the user is in; undefined in the hub. */
+export const visitedObjective = () => {
+  const room = currentRoom();
+  return room && objectives.get(room);
+};
+
 /** Whether a session can be talked to. */
 const usable = (session: ObjectiveSession | undefined) => session?.up === true;
 
@@ -137,6 +145,10 @@ export interface VisitDeps {
   obj(args: string): void;
   /** Completes the arguments of `/obj`. */
   completeObj?(prefix: string): Promise<AutocompleteItem[]>;
+  /** Runs `/orca` with these arguments in the hub, as `obj` does `/obj`. */
+  orca(args: string): void;
+  /** Completes the arguments of `/orca`. */
+  completeOrca?(prefix: string): Promise<AutocompleteItem[]>;
   /** For tests, how sessions are launched. */
   launch?: Pick<OpenObjective, "entry" | "pi" | "startMs">;
 }
@@ -330,6 +342,7 @@ export class Visits {
           conversation.say(level, hub ? `Hub: ${text}` : text, hub),
       },
     };
+    objectives.set(visit.room, { repo, key });
     this.visits.set(at, visit);
     return visit;
   }
@@ -446,6 +459,9 @@ export class Visits {
             description,
             ...(name === "obj" && this.deps.completeObj
               ? { getArgumentCompletions: this.deps.completeObj }
+              : {}),
+            ...(name === "orca" && this.deps.completeOrca
+              ? { getArgumentCompletions: this.deps.completeOrca }
               : {}),
           })),
       ];
@@ -615,6 +631,15 @@ export class Visits {
         };
       const refused = reloadPi();
       return refused === undefined ? undefined : { refused };
+    }
+    if (name === "orca") {
+      // The settings are the repository's, and nobody has to go out for them.
+      if (words(args)[0] !== "config")
+        return {
+          refused: `Only /orca config works here: ${EXIT_KEY} goes to the hub, which runs the rest`,
+        };
+      this.deps.orca(args);
+      return undefined;
     }
     if (name !== undefined && REPOSITORY.includes(name))
       return {

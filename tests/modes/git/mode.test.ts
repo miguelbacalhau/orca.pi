@@ -1,7 +1,12 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModeContext } from "../../../src/core/modal/api.ts";
+import {
+  enterRoom,
+  leaveRoom,
+  type ModeContext,
+  type Room,
+} from "../../../src/core/modal/api.ts";
 import type { WorktreeSnapshot } from "../../../src/core/worktree/api.ts";
 import {
   createGitMode,
@@ -141,7 +146,7 @@ describe("git focus and actions", () => {
     expect(t.render()).toContain("Status");
     expect(t.render()).toContain("Log");
     expect(t.readPanel).toHaveBeenCalledTimes(1);
-    expect(t.readPanel).toHaveBeenCalledWith("/r/feature-x");
+    expect(t.readPanel).toHaveBeenCalledWith("/r/feature-x", false);
   });
 
   it("clears focus on Escape, lets the second escape leave, and reopens unfocused", async () => {
@@ -591,5 +596,26 @@ describe("pull requests", () => {
     expect(t.def.onEscape?.(t.mode)).toBe(true);
     expect(t.render()).not.toContain("›");
     expect(t.def.onEscape?.(t.mode)).toBe(false);
+  });
+});
+
+describe("the git screen inside an objective", () => {
+  afterEach(() => leaveRoom());
+
+  it("reads the objective's worktree, and has the objective run what it asks for", async () => {
+    enterRoom({ id: "o", place: { cwd: "/r/feature-o" } } as Room);
+    const t = setup();
+    await t.enter();
+    expect(t.readPanel).toHaveBeenCalledWith("/r/feature-o", true);
+    t.send("c");
+    await t.enter();
+    t.send("a");
+    expect(vi.mocked(t.mode.target.deliver).mock.calls).toEqual([
+      ["/commit"],
+      ["/worktree add"],
+    ]);
+    // Nothing reaches the hub, and no dialog opens for what will be refused.
+    expect(t.dispatch).not.toHaveBeenCalled();
+    expect(t.input).not.toHaveBeenCalled();
   });
 });

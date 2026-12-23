@@ -7,13 +7,18 @@ import {
 } from "../../core/github/api.ts";
 import {
   createScreenMode,
+  currentRoom,
   type ModeContext,
   type ModeDefinition,
   type Screen,
   type ScreenStack,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
-import type { WorktreeSnapshot } from "../../core/worktree/api.ts";
+import {
+  locateRepo,
+  readSnapshot,
+  type WorktreeSnapshot,
+} from "../../core/worktree/api.ts";
 import { ensureDetail, refreshIndex } from "../../session/github/api.ts";
 import { refreshWorktrees, worktrees } from "../../session/worktrees/api.ts";
 import {
@@ -65,7 +70,8 @@ export interface GitPanel {
  * goes stale.
  */
 export interface GitModeHost {
-  readPanel(cwd: string): Promise<GitPanel>;
+  /** `visiting`: `cwd` is the objective's the user is in, not this session's. */
+  readPanel(cwd: string, visiting: boolean): Promise<GitPanel>;
   /** Undefined when GitHub is unavailable; the panel then draws without it. */
   readPullRequests(opts?: {
     force?: boolean;
@@ -83,7 +89,7 @@ const HOST_KEY: unique symbol = Symbol.for("orca.pi/git-host");
 export function installGitModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, GitModeHost | undefined>;
   holder[HOST_KEY] = {
-    readPanel: (cwd) => readPanel(pi, cwd),
+    readPanel: (cwd, visiting) => readPanel(pi, cwd, visiting),
     readPullRequests: (opts) => readPullRequests(pi, worktrees.get(), opts),
     readDetail: async (number, signal, opts) => {
       const snapshot = worktrees.get();
@@ -155,13 +161,18 @@ async function gitLog(pi: ExtensionAPI, cwd: string): Promise<string[]> {
 /**
  * Reads the snapshot through the module's api and the two per-worktree lists
  * itself. Local git only: the panel must draw before anything has spoken to
- * GitHub, so the index arrives separately through `readPullRequests`.
+ * GitHub, so the index arrives separately through `readPullRequests`. What is
+ * read while `visiting` an objective is not kept: the store is about where
+ * this session works.
  */
 export async function readPanel(
   pi: ExtensionAPI,
   cwd: string,
+  visiting = false,
 ): Promise<GitPanel> {
-  const snapshot = await refreshWorktrees(pi, cwd);
+  const snapshot = visiting
+    ? await readSnapshot(pi, cwd, await locateRepo(pi, cwd))
+    : await refreshWorktrees(pi, cwd);
   if (snapshot?.active === undefined) {
     return { snapshot, status: [], log: [] };
   }
@@ -360,7 +371,10 @@ export function createGitMode(
     panel = undefined;
     mode.requestRender();
     host
-      .readPanel(mode.ctx.cwd)
+      .readPanel(
+        currentRoom()?.place.cwd ?? mode.ctx.cwd,
+        currentRoom() !== undefined,
+      )
       .then((next) => {
         if (!isCurrent()) return;
         panel = next;
@@ -381,7 +395,9 @@ export function createGitMode(
   };
 
   const act = (line: string, mode: ModeContext): void => {
-    getHost().dispatch(line);
+    // An objective runs it in its own worktree, or says why it does not.
+    if (currentRoom()) void mode.target.deliver(line);
+    else getHost().dispatch(line);
     mode.switchTo("normal");
   };
 
@@ -497,6 +513,7 @@ export function createGitMode(
         return;
       }
       if (data === "a") {
+        if (currentRoom()) return act("/worktree add", mode);
         mode.switchTo("normal");
         void mode.ctx.ui.input("Add worktree", "branch name").then((branch) => {
           const name = branch?.trim();
@@ -541,6 +558,7 @@ export function createGitMode(
   const definition = createScreenMode({
     name: "git",
     entryKey: "g",
+    inRoom: true,
     // The voice its worktree and pull request lines speak with in the chat.
     color: ACCENT,
     root: overview,

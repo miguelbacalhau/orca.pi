@@ -7,6 +7,7 @@ import type { SessionRecord } from "../../../src/core/subagents/events.ts";
 import {
   createRecording as allocateRecording,
   clipUtf8,
+  followRecording,
   listRecordings,
   RECORD_CAP,
   type RecordingWriter,
@@ -696,5 +697,50 @@ describe("replayRecording", () => {
     expect(
       await replayRecording(path.join(dir, "missing.jsonl")),
     ).toBeUndefined();
+  });
+});
+
+describe("followRecording", () => {
+  const reply = (text: string) => ({
+    type: "message" as const,
+    role: "assistant" as const,
+    content: [{ type: "text" as const, text }],
+  });
+  const texts = (entries: readonly unknown[]) =>
+    JSON.stringify(entries).match(/"text":"[^"]*"/g);
+
+  it("applies what is written after it began, once, and ends with the session", () => {
+    const writer = createRecording(makeTempDir(), {
+      agent: "scout",
+      description: "",
+      harness: "pi",
+      cwd: "/r",
+    });
+    writer.write(reply("one"));
+    const followed = followRecording(writer.file, writer.id);
+    expect(texts(followed.transcript.entries)).toEqual(['"text":"one"']);
+    expect(followed.read()).toBe(false);
+
+    // Half a line, cut inside a character, waits for the rest of it.
+    const line = Buffer.from(`${JSON.stringify(reply("zwei ü"))}\n`);
+    const cut = line.indexOf(Buffer.from("ü")) + 1;
+    fs.appendFileSync(writer.file, line.subarray(0, cut));
+    expect(followed.read()).toBe(false);
+    fs.appendFileSync(writer.file, line.subarray(cut));
+    expect(followed.read()).toBe(true);
+    expect(texts(followed.transcript.entries)).toEqual([
+      '"text":"one"',
+      '"text":"zwei ü"',
+    ]);
+
+    writer.end({ status: "completed", exitCode: 0 });
+    expect(followed.read()).toBe(true);
+    expect(followed.read()).toBe(false);
+  });
+
+  it("says nothing of a file that is not there", () => {
+    const followed = followRecording(path.join(makeTempDir(), "x.jsonl"), "x");
+    expect(followed.read()).toBe(false);
+    expect(followed.transcript.entries).toEqual([]);
   });
 });

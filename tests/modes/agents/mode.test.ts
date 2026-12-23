@@ -77,8 +77,13 @@ function keybindings(): KeybindingsManager {
  * The agents mode over `source`, registered beside the real modal substrate
  * and its editor, in a session `s1`. Width and height are the screen's.
  */
-function mount(source: FakeSource, width = 160, height = 40) {
-  const mode = createAgentsMode(source);
+function mount(
+  source: FakeSource,
+  width = 160,
+  height = 40,
+  visited: () => FakeSource | undefined = () => undefined,
+) {
+  const mode = createAgentsMode(source, visited);
   registerMode(mode);
   let factory:
     | ((
@@ -184,6 +189,25 @@ describe("agents mode entry and empty states", () => {
     expect(view.text()).toContain("review says hello");
     expect(view.text()).not.toContain("elsewhere");
     expect(source.leased()).toEqual(["plan", "review"]);
+  });
+
+  it("shows the agents of the objective the user is in, and the hub's again outside", () => {
+    const hub = new FakeSource();
+    hub.agents = [liveAgent("mine")];
+    const objective = new FakeSource();
+    let visited: FakeSource | undefined = objective;
+    const view = mount(hub, 160, 40, () => visited);
+    view.send("a");
+    expect(view.text()).toContain(
+      "(no subagents since this objective was opened)",
+    );
+    objective.agents = [liveAgent("theirs")];
+    expect(paneNames(view.screen())).toEqual(["theirs"]);
+    view.send(ESC);
+    expect([objective.leased(), objective.listeners.size]).toEqual([[], 0]);
+    visited = undefined;
+    view.send("a");
+    expect(paneNames(view.screen())).toEqual(["mine"]);
   });
 
   it("keeps the roster up with a notice when every agent is hidden", () => {

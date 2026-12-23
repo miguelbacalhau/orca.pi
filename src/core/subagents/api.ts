@@ -54,6 +54,7 @@ export {
   liveAgents,
   pruneLiveAgents,
   retainLiveAgent,
+  SETTLED_KEPT,
   subscribeLiveAgents,
 } from "./live.ts";
 export { type LogRootInput, resolveLogRoot } from "./log-root.ts";
@@ -63,6 +64,8 @@ export {
   openMainRecording,
 } from "./main.ts";
 export {
+  type FollowedRecording,
+  followRecording,
   listRecordings,
   type RecordingSummary,
   type ReplayedSession,

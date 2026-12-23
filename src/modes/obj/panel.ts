@@ -33,6 +33,7 @@ import {
   overlapLines,
   type PhaseRow,
   phaseName,
+  recordingRuns,
   standingText,
 } from "../../workflows/orca/api.ts";
 import type { ObjectivePanel, OrcaPanel } from "./mode.ts";
@@ -69,20 +70,13 @@ export interface PanelView {
 
 export type Liveness = "running" | "stale" | "completed" | "failed" | "aborted";
 
-/**
- * A recording without its `session.end` is not trusted on its own: it reads
- * `running` forever when the Pi that ran the agent died. An agent runs only
- * while the Pi that has the objective now had it when the agent started, and
- * one of the executor's only while that runs; otherwise it is stale.
- */
+/** A recording without its `session.end` is not trusted on its own: see `recordingRuns`. */
 export function liveness(
   agent: RecordingSummary,
-  { view: { executor, ownedSince } }: ObjectivePanel,
+  { view }: ObjectivePanel,
 ): Liveness {
   if (agent.status !== "running") return agent.status;
-  const owned = ownedSince !== undefined && agent.startedAt >= ownedSince;
-  const runs = !executor?.agents.includes(agent.id) || executor.running;
-  return owned && runs ? "running" : "stale";
+  return recordingRuns(agent, view) ? "running" : "stale";
 }
 
 /** Running agents first, then the rest newest first, as recordings are ordered. */

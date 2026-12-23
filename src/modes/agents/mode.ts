@@ -18,6 +18,7 @@ import {
   liveSource,
   sessionIdOf,
 } from "../../session/agents/api.ts";
+import { visitedAgents } from "../../workflows/orca/api.ts";
 import {
   ACCENT,
   beside,
@@ -68,14 +69,17 @@ interface Pane {
  * opened again. Agents can be hidden and shown one by one; both choices are
  * remembered across visits and dropped with the session. Nothing here
  * spawns, kills, or reads a file: it only watches the live registry
- * `core/subagents` keeps.
+ * `core/subagents` keeps or, inside an objective, that objective's agents.
  */
 export function createAgentsMode(
-  source: AgentsSource = liveSource,
+  hub: AgentsSource = liveSource,
+  visited: () => AgentsSource | undefined = visitedAgents,
 ): ModeDefinition & {
   screens: ScreenStack;
   reset(): void;
 } {
+  /** Where the agents are read from, decided when the mode is entered. */
+  let source = hub;
   /** Agents the user hid, though running or failed. */
   const hidden = new Set<string>();
   /** Settled agents the user opened again. */
@@ -299,10 +303,15 @@ export function createAgentsMode(
       tiling = undefined;
       closePanes();
       return centred(
-        [
-          "(no subagents in this session)",
-          "(an objective's are in its details: o)",
-        ],
+        source === hub
+          ? [
+              "(no subagents in this session)",
+              "(an objective's are in its details: o)",
+            ]
+          : [
+              "(no subagents since this objective was opened)",
+              "(earlier ones are in its details: o)",
+            ],
         width,
         height,
         theme,
@@ -402,11 +411,13 @@ export function createAgentsMode(
   const definition = createScreenMode({
     name: "agents",
     entryKey: "a",
+    inRoom: true,
     color: ACCENT,
     root,
     onEnter(mode) {
       leave();
       visit = mode;
+      source = visited() ?? hub;
       sessionId = sessionIdOf(mode.ctx) ?? "";
       unsubscribe = source.subscribe(sessionId, () => mode.requestRender());
       // Spinners and clocks move even while nothing streams.

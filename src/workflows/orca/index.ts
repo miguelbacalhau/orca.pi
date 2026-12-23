@@ -785,16 +785,19 @@ export default function orcaExtension(
       currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
   });
   /**
-   * Runs `/obj` for who gave it in this Pi: typed, by a key of the `o` view, or
+   * Runs `/obj`, or `/orca`, for who gave it in this Pi: typed, by a key of the `o` view, or
    * in a room. Called at once and not through Pi's queue, which would forget
    * which key it was, and so whether the user went on since (`movable`).
    */
-  const runObj = async (args: string): Promise<void> => {
+  const run = async (
+    command: typeof orca | typeof obj,
+    args: string,
+  ): Promise<void> => {
     const ctx = currentCtx;
     if (!ctx) return;
     // Nobody waits for it, and it may outlive its session.
     try {
-      await runCommand(asObjContext(ctx), (c) => obj.handler(args, c));
+      await runCommand(asObjContext(ctx), (c) => command.handler(args, c));
     } catch (error) {
       tell(ctx, errorMessage(error), "error");
     }
@@ -816,7 +819,7 @@ export default function orcaExtension(
     description:
       "Objectives: :obj [new|open|close|start|stop|status|spike|archive] …",
     verbs: { names: obj.verbs },
-    run: (args) => void runObj(args),
+    run: (args) => void run(obj, args),
   });
   pi.registerTool(
     objTool({
@@ -1292,9 +1295,11 @@ export default function orcaExtension(
       visits = new Visits({
         ctx,
         host: objectiveHost(),
-        obj: (args) => void runObj(args),
+        obj: (args) => void run(obj, args),
+        orca: (args) => void run(orca, args),
         notice: (text, level) => objNotice(pi, text, level),
         completeObj: obj.getArgumentCompletions,
+        completeOrca: orca.getArgumentCompletions,
         launch: deps.sessions,
       });
       visits.resume();

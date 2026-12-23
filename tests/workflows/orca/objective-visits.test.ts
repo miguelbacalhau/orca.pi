@@ -252,14 +252,16 @@ function start(deps: Partial<VisitDeps> = {}) {
   const fake = fakeHost();
   /** What the hub was called to do. */
   const obj = vi.fn(async (_args: string) => {});
+  const orca = vi.fn((_args: string) => {});
   visits = new Visits({
     ctx: t.ctx,
     notice: t.notice,
     host: fake.host,
     obj,
+    orca,
     ...deps,
   });
-  return { ...t, ...fake, obj, visits };
+  return { ...t, ...fake, obj, orca, visits };
 }
 /** In objective `key`, whose session is ready. */
 async function inside(h: ReturnType<typeof start>, key: string) {
@@ -347,9 +349,13 @@ describe("an objective the user is in", () => {
     expect(await to("/reload")).toEqual([]);
     expect(editor.reload).toHaveBeenCalledOnce();
     detachRoomHost(editor);
+    // The settings are the repository's: the hub has them, asked from here.
+    expect(await to("/orca config research fake/model")).toEqual([]);
+    expect(h.orca.mock.calls).toEqual([["config research fake/model"]]);
     // Neither.
     for (const line of [
-      "/orca config",
+      "/orca",
+      "/orca doctor",
       "/worktree switch main",
       "/new",
       "/settings",
@@ -426,6 +432,7 @@ describe("an objective the user is in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      orca: h.orca,
     });
     visits.resume();
     expect([...room().statuses]).toEqual(said);
@@ -564,6 +571,7 @@ describe("what the user is told of an objective they are not in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      orca: h.orca,
     });
     visits.resume();
     h.act(a);
@@ -622,6 +630,7 @@ describe("what the user is told of an objective they are not in", () => {
       notice: h.notice,
       host: h.host,
       obj: h.obj,
+      orca: h.orca,
     });
     visits.resume();
     expect(h.told).toEqual([]);
@@ -747,6 +756,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     notice: t.notice,
     host: h.host,
     obj: h.obj,
+    orca: () => {},
   });
   visits.resume();
   await settled();
@@ -763,6 +773,7 @@ it("comes back to the same objective after a reload, its session, draft and ques
     notice: t.notice,
     host: h.host,
     obj: h.obj,
+    orca: () => {},
   });
   visits.resume();
   expect(currentRoom()).toBeUndefined();
@@ -778,6 +789,7 @@ it("talks to a real session, which starts a new objective by itself, outlives go
     host,
     launch,
     obj: async () => {},
+    orca: () => {},
   });
   host.created(f.repo, a);
   visits.enter(f.repo, a);

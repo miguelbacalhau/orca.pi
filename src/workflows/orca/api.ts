@@ -1,6 +1,7 @@
 /** Orca records and executors are consumed through this boundary only. */
 export { OBJECTIVE } from "./notice.ts";
 export type { ObjectiveState } from "./objective.ts";
+export { visitedAgents } from "./objective-agents.ts";
 export {
   type ExecutorView,
   followObjectives,
@@ -12,6 +13,7 @@ export {
   overlapLines,
   type PhaseRow,
   phaseDetails,
+  recordingRuns,
   type Shown,
 } from "./objective-view.ts";
 export { objectiveRenderers } from "./renderers.ts";

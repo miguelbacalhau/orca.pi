@@ -300,7 +300,10 @@ Inside, the input talks to the objective and to nothing else:
 | `/obj open`, `/obj new`, `/obj close`, `/obj archive`, `/reload` | the hub, which does them from where you are; its model hears nothing of it |
 | `:quit`, `ctrl+d`, `ctrl+c` twice | Pi itself |
 | `o` | the list of [all objectives](#the-o-view) |
-| `/orca`, `/worktree`, the `g` and `a` modes, Pi's other commands and pickers | refused with a line: go out first |
+| `/orca config` | the repository's settings, as in the hub |
+| `g` | the git view of the objective's worktree. `/commit` and `/pr` run in the objective; switching, adding, removing and merging worktrees is refused |
+| `a` | the objective's own subagents, since it was opened. They run in its Pi, so a reply shows once it is whole |
+| the rest of `/orca`, `/worktree`, Pi's other commands and pickers | refused with a line: go out first |
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readPanel } from "../../../src/modes/git/mode.ts";
+import { worktrees } from "../../../src/session/worktrees/api.ts";
 import {
   type BareRepo,
   commitFile,
@@ -41,6 +42,13 @@ describe("git panel reader", () => {
     const feature = await readPanel(pi, repo.feature);
     expect(feature.status).toEqual([]);
     expect(feature.log[0]).toContain("feat: add feature file");
+  });
+
+  it("leaves what this session knows of its own worktree alone while visiting another", async () => {
+    await readPanel(pi, repo.main);
+    const visited = await readPanel(pi, repo.feature, true);
+    expect(visited.snapshot?.active).toBe(repo.feature);
+    expect(worktrees.get()?.active).toBe(repo.main);
   });
 
   it("reads the log without colors, whatever the user's color.ui says", async () => {
