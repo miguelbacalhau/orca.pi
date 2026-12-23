@@ -143,6 +143,13 @@ it("leads each message with a chip, which names the mode in the note's place, in
     expect(rows("- a\n- b")).toEqual(["INSERT  user", "", "- a", "- b"]);
     expect(rows("2. b")).toEqual(["INSERT  user", "", "2. b"]);
     expect(rows("---")[0]).toBe("INSERT  user");
+    expect(rows("Why?\n---\nmore").slice(0, 3)).toEqual([
+      "INSERT  user",
+      "",
+      "Why?",
+    ]);
+    // A rule further down is no part of the first paragraph.
+    expect(rows("Why?\n\n---").slice(0, 2)).toEqual(["INSERT  user", "Why?"]);
     expect(rows("```\nx\n```").slice(0, 2)).toEqual(["INSERT  user", ""]);
   }
 });

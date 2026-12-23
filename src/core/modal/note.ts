@@ -33,11 +33,13 @@ const notedMode = (text: string): ModeDefinition | undefined =>
 
 /**
  * Whether `text` starts as a plain paragraph, which can follow the chip on the
- * next row. Anything else (a list, a fence, a table, a rule) would be read
- * with the chip's row as one block, and gets an empty row between.
+ * next row. Anything else (a list, a fence, a table, a rule, or a paragraph
+ * that a row of `=` or `-` under it makes a heading) would be read with the
+ * chip's row as one block, and gets an empty row between.
  */
 const startsPlain = (text: string): boolean =>
-  /^[\p{L}"'(¿¡@]|^\p{N}+(?![\p{N}.)])/u.test(text);
+  /^[\p{L}"'(¿¡@]|^\p{N}+(?![\p{N}.)])/u.test(text) &&
+  !/^ {0,3}(?:=+|-+)[ \t]*$/m.test(text.split(/\n[ \t]*\n/, 1)[0] ?? "");
 
 /**
  * Has a chat lead every message of the user's with a chip that names the mode
