@@ -99,6 +99,7 @@ import {
   loadReport,
   type ObjectiveRecords,
   objectiveDir,
+  planningLock,
   planSeen,
   readableRecords,
   recordFinalFailure,
@@ -134,6 +135,7 @@ import {
   digest,
   event,
   events,
+  lockPresent,
   type Manifest,
   manifestSchema,
   type Repository,
@@ -2756,6 +2758,12 @@ export class LoopExecutor {
       phases: plan.phases.map((p) => (p.id === retry.id ? retry : p)),
     });
     try {
+      // A pass looks for this lock once it has its own, so one of the two sees
+      // the other, whatever began them.
+      if (lockPresent(planningLock(repo, key)))
+        throw new Error(
+          "The objective is being planned. Start its build once its plan is decided on.",
+        );
       ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
       if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
       refuse();

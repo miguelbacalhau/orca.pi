@@ -56,6 +56,7 @@ import {
   loadRecords,
   loadReport,
   objectiveDir,
+  planningLock,
   saveDecision,
   saveProposal,
   stateOf,
@@ -945,6 +946,18 @@ describe("LoopExecutor", () => {
     ends[1](new NeedsPlan("P1 is gone"));
     await expect(second).rejects.toBeInstanceOf(NeedsPlan);
     expect(executor.starting.size).toBe(0);
+  });
+
+  it("begins no build while the objective is planned", async () => {
+    const s = await setup(scripted().agent);
+    const planning = acquireOwnership(planningLock(s.repo, s.key));
+    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+      "is being planned",
+    );
+    expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
+    planning.release();
+    const active = await s.executor.start(s.ctx, s.repo, s.key);
+    expect((await active.done).done).toEqual(["P1", "P2"]);
   });
 
   it("binds one build approval to the plan, gate assignments and tip", async () => {
