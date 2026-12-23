@@ -244,6 +244,8 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
 - `AGENTS` when a subagent of this session fails and no workflow owns it, unless its spawner
   reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
+- `SHELL` on a command the model runs: one row, without its output. Click it, or press `ctrl+o` for
+  every row, to see the whole command and what it printed.
 - `SKILL` on a skill the model loads or `/skill:name` hands it.
 - `RULES` on a path-scoped rule of `.claude/rules/`, when a matching file brings it in.
 
@@ -865,7 +867,7 @@ are too pale to read, each mode draws in a Pi key instead. Normal mode is green.
 | insert | blue | `mdLink` |
 | discuss | cyan | `syntaxVariable` |
 | cmd | red | `error` |
-| shell | yellow | `warning` |
+| shell (and the `SHELL` chip) | yellow | `warning` |
 | git | orange | `syntaxString` |
 | obj (and the `OBJECTIVE` and `ORCA` chips) | purple | `customMessageLabel` |
 | agents | pink | `thinkingMedium` |
@@ -899,7 +901,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
   picker, menu, layout, command, questions, state, theme, workflow, execution,
-  provision, and notice. It also holds the modal editor and the footer, header, mentions, rules, and skills
+  provision, and notice. It also holds the modal editor and the footer, header, mentions, rules, skills, and shell
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
   read models, `/worktree`, `/commit`, `/pr`, the agents' notices, and

@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, mentions, rules, skills, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -97,6 +97,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_tree"],
       ["registerToolRenderer", ""],
       ["on", "resources_discover"],
+      ["registerToolRenderer", ""],
       ["registerProvider", "claude-code"],
       ["on", "session_start"],
       ["on", "session_shutdown"],

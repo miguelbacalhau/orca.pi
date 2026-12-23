@@ -90,13 +90,19 @@ describe("transcript view reconciliation", () => {
     const live = plain(view.render(80, 200, theme)).join("\n");
 
     expect(live).toContain("I'll read the file, then run a command.");
-    expect(live).toContain("$ printf 'one\\ntwo\\n'");
-    expect(live).toMatch(/one\s*\n\s*two/);
+    expect(live).toContain(" SHELL  printf 'one\\ntwo\\n'");
     // The edit is drawn from its recorded diff: the cwd has no notes.txt.
     expect(live).toContain("-1 hello world");
     expect(live).toContain("+1 hello — ✓ world");
     expect(live).not.toMatch(/not found|ENOENT|Could not/i);
     expect(live).toContain("Done: edited the file.");
+    // What a command printed shows once expanded.
+    expect(live).not.toMatch(/one\s*\n\s*two/);
+    view.setToolsExpanded(true);
+    expect(plain(view.render(80, 200, theme)).join("\n")).toMatch(
+      /one\s*\n\s*two/,
+    );
+    view.setToolsExpanded(false);
 
     // A view opened afterwards draws the same transcript.
     const late = createTranscriptView(liveAgent(reducer), {
@@ -164,6 +170,10 @@ describe("transcript view reconciliation", () => {
     });
     view.render(80, 200, theme);
     reducer.finalize({ status: "aborted" });
+    expect(plain(view.render(80, 200, theme)).join("\n")).toContain(
+      "✕ echo started",
+    );
+    view.setToolsExpanded(true);
     const out = plain(view.render(80, 200, theme)).join("\n");
     expect(out).toContain("started");
     expect(out).toContain("[interrupted — agent exited]");

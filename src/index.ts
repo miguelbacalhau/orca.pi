@@ -5,6 +5,7 @@ import wireHeader from "./core/header/index.ts";
 import wireMentions from "./core/mentions/index.ts";
 import wireModal from "./core/modal/index.ts";
 import wireRules from "./core/rules/index.ts";
+import wireShell from "./core/shell/index.ts";
 import wireSkills from "./core/skills/index.ts";
 import wireAgentsMode from "./modes/agents/index.ts";
 import wireDiscuss from "./modes/discuss/index.ts";
@@ -43,6 +44,7 @@ export default function orcaExtension(pi: ExtensionAPI): void {
   wireMentions(pi);
   wireRules(pi);
   wireSkills(pi);
+  wireShell(pi);
   wireClaudeProvider(pi);
   wireWorktrees(pi);
   wireGithub(pi);

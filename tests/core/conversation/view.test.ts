@@ -114,7 +114,7 @@ describe("the view of a conversation", () => {
       "[skill] review",
       "Also this",
       "Title red",
-      "$ ls red",
+      " SHELL  ls red",
       "OWN CALL",
       "constructor",
       "$ echo red",
