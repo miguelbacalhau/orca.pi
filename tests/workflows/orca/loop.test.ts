@@ -4611,6 +4611,16 @@ describe("a loop's agents and the shared log root", () => {
     ]);
     for (const request of requests)
       expect(request.options).not.toHaveProperty("storageRoot");
+    // Only the implementer gets the web; reviews and verify stay offline.
+    expect(
+      requests.map((request) => [request.stage, request.options.web === true]),
+    ).toEqual([
+      ["implement", true],
+      ["code-review", false],
+      ["implement", true],
+      ["code-review", false],
+      ["verify", false],
+    ]);
     expect(fs.existsSync(path.join(attempt("P1"), "agents"))).toBe(false);
     expect(git(s.worktree, "status", "--porcelain", "--ignored")).toBe("");
     expect(

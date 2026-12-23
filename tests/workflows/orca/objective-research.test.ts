@@ -83,6 +83,7 @@ describe("researchObjective", () => {
       model: "fake/model",
       noExtensions: true,
       tools: ["read", "grep", "find", "ls"],
+      web: true,
     });
     const cwd = request.options.cwd as string;
     expect(path.basename(cwd)).toMatch(/^orca\.\.research-snapshot-/);
@@ -153,6 +154,7 @@ describe("an objective's agents outside a workflow", () => {
   /** A stage runner that really spawns, on an adapter that answers at once. */
   function spawning(logRoot: string, value: unknown) {
     const spawned: string[] = [];
+    const web: unknown[] = [];
     const agent: StageRunner = async (request) => {
       const handle = spawnScripted(
         {
@@ -168,12 +170,13 @@ describe("an objective's agents outside a workflow", () => {
         },
         { value },
       );
+      web.push(request.options.web);
       spawned.push(handle.id);
       const result = await handle.wait();
       if (result.status !== "completed") throw new Error(result.errorMessage);
       return result.value as never;
     };
-    return { agent, spawned };
+    return { agent, spawned, web };
   }
 
   it("journals each spawn to the objective as a reference to its session", async () => {
@@ -206,6 +209,9 @@ describe("an objective's agents outside a workflow", () => {
       research.spawned[0],
       audit.spawned[0],
     ]);
+    // Research may look beyond the repository; an audit judges what is here.
+    expect(research.web).toEqual([true]);
+    expect(audit.web).toEqual([undefined]);
     // The recordings are in the log root and nowhere under the objective,
     // and say whose child they are and what they worked for.
     expect(

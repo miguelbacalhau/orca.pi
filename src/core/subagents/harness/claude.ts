@@ -90,6 +90,8 @@ const TOOLS: Readonly<Record<string, string>> = {
 };
 /** The grants that make a stage one that may change things. */
 const WRITING = new Set(["Bash", "Edit", "Write"]);
+/** What `web` adds. */
+const WEB_TOOLS = ["WebSearch", "WebFetch"];
 /** Listed beside a passed server that offers resources; they reach only it. */
 const MCP_RESOURCE_TOOLS = new Set([
   "ListMcpResourcesTool",
@@ -322,6 +324,24 @@ export function claudeTools(grants: readonly string[]): string[] {
   return tools;
 }
 
+/**
+ * What a stage is offered beside its grants. Claude Code decides whether a
+ * launch has them, and one without is no failure: Yield comes and goes
+ * between launches of one version, and WebSearch depends on the provider.
+ */
+export function optionalTools(
+  granted: readonly string[],
+  web: boolean,
+): string[] {
+  return [
+    // Waits for background work without ending the turn, which is the answer.
+    "Yield",
+    // Bash can start a command in the background; this ends one.
+    ...(granted.includes("Bash") ? ["TaskStop"] : []),
+    ...(web ? WEB_TOOLS : []),
+  ];
+}
+
 /** The name Claude Code gives a server inside its tools' names. */
 function serverKey(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -348,6 +368,8 @@ export function thinkingOptions(
 interface ExpectedTools {
   /** The mapped grants: each must be there. */
   granted: readonly string[];
+  /** Offered beside them: each may be there or not. */
+  optional: readonly string[];
   skill: boolean;
   structured: boolean;
   /** The passed MCP servers, as their tools' names spell them. */
@@ -368,6 +390,7 @@ export function toolMismatch(
   const extra = tools.filter(
     (tool) =>
       !expected.granted.includes(tool) &&
+      !expected.optional.includes(tool) &&
       !(expected.skill && tool === "Skill") &&
       !(expected.structured && tool === "StructuredOutput") &&
       !(expected.servers.length > 0 && MCP_RESOURCE_TOOLS.has(tool)) &&
@@ -615,6 +638,8 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         "the claude harness runs only with an explicit list of tool grants",
       );
     const granted = claudeTools(request.tools);
+    const optional = optionalTools(granted, request.web === true);
+    const offered = [...granted, ...optional];
     const schema = request.schema;
     if (
       schema !== undefined &&
@@ -674,9 +699,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       settingsDelivery: "initialize",
       // Each block's deltas, for the live view; only whole messages are kept.
       includePartialMessages: true,
-      tools: skill ? [...granted, "Skill"] : granted,
+      tools: skill ? [...offered, "Skill"] : offered,
       // `tools` caps the built-ins; an MCP tool is governed by rules alone.
-      allowedTools: [...granted, ...servers.map((name) => `mcp__${name}`)],
+      allowedTools: [...offered, ...servers.map((name) => `mcp__${name}`)],
       settingSources: request.isolated
         ? ["project"]
         : ["user", "project", "local"],
@@ -772,6 +797,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
 
     const expected: ExpectedTools = {
       granted,
+      optional,
       skill,
       structured: schema !== undefined,
       servers,

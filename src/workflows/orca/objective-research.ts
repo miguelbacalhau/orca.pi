@@ -164,6 +164,8 @@ export async function withSnapshot<R>(
             },
             ...spawnChoice(choice),
             tools: readTools,
+            // Never an audit, a plan or a review: those judge what is here.
+            ...(kind === "research" ? { web: true } : {}),
             noExtensions: true,
             approve: true,
           },

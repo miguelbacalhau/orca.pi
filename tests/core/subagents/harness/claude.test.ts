@@ -10,6 +10,7 @@ import {
   claudeTools,
   createClaudeAdapter,
   missingPeers,
+  optionalTools,
   parseVersion,
   thinkingOptions,
   toolMismatch,
@@ -460,8 +461,8 @@ describe("the claude adapter's launch options", () => {
       permissionMode: "dontAsk",
       settingsDelivery: "initialize",
       // find and ls are one tool; no Skill without a project skill.
-      tools: ["Read", "Grep", "Glob"],
-      allowedTools: ["Read", "Grep", "Glob"],
+      tools: ["Read", "Grep", "Glob", "Yield"],
+      allowedTools: ["Read", "Grep", "Glob", "Yield"],
       settingSources: ["project"],
       strictMcpConfig: true,
       skills: [],
@@ -517,7 +518,17 @@ describe("the claude adapter's launch options", () => {
       ctx,
     );
     expect(seen.options).toMatchObject({
-      tools: ["Read", "Grep", "Glob", "Bash", "Edit", "Write", "Skill"],
+      tools: [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash",
+        "Edit",
+        "Write",
+        "Yield",
+        "TaskStop",
+        "Skill",
+      ],
       // Skill needs no allow rule; the server is allowed as a whole.
       allowedTools: [
         "Read",
@@ -526,6 +537,8 @@ describe("the claude adapter's launch options", () => {
         "Bash",
         "Edit",
         "Write",
+        "Yield",
+        "TaskStop",
         "mcp__my_db",
       ],
       strictMcpConfig: true,
@@ -575,7 +588,7 @@ describe("the claude adapter's launch options", () => {
     expect(options).toMatchObject({
       settingSources: ["user", "project", "local"],
       strictMcpConfig: true,
-      tools: ["Read", "Grep", "Glob", "Skill"],
+      tools: ["Read", "Grep", "Glob", "Yield", "Skill"],
       settings: {
         claudeMdExcludes: [
           `${cwd}/**/CLAUDE.md`,
@@ -628,6 +641,7 @@ describe("the claude adapter's launch options", () => {
 describe("the tools Claude Code reports", () => {
   const expected = {
     granted: ["Read", "Grep", "Glob"],
+    optional: ["Yield"],
     skill: false,
     structured: true,
     servers: [] as string[],
@@ -662,6 +676,51 @@ describe("the tools Claude Code reports", () => {
         servers: ["db"],
       }),
     ).toMatch(/not granted mcp__other__x/);
+  });
+
+  it("may include what the stage was offered beside its grants, or not", () => {
+    const read = ["Glob", "Grep", "Read"];
+    expect(toolMismatch(read, expected)).toBeUndefined();
+    expect(toolMismatch([...read, "Yield"], expected)).toBeUndefined();
+    // Only what this stage was offered.
+    expect(toolMismatch([...read, "WebFetch"], expected)).toMatch(
+      /not granted WebFetch/,
+    );
+    expect(optionalTools(["Read"], false)).toEqual(["Yield"]);
+    expect(optionalTools(["Read"], true)).toEqual([
+      "Yield",
+      "WebSearch",
+      "WebFetch",
+    ]);
+    expect(optionalTools(["Read", "Bash"], false)).toEqual([
+      "Yield",
+      "TaskStop",
+    ]);
+  });
+
+  it("runs the turn of a launch whose Claude Code has them, the web's only when asked for", async () => {
+    const cwd = worktree();
+    const tools = ["Glob", "Grep", "Read", "Yield", "WebSearch", "WebFetch"];
+    const { adapter, seen } = harness({ turn: () => [init(tools), success()] });
+    const session = await adapter.launch?.(
+      launchOf(cwd, { web: true }),
+      context(cwd).context,
+    );
+    const offered = ["Read", "Grep", "Glob", "Yield", "WebSearch", "WebFetch"];
+    expect(seen.options).toMatchObject({
+      tools: offered,
+      allowedTools: offered,
+    });
+    await expect(session?.send("research")).resolves.toMatchObject({
+      ok: true,
+    });
+    await session?.close();
+    const offline = await adapter.launch?.(launchOf(cwd), context(cwd).context);
+    await expect(offline?.send("review")).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/not granted WebSearch, WebFetch/),
+    });
+    await offline?.exited;
   });
 
   it("holds a launch that loads the user's setup to its grants all the same", async () => {

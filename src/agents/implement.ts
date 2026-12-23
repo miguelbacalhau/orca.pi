@@ -1,5 +1,10 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions, smallerScope } from "./instructions.ts";
+import {
+  autonomousInstructions,
+  foregroundInstructions,
+  smallerScope,
+  webInstructions,
+} from "./instructions.ts";
 
 export const implementAgent: AgentDefinition = {
   name: "orca-implement",
@@ -45,6 +50,10 @@ user can make, such as two readings that ship different behavior, is a
 question under the status \`needs_input\` where the answer has a status, and
 a blocker where it has only blockers. Work that cannot be built as planned is
 the status \`infeasible\`, or a blocker likewise.
+
+${foregroundInstructions}
+
+${webInstructions}
 
 ${autonomousInstructions}
 `.trim(),

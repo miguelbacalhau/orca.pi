@@ -512,7 +512,11 @@ What a Claude Code stage sees:
   run.
 - **Only the tools its stage grants.** Reading stages get Read, Grep and Glob. Stages that
   write also get Bash, Edit and Write. Every other call is denied, and a stage whose Claude
-  Code reports a different tool set fails instead of running.
+  Code reports a different tool set fails instead of running. A few more are offered and may be
+  missing: Yield, which waits for background work, to every stage, and TaskStop to those with Bash.
+- **The web where it helps.** The implementer, spikes and research also get WebSearch and
+  WebFetch. Planning, audits, reviews and verification do not: they judge the code in front of
+  them. On the `pi` harness no stage has web tools.
 - **MCP servers only where it may write.** A writing stage gets the servers of the worktree's
   `.mcp.json`, with `${VAR}` references expanded from the environment. A reading stage gets
   none, whatever the project's settings allow.

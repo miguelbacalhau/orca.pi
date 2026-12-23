@@ -24,6 +24,11 @@ export interface HarnessRequest {
   /** Built-in tool grants; an empty list means none, absent means unrestricted. */
   tools?: readonly string[];
   /**
+   * Let it search and read the web, on a harness that has tools for it. One
+   * that has none, as pi, runs the launch without.
+   */
+  web?: boolean;
+  /**
    * Run without the user's own setup. A pi child never loads discovered
    * extensions, whatever this says.
    */

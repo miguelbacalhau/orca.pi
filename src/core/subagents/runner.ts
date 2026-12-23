@@ -407,6 +407,7 @@ function createLaunch(
     ...(model === undefined ? {} : { model }),
     ...(thinking === undefined ? {} : { thinking }),
     ...(tools === undefined ? {} : { tools }),
+    ...(opts.web === true ? { web: true } : {}),
     isolated: opts.noExtensions || definition.noExtensions === true,
     approve: opts.approve === true,
     ...(outputSchema === undefined ? {} : { schema: outputSchema }),

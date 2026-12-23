@@ -162,6 +162,7 @@ describe("a spike", () => {
       model: "fake/model",
       noExtensions: true,
       tools: ["read", "grep", "find", "ls", "bash", "edit", "write"],
+      web: true,
       subject: { objective: s.key },
     });
     expect(JSON.parse(request.prompt)).toMatchObject({

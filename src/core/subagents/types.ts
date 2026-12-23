@@ -29,6 +29,8 @@ export interface SpawnOptions {
   subject?: SpawnSubject;
   /** Built-in tool allowlist; an empty list disables tools. */
   tools?: readonly string[];
+  /** Web search and fetch besides `tools`, where the harness has them. */
+  web?: boolean;
   /**
    * Run the child without the user's own setup. A pi child never loads
    * discovered extensions either way, except the built-in one that supplies

@@ -391,6 +391,8 @@ export class Runtime {
       // The whole frozen choice: harness, model and thinking level.
       ...row,
       tools: mutating ? writeTools : readTools,
+      // A review or verification judges the code in front of it, offline.
+      ...(mutating ? { web: true } : {}),
       noExtensions: true,
       approve: true,
     };

@@ -1472,7 +1472,12 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
       runSubagent(
         {
           definition: definition(),
-          opts: { prompt: "go", harness: "claude", tools: ["read"] },
+          opts: {
+            prompt: "go",
+            harness: "claude",
+            tools: ["read"],
+            web: true,
+          },
           parentCwd: cwd,
           logRoot: makeTempDir(),
         },
@@ -1497,11 +1502,13 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
       harness: "claude",
     });
 
+    let offered: unknown;
     const failing = createClaudeAdapter({
       loadSdk: async () => ({
-        query: ({ prompt }) => ({
+        query: ({ prompt, options }) => ({
           async *[Symbol.asyncIterator]() {
             await prompt[Symbol.asyncIterator]().next();
+            offered = options.tools;
             yield { type: "system", subtype: "init", tools: ["Read"] };
             yield {
               type: "result",
@@ -1523,6 +1530,8 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
       status: "failed",
       errorMessage: "Invalid API key · Please run /login",
     });
+    // The spawn's `web` reached the harness.
+    expect(offered).toEqual(expect.arrayContaining(["WebSearch", "WebFetch"]));
     expect(fs.readFileSync(failed.sessionFile, "utf8")).not.toMatch(/cost/i);
   });
 

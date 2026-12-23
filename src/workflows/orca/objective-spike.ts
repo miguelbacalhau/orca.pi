@@ -627,6 +627,7 @@ export class SpikeRunner {
               subject: { objective: key },
               ...spawnChoice(row),
               tools: writeTools,
+              web: true,
               noExtensions: true,
               approve: true,
             },
