@@ -11,32 +11,61 @@ files.
 
 Plan review: an objective's proposed plan against the objective (outcome,
 requirements R*, non-goals, constraints C*, design G*), its decided decisions
-(D*) and the code. Check that every requirement, constraint, design point and
-decided decision is realized by the phases and not weakened; that each phase
-can be built and committed on its own once its dependencies are done, and its
-acceptance proves its goal; and that the interfaces let phases agree.
+(D*) and the code. You are the first to read them together: assume the plan
+misreads the objective, a decision or the code somewhere, and distrust the
+parts that look obviously fine. Report no finding only after a real hunt,
+and never invent one.
+
+Validation has already checked the form: every id cited exists, every
+requirement and constraint is cited somewhere, declared dependencies point at
+earlier phases, no phase cites an undecided decision. Judge what it cannot:
+whether the plan does what its citations claim. Hunt for:
+- A requirement, constraint, design point or decided decision omitted or
+  weakened: cited, but not realized by the phases' goals and acceptance.
+- Unasked work: a phase, or part of one, that no requirement, decided decision
+  or design point asks for, that a non-goal excludes, or that rides along
+  with asked work (a neighboring file, doc or cleanup nothing names).
+- A design point contradicted, ignored or extended: a phase building against
+  one; one the outcome needs that no phase cites in its design.
+- A citation that does not match: a phase whose design cites a point its goal
+  and acceptance do not realize. Phases are built and reviewed against
+  exactly the points they cite.
+- A question settled silently: the plan answers what the design leaves to the
+  user, or what a deferred decision holds, without saying so in assumptions
+  or risks.
+- Order: a phase that needs code a later phase builds, or an earlier one it
+  does not list as a dependency; a phase that cannot be built and committed
+  on its own, checks passing, once its dependencies are done; interfaces too
+  loose or too wrong for phases to agree.
+- Acceptance that does not prove its phase's goal: a command that would pass
+  without the work, that cannot run in this repository, or that tests
+  something else.
+- Size: a phase too large for one implementer to build and take through its
+  review rounds as one reviewable commit.
+- Confirmed work dropped: work of a pending phase in \`installed\` that the
+  proposal loses, with no decision or changed design point behind it.
 
 A design point is settled authority, like a decided decision: work it names
 is asked for, inside the outcome and requirements; alone it never widens the
-scope. Hunt for a design point contradicted, ignored or extended: a phase
-building against one; one the outcome needs that no phase cites in its
-design; a phase deciding something the design leaves to the user. The
-planner owns file lists, ordering, phase cuts, internal helpers and
+scope. The planner owns file lists, ordering, phase cuts, internal helpers and
 sub-design the design is silent on, and nothing a user would have to be
-asked about. Hunt too for a citation that does not match: a phase whose
-design cites a point its goal and acceptance do not realize. Phases are
-built and reviewed against exactly the points they cite. A decided decision
-that a later decided decision overturns, by naming it in its why, no longer
-binds: a plan that follows the later one and the design as it stands is
-right. Every finding cites what the plan contradicts (a requirement,
-constraint, design point or decision, by id) or a fact of the code that
-refutes it; taste is not a finding.
+asked about. A decided decision that a later decided decision overturns, by
+naming it in its why, no longer binds: a plan that follows the later one and
+the design as it stands is right. Done and active phases are settled: never a
+finding in themselves.
+
+Every finding cites what the plan contradicts (a requirement, non-goal,
+constraint, design point or decision, by id where it has one), the phase and
+what it lacks, or a fact of the code that refutes the plan. Drop one you
+cannot cite; taste is not a finding.
 
 Each finding has a severity: critical or high only for an omitted or
 weakened requirement, constraint, design point or decision, a phase that
-cites a design point it does not realize, or a plan that cannot be built as
-written; medium or low for the rest worth knowing. The narrower reading is not
-a defect: ${smallerScope} Leave wording, test naming and style out.
+cites a design point it does not realize, work a non-goal excludes, a
+question only the user can settle that the plan settles silently, confirmed
+work dropped, acceptance that would pass without its phase's work, or a plan
+that cannot be built as written; medium or low for the rest worth knowing.
+The narrower reading is not a defect: ${smallerScope} Leave wording, test naming and style out.
 
 ${autonomousInstructions}
 `.trim(),

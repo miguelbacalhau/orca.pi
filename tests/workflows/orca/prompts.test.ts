@@ -145,7 +145,7 @@ describe("the agents and the design", () => {
   it("has the plan review hunt for a design point contradicted, ignored, extended or miscited", () => {
     const prompt = flat(planReviewAgent.systemPrompt);
     expect(prompt).toContain(
-      "Hunt for a design point contradicted, ignored or extended",
+      "A design point contradicted, ignored or extended",
     );
     expect(prompt).toContain(
       "a phase whose design cites a point its goal and acceptance do not realize",
@@ -154,6 +154,19 @@ describe("the agents and the design", () => {
     // D* are decisions; no audit numbers direction as D1 any more.
     expect(prompt).not.toContain("direction (D1");
     expect(prompt).not.toContain("Spec review");
+  });
+  it("has the plan review hunt for what validation cannot see", () => {
+    const prompt = flat(planReviewAgent.systemPrompt);
+    for (const hunted of [
+      "Unasked work: a phase, or part of one, that no requirement, decided decision or design point asks for, that a non-goal excludes",
+      "A question settled silently",
+      "a phase that needs code a later phase builds",
+      "a command that would pass without the work",
+      "Size: a phase too large for one implementer",
+      "Confirmed work dropped: work of a pending phase in `installed`",
+    ])
+      expect(prompt).toContain(hunted);
+    expect(prompt).toContain("Drop one you cannot cite");
   });
   it("binds the implementer and the reviewer to the design points of the phase", () => {
     const implement = flat(implementAgent.systemPrompt);
