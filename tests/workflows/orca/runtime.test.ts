@@ -129,6 +129,12 @@ describe("a baseline comparison", () => {
       if (error.name !== "AbortError") throw error;
       return match();
     });
+    // However it went, no checkout of the base is left.
+    const { stdout } = await exec.exec("git", ["worktree", "list"], {
+      cwd: f.bare.main,
+    });
+    expect(stdout).not.toContain("baseline-snapshot");
+    expect(fs.readdirSync(f.repo.root).join()).not.toContain("snapshot");
     const file = `comparison-${digest({ base: "main", command, current })}.json`;
     const proof = JSON.parse(
       fs.readFileSync(path.join(directory, "verification", file), "utf8"),
@@ -143,7 +149,7 @@ describe("a baseline comparison", () => {
     expect(before.length).toBeGreaterThan(1024 * 1024);
     let cwd = "";
     let files: string[] = [];
-    const { f, same, proof, current } = await compare(
+    const { same, proof, current } = await compare(
       (request) => {
         cwd = request.options.cwd as string;
         expect(request.prompt.length).toBeLessThan(250_000);
@@ -169,10 +175,6 @@ describe("a baseline comparison", () => {
     expect(files).toHaveLength(2);
     for (const file of files) expect(fs.existsSync(file)).toBe(false);
     expect(fs.existsSync(cwd)).toBe(false);
-    const { stdout } = await exec.exec("git", ["worktree", "list"], {
-      cwd: f.bare.main,
-    });
-    expect(stdout).not.toContain("baseline-snapshot");
     // The evidence, and the key it is found by, are of the whole output alone.
     expect(proof).toMatchObject({ same: false, reason: "Read both files" });
     expect(proof.current).toEqual(current);
@@ -219,6 +221,27 @@ describe("a baseline comparison", () => {
     expect(
       journal.filter(({ type }) => type === "comparison-failed"),
     ).toHaveLength(1);
+  });
+
+  it("leaves no snapshot when its reviewer cannot start", async () => {
+    const { same, proof } = await compare(
+      () => {
+        throw new Error("spawn failed");
+      },
+      'process.stdout.write("✕ saves a draft\\n");',
+      "✕ saves a draft\n",
+    );
+    expect(same).toBe(false);
+    expect(proof.reason).toBe("Error: spawn failed");
+  });
+
+  it("holds when the base's check leaves files in its checkout", async () => {
+    const { same } = await compare(
+      () => ({ same: true, reason: "One failure" }),
+      'require("node:fs").writeFileSync("left.txt", ""); process.stdout.write("✕ saves a draft\\n");',
+      "✕ saves a draft\n",
+    );
+    expect(same).toBe(true);
   });
 
   it("shows short output in the prompt alone", async () => {

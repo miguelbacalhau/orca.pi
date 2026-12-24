@@ -41,6 +41,11 @@ import {
   undrainedReason,
   withRecords,
 } from "./objective-store.ts";
+import {
+  endScratchProcesses,
+  removeScratch,
+  scratchIdentity,
+} from "./scratch.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { writeTools } from "./stage-runner.ts";
 import type { Repository } from "./store.ts";
@@ -131,26 +136,10 @@ export function readNotes(file: string): Partial<SpikeFindings> {
 }
 
 /**
- * A directory's identity, what a path alone cannot prove: `<dev>:<ino>`, and
- * on Linux when it was made, since the next directory there gets the inode of
- * one that is gone. Elsewhere none does, and macOS moves that time back with
- * an earlier modification time, which an experiment may set.
+ * Removes a spike's scratch worktree (`removeScratch`). A record that names
+ * anything but a scratch directory of that spike is refused.
  */
-export function scratchIdentity(directory: string): string {
-  return identityOf(fs.lstatSync(directory, { bigint: true }));
-}
-const identityOf = ({ dev, ino, birthtimeNs }: fs.BigIntStats): string =>
-  `${dev}:${ino}${process.platform === "linux" ? `:${birthtimeNs}` : ""}`;
-
-/**
- * Removes a spike's scratch worktree and verifies it is gone, from disk and
- * from git's registry; throws when it is not. Removes nothing but the very
- * directory the spike created: a record that names anything but a scratch
- * directory of that spike is refused, and a path that now holds something
- * else (another directory, a link) is somebody else's, so the spike's own
- * is gone already and nothing there is touched.
- */
-async function removeScratch(
+async function removeSpikeScratch(
   exec: Exec,
   repo: Repository,
   key: string,
@@ -162,117 +151,7 @@ async function removeScratch(
     !path.basename(cwd).startsWith(spikeScratchPrefix(key, spike.id))
   )
     throw new Error(`${cwd} is not a scratch worktree of spike ${spike.id}`);
-  /** Whether `target` is the spike's own directory, there now. */
-  const own = (target: string): boolean | undefined => {
-    const stat = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-    if (stat === undefined) return undefined;
-    return stat.isDirectory() && identityOf(stat) === spike.worktreeIdentity;
-  };
-  if (own(cwd) === false) return;
-  const git = integrationGit(exec, repo.commonDir);
-  // Forced past a lock: an interrupted `worktree add` leaves one. Only the
-  // spike's own registration: git removes a path only while it is that
-  // worktree, and no other registration is pruned along.
-  const removal = await git
-    .removeWorktree(cwd, { force: "locked" })
-    .then(() => undefined, errorMessage);
-  // Git took it away: what is there now, if anything, came since.
-  if (removal === undefined) return;
-  // What git never registered, or no longer knows, is still the spike's:
-  // checked again now, then moved under a name nobody else has before it is
-  // deleted, so nothing put at the path meanwhile is ever removed.
-  if (own(cwd) === false) return;
-  // Without the time it was made (some FUSE file systems have none) it may be
-  // another with its inode: kept then, for git or the user to remove.
-  const proven =
-    process.platform !== "linux" || !spike.worktreeIdentity?.endsWith(":0");
-  if (proven && own(cwd)) {
-    const trash = `${cwd}.removing-${randomUUID().slice(0, 8)}`;
-    fs.renameSync(cwd, trash);
-    if (own(trash)) fs.rmSync(trash, { recursive: true, force: true });
-    else fs.renameSync(trash, cwd);
-  }
-  if (fs.existsSync(cwd) || (await git.registered(cwd)))
-    throw new Error(`${cwd} could not be removed: ${removal}`);
-}
-
-/**
- * The processes still working inside `cwd`, by their working directory: an
- * experiment's background server outlives the harness that started it, in a
- * process group of its own. Undefined when the system cannot say.
- */
-async function scratchProcesses(
-  exec: Exec,
-  cwd: string,
-): Promise<number[] | undefined> {
-  let root: string;
-  try {
-    root = fs.realpathSync(cwd);
-  } catch {
-    return [];
-  }
-  const inside = (directory: string) =>
-    directory === root || directory.startsWith(`${root}${path.sep}`);
-  if (fs.existsSync("/proc/self/cwd")) {
-    const pids: number[] = [];
-    for (const name of fs.readdirSync("/proc")) {
-      if (!/^[0-9]+$/.test(name)) continue;
-      try {
-        if (inside(fs.readlinkSync(`/proc/${name}/cwd`)))
-          pids.push(Number(name));
-      } catch {
-        // Gone meanwhile, or another user's.
-      }
-    }
-    return pids.filter((pid) => pid !== process.pid);
-  }
-  let listed: Awaited<ReturnType<Exec["exec"]>>;
-  try {
-    listed = await exec.exec("lsof", ["-a", "-d", "cwd", "-Fpn"], {});
-  } catch {
-    return undefined;
-  }
-  // lsof exits 1 when some process could not be read; its output still counts.
-  if (listed.code !== 0 && listed.stdout === "") return undefined;
-  const pids: number[] = [];
-  let pid = 0;
-  for (const line of listed.stdout.split("\n"))
-    if (line.startsWith("p")) pid = Number(line.slice(1));
-    else if (line.startsWith("n") && inside(line.slice(1))) pids.push(pid);
-  return pids.filter((found) => found !== process.pid);
-}
-
-/**
- * Ends whatever still works inside the scratch worktree once the spike's
- * own processes are drained. Returns why the worktree is unsafe to remove
- * when some process there would not die.
- */
-async function endScratchProcesses(
-  exec: Exec,
-  cwd: string,
-): Promise<string | undefined> {
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const found = await scratchProcesses(exec, cwd);
-  if (!found?.length) return undefined;
-  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-    for (const pid of found)
-      try {
-        process.kill(pid, signal);
-      } catch {
-        // Gone already, or not this user's: the check below says which.
-      }
-    for (let waited = 0; waited < 1000 && found.some(alive); waited += 25)
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    if (!found.some(alive)) return undefined;
-  }
-  return `pid ${found.filter(alive).join(", ")} still works in it`;
+  await removeScratch(exec, repo, cwd, spike.worktreeIdentity);
 }
 
 /**
@@ -341,7 +220,7 @@ export async function sweepSpikes(
               `Spike ${spike.id}'s processes could not be ended (${undrained}); remove ${spike.worktree} yourself once they are gone`,
             );
           }
-          await removeScratch(exec, repo, key, spike, spike.worktree);
+          await removeSpikeScratch(exec, repo, key, spike, spike.worktree);
         } catch (error) {
           if (scratch === "removed") scratch = "kept";
           kept.push(errorMessage(error));
@@ -707,7 +586,11 @@ export class SpikeRunner {
     }
     // What the experiment started on its own (a server in the background)
     // is in no process group of the harness: ended by where it works.
-    problem ??= await endScratchProcesses(run.exec, cwd).catch(errorMessage);
+    problem ??= await endScratchProcesses(
+      run.exec,
+      cwd,
+      spike.worktreeIdentity,
+    ).catch(errorMessage);
     if (problem !== undefined) {
       // Something of the spike may still write there: the tree is left, and
       // stays until somebody saw those processes gone. Marked before
@@ -717,7 +600,7 @@ export class SpikeRunner {
     }
     try {
       // On the session's own exec: the scope's is cancelled by now.
-      await removeScratch(run.exec, repo, key, spike, cwd);
+      await removeSpikeScratch(run.exec, repo, key, spike, cwd);
     } catch (error) {
       problem = errorMessage(error);
     }

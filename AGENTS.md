@@ -307,6 +307,11 @@ the loaded objective and are named `obj_*`. Where things live:
 - Every temporary checkout Orca makes is named through `scratchName` (`core/worktree`), whose
   `orca..` git allows in no branch name. `readSnapshot` keeps those in `scratch`, apart from
   `entries`, so nothing that lists worktrees offers one; add no other marker.
+- `withSnapshot` removes its worktree however its body ends, so leave no evidence only there. Its record
+  (`.orca/pi/snapshots/<name>.json`, beside its lock) stays until it is verified gone, and
+  `sweepSnapshots` tries again before each new one. Spikes and snapshots end in `scratch.ts`: only the
+  directory of the recorded identity and its registration are removed, never a prune, nothing that has
+  a terminal is signalled, and what works there, or a system that does not say, puts the removal off.
 - Planning: `objective-planning.ts`; the planner agent is `agents/spec.ts` on the `spec` row.
 - Execution lives in `loop.ts`. One executor holds the objective lock. Each phase uses
   `objective-spec.ts`, the shared retry and evidence handling in `runtime.ts` and the review

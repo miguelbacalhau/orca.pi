@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Static, type TSchema, Type } from "typebox";
@@ -5,19 +6,29 @@ import {
   acquireOwnership,
   type Exec,
   ExecutionScope,
+  ManualRecovery,
+  type Ownership,
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
 import {
   provisionWarning,
   provisionWorktree,
-  removeThrowaway,
 } from "../../core/provision/api.ts";
 import { withSpawnScope } from "../../core/subagents/api.ts";
-import { integrationGit, scratchName } from "../../core/worktree/api.ts";
+import {
+  integrationGit,
+  isScratchName,
+  scratchName,
+} from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
 import { resolveModels, type StageChoice } from "./config.ts";
-import { investigationSchema, type Stage, validate } from "./contracts.ts";
+import {
+  investigationSchema,
+  type Stage,
+  VERSION,
+  validate,
+} from "./contracts.ts";
 import type { ObjectiveInvestigation, Research } from "./objective.ts";
 import {
   loadDecisions,
@@ -31,9 +42,15 @@ import {
   saveInvestigation,
   saveResearch,
 } from "./objective-store.ts";
+import {
+  endScratchProcesses,
+  removeScratch,
+  scratchIdentity,
+  scratchProcesses,
+} from "./scratch.ts";
 import { objectiveSpawns } from "./sessions.ts";
 import { type AgentKind, readTools, type StageRunner } from "./stage-runner.ts";
-import { id, type Repository } from "./store.ts";
+import { id, type Repository, readJson, writeJson } from "./store.ts";
 
 /**
  * The read-only agents the discussion uses: research once, at `/obj new`,
@@ -51,8 +68,6 @@ export const researchOutputSchema = Type.Object({
 });
 
 export interface SnapshotAgent {
-  /** Whether a stop by `signal` leaves nothing to inspect, whatever ran in the snapshot. */
-  discard?: boolean;
   exec: Exec;
   ctx: ExtensionContext;
   repo: Repository;
@@ -80,8 +95,6 @@ export interface Snapshot {
   cwd: string;
   /** The snapshot's provisioning warning; undefined when it provisioned cleanly. */
   provisioning: string | undefined;
-  /** From here on there is something to inspect: a stop keeps the worktree too. */
-  keep(): void;
   /** Runs `kind`'s agent here, read-only, on `row`'s harness, model and thinking level. */
   ask<T extends TSchema>(
     kind: AgentKind,
@@ -91,12 +104,84 @@ export interface Snapshot {
   ): Promise<Static<T>>;
 }
 
+/** What is on record of a snapshot, under its name, until it is verified gone. */
+const snapshotSchema = Type.Object({
+  version: Type.Literal(VERSION),
+  /** Its directory's identity (`scratchIdentity`): cleanup removes no other. */
+  identity: Type.String(),
+});
+const snapshotFile = (repo: Repository, name: string) =>
+  path.join(repo.storage, "snapshots", name);
+const snapshotRecord = (repo: Repository, name: string) =>
+  snapshotFile(repo, `${name}.json`);
+/** Held by whoever works in the snapshot, or sweeps it. */
+const snapshotLock = (repo: Repository, name: string) =>
+  snapshotFile(repo, `${name}.owner`);
+
+/**
+ * Removes the snapshot `name` and its record, once `idle` says that nothing
+ * works in it, and lets go of its lock, `owner`. Whatever stays keeps its
+ * record, for a later sweep. Never throws: what the snapshot came to stands.
+ */
+async function removeSnapshot(
+  repo: Repository,
+  name: string,
+  owner: Ownership,
+  idle: (exec: Exec, cwd: string, identity: string) => Promise<boolean>,
+): Promise<void> {
+  const cwd = path.join(repo.root, name);
+  // The snapshot's own scope is closed: git needs another.
+  const scope = new ExecutionScope();
+  const exec = { exec: scopedExec(scope) };
+  try {
+    try {
+      const { identity } = readJson(snapshotRecord(repo, name), snapshotSchema);
+      if (!(await idle(exec, cwd, identity))) return;
+      await removeScratch(exec, repo, cwd, identity);
+      await scope.drain();
+      fs.rmSync(snapshotRecord(repo, name));
+    } finally {
+      owner.release();
+    }
+  } catch {
+    // Left for a later sweep.
+  }
+}
+
+/**
+ * Removes the snapshots on record that nobody holds: a dead process left them,
+ * or their removal was put off. One in which anything works is put off again.
+ */
+async function sweepSnapshots(repo: Repository): Promise<void> {
+  for (const file of fs.readdirSync(snapshotFile(repo, ""))) {
+    if (!file.endsWith(".json")) continue;
+    const name = path.basename(file, ".json");
+    // No name but a snapshot's own (`withSnapshot`), whatever a record says.
+    if (!isScratchName(name) || !/-snapshot-[0-9a-f-]{36}$/.test(name))
+      continue;
+    let owner: Ownership;
+    try {
+      owner = acquireOwnership(snapshotLock(repo, name));
+    } catch {
+      // Its owner lives, or another process is at it.
+      continue;
+    }
+    await removeSnapshot(
+      repo,
+      name,
+      owner,
+      async (exec, cwd, identity) =>
+        (await scratchProcesses(exec, cwd, identity))?.length === 0,
+    );
+  }
+}
+
 /**
  * Runs `body` against a fresh detached worktree at `commit`, provisioned
- * without secrets, and removes the worktree once `body` returned. When
- * `body` throws, the worktree is kept for inspection and the error names it,
- * unless it was stopped before an agent or a check ran in it, or by one who
- * wants none of it (`discard`).
+ * without secrets, and removes the worktree however `body` ends: its agents
+ * only read, and what a check said is in its evidence, so nothing there is
+ * worth keeping. It stays only while something works in it or it cannot be
+ * removed, on record for the sweep before each later snapshot.
  */
 export async function withSnapshot<R>(
   run: SnapshotAgent,
@@ -106,20 +191,33 @@ export async function withSnapshot<R>(
   body: (snapshot: Snapshot) => Promise<R>,
 ): Promise<R> {
   const { ctx, repo, agent, scopes, signal } = run;
+  // One resolution serves every agent of the operation.
+  const rows = run.rows ?? resolveModels(ctx, repo).models;
+  const directory = scratchName(`${name}-${id("snapshot")}`);
+  const cwd = path.join(repo.root, directory);
+  const owner = acquireOwnership(snapshotLock(repo, directory));
+  let made = false;
+  try {
+    // Exclusive: a path that exists is somebody else's, and is refused.
+    fs.mkdirSync(cwd);
+    made = true;
+    writeJson(snapshotRecord(repo, directory), {
+      version: VERSION,
+      identity: scratchIdentity(cwd),
+    });
+  } catch (error) {
+    // Still empty, and this call's own.
+    if (made) fs.rmdirSync(cwd);
+    owner.release();
+    throw error;
+  }
   const scope = new ExecutionScope(signal);
   scopes.add(scope);
   const git = integrationGit({ exec: scopedExec(scope) }, repo.commonDir);
-  const cwd = path.join(repo.root, scratchName(`${name}-${id("snapshot")}`));
-  let used = false;
-  const keep = () => {
-    used = true;
-  };
-  const unwanted = () =>
-    scope.signal.aborted &&
-    (!used || (run.discard === true && signal?.aborted === true));
-  // One resolution serves every agent of the operation.
-  const rows = run.rows ?? resolveModels(ctx, repo).models;
+  /** A process that `body` ran in a scope of its own could not be ended. */
+  let undrained = false;
   try {
+    await sweepSnapshots(repo);
     await git.createWorktree({ path: cwd, detach: true, commit });
     const provisioning = provisionWarning(
       await provisionWorktree(
@@ -144,7 +242,6 @@ export async function withSnapshot<R>(
       prompt: string,
       schema: T,
     ): Promise<Static<T>> => {
-      keep();
       const choice = rows[row];
       if (!choice)
         throw new Error(`No ${row} row was frozen for this snapshot's agents`);
@@ -178,28 +275,26 @@ export async function withSnapshot<R>(
           : withSpawnScope(objectiveSpawns(repo, key, kind), spawn),
       );
     };
-    let output: R;
-    try {
-      output = await body({ cwd, provisioning, keep, ask });
-    } catch (error) {
-      if (unwanted()) throw error;
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)}; the snapshot is kept at ${cwd}`,
-      );
-    }
+    const output = await body({ cwd, provisioning, ask });
     scope.signal.throwIfAborted();
-    await git.removeWorktree(cwd);
     return output;
+  } catch (error) {
+    undrained = error instanceof ManualRecovery;
+    throw error;
   } finally {
     scope.close();
     await scope.drain();
-    if (unwanted()) {
-      // The stop ended the scope: git needs one of its own.
-      const removal = new ExecutionScope();
-      const exec = { exec: scopedExec(removal) };
-      await removeThrowaway(integrationGit(exec, repo.commonDir), cwd);
-      await removal.drain();
-    }
+    // Until a process of ours is known to have ended the lock is kept, as it is
+    // when the drain fails. What a check left running on its own is in no group
+    // of ours: it is ended by where it works.
+    if (!undrained)
+      await removeSnapshot(
+        repo,
+        directory,
+        owner,
+        async (exec, cwd, identity) =>
+          (await endScratchProcesses(exec, cwd, identity)) === undefined,
+      );
     scopes.delete(scope);
   }
 }

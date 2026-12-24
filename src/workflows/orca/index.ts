@@ -944,7 +944,6 @@ export default function orcaExtension(
     return planObjective(
       {
         ...snapshotAgent(ctx, repo, signal),
-        discard: true,
         feedback,
         begun: () => {
           planned = true;

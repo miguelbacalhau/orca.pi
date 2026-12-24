@@ -55,7 +55,7 @@ export type {
   Verification,
   VerifyOptions,
 } from "./verify.ts";
-export { proven, removeThrowaway, verified, verifySetup } from "./verify.ts";
+export { proven, verified, verifySetup } from "./verify.ts";
 
 /** One arrival's provisioning, secrets first and the script second. */
 export interface Provisioning {

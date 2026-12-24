@@ -46,7 +46,7 @@ export class InvestigationRunner {
 
   /** Starts one and returns while it works, or throws why it cannot. */
   async start(
-    run: Omit<SnapshotAgent, "signal" | "discard">,
+    run: Omit<SnapshotAgent, "signal">,
     key: string,
     request: InvestigationRequest,
   ): Promise<ActiveInvestigation> {
@@ -54,15 +54,10 @@ export class InvestigationRunner {
     const { signal } = controller;
     const begun = Promise.withResolvers<void>();
     let runs = false;
-    const work = investigateObjective(
-      { ...run, signal, discard: true },
-      key,
-      request,
-      () => {
-        runs = true;
-        begun.resolve();
-      },
-    );
+    const work = investigateObjective({ ...run, signal }, key, request, () => {
+      runs = true;
+      begun.resolve();
+    });
     const one: ActiveInvestigation = {
       ...request,
       key,

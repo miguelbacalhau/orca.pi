@@ -643,7 +643,7 @@ the spike ends, if its objective is still loaded in that session. They are saved
 
 - Nothing it builds is kept. The scratch worktree, provisioned without secrets, is removed
   when the spike ends; a removal that fails is tried again before the next spike and in an
-  archive. One whose processes could not be ended is kept, named in a notice for you to
+  archive. One whose processes could not be ended, or where a shell of yours works, is kept, named in a notice for you to
   remove, and holds the archive until it is gone. What stays is `spikes/S<n>.md`: the question, a verdict (`yes`, `no`, `partial` or
   `inconclusive`), the answer, what was tried and learned, and the limits.
 - When the timebox runs out the agent is cancelled and whatever its notes held is recorded,
@@ -915,6 +915,10 @@ approved script and one secrets tree serve both tools:
 After worktree creation, provisioning places secrets and runs the script. Snapshots used
 for planning and research, and a spike's scratch worktree, get setup without secrets. Provisioning warnings appear in the
 next agent's prompt.
+
+A snapshot, for research, planning or a comparison with the base, is removed however its work ends.
+One that could not be removed, or whose session died, is tried again before each later snapshot. It
+stays while something works in it, a shell of yours too.
 
 Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor`
 when setup or checks drift from their sources.

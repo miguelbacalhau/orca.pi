@@ -988,15 +988,11 @@ export class Runtime {
           "baseline",
           async (snapshot) => {
             if (snapshot.provisioning) throw new Error(snapshot.provisioning);
-            const [original] = await this.inTurn((exec) => {
-              snapshot.keep();
-              return this.runCommands(
-                exec,
-                snapshot.cwd,
-                [command],
-                `base-${command.id}`,
-              );
-            });
+            const [original] = await this.commands(
+              snapshot.cwd,
+              [command],
+              `base-${command.id}`,
+            );
             // Output differs between runs and checkouts (timings, paths), so the
             // reviewer compares the failures. A base that passes proves nothing.
             if (
@@ -1010,8 +1006,7 @@ export class Runtime {
                 reason: "The check does not fail the same way at the base",
               };
             // Output too long for the prompt goes where the agent works, once
-            // the base's check, which must not see it, is over. Git removes no
-            // snapshot that still holds it.
+            // the base's check, which must not see it, is over.
             const files = fs.mkdtempSync(
               path.join(snapshot.cwd, "orca-output-"),
             );
@@ -1025,29 +1020,25 @@ export class Runtime {
               fs.writeFileSync(whole, text);
               return { ...run, whole };
             };
-            try {
-              const prompt = comparisonPrompt(
-                base,
-                command,
-                compared("base", original),
-                compared("candidate", current),
-              );
-              const attempt = { id, input, attempt: i + 1 };
-              const review = await this.outlast(attempt, () =>
-                snapshot.ask(
-                  "code-review",
-                  "code-review",
-                  prompt,
-                  Type.Object({
-                    same: Type.Boolean(),
-                    reason: Type.String({ minLength: 1 }),
-                  }),
-                ),
-              );
-              return { original, ...review };
-            } finally {
-              fs.rmSync(files, { recursive: true, force: true });
-            }
+            const prompt = comparisonPrompt(
+              base,
+              command,
+              compared("base", original),
+              compared("candidate", current),
+            );
+            const attempt = { id, input, attempt: i + 1 };
+            const review = await this.outlast(attempt, () =>
+              snapshot.ask(
+                "code-review",
+                "code-review",
+                prompt,
+                Type.Object({
+                  same: Type.Boolean(),
+                  reason: Type.String({ minLength: 1 }),
+                }),
+              ),
+            );
+            return { original, ...review };
           },
         );
         writeJson(file, { base, command, current, ...proof });

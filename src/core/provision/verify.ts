@@ -238,7 +238,7 @@ export async function verifySetup(
  * `git worktree remove`, forced past the lock an interrupted `worktree add`
  * leaves, then by hand and a prune when that did not converge.
  */
-export async function removeThrowaway(
+async function removeThrowaway(
   git: ReturnType<typeof integrationGit>,
   worktree: string,
 ): Promise<void> {
