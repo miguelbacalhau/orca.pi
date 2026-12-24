@@ -143,10 +143,20 @@ export function integrationGit(exec: Exec, cwd: string) {
       return hash.digest("hex");
     },
     async trackedDigest(directory: string): Promise<string> {
-      const entries = await run(["ls-files", "--stage", "-z"], directory);
+      // One listing holds both what `ls-files --stage -z` and what
+      // `ls-files -v -z` print, which the digest is made of: each entry is
+      // the flag letter, a space, and the staged entry.
+      const listing = await run(["ls-files", "-v", "--stage", "-z"], directory);
       const digest = createHash("sha256");
-      digest.update(await run(["ls-files", "-v", "-z"], directory));
-      for (const entry of entries.split("\0").filter(Boolean)) {
+      const entries: string[] = [];
+      let flags = "";
+      for (const flagged of listing.split("\0").filter(Boolean)) {
+        const entry = flagged.slice(flagged.indexOf(" ") + 1);
+        entries.push(entry);
+        flags += `${flagged.slice(0, flagged.indexOf(" "))} ${entry.slice(entry.indexOf("\t") + 1)}\0`;
+      }
+      digest.update(flags);
+      for (const entry of entries) {
         const separator = entry.indexOf("\t");
         const filename = entry.slice(separator + 1);
         const file = path.join(directory, filename);
