@@ -701,6 +701,9 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       // Each block's deltas, for the live view; only whole messages are kept.
       includePartialMessages: true,
       tools: skill ? [...offered, "Skill"] : offered,
+      // An `@path` in a prompt attaches that file, whatever the grants are:
+      // without Read, a prompt is only ever words.
+      ...(granted.includes("Read") ? {} : { verbatimPrompts: true }),
       // `tools` caps the built-ins; an MCP tool is governed by rules alone.
       allowedTools: [...offered, ...servers.map((name) => `mcp__${name}`)],
       settingSources: request.isolated

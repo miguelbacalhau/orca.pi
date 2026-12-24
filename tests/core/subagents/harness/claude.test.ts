@@ -723,6 +723,30 @@ describe("the tools Claude Code reports", () => {
     await offline?.exited;
   });
 
+  it("takes a prompt as words alone for a launch that may not read a file", async () => {
+    const cwd = worktree();
+    const web = ["Yield", "WebSearch", "WebFetch"];
+    const { adapter, seen } = harness({ turn: () => [init(web), success()] });
+    const session = await adapter.launch?.(
+      launchOf(cwd, { tools: [], web: true }),
+      context(cwd).context,
+    );
+    // No `@path` in it attaches a file, and nothing else is offered to read one.
+    expect(seen.options).toMatchObject({
+      tools: web,
+      allowedTools: web,
+      verbatimPrompts: true,
+    });
+    await session?.close();
+    const reading = harness({ turn: () => [init(["Read"]), success()] });
+    const reader = await reading.adapter.launch?.(
+      launchOf(cwd, { tools: ["read"] }),
+      context(cwd).context,
+    );
+    expect(reading.seen.options).not.toHaveProperty("verbatimPrompts");
+    await reader?.close();
+  });
+
   it("holds a launch that loads the user's setup to its grants all the same", async () => {
     const cwd = worktree();
     const { adapter } = harness({
