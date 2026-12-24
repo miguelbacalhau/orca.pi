@@ -4325,8 +4325,10 @@ describe("LoopExecutor", () => {
     await run(s);
     const others = loadDecisions(s.repo, s.key).filter((d) => d.own?.commit);
     const direction = JSON.stringify(calls("verify")[0]);
-    expect(direction).toContain(others[0].id);
-    expect(direction).not.toContain(made.id);
+    // As a word of its own: a temporary directory's random name may hold "D2".
+    const names = (id: string) => new RegExp(`(?<![\\w-])${id}(?![\\w-])`);
+    expect(direction).toMatch(names(others[0].id));
+    expect(direction).not.toMatch(names(made.id));
   });
 
   it("undoes a commit whose hook rewrote the tree and reviews the rewritten tree before committing it", async () => {
