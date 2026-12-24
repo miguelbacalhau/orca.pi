@@ -232,9 +232,10 @@ The context's `state`, derived from the records:
 - `active` means a phase is in progress. If interrupted, offer to resume with
   `obj_start` from its last checkpoint.
 - `blocked`: a phase waits on an open decision. Discuss that decision here like any
-  other; once decided, resume with `obj_start` when the user asks. A changed scope
-  requires `obj_plan` first. Until then a build starts no phase, not even one
-  independent of the blocked one; do not offer it.
+  other; it names the ref where the phase's work so far is kept (`git show <ref>`).
+  Once decided, resume with `obj_start` when the user asks. A changed scope
+  requires `obj_plan` first. Until then `obj_start` still builds the phases that do not
+  depend on the blocked one; the others, and final acceptance, wait.
 - `verify`: every phase is done and no final acceptance was settled since the last
   one, or the branch changed since: it never ran (a stopped build), was stopped, or
   failed without being accepted. The digest's `Final acceptance:` line says so.
@@ -262,7 +263,7 @@ says go) or an ad-hoc phase (`/obj start <instructions>`).
 You never run `/pr create` or `/obj archive` yourself: they are the user's commands.
 
 When the user asks to rebase the branch or merge into it, do it with git in the worktree, the
-way they or the repository's instructions say, only while no phase is active or blocked and no
+way they or the repository's instructions say, only while no phase is active and no
 build runs. Resolve the conflicts, run the checks, and push nothing unless asked. Say what came
 of it, and that final acceptance runs again on the new tip.
 

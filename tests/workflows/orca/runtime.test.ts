@@ -65,6 +65,22 @@ describe("validateModels", () => {
     ).resolves.toBeUndefined();
   });
 
+  it.each([
+    ["OAuth refresh failed for azure", true],
+    ["No API key for azure", false],
+  ])("tells a login out of reach from none: %s", async (error, passes) => {
+    const context = ctx([{ provider: "azure", id: "gpt-5" }]);
+    context.modelRegistry.getApiKeyAndHeaders = async () => ({
+      ...{ ok: false, error },
+    });
+    const refused = await validateModels(
+      context,
+      pinned("azure/gpt-5") as never,
+    ).catch((e) => e);
+    expect(refused.message).toContain("Unavailable pinned implement model");
+    expect(refused instanceof AgentOutage).toBe(passes);
+  });
+
   it("rejects a pinned model the registry does not offer", async () => {
     await expect(
       validateModels(

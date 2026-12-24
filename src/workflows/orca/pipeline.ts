@@ -68,7 +68,8 @@ const clipped = (text: string, limit = 8000): string =>
  * Commits exactly the reviewed tree. A run's commit (`attempt` undefined)
  * stands or throws. A loop phase's `attempt`-th commit instead returns a
  * `Refusal` where a hook refused it, the tree is not the reviewed one, or
- * the tree is the parent's (an empty commit, which only a run makes), so the
+ * the tree is the parent's (an empty commit, which only a run makes), or the
+ * files changed while it was made and it was cut off, so the
  * review loop can repair and review again; each attempt after the first is
  * a step of its own, and a resume may always try again.
  */
@@ -83,10 +84,11 @@ async function commitReviewed(
   attempt: number,
 ): Promise<string | Refusal> {
   const git = runtime.git;
-  const changed = async (): Promise<Refusal> => ({
+  const changed = async (why = ""): Promise<Refusal> => ({
     refused: "changed",
     detail: clipped(
       [
+        why,
         await git.run(["diff", "--stat", "--no-color", tree], cwd),
         await git.run(["ls-files", "--others", "--exclude-standard"], cwd),
       ]
@@ -94,15 +96,13 @@ async function commitReviewed(
         .join("\n"),
     ),
   });
-  /** Whether the commit at HEAD is not the reviewed tree, or left changes behind. */
-  const differs = async (actual: string): Promise<boolean> => {
-    if ((await git.tree(actual)) !== tree) return true;
-    if (!(await git.clean(cwd)))
-      throw new ManualRecovery(
-        "The reviewed commit is intact but the checkout changed. Inspect git status and restore a clean tree before /obj start.",
-      );
-    return false;
-  };
+  /**
+   * Whether the commit at HEAD is not the reviewed tree. Changes that a hook, or
+   * anybody since, made beside it are no part of the phase: they stay, and
+   * whatever needs a clean worktree next names them.
+   */
+  const differs = async (actual: string): Promise<boolean> =>
+    (await git.tree(actual)) !== tree;
   /** Takes back a commit that is not the reviewed tree; its changes stay staged. */
   const undo = async (): Promise<Refusal> => {
     await git.run(["reset", "--soft", parent], cwd);
@@ -180,7 +180,29 @@ async function commitReviewed(
               value: validate(refusalSchema, previous.output, "commit refusal"),
             };
           const actual = await git.run(["rev-parse", "HEAD"], cwd);
-          if (actual === parent) return { action: "restart" };
+          if (actual === parent) {
+            // Cut off while a hook ran, it may have what that wrote. The
+            // reviewed tree is gone then, so no commit of it can follow.
+            const stands =
+              previous.metadata === undefined ||
+              (await runtime
+                .assertCandidate(cwd, { head: parent, tree, bytes })
+                .then(
+                  () => true,
+                  (error) => {
+                    if (error instanceof ManualRecovery) return false;
+                    throw error;
+                  },
+                ));
+            return stands
+              ? { action: "restart" }
+              : {
+                  action: "completed",
+                  value: await changed(
+                    "The commit was cut off, and the files are others now:",
+                  ),
+                };
+          }
           const firstParent = await git.run(["rev-parse", `${actual}^`]);
           if (firstParent !== parent || (await differs(actual))) {
             // A mismatched commit discovered after an interruption could belong to the user.
@@ -269,7 +291,8 @@ const summary = (f: Finding) =>
  *   item), as a review escalation or a stage's blockers say;
  * - `stall`: a loop phase's review rounds stopped converging (`why`), under
  *   the stall rule that replaces the three above (`ReviewPolicy.stall`);
- * - `commit`: a loop phase's commit was refused a second time (`hook-<n>`
+ * - `commit`: a loop phase's commit was refused a second time, or after its
+ *   last review (`hook-<n>`
  *   a hook's refusal, `commit-<n>` a tree that was not the reviewed one or
  *   held no change), or the repair of a hook's refusal reported blockers
  *   (`hook-repair-<n>`, where repairs still report them). The controller never bypasses a hook, so no ruling
@@ -301,7 +324,8 @@ export interface StopPoint {
   stuck?: true;
 }
 /**
- * Maximum reviews in one phase attempt.
+ * Maximum reviews in one phase attempt. Whatever is ruled after the last one,
+ * or happens then, ends the phase: `rulingOptions` offers nothing else.
  */
 export const STALL_CAP = 5;
 /**
@@ -867,9 +891,10 @@ export async function reviewAndCommit<T extends TSchema>(
       : stillRed(review);
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   /**
-   * Sends a refused commit back into the rounds: a second refusal is
-   * ruled on, and a hook's refusal is repaired with its output as a
-   * failed check. The next round checks and reviews whatever tree results.
+   * Sends a refused commit back into the rounds: a second refusal, or one that
+   * no round follows, is ruled on, and a hook's refusal is repaired with its
+   * output as a failed check. The next round checks and reviews whatever tree
+   * results.
    */
   const refused = async (refusal: RefusedCommit, round: number) => {
     // Whatever becomes of the tree now is reviewed before the next commit.
@@ -881,14 +906,15 @@ export async function reviewAndCommit<T extends TSchema>(
       : refusal.kind === "empty"
         ? `there was nothing to commit: ${refusal.detail}`
         : `the tree was not the reviewed one, and a commit a hook rewrote was undone with its changes kept: ${refusal.detail}`;
-    if (refusal.attempt > 0)
+    const again = refusal.attempt > 0 ? " again" : "";
+    if (again || round + 1 >= STALL_CAP)
       await rule({
         id: `${hook ? "hook" : "commit"}-${count}`,
         round,
         kind: "commit",
-        reason: `The commit was refused again: ${what}`,
+        reason: `The commit was refused${again}${round + 1 >= STALL_CAP ? ", and no review is left for another tree" : ""}: ${what}`,
         findings: [],
-        error: `Commit of ${key} refused again: ${what}`,
+        error: `Commit of ${key} refused${again}: ${what}`,
       });
     if (!hook) return;
     const repair = await repairStage(
@@ -932,11 +958,7 @@ export async function reviewAndCommit<T extends TSchema>(
       reviewOpen(judge(r, r.round)).length > 0 &&
       stillRed(r).length === 0,
   );
-  for (let round = saved?.round ?? 0; ; round++) {
-    if (round >= STALL_CAP)
-      throw new ManualRecovery(
-        "Five reviews reached. Inspect the remaining evidence before replanning.",
-      );
+  for (let round = saved?.round ?? 0; round < STALL_CAP; round++) {
     if ((await runtime.git.run(["rev-parse", "HEAD"], cwd)) !== parent)
       throw new ManualRecovery("Agent changed HEAD before review");
     const checkedSchema = Type.Object({
@@ -1353,4 +1375,6 @@ export async function reviewAndCommit<T extends TSchema>(
       ruledDeclines(),
     );
   }
+  // What is ruled after the last review commits the tree or throws.
+  throw new Error(`The last review of ${key} was ruled to go on`);
 }

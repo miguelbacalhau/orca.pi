@@ -35,6 +35,7 @@ export {
   type OwnedHost,
 } from "./harness/host.ts";
 export { createJsonlReader } from "./harness/jsonl.ts";
+export { piOutage } from "./harness/outage.ts";
 export { findOnPath } from "./harness/path.ts";
 export {
   DEFAULT_HARNESS,

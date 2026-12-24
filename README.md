@@ -581,7 +581,7 @@ holds:
 | `archived` or `abandoned` | archived, either landed or set aside |
 | `active` | a phase is active: an executor runs it, or it was interrupted |
 | `planning` | a proposed plan is not installed and no decision is open |
-| `blocked` | a phase waits on an open decision |
+| `blocked` | a phase was set aside and waits on a decision; `/obj start` builds what does not depend on it |
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
@@ -673,9 +673,26 @@ answers to its questions, and a commit hook's refusal go to it as a further turn
 is a fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
 failed turn a new session takes over from a brief of the phase, its open findings and the
 work in the tree. An implementation that was cut off, by whatever, is finished that way before
-anything is checked or reviewed. A phase that is set aside waits on an
-open decision and stops the build. After deciding it, resume with `/obj start`. The implementer
-gets the answer and existing edits. When the contract changed, `/obj start` plans again.
+anything is checked or reviewed.
+
+A phase that is set aside waits on an open decision, and the build goes on with every phase that does
+not depend on it. When only those that wait are left, the build ends and says which phase was set
+aside, why, and what waits for it. Final acceptance waits too.
+
+- Its work is kept as one commit on `refs/orca/<objective key>/<phase>` (`-2` and so on when it is set
+  aside again), and the decision names it. `git show <ref>` shows it. What was staged and is
+  neither in that commit nor in the one before it is on `<ref>-staged`. The branch does not move, and
+  the worktree goes back to where the phase began.
+- Files that git ignores are not in that commit and stay in the worktree. Those that only the phase's
+  own `.gitignore` had ignored show up as untracked then, and no other phase starts before you moved
+  or removed them.
+- When the work cannot be kept whole, or something else changed the files meanwhile, nothing is
+  moved: the build ends and says what is wrong.
+- After you decide, `/obj start` goes on with the phase. Its implementer gets the answer, and the
+  work back in the worktree where it still fits the branch. Otherwise it starts clean and is told of
+  the ref. When the contract changed, `/obj start` plans again, and the phase starts clean. A phase
+  that is in progress goes on before either.
+- Orca never removes such a ref, also not in an archive: `git update-ref -d <ref>` does.
 
 **What Orca decides.** You approved the plan, so a phase that cannot simply go on does not wait for
 you. The objective's conversation, the model you discussed it with, decides among what can be done
@@ -687,7 +704,8 @@ from there:
 - accept a check as red at the base, for the whole objective, only when the comparison with the base
   proves it;
 - carry on with red checks for this phase only, which leaves the deliverable unverified;
-- commit anyway over open findings, unverified too;
+- commit anyway over open findings, unverified too, as is a critical or high finding that is
+  disputed and left open for want of a round;
 - set the phase aside.
 
 It also answers the questions of the agent that builds, from the spec, the decisions and what was
@@ -714,14 +732,16 @@ answered, and never what you had. A plan that waits is not asked about while a b
 once it is over. A decision or a ruling is about the change as it was checked and reviewed: when the
 worktree differs from that, nothing is decided or recorded. Put it back, and resume.
 
-An attempt has at most five review rounds. A round whose tree is the one just reviewed runs the
+An attempt has at most five review rounds. After the last one the phase is committed, unverified when
+something that blocks is open, or set aside: also when a hook refuses or rewrites that commit. A round whose tree is the one just reviewed runs the
 checks again, but no second review unless there is something new to weigh. When a check fails again
 after a repair, that is decided, and after a repair that changed nothing, with the same checks still
 red, no further one is offered. A decision that was made holds over a crash or a stop, and one that
 was not is asked anew as the build resumes.
 A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.
 A commit hook that rewrites the candidate requires fresh
-review and checks. Hooks stay enabled.
+review and checks, also when the build was stopped while the hook ran. Hooks stay enabled. When a hook leaves edits beside the commit of what was
+reviewed, the phase is done, and the next one does not start before you commit or discard them.
 
 When a check appears to be red at the base, Orca runs it in a separate checkout at the
 commit where the branch and its trunk part and compares the evidence. Without one such commit (the
@@ -860,7 +880,8 @@ not provide an operating-system sandbox.
 
 Agent stages and phase and final checks get two attempts for execution errors. A red result
 goes to assessment. If execution fails twice, fix the cause and explicitly resume with
-`/obj start` to grant that step two more attempts. The attempt journal tracks this allowance.
+`/obj start` to grant that step two more attempts. It gets two as well when it was stopped or cut off
+by a crash, whatever became of the attempts before. The attempt journal tracks this allowance.
 
 A build does not end because the model's provider is out of reach. When an agent fails on a lost,
 refused or timed out connection, a name that does not resolve, an overloaded provider, a server
@@ -868,9 +889,10 @@ error (5xx) or a rate limit (429), that is no attempt of its stage. The build wa
 after 15 seconds, then after twice as long each time, up to 5 minutes. After 150 waits in a row, some
 12 hours, the failure counts as an attempt after all. Waits are counted, so a sleep of the machine
 uses up none: the build goes on by itself once a laptop is awake and online again. Meanwhile it holds
-up no other build. The objective's first row, the footer, the `o` view and `/obj status` say since
+up no other build. A login that cannot be refreshed between two phases is waited for in the same way,
+which only the footer says. The objective's first row, the footer, the `o` view and `/obj status` say since
 when it waits and when it asks again. `/obj stop`, now, ends the wait at once, and the next
-`/obj start` asks again at once.
+`/obj start` asks again at once, with as many waits as ever.
 
 - The implementer goes on in the conversation it had, when its process still runs. Otherwise a new one
   is told where the work stands, also when you stopped the build meanwhile. What is in the worktree
@@ -878,7 +900,7 @@ when it waits and when it asks again. `/obj stop`, now, ends the wait at once, a
 - Some failures may pass soon or last: a quota or usage limit that does not say when it lifts, a 429
   without a reason, a login that could not be refreshed, a certificate or an address that was refused.
   Only eight of the waits in a row may be for these, some 25 minutes. After that they count as
-  attempts. `/obj start` on a step that ran out of attempts grants the waits anew too.
+  attempts.
 - A usage limit that says when it lifts is waited for when that is within 30 minutes. A later one,
   billing, a model your plan does not include, refused credentials, an unknown model, a crash, an
   invalid answer and every failure Orca does not recognize count as attempts at once.

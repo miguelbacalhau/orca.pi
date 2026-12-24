@@ -177,7 +177,7 @@ const payloadSchemas: Record<string, TSchema> = {
   "step-resume": Type.Object({
     id: string,
     input: string,
-    exhausted: Type.Integer({ minimum: 2 }),
+    exhausted: Type.Integer({ minimum: 1 }),
   }),
   // An attempt of a step queued for the repository's checks, and its turn came.
   // One that ended in between ran nothing, and is not counted. No new generation:
@@ -323,6 +323,19 @@ const payloadSchemas: Record<string, TSchema> = {
     ]),
     detail: string,
   }),
+  // The phase waits on `decision`, and its work is on `ref`, all of it, if it
+  // had any: from here on the worktree only has to go back to `base`.
+  "set-aside": Type.Object({
+    decision: string,
+    base: string,
+    ref: Type.Optional(string),
+    commit: Type.Optional(string),
+    // What was only staged, on a ref of its own beside it.
+    staged: Type.Optional(string),
+  }),
+  // The attempt found the work of the one before set aside on `ref`, and begins
+  // with it as `tree` in the worktree, or without it. Before anything is moved.
+  "work-returned": Type.Object({ ref: string, tree: Type.Optional(string) }),
   "cleanup-error": Type.Object({ error: string }),
 };
 /**

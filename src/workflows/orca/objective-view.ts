@@ -64,6 +64,7 @@ import {
   discussionSessions,
   objectiveSessions,
 } from "./sessions.ts";
+import type { Aside } from "./set-aside.ts";
 import {
   type Build,
   outageLabel,
@@ -1098,16 +1099,26 @@ export async function phaseDetails(
     ),
     ...(row?.outputs ?? []).map((o) => `${o.check} · ${o.directory}`),
   ];
-  if (phase.commit || phase.state === "active" || phase.state === "blocked") {
+  // A phase that was set aside has its work on a ref, and none in the worktree.
+  const commit =
+    phase.commit ??
+    (phase.state === "blocked"
+      ? (
+          history.findLast((e) => e.type === "set-aside")?.data as
+            | Aside
+            | undefined
+        )?.commit
+      : undefined);
+  if (commit || phase.state === "active") {
     const diff = await exec.exec(
       "git",
-      phase.commit
+      commit
         ? [
             "show",
             "--format=short",
             "--no-ext-diff",
             "--no-color",
-            phase.commit,
+            commit,
             "--",
           ]
         : ["diff", "--no-ext-diff", "--no-color", "HEAD", "--"],
@@ -1115,8 +1126,8 @@ export async function phaseDetails(
     );
     if (diff.code !== 0)
       lines.push(
-        phase.commit && diff.stderr.includes("bad object")
-          ? `Commit ${phase.commit.slice(0, 7)} is not in this repository any more: the branch was rebased since`
+        commit && diff.stderr.includes("bad object")
+          ? `Commit ${commit.slice(0, 7)} is not in this repository any more: the branch was rebased since`
           : diff.stderr,
       );
     else if (diff.stdout)

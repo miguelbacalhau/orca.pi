@@ -51,6 +51,13 @@ export {
   leftovers,
 } from "./init.ts";
 export { integrationGit } from "./integration-git.ts";
+export {
+  moveWork,
+  type SavedWork,
+  saveWork,
+  stagedRef,
+  workOnto,
+} from "./saved-work.ts";
 export { isScratchName, scratchName } from "./scratch.ts";
 export type {
   CommitOptions,

@@ -38,6 +38,7 @@ import {
   rulingOptions,
   staleStop,
   verifyFailure,
+  waitingFor,
 } from "../../../src/workflows/orca/loop.ts";
 import {
   emptyReport,
@@ -70,7 +71,10 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { decide } from "../../../src/workflows/orca/objective-tools.ts";
-import { liveDigest } from "../../../src/workflows/orca/objective-view.ts";
+import {
+  liveDigest,
+  phaseDetails,
+} from "../../../src/workflows/orca/objective-view.ts";
 import type { Pause } from "../../../src/workflows/orca/outage.ts";
 import type { StopPoint } from "../../../src/workflows/orca/pipeline.ts";
 import { findingsTurnRules } from "../../../src/workflows/orca/prompts.ts";
@@ -642,14 +646,23 @@ describe("loop choice and refusals", () => {
         ]),
       )?.id,
     ).toBe("P2");
-    // A blocked phase stops the pass: P3 is independent of it and waits too.
+    // A blocked phase holds those that depend on it, directly or not, and no
+    // other.
     const blocked = phase(1, { state: "blocked", blockedOn: "D1" });
-    expect(
-      nextPhase(
-        installed([blocked, phase(2, { dependencies: ["P1"] }), phase(3)]),
-      ),
-    ).toBeUndefined();
-    // Only the phase the loop left active still resumes past it.
+    const held = [
+      blocked,
+      phase(2, { dependencies: ["P1"] }),
+      phase(3, { dependencies: ["P2"] }),
+    ];
+    expect(nextPhase(installed(held))).toBeUndefined();
+    expect(waitingFor(installed([...held, phase(4)]), "P1")).toEqual([
+      "P2",
+      "P3",
+    ]);
+    expect(nextPhase(installed([...held, phase(4)]))?.id).toBe("P4");
+    // Nothing past where the build stops.
+    expect(nextPhase(installed([...held, phase(4)]), "P3")).toBeUndefined();
+    expect(nextPhase(installed([...held, phase(4)]), "P4")?.id).toBe("P4");
     expect(
       nextPhase(
         installed([
@@ -706,40 +719,63 @@ describe("loop choice and refusals", () => {
       }),
     ).toBe("Every phase is done; nothing to run");
   });
-  it("starts no phase while one is blocked, naming it, its decision and what lifts it", () => {
-    const open = decision({ id: "D2", state: "open" });
+  it("starts what does not wait for a blocked phase, and says what does once nothing else is left", () => {
+    const open = decision({ id: "D2", state: "open", question: "Tabs?" });
     const held = [
       phase(1, { state: "blocked", blockedOn: "D2" }),
       phase(2, { dependencies: ["P1"] }),
       phase(3),
     ];
     const waits = { ...records(held), decisions: [decision(), open] };
+    expect(loopRefusal(waits)).toBeUndefined();
+    expect(loopRefusal(waits, { until: "P3" })).toBeUndefined();
+    expect(loopRefusal(waits, { adHoc: true })).toBeUndefined();
     const refusal =
-      "P1 is blocked on D2: no phase starts while one is blocked. Decide D2 in the discussion, then /obj start plans P1 again";
-    expect(loopRefusal(waits)).toBe(refusal);
-    expect(loopRefusal(waits, { until: "P3" })).toBe(refusal);
-    expect(loopRefusal(waits, { adHoc: true })).toBe(refusal);
-    // Decided but not replanned: the phase is still blocked.
+      "P1 is blocked on D2, and P2 waits for it: Tabs?\nDecide D2 in the discussion, then /obj start goes on with P1";
+    expect(loopRefusal(waits, { until: "P2" })).toBe(refusal);
+    expect(loopRefusal({ ...waits, plan: installed(held.slice(0, 2)) })).toBe(
+      refusal,
+    );
+    // Decided, but not retried as it is: a new plan comes first, whatever
+    // else could be built.
     expect(
       loopRefusal({
         ...waits,
         decisions: [decision(), { ...open, state: "decided", decision: "LF" }],
       }),
-    ).toBe(
-      "P1 is blocked on D2: no phase starts while one is blocked, and what it waits on is decided. /obj start plans it again",
-    );
+    ).toBe("P1 is blocked on D2, which is decided. /obj start plans it again");
     expect(
       loopRefusal({
         ...waits,
-        decisions: [decision(), open, decision({ id: "D3", state: "open" })],
+        decisions: [
+          ...[decision(), open],
+          decision({ id: "D3", state: "open", question: "LF?" }),
+        ],
         plan: installed([
-          ...held,
+          ...held.slice(0, 2),
           phase(4, { state: "blocked", blockedOn: "D3" }),
+          phase(5, { dependencies: ["P2", "P4"] }),
         ]),
       }),
     ).toBe(
-      "P1 is blocked on D2, P4 on D3: no phase starts while one is blocked. Decide D2, D3 in the discussion, then /obj start plans P1, P4 again",
+      [
+        "P1 is blocked on D2, and P2, P5 wait for it: Tabs?",
+        "P4 is blocked on D3, and P5 waits for it: LF?",
+        "Decide D2, D3 in the discussion, then /obj start goes on with P1, P4",
+      ].join("\n"),
     );
+    // One in progress would go on first, past where the build is to stop.
+    const beyond = {
+      ...waits,
+      plan: installed([
+        ...held.slice(0, 2),
+        phase(3, { state: "active", executor: { kind: "loop" } }),
+      ]),
+    };
+    expect(loopRefusal(beyond, { until: "P2" })).toBe(
+      "P3 is in progress and comes after P2: /obj start --until P3, or without --until, goes on with it first",
+    );
+    expect(loopRefusal(beyond, { until: "P3" })).toBeUndefined();
     // An interrupted phase resumes, but no ad-hoc phase joins it.
     const resuming = {
       ...waits,
@@ -766,7 +802,7 @@ describe("loop choice and refusals", () => {
       "P1 is being built: resume it with /obj start and let it finish before an ad-hoc phase",
     );
     expect(loopRefusal(resuming, { adHoc: true })).toMatch(
-      /^P1 is blocked on D2: no phase starts/,
+      /^P2 is being built/,
     );
   });
   it("refuses what cannot run, and says why", () => {
@@ -1395,6 +1431,100 @@ describe("LoopExecutor", () => {
       expect(await build()).toContain("Stopped");
       expect(await build()).toContain("WebSocket");
       expect([waits, asked]).toEqual([8, 10]);
+    });
+
+    it("waits as often as ever once the user goes on, though a stop came in the last wait", async () => {
+      const { agent } = scripted({
+        hook(request) {
+          if (request.stage === "code-review") throw lost("doubtful");
+        },
+      });
+      const s = await setup(agent);
+      let waits = 0;
+      let loop: ActiveLoop | undefined;
+      const build = async (stopAt?: number) => {
+        waits = 0;
+        loop = await executor(s, agent, async (_ms, signal) => {
+          if (++waits === stopAt) loop?.stop("now");
+          signal.throwIfAborted();
+        }).start(s.ctx, s.repo, s.key, { resume: true });
+        return (await loop.done).reason;
+      };
+      expect(await build(8)).toContain("Stopped");
+      expect(await build(8)).toContain("Stopped");
+      expect(await build()).toContain("WebSocket");
+      expect(waits).toBe(8);
+    });
+
+    it("waits between two phases for a login that cannot be refreshed, and stops there at once", async () => {
+      const { agent, calls } = scripted();
+      const s = await setup(agent);
+      const WAITS = /P2.*waits for the connection to the provider since/;
+      const status = vi.spyOn(s.ctx.ui, "setStatus");
+      const shown = () => status.mock.calls.at(-1)?.[1];
+      let offline = 0;
+      let looked = 0;
+      const start = (paused: Pause, options = {}) =>
+        new LoopExecutor(s.pi, {
+          ...{ ask: s.ask, agent: scriptRunner(agent), pause: paused },
+          preflight: async () => {
+            looked++;
+            if (offline-- > 0)
+              throw new AgentOutage("OAuth refresh failed", "doubtful");
+          },
+        }).start(s.ctx, s.repo, s.key, options);
+      const goesOffline = (times: number) => {
+        const append = s.pi.appendEntry.getMockImplementation();
+        s.pi.appendEntry.mockImplementationOnce((...args) => {
+          offline = times;
+          return append?.(...args);
+        });
+      };
+      // Who starts a build is there to hear of it.
+      offline = 1;
+      await expect(start(async () => {})).rejects.toThrow("OAuth");
+      goesOffline(2);
+      const waits: number[] = [];
+      let loop: ActiveLoop | undefined;
+      loop = await start(async (ms, signal) => {
+        waits.push(ms / 1000);
+        if (waits.length === 1)
+          await vi.waitFor(() => expect(shown()).toMatch(WAITS), 5000);
+        if (waits.length === 2) {
+          loop?.stop("now");
+          looked = 0;
+        }
+        signal.throwIfAborted();
+      });
+      expect((await loop.done).reason).toBe("Stopped before P2 started");
+      expect(waits).toEqual([15, 30]);
+      // Nor is a login looked at any more.
+      expect(looked).toBe(0);
+      expect(s.state("P2")?.state).toBe("pending");
+      // And before final acceptance.
+      goesOffline(1);
+      const second = await (await start(async () => {})).done;
+      expect(second.reason).toContain("final acceptance passed");
+      expect(calls("implement", "P2")).toHaveLength(1);
+      // Not for ever: what may not pass ends the build in the end.
+      const other = await setup(agent);
+      looked = 0;
+      let tries = 0;
+      const last = await new LoopExecutor(other.pi, {
+        ...{ ask: other.ask, agent: scriptRunner(agent) },
+        pause: async () => {
+          tries++;
+        },
+        preflight: async () => {
+          if (++looked > 2) throw new AgentOutage("OAuth", "doubtful");
+        },
+      }).start(other.ctx, other.repo, other.key);
+      expect(await last.done).toMatchObject({
+        done: ["P1"],
+        reason: "P2 did not start: OAuth",
+        level: "error",
+      });
+      expect(tries).toBe(8);
     });
 
     it("does not go on where the worktree was put on another branch meanwhile", async () => {
@@ -2074,6 +2204,11 @@ describe("LoopExecutor", () => {
     expect(
       loadReport(s.repo, s.key).phases[0].unresolved.map((f) => f.id),
     ).toEqual(["F1"]);
+    // It was critical or high, so nobody may take the phase for verified.
+    expect(loadReport(s.repo, s.key).deliverable).toMatchObject({
+      state: "unverified",
+      why: "committed with F1 open, which the repair disputed",
+    });
   });
 
   it.each([
@@ -2111,7 +2246,9 @@ describe("LoopExecutor", () => {
         agent: scriptRunner(agent),
         preflight: async () => {},
       });
-      const loop = await executor.start(s.ctx, s.repo, s.key);
+      const loop = await executor.start(s.ctx, s.repo, s.key, {
+        until: "P1",
+      });
       expect((await loop.done).done).toEqual([]);
       expect(s.state("P1")?.state).toBe("blocked");
       expect(loadRecords(s.repo, s.key).baseline).toEqual([]);
@@ -3961,7 +4098,7 @@ describe("LoopExecutor", () => {
     expect(outcome.done).toEqual([]);
     expect(asked).toHaveLength(1);
     expect(asked[0][0]).toMatch(
-      /^P1 Create a · round 1: the commit was refused again\n/,
+      /^P1 Create a · round 1: the commit was refused\n/,
     );
     expect(asked[0][0]).toContain("hook says no");
     expect(asked[0].slice(1)).toEqual(["repair", "aside"]);
@@ -4127,11 +4264,23 @@ describe("LoopExecutor", () => {
     });
   });
 
-  it("blocks the phase on an open decision and stops the loop", async () => {
+  it("sets a phase aside on an open decision, builds what does not wait for it, and says what does", async () => {
     const { agent, calls } = scripted({
       review: (key) => (key === "P1" ? [high()] : []),
     });
-    const s = await setup(agent);
+    const s = await setup(agent, { plan: false });
+    installPlan(
+      ...([s.repo, s.key] as const),
+      saveProposal(
+        ...([s.repo, s.key] as const),
+        draft([
+          phase(1, { design: ["G7"] }),
+          phase(2),
+          phase(3, { dependencies: ["P1"] }),
+          phase(4, { dependencies: ["P3"] }),
+        ]),
+      ).number,
+    );
     s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     const { outcome } = await run(s);
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
@@ -4141,42 +4290,85 @@ describe("LoopExecutor", () => {
       state: "blocked",
       blockedOn: open?.id,
     });
-    expect(s.state("P2")?.state).toBe("pending");
-    expect(calls("implement", "P2")).toHaveLength(0);
-    expect(outcome.reason).toMatch(/^P1 is blocked on D2/);
+    // Its work is on a ref that the decision names, and P2 began without it.
+    const ref = `refs/orca/${s.key}/P1`;
+    expect(open?.question).toContain(`Its work is on ${ref}: git show ${ref}`);
+    expect(git(s.worktree, "show", `${ref}:a.txt`)).toBe("P1");
+    expect(git(s.worktree, "rev-parse", `${ref}^`)).toBe(
+      git(s.worktree, "rev-parse", "main"),
+    );
+    expect(outcome.done).toEqual(["P2"]);
+    expect(git(s.worktree, "ls-tree", "--name-only", "HEAD")).not.toContain(
+      "a.txt",
+    );
+    expect(git(s.worktree, "status", "--porcelain")).toBe("");
+    // The view shows that work, not the worktree.
+    expect((await phaseDetails(exec, s.repo, s.key, "P1")).join("\n")).toMatch(
+      /\+P1/,
+    );
+    // What waits for it is not built, and nothing is final.
+    for (const id of ["P3", "P4"]) {
+      expect(s.state(id)?.state).toBe("pending");
+      expect(calls("implement", id)).toHaveLength(0);
+    }
+    expect(calls("verify")).toHaveLength(0);
+    const waits = `P1 is blocked on ${open?.id}, and P3, P4 wait for it: ${open?.question}\nDecide ${open?.id} in the discussion, then /obj start goes on with P1`;
+    expect(outcome).toMatchObject({
+      reason: `Nothing is left that can be built now. ${waits}`,
+      level: "warning",
+    });
+    expect(
+      journalEvents(s.repo, s.key).findLast(
+        (e) => e.type === "executor-stopped",
+      )?.data,
+    ).toMatchObject({ cause: "blocked" });
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("blocked");
     expect(loadReport(s.repo, s.key).phases[0]).toMatchObject({
       id: "P1",
       rounds: 2,
     });
     expect(loadReport(s.repo, s.key).phases[0].commit).toBeUndefined();
-    // P2 is independent of P1 and the tree is clean, yet no phase starts
-    // while P1 is blocked: what it waits on may change P2's scope.
-    git(s.worktree, "reset", "--hard");
-    git(s.worktree, "clean", "-fd");
-    const refusal = `P1 is blocked on ${open?.id}: no phase starts while one is blocked. Decide ${open?.id} in the discussion, then /obj start retries the unchanged phase`;
-    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      refusal,
-    );
-    await expect(
-      s.executor.start(s.ctx, s.repo, s.key, { until: "P2" }),
-    ).rejects.toThrow(refusal);
-    expect(s.state("P2")?.state).toBe("pending");
-    expect(calls("implement", "P2")).toHaveLength(0);
+    expect(await refusal(s)).toBe(waits);
+    expect(await refusal(s, { until: "P4" })).toBe(waits);
   });
 
-  it("restarts a settled block at implement with the existing edits and round decision", async () => {
+  it("can be told to stop earlier than at a phase that waits for a blocked one", async () => {
+    const { agent } = scripted({
+      review: (key) => (key === "P1" ? [high()] : []),
+    });
+    const s = await setup(agent, { plan: false });
+    const plan = draft([
+      phase(1),
+      phase(2),
+      phase(3),
+      phase(4),
+      phase(5, { dependencies: ["P1"] }),
+    ]);
+    installPlan(s.repo, s.key, saveProposal(s.repo, s.key, plan).number);
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
+    await run(s, { until: "P1" });
+    const loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P5" });
+    expect(loop.phases).toEqual(["P2", "P3", "P4"]);
+    expect(() => loop.stop("after", "P5")).toThrow("stops after P4 at the");
+    loop.stop("after", "P3");
+    expect((await loop.done).done).toEqual(["P2", "P3"]);
+  });
+
+  it("restarts a settled block at implement with the work that was set aside and the decision", async () => {
+    const found: (string | undefined)[] = [];
     const { agent, calls } = scripted({
       review: (_key, n) => (n < 2 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage === "implement") found.push(inTree(s, "a.txt"));
+        return undefined;
+      },
     });
-    const s = await setup(agent);
+    const s: Setup = await setup(agent);
     s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
-    expect(fs.readFileSync(path.join(s.worktree, "a.txt"), "utf8")).toContain(
-      "P1",
-    );
+    expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(false);
     saveDecision(s.repo, s.key, {
       ...open,
       state: "decided",
@@ -4185,10 +4377,658 @@ describe("LoopExecutor", () => {
     const resumed = await run(s, { until: "P1" });
     expect(resumed.outcome.done).toEqual(["P1"]);
     expect(calls("implement", "P1")).toHaveLength(2);
+    expect(found).toEqual([undefined, "P1\n"]);
+    expect(calls("implement", "P1")[1].prompt).toContain(
+      `kept on refs/orca/${s.key}/P1, is back in the worktree`,
+    );
     expect(calls("implement", "P1")[1].prompt).toContain(
       "Keep the uppercase token",
     );
     expect(s.state("P1")?.state).toBe("done");
+  });
+
+  /** `P1` set aside after its second review, as whoever decides says. */
+  const aside = answer((_title, ids) => ids.find((id) => id === "aside"));
+  const settle = (s: Setup, decision = "Go") => {
+    for (const d of loadDecisions(s.repo, s.key))
+      if (d.state === "open")
+        saveDecision(s.repo, s.key, { ...d, state: "decided", decision });
+  };
+  const saved = (s: Setup) =>
+    git(s.worktree, "for-each-ref", "--format=%(refname)", `refs/orca/${s.key}`)
+      .split("\n")
+      .filter(Boolean);
+  const inTree = (s: Setup, file: string) => {
+    const at = path.join(s.worktree, file);
+    return fs.existsSync(at) ? fs.readFileSync(at, "utf8") : undefined;
+  };
+  /** `git` fails, from the `skip`-th on once, where its command line has `part`. */
+  const cutGit = (s: Setup, part: string, skip = 0) => {
+    const { exec: whole } = s.pi;
+    let left = skip;
+    s.pi.exec = async (command, args, options) => {
+      if (args.join(" ").includes(part) && left-- === 0) {
+        s.pi.exec = whole;
+        throw new Error("gone");
+      }
+      return whole(command, args, options);
+    };
+  };
+
+  it.each<[string, (s: Setup) => void]>([
+    ["before anything was kept", (s) => cutGit(s, "commit-tree")],
+    ["before the ref was made", (s) => cutGit(s, "update-ref refs/orca")],
+    [
+      "before the kept work was looked at again",
+      (s) => cutGit(s, "rev-parse --verify --quiet refs/orca", 1),
+    ],
+    [
+      "before the attempt had word of it",
+      () => {
+        const save = objectiveStore.saveDecision;
+        const saving = vi.spyOn(objectiveStore, "saveDecision");
+        saving.mockImplementation((...args) => {
+          const made = save(...args);
+          if (args[2].question?.includes("Its work is on")) {
+            saving.mockRestore();
+            throw new Error("gone");
+          }
+          return made;
+        });
+      },
+    ],
+    ["before the worktree went back", (s) => cutGit(s, "--aggressive")],
+    ["amid the way back", (s) => cutGit(s, "update-index -q --refresh")],
+    [
+      "once the worktree was back",
+      (s) => cutGit(s, "diff --name-only --no-ext"),
+    ],
+    [
+      "before its report",
+      () => {
+        vi.spyOn(objectiveStore, "saveReport").mockImplementationOnce(() => {
+          throw new Error("gone");
+        });
+      },
+    ],
+    [
+      "before the phase was blocked",
+      () => {
+        const update = objectiveStore.updatePhase;
+        const updating = vi.spyOn(objectiveStore, "updatePhase");
+        updating.mockImplementation((...args) => {
+          if (args[3].state !== "blocked") return update(...args);
+          updating.mockRestore();
+          throw new Error("gone");
+        });
+      },
+    ],
+  ])("sets a phase aside whole when it was cut off %s", async (_when, cut) => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = aside;
+    try {
+      cut(s);
+      const { outcome } = await run(s, { until: "P1" });
+      expect(outcome).toMatchObject({
+        reason: expect.stringContaining("gone"),
+        level: "error",
+      });
+      expect(s.state("P1")?.state).toBe("active");
+      // It is in the worktree, or on the ref, or both.
+      expect(
+        inTree(s, "a.txt") ??
+          `${git(s.worktree, "show", `refs/orca/${s.key}/P1:a.txt`)}\n`,
+      ).toBe("P1\n");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const { outcome } = await run(s, { until: "P1", resume: true });
+    const { blockedOn } = s.state("P1") ?? {};
+    expect(outcome.reason).toContain(`P1 is blocked on ${blockedOn}`);
+    expect(saved(s)).toEqual([`refs/orca/${s.key}/P1`]);
+    expect(git(s.worktree, "show", `refs/orca/${s.key}/P1:a.txt`)).toBe("P1");
+    const [open, ...more] = loadDecisions(s.repo, s.key).filter(
+      (d) => d.state === "open",
+    );
+    expect(more).toEqual([]);
+    expect(open.question.split("Its work is on")).toHaveLength(2);
+    expect(git(s.worktree, "status", "--porcelain", "--ignored")).toBe("");
+    expect(loadReport(s.repo, s.key).phases.map((p) => p.id)).toEqual(["P1"]);
+    // Nothing of it ran again.
+    expect(calls("implement", "P1")).toHaveLength(1);
+    expect(calls("code-review", "P1")).toHaveLength(2);
+  });
+
+  it.each([
+    ["before anything was put back", "--aggressive"],
+    ["amid the way", "update-index -q --refresh"],
+    ["once it was back", "ls-files --others --exclude-standard"],
+  ])(
+    "goes on with the work that was set aside when it was cut off %s",
+    async (_when, part) => {
+      const found: (string | undefined)[] = [];
+      const { agent, calls } = scripted({
+        review: (_key, n) => (n < 2 ? [high()] : []),
+        hook: (request) => {
+          if (request.stage === "implement") found.push(inTree(s, "a.txt"));
+          return undefined;
+        },
+      });
+      const s: Setup = await setup(agent);
+      s.judge.choose = aside;
+      await run(s, { until: "P1" });
+      settle(s);
+      cutGit(s, part);
+      const cut = await run(s, { until: "P1" });
+      expect(cut.outcome.reason).toContain("gone");
+      expect(s.state("P1")?.state).toBe("active");
+      const { outcome } = await run(s, { until: "P1", resume: true });
+      expect(outcome.done).toEqual(["P1"]);
+      expect(found).toEqual([undefined, "P1\n"]);
+      expect(calls("implement", "P1")).toHaveLength(2);
+    },
+  );
+
+  it("leaves the worktree as it is and ends the build when the work cannot be put away whole", async () => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = aside;
+    cutGit(s, "--aggressive");
+    await run(s);
+    // Someone goes on with the file before the build is started again.
+    fs.writeFileSync(path.join(s.worktree, "a.txt"), "by hand\n");
+    const { outcome } = await run(s, { resume: true });
+    expect(outcome.level).toBe("error");
+    expect(outcome.reason).toMatch(
+      /^P1 is to be set aside, but the worktree cannot be put back \(its work is on refs\/orca\/.*\/P1\): Changed since by something else: a\.txt\. .* is left as it is/,
+    );
+    expect(inTree(s, "a.txt")).toBe("by hand\n");
+    expect(s.state("P1")?.state).toBe("active");
+    expect(calls("implement", "P2")).toHaveLength(0);
+  });
+
+  it("goes on with every phase whose decision is settled, and keeps the work of each block", async () => {
+    let stubborn = 4;
+    const { agent, calls } = scripted({
+      review: () => (stubborn-- > 0 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = aside;
+    const first = await run(s);
+    expect(first.outcome.done).toEqual([]);
+    expect(first.outcome.reason).toMatch(
+      /P1 is blocked on D2: [^\n]*\nP2 is blocked on D3: [^\n]*\nDecide D2, D3 /,
+    );
+    // A phase of its own is built beside them.
+    const adHoc = {
+      ...{ title: "Add notes", goal: "notes.txt exists", design: [] },
+      acceptance: [
+        {
+          id: "N1",
+          command: "test",
+          args: ["-f", "notes.txt"],
+          timeout: 10000,
+        },
+      ],
+    };
+    expect((await run(s, { adHoc })).outcome.done).toEqual(["P3"]);
+    settle(s);
+    stubborn = 2;
+    // P1 is set aside once more; P2 is built on what P3 left.
+    const second = await run(s);
+    expect(second.outcome.done).toEqual(["P2"]);
+    expect(s.state("P1")).toMatchObject({ state: "blocked", blockedOn: "D4" });
+    expect(saved(s).sort()).toEqual([
+      `refs/orca/${s.key}/P1`,
+      `refs/orca/${s.key}/P1-2`,
+      `refs/orca/${s.key}/P2`,
+    ]);
+    settle(s);
+    const third = await run(s);
+    expect(third.outcome.done).toEqual(["P1"]);
+    expect(third.outcome.reason).toContain("final acceptance passed");
+    expect(calls("implement", "P1")).toHaveLength(3);
+    expect(calls("implement", "P1")[2].prompt).toContain(
+      `kept on refs/orca/${s.key}/P1-2, is back in the worktree`,
+    );
+  }, 30000);
+
+  it("tells the implementer where the work is, and starts clean, where the plan or the branch has it otherwise by now", async () => {
+    const found: (string | undefined)[] = [];
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 || n === 3 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage === "implement") found.push(inTree(s, "a.txt"));
+        return undefined;
+      },
+    });
+    const s: Setup = await setup(agent);
+    s.judge.choose = aside;
+    await run(s, { until: "P1" });
+    settle(s);
+    // The branch has a file of that name now.
+    commitFile(s.worktree, "a.txt", "the user's\n");
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+    expect(found).toEqual([undefined, "the user's\n"]);
+    const said = `kept on refs/orca/${s.key}/P1, and was not put back`;
+    expect(calls("implement", "P1")[1].prompt).toContain(said);
+    expect(calls("implement", "P1")[1].prompt).toContain(
+      `git show refs/orca/${s.key}/P1`,
+    );
+
+    // Planned anew, it is not begun with work for another plan.
+    const other: Setup = await setup(agent);
+    other.judge.choose = aside;
+    const asked = calls("implement").length;
+    const { outcome } = await run(other, { until: "P2" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(other.state("P2")?.state).toBe("blocked");
+    settle(other);
+    const [one, two] = other.plan()?.phases ?? [];
+    const { blockedOn: _, ...rest } = two;
+    installPlan(
+      ...([other.repo, other.key] as const),
+      saveProposal(
+        ...([other.repo, other.key] as const),
+        draft([one, { ...rest, state: "pending", goal: "Another b.txt" }]),
+      ).number,
+    );
+    expect((await run(other, { until: "P2" })).outcome.done).toEqual(["P2"]);
+    expect(calls("implement").slice(asked).at(-1)?.prompt).toContain(
+      `kept on refs/orca/${other.key}/P2, and was not put back`,
+    );
+  });
+
+  it("finds the work again after a crash that left its next attempt unbegun", async () => {
+    const found: (string | undefined)[] = [];
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage === "implement") found.push(inTree(s, "a.txt"));
+        return undefined;
+      },
+    });
+    const s: Setup = await setup(agent);
+    s.judge.choose = aside;
+    await run(s, { until: "P1" });
+    settle(s);
+    const update = objectiveStore.updatePhase;
+    const updating = vi.spyOn(objectiveStore, "updatePhase");
+    updating.mockImplementation((...args) => {
+      if (args[3].state === "active") throw new Error("gone");
+      return update(...args);
+    });
+    try {
+      expect((await run(s, { until: "P1" })).outcome.reason).toContain("gone");
+    } finally {
+      updating.mockRestore();
+    }
+    expect(s.state("P1")?.state).toBe("pending");
+    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/P1\/2$/);
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+    expect(found).toEqual([undefined, "P1\n"]);
+    expect(calls("implement", "P1")[1].prompt).toContain(
+      "is back in the worktree",
+    );
+  });
+
+  it("begins no retry without the work over edits that came before its first step", async () => {
+    const { agent, calls } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = aside;
+    await run(s, { until: "P1" });
+    settle(s);
+    commitFile(s.worktree, "a.txt", "the user's\n");
+    const stray = path.join(s.worktree, "stray.txt");
+    fs.writeFileSync(stray, "stray\n");
+    const refused = async () =>
+      (await run(s, { until: "P1", resume: true })).outcome.reason;
+    expect(await refused()).toContain("not P1's (stray.txt)");
+    expect(s.state("P1")?.state).toBe("active");
+    fs.rmSync(stray);
+    const readme = path.join(s.worktree, "README.md");
+    const before = fs.readFileSync(readme, "utf8");
+    fs.writeFileSync(readme, "by hand\n");
+    expect(await refused()).toContain("not P1's (README.md)");
+    // Staged alone, too.
+    git(s.worktree, "add", "README.md");
+    fs.writeFileSync(readme, before);
+    expect(await refused()).toContain("not P1's (README.md)");
+    expect(calls("implement", "P1")).toHaveLength(1);
+    git(s.worktree, "reset", "-q");
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+  });
+
+  it.each([
+    ["and then with the retry", false],
+    ["though the retry needs a new plan by then", true],
+  ])(
+    "goes on with a phase in progress before one whose decision is settled, %s",
+    async (_what, changes) => {
+      let loop: ActiveLoop | undefined;
+      const { agent, calls } = scripted({
+        review: (key, n) => (key === "P1" && n < 2 ? [high()] : []),
+        hook: (request, context) => {
+          if (
+            request.stage !== "code-review" ||
+            itemOf(context) !== "P3" ||
+            calls("code-review", "P3").length > 1
+          )
+            return undefined;
+          loop?.stop("now");
+          throw new Error("killed");
+        },
+      });
+      const s = await setup(agent);
+      s.judge.choose = aside;
+      await run(s, { until: "P1" });
+      loop = await s.executor.start(s.ctx, s.repo, s.key, {
+        adHoc: {
+          ...{ title: "Add notes", goal: "notes.txt exists", design: [] },
+          acceptance: [{ id: "N1", command: "true", args: [], timeout: 10000 }],
+        },
+      });
+      await loop.done;
+      expect(s.state("P3")?.state).toBe("active");
+      settle(s);
+      if (changes)
+        updateObjective(s.repo, s.key, {
+          constraints: [{ id: "C1", text: "Write nothing else" }],
+        });
+      const { outcome } = await run(s, { resume: true });
+      if (!changes) {
+        expect(outcome.done).toEqual(["P3", "P1", "P2"]);
+        return;
+      }
+      expect(outcome.done).toEqual(["P3", "P2"]);
+      expect(outcome.reason).toContain(
+        "P1 did not go on: The blocked phase's contract changed",
+      );
+      expect(s.state("P1")?.state).toBe("blocked");
+      await expect(run(s)).rejects.toBeInstanceOf(NeedsPlan);
+    },
+  );
+
+  it("counts the phase in progress first, for a stop after another and for where the build ends", async () => {
+    let loop: ActiveLoop | undefined;
+    let stop: () => void = () => {};
+    let bad = ["P1"];
+    const { agent, calls } = scripted({
+      review: (key) => (bad.includes(key) ? [high()] : []),
+      hook: (request, context) => {
+        if (request.stage === "code-review" && itemOf(context) === "P2") stop();
+        return undefined;
+      },
+    });
+    /** P1's decision is settled, and P2 is in progress. */
+    const begun = async () => {
+      const s = await setup(agent, { plan: false });
+      installPlan(
+        ...([s.repo, s.key] as const),
+        saveProposal(
+          ...([s.repo, s.key] as const),
+          draft([phase(1), phase(2), phase(3)]),
+        ).number,
+      );
+      s.judge.choose = aside;
+      bad = ["P1"];
+      stop = () => {
+        loop?.stop("now");
+        throw new Error("killed");
+      };
+      loop = await s.executor.start(s.ctx, s.repo, s.key);
+      await loop.done;
+      stop = () => {};
+      expect(s.state("P1")?.state).toBe("blocked");
+      expect(s.state("P2")?.state).toBe("active");
+      settle(s);
+      return s;
+    };
+    const s = await begun();
+    bad = [];
+    stop = () => loop?.stop("after", "P1");
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    expect(loop.phases).toEqual(["P2", "P1", "P3"]);
+    expect(await loop.done).toMatchObject({
+      done: ["P2", "P1"],
+      reason: "Stopped after P1 (--until)",
+    });
+
+    const other = await begun();
+    bad = ["P2"];
+    const implemented = calls("implement", "P1").length;
+    loop = await other.executor.start(other.ctx, other.repo, other.key, {
+      until: "P2",
+    });
+    expect(loop.phases).toEqual(["P2"]);
+    const outcome = await loop.done;
+    expect(outcome).toMatchObject({ done: [], level: "warning" });
+    expect(outcome.reason).toMatch(
+      /^Stopped after P2 \(--until\)\. P1 is blocked on /,
+    );
+    expect(other.state("P2")?.state).toBe("blocked");
+    expect(calls("implement", "P1")).toHaveLength(implemented);
+    expect(
+      journalEvents(other.repo, other.key).findLast(
+        (e) => e.type === "executor-stopped",
+      )?.data,
+    ).toMatchObject({ cause: "blocked" });
+  });
+
+  it("does not take what only the work itself has git ignore for a stranger's", async () => {
+    const { agent } = scripted({
+      review: (_key, n) => (n < 2 ? [high()] : []),
+      hook: (request) => {
+        if (request.stage !== "implement") return undefined;
+        fs.writeFileSync(path.join(s.worktree, ".gitignore"), "out/\n");
+        fs.mkdirSync(path.join(s.worktree, "out"), { recursive: true });
+        fs.writeFileSync(path.join(s.worktree, "out/a.bin"), "built\n");
+        return undefined;
+      },
+    });
+    const s: Setup = await setup(agent);
+    s.judge.choose = aside;
+    // The next phase must not commit it, and nobody but the user removes it.
+    const { outcome } = await run(s);
+    expect(outcome.reason).toContain(
+      "uncommitted changes (out/a.bin): commit or discard them before P2 starts. P1, which was set aside, had changed what git ignores: they may be files it left. P1 is blocked",
+    );
+    expect(s.state("P2")?.state).toBe("pending");
+    expect(inTree(s, "out/a.bin")).toBe("built\n");
+    settle(s);
+    const stray = path.join(s.worktree, "stray.txt");
+    fs.writeFileSync(stray, "stray\n");
+    const held = await run(s, { until: "P1" });
+    expect(held.outcome.reason).toBe(
+      "The objective worktree has files that are not P1's (stray.txt): move or discard them before P1 goes on",
+    );
+    fs.rmSync(stray);
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+    expect(
+      git(s.worktree, "ls-tree", "-r", "--name-only", "HEAD").split("\n"),
+    ).not.toContain("out/a.bin");
+  });
+
+  it.each([
+    ["refuses", 'if grep -q last a.txt; then echo "no"; exit 1; fi', "hook"],
+    [
+      "rewrites",
+      "grep -q last a.txt || exit 0\necho formatted > a.txt\ngit add a.txt",
+      "changed",
+    ],
+  ])(
+    "sets the phase aside when a hook %s the commit after the last review",
+    async (_what, script, kind) => {
+      const { agent, calls } = scripted({
+        // Each a new finding, so that no round stalls for one that is back.
+        review: (_key, round) => (round < 4 ? [high(`F${round}`)] : []),
+        repair: (_key, round) => (round === 3 ? "last\n" : `try ${round}\n`),
+      });
+      const s = await setup(agent);
+      preCommit(s, script);
+      const asked: string[][] = [];
+      s.judge.choose = answer((title, ids) => {
+        asked.push([title, ...ids]);
+        return ids[0];
+      });
+      const { outcome } = await run(s, { until: "P1" });
+      expect(calls("code-review", "P1")).toHaveLength(5);
+      expect(refusals(s)).toEqual([
+        expect.objectContaining({ attempt: 0, site: "round-4", kind }),
+      ]);
+      expect(asked.at(-1)?.slice(1)).toEqual(["aside"]);
+      expect(s.state("P1")?.state).toBe("blocked");
+      expect(outcome.reason).toContain("no review is left for another tree");
+      expect(git(s.worktree, "show", `refs/orca/${s.key}/P1:a.txt`)).toBe(
+        kind === "hook" ? "last" : "formatted",
+      );
+      expect(git(s.worktree, "status", "--porcelain")).toBe("");
+    },
+  );
+
+  it.each([
+    ["first", 0],
+    ["last", 4],
+  ])(
+    "takes the %s commit for refused when it was cut off after a hook changed files",
+    async (_which, round) => {
+      const { agent, calls } = scripted({
+        review: (key, n) => (key === "P1" && n < round ? [high(`F${n}`)] : []),
+        repair: (_key, n) => `try ${n}\n`,
+      });
+      const s = await setup(agent);
+      s.judge.choose = answer((_title, ids) => ids[0]);
+      // Once: it formats, and then runs a suite that never ends.
+      const ran = path.join(s.bare.root, "hook-ran");
+      preCommit(
+        s,
+        `[ -f a.txt ] || exit 0\n[ -f '${ran}' ] && exit 0\necho formatted > a.txt\ntouch '${ran}'\nsleep 60`,
+      );
+      const base = git(s.worktree, "rev-parse", "HEAD");
+      const loop = await s.executor.start(s.ctx, s.repo, s.key, {
+        until: "P1",
+      });
+      await vi.waitFor(() => expect(fs.existsSync(ran)).toBe(true), 15_000);
+      loop.stop("now");
+      expect((await loop.done).reason).toContain("Stopped now");
+      expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
+      // What the user adds meanwhile is reviewed like the rest.
+      fs.writeFileSync(path.join(s.worktree, "b.txt"), "by hand\n");
+      const { outcome } = await run(s, { until: "P1", resume: true });
+      expect(refusals(s)).toEqual([
+        expect.objectContaining({
+          ...{ attempt: 0, site: `round-${round}`, kind: "changed" },
+          detail: expect.stringContaining("The commit was cut off"),
+        }),
+      ]);
+      const reviews = calls("code-review", "P1");
+      expect(reviews).toHaveLength(5 - (round ? 0 : 3));
+      const kept = round ? `refs/orca/${s.key}/P1` : "HEAD";
+      expect(s.state("P1")?.state).toBe(round ? "blocked" : "done");
+      expect(outcome.done).toEqual(round ? [] : ["P1"]);
+      expect(git(s.worktree, "show", `${kept}:a.txt`)).toBe("formatted");
+      expect(git(s.worktree, "show", `${kept}:b.txt`)).toBe("by hand");
+      if (!round) expect(contextOf(reviews[1]).diff).toContain("+by hand");
+    },
+  );
+
+  it.each([
+    ["first", 0],
+    ["last", 4],
+  ])(
+    "is done with a phase whose %s commit a hook left edits beside, which the next gate names",
+    async (_which, round) => {
+      const { agent } = scripted({
+        review: (key, n) => (key === "P1" && n < round ? [high(`F${n}`)] : []),
+        repair: (_key, n) => `try ${n}\n`,
+      });
+      const s = await setup(agent);
+      preCommit(s, "[ -f a.txt ] && echo formatted > a.txt; exit 0");
+      s.judge.choose = answer((_title, ids) => ids[0]);
+      // Cut off right after, it finds the commit again.
+      const update = objectiveStore.updatePhase;
+      const updating = vi.spyOn(objectiveStore, "updatePhase");
+      updating.mockImplementation((...args) => {
+        if (args[3].state === "done") throw new Error("gone");
+        return update(...args);
+      });
+      try {
+        expect((await run(s)).outcome.reason).toBe("gone");
+      } finally {
+        updating.mockRestore();
+      }
+      const { outcome } = await run(s, { resume: true });
+      expect(outcome.done).toEqual(["P1"]);
+      expect(outcome.reason).toBe(
+        "The objective worktree has uncommitted changes (a.txt): commit or discard them before P2 starts",
+      );
+      expect(git(s.worktree, "show", "HEAD:a.txt")).toBe(
+        round ? "try 3" : "P1",
+      );
+      expect(inTree(s, "a.txt")).toBe("formatted\n");
+    },
+  );
+
+  it("keeps what a phase left open when it is cut off as the phase is done", async () => {
+    const { agent } = scripted({
+      review: (_key, round) => (round < 2 ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
+    const update = objectiveStore.updatePhase;
+    const updating = vi.spyOn(objectiveStore, "updatePhase");
+    updating.mockImplementation((...args) => {
+      if (args[3].state === "done") throw new Error("gone");
+      return update(...args);
+    });
+    try {
+      expect((await run(s, { until: "P1" })).outcome.reason).toBe("gone");
+    } finally {
+      updating.mockRestore();
+    }
+    expect(s.state("P1")?.state).toBe("active");
+    const kept = loadReport(s.repo, s.key);
+    expect(kept.phases).toHaveLength(1);
+    expect(kept.deliverable).toMatchObject({ state: "unverified" });
+    const tip = git(s.worktree, "rev-parse", "HEAD");
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+    expect(s.state("P1")?.commit).toBe(tip);
+    expect(git(s.worktree, "rev-parse", "HEAD")).toBe(tip);
+    expect(loadReport(s.repo, s.key)).toEqual(kept);
+  });
+
+  it("gives a step its two attempts again after a stop, whatever became of those before", async () => {
+    let turn = 0;
+    let loop: ActiveLoop | undefined;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage !== "code-review") return undefined;
+        turn++;
+        if (turn === 1) {
+          loop?.stop("now");
+          throw new Error("killed");
+        }
+        if (turn === 2) throw new Error("no valid answer");
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    const start = async () => {
+      loop = await s.executor.start(s.ctx, s.repo, s.key, {
+        ...{ until: "P1", resume: true },
+      });
+      return loop.done;
+    };
+    expect((await start()).reason).toContain("Stopped now");
+    expect((await start()).done).toEqual(["P1"]);
+    expect(calls("code-review", "P1")).toHaveLength(3);
   });
 
   it("adds an ad-hoc phase, validated but not confirmed, and runs it first without the planner", async () => {
@@ -5276,10 +6116,16 @@ describe("LoopExecutor", () => {
     });
     // It ends where the ruling said, and says that nothing is left to settle.
     const again = await run(s, { until: "P1" });
-    expect(again.outcome.reason).toBe(
-      `P1 is blocked on ${open.id}; it is settled: /obj start goes on`,
+    expect(again.outcome.reason).toContain(
+      "What was open is settled: /obj start goes on with P1",
     );
-    expect(raised()).toMatchObject([{ id: open.id, state: "decided" }]);
+    // The answer it has by now stays, beside where the work is.
+    expect(raised()).toMatchObject([
+      {
+        ...{ id: open.id, state: "decided", decision: "Spaces" },
+        question: expect.stringContaining(`refs/orca/${s.key}/P1`),
+      },
+    ]);
     expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
     expect(raised()).toHaveLength(1);
   });
@@ -5398,7 +6244,7 @@ describe("LoopExecutor", () => {
   it("blocks the phase unasked when the implementer judges it unbuildable, on an open decision that says why", async () => {
     const { agent, calls } = scripted({
       hook: (request) =>
-        request.stage === "implement"
+        request.stage === "implement" && contextOf(request).item.id === "P1"
           ? stageAnswer({
               summary: "a.txt is generated by the build and cannot be written.",
               status: "infeasible",
@@ -5420,12 +6266,12 @@ describe("LoopExecutor", () => {
       state: "blocked",
       blockedOn: open?.id,
     });
-    expect(outcome.done).toEqual([]);
-    expect(outcome.reason).toMatch(/^P1 is blocked on D2/);
-    // Nothing unbuilt is reviewed or repaired, and no later phase starts.
-    expect(calls("code-review")).toHaveLength(0);
+    // Nothing unbuilt is reviewed or repaired, and it had no work to keep.
+    expect(calls("code-review", "P1")).toHaveLength(0);
     expect(calls("repair")).toHaveLength(0);
-    expect(calls("implement", "P2")).toHaveLength(0);
+    expect(git(s.worktree, "for-each-ref", `refs/orca/${s.key}`)).toBe("");
+    expect(outcome.done).toEqual(["P2"]);
+    expect(outcome.reason).toContain(`P1 is blocked on ${open?.id}: P1 cannot`);
   });
 
   it("has a repair's question decided and runs that repair again with the answer", async () => {
@@ -5923,7 +6769,7 @@ describe("LoopExecutor", () => {
       preflight: async () => write(),
     });
     const refused = (what: string) =>
-      `The objective worktree has uncommitted changes; commit or discard them before ${what} starts`;
+      `The objective worktree has uncommitted changes (stray.txt): commit or discard them before ${what} starts`;
     expect(await refusal(s, {}, racing)).toBe(refused("P1"));
     fs.rmSync(stray);
     const adHoc = {
@@ -5956,8 +6802,8 @@ describe("LoopExecutor", () => {
     expect(await refusal(s)).toBe(second.outcome.reason);
   });
 
-  it("asks for a new plan when the branch moved under a blocked phase, whose edits stay", async () => {
-    const { agent } = scripted({
+  it("goes on with a phase that was set aside on the branch as it is by then", async () => {
+    const { agent, calls } = scripted({
       review: (_key, n) => (n < 2 ? [high()] : []),
     });
     const s = await setup(agent);
@@ -5968,10 +6814,13 @@ describe("LoopExecutor", () => {
     saveDecision(s.repo, s.key, { ...open, state: "decided", decision: "Go" });
     trunk(s, "t.txt");
     onto.rebase(s);
-    await expect(run(s)).rejects.toThrow(
-      /is no longer on .* where P1 began: .*\. \/obj start plans it again/,
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(calls("implement", "P1")[1].prompt).toContain(
+      "is back in the worktree",
     );
-    expect(fs.existsSync(path.join(s.worktree, "a.txt"))).toBe(true);
+    expect(git(s.worktree, "show", "--format=", "--name-only")).toBe("a.txt");
+    expect(fs.existsSync(path.join(s.worktree, "t.txt"))).toBe(true);
   });
 
   it("refuses without checks.json, a usable worktree, or the executor lock", async () => {
@@ -5983,7 +6832,7 @@ describe("LoopExecutor", () => {
     fs.writeFileSync(checksFile(s.repo.root), JSON.stringify(CHECKS));
     fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      "uncommitted changes; commit or discard them before P1 starts",
+      "uncommitted changes (stray.txt): commit or discard them before P1 starts",
     );
     fs.rmSync(path.join(s.worktree, "stray.txt"));
     const held = acquireOwnership(executorLock(s.repo, s.key));

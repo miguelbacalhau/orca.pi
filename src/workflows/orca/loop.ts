@@ -116,7 +116,15 @@ import {
   updatePhase,
   withRecords,
 } from "./objective-store.ts";
-import { outageOf, type Pause } from "./outage.ts";
+import {
+  DOUBTFUL_WAITS,
+  OUTAGE_WAITS,
+  type Outage,
+  outageOf,
+  outagePause,
+  type Pause,
+  pause,
+} from "./outage.ts";
 import {
   type ReviewPolicy,
   type Ruling,
@@ -142,7 +150,15 @@ import {
   validateModels,
 } from "./runtime.ts";
 import { attemptSessions, recordedAgents } from "./sessions.ts";
-import { type StageRunner, stageRunner } from "./stage-runner.ts";
+import {
+  type Aside,
+  asideOf,
+  ignoredBefore,
+  setAside,
+  takeUp,
+  workSoFar,
+} from "./set-aside.ts";
+import { AgentOutage, type StageRunner, stageRunner } from "./stage-runner.ts";
 import { type Build, executorIndicator, phaseActivity } from "./status.ts";
 import {
   briefDigest,
@@ -252,23 +268,39 @@ export function parseLoop(words: readonly string[]): {
 
 /**
  * The phase the loop works on next: the one it left active (interrupted),
- * else the first pending phase in file order whose dependencies are done.
- * A blocked phase stops the whole pass: while one is blocked no pending
- * phase starts, however independent, since what it waits on may change the
- * scope the later phases build under.
+ * else the first pending phase in file order whose dependencies are done,
+ * whatever else is blocked, and none past `until`.
  */
-export function nextPhase(plan: InstalledPlan): Phase | undefined {
+export function nextPhase(
+  plan: InstalledPlan,
+  until?: string,
+): Phase | undefined {
   const active = plan.phases.find(
     (p) => p.state === "active" && p.executor?.kind === "loop",
   );
   if (active) return active;
-  if (plan.phases.some((p) => p.state === "blocked")) return undefined;
   const done = new Set(
     plan.phases.filter((p) => p.state === "done").map((p) => p.id),
   );
-  return plan.phases.find(
-    (p) => p.state === "pending" && p.dependencies.every((id) => done.has(id)),
-  );
+  const last = plan.phases.findIndex((p) => p.id === until);
+  return plan.phases
+    .slice(0, last < 0 ? undefined : last + 1)
+    .find(
+      (p) =>
+        p.state === "pending" && p.dependencies.every((id) => done.has(id)),
+    );
+}
+/** The pending phases that wait for phase `id`, directly or through others. */
+export function waitingFor(plan: InstalledPlan, id: string): string[] {
+  const held = new Set([id]);
+  const waiting: string[] = [];
+  // A dependency is always on an earlier phase.
+  for (const p of plan.phases)
+    if (p.state === "pending" && p.dependencies.some((d) => held.has(d))) {
+      held.add(p.id);
+      waiting.push(p.id);
+    }
+  return waiting;
 }
 
 /**
@@ -282,43 +314,41 @@ export class NeedsPlan extends Error {
   }
 }
 
+/** The blocked phases of `plan`: those whose decision is settled, or the others. */
+const blockedOn = (
+  plan: InstalledPlan,
+  decisions: readonly Decision[],
+  settled: boolean,
+): Phase[] =>
+  plan.phases.filter(
+    (p) =>
+      p.state === "blocked" &&
+      decisions.some((d) => d.id === p.blockedOn && d.state === "decided") ===
+        settled,
+  );
 /**
- * Why no phase starts while one is blocked, or undefined when none is: the
- * blocked phases with the decision each waits on, and what lifts the stop:
- * deciding what is still undecided, then replanning, which rewrites the
- * phase as pending.
+ * What is said of the phases that were set aside, or undefined when none is:
+ * the decision each waits on, which says why, the phases that wait for it, and
+ * what goes on with it.
  */
 export function blockedStop(
   plan: InstalledPlan,
   decisions: readonly Decision[],
-): Error | undefined {
+): string | undefined {
   const blocked = plan.phases.filter((p) => p.state === "blocked");
   if (!blocked.length) return undefined;
-  const decided = new Set(
-    decisions.filter((d) => d.state === "decided").map((d) => d.id),
-  );
-  const undecided = [
-    ...new Set(
-      blocked.flatMap((p) =>
-        p.blockedOn && !decided.has(p.blockedOn) ? [p.blockedOn] : [],
-      ),
-    ),
-  ];
-  const ids = blocked.map((p) => p.id).join(", ");
-  const [first, ...rest] = blocked;
-  const names = [
-    `${first.id} is blocked on ${first.blockedOn}`,
-    ...rest.map((p) => `${p.id} on ${p.blockedOn}`),
-  ].join(", ");
-  const why = `${names}: no phase starts while one is blocked`;
-  if (!undecided.length)
-    return new NeedsPlan(
-      `${why}, and what ${blocked.length === 1 ? "it waits" : "they wait"} on is decided`,
-    );
-  const retries = blocked.length === 1 && first.executor?.kind === "loop";
-  return new Error(
-    `${why}. Decide ${undecided.join(", ")} in the discussion, then /obj start ${retries ? "retries the unchanged phase" : `plans ${ids} again`}`,
-  );
+  const open = blockedOn(plan, decisions, false).map((p) => p.blockedOn);
+  const goesOn = `/obj start goes on with ${blocked.map((p) => p.id).join(", ")}`;
+  return [
+    ...blocked.map((p) => {
+      const waiting = waitingFor(plan, p.id);
+      const why = decisions.find((d) => d.id === p.blockedOn)?.question;
+      return `${p.id} is blocked on ${p.blockedOn}${waiting.length ? `, and ${waiting.join(", ")} ${waiting.length === 1 ? "waits" : "wait"} for it` : ""}${why ? `: ${why}` : ""}`;
+    }),
+    open.length
+      ? `Decide ${[...new Set(open)].join(", ")} in the discussion, then ${goesOn}`
+      : `What was open is settled: ${goesOn}`,
+  ].join("\n");
 }
 
 const APPROVAL_CHANGED =
@@ -338,8 +368,9 @@ const NO_OUTCOME =
 export function staleStop(
   plan: InstalledPlan,
   design: readonly DesignPoint[],
+  until?: string,
 ): NeedsPlan | undefined {
-  const next = nextPhase(plan);
+  const next = nextPhase(plan, until);
   const stale = staleDesign(plan, design).find((s) => s.phase === next?.id);
   return stale
     ? new NeedsPlan(
@@ -351,10 +382,10 @@ export function staleStop(
 /**
  * Why the loop cannot start on these records, or undefined: an archived
  * objective, no installed plan, a phase another executor holds, an open
- * decision no blocked phase waits on, a blocked phase (see `blockedStop`;
- * only a phase the loop left active still resumes past it, and no ad-hoc
- * phase is added), a next phase whose design changed since it was planned
- * (`staleStop`), an `until` that names no phase still to build, or
+ * decision no phase was blocked on, a blocked phase whose decision is settled
+ * and that is not retried as it is, nothing left but phases that are blocked or
+ * wait for one (`blockedStop`), a next phase whose design changed since it was
+ * planned (`staleStop`), an `until` that names no phase still to build, or
  * nothing to run. It is a `NeedsPlan` where only a new plan helps. `adHoc`:
  * an ad-hoc phase is about to be added, so there is something to run.
  */
@@ -368,13 +399,22 @@ export function loopRefusal(
   if (!plan) return new Error(NO_PLAN);
   // Every stage is held to the outcome; nothing stands in for one.
   if (!objective.outcome.trim()) return new Error(NO_OUTCOME);
-  const blockedOn = new Set(
+  const held = new Set(
     plan.phases.flatMap((p) =>
       p.state === "blocked" && p.blockedOn ? [p.blockedOn] : [],
     ),
   );
+  // One that was cut off as it was set aside is active still, and is to go on
+  // to where it waits.
+  const active = plan.phases.find((p) => p.state === "active");
   const open = decisions.filter((d) => {
-    if (d.state !== "open" || blockedOn.has(d.id)) return false;
+    if (d.state !== "open" || held.has(d.id)) return false;
+    if (
+      active &&
+      d.source.startsWith(`${active.id} `) &&
+      (isRuling(d) || d.source === infeasibleSource(active.id))
+    )
+      return false;
     const scope = /^P[0-9]+(?= |$)/.exec(d.source)?.[0];
     return (
       !scope ||
@@ -386,19 +426,27 @@ export function loopRefusal(
     return new Error(
       `${open.length === 1 ? "Decision" : "Decisions"} ${open.map((d) => d.id).join(", ")} ${open.length === 1 ? "is" : "are"} open: decide or defer ${open.length === 1 ? "it" : "them"} before building`,
     );
-  const stop = blockedStop(plan, decisions);
-  if (stop && (options.adHoc || nextPhase(plan)?.state !== "active"))
-    return stop;
+  const next = nextPhase(plan, options.until);
+  if (!options.adHoc && next?.state !== "active") {
+    const settled = blockedOn(plan, decisions, true);
+    if (settled.length)
+      return new NeedsPlan(
+        `${settled.map((p) => `${p.id} is blocked on ${p.blockedOn}`).join(", ")}, which is decided`,
+      );
+    const stop = next ? undefined : blockedStop(plan, decisions);
+    if (stop) return new Error(stop);
+  }
   // A loop resumes an active phase before anything else, so an ad-hoc
   // phase would not be built alone, nor first.
-  const active = plan.phases.find((p) => p.state === "active");
   if (options.adHoc && active)
     return new Error(
       `${active.id} is being built: resume it with /obj start and let it finish before an ad-hoc phase`,
     );
   // An ad-hoc phase goes first, planned now; the stale one stops the loop
   // when its turn comes.
-  const stale = options.adHoc ? undefined : staleStop(plan, objective.design);
+  const stale = options.adHoc
+    ? undefined
+    : staleStop(plan, objective.design, options.until);
   if (stale) return stale;
   if (options.until !== undefined) {
     const target = plan.phases.find((p) => p.id === options.until);
@@ -407,9 +455,13 @@ export function loopRefusal(
       return new Error(`${target.id} is already done`);
     if (target.state === "blocked")
       return new Error(`${target.id} is blocked on ${target.blockedOn}`);
+    // What is in progress goes on before anything else.
+    if (active && plan.phases.indexOf(active) > plan.phases.indexOf(target))
+      return new Error(
+        `${active.id} is in progress and comes after ${target.id}: /obj start --until ${active.id}, or without --until, goes on with it first`,
+      );
   }
-  if (options.adHoc || nextPhase(plan) || options.finalPending)
-    return undefined;
+  if (options.adHoc || next || options.finalPending) return undefined;
   return new Error("Every phase is done; nothing to run");
 }
 
@@ -493,7 +545,7 @@ const KINDS: Record<StopPoint["kind"], string> = {
   amendment: "the fix belongs in the plan",
   check: "a check fails again",
   stall: "the review rounds stalled",
-  commit: "the commit was refused again",
+  commit: "the commit was refused",
   empty: "the phase changed nothing",
   decline: "the repair declined a blocking finding",
 };
@@ -953,6 +1005,37 @@ function attemptsOf(repo: Repository, key: string, phase: string): number[] {
     .map(Number)
     .sort((a, b) => a - b);
 }
+/**
+ * What the last attempt of `phase` left as it was set aside, or the last one
+ * before attempt `before`. None of an earlier generation did. One that Orca
+ * crashed on before the phase was active says nothing: none of it ever ran.
+ */
+function lastAside(
+  repo: Repository,
+  key: string,
+  phase: string,
+  before = Number.POSITIVE_INFINITY,
+): Aside | undefined {
+  for (const n of attemptsOf(repo, key, phase).reverse()) {
+    if (n >= before) continue;
+    const directory = path.join(loopDir(repo, key), phase, String(n));
+    if (!fs.existsSync(path.join(directory, "manifest.json"))) continue;
+    if (generationOf(directory) !== GENERATION) return undefined;
+    const aside = asideOf(directory);
+    if (aside || events(directory).length) return aside;
+  }
+  return undefined;
+}
+/** What the blocked phases of `plan` left as they were set aside. */
+const asidesOf = (
+  repo: Repository,
+  key: string,
+  plan: InstalledPlan | undefined,
+): (Aside & { phase: string })[] =>
+  (plan?.phases ?? []).flatMap((p) => {
+    const aside = p.state === "blocked" && lastAside(repo, key, p.id);
+    return aside ? [{ ...aside, phase: p.id }] : [];
+  });
 /** The latest attempt's directory of `phase`, or undefined before the first. */
 export function latestAttempt(
   repo: Repository,
@@ -1166,23 +1249,27 @@ function readAttempt<T extends TSchema>(
   events(directory);
   return manifest;
 }
+/** The generation of the attempt at `directory`, unless it began before there were any. */
+function generationOf(directory: string): number | undefined {
+  const contract = path.join(directory, "contract.json");
+  return fs.existsSync(contract)
+    ? JSON.parse(fs.readFileSync(contract, "utf8")).generation
+    : undefined;
+}
 function readManifest(
   directory: string,
   rows: readonly Stage[],
 ): Manifest | undefined {
   const file = path.join(directory, "manifest.json");
   if (!fs.existsSync(file)) return;
-  const contract = path.join(directory, "contract.json");
-  const generation = fs.existsSync(contract)
-    ? JSON.parse(fs.readFileSync(contract, "utf8")).generation
-    : undefined;
+  const generation = generationOf(directory);
   // Refused before the manifest meets this build's schema: an older one
   // would only read as corrupt.
   if (generation !== GENERATION)
     throw new Error(
-      generation > GENERATION
+      generation !== undefined && generation > GENERATION
         ? `Newer attempt generation ${generation}. Resume with the build that created it.`
-        : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation] ?? LAST_BUILD[0]}).`,
+        : `Older attempt generation. Finish it on the last build that ran it (${LAST_BUILD[generation ?? 0] ?? LAST_BUILD[0]}).`,
     );
   const manifest = readAttempt(directory, manifestSchema);
   const saved = stages.filter((stage) => manifest.options.models[stage]);
@@ -1257,11 +1344,15 @@ async function attemptBase(
   return base;
 }
 
-/** The paths git says are changed or untracked in `cwd`, as it prints them. */
-async function changes(exec: Exec, cwd: string): Promise<string[]> {
+/** The paths git says are changed or, unless left out, untracked in `cwd`, as it prints them. */
+async function changes(
+  exec: Exec,
+  cwd: string,
+  untracked = true,
+): Promise<string[]> {
   const result = await exec.exec(
     "git",
-    ["status", "--porcelain", "--untracked-files=all"],
+    ["status", "--porcelain", `--untracked-files=${untracked ? "all" : "no"}`],
     { cwd },
   );
   if (result.code !== 0)
@@ -1274,6 +1365,8 @@ async function changes(exec: Exec, cwd: string): Promise<string[]> {
 async function dirty(exec: Exec, cwd: string): Promise<boolean> {
   return (await changes(exec, cwd)).length > 0;
 }
+const named = (paths: readonly string[]): string =>
+  `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ", …" : ""}`;
 
 /**
  * The commit the phase attempt `saved` left the branch at, when it cannot go
@@ -1333,6 +1426,10 @@ async function worktreeStop(
   objective: ObjectiveRecords["objective"],
   next?: Phase | "ad-hoc",
   saved?: Manifest,
+  /** What an earlier attempt of it left as it was set aside. */
+  aside?: Aside,
+  /** What the phases that are blocked left. */
+  asides: readonly (Aside & { phase: string })[] = [],
 ): Promise<string | undefined> {
   const { branch, worktree: cwd } = objective;
   // First: what follows is of this branch, and so is what it says to do.
@@ -1341,17 +1438,21 @@ async function worktreeStop(
   if (!next) {
     const changed = await changes(exec, cwd);
     return changed.length
-      ? `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj start runs it`
+      ? `The objective worktree has uncommitted changes (${named(changed)}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj start runs it`
       : undefined;
   }
-  // One the loop had begun may have left work of its own.
+  // One the loop had begun may have left work of its own, unless it was set
+  // aside. That one may have files there that only its own work has git ignore:
+  // `takeUp` looks at those once the work is back.
   if (
     next === "ad-hoc" ||
-    (next.state === "pending" && next.executor?.kind !== "loop")
-  )
-    return (await dirty(exec, cwd))
-      ? `The objective worktree has uncommitted changes; commit or discard them before ${next === "ad-hoc" ? "the ad-hoc phase" : next.id} starts`
+    (next.state === "pending" && (aside || next.executor?.kind !== "loop"))
+  ) {
+    const changed = await changes(exec, cwd, !aside);
+    return changed.length
+      ? `The objective worktree has uncommitted changes (${named(changed)}): commit or discard them before ${next === "ad-hoc" ? "the ad-hoc phase" : next.id} starts${await ignoredBefore(exec, cwd, asides)}`
       : undefined;
+  }
   if (!saved) return undefined;
   const left = await movedFrom(exec, cwd, saved);
   if (left) {
@@ -1701,16 +1802,9 @@ function phaseWorkflow(run: PhaseRun) {
           checks: phase.acceptance.map((c) => c.id),
           blockers: [],
         };
+        const retry = workSoFar(manifest.directory, phase.retryDecision);
         const context = {
-          ...(phase.retryDecision
-            ? {
-                retry: {
-                  decision: phase.retryDecision,
-                  instruction:
-                    "Inspect git diff HEAD and git status. Continue from the existing edits and apply the settled decision.",
-                },
-              }
-            : {}),
+          ...(retry ? { retry } : {}),
           spec,
           item,
           plan: itemPlan,
@@ -2564,6 +2658,16 @@ function committedAnyway(
   return anyway.findLast((r) => !refused.has(`round-${r.round}`));
 }
 
+/** The disputed findings that the phase's rulings left open, by id. */
+const leftOpen = (directory: string, phase: string): string[] =>
+  events(directory).flatMap(({ type, data }) => {
+    if (type !== "ruling") return [];
+    const ruling = data as { key: string; open?: boolean; declines: Decline[] };
+    return ruling.key === phase && ruling.open
+      ? ruling.declines.map((d) => d.finding)
+      : [];
+  });
+
 export type StopMode = "now" | "after";
 export const PLAN_CHANGED =
   "The plan changed meanwhile, so nothing was started. /obj start goes on with it as it is now.";
@@ -2754,24 +2858,23 @@ export class LoopExecutor {
     const finalPending = () =>
       options.finalOnly || records.verification.pending;
 
-    function retryable() {
-      if (options.adHoc || !records.plan) return;
-      const blocked = records.plan.phases.filter((p) => p.state === "blocked");
-      const phase = blocked[0];
-      if (
-        blocked.length !== 1 ||
-        phase.executor?.kind !== "loop" ||
-        !phase.blockedOn ||
-        !records.decisions.some(
-          (d) => d.id === phase.blockedOn && d.state === "decided",
-        )
-      )
-        return;
-      return transitionPhase(phase, {
-        state: "pending",
-        retryDecision: phase.blockedOn,
-      });
+    /** The phases the loop set aside whose decision is settled, each as it is retried. */
+    function retryable(): Phase[] {
+      if (options.adHoc || !records.plan) return [];
+      return blockedOn(records.plan, records.decisions, true)
+        .filter((p) => p.executor?.kind === "loop")
+        .map((p) =>
+          transitionPhase(p, { state: "pending", retryDecision: p.blockedOn }),
+        );
     }
+    /** `plan` with the phases that are retried as they will be once reopened. */
+    const reopened = (
+      plan: InstalledPlan,
+      retries: readonly Phase[],
+    ): InstalledPlan => ({
+      ...plan,
+      phases: plan.phases.map((p) => retries.find((r) => r.id === p.id) ?? p),
+    });
     const refuse = () => {
       if (
         options.finalOnly &&
@@ -2779,19 +2882,9 @@ export class LoopExecutor {
       )
         throw new Error("Finish the remaining phases before final acceptance.");
 
-      const retry = retryable();
-      const projected =
-        retry && records.plan
-          ? {
-              ...records,
-              plan: {
-                ...records.plan,
-                phases: records.plan.phases.map((p) =>
-                  p.id === retry.id ? retry : p,
-                ),
-              },
-            }
-          : records;
+      const projected = records.plan
+        ? { ...records, plan: reopened(records.plan, retryable()) }
+        : records;
       const refusal = loopRefusal(projected, {
         ...(options.until && options.until !== adHocId
           ? { until: options.until }
@@ -2866,9 +2959,12 @@ export class LoopExecutor {
     // Final acceptance follows only a loop that leaves no phase to build:
     // one that stops at its ad-hoc phase leaves every planned one.
     const remaining = records.plan?.phases.filter((p) => p.state !== "done");
+    const retried = new Set(retryable().map((p) => p.id));
     const endsBeforeFinal = adHocOnly
       ? (remaining?.length ?? 0) > 0
-      : options.until !== undefined && remaining?.at(-1)?.id !== options.until;
+      : (options.until !== undefined &&
+          remaining?.at(-1)?.id !== options.until) ||
+        remaining?.some((p) => p.state === "blocked" && !retried.has(p.id));
     // What the loop is about to run, for the preflight below: a loop with
     // nothing saved to resume fails here, before anything is written, when a
     // row it will need cannot run.
@@ -2935,17 +3031,14 @@ export class LoopExecutor {
     const headNow = async () =>
       (await pi.exec("git", ["rev-parse", "HEAD"], { cwd })).stdout.trim();
     /**
-     * The blocked phase this loop retries, until it is reopened: it stays
-     * blocked on disk while its rows are checked, and is proven, reopened,
+     * The blocked phases this loop retries, each until it is reopened: one
+     * stays blocked on disk while its rows are checked, and is proven, reopened,
      * given its attempt and activated in one locked section when it starts.
      */
-    let retrying: string | undefined;
-    let proveRetry: (retry: Phase, head: string) => void = () => {};
-    /** `plan` with the phase being retried as it will be once reopened. */
-    const reopened = (plan: InstalledPlan, retry: Phase): InstalledPlan => ({
-      ...plan,
-      phases: plan.phases.map((p) => (p.id === retry.id ? retry : p)),
-    });
+    const retrying = new Set<string>();
+    /** Why a phase it was to retry needs a new plan first; the others go on. */
+    const unproven: string[] = [];
+    let proveRetry: (retry: Phase) => void = () => {};
     try {
       // A pass looks for this lock once it has its own, so one of the two sees
       // the other, whatever began them.
@@ -2989,10 +3082,10 @@ export class LoopExecutor {
             "Build approval is stale or already used. Check /obj status.",
           );
       }
-      const retry = retryable();
+      const retries = retryable();
       const changed = new NeedsPlan(RETRY_CHANGED);
       /** Refuses the retry of `retry` unless its ended attempt's contract is the one a new attempt would freeze from `records`. */
-      proveRetry = (retry, head) => {
+      proveRetry = (retry) => {
         if (!records.plan) throw changed;
         const directory = latestAttempt(repo, key, retry.id);
         if (!directory) throw changed;
@@ -3003,10 +3096,6 @@ export class LoopExecutor {
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
         const prior = readAttempt(directory, endedManifestSchema);
-        if (head !== prior.baseCommit)
-          throw new NeedsPlan(
-            `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched`,
-          );
         const expected = objectiveSpec(
           records.objective,
           [],
@@ -3019,9 +3108,14 @@ export class LoopExecutor {
           records.plan,
           checks,
         ).direction;
-        const { direction, ...scope } = old.spec;
-        const { direction: instructions, ...current } = expected;
+        const { direction, items, ...scope } = old.spec as Spec;
+        const { direction: instructions, items: left, ...current } = expected;
+        // A spec has the phases still to build, and others were built meanwhile.
+        const built = new Set(
+          records.plan.phases.flatMap((p) => (p.state === "done" ? p.id : [])),
+        );
         if (
+          digest(items.filter((i) => !built.has(i.id))) !== digest(left) ||
           digest(old.item) !==
             digest(phaseItem(retry, checks, records.objective.design)) ||
           digest(scope) !== digest(current) ||
@@ -3040,8 +3134,10 @@ export class LoopExecutor {
         )
           throw changed;
       };
-      if (retry) proveRetry(retry, tip);
       const active = records.plan?.phases.find((p) => p.state === "active");
+      // Nothing can be planned while a phase is in progress, so that one goes
+      // on first; each of these is proven as its turn comes in any case.
+      if (!active) for (const retry of retries) proveRetry(retry);
       // `finalPending`, not the record alone: a verification asked for
       // outright resumes its interrupted attempt too.
       // An ad-hoc phase is fresh work on fresh rows: an interrupted final
@@ -3058,17 +3154,19 @@ export class LoopExecutor {
         : undefined;
       if (pinned) await preflight(ctx, { options: pinned.options });
       else await freshOptions(needed);
-      if (retry && records.plan) {
+      if (records.plan) {
         // Not reopened yet: what follows reads the plan as it will be.
-        retrying = retry.id;
-        records = { ...records, plan: reopened(records.plan, retry) };
+        for (const { id } of retries) retrying.add(id);
+        records = { ...records, plan: reopened(records.plan, retries) };
       }
-      const next = records.plan && nextPhase(records.plan);
+      const next = records.plan && nextPhase(records.plan, options.until);
       const stop = await worktreeStop(
         pi,
         objective,
         options.adHoc ? "ad-hoc" : next,
         next?.state === "active" ? pinned : undefined,
+        next && !options.adHoc ? lastAside(repo, key, next.id) : undefined,
+        asidesOf(repo, key, records.plan),
       );
       if (stop) throw new Error(stop);
       const now = await headNow();
@@ -3095,14 +3193,23 @@ export class LoopExecutor {
       throw error;
     }
     const plan = records.plan as InstalledPlan;
-    const order = plan.phases.filter(
-      (p) => p.state === "active" || p.state === "pending",
-    );
+    // As they will run: the one in progress first.
+    const order = [
+      ...plan.phases.filter((p) => p.state === "active"),
+      ...plan.phases.filter((p) => p.state === "pending"),
+    ];
     // The ad-hoc phase's id as it was given: another writer may have taken
     // the one foreseen.
     const boundary = adHocOnly ? adHoc?.id : options.until;
     const cut = boundary ? order.findIndex((p) => p.id === boundary) : -1;
-    const phases = (cut < 0 ? order : order.slice(0, cut + 1)).map((p) => p.id);
+    const waiting = new Set(
+      plan.phases.flatMap((p) =>
+        p.state === "blocked" ? waitingFor(plan, p.id) : [],
+      ),
+    );
+    const phases = (cut < 0 ? order : order.slice(0, cut + 1))
+      .map((p) => p.id)
+      .filter((id) => !waiting.has(id));
     try {
       journal(repo, key, "executor-started", {
         executor: LOOP,
@@ -3118,15 +3225,52 @@ export class LoopExecutor {
     let stopping: StopMode | undefined;
     let current: string | undefined;
     let handle: WorkflowHandle<unknown> | undefined;
-    let waiting = false;
+    let asking = false;
     const ask: AskUser = async (...asks) => {
       if (!this.deps.ask) throw new Error("Nobody can answer the build here");
-      waiting = true;
+      asking = true;
       try {
         return await this.deps.ask(...asks);
       } finally {
-        waiting = false;
+        asking = false;
       }
+    };
+    /** Ends a wait between two phases, where no workflow can be stopped. */
+    const between = new AbortController();
+    let outage: Outage | undefined;
+    /**
+     * `freshOptions`, asked for again while a login cannot be refreshed, as
+     * an agent whose provider is out of reach is asked again. Undefined once the
+     * build is to stop.
+     */
+    const optionsInTime = async (
+      rows: readonly Stage[],
+    ): Promise<RunOptions | undefined> => {
+      const since = new Date().toISOString();
+      let doubtful = 0;
+      for (let waits = 0; ; waits++)
+        try {
+          const fresh = await freshOptions(rows);
+          return stopping ? undefined : fresh;
+        } catch (error) {
+          if (stopping) return undefined;
+          if (!(error instanceof AgentOutage)) throw error;
+          if (error.kind === "doubtful") doubtful++;
+          if (waits >= OUTAGE_WAITS || doubtful > DOUBTFUL_WAITS) throw error;
+          const wait = outagePause(waits);
+          outage = {
+            since,
+            until: new Date(Date.now() + wait).toISOString(),
+          };
+          await (this.deps.pause ?? pause)(wait, between.signal).catch(
+            (error) => {
+              if (!stopping) throw error;
+            },
+          );
+          if (stopping) return undefined;
+        } finally {
+          outage = undefined;
+        }
     };
     const holds = () => {
       try {
@@ -3161,7 +3305,8 @@ export class LoopExecutor {
             silent: false,
             // One about to start is not active on disk yet.
             ...(current ? { phase: current } : {}),
-            waiting,
+            ...(outage ? { outage } : {}),
+            waiting: asking,
             stopping: stopping !== undefined,
           },
           frame++,
@@ -3224,9 +3369,9 @@ export class LoopExecutor {
       if ("stop" in chosen) return { reason: chosen.stop, level: "warning" };
       let { latest, directory, manifest } = chosen;
       if (!manifest) {
-        let fresh: RunOptions;
+        let fresh: RunOptions | undefined;
         try {
-          fresh = await freshOptions(FINAL_ROWS);
+          fresh = await optionsInTime(FINAL_ROWS);
         } catch (error) {
           return {
             reason: `Final acceptance did not start: ${errorMessage(error)}. The next /obj start runs it`,
@@ -3235,7 +3380,7 @@ export class LoopExecutor {
         }
         // A stop that arrived while the rows were being checked had no
         // workflow to kill: nothing is created or launched after it.
-        if (stopping)
+        if (!fresh)
           return {
             reason:
               "Stopped before final acceptance; the next /obj start runs it",
@@ -3438,6 +3583,11 @@ export class LoopExecutor {
     };
 
     const body = async (): Promise<LoopOutcome> => {
+      // Whether a phase ended, done or not: what follows is no resume.
+      let ended = false;
+      // Whether it ends for what was set aside: that was to be its last phase, or
+      // only what waits for such a one is left.
+      let waits = false;
       let reason = "Stopped";
       let level: NoticeLevel = "info";
       try {
@@ -3447,18 +3597,23 @@ export class LoopExecutor {
             reason = `Stopped${current ? ` after ${current}` : ""}`;
             break;
           }
-          const retry = retrying ? retryable() : undefined;
-          if (retry?.id !== retrying) retrying = undefined;
-          const plan =
-            retry && retrying
-              ? reopened(records.plan as InstalledPlan, retry)
-              : (records.plan as InstalledPlan);
-          const phase = nextPhase(plan);
+          const plan = reopened(
+            records.plan as InstalledPlan,
+            retryable().filter((p) => retrying.has(p.id)),
+          );
+          const phase = nextPhase(plan, until);
           if (!phase) {
+            // Nothing is final while a phase waits; the end says which.
+            if (plan.phases.some((p) => p.state !== "done")) {
+              waits = plan.phases.some((p) => p.state === "blocked");
+              reason = waits
+                ? "Nothing is left that can be built now"
+                : `Stopped after ${until} (--until)`;
+              if (waits) level = "warning";
+              break;
+            }
             if (!finalPending()) {
-              reason =
-                blockedStop(plan, records.decisions)?.message ??
-                "Every phase is done";
+              reason = "Every phase is done";
               break;
             }
             const final = await finalAcceptance();
@@ -3471,7 +3626,10 @@ export class LoopExecutor {
             level = final.level ?? "info";
             break;
           }
-          const stale = staleStop(plan, records.objective.design);
+          // A retry is held to more than that, once it is proven.
+          const stale = retrying.has(phase.id)
+            ? undefined
+            : staleStop(plan, records.objective.design, until);
           if (stale) {
             reason = stale.message;
             level = "warning";
@@ -3488,7 +3646,7 @@ export class LoopExecutor {
           let fresh: RunOptions | undefined;
           if (!saved) {
             try {
-              fresh = await freshOptions(PHASE_ROWS);
+              fresh = await optionsInTime(PHASE_ROWS);
             } catch (error) {
               reason = `${phase.id} did not start: ${errorMessage(error)}`;
               level = "error";
@@ -3496,12 +3654,19 @@ export class LoopExecutor {
             }
             // A stop that arrived while the rows were being checked had no
             // workflow to kill: the phase is not activated after it.
-            if (stopping) {
+            if (!fresh) {
               reason = `Stopped before ${phase.id} started`;
               break;
             }
           }
-          const stop = await worktreeStop(pi, objective, phase, saved);
+          const stop = await worktreeStop(
+            pi,
+            objective,
+            phase,
+            saved,
+            lastAside(repo, key, phase.id),
+            asidesOf(repo, key, plan),
+          );
           if (stop) {
             reason = stop;
             level = "warning";
@@ -3530,22 +3695,25 @@ export class LoopExecutor {
             ? { manifest: saved }
             : withRecords(repo, key, (): Begun => {
                 records = loadRecords(repo, key);
-                if (retrying === phase.id) {
+                if (retrying.has(phase.id)) {
                   // Proven on these records, then reopened: nothing stands
                   // between the proof and the contract it speaks for.
-                  const again = retryable();
+                  const again = retryable().find((p) => p.id === phase.id);
                   try {
-                    if (again?.id !== phase.id || !again.retryDecision)
-                      throw new NeedsPlan(RETRY_CHANGED);
-                    proveRetry(again, head);
+                    if (!again) throw new NeedsPlan(RETRY_CHANGED);
+                    proveRetry(again);
                   } catch (error) {
-                    return { stop: errorMessage(error) };
+                    retrying.delete(phase.id);
+                    unproven.push(
+                      `${phase.id} did not go on: ${errorMessage(error)}`,
+                    );
+                    return "again";
                   }
                   updatePhase(repo, key, again.id, {
                     state: "pending",
                     retryDecision: again.retryDecision,
                   });
-                  retrying = undefined;
+                  retrying.delete(phase.id);
                   records = loadRecords(repo, key);
                 }
                 const now = records.plan?.phases.find((p) => p.id === phase.id);
@@ -3554,7 +3722,13 @@ export class LoopExecutor {
                   !records.plan ||
                   !now ||
                   now.state !== phase.state ||
-                  nextPhase(records.plan)?.id !== phase.id
+                  nextPhase(
+                    reopened(
+                      records.plan,
+                      retryable().filter((p) => retrying.has(p.id)),
+                    ),
+                    until,
+                  )?.id !== phase.id
                 )
                   return "again";
                 if (!records.objective.outcome.trim())
@@ -3572,6 +3746,7 @@ export class LoopExecutor {
                 const changed = staleStop(
                   records.plan,
                   records.objective.design,
+                  until,
                 );
                 if (changed) return { stop: changed.message };
                 const manifest = createAttempt(
@@ -3600,62 +3775,92 @@ export class LoopExecutor {
             break;
           }
           const manifest = begun.manifest;
-          handle = runAttempt(
-            pi,
-            ctx,
-            manifest,
-            options.resume === true && done.length === 0,
-            phaseWorkflow({
-              decisions: this.deps.decisions ?? new Decisions(),
+          const { directory } = manifest;
+          // One whose work is kept already has nothing left to run.
+          const kept = asideOf(directory);
+          let value: PhaseResult;
+          if (kept) value = { status: "blocked", decision: kept.decision };
+          else {
+            const before = lastAside(
               repo,
               key,
-              phase: phase.id,
-              manifest,
-              agent,
-              pause: this.deps.pause,
-              checks,
-              ask,
-              holds,
-            }),
-          );
-          const result = (await handle.wait()) as WorkflowResult<PhaseResult>;
-          await handle.drain();
-          handle = undefined;
-          if (result.status === "aborted") {
-            reason = `Stopped now; ${phase.id} stays active and the next /obj start resumes it`;
-            break;
-          }
-          if (result.status === "failed") {
-            reason = `${phase.id} stopped: ${result.error}. It stays active; /obj start resumes it`;
-            level = "error";
-            break;
-          }
-          const value = result.value;
-          if (value.status === "blocked") {
-            const after = updatePhase(repo, key, phase.id, {
-              state: "blocked",
-              blockedOn: value.decision,
-            });
-            this.report(repo, key, after, manifest.directory);
-            const on = loadDecisions(repo, key).find(
-              (d) => d.id === value.decision,
+              phase.id,
+              Number(path.basename(directory)),
             );
-            const question = on?.question;
-            // Settled already when the block was cut off before it was recorded.
-            reason = `${phase.id} is blocked on ${value.decision}; ${on?.state === "open" ? "settle it, then /obj start" : "it is settled: /obj start goes on"}`;
-            level = "warning";
+            const retried = loadPlan(repo, key)?.phases.find(
+              (p) => p.id === phase.id,
+            )?.retryDecision;
+            const stray =
+              before &&
+              (await takeUp(
+                ...([pi, phase.id, cwd, manifest, before] as const),
+                before.decision === retried,
+              ));
+            if (stray) {
+              reason = stray;
+              level = "warning";
+              break;
+            }
+            if (stopping === "now") {
+              reason = `Stopped now; ${phase.id} stays active and the next /obj start resumes it`;
+              break;
+            }
+            handle = runAttempt(
+              pi,
+              ctx,
+              manifest,
+              options.resume === true && !ended,
+              phaseWorkflow({
+                decisions: this.deps.decisions ?? new Decisions(),
+                repo,
+                key,
+                phase: phase.id,
+                manifest,
+                agent,
+                pause: this.deps.pause,
+                checks,
+                ask,
+                holds,
+              }),
+            );
+            const result = (await handle.wait()) as WorkflowResult<PhaseResult>;
+            await handle.drain();
+            handle = undefined;
+            if (result.status === "aborted") {
+              reason = `Stopped now; ${phase.id} stays active and the next /obj start resumes it`;
+              break;
+            }
+            if (result.status === "failed") {
+              reason = `${phase.id} stopped: ${result.error}. It stays active; /obj start resumes it`;
+              level = "error";
+              break;
+            }
+            value = result.value;
+          }
+          ended = true;
+          if (value.status === "blocked") {
+            const { decision } = value;
+            // Its agents are gone with the workflow: nothing writes there now.
+            await setAside(pi, repo, key, phase, cwd, manifest, decision);
+            this.end(repo, key, phase.id, directory, {
+              state: "blocked",
+              blockedOn: decision,
+            });
+            const why = loadDecisions(repo, key).find((d) => d.id === decision);
             objNotice(
               pi,
-              objectiveLines.phaseBlocked(phase, value.decision, question),
+              objectiveLines.phaseBlocked(phase, decision, why?.question),
               "warning",
             );
+            if (until !== phase.id) continue;
+            reason = `Stopped after ${phase.id} (--until)`;
+            waits = true;
             break;
           }
-          const after = updatePhase(repo, key, phase.id, {
+          this.end(repo, key, phase.id, directory, {
             state: "done",
             commit: value.commit,
           });
-          this.report(repo, key, after, manifest.directory);
           done.push(phase.id);
           objNotice(
             pi,
@@ -3680,6 +3885,17 @@ export class LoopExecutor {
       } finally {
         clearInterval(indicator);
         try {
+          // However it ends, what was set aside is named, and what waits for it.
+          const { plan, decisions } = loadRecords(repo, key);
+          const aside = plan && blockedStop(plan, decisions);
+          if (aside) {
+            reason = [reason, ...unproven, aside].join(". ");
+            if (level === "info") level = "warning";
+          }
+        } catch {
+          /* the end itself is what counts */
+        }
+        try {
           journal(repo, key, "executor-stopped", {
             executor: LOOP,
             reason: clip(reason || "Stopped"),
@@ -3690,7 +3906,7 @@ export class LoopExecutor {
                   ? "paused"
                   : level === "error"
                     ? "failed"
-                    : reason.includes("blocked on")
+                    : waits
                       ? "blocked"
                       : reason.includes("--until")
                         ? "until"
@@ -3718,8 +3934,12 @@ export class LoopExecutor {
         const tip = (
           await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
         ).stdout.trim();
+        // Those a phase waits on are in the reason.
+        const waited = new Set(
+          currentRecords.plan?.phases.map((p) => p.blockedOn),
+        );
         const decisions = currentRecords.decisions
-          .filter((d) => !atStart.has(d.id))
+          .filter((d) => !atStart.has(d.id) && !waited.has(d.id))
           .map(
             (d) =>
               `${d.id} ${clip(d.decision ?? d.question)}${d.why ? ` · ${clip(d.why)}` : ""}`,
@@ -3752,14 +3972,15 @@ export class LoopExecutor {
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
       stopping: () => stopping,
-      waiting: () => waiting,
+      waiting: () => asking,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
           // A stop shortens what this loop was started to build, never
           // extends it: past its boundary nothing was authorized.
           const at = phases.indexOf(phase);
-          const limit =
-            until === undefined ? phases.length - 1 : phases.indexOf(until);
+          // One that waits for a blocked phase bounds the build unlisted.
+          const bound = until === undefined ? -1 : phases.indexOf(until);
+          const limit = bound < 0 ? phases.length - 1 : bound;
           if (at < 0 || at > limit)
             throw new Error(
               `${phase} is not a phase this build covers: it stops after ${phases[limit] ?? "the current phase"} at the latest`,
@@ -3772,6 +3993,7 @@ export class LoopExecutor {
           return;
         }
         stopping = mode === "now" ? "now" : (stopping ?? "after");
+        between.abort();
         if (mode === "now") handle?.kill();
       },
       done: Promise.resolve().then(body),
@@ -3781,9 +4003,28 @@ export class LoopExecutor {
   }
 
   /**
+   * Ends phase `id` as `change` says. Its report comes first: a crash between
+   * the two leaves the phase active, and its attempt then ends the same way
+   * again, where a phase that was done already would keep no word of what it
+   * left open.
+   */
+  private end(
+    repo: Repository,
+    key: string,
+    id: string,
+    directory: string,
+    change: Parameters<typeof updatePhase>[3],
+  ): void {
+    const phase = loadPlan(repo, key)?.phases.find((p) => p.id === id);
+    if (!phase) throw new Error(`No phase ${id} to end`);
+    this.report(repo, key, transitionPhase(phase, change), directory);
+    updatePhase(repo, key, id, change);
+  }
+
+  /**
    * Writes `phase`'s report line, and lowers the deliverable when it was
-   * committed anyway, or, until a final acceptance passes, with a check
-   * accepted red for the phase.
+   * committed anyway or with a disputed finding left open, or, until a final
+   * acceptance passes, with a check accepted red for the phase.
    */
   private report(
     repo: Repository,
@@ -3803,6 +4044,7 @@ export class LoopExecutor {
     const anyway = phase.commit
       ? committedAnyway(directory, phase.id)
       : undefined;
+    const open = phase.commit ? leftOpen(directory, phase.id) : [];
     const carried = phase.commit
       ? entry.checks.filter((c) => c.accepted).map((c) => c.id)
       : [];
@@ -3811,13 +4053,15 @@ export class LoopExecutor {
       phase: phase.id,
       ...(phase.commit ? { commit: phase.commit } : {}),
     };
+    const why = anyway
+      ? `committed anyway at round ${anyway.round} (${anyway.kind})`
+      : open.length
+        ? `committed with ${open.join(", ")} open, which the repair disputed`
+        : undefined;
     saveReport(repo, key, {
       ...recordPhase(report, entry),
-      deliverable: anyway
-        ? degrade(report.deliverable, {
-            ...lowered,
-            why: `committed anyway at round ${anyway.round} (${anyway.kind})`,
-          })
+      deliverable: why
+        ? degrade(report.deliverable, { ...lowered, why })
         : carried.length
           ? degrade(report.deliverable, {
               ...lowered,

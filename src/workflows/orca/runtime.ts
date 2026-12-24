@@ -26,6 +26,7 @@ import {
   type Availability,
   type Harness,
   harnessAdapter,
+  piOutage,
   type SpawnOptions,
 } from "../../core/subagents/api.ts";
 import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
@@ -87,6 +88,7 @@ export interface OrcaHost {
  * and can authenticate. A row on any other harness is checked only for
  * what its adapter needs to launch at all (its executable, version floor
  * and packages): that harness owns its login, so none is inspected here.
+ * A login that could not be refreshed for want of a network is an `AgentOutage`.
  */
 export async function validateModels(
   ctx: ExtensionContext,
@@ -102,11 +104,14 @@ export async function validateModels(
       const model = ctx.modelRegistry
         .getAvailable()
         .find((m) => `${m.provider}/${m.id}` === pinned);
-      if (!model || !(await ctx.modelRegistry.getApiKeyAndHeaders(model)).ok)
-        throw new Error(
-          `Unavailable pinned ${stage} model/authentication: ${choice.model}`,
-        );
-      continue;
+      const unavailable = `Unavailable pinned ${stage} model/authentication: ${choice.model}`;
+      if (!model) throw new Error(unavailable);
+      const login = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+      if (login.ok) continue;
+      const outage = piOutage(login.error);
+      throw outage
+        ? new AgentOutage(`${unavailable}: ${login.error}`, outage)
+        : new Error(unavailable);
     }
     const availability =
       checked.get(choice.harness) ??
@@ -249,7 +254,7 @@ export async function partialChanged(
 }
 
 export class Runtime {
-  /** Only a restart of the already exhausted step may spend a user resume. */
+  /** Only the first step that is run again may spend a user's resume. */
   private resumed = false;
   /** The retried step whose attempt runs now. */
   private attempting: Attempt | undefined;
@@ -260,8 +265,9 @@ export class Runtime {
     const directory = this.manifest.directory;
     const identity = digest({ input, version: definition.version });
     /**
-     * The last attempt allowed now. One that ended in the queue, or that an
-     * outage kept from its end, adds one.
+     * The last attempt allowed now: the second, or the second since the user
+     * had the build go on, whatever became of those before. One that ended in
+     * the queue, or that an outage kept from its end, adds one.
      */
     const allowed = () => {
       let ceiling = 2;
@@ -274,8 +280,8 @@ export class Runtime {
           attempt?: number;
         };
         if (of.id !== id || of.input !== identity) continue;
-        if (type === "step-resume" && of.exhausted === ceiling + unserved.size)
-          ceiling += 2;
+        if (type === "step-resume")
+          ceiling = (of.exhausted as number) + 2 - unserved.size;
         if (type === "checks-wait") ceiling++;
         if (type === "checks-turn") ceiling--;
         if (type === "outage") unserved.add(of.attempt);
@@ -296,19 +302,14 @@ export class Runtime {
               reconcile: async (ctx, values, previous) => {
                 const result = await recovery.reconcile(ctx, values, previous);
                 if (result.action !== "restart") return result;
-                const ceiling = allowed();
-                if (
-                  previous.attempt === ceiling &&
-                  !invoked &&
-                  !this.resumed &&
-                  this.wf.host.resume
-                ) {
+                // A stop or a crash is no failure, and what failed before
+                // may be over.
+                if (!invoked && !this.resumed && this.wf.host.resume)
                   event(directory, "step-resume", {
                     id,
                     input: identity,
-                    exhausted: ceiling,
+                    exhausted: previous.attempt,
                   });
-                }
                 this.resumed = true;
                 if (previous.attempt >= allowed())
                   return {
@@ -406,9 +407,10 @@ export class Runtime {
   }
 
   /**
-   * How many times in a row the step waited for its provider already. A resume
-   * and the next attempt go on from there; only the user's grant of more
-   * attempts begins anew, and a step that came through asks no more.
+   * How many times in a row the step waited for its provider already. The next
+   * attempt goes on from there; a resume of the user's begins anew, whether the
+   * waits ran out before or were stopped, and a step that came through asks no
+   * more.
    */
   private waited({ id, input }: Attempt): { waits: number; doubtful: number } {
     const last = events(this.manifest.directory).findLast(({ type, data }) => {

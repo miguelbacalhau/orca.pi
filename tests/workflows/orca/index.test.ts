@@ -2080,7 +2080,8 @@ describe("Orca objectives", () => {
       await h.reply("2", /^Plan 4 installed/);
       expect(loadPlan(h.repo, key)?.proposal).toBe(4);
 
-      // Blocked: refused until its decision is made, then planned again.
+      // Blocked, all of it: refused until its decision is made, then planned
+      // again where that changed what it is built to.
       await decide({ question: "Which name?", state: "open" });
       carried = { executor: { kind: "loop" } };
       for (const id of ["P1", "P2"]) {
@@ -2091,6 +2092,13 @@ describe("Orca objectives", () => {
       expect(said()).toContain("Decide D2 in the discussion, then /obj start");
       expect(planned).toBe(2);
       await decide({ id: "D2", state: "decided", decision: "a" });
+      const now = data(
+        await h.call("obj_update", { objective: key, read: "objective" }),
+      );
+      await write(
+        { design: [{ id: "G1", title: "Endings", text: "CRLF, named a" }] },
+        { design: now.revisions.design },
+      );
       await h.obj("start");
       expect(planned).toBe(3);
       await h.reply("2", /^Plan 5 installed/);

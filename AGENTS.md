@@ -320,6 +320,13 @@ the loaded objective and are named `obj_*`. Where things live:
   incompatible active attempt before writing. Retired run directories are outside this workflow.
   A loop started with an ad-hoc phase stops at it unless `until` names a later one; the phase is
   numbered under the records lock and refused while one is active. A stop only shortens a loop.
+- A phase that is set aside leaves the worktree to the others (`set-aside.ts`): its work goes to a ref
+  of its own, by a temporary index, and is compared with the worktree before anything there changes
+  (`core/worktree/saved-work.ts`). The `set-aside` event says that all of it is in git; only then are
+  files moved, and only paths that are as one of the two trees has them. What is only staged has a ref
+  too, since the index is replaced. Keep that order: a resume goes on from it at any point. Nothing removes or replaces such a ref.
+- Whatever is ruled after the last review has to end the phase: `rulingOptions` offers nothing else.
+  A phase's report is written before its state (`LoopExecutor.end`).
 - Whatever of ours runs the repository's checks does it in the objective's turn, `Runtime.inTurn`
   (`commands` is), or `takeCheckSlot` outside a loop. `check-slot.ts` is that queue across
   processes. Take a turn for a whole suite, never with the records lock held or an agent running,
@@ -331,7 +338,8 @@ the loaded objective and are named `obj_*`. Where things live:
   goes through it, holding no turn and no lock. An attempt that met one is not counted (`outage`),
   unless it then failed by itself or its waits ran out (`outage-over`). Only the harness says what an outage is (`harness/outage.ts`): `certain` when it
   is known to pass, `doubtful` when it may as well last, which gets `DOUBTFUL_WAITS` of those waits
-  only, and none when nobody knows it. No failure text is matched above it.
+  only, and none when nobody knows it. No failure text is matched above it. Between phases
+  `validateModels` throws one for a login out of reach, and the loop waits the same.
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
   stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
   read the default row as `config.ts` does. The harness options, `Harness` and the manifest
