@@ -75,8 +75,8 @@ TypeScript directly.
 4. **Start an objective.** `/obj new add rate limiting to the public API` creates the branch,
    the worktree, and the records, and takes you into the objective's own session, which researches
    the code and starts the discussion. `:hub` goes back to where you were.
-5. **Plan and build.** Say go or run `/obj start`. It proposes a plan, and builds it once you
-   choose **Approve and build**.
+5. **Plan and build.** Say go or run `/obj start`. It posts a plan in the chat, and builds it once
+   you answer `1`.
 6. **Watch.** Press `o` for all objectives: who needs you, what is building, and each one's
    progress, open decisions and agent transcripts.
 7. **Deliver.** From the objective's worktree, `/pr create` opens a pull request drafted from
@@ -100,13 +100,14 @@ obj mode). `d` is insert for [only discussing](#only-discussing).
 
 When a command asks for a decision, the input switches to pick mode (labelled PICK). The input
 holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
-were in comes back. A plain question is Yes/No. When Orca asks about a document (a proposed
-plan, the doctor's report), it first shows the document in the chat, then asks
-Approve/Decline. What came of it is the one line that follows. A decline that changes nothing
-leaves one dim `Declined: <title>` line.
+were in comes back. A plain question is Yes/No. When the doctor asks about its report, it first
+shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
+decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan never takes over
+the input: it [waits in the chat](#objective-verbs), and you write the answer.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
-own dialogs, with the document in the question and the default choice first. What those dialogs
+own dialogs, with the document in the question and the default choice first. A plan that waits in
+the chat is answered there by a prompt that starts with the number. What those dialogs
 cannot carry (the kind of question, its objective, the descriptions, the default, and that it was
 withdrawn) goes beside them, as [`src/core/questions/api.ts`](src/core/questions/api.ts)
 describes. A command that needs a picker or a menu, such as a bare `/obj open`, says in one line
@@ -318,8 +319,8 @@ Inside, the input talks to the objective and to nothing else:
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
 - The footer says what the objective's session has to say, not the hub.
-- A question of the objective you are in comes up in the input, as in any Pi. It
-  takes no key until you have paused: what you type meanwhile goes on into the draft. Those
+- A dialog of the objective you are in comes up in the input, as in any Pi; its plan
+  [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
   `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
@@ -351,7 +352,7 @@ You can also stay in the hub and tell its model what you want:
   waiting when Pi quits is lost.
 - **Have an objective started**, without being asked back, and only when you asked for it in the
   hub. An approved plan is built. Without one the objective is planned, and the plan waits in its
-  session for your approval. Asked only for a plan, the hub passes that on and builds nothing.
+  session's chat for your answer. Asked only for a plan, the hub passes that on and builds nothing.
 - **Have a build stop** after its current phase.
 
 What is yours stays yours: approving a plan, answering an objective's questions, cancelling,
@@ -400,7 +401,7 @@ All of this is there only in a Pi with a terminal that can host sessions and was
 
   | It has | `/obj start` |
   |---|---|
-  | no plan | plans, without an interview, and asks you to approve the plan |
+  | no plan | plans, without an interview, and posts the plan for you to answer |
   | a proposed plan that waits | shows it again, or a new one when the spec changed or you asked for changes |
   | an approved plan | builds it phase by phase in the objective's worktree, or resumes, then runs final acceptance |
   | a plan that no longer fits: a design point the next phase cites or a repository check changed, or a blocked phase cannot go on unchanged | plans again and asks you |
@@ -412,16 +413,24 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   - `--until P<n>` stops after that phase. `/obj start <instructions>` adds one small phase of its
     own to the plan, ahead of the pending ones, builds that one and stops, unless `--until` names a
     later phase. It is refused while a phase is active. With either, `/obj start` only ever builds
-    the installed plan, and is refused when there is none.
+    the installed plan, and is refused when there is none, or with `--until` while a newer one waits
+    for your answer.
   - **The plan.** The planner explores a read-only snapshot of the objective branch and writes the
     whole plan. Each phase is one reviewable commit, with its dependencies, files, acceptance
     commands, and the requirements, decisions and design points it realizes. A design point binds
     only the phases that cite it, and the approval lists those that none does.
   - A plan that fails validation goes back to the planner once. The plan review checks it against the
     objective, its decisions and the code; critical or high findings get one revision, which is final.
-  - **Approve and build** starts one build of exactly what you reviewed. **Save plan** installs the
-    plan for a later `/obj start`. **Request changes** records feedback. **Later** keeps the
-    proposal. Chat alone cannot approve a plan.
+  - **Your answer.** The plan is posted in the objective's chat (`ctrl+o` shows it whole), and waits
+    there while the input stays yours, also over a restart. A message that starts with `1` starts one
+    build of exactly what you reviewed; one that starts with `2` installs the plan for a later
+    `/obj start`. Orca takes such a message (`1`, `2 for now`) itself, whatever the model is doing,
+    and the chat says what was recorded. Anything else is conversation: say what to change, and it is
+    planned again with that. The model can approve nothing. When the objective, its decisions, its
+    branch, the installed plan or the checks changed since the plan was made, your answer installs
+    nothing: the chat says so, and `/obj start` plans again. A number counts only when you sent it
+    with that plan in the chat before you. When Orca was cut off between your answer and the
+    installation, it asks again, and never goes on by itself.
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.
   - The digest says when a pending phase no longer fits the design (`G2 changed under P2: replan`).
@@ -570,7 +579,7 @@ holds:
 |---|---|
 | `archived` or `abandoned` | archived, either landed or set aside |
 | `active` | a phase is active: an executor runs it, or it was interrupted |
-| `planning` | a proposed plan awaits approval and no decision is open |
+| `planning` | a proposed plan is not installed and no decision is open |
 | `blocked` | a phase waits on an open decision |
 | `discussing` | a decision is open, or there is no plan yet |
 | `ready` | a phase is pending |
@@ -607,7 +616,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 The conversation starts planning or execution only when you say go. Telling it to build is
 enough: the build starts without a confirmation. In a turn that did not come from you, such as
 one a spike's findings began, it cannot start one: it says what it would build and waits. It
-never approves a plan in chat, and never runs `/pr create` or `/obj archive`.
+never approves a plan, and never runs `/pr create` or `/obj archive`.
 
 The discussion is a hub. For a question it cannot settle by talking, it proposes a route, and
 you can always choose another:
@@ -735,7 +744,7 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 
 | The row says | Meaning |
 |---|---|
-| `! needs you: <question>` | it asked something and waits for the answer |
+| `! needs you: <question>` | it asked something and waits for the answer. A plan that waits shows here in any Pi, also when no session of the objective runs |
 | `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
@@ -930,7 +939,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
 
 - `core/` holds libraries with explicit inputs: worktrees, GitHub, subagents, conversation,
   picker, menu, layout, command, questions, state, theme, workflow, execution,
-  provision, and notice. It also holds the modal editor and the footer, header, mentions, rules, skills, and shell
+  provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
   read models, `/worktree`, `/commit`, `/pr`, the agents' notices, and

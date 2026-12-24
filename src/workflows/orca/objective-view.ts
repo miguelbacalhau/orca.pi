@@ -26,12 +26,14 @@ import {
   verdict,
 } from "./objective.ts";
 import {
+  askedOf,
   besideOf,
   type ObjectiveSession,
   objectiveHost,
   type Reply,
 } from "./objective-host.ts";
 import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
+import { waitingPlan } from "./objective-planning.ts";
 import {
   behindBase,
   behindLines,
@@ -319,14 +321,28 @@ export function objectiveStanding(
   const owner = otherOwner(repo, key);
   const running =
     (here || owner !== undefined) && runningBuild(repo, key) !== undefined;
+  const planning =
+    (here || owner !== undefined) && lockPresent(planningLock(repo, key));
+  // Why its session ended comes before what that asked.
+  const failed = session && !session.stopped && owner === undefined;
   return standingOf({
     session,
+    question: planning || failed ? undefined : waitingTitle(repo, key),
     build: running ? buildOf(repo, key) : undefined,
-    planning:
-      (here || owner !== undefined) && lockPresent(planningLock(repo, key)),
+    planning,
     here: here && owner === undefined,
     owner,
   });
+}
+
+/** What the plan of an objective whose session is not hosted here waits with. */
+function waitingTitle(repo: Repository, key: string): string | undefined {
+  try {
+    return waitingPlan(repo, key)?.asks.title;
+  } catch {
+    // Its records do not read: the list says so.
+    return undefined;
+  }
 }
 
 /** The session of objective `key` that this Pi hosts, if it runs. */
@@ -357,15 +373,18 @@ export interface Need {
 
 /**
  * What `session` asked and waits for the user's answer to, whatever runs
- * meanwhile, oldest first. Whatever else comes to wait for one is added here,
- * and every surface says it.
+ * meanwhile: its dialogs, oldest first, and then its chat's question. Whatever
+ * else comes to wait for one is added here, and every surface says it.
  */
 const asked = (session: ObjectiveSession): Need[] =>
   session.up
-    ? session.questions.map((question) => ({
-        id: question.request,
-        says: questionTitle(question),
-      }))
+    ? [
+        ...session.questions.map((question) => ({
+          id: question.request,
+          says: questionTitle(question),
+        })),
+        ...askedOf(session).map(({ id, title }) => ({ id, says: title })),
+      ]
     : [];
 
 /**

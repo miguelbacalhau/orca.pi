@@ -155,6 +155,17 @@ export async function hostFixture() {
 }
 export type HostFixture = Awaited<ReturnType<typeof hostFixture>>;
 
+/** Waits until a planner of `session` works for the `n`th time: one that never ends. */
+export const plansForGood = (session: ObjectiveSession, n = 1) =>
+  vi.waitFor(
+    async () => {
+      const { entries } = await session.entries();
+      const stuck = entries.filter((entry) => entry.customType === "stuck");
+      if (stuck.length !== n) throw new Error("It does not plan yet");
+    },
+    { timeout: 20_000, interval: 50 },
+  );
+
 /** What `session` notified its user of, among `events`. */
 export const notified = (events: HostEvent[], session: ObjectiveSession) =>
   events.flatMap((e) =>

@@ -798,20 +798,48 @@ export const journalPayloads = {
   "proposal-reviewed": Type.Object({
     number: count,
     identity: text,
+    /** Of the proposal that was reviewed; none was noted before plans waited in the chat. */
+    digest: Type.Optional(text),
     findings: Type.Array(Type.Unknown()),
     revision: Type.Unknown(),
   }),
+  /** What the next plan has to change, of the proposal or plan with this number. */
   "proposal-feedback": Type.Object({ number: count, feedback: text }),
-  /** A planning pass came to its end: the user answered, or no plan validated. */
+  /**
+   * A planning pass came to its end. One no longer ends with a plan `installed`
+   * or `declined`, as those did that asked in a dialog.
+   */
   "planning-ended": Type.Object(
     {
       status: Type.Union([
-        Type.Literal("installed"),
-        Type.Literal("declined"),
+        Type.Literal("presented"),
         Type.Literal("invalid"),
         Type.Literal("outdated"),
+        Type.Literal("installed"),
+        Type.Literal("declined"),
       ]),
     },
+    { additionalProperties: false },
+  ),
+  /**
+   * A proposal waits in the chat for the user's answer to `question`: this one
+   * (`digest`), for the objective as it was then (`identity`).
+   */
+  "plan-presented": Type.Object(
+    { question: text, proposal: count, digest: text, identity: text },
+    { additionalProperties: false },
+  ),
+  /**
+   * The user's answer to that: the option's number, and the message it is from.
+   * What came of it follows, or it still waits: Orca ended in between.
+   */
+  "plan-answered": Type.Object(
+    { question: text, option: count, words: text },
+    { additionalProperties: false },
+  ),
+  /** What `question` was asked about had changed when it was answered. */
+  "plan-outdated": Type.Object(
+    { question: text },
     { additionalProperties: false },
   ),
   "build-approved": Type.Object({ proposal: count, identity: text, tip: sha }),

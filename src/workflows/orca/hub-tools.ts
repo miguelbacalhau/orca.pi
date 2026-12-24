@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { errorMessage } from "../../core/notice/api.ts";
-import { userBehind } from "../../session/origin/api.ts";
+import { userAsked, userBehind } from "../../session/origin/api.ts";
 import { buildOf } from "./loop.ts";
 import { type Objective, phaseId } from "./objective.ts";
 import { newObjective } from "./objective-checkout.ts";
@@ -25,7 +25,6 @@ import {
   loadRecords,
   type ObjectiveRecords,
   objectiveDir,
-  planSeen,
 } from "./objective-store.ts";
 import {
   decide,
@@ -513,23 +512,23 @@ export function hubTools(
   const start = tool({
     name: "hub_start",
     description:
-      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and shows the plan there, which only the user approves. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
+      "Start or build an objective as soon as the user asks for that, without confirming: its session starts or resumes the build of the approved plan or, without one that still builds, plans the objective first and posts the plan in its chat, or posts one that waits there again: only the user's own answer there approves it. Never for a request that is only to plan, or to change a plan: pass that on with hub_send. Refused in a turn that did not come from the user. Optional `until` stops the build after that phase.",
     parameters: Type.Object(
       { objective, until: Type.Optional(phaseId) },
       strict,
     ),
     execute: async ({ objective: ref, until }, _ctx, signal) => {
       if (!userBehind()) throw new Error(NOT_ASKED);
+      const when = userAsked();
       const found = find(repo, ref);
       const { key, title } = found;
-      const seen = planSeen(repo, key);
       assertStarts(loadRecords(repo, key), until);
       const session = await reach(found, signal);
       // The launch took its time, and a call may outlive the run that made it.
       if (!userBehind()) throw new Error(NOT_ASKED);
       const plans = Promise.withResolvers<{ because?: string }>();
       const asked = session
-        .start(seen, until, (because) => plans.resolve({ because }))
+        .start(when, until, (because) => plans.resolve({ because }))
         .catch((error) => {
           throw new Error(why(error));
         });
@@ -566,9 +565,9 @@ export function hubTools(
             status: "planning, nothing is built yet",
             ...(because === undefined ? {} : { because: line(because, 300) }),
             session: standing(key),
-            next: `The plan waits in its session for the user's approval, which you cannot give: they go in with ${goIn(found)}. Do not ask for it again`,
+            next: `The plan is posted in its session's chat and waits there for the user's answer, which you cannot give: they go in with ${goIn(found)}. Do not ask for it again`,
           },
-          `Planning ${line(title, 60)} · to approve it: ${goIn(found)}`,
+          `Planning ${line(title, 60)} · to answer its plan: ${goIn(found)}`,
         );
       }
       const { phases, build } = begun.value;

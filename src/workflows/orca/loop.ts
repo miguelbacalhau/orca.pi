@@ -2492,9 +2492,7 @@ export class LoopExecutor {
    * `loopRefusal`, plus a missing or invalid `.orca/checks.json`, an
    * unusable objective worktree, another executor, or an ad-hoc phase that
    * does not validate. Resolves once it runs; `done` settles when it stops.
-   * Until then it is in `starting`, and ends without a trace when stopped. An
-   * approved plan's takes the place of one asked for before: that was about
-   * another plan.
+   * Until then it is in `starting`, and ends without a trace when stopped.
    */
   async start(
     ctx: ExtensionContext,
@@ -2504,8 +2502,7 @@ export class LoopExecutor {
   ): Promise<ActiveLoop> {
     if (this.active.has(key)) throw new Error(ALREADY_RUNNING);
     if (options.asked?.signal.aborted) throw new Error(NOT_BEGUN);
-    if (options.approval) this.cancel(key);
-    else if (this.starting.get(key) !== options.asked)
+    if (this.starting.get(key) !== options.asked)
       throw new Error(ALREADY_STARTING);
     const asked = options.asked ?? new AbortController();
     this.expect(key, asked);

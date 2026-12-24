@@ -209,21 +209,6 @@ describe("approveDocument", () => {
     expect(approving.appendEntry).toHaveBeenCalledOnce();
   });
 
-  it("persists an objective's source and says its decline as the objective", async () => {
-    const h = harness(decline);
-    await approveDocument(h.pi, h.ctx, "Plan", "Summary", {
-      recordDecline: true,
-      source: "objective",
-    });
-    expect(h.appendEntry.mock.calls).toEqual([
-      [
-        ORCA_DOCUMENT,
-        { title: "Plan", summary: "Summary", source: "objective" },
-      ],
-      ["obj:notice", { level: "quiet", text: "Declined: Plan" }],
-    ]);
-  });
-
   it("offers no full document without details", async () => {
     const h = harness(decline);
     await approveDocument(
@@ -237,26 +222,6 @@ describe("approveDocument", () => {
       ["Approve", "Decline"],
       { signal: expect.any(AbortSignal) },
     );
-  });
-
-  it("records nothing when aborted, before or during the decision", async () => {
-    const h = harness(answer(() => new Promise(() => {})));
-    const abort = new AbortController();
-    const pending = approveDocument(h.pi, h.ctx, "Spec", "Summary", {
-      signal: abort.signal,
-      recordDecline: true,
-    });
-    abort.abort();
-    await expect(pending).resolves.toBe(false);
-    await expect(
-      approveDocument(h.pi, h.ctx, "Spec", "Summary", {
-        signal: abort.signal,
-      }),
-    ).resolves.toBe(false);
-    expect(h.ui.select).toHaveBeenCalledOnce();
-    expect(h.appendEntry.mock.calls.map(([type]) => type)).toEqual([
-      ORCA_DOCUMENT,
-    ]);
   });
 
   it("keeps the document in the chat over RPC too, and sends it with the question", async () => {

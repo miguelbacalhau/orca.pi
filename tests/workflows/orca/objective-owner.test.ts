@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { askedNow } from "../../../src/core/answers/api.ts";
 import { probeOwnership } from "../../../src/core/execution/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import wireWorktrees from "../../../src/session/worktrees/index.ts";
@@ -13,6 +14,7 @@ import {
   ObjectiveOwner,
   sessionLock,
 } from "../../../src/workflows/orca/objective-owner.ts";
+import { waitingPlan } from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   executorLock,
@@ -20,6 +22,7 @@ import {
   loadObjective,
   loadPlan,
   objectiveDir,
+  planningLock,
   saveDecision,
   saveProposal,
   updateObjective,
@@ -231,17 +234,18 @@ describe("the owner of an objective", () => {
     expect([ownerPid(), ownerPid(next)]).toEqual([undefined, process.pid]);
   });
 
-  it("goes with a session that ends while it asks about a plan", async () => {
+  it("goes with a session that ends while its plan waits, which it does all the same", async () => {
     const session = await start(f.bare.main);
     await load(session, key);
     specify();
-    session.ui.select.mockImplementationOnce(() => new Promise(() => {}));
-    const planned = session.say("/obj start");
-    await vi.waitFor(() => expect(session.ui.select).toHaveBeenCalled());
+    await session.say("/obj start");
+    // The pass is over: only the question is left, and that is on record.
+    expect(fs.existsSync(planningLock(repo, key))).toBe(false);
+    const waits = waitingPlan(repo, key);
     await session.session.reload();
-    await planned;
-    // Nobody answers it any more, and nothing of the pass is left.
     expect(loadedObjective(repo)).toBeUndefined();
+    expect(waits).toBeDefined();
+    expect(waitingPlan(repo, key)).toEqual(waits);
     expect(loadPlan(repo, key)).toBeUndefined();
     expect(ownerPid()).toBeUndefined();
     expect((await other()).said).toBe("owned");
@@ -309,6 +313,25 @@ describe("the owner of an objective", () => {
 });
 
 describe("a session that does not own it", () => {
+  it("asks what waits for the user once it is the owner, not before", async () => {
+    const before = await start(f.bare.main);
+    await load(before, key);
+    specify();
+    await before.say("/obj start");
+    await before.dispose();
+    const question = waitingPlan(repo, key)?.question as string;
+    expect(question).toBeDefined();
+    const owner = await other();
+    const session = await start(worktree());
+    expect(session.said().at(-1)).toContain("is owned by another Pi session");
+    expect(askedNow()).toBeUndefined();
+    expect(await use("obj_context")).not.toContain(question);
+    await owner.leave();
+    await use("obj_update", { write: { title: "Mine now" } });
+    expect(askedNow()).toBe(question);
+    expect(await use("obj_context")).toContain(question);
+  }, 30_000);
+
   it("reads it and changes nothing, until the owner leaves", async () => {
     const owner = await other();
     const session = await start(worktree());
@@ -413,7 +436,6 @@ describe("a command that waits for the model", () => {
     });
     const turn = session.say("think");
     await vi.waitFor(() => expect(session.requests).toHaveLength(1));
-    session.ui.select.mockResolvedValue("Save plan");
     const line = session.say("/obj start");
     await new Promise((resolve) => setTimeout(resolve, 200));
     // Loaded while the command waits, as an `/obj open` before it does.

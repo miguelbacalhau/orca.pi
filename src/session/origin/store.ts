@@ -1,9 +1,9 @@
 /**
- * Whether the user asked for what the model is doing. Written only by this
- * module, and false between runs. It is never stored, so a new session
+ * When the user asked for what the model is doing, if they did. Written only by
+ * this module, and undefined between runs. It is never stored, so a new session
  * instance starts with nobody behind it.
  */
-export const origin = { user: false };
+export const origin: { asked: number | undefined } = { asked: undefined };
 
 /**
  * Whether the user is behind what the model does now: a prompt of theirs, or
@@ -11,21 +11,42 @@ export const origin = { user: false };
  * only the user may start asks this where it starts.
  */
 export function userBehind(): boolean {
-  return origin.user;
+  return origin.asked !== undefined;
 }
 
-/** The `details` of the messages sent for the user; pi passes them on as they are. */
-const sent = new WeakSet<object>();
+/**
+ * When they wrote that message, or ran the command that sent it, which may have
+ * waited for its turn since. Before everything when they are not behind it.
+ */
+export function userAsked(): number {
+  return origin.asked ?? 0;
+}
+
+/** When each message sent for the user was asked for, by its `details`: pi passes them on as they are. */
+const sent = new WeakMap<object, number>();
 
 /**
  * Marks `message`, for `pi.sendMessage`, as sent for the user: by a command
- * they ran to have the model do exactly what it says.
+ * they ran, at `asked`, to have the model do exactly what it says.
  */
-export function fromUser<T extends { details: object }>(message: T): T {
-  sent.add(message.details);
+export function fromUser<T extends { details: object }>(
+  message: T,
+  asked = Date.now(),
+): T {
+  sent.set(message.details, asked);
   return message;
 }
 
-/** Whether `details` are those of a message `fromUser` marked. */
-export const isFromUser = (details: unknown): boolean =>
-  typeof details === "object" && details !== null && sent.has(details);
+/** When the user asked for `message`, if it is theirs: a prompt, or one that `fromUser` marked. */
+export function askedAt(message: {
+  role: string;
+  timestamp: number;
+  details?: unknown;
+}): number | undefined {
+  if (message.role === "user") return message.timestamp;
+  return message.role === "custom" &&
+    typeof message.details === "object" &&
+    message.details !== null
+    ? sent.get(message.details)
+    : undefined;
+}

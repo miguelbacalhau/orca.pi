@@ -90,12 +90,7 @@ import {
   parseNew,
 } from "./objective-session.ts";
 import type { SpikeRunner } from "./objective-spike.ts";
-import {
-  loadObjective,
-  loadPlan,
-  loadSpikes,
-  planSeen,
-} from "./objective-store.ts";
+import { loadObjective, loadPlan, loadSpikes } from "./objective-store.ts";
 import { liveDigest, objectiveListing } from "./objective-view.ts";
 import type { Visits } from "./objective-visits.ts";
 import { loadedObjective } from "./selection.ts";
@@ -116,14 +111,14 @@ export interface OrcaCommandDeps {
   /**
    * Send the loaded objective's context message into this session, as a
    * follow-up: the conversation's instructions and the objective. A turn it
-   * triggers `for-user` may start a build: only a command that asks for one
-   * sends it so.
+   * triggers with when the user `asked` may start a build: only a command that
+   * asks for one sends it so.
    */
   loadContext(
     ctx: ExtensionContext,
     repo: Repository,
     request: string,
-    triggerTurn: boolean | "for-user",
+    triggerTurn: boolean | { asked: number },
     summary?: string,
   ): void | Promise<void>;
   /**
@@ -134,14 +129,14 @@ export interface OrcaCommandDeps {
   /**
    * Goes on with objective `key`: plans it for the user's approval, which
    * `planning` hears, or builds it, which it resolves with. It does nothing
-   * once its plan is not the one `seen` (`planSeen`).
+   * once the user answered a plan of it since they `asked`.
    */
   goOn(
     ctx: ExtensionContext,
     repo: Repository,
     key: string,
     asked: {
-      seen: string;
+      asked: number;
       until?: string;
       why: string;
       /** What a stop holds for already, by whoever forgets it. */
@@ -886,6 +881,7 @@ export function createObjCommand(
         description:
           "take the objective forward: plan it for your approval, or build the approved plan, one commit per phase; instructions build one small phase of their own",
         run: async (rest, ctx) => {
+          const given = Date.now();
           let parsed: ReturnType<typeof parseLoop>;
           try {
             parsed = parseLoop(rest);
@@ -898,10 +894,7 @@ export function createObjCommand(
             ctx.ui.notify(ALREADY_RUNNING, "error");
             return;
           }
-          // The user goes by the plan as it is now, not once the turn is over.
-          const repo = await getRepo(ctx);
-          const asked = loadedObjective(repo);
-          const seen = asked ? planSeen(repo, asked) : "";
+          const asked = loadedObjective(await getRepo(ctx));
           // Instructions are the model's to act on, queued behind its turn.
           const waits = !instructions && asked !== undefined;
           let build: BuildRequest | undefined;
@@ -925,7 +918,7 @@ export function createObjCommand(
                   ctx,
                   repo,
                   `The user ran /obj start${until ? ` --until ${until}` : ""} with instructions: ${JSON.stringify(instructions)}. Write one ad-hoc phase from them (title, goal, 1–3 acceptance commands) and call obj_start with it${until ? ` and until ${until}` : ""}.`,
-                  "for-user",
+                  { asked: given },
                   "Build · writing the ad-hoc phase",
                 );
                 return;
@@ -936,7 +929,7 @@ export function createObjCommand(
                   repo,
                   key,
                   {
-                    seen,
+                    asked: given,
                     until,
                     why: "The user ran /obj start.",
                     build: key === asked ? build : undefined,

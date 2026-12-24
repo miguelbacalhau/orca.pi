@@ -16,6 +16,7 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeAnswers } from "../../../src/core/answers/api.ts";
 import { registerSlashAlias } from "../../../src/core/modal/alias.ts";
 import {
   builtinCommands,
@@ -291,6 +292,7 @@ afterEach(() => {
   leaveRoom();
   dropHeld();
   guardQuit(undefined);
+  takeAnswers(undefined);
   h.dispose();
   vi.restoreAllMocks();
 });
@@ -667,6 +669,185 @@ describe("what is typed in a room", () => {
       "The input it was pasted in is gone: paste it again",
       "Not sent, for the conversation it was typed in is over: /compact",
     ]);
+  });
+});
+
+describe("an answer typed in the hub", () => {
+  /** What the chat shows, by its id, and what was taken, for which. */
+  let shown: string | undefined;
+  let taken: string[];
+  beforeEach(() => {
+    shown = "q1";
+    taken = [];
+    takeAnswers({
+      asking: () => shown,
+      take: (text, question) =>
+        question === shown &&
+        text.startsWith("1") &&
+        taken.push(`${question}: ${text}`) > 0,
+    });
+  });
+  /** As Pi does while the model works: it queues what it reads itself. */
+  const queues = (setup = h) => {
+    const { editor } = setup;
+    editor.actionHandlers.set("app.message.followUp", () => {
+      setup.hub.push(`queue ${editor.getExpandedText()}`);
+      editor.setText("");
+    });
+  };
+
+  it("is taken as it is sent, before Pi sees it, and other messages go to Pi", () => {
+    registerMode(
+      createInsertMode({ name: "look", entryKey: "l", note: "Only look." }),
+    );
+    queues();
+    h.send("i", ..."1 go", ENTER);
+    expect(h.editor.getText()).toBe("");
+    h.send("i", ..."why", ENTER);
+    h.send("i", ..."1 later", ALT_ENTER, ..."more", ALT_ENTER, ESC);
+    // From normal mode too.
+    h.send("i", ..."1 now", ESC, ALT_ENTER);
+    // Without the note of its mode: it is about the words typed.
+    h.send("l", "1", ENTER);
+    expect(taken).toEqual(["q1: 1 go", "q1: 1 later", "q1: 1 now", "q1: 1"]);
+    expect(h.hub).toEqual(["submit why", "queue more"]);
+    // It is in the history as any message.
+    h.send("i", UP);
+    expect(h.editor.getText()).toBe("1");
+  });
+
+  it("is none when the key only takes the completion that is open", async () => {
+    queues();
+    h.editor.setAutocompleteProvider({
+      getSuggestions: async () => ({
+        items: [{ value: "@src/a.ts", label: "a.ts" }],
+        prefix: "@",
+      }),
+      applyCompletion: () => ({
+        lines: ["1 @src/a.ts"],
+        cursorLine: 0,
+        cursorCol: 11,
+      }),
+    });
+    h.send("i", ..."1 @");
+    await vi.waitFor(() => expect(h.editor.isShowingAutocomplete()).toBe(true));
+    h.send(ALT_ENTER);
+    expect(taken).toEqual([]);
+    expect(h.editor.getText()).toBe("1 @src/a.ts");
+    h.send(ALT_ENTER);
+    expect(taken).toEqual(["q1: 1 @src/a.ts"]);
+    expect(h.hub).toEqual([]);
+  });
+
+  it.each(["the room", "a wrapped editor"])(
+    "sends nothing with the key that only takes the completion open in %s",
+    async (where) => {
+      const completion: AutocompleteProvider = {
+        getSuggestions: async () => ({
+          items: [{ value: "@src/a.ts", label: "a.ts" }],
+          prefix: "@",
+        }),
+        applyCompletion: () => ({
+          lines: ["1 @src/a.ts"],
+          cursorLine: 0,
+          cursorCol: 11,
+        }),
+      };
+      const a = fakeRoom("a");
+      if (where === "the room")
+        enterRoom({ ...a.room, autocomplete: completion });
+      else {
+        h.dispose();
+        h = setup((tui, theme) => new Editor(tui, theme));
+        queues();
+        h.editor.setAutocompleteProvider(completion);
+      }
+      h.send("i", ..."1 @");
+      await vi.waitFor(() =>
+        expect(h.editor.isShowingAutocomplete()).toBe(true),
+      );
+      h.send(ALT_ENTER);
+      await flush();
+      expect(
+        where === "the room" ? a.room.input.draft : h.editor.getText(),
+      ).toBe("1 @src/a.ts");
+      expect([...taken, ...a.sent]).toEqual([]);
+      h.send(ALT_ENTER);
+      await flush();
+      expect([...taken, ...a.sent]).toEqual([
+        where === "the room" ? "followUp: 1 @src/a.ts" : "q1: 1 @src/a.ts",
+      ]);
+    },
+  );
+
+  it.each([
+    ["no question", undefined],
+    ["the question before it", "q0"],
+  ])(
+    "is none when an editor hands it on late, sent with %s in the chat",
+    async (_what, before) => {
+      h.dispose();
+      shown = before;
+      const release = Promise.withResolvers<void>();
+      h = setup((tui, theme) => {
+        const base = new Editor(tui, theme);
+        let submit: ((text: string) => void) | undefined;
+        Object.defineProperty(base, "onSubmit", {
+          get: () => (text: string) => {
+            void release.promise.then(() => submit?.(text));
+          },
+          set: (next) => {
+            submit = next;
+          },
+        });
+        return base;
+      });
+      h.send("i", "1", ENTER);
+      shown = "q1";
+      release.resolve();
+      await flush();
+      expect(taken).toEqual([]);
+      expect(h.hub).toEqual(["submit 1"]);
+    },
+  );
+
+  it("is none when an input made up for the user sends it after another question came", async () => {
+    const release = Promise.withResolvers<void>();
+    h.editor.onExtensionShortcut = (data) => {
+      if (data !== ctrl("y")) return false;
+      void release.promise.then(() => h.editor.handleInput(ENTER));
+      return true;
+    };
+    h.send("i", "1", ctrl("y"));
+    shown = "q2";
+    release.resolve();
+    await flush();
+    expect(taken).toEqual([]);
+    expect(h.hub).toEqual(["submit 1"]);
+  });
+
+  it("goes to a room with the question that room showed, and is none once nobody asks", async () => {
+    const a = fakeRoom("a");
+    const questions: (string | undefined)[] = [];
+    let asking: string | undefined = "a1";
+    enterRoom({
+      ...a.room,
+      asking: () => asking,
+      send: (_text, _how, question) => {
+        questions.push(question);
+        return undefined;
+      },
+    });
+    h.send("i", "1", ENTER);
+    asking = undefined;
+    h.send("i", "1", ALT_ENTER);
+    await flush();
+    expect(questions).toEqual(["a1", undefined]);
+    expect(taken).toEqual([]);
+    leaveRoom();
+    takeAnswers(undefined);
+    h.send("i", "1", ENTER);
+    expect(h.hub).toEqual(["submit 1"]);
   });
 });
 

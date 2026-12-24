@@ -184,7 +184,7 @@ function renderPhase(phase: Phase): string {
   ].join("\n\n");
 }
 /**
- * `phases.md`: the installed plan, or a proposal the approval dialog shows.
+ * `phases.md`: the installed plan, or a proposal the user is shown.
  * `title` names which one it is.
  */
 export function renderPhases(
@@ -377,7 +377,7 @@ export function renderDigest(
       : []),
     ...(proposal !== undefined
       ? [
-          `Proposed plan ${proposal} not approved (declined or interrupted); /obj start goes on with it`,
+          `Proposed plan ${proposal} is not installed; /obj start shows it, or plans again when the objective changed`,
         ]
       : []),
   ].join("\n");

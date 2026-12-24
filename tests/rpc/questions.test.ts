@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QUESTION_STATUS } from "../../src/core/questions/api.ts";
 import { createObjectiveWorktree } from "../../src/workflows/orca/objective-session.ts";
 import { repository } from "../../src/workflows/orca/store.ts";
@@ -67,13 +67,13 @@ const results = async () =>
       : [];
   });
 /** Writes the records a plan needs. */
-const specify = async () => {
+const specify = async (outcome = "Deliver two independent files") => {
   await turn([
     "obj_update",
     {
       objective: key,
       write: {
-        outcome: "Deliver two independent files",
+        outcome,
         requirements: [{ text: "Deliver a.txt" }, { text: "Deliver b.txt" }],
         constraints: [{ text: "Write nothing outside a.txt and b.txt" }],
       },
@@ -153,55 +153,70 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     expect(pi.errors()).toEqual([]);
   });
 
-  it("puts a plan up with its document, starting on Later, and keeps the document", async () => {
+  it("posts a plan in the chat, waits over the session's end, and takes the client's answer while the model has the turn", async () => {
     await specify();
-    const planned = pi.prompt("/obj start");
-    const [approval] = await pi.questions(1);
-    const { question } = approval;
-    expect(question).toMatchObject({
-      kind: "approval",
-      objective: key,
-      title: "How should Orca proceed?",
-      document: { title: "Plan for Two files" },
-      choices: [
-        { label: "Approve and build" },
-        { label: "Save plan" },
-        { label: "Request changes" },
-        { label: "Later" },
-      ],
-      default: "Later",
-    });
-    const text = question?.document?.text ?? "";
-    expect(text).toContain("Create a");
-    expect(question?.message).not.toBe(text);
-    // What a client that reads only Pi's own request sees.
-    const native = pi.records.find((r) => r.id === approval.request);
-    expect(native).toMatchObject({
-      title: `How should Orca proceed?\n\n${text}`,
-      options: ["Later", "Approve and build", "Save plan", "Request changes"],
-    });
-    pi.answer(approval.request, { value: "Save plan" });
-    await planned;
-    const documents = (await pi.entries()).filter(
-      (entry) => entry.customType === "orca:document",
-    );
-    expect(documents).toHaveLength(1);
-    expect(documents[0].data).toMatchObject({
+    await pi.prompt("/obj start");
+    const documents = async () =>
+      (await pi.entries())
+        .filter((entry) => entry.customType === "orca:document")
+        .map(({ data }) => data as { question: string; details: string });
+    const [first] = await documents();
+    expect(first).toMatchObject({
       title: "Plan for Two files",
-      details: text,
       source: "objective",
+      details: expect.stringMatching(
+        /Create a[\s\S]*`1` build it, `2` just save it, or write what to change\.\n$/,
+      ),
     });
     expect(pi.records).toContainEqual(
       expect.objectContaining({ type: "entry_appended" }),
     );
-    expect(await pi.entries()).toContainEqual(
-      expect.objectContaining({
-        customType: "obj:notice",
-        data: expect.objectContaining({
-          text: expect.stringContaining("Plan 1 installed"),
-        }),
-      }),
+    // The input stays the user's: no dialog, and any message is conversation.
+    await pi.turn();
+    expect(pi.events).toEqual([]);
+
+    // The next session's chat does not show it yet: it is the same question.
+    await pi.stop();
+    pi = startChild(path.join(repo.root, "orca-two-files"));
+    await pi.turn();
+    expect(await documents()).toEqual([first]);
+
+    const over = turn(ask("Which size?", "Small", "Large"));
+    const [size] = await pi.questions(1);
+    const send = (message: string) =>
+      pi.request({ type: "prompt", message, streamingBehavior: "steer" });
+    // As it was typed: another extension would put the file under it.
+    const worktree = path.join(repo.root, "orca-two-files");
+    fs.writeFileSync(path.join(worktree, "notes.txt"), "Secret notes\n");
+    await send("2 for now, see @notes.txt");
+    const said = async () =>
+      (await pi.entries())
+        .filter((entry) => entry.customType === "obj:notice")
+        .map(({ data }) => (data as { text: string }).text);
+    await vi.waitFor(async () =>
+      expect(await said()).toEqual([
+        "Your answer to “Build plan 1?”: 2 just save it\n2 for now, see @notes.txt",
+        expect.stringContaining("Plan 1 installed"),
+      ]),
     );
+    // One answer: the next number is a message.
+    await send("1");
+    pi.answer(size.request, { value: "Small" });
+    await over;
+    const words = (await pi.entries()).flatMap((entry) => {
+      const message = entry.message as { role: string } | undefined;
+      return message?.role === "user" ? [JSON.stringify(message)] : [];
+    });
+    expect(words.join()).toContain('"text":"1"');
+    expect(words.join()).not.toContain("2 for now");
+    const journal = fs.readFileSync(
+      path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
+      "utf8",
+    );
+    expect(journal.split("plan-answered")).toHaveLength(2);
+    expect(journal).not.toContain("Secret notes");
+    expect(journal).not.toContain("build-approved");
+    expect(pi.errors()).toEqual([]);
   });
 
   it("withdraws what is open when the session is replaced, and when it ends", async () => {
@@ -230,32 +245,27 @@ describe("a question over RPC", { timeout: 60000 }, () => {
     expect(fs.existsSync(path.join(repo.root, "orca-two-files"))).toBe(true);
   });
 
-  it("ends a command whose approval went with its session without an error", async () => {
-    await specify();
+  it("ends a command whose planning went with its session without an error", async () => {
+    await specify("Plan for good");
     void pi.prompt("/obj start").catch(() => {});
-    const [approval] = await pi.questions(1);
+    await pi.until(() =>
+      pi.records.some((r) => String(r.statusText).includes("orca planning"))
+        ? true
+        : undefined,
+    );
     // A new session would end the planning, and is refused.
     await pi.request({ type: "new_session" });
     expect(pi.said().at(-1)).toContain("That would stop the planning of");
-    expect(pi.withdrawn()).toEqual([]);
     await pi.prompt("/again");
-    expect(pi.withdrawn()).toEqual([
-      {
-        type: "withdrawn",
-        id: approval.question?.id,
-        reason: "aborted",
-      },
-    ]);
     await pi.prompt("/obj help");
     expect(pi.errors()).toEqual([]);
-    // Nobody declined it, and nobody is told so.
-    expect(pi.said().join("\n")).not.toMatch(/declined|could not plan/);
+    // Nobody stopped it, and nobody is told so.
+    expect(pi.said().join("\n")).not.toMatch(/stopped|could not plan/);
     const journal = fs.readFileSync(
       path.join(repo.root, ".orca/pi/objectives", key, "journal.jsonl"),
       "utf8",
     );
-    expect(journal).toContain("proposal-reviewed");
-    expect(journal).not.toContain("proposal-feedback");
+    expect(journal).not.toContain("plan-presented");
   });
 
   it("asks nothing for a session that is ending, nor in the one that takes its place", async () => {

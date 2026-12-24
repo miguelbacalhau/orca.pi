@@ -107,7 +107,7 @@ const reviewFile = (repo: Repository, key: string, n: number) =>
 export function executorLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "executor");
 }
-/** The lock a planning pass holds over an objective, from its start to the user's answer. */
+/** The lock a planning pass holds over an objective, until its plan waits for the user. */
 export function planningLock(repo: Repository, key: string): string {
   return path.join(objectiveDir(repo, key), "planning-owner");
 }
@@ -302,7 +302,7 @@ export function loadReview(
 }
 /**
  * The newest proposal not yet installed: newer than the installed plan's.
- * A declined proposal stays pending, so the objective lists as `planning`.
+ * It stays pending until the user has it installed, so the objective lists as `planning`.
  */
 export function pendingProposal(
   repo: Repository,
@@ -316,9 +316,9 @@ export function pendingProposal(
 }
 
 /**
- * What whoever asks to start objective `key` has seen of its plan: another as
- * soon as a plan or a proposal is, or a planning pass ended, whatever the user
- * said to it. Their answer to that is the last word, not what they asked before.
+ * What a build of objective `key` that gets ready goes by: another as soon as a
+ * plan or a proposal is, or a planning pass ended, whose plan the user has not
+ * seen yet.
  */
 export function planSeen(repo: Repository, key: string): string {
   const plan = loadPlan(repo, key);
@@ -330,6 +330,19 @@ export function planSeen(repo: Repository, key: string): string {
       .length,
   ]);
 }
+
+/**
+ * Whether the user answered a plan of objective `key` since `asked`. That is
+ * their last word: what they asked for before it starts nothing any more.
+ */
+export const answeredSince = (
+  repo: Repository,
+  key: string,
+  asked: number,
+): boolean =>
+  journalEvents(repo, key).some(
+    ({ type, at }) => type === "plan-answered" && Date.parse(at) >= asked,
+  );
 
 /** Everything the objective's state, digest and documents read. */
 export interface ObjectiveRecords {
@@ -697,28 +710,35 @@ export function saveReview(
   journal(repo, key, "reviewed", { number: n, findings: findings.length });
   return review;
 }
+/** Why a proposal cannot be installed as things stand, which trying again does not change. */
+export class PlanRefused extends Error {}
 /**
- * Installs proposal `n` as `plan.json`. Refused when the installed plan has
- * moved since the proposal was validated, when a newer proposal is installed,
- * or when the proposal no longer validates against the objective and its
- * decisions as they are now. `residue` is `validatePlan`'s.
+ * Installs proposal `n`, or the very `proposal` whoever asks has read, as
+ * `plan.json`. Refused (`PlanRefused`) when the installed plan has moved since
+ * the proposal was validated, when a newer proposal is installed, or when the
+ * proposal no longer validates against the objective and its decisions as they
+ * are now. `residue` is `validatePlan`'s.
  */
 export function installPlan(
   repo: Repository,
   key: string,
   n: number,
-  options: { residue?: ReadonlySet<string>; now?: Date } = {},
+  options: {
+    proposal?: Proposal;
+    residue?: ReadonlySet<string>;
+    now?: Date;
+  } = {},
 ): InstalledPlan {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
-    const proposal = loadProposal(repo, key, n);
+    const { proposal = loadProposal(repo, key, n) } = options;
     const previous = loadPlan(repo, key);
     if (previous && previous.proposal >= n)
-      throw new Error(
+      throw new PlanRefused(
         `Proposal ${n} is older than installed proposal ${previous.proposal}`,
       );
     if (proposal.basis !== planDigest(previous))
-      throw new Error(
+      throw new PlanRefused(
         `Proposal ${n} was validated against another plan: replan from the installed one`,
       );
     const objective = loadObjective(repo, key);
@@ -730,7 +750,7 @@ export function installPlan(
       residue: options.residue,
     });
     if (!verdict.ok)
-      throw new Error(
+      throw new PlanRefused(
         `Proposal ${n} no longer validates:\n${describeRefusals(verdict.refusals)}`,
       );
     const sequence = Math.max(

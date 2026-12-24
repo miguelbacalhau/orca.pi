@@ -36,13 +36,16 @@ import {
   renderRoom,
   type Sent,
   typedSince,
+  withoutNotes,
 } from "../../core/modal/api.ts";
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
+import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { Objective } from "./objective.ts";
 import {
+  askedOf,
   besideOf,
   type HostEvent,
   type News,
@@ -51,6 +54,7 @@ import {
   type OpenObjective,
 } from "./objective-host.ts";
 import { ownedElsewhere, runningBuild } from "./objective-owner.ts";
+import { readAnswer } from "./objective-questions.ts";
 import {
   journalEvents,
   loadObjective,
@@ -124,6 +128,19 @@ const objectives = new WeakMap<Room, { repo: Repository; key: string }>();
 export const visitedObjective = () => {
   const room = currentRoom();
   return room && objectives.get(room);
+};
+
+/** The last question that `conversation` shows; the session may be ahead of it. */
+const shownQuestion = ({ items }: Conversation): string | undefined => {
+  let question: string | undefined;
+  items.findLast((item) => {
+    if (item.kind !== "own" || item.shown.type !== "entry") return false;
+    const { customType, data } = item.shown.entry;
+    if (customType === ORCA_DOCUMENT)
+      question = (data as DocumentData | undefined)?.question;
+    return question !== undefined;
+  });
+  return question;
 };
 
 /** Whether a session can be talked to. */
@@ -335,7 +352,8 @@ export class Visits {
           shouldTriggerFileCompletion: (...args) =>
             complete().shouldTriggerFileCompletion(...args),
         },
-        send: (text, how) => this.send(visit, text, how),
+        send: (text, how, question) => this.send(visit, text, how, question),
+        asking: () => shownQuestion(conversation),
         act: (id) => this.act(visit, id),
         get statuses() {
           return visits.statuses(visit);
@@ -619,6 +637,7 @@ export class Visits {
     visit: Visit,
     text: string,
     how: "prompt" | "followUp",
+    question: string | undefined,
   ): Sent | Promise<Sent> {
     const { name, args } = readCommand(text);
     const { slug } = visit.objective;
@@ -671,9 +690,20 @@ export class Visits {
     if (text.startsWith("!")) return this.runShell(visit, session, text);
     if (name !== undefined)
       return this.command(visit, session, text, name, args);
-    return session
-      .fromUser(text, how === "followUp" ? "followUp" : "steer")
-      .then(() => undefined);
+    const send = () =>
+      session.fromUser(text, how === "followUp" ? "followUp" : "steer");
+    // The question the user had before them, if the session still asks it.
+    const typed = withoutNotes(text);
+    const asked = askedOf(session).find(
+      ({ id, options }) => id === question && readAnswer(typed, options),
+    );
+    return (
+      asked === undefined
+        ? send()
+        : session
+            .answerAsked(asked.id, typed)
+            .then((taken) => (taken ? undefined : send()))
+    ).then(() => undefined);
   }
 
   /** Runs `!command`, or `!!command`, which the model is not told of. */

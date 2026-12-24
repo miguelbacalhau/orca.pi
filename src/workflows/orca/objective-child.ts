@@ -3,6 +3,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "../../core/notice/api.ts";
+import type { ChatQuestion } from "./objective-questions.ts";
 
 /**
  * What a hub and the objective sessions it hosts say to each other beside
@@ -87,29 +88,31 @@ export function announce(ctx: ExtensionContext, said: Announcement): void {
 }
 
 /**
- * The status key under which a session says what it runs beside its
- * conversation. One of its own: a hub keeps its host over an update of Orca, and
- * one that does not know this takes it for any other status.
+ * A list a session keeps its hub up to date with, whole each time. Its status
+ * key is one of its own: a hub keeps its host over an update of Orca, and one
+ * that does not know this takes it for any other status.
  */
-const BESIDE_STATUS = "orca.pi/beside";
-
-/** Tells the hub all that this session runs beside its conversation now. */
-export function announceBeside(ctx: ExtensionContext, work: Beside[]): void {
-  ctx.ui.setStatus(BESIDE_STATUS, JSON.stringify(work));
-  ctx.ui.setStatus(BESIDE_STATUS, undefined);
-}
-
-/** What `announceBeside` said in a record of the session's output, if it is one. */
-export function readBeside(
-  record: Record<string, unknown>,
-): Beside[] | undefined {
-  return record.type === "extension_ui_request" &&
+const kept = <T>(status: string) => ({
+  announce(ctx: ExtensionContext, all: T[]): void {
+    ctx.ui.setStatus(status, JSON.stringify(all));
+    ctx.ui.setStatus(status, undefined);
+  },
+  /** What was announced in a record of the session's output, if it is one. */
+  read: (record: Record<string, unknown>): T[] | undefined =>
+    record.type === "extension_ui_request" &&
     record.method === "setStatus" &&
-    record.statusKey === BESIDE_STATUS &&
+    record.statusKey === status &&
     typeof record.statusText === "string"
-    ? JSON.parse(record.statusText)
-    : undefined;
-}
+      ? JSON.parse(record.statusText)
+      : undefined,
+});
+
+/** All that a session runs beside its conversation now. */
+export const { announce: announceBeside, read: readBeside } =
+  kept<Beside>("orca.pi/beside");
+/** The questions in its chat that wait for the user's answer now. */
+export const { announce: announceAsked, read: readAsked } =
+  kept<ChatQuestion>("orca.pi/asked");
 
 /** The announcement in a record of the session's output, if it is one. */
 export function readAnnouncement(
@@ -145,15 +148,21 @@ export const isHubPrompt = (text: string): boolean =>
 /**
  * What a hub asks of the session itself, and not of its model: things of their
  * own kind, so that no words of a message are ever taken for one. The hub asks
- * for a start only while the user is behind its run.
+ * for a start only while the user is behind its run, and hands on an answer only
+ * as they send it from the objective's room.
  */
 export type HubRequest =
   /**
-   * Go on with the objective as `/obj start` does, if its plan is still what
-   * the hub saw (`planSeen`). It answers once it builds, or once the user
-   * decided on the plan it made, having said that it plans.
+   * Go on with the objective as `/obj start` does, unless the user answered a
+   * plan of it since they `asked` the hub. It answers once it builds, or once the plan it
+   * made waits for the user, having said that it plans.
    */
-  | { start: { seen: string; until?: string } }
+  | { start: { asked: number; until?: string } }
+  /**
+   * What the user wrote with `question` before them. It answers whether that was
+   * taken: no when the question waits no more, and then it is a message like any.
+   */
+  | { answer: { question: string; words: string } }
   /** Stop the build whose lock has this token after its current phase. */
   | { stop: string };
 

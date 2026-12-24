@@ -27,10 +27,12 @@ import {
   hubPrompt,
   isHubPrompt,
   readAnnouncement,
+  readAsked,
   readBeside,
 } from "./objective-child.ts";
 import { ORCA_ENTRY, sessionArgs } from "./objective-launch.ts";
 import { holdLaunch, ownedElsewhere, sessionLock } from "./objective-owner.ts";
+import type { ChatQuestion } from "./objective-questions.ts";
 import { loadObjective, objectiveDir } from "./objective-store.ts";
 import type { Repository } from "./store.ts";
 
@@ -189,6 +191,10 @@ export function lastLine({
 export const besideOf = (session: {
   beside?: readonly Beside[];
 }): readonly Beside[] => session.beside ?? [];
+/** What `session` asks in its chat, of which an older one says nothing either. */
+export const askedOf = (session: {
+  asked?: readonly ChatQuestion[];
+}): readonly ChatQuestion[] => session.asked ?? [];
 
 /** One launch of an objective's session. */
 export class ObjectiveSession {
@@ -209,6 +215,8 @@ export class ObjectiveSession {
   private readonly doing: Work[] = [];
   /** What it runs beside its conversation, as it last said. */
   beside: readonly Beside[] = [];
+  /** The questions in its chat that wait for an answer, as it last said. */
+  asked: readonly ChatQuestion[] = [];
   /**
    * The reply its last turn ended with, since this launch. A new turn takes
    * one that was read with it: what comes of that turn is what counts then.
@@ -436,6 +444,12 @@ export class ObjectiveSession {
             this.tell({ session: this, type: "activity" });
             return;
           }
+          const asked = readAsked(record);
+          if (asked) {
+            this.asked = asked;
+            this.tell({ session: this, type: "questions" });
+            return;
+          }
           const said = readAnnouncement(record);
           if (said?.state === "undelivered") this.undelivered.add(said.id);
           else if (said?.state === "answered") this.answered.set(said.id, said);
@@ -543,8 +557,9 @@ export class ObjectiveSession {
       probeOwnership(sessionLock(repo, key)).owner?.token === said.token
     ) {
       this.releaseLaunch();
-      // Said by each instance as it starts, which runs nothing yet.
+      // Said by each instance as it starts, which runs and asks nothing yet.
       this.beside = [];
+      this.asked = [];
       this.enter({ name: "owned" });
       // Pi reads no request before every extension's start is over.
       this.child?.request({ type: "get_state" }).then(
@@ -669,22 +684,22 @@ export class ObjectiveSession {
 
   /**
    * Has the session go on with its objective, which decides itself whether to
-   * plan or to build, with every check of its own: nothing when the plan is no
-   * longer the one `seen` (`planSeen`). Resolves with the build once it runs,
+   * plan or to build, with every check of its own: nothing when the user
+   * answered a plan of it since they `asked`. Resolves with the build once it runs,
    * which its worktree's setup may delay. It says at once when it plans
-   * instead, and resolves with nothing once the user decided. Rejects with
+   * instead, and resolves with nothing once that plan waits for the user. Rejects with
    * what went wrong. Only for a run of the hub the user is behind, which the
    * caller has checked: nothing here can.
    */
   async start(
-    seen: string,
+    asked: number,
     until: string | undefined,
     planning: (because?: string) => void,
   ): Promise<{ phases: string[]; build: string } | undefined> {
     const over = Promise.withResolvers<void>();
     try {
       return (await this.ask(
-        { start: { seen, ...(until === undefined ? {} : { until }) } },
+        { start: { asked, ...(until === undefined ? {} : { until }) } },
         (because) => {
           void this.working("planning", over.promise);
           planning(because);
@@ -701,6 +716,14 @@ export class ObjectiveSession {
    */
   async stopBuild(token: string): Promise<{ after?: string }> {
     return (await this.ask({ stop: token })) as { after?: string };
+  }
+
+  /**
+   * What the user typed with `question` of its chat before them. Resolves with
+   * whether it was taken as the answer. Never for anything a model wrote.
+   */
+  async answerAsked(question: string, words: string): Promise<boolean> {
+    return (await this.ask({ answer: { question, words } })) === true;
   }
 
   /** Has the user, and the hub's model, told that something was asked in vain. */

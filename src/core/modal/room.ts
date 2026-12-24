@@ -37,9 +37,16 @@ export interface Room {
    * Takes what the user typed: a prompt, a `/` line, or a `!` line. A refused
    * one goes back into the input, or is dropped when it was not typed there.
    * What only the hub can do the room calls by itself, with what it parsed: no
-   * line typed here is ever Pi's to read.
+   * line typed here is ever Pi's to read. `question` is what `asking` said as
+   * the user sent it.
    */
-  send(text: string, how: "prompt" | "followUp"): Sent | Promise<Sent>;
+  send(
+    text: string,
+    how: "prompt" | "followUp",
+    question?: string,
+  ): Sent | Promise<Sent>;
+  /** The question its chat shows the user now, by its id, whether or not it still waits. */
+  asking?(): string | undefined;
   /**
    * Does what the key of Pi's action `id` does here; undefined when it does
    * nothing here, which the user is told. A text it resolves with is put in
@@ -143,14 +150,18 @@ export interface Target {
   ): Promise<boolean>;
 }
 
-/** `to` as a target, the hub without one; `submit` is how that takes a line. */
+/**
+ * `to` as a target, the hub without one; `submit` is how that takes a line.
+ * `question` was before the user when they sent it.
+ */
 export function targetOf(
   to: Room | undefined,
   submit: (text: string) => void,
+  question?: string,
 ): Target {
   return {
     deliver(text, how = "prompt", toHub = submit) {
-      if (to) return hand(to, text, how);
+      if (to) return hand(to, text, how, question);
       toHub(text);
       return Promise.resolve(true);
     },
@@ -161,9 +172,10 @@ async function hand(
   to: Room,
   text: string,
   how: "prompt" | "followUp",
+  question: string | undefined,
 ): Promise<boolean> {
   try {
-    const sent = await to.send(text, how);
+    const sent = await to.send(text, how, question);
     if (sent === undefined) return true;
     to.say("warning", sent.refused, false);
   } catch (error) {

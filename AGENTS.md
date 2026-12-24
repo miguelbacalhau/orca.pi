@@ -73,8 +73,8 @@ A core module is one of two kinds:
 
 - A **registering module** registers something with Pi and has `core/<name>/index.ts`
   default-exporting a wiring function `(pi: ExtensionAPI) => void`, which the root entry imports
-  and calls. These are the modal substrate (`modal`) and seven leaf registrars that hold no read
-  model (`footer`, `header`, `mentions`, `rules`, `skills`, `shell`,
+  and calls. These are the modal substrate (`modal`) and eight leaf registrars that hold no read
+  model (`footer`, `header`, `answers`, `mentions`, `rules`, `skills`, `shell`,
   `claude-provider`).
 - A **pure library module** (`picker`, `menu`, `layout`, `command`, `questions`, `rpc`, `state`,
   `workflow`, `execution`, `provision`, `subagents`, `conversation`, `notice`, `theme`,
@@ -171,6 +171,28 @@ the loaded objective and are named `obj_*`. Where things live:
 - What an objective does is said by `standingOf` (`status.ts`) alone, from facts that
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
+- A question an objective puts to the user is an entry in its chat that ends with numbered options,
+  and waits while the input stays theirs (`objective-questions.ts`; the plan's is the first). Their
+  message answers it when it starts with an option's number, and the model has no part in that: no
+  tool takes, relays or records an answer. A message is an answer only when it was sent while that
+  very question was in the chat before the user; in doubt it is an ordinary one. So the question's id
+  is taken at the key press (`Origin.question` in the editor: `core/answers` for the hub's chat,
+  `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
+  it to be the one that still waits. `core/answers` takes a client's prompt over RPC as it arrives,
+  before any other extension rewrites it; a hosted session takes only what its hub hands on
+  (`HubRequest`). Never look for an answer in what Pi delivers later, nor in what the hub says.
+  Whoever asks keeps the question in a record under an id that stays, asks again from that
+  (`askPlan`: as the objective is loaded or its lease taken, and when `/tree` or a compaction took it
+  out of the chat), and journals the answer before its effect and then what came of it: an answer
+  without that still waits, and never goes on by itself. What is shown and what is installed is
+  checked to be the very proposal that was presented (`shownProposal`). While an answer is taken it
+  holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
+  stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
+  what waits to its hub (`announceAsked`).
+- An answer to a plan is the user's last word: a start they asked for before the last recorded one
+  is refused (`answeredSince`). When they asked is the time of their message, not of its turn
+  (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
+  the hub hands it on with its start.
 - Two things of a hosted session need the user (`needsOf`): what it asked and waits with, whatever
   runs meanwhile (`asked` in `objective-view.ts`, the one place for a new kind of such a question),
   and a finished reply they have not read, once nothing else of the objective runs. The host hears a
@@ -289,13 +311,18 @@ the loaded objective and are named `obj_*`. Where things live:
   run on the frozen rows, never on the settings as they are since.
 - Settings are written through `core/menu` only, which holds the file's lock from the read to the
   write (`changeSettings`): decide on what is stored inside it.
-- Planning can install a plan alone or launch one approved build. Bind approval to the plan,
-  tip, checks, requirements and decisions. Loading or reporting never grants execution.
-- Whoever starts goes by the plan as they saw it (`planSeen`, taken before any wait): `goOn` and
-  `LoopExecutor.start` do nothing once a plan or proposal is another or a planning pass ended.
+- A planning pass ends, and lets go of its lock, once its plan is posted: `plan-presented` in the
+  journal binds that to the proposal's digest and to the tip, checks, requirements, decisions and
+  installed plan it was made for, and `waitingPlan` reads what waits from there alone. The answer
+  (`installAnswered`) checks all of it again under the records lock, then installs the plan alone or
+  also grants one build. One that waits and still holds is shown again without a pass. A review is
+  reused only for the very proposal it read, and never after feedback. Loading or reporting never grants
+  execution.
+- `LoopExecutor.start` begins nothing once a plan or proposal is another, or a planning pass ended,
+  while it got ready (`planSeen`, taken before any wait).
 - A planning pass runs beside the conversation (`PlanningRunner`), bound to no turn and no
-  tool call. So whatever it was made for may change under it: `planObjective` compares before it
-  asks the user, and again as it installs. Whoever starts a build looks at its `active` first.
+  tool call. So whatever it was made for may change under it: `planObjective` compares before its
+  plan is posted. Whoever starts a build looks at its `active` first.
 - An investigation (`InvestigationRunner`) and a spike run beside the conversation too, and tell it
   what they found, as the planning does: a result that begins a turn goes through `HeldResults`, never
   Pi's queue, which the user may clear. The one research pass of a new objective does not: nothing comes before it.
@@ -304,11 +331,11 @@ the loaded objective and are named `obj_*`. Where things live:
   say when to stop a build is refused, and the model asks in the chat.
 - `/obj start` and the hub's start are `goOn`: it plans when `planFirst` says so or the build throws
   `NeedsPlan` (throw that wherever only a new plan goes on), and never with `--until`. The model has
-  two tools for it, by who may use them: `obj_plan`, whose plan the user approves, and `obj_start`,
+  two tools for it, by who may use them: `obj_plan`, whose plan the user answers, and `obj_start`,
   which builds the installed plan only while the user is behind the run (`userBehind`), and asks for
   no confirmation.
 - Of our commands, only `/obj start <instructions>` and `/obj new` without an idea send the model a
-  turn as the user's (`fromUser`). `/obj start` and **Approve and build** start the loop themselves.
+  turn as the user's (`fromUser`). `/obj start` and the answer that builds start the loop themselves.
   Whatever else triggers a turn (a new objective's first, a spike's end, a check decision) may
   start no build.
 - `decisions.ts` binds a check question to its session, objective, step and candidate. The
@@ -340,9 +367,10 @@ the loaded objective and are named `obj_*`. Where things live:
   every screen, in `core/modal/scroll.ts`.
 - A mode's `note` (`modes/discuss`) goes under what is sent from it. The input never holds one: put a
   sent message back only through `giveBack` or `setText`, which take it off.
-- Every question of ours goes through `pick`, `confirm` or `input` of `core/modal`, never `ctx.ui`
-  directly (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the
-  one place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question
+- Every question of ours that takes the input goes through `pick`, `confirm` or `input` of
+  `core/modal` (one that waits in an objective's chat does not take it), never `ctx.ui` directly
+  (a mode, which only the terminal has, may), with its `kind` and `objective`. They are the one
+  place where the terminal and a client over RPC (`ctx.mode` is `rpc`) part: there the question
   goes out as Pi's own request, with a `core/questions` record right before it, and waits in the
   pick queue, so `pickPending` counts it. Nothing may be written between the two, and whatever ends
   a question but an answer tells the client it is withdrawn. The default is the same in both. A

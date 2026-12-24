@@ -1,11 +1,10 @@
 import type { ObjectiveOwner } from "./objective-owner.ts";
-import { NotBuilt } from "./objective-planning.ts";
 import type { Repository } from "./store.ts";
 
-/** A planning pass this session runs, until its plan is decided on and the build it starts runs. */
+/** A planning pass this session runs, until its plan waits for the user. */
 export interface PlanningPass {
   key: string;
-  /** Ends it, for the user: nothing it has not installed yet is installed. */
+  /** Ends it, for the user, who is shown no plan of it. */
   stop(): void;
 }
 
@@ -47,8 +46,7 @@ export class PlanningRunner {
       try {
         return await work(over.signal);
       } catch (error) {
-        if (stopped && !(error instanceof NotBuilt))
-          return { status: "stopped" as const };
+        if (stopped) return { status: "stopped" as const };
         throw error;
       } finally {
         this.active.delete(key);

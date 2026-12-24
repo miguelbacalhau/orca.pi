@@ -12,6 +12,12 @@ import type {
 } from "../../../src/workflows/orca/objective.ts";
 import { citedDigests } from "../../../src/workflows/orca/objective.ts";
 import {
+  installAnswered,
+  type PlanningGate,
+  planObjective,
+  waitingPlan,
+} from "../../../src/workflows/orca/objective-planning.ts";
+import {
   createObjective,
   installPlan,
   saveDecision,
@@ -112,6 +118,31 @@ export function draft(phases: Phase[] = [phase(1), phase(2)]): PlanDraft {
       { id: "final", command: "ls", args: ["a.txt", "b.txt"], timeout: 10000 },
     ],
   };
+}
+/** Plans objective `key` through `gate`, and answers the plan with `words`. */
+export async function planAnswered(
+  gate: PlanningGate,
+  key: string,
+  words = "2",
+) {
+  const outcome = await planObjective(gate, key);
+  if (outcome.status !== "presented")
+    throw new Error(`Not presented: ${outcome.status}`);
+  return {
+    ...outcome,
+    ...(await answerPlan(gate, key, words)),
+  };
+}
+/** Answers the plan that waits with `words`, which start with an option's number. */
+export function answerPlan(
+  { exec, repo }: Pick<PlanningGate, "exec" | "repo">,
+  key: string,
+  words = "2",
+) {
+  const waits = waitingPlan(repo, key);
+  if (!waits) throw new Error("No plan waits");
+  const answer = { option: Number.parseInt(words, 10), words };
+  return installAnswered(exec, repo, key, waits.question, answer);
 }
 export function installed(
   phases: Phase[] = [phase(1), phase(2)],

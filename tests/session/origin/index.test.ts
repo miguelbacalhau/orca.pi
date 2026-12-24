@@ -5,7 +5,11 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fromUser, userBehind } from "../../../src/session/origin/api.ts";
+import {
+  fromUser,
+  userAsked,
+  userBehind,
+} from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { type PiOptions, type PiSession, startPi } from "../fixture.ts";
 
@@ -215,6 +219,30 @@ describe("whether the user is behind the run", () => {
     );
     await pi.say("build it");
     expect(seen).toEqual([true]);
+  });
+
+  it("tells when they asked, however long that waited for its turn", async () => {
+    await start();
+    const asked: number[] = [];
+    let queued = 0;
+    during = async () => {
+      asked.push(userAsked());
+      if (asked.length > 1) return;
+      pi.api.sendMessage(fromUser(theirs(), 1000), {
+        triggerTurn: true,
+        deliverAs: "followUp",
+      });
+      await pi.session.followUp("and again");
+      queued = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    pi.script(probe(), done(), probe(), done(), probe(), done());
+    const before = Date.now();
+    await pi.say("build it");
+    expect(asked[0]).toBeGreaterThanOrEqual(before);
+    expect(asked[1]).toBe(1000);
+    expect(asked[2]).toBeLessThanOrEqual(queued);
+    expect(userAsked()).toBe(0);
   });
 
   it("judges the run after an abort by what starts it", async () => {

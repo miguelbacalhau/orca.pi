@@ -42,7 +42,6 @@ import {
   recordPhase,
   verdict,
 } from "../../../src/workflows/orca/objective.ts";
-import { planObjective } from "../../../src/workflows/orca/objective-planning.ts";
 import {
   createObjectiveWorktree,
   objectiveDigest,
@@ -100,6 +99,7 @@ import {
   installed,
   objective,
   phase,
+  planAnswered,
   SHA,
 } from "./objective-fixture.ts";
 
@@ -892,7 +892,7 @@ describe("LoopExecutor", () => {
     },
   );
 
-  it("lets a stop win over the need for a plan, and an approved plan's build over one asked for before", async () => {
+  it("lets a stop win over the need for a plan, and an approved plan's build count as asked for since the answer", async () => {
     const s = await setup(scripted().agent);
     /** What was asked for, each time that changed. */
     const told: number[] = [];
@@ -913,7 +913,15 @@ describe("LoopExecutor", () => {
       .mockImplementation(() => new Promise((_, reject) => ends.push(reject)));
     const first = executor.start(s.ctx, s.repo, s.key);
     first.catch(() => {});
-    const second = executor.start(s.ctx, s.repo, s.key, { approval: "a" });
+    // An approval takes nobody's place by itself.
+    await expect(
+      executor.start(s.ctx, s.repo, s.key, { approval: "a" }),
+    ).rejects.toThrow("already starting");
+    executor.cancel(s.key);
+    const second = executor.start(s.ctx, s.repo, s.key, {
+      approval: "a",
+      asked: executor.ask(s.key),
+    });
     second.catch(() => {});
     const [old, approved] = begin.mock.calls.map((args) => args[4]);
     expect([old, approved].map((one) => one.signal.aborted)).toEqual([
@@ -926,7 +934,7 @@ describe("LoopExecutor", () => {
     expect(executor.starting.get(s.key)).toBe(approved);
     ends[1](new NeedsPlan("P1 is gone"));
     await expect(second).rejects.toBeInstanceOf(NeedsPlan);
-    expect(told).toEqual([1, 0, 1, 0]);
+    expect(told).toEqual([1, 0, 1, 1, 0]);
   });
 
   it("begins no build while the objective is planned", async () => {
@@ -944,18 +952,17 @@ describe("LoopExecutor", () => {
   it("binds one build approval to the plan, gate assignments and tip", async () => {
     const { agent, trace } = scripted();
     const s = await setup(agent, { plan: false });
-    const approve = vi.fn(async () => "build" as const);
-    const outcome = await planObjective(
+    const outcome = await planAnswered(
       {
         ctx: s.ctx,
         exec,
         repo: s.repo,
         scopes: new Set(),
-        approve,
         agent: async (r) =>
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
+      "1",
     );
     if (outcome.status !== "installed" || !outcome.approval)
       throw new Error("Missing approval");
@@ -973,7 +980,6 @@ describe("LoopExecutor", () => {
     // Nor is one taken to go on once this one is over.
     expect(() => s.executor.ask(s.key)).toThrow(/already running/);
     expect((await active.done).done).toEqual(["P1", "P2"]);
-    expect(approve).toHaveBeenCalledOnce();
     expect(trace).toEqual([
       "implement",
       "code-review",
@@ -3449,17 +3455,17 @@ describe("LoopExecutor", () => {
       ),
     );
     const s = await setup(agent, { plan: false });
-    const planned = await planObjective(
+    const planned = await planAnswered(
       {
         ctx: s.ctx,
         exec,
         repo: s.repo,
         scopes: new Set(),
-        approve: async () => "build" as const,
         agent: async (r) =>
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
+      "1",
     );
     if (planned.status !== "installed" || !planned.approval)
       throw new Error("Missing approval");
@@ -5266,17 +5272,17 @@ describe("the rows an attempt freezes", () => {
   it("builds nothing on an approval whose objective changed before its first phase froze", async () => {
     const { agent, calls } = scripted();
     const s = await setup(agent, { plan: false });
-    const outcome = await planObjective(
+    const outcome = await planAnswered(
       {
         ctx: s.ctx,
         exec,
         repo: s.repo,
         scopes: new Set(),
-        approve: async () => "build" as const,
         agent: async (r) =>
           (r.stage === "planner" ? draft() : { findings: [] }) as never,
       },
       s.key,
+      "1",
     );
     if (outcome.status !== "installed" || !outcome.approval)
       throw new Error("Missing approval");

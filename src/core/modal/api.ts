@@ -23,18 +23,20 @@
  * which names that mode in the note's place.
  * `pick` asks the user to choose in the input itself, in the built-in pick
  * mode; `confirm` is its yes-or-no form and `input` asks for a line of text.
- * Every question of ours goes through these three, which is where asking in
- * the terminal and asking a client over RPC part.
+ * Every question of ours that takes the input goes through these three, which
+ * is where asking in the terminal and asking a client over RPC part.
  *
  * A `Room` is another conversation the input talks to in place of Pi's own,
  * the hub's: `enterRoom` draws it over Pi's chat and sends it what is typed,
  * `leaveRoom` goes back. `guardQuit` has quitting asked about first.
+ * Every message goes with the question that was in its chat when it was sent
+ * (`core/answers`, `Room.asking`).
  */
 export type { SlashAlias } from "./alias.ts";
 export { dispatch, registerSlashAlias } from "./alias.ts";
 export { createInsertMode } from "./editor.ts";
 export { hubWaits } from "./held.ts";
-export { markMessages } from "./note.ts";
+export { markMessages, withoutNotes } from "./note.ts";
 export {
   confirm,
   endQuestions,

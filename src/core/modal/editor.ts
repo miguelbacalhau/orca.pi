@@ -21,6 +21,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { askedNow, takenAsAnswer } from "../answers/api.ts";
 import { errorMessage } from "../notice/api.ts";
 import { type Ink, ONE_DARK, paint, themeColor } from "../theme/api.ts";
 import { withNote, withoutNotes } from "./note.ts";
@@ -368,7 +369,18 @@ interface Origin {
   room?: Room;
   /** What the mode the key was pressed in puts under what it sends. */
   note?: string;
+  /** The question its chat showed then: what is sent answers no other. */
+  question?: string;
 }
+
+/**
+ * Whether a key that sends only took the completion open in `draft`. Pi asks
+ * that of its own editor alone, of which it is a protected method.
+ */
+const completes = (draft: object): boolean =>
+  (
+    draft as { confirmAutocomplete?(): "none" | "applied" | "submit" }
+  ).confirmAutocomplete?.() === "applied";
 
 /** How long a room's paste holds off a reload; Pi does not say that it ended. */
 const PASTE_MS = 5000;
@@ -479,6 +491,8 @@ class ModalEditor extends CustomEditor {
   private readonly arriving = new Map<Origin, number>();
   /** Whether what comes next is from the terminal; undefined if none can tell. */
   private fromTerminal: boolean | undefined;
+  /** While a key is handled that is not from there. */
+  private madeUp = false;
   private readonly unhear: (() => void) | undefined;
   private lastClear = 0;
   private retired = false;
@@ -533,6 +547,29 @@ class ModalEditor extends CustomEditor {
     super(tui, theme, keybindings);
     this.kb = keybindings;
     this.ctx = ctx;
+    // Pi sends a follow-up itself, past `onSubmit`. It puts its handlers in this
+    // map, which runs them once the key is one to send, in every mode.
+    const { actionHandlers } = this;
+    const set = actionHandlers.set.bind(actionHandlers);
+    actionHandlers.set = (action, handler) =>
+      set(
+        action,
+        action !== "app.message.followUp"
+          ? handler
+          : () => {
+              if (base && completes(base)) return;
+              if (this.answers(this.hub.getExpandedText().trim())) {
+                this.hub.setText("");
+                return;
+              }
+              this.queueing = true;
+              try {
+                handler();
+              } finally {
+                this.queueing = false;
+              }
+            },
+      );
     this.ui = ctx.ui;
     this.editorTheme = theme;
     this.base = base;
@@ -722,9 +759,15 @@ class ModalEditor extends CustomEditor {
     // A key typed under a question is for the mode it came over (`typeOn`).
     const mode = this.modeName === PICK ? this.pickReturn : this.modeName;
     const note = mode === undefined ? undefined : modeByName(mode)?.note;
+    // A key made up for what one of the user's led to was sent with that one.
+    const question = this.madeUp
+      ? this.started.question
+      : room
+        ? room.asking?.()
+        : askedNow();
     return room
-      ? { room, draft: this.draftOf(room), note }
-      : { draft: this.hub, note };
+      ? { room, draft: this.draftOf(room), note, question }
+      : { draft: this.hub, note, question };
   }
   /** Where what happens now was started. */
   private get started(): Origin {
@@ -813,7 +856,7 @@ class ModalEditor extends CustomEditor {
     this.submitText(text, "prompt");
 
   private submitText(text: string, how: "prompt" | "followUp"): void {
-    const { room, draft, note } = this.started;
+    const { room, draft, note, question } = this.started;
     if (isCommandLine(text)) {
       draft.setText(text);
       this.ctx.ui.notify(
@@ -831,10 +874,14 @@ class ModalEditor extends CustomEditor {
       if (text.trim() === "") return;
       this.draftOf(room).addToHistory(text);
       remember(room.input, text);
-    }
-    void targetOf(room, (line) => {
-      if (!this.isOver(text)) this.submitHandler?.(line);
-    })
+    } else if (this.answers(text)) return;
+    void targetOf(
+      room,
+      (line) => {
+        if (!this.isOver(text)) this.submitHandler?.(line);
+      },
+      question,
+    )
       .deliver(noted(text, note), how)
       .then((taken) => {
         if (!taken && room) giveBack(room, text);
@@ -891,6 +938,14 @@ class ModalEditor extends CustomEditor {
       report(error);
       restore();
     });
+  }
+
+  /** Whether `text`, sent in the hub, answered what its chat showed then. */
+  private answers(text: string): boolean {
+    if (this.retired || !takenAsAnswer(text, this.started.question))
+      return false;
+    this.addToHistory(text);
+    return true;
   }
 
   /** Whether the hub's session that `text` was typed in is over, and says so. */
@@ -1017,20 +1072,15 @@ class ModalEditor extends CustomEditor {
   /** Hand `data` to the stock editor path: the wrapped base, else `super`. */
   private passthroughInput(data: string): void {
     if (this.handleQuit(data)) return;
-    this.queueing = this.kb.matches(data, "app.message.followUp");
-    try {
-      this.press(() => {
-        const room = currentRoom();
-        // Without a base the hub's draft is CustomEditor's, which runs the
-        // app-action layer itself.
-        const done = room
-          ? this.handleRoomAction(room, data)
-          : this.base !== undefined && this.handleAppAction(data);
-        if (!done) this.draft.handleInput(data);
-      });
-    } finally {
-      this.queueing = false;
-    }
+    this.press(() => {
+      const room = currentRoom();
+      // Without a base the hub's draft is CustomEditor's, which runs the
+      // app-action layer itself.
+      const done = room
+        ? this.handleRoomAction(room, data)
+        : this.base !== undefined && this.handleAppAction(data);
+      if (!done) this.draft.handleInput(data);
+    });
   }
 
   /**
@@ -1089,6 +1139,7 @@ class ModalEditor extends CustomEditor {
       if (action === "app.suspend" || action === "app.editor.external")
         handler();
       else if (action === "app.message.followUp") {
+        if (completes(draft)) return true;
         const text = draft.getExpandedText().trim();
         draft.setText("");
         if (text) this.submitText(text, "followUp");
@@ -1185,6 +1236,15 @@ class ModalEditor extends CustomEditor {
 
   handleInput(data: string): void {
     const madeUp = this.fromTerminal === false;
+    this.madeUp = madeUp;
+    try {
+      this.takeKey(data, madeUp);
+    } finally {
+      this.madeUp = false;
+    }
+  }
+
+  private takeKey(data: string, madeUp: boolean): void {
     if (this.fromTerminal) this.fromTerminal = false;
     const room = currentRoom();
     const { started } = this;

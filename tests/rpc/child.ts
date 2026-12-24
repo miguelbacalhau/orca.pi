@@ -6,7 +6,9 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import wireAnswers from "../../src/core/answers/index.ts";
 import { currentExecutionScope } from "../../src/core/execution/api.ts";
+import wireMentions from "../../src/core/mentions/index.ts";
 import { input, pick, runCommand } from "../../src/core/modal/api.ts";
 import wireModal from "../../src/core/modal/index.ts";
 import wireAgents from "../../src/session/agents/index.ts";
@@ -27,16 +29,33 @@ const entry = fileURLToPath(import.meta.url);
  * that is a JSON list of `[tool, arguments]` pairs makes the model call
  * those tools in one turn; it answers anything else, and every result, with
  * `ok`; a pair named `fail` has that very reply fail. An implementer never answers: its build goes on until it is stopped.
+ * Nor does a planner whose objective says "Plan for good".
  * Not a test file.
  */
 export default function child(pi: ExtensionAPI): void {
   /** Once Orca has shut down: when `/late` goes on. */
   let close = () => {};
   let late = false;
+  /** Works until it is stopped. */
+  const stuck = () =>
+    new Promise<never>((_resolve, reject) => {
+      const signal = currentExecutionScope()?.signal;
+      // Stopped before it got here, it hears of no abort any more.
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
   const closing = new Promise<void>((resolve) => {
     close = resolve;
   });
-  const agent = (async (request: { stage: string }) => {
+  const agent = (async (request: { stage: string; prompt: string }) => {
+    if (
+      request.stage === "planner" &&
+      request.prompt.includes("Plan for good")
+    ) {
+      // Its snapshot is made: a stop finds no git at work.
+      pi.appendEntry("stuck");
+      return stuck();
+    }
     return request.stage === "planner"
       ? draft()
       : request.stage === "plan-review"
@@ -51,15 +70,11 @@ export default function child(pi: ExtensionAPI): void {
   agent.open = () => ({
     id: "stuck",
     ended: false,
-    send: () =>
-      new Promise((_resolve, reject) => {
-        const signal = currentExecutionScope()?.signal;
-        // Stopped before it got here, it hears of no abort any more.
-        if (signal?.aborted) reject(signal.reason);
-        signal?.addEventListener("abort", () => reject(signal.reason));
-      }),
+    send: () => stuck(),
     close: async () => {},
   });
+  wireAnswers(pi);
+  wireMentions(pi);
   wireWorktrees(pi);
   wireAgents(pi);
   wireOrigin(pi);

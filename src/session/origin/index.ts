@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { isFromUser, origin } from "./store.ts";
+import { askedAt, origin } from "./store.ts";
 
 /**
  * Session module of the orca.pi extension: whether the user is behind the
@@ -15,16 +15,13 @@ export default function originExtension(pi: ExtensionAPI): void {
   /** The current reply's calls that did not end the run themselves. */
   const calls = new Set<string>();
   const nobody = () => {
-    origin.user = false;
+    origin.asked = undefined;
   };
 
   pi.on("session_start", nobody);
   pi.on("message_start", ({ message }) => {
-    if (
-      message.role === "user" ||
-      (message.role === "custom" && isFromUser(message.details))
-    )
-      origin.user = true;
+    origin.asked =
+      askedAt(message as Parameters<typeof askedAt>[0]) ?? origin.asked;
   });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
@@ -33,11 +30,11 @@ export default function originExtension(pi: ExtensionAPI): void {
     if (["error", "aborted", "length"].includes(message.stopReason)) return;
     for (const part of message.content)
       if (part.type === "toolCall") calls.add(part.id);
-    if (calls.size === 0) origin.user = false;
+    if (calls.size === 0) origin.asked = undefined;
   });
   pi.on("tool_execution_end", ({ toolCallId, result }) => {
     if (result?.terminate !== true || !calls.delete(toolCallId)) return;
-    if (calls.size === 0) origin.user = false;
+    if (calls.size === 0) origin.asked = undefined;
   });
   // Also after an abort, so what starts the next run decides about it.
   pi.on("agent_settled", nobody);

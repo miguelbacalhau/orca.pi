@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -86,6 +86,8 @@ describe("orca.pi extension root entry", () => {
     expect(calls).toEqual([
       ["on", "session_start"],
       ["on", "session_start"],
+      // The answers' first: mentions rewrites what is sent.
+      ["on", "input"],
       ["on", "input"],
       ["on", "before_agent_start"],
       ["registerMessageRenderer", "mentions"],
@@ -148,6 +150,8 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_start"],
       ["on", "session_before_switch"],
       ["on", "session_before_fork"],
+      ["on", "session_tree"],
+      ["on", "session_compact"],
       ["on", "session_shutdown"],
       ["on", "session_start"],
       ["on", "session_start"],

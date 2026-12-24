@@ -184,6 +184,8 @@ export function ownerLine(repo: Repository, key: string): string {
 
 /** What `/worktree remove` holds an objective as: nothing else works on it then. */
 export const REMOVAL = "/worktree remove";
+/** What the user's answer to a question in the chat holds it as, until all it leads to has begun: the same. */
+export const ANSWER = "the user's answer to its plan";
 
 /** What one extension instance needs leases for. */
 export class ObjectiveOwner {
@@ -196,6 +198,8 @@ export class ObjectiveOwner {
     /** What runs on objective `key` beyond the call that started it. */
     private readonly running: (key: string) => string[],
     private readonly label: () => SessionLabel,
+    /** Hears that the lease of objective `key` was taken, whatever for. */
+    private readonly taken: (repo: Repository, key: string) => void = () => {},
   ) {}
 
   /** What this instance does on objective `key` now, by name. */
@@ -210,7 +214,8 @@ export class ObjectiveOwner {
   claim(repo: Repository, key: string): void {
     const table = leases();
     const directory = sessionLock(repo, key);
-    if (!held(directory)) {
+    const mine = held(directory);
+    if (!mine) {
       // Lost with its directory: it only has to stop beating.
       table.held.get(directory)?.lock.release();
       table.held.delete(directory);
@@ -232,15 +237,21 @@ export class ObjectiveOwner {
       }
     }
     table.instances.add(this);
+    if (!mine) this.taken(repo, key);
   }
 
   /**
    * Claims objective `key` for the action `what` until the returned function
-   * is called. A removal of its worktree and any other work exclude each other.
+   * is called. A removal of its worktree and any other work exclude each other,
+   * and nothing begins beside the user's answer.
    */
   hold(repo: Repository, key: string, what: string): () => void {
     const work = workOn(key);
-    if (work.includes(REMOVAL) || (what === REMOVAL && work.length))
+    if (
+      work.includes(REMOVAL) ||
+      work.includes(ANSWER) ||
+      (what === REMOVAL && work.length)
+    )
       throw new ObjectiveUnavailable(
         `Objective ${key} is in use here by ${work.join(", ")}: wait for it to end, or stop it first`,
       );

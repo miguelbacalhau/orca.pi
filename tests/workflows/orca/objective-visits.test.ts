@@ -50,6 +50,7 @@ import {
   type SessionState,
 } from "../../../src/workflows/orca/objective-host.ts";
 import { sessionLock } from "../../../src/workflows/orca/objective-owner.ts";
+import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
 import {
   executorLock,
   journal,
@@ -78,6 +79,7 @@ import {
   type HostFixture,
   hostFixture,
   PI,
+  plansForGood,
 } from "./host-fixture.ts";
 
 const theme = new Proxy({} as Theme, {
@@ -141,6 +143,9 @@ function terminal() {
 class FakeSession {
   state: SessionState = { name: "launching" };
   questions: OpenQuestion[] = [];
+  asked: ChatQuestion[] = [];
+  /** Whether what it asks still waits when an answer comes. */
+  waits = true;
   readonly repo = f.repo;
   /** What reached it. */
   readonly calls: string[] = [];
@@ -175,6 +180,8 @@ class FakeSession {
   }
   fromUser = (text: string, how?: string) =>
     this.took(`${how ?? "prompt"}: ${text}`, "handled");
+  answerAsked = (question: string, words: string) =>
+    this.took(`asked ${question}: ${words}`, this.waits);
   control = (type: string, options: object = {}) =>
     type === "get_commands"
       ? Promise.resolve({
@@ -190,7 +197,12 @@ class FakeSession {
     this.questions = this.questions.filter((q) => q.request !== request);
     return true;
   };
-  entries = async () => ({ entries: [], leafId: null });
+  /** The entries of its conversation. */
+  readonly said: Record<string, unknown>[] = [];
+  entries = async (since?: string) => ({
+    entries: this.said.slice(this.said.findIndex((e) => e.id === since) + 1),
+    leafId: (this.said.at(-1)?.id as string | undefined) ?? null,
+  });
   facts = async () => ({ pending: 0, streaming: false });
 }
 
@@ -495,6 +507,69 @@ describe("an objective the user is in", () => {
 });
 
 describe("the questions of the objectives", () => {
+  it("hands on what answers the question in its chat, and sends anything else as a message", async () => {
+    const h = start();
+    await inside(h, a);
+    await inside(h, b);
+    /** It asks; whoever is in its room sees that once the conversation is read. */
+    const asks = (id: string) => {
+      const session = h.session(a);
+      session.asked = [
+        { id, title: "Build plan 1?", options: ["build it", "save it"] },
+      ];
+      session.said.push({
+        type: "custom",
+        id: `e-${id}`,
+        parentId: session.said.at(-1)?.id ?? null,
+        timestamp: new Date().toISOString(),
+        customType: "orca:document",
+        data: { title: "Plan", summary: `Plan of ${id}`, question: id },
+      });
+      h.say(a, { type: "entry_appended" });
+      h.ask(a);
+    };
+    asks("p1");
+    expect(h.waiting()).toBe("! stream-export needs you");
+    expect(
+      standingText(objectiveStanding(f.repo, a, h.session(a) as never)),
+    ).toContain("needs you: Build plan 1?");
+    // It takes nothing over: no question comes up, and the other room is its own.
+    expect(asked()).not.toContain("Build plan");
+    expect(room().send("1", "prompt")).toBeInstanceOf(Promise);
+    expect(h.session(b).calls).toEqual(["steer: 1"]);
+    h.visits.enter(f.repo, a);
+    const { calls } = h.session(a);
+    /** Sent with what the room shows then, or `question`. */
+    const to = async (
+      text: string,
+      how: "prompt" | "followUp" = "prompt",
+      question = room().asking?.(),
+    ) => {
+      calls.length = 0;
+      await room().send(text, how, question);
+      return [...calls];
+    };
+    await vi.waitFor(() => expect(room().asking?.()).toBe("p1"));
+    // While its model talks as well.
+    h.act(a, { busy: true });
+    expect(await to("1 go")).toEqual(["asked p1: 1 go"]);
+    expect(await to("2 for now", "followUp")).toEqual(["asked p1: 2 for now"]);
+    for (const text of ["3", "looks good", "1. Rename it"])
+      expect(await to(text)).toEqual([`steer: ${text}`]);
+    // Another is asked already, but the user still has this one before them.
+    asks("p2");
+    expect(await to("1 go")).toEqual(["steer: 1 go"]);
+    await vi.waitFor(() => expect(room().asking?.()).toBe("p2"));
+    // Nor does one answer it that was sent before it came.
+    expect(await to("1 go", "prompt", "p1")).toEqual(["steer: 1 go"]);
+    expect(await to("1 go")).toEqual(["asked p2: 1 go"]);
+    // It waited no more when that came: it is a message like any.
+    h.session(a).waits = false;
+    expect(await to("1 go")).toEqual(["asked p2: 1 go", "steer: 1 go"]);
+    h.session(a).asked = [];
+    expect(await to("1 go")).toEqual(["steer: 1 go"]);
+  });
+
   it("asks here with the default of the record, and answers that request only", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -1112,7 +1187,7 @@ describe("/obj in a hub", () => {
   }, 60_000);
 
   it("asks about the planning that closing or quitting would stop", async () => {
-    const key = await f.objective("Plan beside", true);
+    const key = await f.objective("Plan for good", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     const pi = await hub(ENTRY);
     try {
@@ -1120,28 +1195,25 @@ describe("/obj in a hub", () => {
       const session = objectiveHost().get(f.repo, key) as ObjectiveSession;
       await session.ready;
       leaveRoom();
-      const plans = async () => {
+      const plans = async (n: number) => {
         await session.fromUser(
           JSON.stringify([["obj_plan", { objective: key }]]),
         );
-        await vi.waitFor(() => expect(session.questions).toHaveLength(1), {
-          timeout: 20_000,
-          interval: 50,
-        });
+        await plansForGood(session, n);
         await vi.waitFor(() => expect(session.busy).toBe(false), 10_000);
       };
-      await plans();
+      await plans(1);
       const [first] = session.beside;
       expect(session.beside).toEqual([
         { id: expect.any(String), what: "the planning" },
       ]);
       expect(besides(objectiveHost())).toEqual([
-        { ...first, title: "Plan beside" },
+        { ...first, title: "Plan for good" },
       ]);
       // Another pass is another thing: a Yes to the first does not cover it.
-      session.answer(session.questions[0].request, "Later");
+      await session.fromUser("/obj stop");
       await vi.waitFor(() => expect(session.beside).toEqual([]), 10_000);
-      await plans();
+      await plans(2);
       expect(session.beside[0].id).not.toBe(first.id);
       pi.ui.confirm.mockResolvedValueOnce(false);
       await pi.say(`/obj close ${key}`);

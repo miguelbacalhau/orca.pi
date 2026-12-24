@@ -49,7 +49,13 @@ import { newsOf } from "../../../src/workflows/orca/objective-visits.ts";
 import { standingText } from "../../../src/workflows/orca/status.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
-import { ENTRY, type HostFixture, hostFixture, PI } from "./host-fixture.ts";
+import {
+  ENTRY,
+  type HostFixture,
+  hostFixture,
+  PI,
+  plansForGood,
+} from "./host-fixture.ts";
 
 /**
  * The hub's tools as its model calls them, in a real pi session that hosts
@@ -403,22 +409,23 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await session(planned).stop();
   });
 
-  it("build no plan but the one that was meant", async () => {
-    const running = objectiveHost().open({
-      repo: f.repo,
-      key: planned,
-      hub: f.bare.main,
-      entry: ENTRY,
-      pi: PI,
-    });
-    await running.ready;
-    const plans = vi.fn();
-    await expect(
-      running.start("another plan", undefined, plans),
-    ).rejects.toThrow("The plan changed meanwhile, so nothing was started");
-    expect(plans).not.toHaveBeenCalled();
+  it("build nothing once the user answered a plan while the model thought about their start", async () => {
+    pi.script(() => {
+      journal(f.repo, planned, "plan-answered", {
+        question: "q",
+        option: 2,
+        words: "2",
+      });
+      return fauxAssistantMessage([
+        fauxToolCall("hub_start", { objective: planned }),
+      ]);
+    }, fauxAssistantMessage("ok"));
+    await pi.say("start it");
+    expect(pi.results().at(-1)).toContain(
+      "The plan changed meanwhile, so nothing was started",
+    );
     expect(runningBuild(f.repo, planned)).toBeUndefined();
-    await running.stop();
+    await session(planned).stop();
   });
 
   it("add no worktree back and write nothing about one that is missing", async () => {
@@ -572,13 +579,13 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
   });
 
   it("tell of no failed start when the session that plans is stopped", async () => {
-    const key = await f.objective("Stopped as it plans", true);
+    const key = await f.objective("Plan for good", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
     expect(await data("hub_start", { objective: key })).toMatchObject({
       status: "planning, nothing is built yet",
     });
     const planning = session(key);
-    await vi.waitFor(() => expect(planning.questions).toHaveLength(1), wait);
+    await plansForGood(planning);
     expect(planning.beside.map(({ what }) => what)).toEqual(["the planning"]);
     await planning.stop();
     expect(planning.notes.news.map(({ what }) => what)).not.toContain(
@@ -586,18 +593,15 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     );
   });
 
-  it("have an objective planned that has no plan, or none that still builds, and leave the approval to the user", async () => {
+  it("have an objective planned that has no plan, or none that still builds, and leave the answer to the user", async () => {
     const key = await f.objective("Two more files", true);
-    const waits = async (proposal: string) => {
+    const waits = async (title: string) => {
       await vi.waitFor(
-        () => expect(session(key).questions).toHaveLength(1),
+        () => expect(session(key).asked.map((q) => q.title)).toEqual([title]),
         wait,
       );
-      const [asked] = session(key).questions;
-      expect(asked.question).toMatchObject({ kind: "approval" });
-      expect(asked.question?.document?.text).toContain(proposal);
       expect(f.journal(key)).not.toContain("executor-started");
-      return asked.request;
+      return session(key).asked[0].id;
     };
     const plan = path.join(objectiveDir(f.repo, key), "plan.json");
     fs.rmSync(plan);
@@ -612,19 +616,27 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
       status: "planning, nothing is built yet",
       next: expect.stringContaining("/obj open two-more-files"),
     });
-    const first = await waits("Proposed plan 2");
+    const first = await waits("Build plan 2?");
     expect((await data("hub_look", { objective: key })).session).toContain(
-      "needs you",
+      "needs you: Build plan 2?",
     );
     // A request to plan is none to build.
     const { description } =
       pi.api.getAllTools().find(({ name }) => name === "hub_start") ?? {};
     expect(description).toMatch(/only to plan.*hub_send/);
-    // Once is enough, and no message of the hub's approves it.
-    expect(await one("hub_start", { objective: key })).toContain(
-      "is being planned",
-    );
-    session(key).answer(first, "Approve and build");
+    // Neither starting it again nor a message of the hub's answers it.
+    expect(await data("hub_start", { objective: key })).toMatchObject({
+      status: "planning, nothing is built yet",
+    });
+    expect(session(key).reply).toBeUndefined();
+    await one("hub_send", { objective: key, message: "1 build it" });
+    await vi.waitFor(() => expect(session(key).reply).toBeDefined(), wait);
+    expect(await waits("Build plan 2?")).toBe(first);
+    expect(f.journal(key)).not.toContain("plan-answered");
+    expect(await session(key).answerAsked("another", "1")).toBe(false);
+    expect(await session(key).answerAsked(first, "1")).toBe(true);
+    expect(await session(key).answerAsked(first, "2")).toBe(false);
+    await vi.waitFor(() => expect(session(key).asked).toEqual([]), wait);
     await vi.waitFor(
       () => expect(f.journal(key)).toContain("executor-started"),
       wait,
@@ -660,7 +672,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
   it("leave a plan the user is asked about already to their answer", async () => {
     const key = await f.objective("Files in twos", true);
     fs.rmSync(path.join(objectiveDir(f.repo, key), "plan.json"));
-    const running = objectiveHost().open({
+    let running = objectiveHost().open({
       repo: f.repo,
       key,
       hub: f.bare.main,
@@ -669,31 +681,47 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     });
     await running.ready;
     await running.fromUser(JSON.stringify([["obj_plan", { objective: key }]]));
-    await vi.waitFor(() => expect(running.questions).toHaveLength(1), wait);
-    // The session takes prompts meanwhile, and no other start.
+    await vi.waitFor(() => expect(running.asked).toHaveLength(1), wait);
+    const [question] = running.asked;
+    // The session takes prompts meanwhile, a number too when it is a plain one.
     await vi.waitFor(() => expect(running.busy).toBe(false), wait);
-    expect(objectiveStanding(f.repo, key).word).toBe("needs you");
-    await running.fromUser("Say something");
-    await vi.waitFor(() => expect(running.busy).toBe(false), wait);
-    expect(running.questions).toHaveLength(1);
-    expect(await one("hub_start", { objective: key })).toContain(
-      "is being planned",
+    expect(standingText(objectiveStanding(f.repo, key))).toBe(
+      "needs you: Build plan 2?",
     );
-    const last = running.reply?.id;
-    expect(last).toBeDefined();
-    running.answer(running.questions[0].request, "Save plan");
+    await running.fromUser("1");
+    await vi.waitFor(() => expect(running.busy).toBe(false), wait);
+    // A start shows it again.
+    await data("hub_start", { objective: key });
+    expect(running.asked).toEqual([question]);
+    expect(f.journal(key)).not.toContain("plan-answered");
+    // It waits over the end of its session, which the next one hears of.
+    await running.stop();
+    expect(standingText(objectiveStanding(f.repo, key))).toBe(
+      "needs you: Build plan 2?",
+    );
+    running = objectiveHost().open({
+      repo: f.repo,
+      key,
+      hub: f.bare.main,
+      entry: ENTRY,
+      pi: PI,
+    });
+    await running.ready;
+    await vi.waitFor(() => expect(running.asked).toEqual([question]), wait);
+    expect(await running.answerAsked(question.id, "2")).toBe(true);
     await vi.waitFor(
       () => expect(loadPlan(f.repo, key)?.proposal).toBe(2),
       wait,
     );
-    // The turn that tells of it replies too.
-    await vi.waitFor(() => expect(running.reply?.id).not.toBe(last), wait);
-    expect(standingText(objectiveStanding(f.repo, key))).toBe("needs you: ok");
-    expect(running.questions).toEqual([]);
-    // The replies before were no news while it planned, nor was the last of
-    // them between the planning and the turn that told of it.
-    expect(lines().split("Files in twos · needs you: ok")).toHaveLength(2);
+    await vi.waitFor(() => expect(running.asked).toEqual([]), wait);
+    // No turn tells of it: the chat did.
+    expect(running.reply).toBeUndefined();
+    expect(standingText(objectiveStanding(f.repo, key))).not.toContain(
+      "needs you",
+    );
     expect(f.journal(key)).not.toContain("executor-started");
+
+    await vi.waitFor(() => expect(running.beside).toEqual([]), wait);
 
     // Its plan no longer fits the repository's checks: planned again, in vain.
     const checks = path.join(f.repo.root, ".orca", "checks.json");

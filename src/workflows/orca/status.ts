@@ -168,6 +168,9 @@ export function executorIndicator(
   return `${statusRow("running", frame).symbol} orca ${buildLabel(indicator)}`;
 }
 
+/** The footer's while something in this chat waits for the user's answer. */
+export const QUESTION_INDICATOR = `${statusRow("needs-input").symbol} orca ${statusRow("needs-input").word}`;
+
 /** The footer's indicator while an objective is planned in this session. */
 export const PLANNING_INDICATOR = `${statusRow("running").symbol} orca planning`;
 

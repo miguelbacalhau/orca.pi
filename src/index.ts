@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import wireAnswers from "./core/answers/index.ts";
 import wireClaudeProvider from "./core/claude-provider/index.ts";
 import wireFooter from "./core/footer/index.ts";
 import wireHeader from "./core/header/index.ts";
@@ -41,6 +42,7 @@ import wireOrca from "./workflows/orca/index.ts";
 export default function orcaExtension(pi: ExtensionAPI): void {
   wireFooter(pi);
   wireHeader(pi);
+  wireAnswers(pi);
   wireMentions(pi);
   wireRules(pi);
   wireSkills(pi);
