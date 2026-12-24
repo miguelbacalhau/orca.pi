@@ -949,26 +949,25 @@ class ModalEditor extends CustomEditor {
     const offered = presents?.offered();
     const last = this.offers.get(place);
     this.offers.set(place, offered?.id);
+    let next: Presentation | undefined;
     const held = this.viewing.get(place);
-    // Over what a key opened it goes only as it comes.
+    if (held && "key" in held) {
+      // What the key opened, and nothing that took its place since: a plan
+      // that was answered goes, as it does when it opened by itself.
+      const asked = presents?.byKey(held.key);
+      if (typeof asked === "object" && asked.id === held.id) next = asked;
+      else this.viewing.delete(place);
+    }
+    // What is offered opens over what a key opened only as it comes, and
+    // at once where that is gone.
     if (
       offered &&
       this.closed.get(place)?.has(offered.id) !== true &&
-      (held === undefined || "offer" in held || offered.id !== last)
-    )
+      (next === undefined || offered.id !== last)
+    ) {
       this.viewing.set(place, { offer: offered.id });
-    const viewing = this.viewing.get(place);
-    let next: Presentation | undefined;
-    if (viewing && "key" in viewing) {
-      // What the key opened, and nothing that took its place since: a plan
-      // that was answered goes, as it does when it opened by itself.
-      const asked = presents?.byKey(viewing.key);
-      next =
-        typeof asked === "object" && asked.id === viewing.id
-          ? asked
-          : undefined;
-    } else if (viewing && offered?.id === viewing.offer) next = offered;
-    if (viewing && !next) this.viewing.delete(place);
+      next = offered;
+    } else if (next === undefined) this.viewing.delete(place);
     const before = this.viewer.presentation;
     this.viewer.show(next);
     const placed = this.placeColumn();
@@ -1027,7 +1026,11 @@ class ModalEditor extends CustomEditor {
     const place = this.place;
     const closed = this.closed.get(place) ?? new Set<string>();
     this.closed.set(place, closed);
-    for (const id of [this.viewer.presentation?.id, this.offers.get(place)])
+    // Asked now: what came to be offered since the last look is closed too.
+    for (const id of [
+      this.viewer.presentation?.id,
+      this.presents?.offered()?.id,
+    ])
       if (id !== undefined) closed.add(id);
     this.viewing.delete(place);
     this.syncViewer();

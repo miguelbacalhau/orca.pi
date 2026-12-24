@@ -1585,6 +1585,31 @@ describe("what there is to read beside a conversation", () => {
     expect(screen.beside()).toBe(false);
   });
 
+  it("closes what came to be offered since the last look along with what is shown", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    presentInHub(hub.presents);
+    h.send("p");
+    // Nobody said yet that there is something new.
+    hub.state.offered = document("spec");
+    h.send(ESC);
+    expect(screen.beside()).toBe(false);
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+  });
+
+  it("shows what is offered at once where what a key opened is gone", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("spec");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.send("p");
+    hub.state.plan = document("another");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+  });
+
   it("opens nothing a second time: what was closed stays closed when it is offered again", () => {
     const screen = fullscreen();
     const hub = source("hub");
