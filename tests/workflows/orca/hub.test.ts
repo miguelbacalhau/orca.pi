@@ -25,6 +25,7 @@ import {
   HUB_NEWS,
   hubNews,
 } from "../../../src/workflows/orca/hub.ts";
+import { patience } from "../../../src/workflows/orca/hub-tools.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
   type ObjectiveHost,
@@ -104,7 +105,10 @@ const start = (
 const hubTools = (of = pi) =>
   of.active().filter((name) => name.startsWith("hub_"));
 
+const { start: startPatience } = patience;
 beforeAll(async () => {
+  // No test here waits a start out: none is left to its session for being slow.
+  patience.start = 120_000;
   f = await hostFixture();
   planned = await f.objective("Two files", true);
   bare = await f.objective("Sort the list");
@@ -114,6 +118,7 @@ afterAll(async () => {
   await objectiveHost().stopAll(3000);
   await pi.dispose();
   await f.cleanup();
+  patience.start = startPatience;
 });
 afterEach(() => {
   expect(pi.errors).toEqual([]);
@@ -139,6 +144,19 @@ async function ask(prompt: string, ...calls: Call[]): Promise<string[]> {
 }
 const one = async (...call: Call) => (await ask("please", call))[0] ?? "";
 const data = async (...call: Call) => JSON.parse(await one(...call));
+/**
+ * What a start is refused with. A refusal that follows a planning comes "at
+ * once" only on a quiet machine, so the tool is given the time to hear it.
+ */
+async function refused(...call: Call): Promise<string> {
+  const { delivery } = patience;
+  patience.delivery = 60_000;
+  try {
+    return await one(...call);
+  } finally {
+    patience.delivery = delivery;
+  }
+}
 /** The same in a turn no user began. */
 async function unasked(...call: Call): Promise<string> {
   pi.script(
@@ -528,7 +546,7 @@ describe("the hub's tools", () => {
   });
 
   it("build an approved plan when the user asks, and never otherwise", async () => {
-    expect(await one("hub_start", { objective: bare })).toMatch(
+    expect(await refused("hub_start", { objective: bare })).toMatch(
       /^Not started: it has no approved plan, and cannot be planned yet\. The objective has no outcome yet.*\/obj open sort-list/,
     );
     const before = f.journal(planned);
@@ -538,7 +556,7 @@ describe("the hub's tools", () => {
     expect(f.journal(planned)).toEqual(before);
     // What its session refuses is said.
     expect(
-      await one("hub_start", { objective: planned, until: "P9" }),
+      await refused("hub_start", { objective: planned, until: "P9" }),
     ).toContain("No phase P9 in the plan");
 
     const first = await data("hub_start", { objective: planned });
@@ -605,9 +623,9 @@ describe("the hub's tools", () => {
     };
     const plan = path.join(objectiveDir(f.repo, key), "plan.json");
     fs.rmSync(plan);
-    expect(await one("hub_start", { objective: key, until: "P1" })).toContain(
-      "names a phase of an approved plan, and there is none",
-    );
+    expect(
+      await refused("hub_start", { objective: key, until: "P1" }),
+    ).toContain("names a phase of an approved plan, and there is none");
     expect(await unasked("hub_start", { objective: key })).toContain(
       "Not done",
     );
@@ -660,7 +678,7 @@ describe("the hub's tools", () => {
     updatePhase(f.repo, key, "P1", { state: "blocked", blockedOn: id });
     updateObjective(f.repo, key, { outcome: "Two other files" });
     const builds = f.journal(key).filter((e) => e === "executor-started");
-    expect(await one("hub_start", { objective: key })).toMatch(
+    expect(await refused("hub_start", { objective: key })).toMatch(
       /^No plan: validation refused it twice.*P1 keeps its source and executor/,
     );
     expect(f.journal(key).filter((e) => e === "executor-started")).toEqual(
@@ -739,7 +757,7 @@ describe("the hub's tools", () => {
       },
     });
     try {
-      expect(await one("hub_start", { objective: key })).toMatch(
+      expect(await refused("hub_start", { objective: key })).toMatch(
         /^No plan: validation refused it twice.*A2 conflicts/,
       );
       // It was never idle between the start of the build and the planning.

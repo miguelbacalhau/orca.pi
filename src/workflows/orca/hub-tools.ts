@@ -64,10 +64,17 @@ export interface HubDeps {
   run(repo: Repository, key: string): ObjectiveSession;
 }
 
-/** How long a message may take to be read before it counts as queued. */
-const DELIVERY_MS = 1000;
-/** How long a start may take before the tool leaves it to the session. */
-const START_MS = 15_000;
+/**
+ * How long a tool waits before it answers with what is known so far. A test
+ * lengthens one where it asserts what comes in time, since a busy machine
+ * takes several times as long over the same work.
+ */
+export const patience = {
+  /** How long a message may take to be read before it counts as queued. */
+  delivery: 1000,
+  /** How long a start may take before the tool leaves it to the session. */
+  start: 15_000,
+};
 /** The most of a digest. */
 const DIGEST = 8000;
 /** The most of one section. */
@@ -444,7 +451,7 @@ export function hubTools(
       const { key, title } = found;
       const session = await reach(found, signal);
       const sent = session.fromHub(message);
-      const read = await within(sent, DELIVERY_MS, signal);
+      const read = await within(sent, patience.delivery, signal);
       if (!read)
         sent.catch((error) =>
           session.lose(
@@ -497,7 +504,7 @@ export function hubTools(
         });
       const begun = await within(
         Promise.race([plans.promise, asked]),
-        START_MS,
+        patience.start,
         signal,
       );
       if (!begun) {
@@ -514,7 +521,7 @@ export function hubTools(
       }
       if (!begun.value || !("build" in begun.value)) {
         // What it refuses, it refuses at once.
-        if (!(await within(asked, DELIVERY_MS, signal))) leave();
+        if (!(await within(asked, patience.delivery, signal))) leave();
         const because = begun.value?.because;
         return toolResult(
           {
