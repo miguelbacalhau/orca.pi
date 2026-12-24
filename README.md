@@ -553,6 +553,7 @@ are said to the objective itself: go in first, or
   | `verify` | final acceptance |
   | `doctor` | the setup agent |
   | `spike` | a spike's experiment |
+  | `health` | the validator of a [health](#health) signal |
 
   The table lives in `<root>/.orca/configs/orca.json`, shared by every worktree. `/commit` and
   `/pr create` draft on the default row.
@@ -995,6 +996,46 @@ The executor holds the objective's lock and touches it every two seconds. If Pi 
   and how long to wait.
 - A journal line the crash cut short is ignored. The next write moves its bytes to a
   `*.torn-<time>` file beside the journal.
+
+### Health
+
+Any agent that notices a possible problem with how the work is run says so in one call and
+carries on: Orca or a tool misbehaving, a build that stalls or repeats itself, a check that
+cannot pass, the machine or a provider failing. A validator looks into it in the background
+at once, finds the cause, and logs it when it is real. You decide later what to do with it.
+Nothing here asks you anything, takes the input, or changes a build that runs.
+
+- **Who signals.** The model of every session that loads Orca (the hub, an objective's
+  session, a Pi in any other directory) has the `health_signal` tool: what it saw, where, and
+  optionally its guess. It returns at once and nothing comes back to that session. A build's
+  implementer and reviewer note the same in their reply, which Orca files when their turn
+  ends. Orca files a signal itself when an agent fails although its provider is in reach,
+  when a step of a build fails and is tried again, and when a review is asked for the very
+  tree the last one read. A repeat of one of Orca's own only raises its count.
+- **Who validates.** One Pi per repository: the hub, or whichever Pi you sit at when there is
+  none. An objective's own session never does. The validator is a read-only agent on the
+  `health` row, without a shell, with five minutes. It works in a throwaway folder of copies:
+  the objective's records and its agents' recordings, the chat of the session that
+  signalled, `.orca/checks.json`, the source of the Orca that runs, and on a Mac when the
+  machine slept and woke, from 24 hours before the signal. Large files are copied as their head and
+  tail. The folder is removed when the validation ends.
+- **What it answers.** Confirmed, not a problem, could not tell, or too early. A signal that
+  is too early is looked at once more when that objective's build has stopped, and that
+  answer stands. A validation that fails by itself is tried once more a minute later. One
+  that a `/reload` or a quit cut off runs again in the next session.
+- **What you see.** A `HEALTH` line in the chat of the Pi that validates says when a signal
+  is taken up, and later what came of it. The model never reads these lines. While you are
+  inside an objective the footer counts them (`health 2`) until you are back in the hub.
+- **Where it is kept.** A signal is a file in `<root>/.orca/pi/health/signals/`. A confirmed
+  problem of the project, the machine or your own choices is an entry in
+  `<root>/.orca/pi/health/entries/`. One of Orca itself goes to `~/.orca/improvements/entries/`,
+  whatever project showed it. A directory without the bare layout keeps both under
+  `~/.orca/health/<hash>/`. An entry holds the cause, where to fix it, the evidence, a
+  suggested improvement and its rough size, the Orca that ran, and the noticer's guess, kept
+  as a guess. A signal with the cause of an entry that exists is added to that entry. Nothing
+  is written into a repository or sent anywhere.
+
+There is no view of the entries yet, and nothing acts on one: they are JSON files to read.
 
 ### Worktree provisioning and checks
 

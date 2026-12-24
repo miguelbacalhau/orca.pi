@@ -444,6 +444,23 @@ the loaded objective and are named `obj_*`. Where things live:
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
   say it with `verdict`, and recheck the previewed tip through the session GitHub provider before
   ready publication.
+- Health (`README.md`, Health) is `health-store.ts` (signals and entries, pure over a directory),
+  `health-runner.ts` (the one validator of a directory, and the words of its pills),
+  `health-evidence.ts` (the throwaway folder of copies), `health.ts` (the `health_signal` tool and
+  the session's validator) and `agents/health.ts`, on the `health` row, a tool row. Whoever
+  notices only files a signal and is told nothing back; filing never fails or holds up its
+  caller (`noteHealth`, `Runtime.note`), and the list an agent is handed is loose, so a note that
+  came out wrong costs no turn. A build's agents note in a `health` list that
+  `health-notes.ts` adds to the schema they are handed and takes off their answer before
+  anything reads it: no step's identity and no record holds it, so it needs no generation.
+  The validator holds `health/validator` for as long as its session lives, never in a hosted
+  session or outside a terminal, is no part of `beside`, and keeps nothing in memory that is
+  not on disk: stopped anywhere, its signal waits for the next holder. It has the read tools
+  and no shell; what it would ask the machine, Orca copies into the evidence. A pill is an
+  entry (`HEALTH_NOTICE`) written with `pi.appendEntry`, never `announce`, a message or a
+  question, and is told once: by the signal's `told` and by its id in the chat. Signals,
+  entries and evidence are never inside a checkout (`insideCheckout` for what is under the home), and nothing of them goes to a repository
+  or an issue tracker.
 - Delivery and surfaces live in `pull-request.ts`, `objective-archive.ts`, `objective-view.ts`,
   `status.ts`, `notice.ts` and `src/modes/obj/`. Repository setup lives in `doctor.ts` and
   `checks.ts`. Ambiguity resolves to the smaller scope in `agents/instructions.ts`.
