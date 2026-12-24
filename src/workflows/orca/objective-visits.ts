@@ -36,6 +36,7 @@ import {
   renderRoom,
   type Sent,
   typedSince,
+  viewerChanged,
   withoutNotes,
 } from "../../core/modal/api.ts";
 import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
@@ -66,6 +67,7 @@ import {
   refreshObjectives,
   standingShown,
 } from "./objective-view.ts";
+import { objectivePresents } from "./presents.ts";
 import { objectiveRenderers } from "./renderers.ts";
 import { type Standing, standingOf, statusRow } from "./status.ts";
 import type { Repository } from "./store.ts";
@@ -354,6 +356,18 @@ export class Visits {
         },
         send: (text, how, question) => this.send(visit, text, how, question),
         asking: () => shownQuestion(conversation),
+        // A plan counts as asked once the session says so and the chat shows it.
+        presents: objectivePresents(() => {
+          const shown = shownQuestion(conversation);
+          const { session } = visit;
+          const asked =
+            session &&
+            usable(session) &&
+            askedOf(session).some(({ id }) => id === shown)
+              ? shown
+              : undefined;
+          return { repo, key, asked };
+        }),
         act: (id) => this.act(visit, id),
         get statuses() {
           return visits.statuses(visit);
@@ -401,6 +415,7 @@ export class Visits {
     if (visit) visit.standing = undefined;
     this.tellNews(session);
     this.tellWaiting();
+    viewerChanged();
     renderRoom();
     refreshObjectives(session.repo);
   }

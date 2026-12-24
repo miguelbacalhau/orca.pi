@@ -366,6 +366,30 @@ Inside, the input talks to the objective and to nothing else:
   repository, whose code an objective may change. Start Pi with another Orca, or work in the
   worktree itself: `cd orca-<slug> && pi` loads the objective as its own conversation.
 
+### The plan and the spec beside the chat
+
+On a wide terminal, an objective's plan and its spec open in a panel right of its chat, in the
+objective's room and in a Pi that has the objective loaded. The input stays yours all the while:
+the panel takes no key that you type into a draft, and typing, sending, answers and the model's
+replies go on as without it.
+
+- A **plan that waits for your answer** opens by itself, and closes once it is answered. A revised
+  plan opens again. What it shows is the proposal as it was presented, from the records.
+- The **spec** opens by itself when it is written or changed after you first went into that conversation,
+  and follows every further change.
+- In normal mode, **`p`** opens the plan (the one that waits, or else the installed one) and
+  **`s`** the spec; the same key closes it again. **`j`**/**`k`** scroll a row and **`J`**/**`K`**
+  half a page while it is open, and the wheel scrolls whatever it is over.
+- **`esc`** in normal mode closes it. Only the next `esc` goes out of an objective. What you
+  closed stays closed until you open it or something new arrives.
+
+The panel takes two fifths of the width, at most 100 columns, and leaves the chat at least 80: it
+needs a terminal of 125 columns and Pi's fullscreen mode (`/settings`, TUI mode). Elsewhere `p`
+and `s` say that there is no room, and the plan is in the chat as before. Pi's own search stays
+with the chat, and so does a selection with the mouse beside Pi's own chat. In an objective's room
+a selection over several rows takes the panel's rows along, as Pi selects whole rows there: close
+the panel first. A row of the chat that holds an inline image has no panel beside it.
+
 ### Managing objectives by chatting in the hub
 
 You can also stay in the hub and tell its model what you want:

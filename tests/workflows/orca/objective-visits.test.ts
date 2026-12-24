@@ -550,6 +550,11 @@ describe("the questions of the objectives", () => {
       return [...calls];
     };
     await vi.waitFor(() => expect(room().asking?.()).toBe("p1"));
+    // Its plan and spec are there to read, from its records and not its chat:
+    // those hold no plan that waits, so none is offered for what the chat says.
+    expect(room().presents?.keys).toEqual({ p: "plan", s: "spec" });
+    expect(room().presents?.byKey("s")).toMatchObject({ id: `spec:${a}` });
+    expect(room().presents?.offered()).toBeUndefined();
     // While its model talks as well.
     h.act(a, { busy: true });
     expect(await to("1 go")).toEqual(["asked p1: 1 go"]);

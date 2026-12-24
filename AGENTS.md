@@ -187,6 +187,17 @@ the loaded objective and are named `obj_*`. Where things live:
   (`press`), so a late submit, paste or `setText` finds it; what comes with no context is the hub's.
   What the hub asks waits until the user is out (`held.ts`), unless they started it from the room
   (`inRoom()`).
+- What there is to read beside a conversation, a plan or a spec, is drawn by the editor's viewer
+  (`core/modal/viewer.ts`), which knows neither: the conversation's host says what (`Presents`:
+  `presentInHub` for Pi's own chat, `Room.presents`), and `viewerChanged` whenever that may be
+  another thing. `presents.ts` is Orca's, from the records alone, never from a chat. The viewer
+  never takes the focus, a question or a key outside normal mode, where a mode's entry key wins;
+  give it no key with `alt`. Beside Pi's own chat it is a column of Pi's fullscreen layout, put
+  into Pi's private `layoutRoot` (`beside`): only where that has the shape `parts` knows, as a
+  root that draws as Pi's own when Pi prints it, and put back when Pi replaced it (`columnStale`,
+  asked by each frame, acted on after it). In a room it is drawn inside the room's screen, which
+  stays as wide as the terminal. On a Pi upgrade, `tests/core/modal/viewer.test.ts` says whether
+  the layout is still the one it knows.
 - `objective-visits.ts` is the policy of an objective's room: where each kind of input goes, its
   questions, and what the screen says. The host keeps only what a reload must bring back: the
   drafts, the histories, where the user is and what the sessions' extensions say in the footer.

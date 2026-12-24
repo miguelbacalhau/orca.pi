@@ -11,9 +11,11 @@ import { ExecutionScope, probeOwnership } from "../../core/execution/api.ts";
 import { setStatusColor } from "../../core/footer/api.ts";
 import {
   guardQuit,
+  presentInHub,
   registerSlashAlias,
   runCommand,
   tell,
+  viewerChanged,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
@@ -137,6 +139,7 @@ import {
   type VisitDeps,
   Visits,
 } from "./objective-visits.ts";
+import { objectivePresents } from "./presents.ts";
 import { orcaPullRequestContext } from "./pull-request.ts";
 import {
   type ObjectiveTool,
@@ -702,6 +705,7 @@ export default function orcaExtension(
   /** The questions in this chat that wait for the user's answer. */
   const questions = new ChatQuestions(() => {
     if (ended || !currentCtx) return;
+    viewerChanged();
     sayAsked(currentCtx);
     currentCtx.ui.setStatus(
       "question",
@@ -1873,6 +1877,15 @@ export default function orcaExtension(
       take: answered,
     });
     if (ctx.mode === "tui") {
+      // The plan and the spec of the objective loaded here, beside this chat.
+      presentInHub(
+        objectivePresents(() => {
+          const key = loadedKey();
+          return currentRepo && key
+            ? { repo: currentRepo, key, asked: askedHere()?.id }
+            : undefined;
+        }),
+      );
       // What another conversation asked for is no news to this one. A worktree
       // switch resumes a copy of the one it leaves, which ends where that did.
       const host = objectiveHost();
@@ -1933,6 +1946,8 @@ export default function orcaExtension(
           owner.settle();
           sayBeside(ctx);
           refreshObjectives(repo);
+          // A spec that was written since shows within the second.
+          viewerChanged();
           if (unavailable) ctx.ui.setStatus("orca", undefined);
           unavailable = false;
         } catch {
@@ -2015,6 +2030,7 @@ export default function orcaExtension(
   const stop = async () => {
     ended = true;
     takeAnswers(undefined);
+    presentInHub(undefined);
     results.clear();
     if (refreshTimer) clearInterval(refreshTimer);
     try {

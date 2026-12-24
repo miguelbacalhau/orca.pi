@@ -47,6 +47,7 @@ import {
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { objectivePresents } from "../../../src/workflows/orca/presents.ts";
 import type {
   AgentRequest,
   StageRunner,
@@ -1106,5 +1107,99 @@ describe("approvalDocument", () => {
       "[unknown-reference] P1 cites unknown design point G9",
     );
     expect(s.shown()).toBeUndefined();
+  });
+});
+
+describe("what an objective has to read beside its conversation", () => {
+  /** The source of a conversation about `s`, which asks `asked.id` now. */
+  const presents = (s: Setup, asked: { id?: string }) =>
+    objectivePresents(() => ({ repo: s.repo, key: s.key, asked: asked.id }));
+
+  it("offers the plan that waits, as it was presented, only while its question is asked", async () => {
+    const { agent } = scripted({ plans: [draft()], findings: [] });
+    const s = await setup(agent);
+    const asked: { id?: string } = {};
+    const source = presents(s, asked);
+    expect(source.offered()).toBeUndefined();
+    expect(source.byKey("p")).toContain("no plan yet");
+    await planObjective(s.gate, s.key);
+    const waits = waitingPlan(s.repo, s.key);
+    // It waits in the records, but the chat does not ask it yet.
+    expect(source.offered()).toBeUndefined();
+    asked.id = "another question";
+    expect(source.offered()).toBeUndefined();
+    asked.id = waits?.question;
+    expect(source.offered()).toEqual({
+      id: waits?.question,
+      title: s.shown()?.title,
+      text: s.shown()?.details,
+      status: "proposal 1 · waits for your answer",
+    });
+    // The key opens it whether or not it is asked.
+    asked.id = undefined;
+    expect(source.byKey("p")).toMatchObject({
+      id: waits?.question,
+      status: "proposal 1 · not asked in this chat now",
+    });
+
+    // A proposal that is no longer the one presented is not shown as it.
+    const file = path.join(
+      objectiveDir(s.repo, s.key),
+      "plan",
+      "proposed-1.json",
+    );
+    const saved = fs.readFileSync(file, "utf8");
+    const proposal = JSON.parse(saved);
+    proposal.plan.risks = ["Slipped in"];
+    fs.writeFileSync(file, JSON.stringify(proposal));
+    asked.id = waits?.question;
+    expect(source.offered()).toBeUndefined();
+    expect(source.byKey("p")).toContain("no plan yet");
+    fs.writeFileSync(file, saved);
+    expect(source.offered()).toMatchObject({ id: waits?.question });
+
+    await answerPlan(s.gate, s.key, "2");
+    expect(source.offered()).toBeUndefined();
+    const plan = source.byKey("p");
+    expect(plan).toMatchObject({
+      id: `plan:${s.key}`,
+      status: "the installed plan",
+    });
+    expect(typeof plan === "object" && plan.text).toContain("P1");
+  });
+
+  it("offers the spec once it changed while the conversation was looked at", async () => {
+    const s = await setup(scripted({ plans: [draft()] }).agent);
+    const source = presents(s, {});
+    const spec = source.byKey("s");
+    expect(spec).toMatchObject({ id: `spec:${s.key}`, status: "spec" });
+    expect(typeof spec === "object" && spec.text).toContain("Deliver a.txt");
+    // As it was found: no news.
+    expect(source.offered()).toBeUndefined();
+    updateObjective(s.repo, s.key, { outcome: "Deliver three files" });
+    const offered = source.offered();
+    expect(offered).toMatchObject({ id: `spec:${s.key}` });
+    expect(offered?.text).toContain("Deliver three files");
+    // It stays news when a later change says what it said at first.
+    updateObjective(s.repo, s.key, {
+      outcome: "Deliver two independent files",
+    });
+    expect(source.offered()?.text).toContain("Deliver two independent files");
+    // Another source, as after a reload, finds it as it is by then.
+    expect(presents(s, {}).offered()).toBeUndefined();
+  });
+
+  it("has nothing to show where no objective is, or its records cannot be read", async () => {
+    const s = await setup(scripted({ plans: [draft()] }).agent);
+    const nowhere = objectivePresents(() => undefined);
+    expect(nowhere.offered()).toBeUndefined();
+    expect(nowhere.byKey("p")).toContain("No objective is open here");
+    const source = presents(s, {});
+    fs.writeFileSync(
+      path.join(objectiveDir(s.repo, s.key), "objective.json"),
+      "{",
+    );
+    expect(source.offered()).toBeUndefined();
+    expect(source.byKey("s")).toContain("cannot be read");
   });
 });
