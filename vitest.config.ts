@@ -37,8 +37,12 @@ export default defineConfig({
   test: {
     environment: "node",
     passWithNoTests: true,
+    globalSetup: ["tests/global-setup.ts"],
     setupFiles: ["tests/setup.ts"],
     exclude,
+    // Transformed modules are kept under node_modules between runs, by their
+    // content: a run of one file starts in half the time.
+    experimental: { fsModuleCache: true },
     projects: [
       {
         extends: true,

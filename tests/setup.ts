@@ -28,13 +28,21 @@ process.env.GIT_TEST_FSYNC = "0";
 
 // macOS's /usr/bin/git is an xcrun shim that doubles every git spawn's cost;
 // put the real binary first. Elsewhere, and without Xcode tools, keep PATH.
+// `global-setup.ts` asked once for the whole run; a worker asks only without it.
 if (process.platform === "darwin") {
+  const dir = process.env.ORCA_TEST_GIT_DIR ?? realGitDir();
+  if (dir) process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
+}
+
+/** The directory of the git that `xcrun` resolves to, or "" without one. */
+function realGitDir(): string {
   try {
     const git = execFileSync("xcrun", ["-f", "git"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    if (git)
-      process.env.PATH = `${path.dirname(git)}${path.delimiter}${process.env.PATH}`;
-  } catch {}
+    return git ? path.dirname(git) : "";
+  } catch {
+    return "";
+  }
 }
