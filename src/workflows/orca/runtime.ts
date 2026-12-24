@@ -31,6 +31,7 @@ import {
 } from "../../core/subagents/api.ts";
 import type { StepRunner, WorkflowContext } from "../../core/workflow/api.ts";
 import { integrationGit, stageAll } from "../../core/worktree/api.ts";
+import { logs } from "../../session/agents/api.ts";
 import { endTurn, takeCheckSlot } from "./check-slot.ts";
 import {
   type Command,
@@ -41,6 +42,8 @@ import {
   VERSION,
   validate,
 } from "./contracts.ts";
+import { takeHealthNotes, withHealthNotes } from "./health-notes.ts";
+import { healthDir, type Noticed, noteHealth } from "./health-store.ts";
 import { withSnapshot } from "./objective-research.ts";
 import {
   DOUBTFUL_WAITS,
@@ -349,6 +352,14 @@ export class Runtime {
           at,
           error: excerpt(errorMessage(error), 2000),
         });
+        // An agent's own failure was noted where it failed.
+        if (!(error instanceof Error && this.noted.has(error)))
+          this.note({
+            key: `step-retry:${this.objective}:${id}`,
+            phase: id.split("/")[0],
+            what: `Step ${id} failed and is tried again: ${excerpt(errorMessage(error), 1000)}`,
+            where: `attempt ${this.manifest.id}, step ${id}`,
+          });
         this.wf.host.ctx.ui.setStatus?.("orca", `${id} retry at ${at}`);
         await delay(wait, undefined, { signal: this.wf.signal });
       }
@@ -389,6 +400,22 @@ export class Runtime {
           // Stopped, it did not fail.
           if (met && !this.wf.signal.aborted)
             event(directory, "outage-over", { ...attempt });
+          if (
+            !outage &&
+            !this.wf.signal.aborted &&
+            error instanceof Error &&
+            error.name !== "AbortError" &&
+            // What else `act` does (the tip, the branch, a record) is no agent.
+            this.agents.has(error)
+          ) {
+            this.noted.add(error);
+            this.note({
+              key: `agent-failed:${this.objective}:${attempt.id}`,
+              phase: attempt.id.split("/")[0],
+              what: `The agent of step ${attempt.id} failed, and its provider was not out: ${excerpt(errorMessage(error), 1000)}`,
+              where: `attempt ${this.manifest.id}, step ${attempt.id}`,
+            });
+          }
           throw error;
         }
         met = true;
@@ -500,6 +527,42 @@ export class Runtime {
       );
   }
 
+  /** The failures a health signal was filed for where they happened. */
+  private readonly noted = new WeakSet<Error>();
+  /** The failures an agent itself threw, when it was asked. */
+  private readonly agents = new WeakSet<Error>();
+  private asked<T>(reply: Promise<T>): Promise<T> {
+    return reply.catch((error) => {
+      if (error instanceof Error) this.agents.add(error);
+      throw error;
+    });
+  }
+  /**
+   * Files a health signal of this attempt: Orca's own, or with `stage` what
+   * an agent of it noted in its reply. It never fails or holds up the build.
+   */
+  note(noticed: Omit<Noticed, "from" | "objective">, stage?: string): void {
+    const { ctx } = this.wf.host;
+    let session: string | undefined;
+    let conversation: string | undefined;
+    try {
+      // Its recording, which is what a validator can read.
+      session = logs.get()?.recording ?? ctx.sessionManager?.getSessionId();
+      conversation = ctx.sessionManager?.getSessionFile();
+    } catch {
+      // A context that ended names no session.
+    }
+    noteHealth(healthDir(repositoryAt(this.manifest.repository).storage), {
+      ...noticed,
+      objective: this.objective,
+      from: {
+        kind: stage === undefined ? "orca" : "agent",
+        ...(session ? { session } : {}),
+        ...(conversation ? { conversation } : {}),
+        ...(stage === undefined ? {} : { stage }),
+      },
+    });
+  }
   readonly git;
   readonly identity: string;
   /** Provisioning failures not yet told to a stage agent, by worktree. */
@@ -573,7 +636,8 @@ export class Runtime {
       ({ provisioning, continuing }) =>
         this.agent({
           stage,
-          schema,
+          // The reviewer may note what looks wrong with the way it is run.
+          schema: stage === "code-review" ? withHealthNotes(schema) : schema,
           prompt:
             "compose" in prompt
               ? [
@@ -617,7 +681,9 @@ export class Runtime {
       return withExecutionScope(this.wf.scope, () =>
         open({
           stage: "implement",
-          schema,
+          // The answers the session checks may carry health notes;
+          // `agentStep` takes them off before the turn's own schema is met.
+          schema: withHealthNotes(schema),
           options: this.spawnOptions(row, cwd, phase, true),
         }),
       );
@@ -728,23 +794,27 @@ export class Runtime {
           // may be the agent that fixes the build.
           const provisioning = this.provisioning.get(cwd);
           this.provisioning.delete(cwd);
-          const value = validate(
-            schema,
-            await ask({ provisioning, continuing }).catch(async (error) => {
-              // Whoever is asked next has not heard it.
-              if (provisioning && error instanceof AgentOutage)
-                this.provisioning.set(cwd, provisioning);
-              if (mutating) {
-                const git = integrationGit(this.wf.host.pi, cwd);
-                event(m.directory, "partial-work", {
-                  key,
-                  identity: await git.workDigest(cwd),
-                });
-              }
-              throw error;
-            }),
-            key,
+          const said = takeHealthNotes(
+            await this.asked(ask({ provisioning, continuing })).catch(
+              async (error) => {
+                // Whoever is asked next has not heard it.
+                if (provisioning && error instanceof AgentOutage)
+                  this.provisioning.set(cwd, provisioning);
+                if (mutating) {
+                  const git = integrationGit(this.wf.host.pi, cwd);
+                  event(m.directory, "partial-work", {
+                    key,
+                    identity: await git.workDigest(cwd),
+                  });
+                }
+                throw error;
+              },
+            ),
           );
+          const value = validate(schema, said.answer, key);
+          // The turn has ended: what its agent noted is filed now.
+          for (const note of said.notes)
+            this.note({ ...note, phase: key.split("/")[0] }, label);
           writeJson(
             path.join(
               m.directory,
@@ -1030,14 +1100,16 @@ export class Runtime {
             );
             const attempt = { id, input, attempt: i + 1 };
             const review = await this.outlast(attempt, () =>
-              snapshot.ask(
-                "code-review",
-                "code-review",
-                prompt,
-                Type.Object({
-                  same: Type.Boolean(),
-                  reason: Type.String({ minLength: 1 }),
-                }),
+              this.asked(
+                snapshot.ask(
+                  "code-review",
+                  "code-review",
+                  prompt,
+                  Type.Object({
+                    same: Type.Boolean(),
+                    reason: Type.String({ minLength: 1 }),
+                  }),
+                ),
               ),
             );
             return { original, ...review };

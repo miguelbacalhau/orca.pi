@@ -1,5 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions, smallerScope } from "./instructions.ts";
+import {
+  autonomousInstructions,
+  healthInstructions,
+  smallerScope,
+} from "./instructions.ts";
 
 export const codeReviewAgent: AgentDefinition = {
   name: "orca-code-review",
@@ -89,6 +93,8 @@ fixLocation says where the fix belongs, never how:
 A finding outside local-code stops the item for a contract amendment; use one
 only when the item's own files truly cannot fix it. When the request says the
 item owns no files exclusively, its rules for where a fix belongs replace these.
+
+${healthInstructions}
 
 ${autonomousInstructions}
 `.trim(),

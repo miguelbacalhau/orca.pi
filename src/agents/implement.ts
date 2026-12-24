@@ -2,6 +2,7 @@ import type { AgentDefinition } from "../core/subagents/api.ts";
 import {
   autonomousInstructions,
   foregroundInstructions,
+  healthInstructions,
   smallerScope,
   webInstructions,
 } from "./instructions.ts";
@@ -57,6 +58,8 @@ likewise.
 ${foregroundInstructions}
 
 ${webInstructions}
+
+${healthInstructions}
 
 ${autonomousInstructions}
 `.trim(),

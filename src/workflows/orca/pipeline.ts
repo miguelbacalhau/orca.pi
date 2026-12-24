@@ -1089,6 +1089,23 @@ export async function reviewAndCommit<T extends TSchema>(
     const skipped = unreviewed && !empty;
     const reused =
       !recorded && !empty && !skipped && unchanged && reusable(prior);
+    // A review of the very content the last one read: nothing came of what
+    // lay between them.
+    if (
+      !recorded &&
+      !empty &&
+      !skipped &&
+      unchanged &&
+      !reused &&
+      // A round nobody reviewed read nothing.
+      !prior.unreviewed
+    )
+      runtime.note({
+        key: `same-tree-review:${runtime.objective}:${key}`,
+        phase: key,
+        what: `Round ${round} of ${key} asks for a review of the tree the round before reviewed (${snapshot.tree.slice(0, 12)}): what was done in between changed nothing`,
+        where: `attempt ${runtime.manifest.id}, ${key}/review/round-${round}`,
+      });
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = empty
