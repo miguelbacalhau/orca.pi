@@ -589,7 +589,8 @@ describe("runPrCommand", () => {
           markdown: "Reviewed",
           delivery: {
             tip: "a".repeat(40),
-            verdict: "accepted with exceptions",
+            verdict:
+              "unverified — P3 (aaaaaaa) final acceptance failed: R2 unmet",
           },
         })),
       );

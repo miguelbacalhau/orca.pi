@@ -264,7 +264,7 @@ export function renderReport(
   const word = verdict(report, verification);
   // A saved document cannot follow the branch: it names the commit it speaks of.
   const deliverable =
-    judged && ["verified", "failed", "accepted with exceptions"].includes(word)
+    judged && ["verified", "failed"].includes(word)
       ? `${word} on ${short(judged)}`
       : word;
   const title = new Map((plan?.phases ?? []).map((p) => [p.id, p.title]));
@@ -313,6 +313,14 @@ export function renderReport(
       ? [`Final acceptance: ${verificationLine(verification)}\n`]
       : []),
     ...outputLinks(verification?.outputs),
+    ...(report.final?.open.length
+      ? [
+          section(
+            `Open at final acceptance on ${short(report.final.commit)}`,
+            list(report.final.open),
+          ),
+        ]
+      : []),
     section("Phases", phases.length ? phases.join("\n\n") : "None built yet."),
     section("Blocked", list(blocked)),
     ...(baseline.length

@@ -155,6 +155,8 @@ const payloadSchemas: Record<string, TSchema> = {
     reason: Type.String({ minLength: 1 }),
     behavior: Type.Boolean(),
     by: Type.Union([Type.Literal("conversation"), Type.Literal("default")]),
+    // What the fix phase of a final acceptance is to be for.
+    open: Type.Optional(Type.Array(string)),
   }),
   // What a build asked the user, each time it did, bound to the step and, where
   // it is about one, to the candidate; and the one answer that was taken, in
@@ -301,7 +303,7 @@ const payloadSchemas: Record<string, TSchema> = {
   // A loop's final acceptance attempt was settled, and how: the next one on
   // the same tip runs afresh.
   "final-concluded": Type.Object({ outcome: string }),
-  /** The decision that records the ruling a final attempt was settled with. */
+  /** The decision that recorded the user's ruling on a final attempt: none is asked for any more. */
   "final-ruling": Type.Object({ decision: string }),
   "review-accepted": Type.Object({
     key: string,

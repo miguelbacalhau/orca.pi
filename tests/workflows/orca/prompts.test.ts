@@ -290,12 +290,19 @@ describe("the agents and the design", () => {
     expect(prompt).toContain(
       "give it a coverage entry under its id, as each requirement has one",
     );
-    expect(prompt).toContain("`spec: <G id>`");
     expect(prompt).toContain(
       "the point is superseded, not missed: mark it met, and start its evidence with `superseded by <D id>`",
     );
-    expect(prompt).toContain("`conflict: <G id> vs <D id>`");
-    expect(prompt).toContain("never return repair guidance that picks a side");
+    expect(prompt).toContain(
+      "No fix phase is given them, because it would have to pick a side",
+    );
+  });
+  it("has the verifier keep what is missing or uncertain out of the mere differences", () => {
+    const prompt = flat(verifyAgent.systemPrompt);
+    expect(prompt).toContain("In doubt it is not met.");
+    expect(prompt).toContain(
+      "nothing goes there that is missing or uncertain, that changes behavior, that checks less than was asked for, or that a red check is about",
+    );
   });
 });
 

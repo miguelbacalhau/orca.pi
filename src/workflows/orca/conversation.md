@@ -104,9 +104,9 @@ session has ended, the next change made here takes it over: read the records aga
   with `obj_start`. A changed contract requires replanning. Preserve partial work. After
   two execution errors an explicit resume grants two further attempts to the exhausted
   step. Never resume on your own initiative. Final acceptance checks the committed tip
-  against all phases, decisions and requirements. Regressions may produce a fix phase.
-  Failures remain retryable. Accepted defects stay visible. A stale or unverified
-  delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
+  against all phases, decisions and requirements. For a red check or a gap the build adds
+  a fix phase and goes on, twice at most; then it finishes unverified, with what is open in
+  the report. Nobody is asked. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
   `acceptance` commands (`id`, `command`, `args`, `timeout` in ms), and `design`: the
   ids of the design points it realizes, which bind it, or `[]` when it realizes none. It
   starts without an approval, builds that one phase and stops: the phases planned before
@@ -237,13 +237,16 @@ The context's `state`, derived from the records:
   requires `obj_plan` first. Until then `obj_start` still builds the phases that do not
   depend on the blocked one; the others, and final acceptance, wait.
 - `verify`: every phase is done and no final acceptance was settled since the last
-  one, or the branch changed since: it never ran (a stopped build), was stopped, or
-  failed without being accepted. The digest's `Final acceptance:` line says so.
-  Offer `obj_start`, which runs it (and nothing else); the user rules on a failure.
-- `idle`: every phase is done, its final acceptance passed or was accepted as it
-  is, and the branch is not in the trunk yet. Describe where
+  one, or the branch changed since: it never ran (a stopped build) or was
+  stopped. The digest's `Final acceptance:` line says so.
+  Offer `obj_start`, which runs it, and the fix phases it may add.
+- `idle`: every phase is done, its final acceptance passed, or failed and left the
+  deliverable unverified, and the branch is not in the trunk yet. Describe where
   it stands from the digest and the report (`obj_update read: report`): the
-  deliverable's state, and its follow-ups. Offer `/pr create`, which drafts the pull
+  deliverable's state, what is open, and its follow-ups. Where it is unverified, say what
+  is open first and what would settle it: a phase for it, a changed spec where the report
+  says that only this resolves it, or `obj_start`, which verifies it again as it is and may
+  add fix phases. Whether to publish it unverified is the user's decision. Offer `/pr create`, which drafts the pull
   request from the outcome, the decided decisions and the report (it refuses while a
   phase is pending, active or blocked). Offer `/obj archive` only if the user wants
   to drop or park the work: an objective that has not landed is set aside, its tip
@@ -254,7 +257,9 @@ The context's `state`, derived from the records:
   <slug>` restores the branch; `/obj open` then adds the worktree back.
 
 **Follow-ups.** The report's follow-ups `F<n>` are findings a phase left for later:
-open medium or low findings, and findings whose fix belongs outside the phase. When
+open medium or low findings, and findings whose fix belongs outside the phase. Those of
+the final acceptance are requirements or design points that are met in another way than
+their words say, with why nothing is lost. When
 the user wants one handled (or explicitly not), record a decision citing it (for
 example `obj_decide` with question "Handle F2: …?"); a decision that cites `F<n>`
 takes it off the list. Building it is then a replanning (`obj_plan` when the user
@@ -340,13 +345,10 @@ can be built without it, and say in `reason` what is left for the user. Never wa
 Several come one after the other, each with its own `id`. The default answer is to take the
 narrower reading.
 
-**What the user answers** is the ruling on a failed final acceptance. The build asks them in
-this chat, and waits for as long as they take. A message tells you of it, and `asked` in the
-context has the question with its numbered `options`. Only a message of the user's that starts
-with the number answers it, with the reason after it, and Orca takes that itself. When they
-write anything else, explain what the options mean and what you would choose, and say how to
-answer. Never say that something is accepted, declined or decided because of what they told
-you, and call no tool for it.
+**A failed final acceptance** is put to nobody: the build adds a fix phase or finishes
+unverified, and records which as a decision with the reason. When the user sees it otherwise
+(a gap that is fine as it is, say), have that decision say so with `obj_decide`: the next
+final acceptance judges by it.
 
 A plan that waits is not asked about while a build runs (`asked` leaves it out), but again once
 it is over.

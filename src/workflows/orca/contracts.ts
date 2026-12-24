@@ -342,7 +342,31 @@ export const verificationSchema = Type.Object(
     coverage: Type.Array(
       Type.Object({ briefId: identifier, met: Type.Boolean(), evidence: text }),
     ),
-    blockers: strings,
+    differences: Type.Array(
+      Type.Object({
+        briefId: identifier,
+        difference: text,
+        nothingLost: text,
+      }),
+      {
+        description:
+          "Only for a requirement (R*) or design point (G*) that `coverage` says is met: where the delivery does all of it in another way than its words say, or differs in wording, naming or place alone. `briefId` is that entry, `difference` what it says and what the code has, `nothingLost` why nobody who uses or maintains the product misses anything. What is missing, weaker or uncertain is not met, and never here. Empty when there is none.",
+      },
+    ),
+    conflicts: Type.Array(
+      Type.Object({
+        ids: Type.Array(identifier, { minItems: 1 }),
+        why: text,
+      }),
+      {
+        description:
+          "What no change of the code resolves, only another spec: entries (R*, G*, C*, D*) that contradict each other, or one that cannot be met. `ids` names them all.",
+      },
+    ),
+    blockers: Type.Array(Type.Object({ briefId: identifier, problem: text }), {
+      description:
+        "What else stands in the way of the delivery, a violated constraint for one, each under the entry of the brief or the decision that it breaks (`outcome` when it is none of them).",
+    }),
   },
   { additionalProperties: false },
 );

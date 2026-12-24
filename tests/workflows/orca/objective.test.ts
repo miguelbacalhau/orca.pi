@@ -534,6 +534,13 @@ describe("intentDigest", () => {
     ).toBe(base);
   });
   it("is unmoved by what no stage is held to", () => {
+    const byOrca = decision({
+      id: "D5",
+      source: "final acceptance after P2",
+      decision: "Finish the build: the deliverable is unverified",
+      why: "this build added its 2 fix phases already",
+      own: { by: "default", behavior: false, instead: ["Add a fix phase"] },
+    });
     expect(
       intentDigest(
         objective({ title: "Renamed", idea: "x", updatedAt: "later" }),
@@ -546,16 +553,26 @@ describe("intentDigest", () => {
             why: undefined,
           }),
           decision({ id: "D3", state: "deferred", decision: undefined }),
-          // The ruling a failed final acceptance was settled with.
+          // How a failed final acceptance was settled: by the user, as an
+          // earlier build asked them, and by Orca.
           decision({
             id: "D4",
             source: "final acceptance after P2",
             decision: "Accept: the outcome is delivered as it stands",
             why: "Ruled by the user at final acceptance",
           }),
+          byOrca,
         ],
       ),
     ).toBe(base);
+    // Until the user has it say something: that is theirs, and direction.
+    const { own: _, ...theirs } = byOrca;
+    expect(
+      intentDigest(objective(), [
+        decision(),
+        { ...theirs, decision: "R2 is fine as it is" },
+      ]),
+    ).not.toBe(base);
   });
 });
 
@@ -588,7 +605,7 @@ describe("verificationOf", () => {
       verificationLine(
         verificationOf(installed([done]), [moved, settled(false)], "i1"),
       ),
-    ).toBe("failed on bbbbbbb, accepted as it is");
+    ).toBe("failed on bbbbbbb, unverified");
     // A phase done after it makes it stale.
     const stale = verificationOf(
       installed([done]),

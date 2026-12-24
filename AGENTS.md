@@ -172,8 +172,8 @@ the loaded objective and are named `obj_*`. Where things live:
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
 - A question an objective puts to the user is an entry in its chat that ends with numbered options,
-  and waits while the input stays theirs (`objective-questions.ts`): the plan's, and the ruling on a
-  failed final acceptance. Their message answers it when it starts with an option's number, and the
+  and waits while the input stays theirs (`objective-questions.ts`): the plan's is the only one that is
+  asked. Their message answers it when it starts with an option's number, and the
   model has no part in that: no tool takes, relays or records such an answer.
   A message is an answer only when it was sent while that very question was in the chat before the
   user; in doubt it is an ordinary one. So the question's id is taken at the key press
@@ -189,13 +189,12 @@ the loaded objective and are named `obj_*`. Where things live:
   holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
   stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
   what waits to its hub (`announceAsked`).
-- What a build still asks the user, it asks in one place, `askUser` in `loop.ts`: the question and then the answer are
-  events of its attempt (`user-question`, `user-answer`), under an id made of the step, what is
-  offered and the candidate it is about. Candidate, signal, lock and lease are
-  looked at right before an answer or a decision is recorded or taken from the record (`assertStands`).
-  What either leads to names it (`answer` of a decision and of a baseline entry) and is found by that,
+- A build asks the user nothing. What it asks its conversation it asks through `Decisions.decide`:
+  candidate, signal, lock and lease are
+  looked at right before a decision is recorded or taken from the record (`assertStands`).
+  What one leads to names it (`answer` of a decision and of a baseline entry) and is found by that,
   whatever became of it since, so a ruling that was cut off completes.
-  The wait for the user has no limit and ends with the workflow's signal. No surface asks about a plan while a build runs: its end does.
+  No surface asks about a plan while a build runs: its end does.
 - An answer to a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
   (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
@@ -390,6 +389,14 @@ the loaded objective and are named `obj_*`. Where things live:
   conversation as JSON, called data.
 - A branch may be rebased or merged into between phases. So decide nothing by the id of a finished
   phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.
+- A failed final acceptance asks nobody. `finalChoice` (`loop.ts`) is the one place that says what comes
+  of it: a fix phase, or an unverified end with all that is open in the report (`final`). It counts from
+  the objective's journal, since the build's `executor-started` (`fixesSoFar`), and knows what a fix phase
+  was for by the ids in `phase-added` (`open`), never by prose. No fix phase cites, or has to pass, what a
+  conflict disputes (`disputedItems`). Its choice is a `decision-made` of the
+  attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the
+  user has it say something else. What the verifier calls a mere difference counts only for an entry
+  that is met and in no conflict (`minorDifferences`); a red check never is one.
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,
   say it with `verdict`, and recheck the previewed tip through the session GitHub provider before
   ready publication.

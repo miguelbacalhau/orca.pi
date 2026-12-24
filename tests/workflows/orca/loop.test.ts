@@ -10,7 +10,10 @@ import {
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
-import type { Finding } from "../../../src/workflows/orca/contracts.ts";
+import type {
+  Finding,
+  verificationSchema,
+} from "../../../src/workflows/orca/contracts.ts";
 import {
   renderDigest,
   renderReport,
@@ -20,14 +23,16 @@ import {
   adHocRefusal,
   askStopMode,
   buildOf,
+  disputedItems,
   executorLock,
   failureLine,
-  fixGuidance,
+  finalChoice,
+  fixesSoFar,
   fixPhase,
-  isConflict,
   LoopExecutor,
   latestAttempt,
   loopDir,
+  minorDifferences,
   NeedsPlan,
   nextPhase,
   parseLoop,
@@ -174,6 +179,7 @@ const high = (id = "F1"): Finding & { fixLocation: "local-code" } => ({
   fixLocation: "local-code",
 });
 
+type Assessment = Static<typeof verificationSchema>;
 interface Script {
   /** The review's findings for `key`'s `round`-th review (from 0). */
   review?: (key: string, round: number) => Finding[];
@@ -191,8 +197,10 @@ interface Script {
   ) => Promise<unknown> | unknown;
   /** Requirement and design ids the verifier says are unmet. */
   unmet?: string[];
-  /** The blockers the verifier returns. */
-  blockers?: string[];
+  /** What else the verifier returns. */
+  blockers?: Assessment["blockers"];
+  conflicts?: Assessment["conflicts"];
+  differences?: Assessment["differences"];
 }
 function scripted(script: Script = {}) {
   const trace: string[] = [];
@@ -271,6 +279,8 @@ function scripted(script: Script = {}) {
               met: !script.unmet?.includes(id),
               evidence: id,
             })),
+            differences: script.differences ?? [],
+            conflicts: script.conflicts ?? [],
             blockers: script.blockers ?? [],
           } as Static<T>;
         default:
@@ -486,126 +496,308 @@ describe("askStopMode", () => {
   });
 });
 
-describe("verifyFailure", () => {
+describe("what a final acceptance found", () => {
   const requirements = [{ id: "R1" }, { id: "R2" }];
   const design = [
     { id: "G1", title: "Own name" },
     { id: "G2", title: "Endings" },
   ];
-  const covered = (met: Record<string, boolean>, blockers: string[] = []) => ({
+  const covered = (
+    met: Record<string, boolean>,
+    more: Partial<Assessment> = {},
+  ): Assessment => ({
     coverage: Object.entries(met).map(([briefId, ok]) => ({
       briefId,
       met: ok,
-      evidence: briefId,
+      evidence: `saw ${briefId}`,
     })),
-    blockers,
+    differences: [],
+    conflicts: [],
+    blockers: [],
+    ...more,
+  });
+  const all = { R1: true, R2: true, G1: true, G2: true };
+  const failed = (assessment: Assessment, red: string[] = []) =>
+    verifyFailure(
+      red.map((id) => ({ id, ok: false, detail: "" })),
+      assessment,
+      new Map(),
+      requirements,
+      design,
+    );
+  const difference = (briefId: string) => ({
+    briefId,
+    difference: `${briefId} names assertName, the test calls assertExactName`,
+    nothingLost: "it checks the same and more",
   });
   it("passes when every requirement and design point is met", () => {
     const failure = verifyFailure(
       [{ id: "A1", ok: true, detail: "" }],
-      covered({ R1: true, R2: true, G1: true, G2: true }),
+      covered(all),
       new Map(),
       requirements,
       design,
     );
-    expect(failure).toEqual({ regressions: [], gaps: [] });
+    expect(failure).toEqual({ regressions: [], gaps: [], conflicts: [] });
     expect(failureLine(failure)).toBe("");
   });
-  it("reports a design point not met, or not judged at all, as a spec gap beside the rest", () => {
-    const failure = verifyFailure(
-      [{ id: "A1", ok: false, detail: "" }],
-      covered({ R1: true, R2: false, G1: false }, [
-        "conflict: G2 vs D3 — the code follows D3",
-      ]),
-      new Map(),
-      requirements,
-      design,
+  it("is every red check, and what is not met or not judged at all, beside the rest", () => {
+    const failure = failed(
+      covered(
+        { R1: true, R2: false, G1: false },
+        {
+          blockers: [{ briefId: "C1", problem: "writes c.txt" }],
+          conflicts: [{ ids: ["G2", "D3"], why: "the code follows D3" }],
+        },
+      ),
+      ["A1"],
     );
     expect(failure).toEqual({
       regressions: ["A1"],
       gaps: [
-        "R2 unmet",
-        "spec: G1 Own name",
-        "spec: G2 Endings",
-        "conflict: G2 vs D3 — the code follows D3",
+        { id: "R2", text: "R2 unmet", why: "saw R2" },
+        { id: "G1", text: "spec: G1 Own name", why: "saw G1" },
+        {
+          id: "G2",
+          text: "spec: G2 Endings",
+          why: "the verifier did not judge it",
+        },
+        { id: "C1", text: "C1: writes c.txt" },
       ],
+      conflicts: [{ ids: ["G2", "D3"], why: "the code follows D3" }],
     });
-    // A gap is the user's to settle: the fix phase restores commands only.
     expect(failureLine(failure)).toBe(
-      "check A1; R2 unmet; spec: G1 Own name; spec: G2 Endings; conflict: G2 vs D3 — the code follows D3",
+      "check A1; R2 unmet; spec: G1 Own name; spec: G2 Endings; C1: writes c.txt; conflict: G2, D3 — the code follows D3",
     );
   });
   it("holds a requirement or design point judged twice to every judgment of it", () => {
-    const twice = {
-      coverage: [
-        { briefId: "R1", met: true, evidence: "x" },
-        { briefId: "R2", met: true, evidence: "x" },
-        { briefId: "R2", met: true, evidence: "y" },
-        { briefId: "G1", met: false, evidence: "x" },
-        { briefId: "G1", met: true, evidence: "y" },
-        { briefId: "G2", met: true, evidence: "x" },
-      ],
-      blockers: [],
-    };
-    expect(
-      verifyFailure([], twice, new Map(), requirements, design).gaps,
-    ).toEqual(["spec: G1 Own name"]);
+    const twice = covered({ R1: true, R2: true, G1: false, G2: true });
+    twice.coverage.push(
+      { briefId: "R2", met: true, evidence: "y" },
+      { briefId: "G1", met: true, evidence: "y" },
+    );
+    expect(failed(twice).gaps.map((g) => g.text)).toEqual([
+      "spec: G1 Own name",
+    ]);
     // Nothing judged at all: every id is a gap, said by name.
-    expect(
-      verifyFailure([], covered({}), new Map(), requirements, design).gaps,
-    ).toEqual([
+    expect(failed(covered({})).gaps.map((g) => g.text)).toEqual([
       "R1 unmet",
       "R2 unmet",
       "spec: G1 Own name",
       "spec: G2 Endings",
     ]);
   });
-  it("gives a fix phase no blocker that names a design point", () => {
-    expect(
-      fixGuidance([
-        "conflict: G2 vs D3 — the code follows D3",
-        "G2 is not delivered: b.txt ends in CRLF",
-        "b.txt (G12) is short",
-        "a.txt is empty",
-        "GET /health fails",
-      ]),
-    ).toEqual(["a.txt is empty", "GET /health fails"]);
+  it("takes whatever else was judged and is not met for a gap", () => {
+    const failure = failed(covered({ ...all, C1: false, D1: true }));
+    expect(failure.gaps).toEqual([
+      { id: "C1", text: "C1 unmet", why: "saw C1" },
+    ]);
+    expect(failureLine(failure)).toBe("C1 unmet");
   });
-  it("tells a conflict from any other blocker", () => {
-    expect(isConflict("conflict: G2 vs D3 — the code follows D3")).toBe(true);
-    expect(isConflict("  Conflict: G1 vs D2")).toBe(true);
-    expect(isConflict("a.txt is empty; no conflict: fine")).toBe(false);
+  it("takes a difference for minor only where the entry is met, and nothing else is open about it", () => {
+    const minor = (assessment: Assessment) =>
+      minorDifferences(assessment, failed(assessment)).map((d) => d.id);
+    const said = { differences: [difference("R2"), difference("G1")] };
+    const met = covered(all, said);
+    expect(failureLine(failed(met))).toBe("");
+    expect(minorDifferences(met, failed(met))[0]).toEqual({
+      id: "R2",
+      difference: "R2 names assertName, the test calls assertExactName",
+      why: "it checks the same and more",
+    });
+    expect(minor(met)).toEqual(["R2", "G1"]);
+    // Whatever is said to be lost, what is not met is a gap.
+    const unmet = covered({ ...all, R2: false }, said);
+    expect(failureLine(failed(unmet))).toBe("R2 unmet");
+    expect(minor(unmet)).toEqual(["G1"]);
+    // So is what was not judged, or what a blocker or a conflict is about.
+    const { R2: _, ...unjudged } = all;
+    expect(failureLine(failed(covered(unjudged, said)))).toBe("R2 unmet");
+    expect(minor(covered(unjudged, said))).toEqual(["G1"]);
+    const blocked = { ...said, blockers: [{ briefId: "R2", problem: "x" }] };
+    expect(minor(covered(all, blocked))).toEqual(["G1"]);
+    const torn = { ...said, conflicts: [{ ids: ["G1", "D1"], why: "x" }] };
+    expect(minor(covered(all, torn))).toEqual(["R2"]);
+    // One that names nothing of the spec that is judged excuses nothing.
+    const stray = covered(all, { differences: [difference("C1")] });
+    expect(failed(stray).gaps.map((g) => g.id)).toEqual(["C1"]);
+    expect(minor(stray)).toEqual([]);
+    // And no difference makes a red check anything but red.
+    expect(failureLine(failed(met, ["A2"]))).toBe("check A2");
   });
+
+  const plan = installed([
+    phase(1, { state: "done", commit: SHA, design: ["G1"] }),
+    phase(2, { state: "done", commit: SHA, design: ["G1", "G2"] }),
+  ]);
+  const commands = [
+    ...plan.phases.flatMap((p) => p.acceptance),
+    ...plan.finalAcceptance,
+  ];
+  const red = (id: string) => ({
+    failing: [{ id, ok: false, detail: "missing" }],
+    gaps: [],
+  });
+  const none = { added: 0, tried: [] };
+  const choose = (
+    failure: ReturnType<typeof failed>,
+    so: ReturnType<typeof fixesSoFar> = none,
+    refusal: string | undefined = undefined,
+  ) =>
+    finalChoice(
+      failure,
+      disputedItems(failure, plan.phases),
+      so,
+      () => refusal,
+    );
+  it("adds a fix phase for red checks and gaps alike", () => {
+    const both = failed(covered({ ...all, R2: false, G1: false }), ["A1"]);
+    expect(choose(both)).toEqual({
+      option: "fix",
+      open: ["check A1", "R2", "G1"],
+      reason: "it is fix phase 1 of at most 2 in this build",
+    });
+    expect(choose(both, { added: 1, tried: ["R1"] })).toMatchObject({
+      option: "fix",
+      reason: "it is fix phase 2 of at most 2 in this build",
+    });
+  });
+  it("adds none past two, none for what one was for already, and none that does not validate", () => {
+    const gap = failed(covered({ ...all, R2: false }), ["A1"]);
+    expect(choose(gap, { added: 2, tried: [] })).toEqual({
+      option: "unverified",
+      reason: "this build added its 2 fix phases already",
+    });
+    expect(choose(gap, { added: 1, tried: ["R2", "check A1"] })).toEqual({
+      option: "unverified",
+      reason:
+        "a fix phase of this build was for check A1, R2 already, and did not resolve it",
+    });
+    // What is new may have one, without the rest.
+    expect(choose(gap, { added: 1, tried: ["R2"] })).toMatchObject({
+      option: "fix",
+      open: ["check A1"],
+    });
+    expect(choose(gap, none, "D4 is open")).toEqual({
+      option: "unverified",
+      reason: "a fix phase does not validate: D4 is open",
+    });
+  });
+  it("gives no fix phase what only another spec resolves", () => {
+    const conflicts = [{ ids: ["G2", "D3"], why: "they demand opposites" }];
+    const torn = covered({ ...all, G2: false }, { conflicts });
+    expect(choose(failed(torn))).toEqual({
+      option: "unverified",
+      reason: "only a changed spec resolves what is open",
+    });
+    // P2 realizes G2: making its check pass could mean picking a side.
+    expect(choose(failed(torn, ["A2"]))).toMatchObject({
+      option: "unverified",
+      reason: "only a changed spec resolves what is open",
+    });
+    // What is in no dispute is repaired.
+    expect(choose(failed(torn, ["A1", "A2", "final"]))).toMatchObject({
+      option: "fix",
+      open: ["check A1", "check final"],
+    });
+  });
+  it("cites and proves nothing in a fix phase that a conflict disputes", () => {
+    const conflicts = [
+      { ids: ["G2", "D3"], why: "they demand opposites" },
+      { ids: ["R1"], why: "nothing can meet it" },
+    ];
+    const failure = failed(covered({ ...all, R2: false }, { conflicts }));
+    const phases = plan.phases.map((p) =>
+      p.id === "P2"
+        ? { ...p, requirements: ["R1", "R2"], decisions: ["D1", "D3"] }
+        : p,
+    );
+    const disputed = disputedItems(failure, phases);
+    const fix = fixPhase(
+      { ...plan, phases },
+      "P2",
+      { failing: [], gaps: failure.gaps },
+      commands,
+      { requirements, design },
+      disputed,
+    );
+    expect(fix).toMatchObject({
+      title: "Fix R2 after P2",
+      requirements: ["R2"],
+      decisions: ["D1"],
+      design: ["G1"],
+      acceptance: [{ id: "P3-final" }],
+    });
+    expect(fix.goal).toContain("what the spec says in G2, D3, R1: leave");
+  });
+  it("says every gap in the goal of the fix phase, however much the checks wrote", () => {
+    const ids = Array.from({ length: 9 }, (_, n) => `check-${n}`);
+    const gaps = ["R1", "R2", "outcome"].map((id) => ({
+      id,
+      text: `${id}: ${"x".repeat(200)} ends ${id}`,
+    }));
+    const { goal } = fixPhase(
+      plan,
+      "P2",
+      {
+        failing: ids.map((id) => ({ id, ok: false, detail: "y".repeat(400) })),
+        gaps,
+      },
+      commands,
+      { requirements, design },
+      new Set(),
+    );
+    for (const { text } of gaps) expect(goal).toContain(text);
+    expect(goal).toContain("check-0: yyy");
+    expect(goal.length).toBeLessThanOrEqual(2000);
+  });
+  it("counts the fix phases since the user started the build, and what those it built were for", () => {
+    const start = { type: "executor-started", data: {} };
+    const added = (id: string, open: string[], source = "verify") => ({
+      type: "phase-added",
+      data: { id, source, open },
+    });
+    const done = (id: string) => ({ type: "phase", data: { id, to: "done" } });
+    const first = [start, added("P3", ["R2"]), done("P3"), added("P4", ["G1"])];
+    expect(fixesSoFar(first)).toEqual({ added: 2, tried: ["R2"] });
+    // The next build finds P4 pending: its own two are to come, and P4's work is its own.
+    expect(fixesSoFar([...first, start])).toEqual(none);
+    expect(fixesSoFar([...first, start, done("P4")])).toEqual({
+      added: 0,
+      tried: ["G1"],
+    });
+    expect(fixesSoFar([start, added("P3", [], "loop"), done("P3")])).toEqual(
+      none,
+    );
+  });
+
+  /** No conflict disputes anything. */
+  const calm = new Set<string>();
   it("carries the design points of the phases whose checks regressed into the fix phase, those the spec still has", () => {
-    const plan = installed([
-      phase(1, { state: "done", commit: SHA, design: ["G1"] }),
-      phase(2, { state: "done", commit: SHA, design: ["G1", "G2"] }),
-    ]);
-    const commands = plan.phases.flatMap((p) => p.acceptance);
-    const a2 = [{ id: "A2", ok: false, detail: "missing" }];
-    expect(fixPhase(plan, "P2", a2, commands, design).design).toEqual([
-      "G1",
-      "G2",
-    ]);
+    const spec = { requirements, design };
     expect(
-      fixPhase(
-        plan,
-        "P2",
-        [{ id: "A1", ok: false, detail: "missing" }],
-        commands,
-        design,
-      ).design,
+      fixPhase(plan, "P2", red("A2"), commands, spec, calm).design,
+    ).toEqual(["G1", "G2"]);
+    expect(
+      fixPhase(plan, "P2", red("A1"), commands, spec, calm).design,
     ).toEqual(["G1"]);
     // G2 was removed from the spec since: it binds nothing, and a fix
     // phase citing it would not validate.
     const live = [{ id: "G1", title: "Own name", text: "x" }];
-    const fix = fixPhase(plan, "P2", a2, commands, live);
-    expect(fix.design).toEqual(["G1"]);
     const records = {
       objective: objective({ design: live }),
       decisions: [decision()],
       plan,
     };
+    const fix = fixPhase(
+      plan,
+      "P2",
+      red("A2"),
+      commands,
+      records.objective,
+      calm,
+    );
+    expect(fix.design).toEqual(["G1"]);
     expect(adHocRefusal(records, fix, new Set(), "verify")).toBeUndefined();
     expect(
       adHocRefusal(
@@ -615,6 +807,31 @@ describe("verifyFailure", () => {
         "verify",
       ),
     ).toContain("cites unknown design point G2");
+  });
+  it("has a fix phase for a gap cite it, and pass what the phases that realize it had to", () => {
+    const spec = { requirements, design };
+    const gap = (id: string, why?: string) => ({
+      failing: [],
+      gaps: [{ id, text: `${id} unmet`, ...(why ? { why } : {}) }],
+    });
+    const fix = fixPhase(
+      plan,
+      "P2",
+      gap("G2", "b.txt ends in CRLF"),
+      commands,
+      spec,
+      calm,
+    );
+    expect(fix).toMatchObject({
+      title: "Fix G2 after P2",
+      design: ["G1", "G2"],
+    });
+    expect(fix.acceptance.map((c) => c.id)).toEqual(["P3-A2"]);
+    expect(fix.goal).toContain("G2 unmet: b.txt ends in CRLF");
+    // No phase realizes a constraint: the plan's final commands stand in.
+    const constraint = fixPhase(plan, "P2", gap("C1"), commands, spec, calm);
+    expect(constraint.acceptance.map((c) => c.id)).toEqual(["P3-final"]);
+    expect(constraint.requirements).toEqual([]);
   });
 });
 
@@ -5130,137 +5347,353 @@ describe("LoopExecutor", () => {
   const FINAL = "final acceptance after P2";
   const finals = (s: Setup) =>
     journalEvents(s.repo, s.key).filter((e) => e.type === "final-acceptance");
-  /** Answers every ruling on final acceptance with the label starting `choice()`. */
-  const ruling = (s: Setup, choice: () => string) => {
-    const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels.map((l) => l.split(" — ")[0])]);
-      return labels.find((l) => l.startsWith(choice()));
+  /** What was decided about failed final acceptances, each as it is recorded. */
+  const settled = (s: Setup) =>
+    loadDecisions(s.repo, s.key).filter((d) =>
+      d.source.startsWith("final acceptance after "),
+    );
+  const told = (s: Setup) =>
+    s.notices().filter((line) => line.includes(" · final acceptance after "));
+  const report = (s: Setup) =>
+    fs.readFileSync(path.join(objectiveDir(s.repo, s.key), "report.md"), {
+      encoding: "utf8",
     });
-    return asked;
-  };
 
-  it("puts a gap to the user: a stop records nothing and the next loop verifies again, an accept settles it as delivered", async () => {
-    const { agent, calls } = scripted({ unmet: ["R2"] });
+  it("adds a fix phase for a gap, builds it, and verifies again", async () => {
+    const script: Script = { unmet: ["R2"] };
+    script.hook = (request, { item }) => {
+      // Delivered by the fix phase.
+      if (request.stage === "implement" && (item as { id: string }).id === "P3")
+        script.unmet = [];
+      return undefined;
+    };
+    const { agent, calls } = scripted(script);
     const s = await setup(agent);
-    let choice = "Stop";
-    const asked = ruling(s, () => choice);
     const { outcome } = await run(s);
+    expect(s.user.choose).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({
-      done: ["P1", "P2"],
-      reason:
-        "Final acceptance failed: R2 unmet. The next /obj start runs it again",
-      level: "warning",
+      done: ["P1", "P2", "P3"],
+      reason: "Every phase is done and final acceptance passed",
     });
-    // A gap is no regression: no fix phase is offered or added.
-    expect(asked).toEqual([
-      [
-        "Final acceptance after P2 failed\nR2 unmet",
-        "Discuss: open a decision and stop the build",
-        "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj start runs final acceptance again",
-      ],
+    expect(s.state("P3")).toMatchObject({
+      source: "verify",
+      title: "Fix R2 after P2",
+      requirements: ["R2"],
+      acceptance: [{ id: "P3-A2" }],
+      goal: expect.stringContaining("R2 unmet: R2"),
+    });
+    expect(
+      journalEvents(s.repo, s.key).find((e) => e.type === "phase-added")?.data,
+    ).toEqual({ id: "P3", source: "verify", open: ["R2"] });
+    // Orca's own decision, told once.
+    const [decision, ...more] = settled(s);
+    expect(more).toEqual([]);
+    expect(decision).toMatchObject({
+      state: "decided",
+      source: FINAL,
+      question: "Final acceptance after P2 failed: R2 unmet",
+      decision: "Add a fix phase for R2",
+      why: "it is fix phase 1 of at most 2 in this build",
+      own: {
+        by: "default",
+        behavior: false,
+        instead: ["Finish the build: the deliverable is unverified"],
+      },
+    });
+    expect(told(s)).toEqual([
+      `${decision.id} · final acceptance after P2: R2 unmet → Add a fix phase for R2 · it is fix phase 1 of at most 2 in this build`,
     ]);
-    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
-    expect(finals(s)).toEqual([]);
-    expect(loadDecisions(s.repo, s.key).map((d) => d.source)).toEqual([
-      "discussion",
-    ]);
+    // It is how one was settled, and direction for nobody.
+    for (const request of [
+      ...calls("implement", "P3"),
+      ...calls("code-review", "P3"),
+      calls("verify")[1],
+    ])
+      expect(request.prompt).not.toContain("Add a fix phase for R2");
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
     });
-    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
-    // It verifies only the committed tip: a dirty tree is refused, unrun.
-    fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");
-    expect(await refusal(s)).toMatch(
-      /^The objective worktree has uncommitted changes \(stray\.txt\): final acceptance checks only the committed tip and did not run/,
+  });
+
+  it("finishes as unverified once a fix phase did not resolve what it was for, and tries anew only when the user starts it", async () => {
+    const script: Script = { unmet: ["R2"] };
+    const { agent, calls } = scripted(script);
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ done: ["P1", "P2", "P3"], level: "info" });
+    expect(outcome.reason).toBe(
+      "Every phase is done, and the deliverable is unverified. Final acceptance failed: R2 unmet. No further fix phase: a fix phase of this build was for R2 already, and did not resolve it. All that is open is in the report; /obj start runs final acceptance again",
     );
-    expect(calls("verify")).toHaveLength(1);
-    fs.rmSync(path.join(s.worktree, "stray.txt"));
-    // The next loop runs all of it again, and asks again.
-    choice = "Accept";
-    const again = await run(s);
-    expect(calls("verify")).toHaveLength(2);
-    expect(asked).toHaveLength(2);
-    expect(again.outcome.reason).toBe(
-      "Every phase is done; final acceptance failed and was accepted as it is: R2 unmet",
-    );
+    const tip = s.state("P3")?.commit;
     expect(finals(s).map((e) => e.data)).toEqual([
-      {
-        commit: s.state("P2")?.commit,
-        passed: false,
-        intent: expect.any(String),
-      },
+      { commit: tip, passed: false, intent: expect.any(String) },
     ]);
+    expect(settled(s).map((d) => d.decision)).toEqual([
+      "Add a fix phase for R2",
+      "Finish the build: the deliverable is unverified",
+    ]);
+    expect(told(s)).toHaveLength(2);
+    expect(loadReport(s.repo, s.key)).toMatchObject({
+      deliverable: {
+        state: "unverified",
+        phase: "P3",
+        commit: tip,
+        why: "final acceptance failed: R2 unmet",
+      },
+      final: { commit: tip, open: ["R2 unmet: R2"], minor: [] },
+    });
+    expect(report(s)).toContain(
+      `## Open at final acceptance on ${tip?.slice(0, 7)}\n\n- R2 unmet: R2\n`,
+    );
+    // Whoever would publish it reads what it is.
+    const records = loadRecords(s.repo, s.key);
+    expect(verdict(records.report, records.verification)).toBe(
+      `unverified — P3 (${tip?.slice(0, 7)}) final acceptance failed: R2 unmet`,
+    );
+    expect(stateOf(records)).toBe("idle");
     expect(
-      loadDecisions(s.repo, s.key).find((d) => d.source === FINAL),
-    ).toMatchObject({
-      state: "decided",
-      question: "Final acceptance after P2 failed: R2 unmet",
-      decision: "Accept: the outcome is delivered as it stands",
+      journalEvents(s.repo, s.key).findLast(
+        (e) => e.type === "executor-stopped",
+      )?.data,
+    ).toMatchObject({ cause: "unverified" });
+
+    // The user starts it again: it is judged anew, and may have a fix phase again.
+    script.hook = (request, { item }) => {
+      if (request.stage === "implement" && (item as { id: string }).id === "P4")
+        script.unmet = [];
+      return undefined;
+    };
+    const again = await run(s);
+    expect(again.outcome).toMatchObject({
+      done: ["P4"],
+      reason: "Every phase is done and final acceptance passed",
     });
-    expect(loadReport(s.repo, s.key).deliverable).toMatchObject({
-      state: "unverified",
+    expect(calls("verify")).toHaveLength(4);
+    // Nobody had accepted what was open: a later pass restores it.
+    expect(loadReport(s.repo, s.key)).toMatchObject({
+      deliverable: { state: "verified", restored: { phase: "P3" } },
+      final: { commit: s.state("P4")?.commit, open: [] },
     });
-    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
+    expect(report(s)).not.toContain("Open at final acceptance");
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
       "Every phase is done; nothing to run",
     );
   });
 
-  it("puts a design point the tip does not deliver to the user as a spec gap, never to a fix phase", async () => {
-    const { agent } = scripted({ unmet: ["G7"] });
-    const s = await setup(agent);
-    const asked = ruling(s, () => "Stop");
-    const { outcome } = await run(s);
-    expect(outcome.reason).toBe(
-      "Final acceptance failed: spec: G7 Own name. The next /obj start runs it again",
-    );
-    expect(asked).toEqual([
-      [
-        "Final acceptance after P2 failed\nspec: G7 Own name",
-        "Discuss: open a decision and stop the build",
-        "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj start runs final acceptance again",
-      ],
-    ]);
-    expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
-  });
-
-  it("opens a decision to discuss a failed final acceptance, and verifies again once it is decided", async () => {
-    const script: Script = { unmet: ["R2"] };
+  it("adds two fix phases at most, though each acceptance finds something else", async () => {
+    const script: Script = {};
+    const found = ["R1", "R2", "G7", "R1"];
+    script.hook = (request) => {
+      if (request.stage === "verify") script.unmet = [found.shift() ?? ""];
+      return undefined;
+    };
     const { agent, calls } = scripted(script);
     const s = await setup(agent);
-    ruling(s, () => "Discuss");
     const { outcome } = await run(s);
-    const open = loadDecisions(s.repo, s.key).find((d) => d.source === FINAL);
-    expect(open).toMatchObject({
-      state: "open",
-      question:
-        "Final acceptance after P2 failed: R2 unmet. How should the objective go on?",
-    });
+    expect(outcome.done).toEqual(["P1", "P2", "P3", "P4"]);
+    expect(outcome.reason).toContain(
+      "Final acceptance failed: spec: G7 Own name. No further fix phase: this build added its 2 fix phases already",
+    );
+    expect(calls("verify")).toHaveLength(3);
+    expect(s.plan()?.phases).toHaveLength(4);
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("unverified");
+  });
+
+  it.each([
+    ["saveDecision", objectiveStore.saveDecision],
+    ["addAdHocPhase", objectiveStore.addAdHocPhase],
+    // Without a fix phase it is the end, which its report comes before.
+    ["saveReport", objectiveStore.saveReport],
+  ] as const)(
+    "settles a final acceptance once that was cut off at %s",
+    async (at, original) => {
+      const script: Script = {
+        unmet: ["R2"],
+        ...(at === "saveReport"
+          ? { conflicts: [{ ids: ["R2"], why: "nothing can meet it" }] }
+          : {}),
+      };
+      const { agent, calls } = scripted(script);
+      const s = await setup(agent);
+      expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+      const spy = vi.spyOn(objectiveStore, at) as unknown as ReturnType<
+        typeof vi.fn
+      >;
+      try {
+        spy.mockImplementation((...args: unknown[]) => {
+          // A phase's own report is none of this.
+          if (at === "saveReport" && !(args[2] as { final?: object }).final)
+            return (original as (...args: unknown[]) => unknown)(...args);
+          throw new Error("gone");
+        });
+        const { outcome } = await run(s);
+        expect(outcome).toMatchObject({ reason: "gone", level: "error" });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(calls("verify")).toHaveLength(1);
+      expect(finals(s)).toEqual([]);
+      expect(s.plan()?.phases).toHaveLength(2);
+      // Decided before anything came of it.
+      const [directory] = fs
+        .readdirSync(path.join(loopDir(s.repo, s.key), "final"))
+        .map((name) => path.join(loopDir(s.repo, s.key), "final", name));
+      const made = () =>
+        events(directory).filter((e) => e.type === "decision-made");
+      expect(made()).toHaveLength(1);
+
+      const { outcome } = await run(s, { resume: true });
+      const fixes = at !== "saveReport";
+      expect(outcome.done).toEqual(fixes ? ["P3"] : []);
+      expect(outcome.reason).toContain("the deliverable is unverified");
+      // The same attempt went on: judged, decided, recorded and told once.
+      expect(calls("verify")).toHaveLength(fixes ? 2 : 1);
+      expect(made()).toHaveLength(1);
+      expect(settled(s)).toHaveLength(fixes ? 2 : 1);
+      expect(told(s)).toHaveLength(fixes ? 2 : 1);
+      expect(s.plan()?.phases).toHaveLength(fixes ? 3 : 2);
+    },
+  );
+
+  it.each(["restoreDeliverable", "settleFinalAcceptance"] as const)(
+    "verifies a deliverable that was unverified though the pass was cut off at %s",
+    async (at) => {
+      const script: Script = {
+        unmet: ["R2"],
+        conflicts: [{ ids: ["R2"], why: "nothing can meet it" }],
+      };
+      const { agent } = scripted(script);
+      const s = await setup(agent);
+      await run(s);
+      const state = () => loadReport(s.repo, s.key).deliverable.state;
+      expect(state()).toBe("unverified");
+      script.unmet = [];
+      script.conflicts = [];
+      const spy = vi.spyOn(objectiveStore, at).mockImplementation(() => {
+        throw new Error("gone");
+      });
+      try {
+        expect((await run(s)).outcome.reason).toBe("gone");
+      } finally {
+        spy.mockRestore();
+      }
+      const { outcome } = await run(s);
+      expect(outcome.reason).toBe(
+        "Every phase is done and final acceptance passed",
+      );
+      expect(state()).toBe("verified");
+      expect(
+        finals(s).map((e) => (e.data as { passed: boolean }).passed),
+      ).toEqual([false, true]);
+    },
+  );
+
+  it("records nothing of a final acceptance that is stopped while it is settled", async () => {
+    const { agent, calls } = scripted({ unmet: ["R2"] });
+    const s = await setup(agent);
+    const { exec: whole } = s.pi;
+    const loop = await s.executor.start(s.ctx, s.repo, s.key);
+    // The last look at the tip, once the workflow has ended.
+    s.pi.exec = async (command, args, options) => {
+      if (args.join(" ") === "rev-parse HEAD" && calls("verify").length)
+        loop.stop("now");
+      return whole(command, args, options);
+    };
+    const outcome = await loop.done;
+    s.pi.exec = whole;
     expect(outcome.reason).toBe(
-      `Final acceptance failed: R2 unmet. ${open?.id} is open: decide it, and ask for a changed plan if it takes one; /obj start runs final acceptance again`,
+      "Stopped during final acceptance; the next /obj start runs it again",
     );
     expect(finals(s)).toEqual([]);
-    expect(stateOf(loadRecords(s.repo, s.key))).toBe("discussing");
-    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      `Decision ${open?.id} is open`,
+    expect(settled(s)).toEqual([]);
+    expect(told(s)).toEqual([]);
+    expect(s.plan()?.phases).toHaveLength(2);
+    // The next start goes on with what the verifier said.
+    expect((await run(s)).outcome.done).toEqual(["P3"]);
+    expect(settled(s)).toHaveLength(2);
+  });
+
+  it("records nothing of a final acceptance once the build's lock is another's", async () => {
+    let other: ReturnType<typeof acquireOwnership> | undefined;
+    const { agent } = scripted({
+      unmet: ["R2"],
+      hook: (request) => {
+        if (request.stage !== "verify") return undefined;
+        const lock = executorLock(s.repo, s.key);
+        fs.rmSync(lock, { recursive: true });
+        other = acquireOwnership(lock);
+        return undefined;
+      },
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    other?.release();
+    expect(outcome.reason).toContain("This build lost its lock");
+    expect(settled(s)).toEqual([]);
+    expect(told(s)).toEqual([]);
+    expect(s.plan()?.phases).toHaveLength(2);
+    expect(loadRecords(s.repo, s.key).verification).toEqual({ pending: true });
+  });
+
+  it("adds no fix phase for a conflict that only a changed spec resolves", async () => {
+    const { agent, calls } = scripted({
+      unmet: ["G7"],
+      conflicts: [{ ids: ["G7", "D1"], why: "the code follows D1" }],
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    expect(outcome.reason).toContain(
+      "No further fix phase: only a changed spec resolves what is open",
     );
-    saveDecision(s.repo, s.key, {
-      ...(open as NonNullable<typeof open>),
+    expect(calls("verify")).toHaveLength(1);
+    expect(report(s)).toContain(
+      "- conflict: G7, D1 — the code follows D1 (only a changed spec resolves it)",
+    );
+    // Nothing waits for the user.
+    expect(
+      loadDecisions(s.repo, s.key).filter((d) => d.state === "open"),
+    ).toEqual([]);
+    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
+    // They settle it in the decision, which is direction from then on.
+    const [ruled] = settled(s);
+    decide(s.repo, s.key, {
+      id: ruled.id,
       state: "decided",
-      decision: "b.txt is delivered as it is",
+      decision: "D1 replaces G7",
     });
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
-    script.unmet = [];
-    const again = await run(s);
-    expect(again.outcome.reason).toBe(
+    await run(s);
+    expect(calls("verify")[1].prompt).toContain("D1 replaces G7");
+  });
+
+  it("fails nothing for what is met in another way than the spec says, and lists it with the reason", async () => {
+    const { agent } = scripted({
+      differences: [
+        {
+          briefId: "R2",
+          difference: "R2 names assertName, the test calls assertExactName",
+          nothingLost: "it checks the same and more",
+        },
+      ],
+    });
+    const s = await setup(agent);
+    const { outcome } = await run(s);
+    expect(outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
     );
-    // The verifier is told what the discussion decided.
-    expect(calls("verify")).toHaveLength(2);
-    expect(calls("verify")[1].prompt).toContain("b.txt is delivered as it is");
+    expect(settled(s)).toEqual([]);
+    const records = loadRecords(s.repo, s.key);
+    expect(verdict(records.report, records.verification)).toBe("verified");
+    expect(records.report.followUps).toEqual([
+      {
+        id: "F1",
+        text: "R2 names assertName, the test calls assertExactName — nothing is lost: it checks the same and more",
+        source: "final acceptance of R2",
+      },
+    ]);
+    expect(report(s)).toContain("- F1: R2 names assertName");
   });
 
   /** P2 deletes what P1 delivered; `fix` says what each fix phase's implementer does. */
@@ -5292,9 +5725,7 @@ describe("LoopExecutor", () => {
       ),
     );
     const s = await setup(agent);
-    const asked = ruling(s, () => "Stop");
     const { loop, outcome } = await run(s);
-    expect(asked).toEqual([]);
     expect(outcome).toMatchObject({
       done: ["P1", "P2", "P3"],
       reason: "Every phase is done and final acceptance passed",
@@ -5317,7 +5748,11 @@ describe("LoopExecutor", () => {
     );
     expect(
       journalEvents(s.repo, s.key).find((e) => e.type === "phase-added")?.data,
-    ).toEqual({ id: "P3", source: "verify" });
+    ).toEqual({
+      id: "P3",
+      source: "verify",
+      open: ["check A1", "check final"],
+    });
     expect(git(s.worktree, "show", `${p3?.commit}:a.txt`)).toBe("restored");
     // Only the passing acceptance is settled; the failed one recorded nothing.
     expect(finals(s).map((e) => e.data)).toEqual([
@@ -5338,36 +5773,6 @@ describe("LoopExecutor", () => {
         encoding: "utf8",
       }),
     ).toContain("· fix, from final acceptance");
-  });
-
-  it("keeps a design gap the verifier reports as a blocker out of the unasked fix phase", async () => {
-    const script: Script = {
-      ...regressing((_id, cwd) => {
-        // Seen by the next acceptance as settled.
-        script.blockers = [];
-        fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n");
-      }),
-      blockers: [
-        "G7 is not delivered: b.txt does not name itself",
-        "a.txt is gone",
-      ],
-    };
-    const { agent, calls } = scripted(script);
-    const s = await setup(agent);
-    const asked = ruling(s, () => "Stop");
-    const { outcome } = await run(s);
-    expect(asked).toEqual([]);
-    const p3 = s.state("P3");
-    expect(p3?.goal).toContain("The verifier said: a.txt is gone");
-    expect(p3?.goal).not.toContain("b.txt does not name itself");
-    for (const request of [
-      ...calls("implement", "P3"),
-      ...calls("code-review", "P3"),
-    ])
-      expect(request.prompt).not.toContain("b.txt does not name itself");
-    expect(outcome.reason).toBe(
-      "Every phase is done and final acceptance passed",
-    );
   });
 
   it("runs the fix phase its own final acceptance added under a build approval", async () => {
@@ -5398,73 +5803,41 @@ describe("LoopExecutor", () => {
     });
   });
 
-  it("asks the user before fixing a regression when the verifier also found a conflict, and keeps the conflict out of the fix", async () => {
+  it("fixes a regression beside a conflict, keeps the conflict out of the fix, and ends unverified over it", async () => {
     const script: Script = {
       ...regressing((_id, cwd) =>
         fs.writeFileSync(path.join(cwd, "a.txt"), "restored\n"),
       ),
+      conflicts: [{ ids: ["G7", "D1"], why: "the code follows D1" }],
       blockers: [
-        "conflict: G7 vs D1 — the code follows D1",
-        "b.txt is thinner than the outcome reads",
+        { briefId: "outcome", problem: "b.txt is thinner than it reads" },
       ],
     };
     const { agent, calls } = scripted(script);
     const s = await setup(agent);
-    const asked = ruling(s, () => {
-      // Settled by the user before the fix phase runs.
-      script.blockers = [];
-      return "Fix it";
-    });
     const { outcome } = await run(s);
-    // Not unasked: a fix phase must not pick a side of the conflict.
-    expect(asked).toEqual([
-      [
-        "Final acceptance after P2 failed\ncheck A1; check final; conflict: G7 vs D1 — the code follows D1; b.txt is thinner than the outcome reads",
-        "Fix it: add a fix phase and run it",
-        "Discuss: open a decision and stop the build",
-        "Accept it as it is (the deliverable becomes unverified)",
-        "Stop: record nothing; the next /obj start runs final acceptance again",
-      ],
-    ]);
     const p3 = s.state("P3");
-    expect(p3).toMatchObject({ source: "verify", design: ["G7"] });
-    // The fix restores the commands; the conflict is no guidance for it.
-    expect(p3?.goal).toContain(
-      "The verifier said: b.txt is thinner than the outcome reads",
-    );
-    expect(p3?.goal).not.toContain("conflict");
-    expect(p3?.goal).not.toContain("D1");
-    // Nor is the ruling that recorded the failure direction for it: the
-    // fix's stages never read the conflict.
+    expect(p3).toMatchObject({
+      source: "verify",
+      // P1 owns A1 and realizes G7: neither is touched.
+      title: "Fix final, outcome after P2",
+      design: [],
+      acceptance: [{ id: "P3-final" }],
+    });
+    expect(p3?.goal).toContain("b.txt is thinner than it reads");
+    // No fix phase picks a side of a conflict: its stages are told to leave it
+    // alone, and never read what was said of it, nor the decision that recorded the failure.
     const sent = [...calls("implement", "P3"), ...calls("code-review", "P3")];
     expect(sent.length).toBeGreaterThan(1);
     for (const request of sent) {
-      expect(request.prompt).not.toContain("conflict");
+      expect(request.prompt).toContain("what the spec says in G7, D1: leave");
+      expect(request.prompt).not.toContain("the code follows D1");
+      expect(request.prompt).not.toContain("P3-A1");
       expect(request.prompt).not.toContain("Final acceptance after P2 failed");
     }
-    expect(outcome.reason).toBe(
-      "Every phase is done and final acceptance passed",
-    );
-  });
-
-  it("puts what the verifier left unjudged to the user by id, rather than failing the step", async () => {
-    const { agent } = scripted({
-      hook: (request) =>
-        request.stage === "verify" ? { coverage: [], blockers: [] } : undefined,
-    });
-    const s = await setup(agent);
-    const asked = ruling(s, () => "Stop");
-    const { outcome } = await run(s);
-    expect(asked).toEqual([
-      [
-        "Final acceptance after P2 failed\nR1 unmet; R2 unmet; spec: G7 Own name",
-        "Discuss: open a decision and stop the build",
-        "Accept: the outcome is delivered as it stands",
-        "Stop: record nothing; the next /obj start runs final acceptance again",
-      ],
-    ]);
-    expect(outcome.reason).toBe(
-      "Final acceptance failed: R1 unmet; R2 unmet; spec: G7 Own name. The next /obj start runs it again",
+    expect(outcome.done).toEqual(["P1", "P2", "P3"]);
+    expect(outcome.reason).toContain(
+      "Final acceptance failed: outcome: b.txt is thinner than it reads; conflict: G7, D1 — the code follows D1. No further fix phase: a fix phase of this build was for outcome already",
     );
   });
 
@@ -5490,21 +5863,11 @@ describe("LoopExecutor", () => {
     return { script, e2e: `test ! -e ${flag}` };
   };
 
-  it("asks once the acceptance after a fix phase fails again: fix it adds another fix phase", async () => {
+  it("adds a second fix phase for a check that the first was not for", async () => {
     const { script, e2e } = flagged();
     const { agent } = scripted(script);
     const s = await setup(agent, { e2e });
-    const asked = ruling(s, () => "Fix it");
     const { outcome } = await run(s);
-    expect(asked).toEqual([
-      [
-        "Final acceptance after P3 failed again\ncheck e2e",
-        "Fix it: add a fix phase and run it",
-        "Discuss: open a decision and stop the build",
-        "Accept it as it is (the deliverable becomes unverified)",
-        "Stop: record nothing; the next /obj start runs final acceptance again",
-      ],
-    ]);
     expect(outcome).toMatchObject({
       done: ["P1", "P2", "P3", "P4"],
       reason: "Every phase is done and final acceptance passed",
@@ -5515,71 +5878,11 @@ describe("LoopExecutor", () => {
       requirements: [],
       acceptance: [{ id: "P4-e2e" }],
     });
-    expect(
-      loadDecisions(s.repo, s.key).find(
-        (d) => d.source === "final acceptance after P3",
-      ),
-    ).toMatchObject({
-      state: "decided",
-      decision: "Fix it: add a fix phase and run it",
-    });
-  }, 15000);
-
-  // Three loops over real git: near the default timeout on a loaded machine.
-  it("keeps an explicitly accepted defect visible after an unrelated later pass", {
-    timeout: 20000,
-  }, async () => {
-    const { script, e2e } = flagged();
-    const { agent } = scripted(script);
-    const s = await setup(agent, { e2e });
-    ruling(s, () => "Accept");
-    const { outcome } = await run(s);
-    expect(outcome).toMatchObject({
-      done: ["P1", "P2", "P3"],
-      reason:
-        "Every phase is done; final acceptance failed and was accepted as it is: check e2e",
-    });
-    const tip = s.state("P3")?.commit;
-    const unverified = {
-      phase: "P3",
-      commit: tip,
-      why: "final acceptance failed: check e2e",
-    };
-    expect(loadReport(s.repo, s.key).deliverable).toEqual({
-      state: "unverified",
-      ...unverified,
-    });
-    expect(finals(s).map((e) => e.data)).toEqual([
-      { commit: tip, passed: false, intent: expect.any(String) },
+    expect(settled(s).map((d) => [d.source, d.decision])).toEqual([
+      [FINAL, "Add a fix phase for check A1, check final"],
+      ["final acceptance after P3", "Add a fix phase for check e2e"],
     ]);
-    expect(stateOf(loadRecords(s.repo, s.key))).toBe("idle");
-    await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
-      "Every phase is done; nothing to run",
-    );
-    // An ad-hoc phase lowers the flag: the acceptance after it passes.
-    const later = await run(s, {
-      adHoc: {
-        title: "Add notes",
-        goal: "notes.txt exists",
-        design: [],
-        acceptance: [
-          {
-            id: "N1",
-            command: "test",
-            args: ["-f", "notes.txt"],
-            timeout: 10000,
-          },
-        ],
-      },
-    });
-    expect(later.outcome.reason).toBe(
-      "Every phase is done and final acceptance passed",
-    );
-    expect(loadReport(s.repo, s.key).deliverable).toEqual({
-      state: "unverified",
-      ...unverified,
-    });
-  });
+  }, 15000);
 
   it("refuses a pending phase whose design changed, before it starts and when its turn comes", async () => {
     const { agent, calls } = scripted();
@@ -5743,41 +6046,7 @@ describe("LoopExecutor", () => {
     expect(calls("implement", "P1")).toHaveLength(1);
   });
 
-  it.each(["Discuss", "Accept"])(
-    "records no ruling on a final acceptance whose spec changed while it ran: %s",
-    async (choice) => {
-      const { agent } = scripted({ unmet: ["R2"] });
-      const s = await setup(agent);
-      const decisions = () => loadDecisions(s.repo, s.key).length;
-      let before = 0;
-      // The spec changes while the user reads the question.
-      const asked = ruling(s, () => {
-        before = decisions();
-        updateObjective(s.repo, s.key, {
-          design: [
-            { id: "G7", title: "Own name", text: "Each file names its path" },
-          ],
-        });
-        return choice;
-      });
-      const { outcome } = await run(s);
-      expect(asked).toHaveLength(1);
-      expect(outcome).toMatchObject({
-        reason: expect.stringContaining(
-          "The spec or a decision changed during final acceptance",
-        ),
-        level: "warning",
-      });
-      expect(decisions()).toBe(before);
-      expect(finals(s)).toEqual([]);
-      expect(loadRecords(s.repo, s.key).verification.pending).toBe(true);
-      // Nothing blocks the next loop, which judges the spec as it is and asks.
-      await run(s);
-      expect(asked).toHaveLength(2);
-    },
-  );
-
-  it("does not put to the user a failure of the spec as it was", async () => {
+  it("records nothing of a failure of the spec as it was", async () => {
     const { agent } = scripted({
       unmet: ["R2"],
       hook: (request) => {
@@ -5791,19 +6060,25 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent);
-    const asked = ruling(s, () => "Accept");
     const { outcome } = await run(s);
-    expect(asked).toEqual([]);
-    expect(outcome.reason).toContain(
-      "The spec or a decision changed during final acceptance",
-    );
+    expect(outcome).toMatchObject({
+      reason: expect.stringContaining(
+        "The spec or a decision changed during final acceptance",
+      ),
+      level: "warning",
+    });
+    expect(settled(s)).toEqual([]);
     expect(finals(s)).toEqual([]);
+    expect(s.plan()?.phases).toHaveLength(2);
+    expect(loadRecords(s.repo, s.key).verification.pending).toBe(true);
   });
 
-  it("gives a later final acceptance no ruling of an earlier one as direction", async () => {
-    const { agent, calls } = scripted({ unmet: ["R2"] });
+  it("gives a later final acceptance no decision on an earlier one as direction", async () => {
+    // Only another spec resolves it, so each acceptance is the end.
+    const { agent, calls } = scripted({
+      conflicts: [{ ids: ["R2"], why: "nothing can meet it" }],
+    });
     const s = await setup(agent);
-    ruling(s, () => "Accept");
     await run(s);
     updateObjective(s.repo, s.key, {
       design: [
@@ -5811,15 +6086,13 @@ describe("LoopExecutor", () => {
       ],
     });
     await run(s);
-    // Each acceptance's ruling is its own decision, the same failure or not.
-    expect(
-      loadDecisions(s.repo, s.key).filter((d) => d.source === FINAL),
-    ).toHaveLength(2);
+    // Each acceptance's is its own decision, the same failure or not.
+    expect(settled(s).map((d) => d.source)).toEqual([FINAL, FINAL]);
     expect(calls("verify")).toHaveLength(2);
     const prompt = calls("verify")[1].prompt;
     expect(prompt).toContain("Each file names its path");
     expect(prompt).not.toContain("Final acceptance after P2 failed");
-    expect(prompt).not.toContain("Accept: the outcome is delivered");
+    expect(prompt).not.toContain("Finish the build");
   });
 
   it("runs final acceptance again once the spec or a decision changed after it passed", async () => {
@@ -5870,21 +6143,25 @@ describe("LoopExecutor", () => {
   });
 
   it("leaves an interrupted final acceptance behind once its spec is obsolete", async () => {
-    const { agent, calls } = scripted({ unmet: ["R2"] });
+    let loop: ActiveLoop | undefined;
+    let interrupt = true;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage !== "verify" || !interrupt) return undefined;
+        // Interrupted with its spec frozen.
+        interrupt = false;
+        loop?.stop("now");
+        throw new Error("killed");
+      },
+    });
     const s = await setup(agent);
-    let choice = "nothing";
-    ruling(s, () => choice);
-    // Interrupted with its spec frozen: stopped while the ruling waited.
-    const loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await vi.waitFor(() => expect(loop.waiting()).toBe(true), 20_000);
-    loop.stop("now");
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
     await loop.done;
     updateObjective(s.repo, s.key, {
       design: [
         { id: "G7", title: "Own name", text: "Each file names its path" },
       ],
     });
-    choice = "Stop";
     await run(s);
     // Not resumed on the old spec: judged again, against the design as it is.
     expect(calls("verify")).toHaveLength(2);
@@ -5894,28 +6171,6 @@ describe("LoopExecutor", () => {
     expect(
       fs.readdirSync(path.join(loopDir(s.repo, s.key), "final")),
     ).toHaveLength(2);
-  });
-
-  it("asks again, without running the checks twice, when the build stopped while the ruling on final acceptance waited", async () => {
-    const { agent, calls } = scripted({ unmet: ["R2"] });
-    const s = await setup(agent);
-    let choice = "nothing";
-    const asked = ruling(s, () => choice);
-    const loop = await s.executor.start(s.ctx, s.repo, s.key);
-    await vi.waitFor(() => expect(loop.waiting()).toBe(true), 20_000);
-    // Without a phase under way, it is read off the final attempt.
-    expect(buildOf(s.repo, s.key)?.asks?.title).toBe(
-      "Final acceptance after P2 failed",
-    );
-    loop.stop("now");
-    expect((await loop.done).reason).toContain(
-      "Stopped during final acceptance",
-    );
-    expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
-    choice = "Stop";
-    await run(s);
-    expect(asked).toHaveLength(2);
-    expect(calls("verify")).toHaveLength(1);
   });
 
   it("records behavior-changing readings as decided decisions", async () => {

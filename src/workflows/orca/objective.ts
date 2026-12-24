@@ -249,20 +249,21 @@ export function spikeLine(spike: Spike): string {
 export function spikeMark(spike: Spike): string {
   return `${spike.id} ${spike.state === "done" ? (spike.verdict ?? "done") : spike.state}`;
 }
-/** Why a decided ruling on a failed final acceptance was decided. */
+/** Why the user's ruling on a failed final acceptance was decided, when they still gave it. */
 export const VERIFY_RULED = "Ruled by the user at final acceptance";
 /**
- * Whether a decision is the ruling on a failed final acceptance (fix it, or
- * accept it): how that stop was passed. Its question is the failure itself,
+ * Whether a decision is the ruling on a failed final acceptance (a fix phase, or
+ * an unverified end): how that stop was passed. Its question is the failure itself,
  * a conflict the verifier found included, so it is direction for nothing: no
  * phase is built under it, no plan entry cites it, and the planner does not
- * read it. The decision a discussed acceptance ends in is not one.
+ * read it. One that the user has say something else is direction, as is the
+ * decision a discussed acceptance ended in.
  */
 export function isVerifyRuling(decision: Decision): boolean {
   return (
     /^final acceptance after P[0-9]+$/.test(decision.source) &&
     decision.state === "decided" &&
-    decision.why === VERIFY_RULED
+    (decision.own !== undefined || decision.why === VERIFY_RULED)
   );
 }
 export const decisionsSchema = Type.Object(
@@ -304,7 +305,7 @@ export const phaseSchema = Type.Object(
     state: phaseStateSchema,
     /**
      * Where it comes from: the planner, the loop's ad-hoc phase, or a
-     * failed final acceptance, whose fix phase restores what regressed.
+     * failed final acceptance, whose fix phase repairs what is open.
      */
     source: Type.Union([
       Type.Literal("plan"),
@@ -613,14 +614,35 @@ export const baselineSchema = Type.Object(
   { additionalProperties: false },
 );
 /**
- * A follow-up `F<n>`: a finding a phase left for later. `source` names the
- * phase and the finding (`P3 finding F-2`) and is what keeps its id stable.
+ * A follow-up `F<n>`: a finding a phase left for later, or a requirement or
+ * design point that final acceptance found met in another way than its words
+ * say. `source` names the phase and the finding (`P3 finding F-2`), or the
+ * entry (`final acceptance of R2`), and is what keeps its id stable.
  */
 export const followUpSchema = Type.Object(
   { id: followUpId, text, source: text },
   { additionalProperties: false },
 );
 export type FollowUp = Static<typeof followUpSchema>;
+/**
+ * What the last final acceptance that was settled found on `commit`: all that
+ * is open, and the entries of the spec that are met in another way than their
+ * words say, with why nothing is lost.
+ */
+export const finalFindingsSchema = Type.Object(
+  {
+    commit: sha,
+    open: strings,
+    minor: Type.Array(
+      Type.Object(
+        { id: identifier, difference: text, why: text },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type FinalFindings = Static<typeof finalFindingsSchema>;
 /**
  * `report.json`. What is blocked is not stored: `report.md` reads it off the
  * plan's blocked phases, so the two never disagree.
@@ -630,6 +652,7 @@ export const objectiveReportSchema = Type.Object(
     version: Type.Literal(VERSION),
     deliverable: deliverableSchema,
     phases: Type.Array(reportPhaseSchema),
+    final: Type.Optional(finalFindingsSchema),
     followUps: Type.Array(followUpSchema),
     /**
      * The highest follow-up number ever given, so a follow-up that went
@@ -707,6 +730,19 @@ export function followUpCandidates(
       };
     });
 }
+/** The same of the final acceptance: one for each entry that is met in another way. */
+function minorFollowUps(
+  final: FinalFindings | undefined,
+): Array<Omit<FollowUp, "id">> {
+  const minor = final?.minor ?? [];
+  return [...new Set(minor.map((m) => m.id))].map((id) => ({
+    text: minor
+      .filter((m) => m.id === id)
+      .map((m) => `${m.difference} — nothing is lost: ${m.why}`)
+      .join("; "),
+    source: `final acceptance of ${id}`,
+  }));
+}
 /**
  * The decisions that take follow-ups: an open or decided decision whose
  * question, decision, reason or source names `F<n>`. A deferred one leaves
@@ -731,7 +767,7 @@ export function takenFollowUps(
   return taken;
 }
 /**
- * The report's follow-ups recomputed from its phase lines: one per
+ * The report's follow-ups recomputed from its phase lines and its final acceptance: one per
  * candidate, keeping the id it already had (by `source`), new ones past
  * every id ever given. A follow-up whose finding went away (its phase was
  * built again) goes, unless a decision took it.
@@ -750,7 +786,10 @@ export function refreshFollowUps(
   let sequence = given;
   const next: FollowUp[] = [];
   const seen = new Set<string>();
-  for (const candidate of report.phases.flatMap(followUpCandidates)) {
+  for (const candidate of [
+    ...report.phases.flatMap(followUpCandidates),
+    ...minorFollowUps(report.final),
+  ]) {
     if (seen.has(candidate.source)) continue;
     seen.add(candidate.source);
     const prior = bySource.get(candidate.source);
@@ -875,6 +914,8 @@ export const journalPayloads = {
     {
       id: phaseId,
       source: Type.Union([Type.Literal("loop"), Type.Literal("verify")]),
+      /** What a fix phase is for: the checks and the entries of the spec, by id. */
+      open: Type.Optional(strings),
     },
     { additionalProperties: false },
   ),
@@ -916,8 +957,8 @@ export const journalPayloads = {
   ),
   /**
    * A final acceptance settled on `commit`, once the last phase was done:
-   * passed, or failed and accepted as it is. One the user stopped, or whose
-   * regressions became a fix phase, records nothing and runs again.
+   * passed, or failed and left at that, unverified. One that was stopped, or
+   * led to a fix phase, records none and runs again.
    */
   "check-output": Type.Object({
     commit: sha,
@@ -1336,7 +1377,7 @@ export function atTip<
     },
   };
 }
-/** `passed on <sha>`, `failed on <sha>, accepted as it is`, or what runs it. */
+/** `passed on <sha>`, `failed on <sha>, unverified`, or what runs it. */
 export function verificationLine(
   verification: Verification,
   length = 7,
@@ -1350,7 +1391,7 @@ export function verificationLine(
   if (pending)
     return `pending${was ? ` (last ${was}${verification.changed ? "; the spec or a decision changed since" : verification.moved ? "; the branch changed since" : ""})` : ""}; /obj start runs it`;
   if (!last) return "not run";
-  return last.passed ? (was as string) : `${was}, accepted as it is`;
+  return last.passed ? (was as string) : `${was}, unverified`;
 }
 
 /** A clean phase report alone says nothing about verification of the delivered tip. */
@@ -1364,10 +1405,8 @@ export function verdict(
   if (running) return "running";
   if (verification?.moved) return "stale";
   if (verification?.failure) return "failed";
-  // A pass, or an accepted failure, of the objective as it was.
+  // Whatever it was, it is of the objective as it was.
   if (verification?.changed) return "pending";
-  if (last && !last.passed && !verification?.pending)
-    return "accepted with exceptions";
   if (report.deliverable.state === "unverified")
     return deliverableLine(report.deliverable);
   if (!last || verification?.pending) return "pending";

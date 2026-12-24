@@ -351,6 +351,8 @@ const builder =
       "code-review": { findings: [] },
       verify: {
         coverage: [{ briefId: "R1", met: true, evidence: "a.txt" }],
+        differences: [],
+        conflicts: [],
         blockers: [],
       },
     };

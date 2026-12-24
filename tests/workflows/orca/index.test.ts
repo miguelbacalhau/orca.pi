@@ -2922,6 +2922,8 @@ describe("Orca objectives", () => {
               met: true,
               evidence: id,
             })),
+            differences: [],
+            conflicts: [],
             blockers: [],
           } as never;
         default:

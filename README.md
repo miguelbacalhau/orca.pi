@@ -102,8 +102,8 @@ When a command asks for a decision, the input switches to pick mode (labelled PI
 holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
 were in comes back. A plain question is Yes/No. When the doctor asks about its report, it first
 shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
-decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan, or
-about a failed final acceptance, never takes over the input: it [waits in the chat](#objective-verbs),
+decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan
+never takes over the input: it [waits in the chat](#objective-verbs),
 and you write the answer.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
@@ -586,7 +586,7 @@ holds:
 | `ready` | a phase is pending |
 | `landed` | every phase is done and `feature/<slug>` is merged into the trunk |
 | `verify` | every phase is done and no final acceptance was settled since the last one, or the branch, the spec or a decision changed since: `/obj start` runs it |
-| `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed or was accepted |
+| `idle` | every phase is done and its final acceptance of the branch and the spec as they stand passed, or failed and left the deliverable unverified: `/obj start` runs that one again |
 
 Only one build can hold an objective. Wait for it or use `/obj stop` before planning again.
 
@@ -722,14 +722,9 @@ meets every requirement. The chat says each decision in one line as it is made, 
 why, and `decisions.md` keeps it with what was not chosen. It is no last word: say what you want
 otherwise, and it is changed. Write while a decision waits and the model takes it into account.
 
-**What a build asks you** is only the ruling on a failed final acceptance. The question waits in the
-objective's chat for as long as you take, and lists numbered options. Start your message with the
-number and put the reason after it: `2 because it was red before`. The chat says what was recorded.
-Anything else you write is conversation: the model can explain and advise, and never answers for you.
-
-Stopping the build, or quitting Pi, ends the question. `/obj start` asks again what you had not
-answered, and never what you had. A plan that waits is not asked about while a build runs, but again
-once it is over. A decision or a ruling is about the change as it was checked and reviewed: when the
+**A build asks you nothing.** Stopping it, or quitting Pi, ends a decision that waits, and the build
+asks for it anew when you resume. A plan that waits is not asked about while a build runs, but again
+once it is over. A decision is about the change as it was checked and reviewed: when the
 worktree differs from that, nothing is decided or recorded. Put it back, and resume.
 
 An attempt has at most five review rounds. After the last one the phase is committed, unverified when
@@ -752,16 +747,30 @@ then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
 final acceptance and all completed phases, including ad hoc and fix phases. The verifier
-reviews the result against the objective, its design points and decisions. A regression can
-lead to a fix phase.
-Accepting gaps leaves a visible exception. Read the report in
-`.orca/pi/objectives/<key>/report.md` before delivery.
+reviews the result against the objective, its design points and decisions. You are not asked about a
+failure either:
+
+- For a red check, and for a requirement, design point or constraint that is not met, the build adds a
+  fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
+  already and did not resolve. When you start a build again it may add two more.
+- Then it finishes, and the deliverable is unverified. The report lists all that is open.
+- A conflict that only another spec resolves gets no fix phase, and neither does a red check of a phase
+  that realizes an entry in the conflict. The rest is still repaired first.
+- What is met in another way than the spec's words say, with nothing lost, or differs in wording,
+  naming or place alone, fails nothing. It is a follow-up in the report, with the reason. In doubt it
+  counts as not met. A red check is never one.
+
+The chat says each of these decisions in a line, as with those of a phase. A build that you had stop
+after a phase, and an acceptance that `/pr` started, leave a fix phase pending for `/obj start`. A
+deliverable that a final acceptance left unverified is verified again once a later one passes. Read
+the report in `.orca/pi/objectives/<key>/report.md` before delivery.
 
 On an objective branch, `/pr create` and `/pr ready` preview the title, body, verdict and
-commit. Ready publication requires a pass at that tip. A final acceptance passes the spec it
+commit. An unverified deliverable can go out as a draft, whose preview and body say so: that stays
+your decision. Ready publication requires a pass at that tip. A final acceptance passes the spec it
 judged: after an edit to the outcome, requirements, non-goals, constraints or design, or a
-change in which decisions are decided or what one decides (a ruling at final acceptance
-aside), verification is pending again. When verification is pending or
+change in which decisions are decided or what one decides (what Orca decided at a final acceptance
+aside, until you change it), verification is pending again. When verification is pending or
 stale, you can start final acceptance first. Check the preview again if the branch moves.
 
 ### Checks of parallel builds

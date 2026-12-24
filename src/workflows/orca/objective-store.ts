@@ -841,13 +841,15 @@ export function updatePhase(
 }
 /**
  * Adds an ad-hoc phase to the installed plan (`addPhase`), journaled: the
- * session's, or (`verify`) the fix phase of a failed final acceptance.
+ * session's, or (`verify`) the fix phase of a failed final acceptance, with
+ * the ids of what is `open` that it is for.
  */
 export function addAdHocPhase(
   repo: Repository,
   key: string,
   fields: AdHocPhase,
   source: "loop" | "verify" = "loop",
+  open?: readonly string[],
 ): Phase {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
@@ -858,7 +860,11 @@ export function addAdHocPhase(
       loadObjective(repo, key).design,
     );
     writePlan(repo, key, plan);
-    journal(repo, key, "phase-added", { id: phase.id, source });
+    journal(repo, key, "phase-added", {
+      id: phase.id,
+      source,
+      ...(open ? { open: [...open] } : {}),
+    });
     renderDocuments(repo, key);
     return phase;
   });
@@ -921,10 +927,7 @@ export function restoreDeliverable(
   renderDocuments(repo, key);
   return record;
 }
-/**
- * Records a final acceptance settled on `commit`: passed, or failed and
- * accepted as it is. Until a phase changes, none runs again.
- */
+/** Records that the final acceptance on `commit` failed, whatever comes of it. */
 export function recordFinalFailure(
   repo: Repository,
   key: string,
@@ -944,6 +947,10 @@ export function recordFinalFailure(
   journal(repo, key, "final-assessment", { commit, failure, evidence });
   renderDocuments(repo, key);
 }
+/**
+ * Records a final acceptance settled on `commit`: passed, or failed and left
+ * at that. None is due again until a phase, the intent or the branch changes.
+ */
 export function settleFinalAcceptance(
   repo: Repository,
   key: string,
