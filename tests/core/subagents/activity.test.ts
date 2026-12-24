@@ -91,6 +91,14 @@ describe("stepText", () => {
     expect(stepText(result(claude), cwd)).toBe(stepText(result(pi), cwd));
   });
 
+  it("says what Claude's web tools look for", () => {
+    expect(said("WebSearch", { query: "node lts" })).toBe("WebSearch node lts");
+    expect(said("WebFetch", { url: "https://nodejs.org", prompt: "x" })).toBe(
+      "WebFetch https://nodejs.org",
+    );
+    expect(said("WebFetch", { url: 1 })).toBe("WebFetch");
+  });
+
   it("names a tool alone when it is not known, or its arguments are not its own", () => {
     expect(said("obj_task_done", { path: "a" })).toBe("obj_task_done");
     expect(said("constructor", {})).toBe("constructor");

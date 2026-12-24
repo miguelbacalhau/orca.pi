@@ -13,6 +13,9 @@ const SUBJECTS: ReadonlyMap<string, readonly string[]> = new Map([
   ["bash", ["command"]],
   ["grep", ["pattern"]],
   ["find", ["pattern"]],
+  // Claude Code's own, which no tool of Pi's draws.
+  ["WebSearch", ["query"]],
+  ["WebFetch", ["url"]],
 ]);
 
 /** The most characters a line takes. */
