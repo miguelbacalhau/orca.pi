@@ -60,6 +60,13 @@ describe("what was decided for the user", () => {
     const decided = decidedForYou(decisions);
     expect(ids(decided.listed)).toEqual(["D6", "D8", "D4", "D5", "D3", "D1"]);
     expect(ids(decided.routine)).toEqual(["D2"]);
+    // One of which nothing came is no change of behavior any more.
+    const refused = own(9, "finding", { behavior: true });
+    Object.assign(refused.own as Own, { refused: true });
+    expect(ids(decidedForYou([refused, own(5, "check")]).listed)).toEqual([
+      "D5",
+      "D9",
+    ]);
     // Those that were told already come below, whatever they are.
     expect(ids(decidedForYou(decisions, ["D6"]).listed).at(-1)).toBe("D6");
   });
@@ -213,6 +220,17 @@ const ends = (
   at?: string,
 ): BuildEnd => ({ cause, at, settled: !now.verification.pending });
 
+const finding = (n: number, over: Partial<Line["unresolved"][number]> = {}) =>
+  ({
+    id: `F${n}`,
+    severity: "high",
+    location: `a.txt:${n}`,
+    rationale: "It loses a line",
+    evidence: "a.txt has two",
+    disposition: "open",
+    ...over,
+  }) as Line["unresolved"][number];
+
 describe("how a build ended", () => {
   it.each<[string, EndRecords, BuildEnd["cause"], string?]>([
     ["Finished", records([done(1)], passed), "completed", "P1"],
@@ -232,20 +250,18 @@ describe("how a build ended", () => {
       "unverified",
     ],
     [
-      "Finished, 1 finding left open",
+      "Finished, 2 findings left open",
       records([done(1)], passed, {
         deliverable: lowered,
         phases: [
           line({
             unresolved: [
-              {
-                id: "F1",
-                severity: "high",
-                location: "a.txt:1",
-                rationale: "It loses a line",
-                evidence: "a.txt has two",
-                disposition: "open",
-              },
+              // Accepting one that blocks settles nothing; one that is for
+              // another phase never blocked.
+              finding(1, { disposition: "accepted" }),
+              finding(4, { severity: "critical", disposition: "accepted" }),
+              finding(2, { fixLocation: "another-item" }),
+              finding(3, { severity: "medium" }),
             ],
           }),
         ],

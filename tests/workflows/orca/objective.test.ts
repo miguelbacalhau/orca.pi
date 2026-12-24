@@ -308,6 +308,12 @@ describe("follow-ups", () => {
         why: "F2: the names drift",
       }),
       decision({ id: "D3", question: "F1 later?", state: "deferred" }),
+      // Its F1 is a finding of that phase's review.
+      decision({
+        id: "D4",
+        question: "The review still found: F1",
+        source: "P3 round 1 (stall)",
+      }),
     ]);
     expect([...taken]).toEqual([
       ["F2", "D2"],

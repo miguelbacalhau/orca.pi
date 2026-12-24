@@ -147,7 +147,8 @@ the loaded objective and are named `obj_*`. Where things live:
   nor the execution spec.
 - No legacy shapes. Bump `VERSION` in `contracts.ts` for an incompatible record (and
   `GENERATION` in `loop.ts` for an attempt): one of another version is refused by name and
-  never migrated or read leniently. Remove a dead field or name; do not keep a shim.
+  never migrated or read leniently. Remove a dead field or name; do not keep a shim. An event
+  type that is gone needs no schema: an attempt's journal that still has it reads as it is.
 - `withRecords` is the per-objective records lock: every write of the intent, the plan, the
   journal and the spikes takes it, and whoever reads the records to decide and then acts
   does both inside it. It is synchronous, reentrant and innermost: await nothing under it.
@@ -210,12 +211,7 @@ the loaded objective and are named `obj_*`. Where things live:
   holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
   stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
   what waits to its hub (`announceAsked`).
-- A build asks the user nothing. What it asks its conversation it asks through `Decisions.decide`:
-  candidate, signal, lock and lease are
-  looked at right before a decision is recorded or taken from the record (`assertStands`).
-  What one leads to names it (`answer` of a decision and of a baseline entry) and is found by that,
-  whatever became of it since, so a ruling that was cut off completes.
-  No surface asks about a plan while a build runs: its end does.
+- No surface asks about a plan while a build runs: its end does.
 - An answer to a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
   (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
@@ -396,16 +392,19 @@ the loaded objective and are named `obj_*`. Where things live:
   turn as the user's (`fromUser`). `/obj start` and the answer that builds start the loop themselves.
   Whatever else triggers a turn (a new objective's first, a spike's end, a decision for a build) may
   start no build.
-- `Decisions.decide` (`decisions.ts`) decides for a build, which never waits for the user there. It
-  always returns: the objective's conversation decides in a turn of its own (`HeldResults`) with
+- `Decisions.decide` (`decisions.ts`) decides for a build, which asks the user nothing. It always
+  returns: the objective's conversation decides in a turn of its own (`HeldResults`) with
   `obj_settle`, or the request's `fallback` does, after five minutes awake or as soon as that turn ends
-  without it, fails or cannot begin. It throws only when the build may not go on (`stands`). Every
+  without it, fails or cannot begin. It throws only when the build may not go on: candidate, signal,
+  lock and lease are looked at right before a decision is recorded or taken from the record (`stands`). Every
   request brings a fallback that is safe without a look, and only options that can be carried out
   from there: `rulingOptions` and `rulingFallback` in `loop.ts` say which, and the tool grants nothing
   else. A question of an implementer (`needs_input`) goes there too, without options: it takes an
   `answer`, by default the narrower reading. `decision-asked` and `decision-made` are events of the
   attempt, the latter before any effect, and a resume takes the one and asks the other anew, under a
-  new id for the conversation: what an ended build asked decides nothing for the next. What was decided is a decision marked `own`, told in
+  new id for the conversation: what an ended build asked decides nothing for the next. What one leads to
+  names it (`answer` of a decision and of a baseline entry) and is found by that, whatever became of it
+  since, so a ruling that was cut off completes. What was decided is a decision marked `own`, told in
   the chat once, by its id in the notice (`objNoticed`). What the building agent decides alone (a
   narrower reading, a phase that cannot be built) is marked `own` too. What checks and agents wrote goes to the
   conversation as JSON, called data.
@@ -415,15 +414,16 @@ the loaded objective and are named `obj_*`. Where things live:
   words what it decided (`decidedForYou`, `decidedLine`). The last message, the report, the digest, the
   `o` view and the hub's news take both from it. The end is worked out from the records, not from the
   reason's prose, once, as the build ends, and is in `executor-stopped` (`ended`). `own.about` says what
-  a decision passes over, for the order; none of Orca's own is left out without being counted. `own.commit`,
+  a decision passes over, for the order; none of Orca's own is left out without being counted.
+  `own.refused` is a commit anyway that git refused, written with the refusal. `own.commit`,
   or `own.ref` while the phase is set aside, is written by `recordWhere` before the phase's state, so a
   resume after a crash completes it; `ledHere` says which decisions led to that work. It is for the user
   to read: decide nothing by it. `Finished` takes a final acceptance that is settled for the tip the build
   ends at, which only the build knows. The last message comes before `executor-stopped`, which has `told`
   when the chat took it: what no build told, the next one tells as its own.
-- A failed final acceptance asks nobody. `finalChoice` (`loop.ts`) is the one place that says what comes
-  of it: a fix phase, or an unverified end with all that is open in the report (`final`). It counts from
-  the objective's journal, since the build's `executor-started` (`fixesSoFar`), and knows what a fix phase
+- `finalChoice` (`loop.ts`) is the one place that says what comes of a failed final acceptance: a fix
+  phase, or an unverified end with all that is open in the report (`final`). It counts from the
+  objective's journal, since the build's `executor-started` (`fixesSoFar`), and knows what a fix phase
   was for by the ids in `phase-added` (`open`), never by prose. No fix phase cites, or has to pass, what a
   conflict disputes (`disputedItems`). Its choice is a `decision-made` of the
   attempt and a decision marked `own`, before any effect, and no direction (`isVerifyRuling`) until the

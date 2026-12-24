@@ -817,13 +817,13 @@ export function createObjCommand(
           : named(ctx, repo, rest[0])?.key;
       if (rest[0] !== undefined && key === undefined) return;
       if (key) {
-        // What the disk cannot say: a stop asked of, or an answer
-        // awaited by, an executor this session runs.
-        const loop = loops.active.get(key);
-        const digest = await liveDigest(pi, repo, key, {
-          stopping: loop?.stopping() !== undefined,
-          waiting: loop?.waiting() ?? false,
-        });
+        // What the disk cannot say: that a build of this session is to stop.
+        const digest = await liveDigest(
+          pi,
+          repo,
+          key,
+          loops.active.get(key)?.stopping() !== undefined,
+        );
         // One this Pi hosts is not somebody else's.
         const readOnly = session(repo, key)
           ? undefined

@@ -26,6 +26,7 @@ import {
   decidedCount,
   decidedForYou,
   decidedLines,
+  decidedNotes,
   type LastBuild,
   phaseOf,
 } from "./outcome.ts";
@@ -264,9 +265,7 @@ export interface ReportSources {
 function renderDecided({ listed, routine }: Decided): string {
   const entry = (d: Decided["listed"][number]) => {
     const { own, why, question, options } = d;
-    const notes = [phaseOf(d), own.behavior ? "changes behavior" : undefined]
-      .filter(Boolean)
-      .join(", ");
+    const notes = decidedNotes(d).join(", ");
     const choice = choiceOf(d);
     return [
       `- **${d.id}**${notes ? ` (${notes})` : ""} ${choice}`,

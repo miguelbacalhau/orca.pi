@@ -153,7 +153,7 @@ describe("objective documents", () => {
       "Decided for you: 3, and 1 more round of fixes",
       "  D5 · P2 · changes behavior: Which line ending? → LF · The repository uses LF",
       "  D3 · P3: Set aside · The repository uses LF",
-      "  D2 · P1: LF · The repository uses LF",
+      "  D2 · earlier build · P1: LF · The repository uses LF",
     ]);
     // Nothing of the kind, nothing said.
     for (const text of [

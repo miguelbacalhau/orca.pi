@@ -110,9 +110,7 @@ import {
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
 import { it } from "../../shard.ts";
 import {
-  type Asked,
   answer,
-  asks,
   contextOf,
   fixture,
   judged,
@@ -380,15 +378,9 @@ async function setup(
       }),
     );
   }
-  // Whoever a test does not have ask gives nobody an answer.
-  const user: Asked = {
-    choose: vi.fn(async () => undefined),
-  };
-  const ask = asks(user);
   const judge = judges();
   const decisions = judged(judge);
   const executor = new LoopExecutor(f.pi, {
-    ask,
     decisions,
     agent: scriptRunner(agent),
     preflight: async () => {},
@@ -417,8 +409,6 @@ async function setup(
     key,
     worktree,
     executor,
-    user,
-    ask,
     judge,
     decisions,
     plan,
@@ -1286,7 +1276,6 @@ describe("LoopExecutor", () => {
   it("builds the plan it was asked for, or none when another was installed meanwhile", async () => {
     const s = await setup(scripted().agent);
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(scripted().agent),
       preflight: async () => {},
       // As the worktree is set up, the user saves another plan.
@@ -1317,7 +1306,6 @@ describe("LoopExecutor", () => {
       };
       const setsUp = when === "the worktree is set up";
       const executor = new LoopExecutor(s.pi, {
-        ask: s.ask,
         agent: scriptRunner(scripted().agent),
         preflight: setsUp ? async () => {} : wait,
         ...(setsUp ? { prepared: wait } : {}),
@@ -1348,7 +1336,6 @@ describe("LoopExecutor", () => {
     /** What was asked for, each time that changed. */
     const told: number[] = [];
     const executor: LoopExecutor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(scripted().agent),
       onStarting: () => told.push(executor.starting.size),
     });
@@ -1513,7 +1500,7 @@ describe("LoopExecutor", () => {
       new AgentOutage("code-review agent failed: WebSocket", kind);
     const executor = (s: Setup, agent: StageScript, pause: Pause) =>
       new LoopExecutor(s.pi, {
-        ...{ ask: s.ask, agent: scriptRunner(agent), pause },
+        ...{ agent: scriptRunner(agent), pause },
         preflight: async () => {},
       });
     const journal = (s: Setup, type: string) =>
@@ -1696,7 +1683,7 @@ describe("LoopExecutor", () => {
       let looked = 0;
       const start = (paused: Pause, options = {}) =>
         new LoopExecutor(s.pi, {
-          ...{ ask: s.ask, agent: scriptRunner(agent), pause: paused },
+          ...{ agent: scriptRunner(agent), pause: paused },
           preflight: async () => {
             looked++;
             if (offline-- > 0)
@@ -1741,7 +1728,7 @@ describe("LoopExecutor", () => {
       looked = 0;
       let tries = 0;
       const last = await new LoopExecutor(other.pi, {
-        ...{ ask: other.ask, agent: scriptRunner(agent) },
+        ...{ agent: scriptRunner(agent) },
         pause: async () => {
           tries++;
         },
@@ -2122,7 +2109,6 @@ describe("LoopExecutor", () => {
     );
     const rows: string[][] = [];
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         rows.push(Object.keys(manifest.options.models).sort());
@@ -2327,10 +2313,8 @@ describe("LoopExecutor", () => {
         expect.objectContaining({ id: "aside" }),
       ],
     });
-    // Nobody waits for the user, and whoever looks reads what goes on.
-    expect(loop.waiting()).toBe(false);
+    // Whoever looks reads what goes on.
     expect(buildOf(s.repo, s.key)).toMatchObject({ decides: true });
-    expect(buildOf(s.repo, s.key)?.asks).toBeUndefined();
     loop.stop("now");
     expect((await loop.done).reason).toContain("P1 stays active");
     expect(s.decisions.pending(s.key)).toBeUndefined();
@@ -3226,7 +3210,7 @@ describe("LoopExecutor", () => {
     ).toEqual([]);
   });
 
-  it("puts a repair's decline of a blocking finding to the user before the next review: declining it settles it", async () => {
+  it("has a repair's decline of a blocking finding decided before the next review: declining it settles it", async () => {
     const { agent, calls } = scripted({
       // The reviewer never lets go of F1, whatever the repair says.
       review: (key, round) =>
@@ -4257,7 +4241,7 @@ describe("LoopExecutor", () => {
   });
 
   it("keeps no mark of a commit anyway that a hook refused, once an ordinary one follows", async () => {
-    const { agent } = scripted({
+    const { agent, calls } = scripted({
       review: (_key, round) => (round < 2 ? [high()] : []),
       repair: (_key, round) => (round === 0 ? "bad\n" : "good\n"),
     });
@@ -4273,10 +4257,22 @@ describe("LoopExecutor", () => {
       expect.objectContaining({ site: "round-1", kind: "hook" }),
     ]);
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
-    // Nor is what was refused said to be in the commit that followed.
+    // Nor is what was refused said to stand, or to be in the commit that followed.
     const [made] = loadDecisions(s.repo, s.key).filter((d) => d.own);
     expect(made.decision).toMatch(/^Commit anyway/);
+    expect(made.own).toMatchObject({ refused: true });
     expect(made.own?.commit).toBeUndefined();
+    expect(lastWords(s)).toContainEqual(
+      expect.stringContaining(
+        `${made.id} · P1 · nothing came of it, as the commit was refused: Commit`,
+      ),
+    );
+    // And the final acceptance is not told to go by it.
+    await run(s);
+    const others = loadDecisions(s.repo, s.key).filter((d) => d.own?.commit);
+    const direction = JSON.stringify(calls("verify")[0]);
+    expect(direction).toContain(others[0].id);
+    expect(direction).not.toContain(made.id);
   });
 
   it("undoes a commit whose hook rewrote the tree and reviews the rewritten tree before committing it", async () => {
@@ -4350,7 +4346,7 @@ describe("LoopExecutor", () => {
     expect(contextOf(calls("code-review", "P1")[1]).diff).toContain("+bad");
   });
 
-  it("puts a second refused commit to the user, who cannot commit over the hook", async () => {
+  it("has a second refused commit decided, and offers none over the hook", async () => {
     const { agent, calls } = scripted({ repair: () => "bad again\n" });
     const s = await setup(agent);
     preCommit(s, 'echo "hook says no"; exit 1');
@@ -5354,7 +5350,6 @@ describe("LoopExecutor", () => {
     // Nor is it added once the point was removed from the spec while the loop
     // checked its models.
     const racing = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async () => {
         updateObjective(s.repo, s.key, { design: [] });
@@ -5437,7 +5432,7 @@ describe("LoopExecutor", () => {
     const { agent, calls } = scripted(script);
     const s = await setup(agent);
     const { outcome } = await run(s);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({
       done: ["P1", "P2", "P3"],
       reason: "Every phase is done and final acceptance passed",
@@ -5498,7 +5493,7 @@ describe("LoopExecutor", () => {
     const { agent, calls } = scripted(script);
     const s = await setup(agent);
     const { outcome } = await run(s);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ done: ["P1", "P2", "P3"], level: "info" });
     expect(outcome.reason).toBe(
       "Every phase is done, and the deliverable is unverified. Final acceptance failed: R2 unmet (Deliver b.txt). No further fix phase: a fix phase of this build was for R2 already, and did not resolve it. All that is open is in the report; /obj start runs final acceptance again",
@@ -6038,7 +6033,6 @@ describe("LoopExecutor", () => {
     const rows: string[][] = [];
     let checked = 0;
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         rows.push(Object.keys(manifest.options.models).sort());
@@ -6088,7 +6082,6 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     let checked = 0;
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       // The first check is the loop's own, at its start; the second is P1's.
       preflight: async () => {
@@ -6385,7 +6378,7 @@ describe("LoopExecutor", () => {
     s.judge.behavior = true;
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
-    // Asked in words, and the user is asked nothing.
+    // Asked in words.
     expect(choose.mock.calls).toEqual([
       [
         "P1 · the implementer asks (1 of 2): Upper or lower case?\nUpper or lower case?",
@@ -6396,7 +6389,6 @@ describe("LoopExecutor", () => {
         [],
       ],
     ]);
-    expect(journal(s, "user-question")).toEqual([]);
     // The first turn is told how to ask, and has a status to do it with.
     const [first, second] = calls("implement", "P1");
     expect(calls("implement", "P1")).toHaveLength(2);
@@ -6519,6 +6511,39 @@ describe("LoopExecutor", () => {
     ]);
     expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
     expect(raised()).toHaveLength(1);
+  });
+
+  it("takes what the user changes in a decision while it builds: the phase goes on as it was, and the next is built by it", async () => {
+    let turns = 0;
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1")
+          return undefined;
+        writeA(request, "P1\n");
+        if (turns++ === 0)
+          return stageAnswer({
+            status: "needs_input",
+            questions: ["Tabs or spaces?"],
+          });
+        const [made] = loadDecisions(s.repo, s.key).filter((d) => d.own);
+        decide(s.repo, s.key, {
+          id: made.id,
+          state: "decided",
+          decision: "Tabs, as the user wants",
+        });
+        return stageAnswer({});
+      },
+    });
+    const s = await setup(agent);
+    s.judge.choose = async () => "Spaces";
+    const { outcome } = await run(s);
+    expect(outcome.done).toEqual(["P1", "P2"]);
+    const wanted = "Tabs or spaces? → Tabs, as the user wants";
+    expect(calls("code-review", "P1")[0].prompt).not.toContain(wanted);
+    expect(calls("implement", "P2")[0].prompt).toContain(wanted);
+    expect(calls("verify")[0].prompt).toContain(wanted);
+    // It is the user's by then.
+    expect(lastWords(s).join("\n")).not.toContain("Decided for you");
   });
 
   it("has the implementer take the narrower reading when the conversation decides nothing", async () => {
@@ -6646,10 +6671,8 @@ describe("LoopExecutor", () => {
           : undefined,
     });
     const s = await setup(agent);
-    const select = vi.fn(answer());
-    s.user.choose = select;
     const { outcome } = await run(s);
-    expect(select).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     expect(open).toMatchObject({
       source: "P1 (infeasible)",
@@ -6916,7 +6939,6 @@ describe("LoopExecutor", () => {
     const refused = async (change: () => void) => {
       const before = starts();
       const racing = new LoopExecutor(s.pi, {
-        ask: s.ask,
         agent: scriptRunner(agent),
         preflight: async () => change(),
       });
@@ -7046,7 +7068,6 @@ describe("LoopExecutor", () => {
     let at = 1;
     let checked = 0;
     const racing = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async () => {
         if (++checked === at) git(s.worktree, "checkout", "-q", "-B", "other");
@@ -7067,7 +7088,6 @@ describe("LoopExecutor", () => {
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
     const elsewhere = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async () => {
         git(s.worktree, "checkout", "-q", "-B", "other");
@@ -7140,7 +7160,6 @@ describe("LoopExecutor", () => {
     s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
     // Its session ends as it does.
     const ending = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async () => {},
       decisions: s.decisions,
@@ -7200,7 +7219,7 @@ describe("LoopExecutor", () => {
           return s.pi.exec(...args);
         },
       },
-      { ask: s.ask, agent: scriptRunner(agent), preflight: async () => {} },
+      { agent: scriptRunner(agent), preflight: async () => {} },
     );
     const late = await racing.start(s.ctx, s.repo, s.key);
     expect(await late.done).toEqual({
@@ -7219,7 +7238,7 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     const stray = path.join(s.worktree, "stray.txt");
     const write = () => fs.writeFileSync(stray, "stray\n");
-    const deps = { ask: s.ask, agent: scriptRunner(agent) };
+    const deps = { agent: scriptRunner(agent) };
     const racing = new LoopExecutor(s.pi, {
       ...deps,
       preflight: async () => write(),
@@ -7737,7 +7756,6 @@ describe("the rows an attempt freezes", () => {
     configure(s, MIXED);
     const checked: unknown[] = [];
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         checked.push(manifest.options.models);
@@ -7933,7 +7951,6 @@ describe("the rows an attempt freezes", () => {
     // The preflight stops it the same way, with the harness's own reason.
     configure(s, {});
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async () => {
         throw new Error(
@@ -7989,7 +8006,6 @@ describe("the rows an attempt freezes", () => {
       // start or, once that answered, for the attempt.
       let checked = 0;
       const racing = new LoopExecutor(s.pi, {
-        ask: s.ask,
         agent: scriptRunner(agent),
         preflight: async () => {
           if (++checked !== at) return;
@@ -8036,7 +8052,6 @@ describe("the rows an attempt freezes", () => {
       throw new Error("Missing approval");
     let checked = 0;
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       // The second check is P1's, after the approval was accepted.
       preflight: async () => {
@@ -8099,6 +8114,7 @@ describe("the rows an attempt freezes", () => {
     const [entry] = events(blocked);
     for (const [type, data] of [
       ["revalidated", { key: "P1" }],
+      ["user-question", { id: "q1", step: "P1/ruling/round-1" }],
       ["user-answer", { id: "q1", words: "Later", later: true }],
     ])
       fs.appendFileSync(
@@ -8275,7 +8291,6 @@ describe("the rows an attempt freezes", () => {
     const s = await setup(agent);
     const { preflight, reached, release } = held((rows) => "implement" in rows);
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight,
     });
@@ -8294,6 +8309,64 @@ describe("the rows an attempt freezes", () => {
     expect(calls("implement")).toHaveLength(0);
   });
 
+  it.each([undefined, "P1"])(
+    "builds the phase it gets ready and ends then, told to stop after it (%s)",
+    async (named) => {
+      const { agent } = scripted();
+      const s = await setup(agent);
+      const { preflight, reached, release } = held(
+        (rows) => "implement" in rows,
+      );
+      let offline = true;
+      const executor = new LoopExecutor(s.pi, {
+        agent: scriptRunner(agent),
+        pause: async (_ms, signal) => signal.throwIfAborted(),
+        preflight: async (ctx, manifest) => {
+          await preflight(ctx, manifest);
+          if (!executor.active.size || !offline) return;
+          offline = false;
+          throw new AgentOutage("OAuth refresh failed", "doubtful");
+        },
+      });
+      const loop = await executor.start(s.ctx, s.repo, s.key);
+      await reached;
+      loop.stop("after", named);
+      release();
+      expect(await loop.done).toMatchObject({
+        done: ["P1"],
+        reason: "Stopped after P1",
+      });
+      expect(offline).toBe(false);
+      expect(s.state("P2")?.state).toBe("pending");
+    },
+  );
+
+  it("builds no other phase for the one it was to stop after, when the plan changed meanwhile", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const { preflight, reached, release } = held((rows) => "implement" in rows);
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight,
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key);
+    await reached;
+    loop.stop("after", "P1");
+    // It goes before P1.
+    addAdHocPhase(s.repo, s.key, {
+      title: "First",
+      goal: "First",
+      acceptance: [{ id: "first", command: "true", args: [], timeout: 10000 }],
+      design: [],
+    });
+    release();
+    expect(await loop.done).toMatchObject({
+      done: [],
+      reason: "Stopped before P1 started",
+    });
+    expect(calls("implement")).toHaveLength(0);
+  });
+
   it("starts no final acceptance after a stop that arrived while its rows were being checked", async () => {
     const { agent, calls } = scripted();
     const s = await setup(agent);
@@ -8301,7 +8374,6 @@ describe("the rows an attempt freezes", () => {
       (rows) => "verify" in rows && !("implement" in rows),
     );
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight,
     });
@@ -8384,7 +8456,6 @@ describe("the rows an attempt freezes", () => {
     configure(s, { "verify.harness": "bare", "code-review.harness": "bare" });
     const checked: unknown[] = [];
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: scriptRunner(agent),
       preflight: async (_ctx, manifest) => {
         checked.push(manifest.options.models);
@@ -8562,7 +8633,6 @@ describe("the rows an attempt freezes", () => {
       fs.writeFileSync(file, JSON.stringify(manifest));
       const preflight = vi.fn(async () => {});
       const executor = new LoopExecutor(s.pi, {
-        ask: s.ask,
         agent: scriptRunner(agent),
         preflight,
       });
@@ -8717,7 +8787,6 @@ describe("a phase's implementer session", () => {
         return open(request);
       };
       return new LoopExecutor(s.pi, {
-        ask: s.ask,
         decisions: s.decisions,
         agent,
         pause: async (_ms, signal) => options.paused?.(rpc.children, signal),
@@ -9378,7 +9447,6 @@ describe("a phase's implementer session", () => {
     // A bare function: a runner of one-shot stages and nothing else.
     const plain: StageRunner = (request) => agent(request as never) as never;
     const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
       agent: plain,
       preflight: async () => {},
     });

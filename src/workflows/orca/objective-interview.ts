@@ -2,9 +2,9 @@ import * as fs from "node:fs";
 import { probeOwnership } from "../../core/execution/api.ts";
 import {
   type Decision,
-  isVerifyRuling,
   type Objective,
   type Phase,
+  settlesNothing,
 } from "./objective.ts";
 import { executorRefusal } from "./objective-owner.ts";
 import {
@@ -134,7 +134,7 @@ export function interviewBrief(
       // A ruling on a failed final acceptance says what was accepted of a
       // delivery, nothing about what the spec should say.
       settled: decisions
-        .filter((d) => d.state !== "open" && !isVerifyRuling(d))
+        .filter((d) => d.state !== "open" && !settlesNothing(d))
         .map(({ id, state, question, decision, why }) => ({
           id,
           state,

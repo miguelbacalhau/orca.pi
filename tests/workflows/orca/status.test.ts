@@ -42,18 +42,12 @@ describe("phase names", () => {
 });
 
 describe("executor indicator", () => {
-  it("says a loop's phase, its count and stage, a ruling awaited, and a stop", () => {
+  it("says a loop's phase, its count and stage, and a stop", () => {
     expect(
       executorIndicator({ phase: "P3", total: 6, stage: "code-review" }, 0),
     ).toBe("⠋ orca P3/6 code-review");
     expect(executorIndicator({ phase: "P1", total: 2 }, 1)).toBe("⠙ orca P1/2");
     expect(executorIndicator({ total: 2 }, 0)).toBe("⠋ orca final acceptance");
-    expect(
-      executorIndicator(
-        { phase: "P3", total: 6, waiting: true, stopping: true },
-        0,
-      ),
-    ).toBe("! orca needs you");
     expect(
       executorIndicator({ phase: "P3", total: 6, stopping: true }, 0),
     ).toBe("■ orca stopping");

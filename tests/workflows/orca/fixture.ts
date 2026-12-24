@@ -16,7 +16,6 @@ import {
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
 import { Decisions } from "../../../src/workflows/orca/decisions.ts";
-import type { AskUser } from "../../../src/workflows/orca/loop.ts";
 import type {
   AgentKind,
   AgentRequest,
@@ -66,30 +65,6 @@ export function answer(
       Promise.resolve(choose(title, labels)).then(resolve);
     });
 }
-
-/** The user a build asks: they choose an option by its label. */
-export interface Asked {
-  choose: ExtensionContext["ui"]["select"];
-}
-/**
- * What `user` answers a build, by the number of what they choose. One they
- * choose nothing for waits until the build stops.
- */
-export const asks =
-  (user: Asked): AskUser =>
-  async (_key, { title, message, options }, signal) => {
-    const label = await user.choose(`${title}\n${message}`, options, {
-      signal,
-    });
-    const option = options.indexOf(label ?? "") + 1;
-    if (option === 0)
-      return new Promise((_, reject) => {
-        const end = () => reject(signal.reason);
-        if (signal.aborted) end();
-        signal.addEventListener("abort", end, { once: true });
-      });
-    return { option, words: `${option}` };
-  };
 
 /**
  * The conversation that decides for a build: an option by its id, or where

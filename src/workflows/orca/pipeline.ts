@@ -7,6 +7,7 @@ import { commitIndex } from "../../core/worktree/api.ts";
 import {
   type AcceptedCheck,
   acceptedCheckSchema,
+  blockingFinding,
   type Command,
   type changeSchema,
   type Decline,
@@ -367,6 +368,8 @@ export interface ReviewPolicy {
   /** The commit `proven` compares a red check with, where there is one. */
   base?: string;
   proven(command: Command, result: CheckResult): Promise<boolean>;
+  /** Hears that the commit of round `site` was refused (replays included). */
+  refused?(site: string): void;
   /** Sees each fix turn's output once it is journaled (replays included). */
   repaired?(output: RepairOutput, round: number): void;
   /**
@@ -511,9 +514,6 @@ export const emptyChange: Finding = {
 function missingCheck(id: string): never {
   throw new ManualRecovery(`Unknown check ${id}`);
 }
-const blockingFinding = (f: Finding): boolean =>
-  (f.severity === "critical" || f.severity === "high") &&
-  f.disposition !== "fixed";
 
 function failedCheckStop(
   key: string,
@@ -544,8 +544,8 @@ function failedCheckStop(
  * their output; agents see results only as evidence.
  *
  * A repair is a turn of `session`, the phase's implementer, whose answers
- * conform to `schema`: findings, failed checks, the rulings, the user's
- * answers and a commit hook's refusal all reach the agent that built the
+ * conform to `schema`: findings, failed checks, the rulings, the answers to
+ * its questions and a commit hook's refusal all reach the agent that built the
  * change. Each review is a fresh agent of its own.
  */
 export async function reviewAndCommit<T extends TSchema>(
@@ -857,7 +857,7 @@ export async function reviewAndCommit<T extends TSchema>(
    * Whether the review `last`, of the round before, stands for a round that
    * has its very tree: a reviewer is behind it, it blocks on nothing, and
    * nothing came since that a review weighs: a decline it was not told of, or
-   * an answer of the user's. Any other ruling over a finding is over one that
+   * an answer to a question. Any other ruling over a finding is over one that
    * blocks. Read off the journal, so that a resumed round decides the same.
    */
   const reusable = (last: SavedReview): boolean => {
@@ -902,6 +902,7 @@ export async function reviewAndCommit<T extends TSchema>(
   const refused = async (refusal: RefusedCommit, round: number) => {
     // Whatever becomes of the tree now is reviewed before the next commit.
     unreviewed = false;
+    policy?.refused?.(refusal.site);
     const count = refusal.attempt + 1;
     const hook = refusal.kind === "hook";
     const what = hook

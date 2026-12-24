@@ -149,7 +149,7 @@ describe("feature execution contracts", () => {
       ),
     ).toEqual([]);
   });
-  it("leaves the findings the user settled out of a review, by ID", () => {
+  it("leaves the findings that were settled out of a review, by ID", () => {
     const finding: Finding = {
       id: "F1",
       severity: "critical",

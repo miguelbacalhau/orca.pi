@@ -28,12 +28,10 @@ import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
-  type AskUser,
   type LoopDeps,
   LoopExecutor,
 } from "../../../src/workflows/orca/loop.ts";
 import type { Phase } from "../../../src/workflows/orca/objective.ts";
-import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadObjective,
@@ -2378,7 +2376,7 @@ describe("Orca objectives", () => {
       await h.stop();
     }
   });
-  /** The same, with a build that `ask`s what a loop would, and can be `over`. */
+  /** The same, with a build that begins and can be `over`. */
   const building = async (loaded?: Awaited<ReturnType<typeof waiting>>) => {
     const h = loaded ?? (await waiting());
     let deps = {} as LoopDeps;
@@ -2398,12 +2396,8 @@ describe("Orca objectives", () => {
     await expect(
       h.call("obj_start", { objective: h.key, phase }),
     ).rejects.toThrow("Only looked at");
-    const abort = new AbortController();
     return {
       ...h,
-      ask: (question: ChatQuestion) =>
-        (deps.ask as AskUser)(h.key, question, abort.signal),
-      stopBuild: () => abort.abort(new Error("Stopped")),
       /** It runs from here on, for `/obj stop` and the like. */
       begins: () => {
         const loops = executor as LoopExecutor;
@@ -2419,49 +2413,6 @@ describe("Orca objectives", () => {
         } as never),
     };
   };
-  const ruling: ChatQuestion = {
-    id: "r1",
-    title: "Final acceptance after P2 failed",
-    message: "lint is red",
-    options: ["Fix it", "Accept it as it is"],
-  };
-  it("asks a build's ruling in the chat before the plan that waits, and takes it from the user's message alone", async () => {
-    const h = await building();
-    try {
-      const [plan] = h.posted();
-      const reply = h.ask(ruling);
-      expect(askedNow()).toBe("r1");
-      expect(h.posted().at(-1)).toMatchObject({
-        title: ruling.title,
-        question: "r1",
-        summary: expect.stringMatching(
-          /^lint is red\n\n1\. Fix it\n2\. Accept it as it is\n/,
-        ),
-      });
-      expect(h.told().at(-1)).toContain("Nothing you do answers it");
-      expect(
-        data(await h.call("obj_context", {})).objective.asked,
-      ).toMatchObject(ruling);
-      // Conversation, in which the model answers nothing.
-      expect(await h.send("why is it red? 2 is fine")).toBe(false);
-      expect(await h.send("2 it was red before")).toBe(true);
-      expect(await reply).toEqual({ option: 2, words: "2 it was red before" });
-      expect(h.told().at(-1)).toContain('option 2: "2 it was red before"');
-
-      // The number after it answers neither again, nor the plan.
-      expect(await h.send("1")).toBe(false);
-      expect(h.types()).not.toContain("plan-answered");
-      const before = h.posted().length;
-      h.over();
-      expect(h.posted().slice(before)).toEqual([plan]);
-      expect(askedNow()).toBe(plan.question);
-      // One that no question took the place of is not shown twice.
-      h.over();
-      expect(h.posted()).toHaveLength(before + 1);
-    } finally {
-      await h.stop();
-    }
-  });
   it("asks nothing about a plan that waits while a build runs, and again once it is over", async () => {
     const h = await building();
     try {
@@ -2469,9 +2420,6 @@ describe("Orca objectives", () => {
       expect(askedNow()).toBe(plan.question);
       const ends = h.begins();
       expect(askedNow()).toBeUndefined();
-      const reply = h.ask(ruling);
-      expect(await h.send("1")).toBe(true);
-      await reply;
       // Nor does what else puts it in the chat, or a number.
       await h.obj("open", h.key);
       expect(askedNow()).toBeUndefined();
@@ -2481,44 +2429,43 @@ describe("Orca objectives", () => {
       h.over();
       expect(h.posted().slice(before)).toEqual([plan]);
       expect(askedNow()).toBe(plan.question);
+      // One that waits already is not shown twice.
+      h.over();
+      expect(h.posted()).toHaveLength(before + 1);
     } finally {
       await h.stop();
     }
   });
-  it("keeps a build's question in the chat, over /tree and a plan that waits, until the build stops", async () => {
+  it("says in the shortened context which decisions are Orca's own", async () => {
     const h = await building();
-    const { buildContextEntries } = h.ctx.sessionManager;
     try {
-      const reply = h.ask(ruling);
-      const ended = expect(reply).rejects.toThrow("Stopped");
-      const shown = () =>
-        h.posted().filter(({ question }) => question === "r1").length;
-      expect(shown()).toBe(1);
-      const left = h.appendEntry.mock.calls.length;
-      h.ctx.sessionManager.buildContextEntries = () =>
-        buildContextEntries().slice(left);
-      await h.event("session_tree");
-      expect(shown()).toBe(2);
-      expect(askedNow()).toBe("r1");
-
-      // What asks for the plan leaves it where it is.
-      await h.obj("open", h.key);
-      expect(askedNow()).toBe("r1");
-      expect(shown()).toBe(2);
-
-      h.stopBuild();
-      await ended;
-      expect(askedNow()).toBeUndefined();
-      expect(await h.send("1")).toBe(false);
+      const own = { by: "default" as const, behavior: true, instead: ["CRLF"] };
+      objectiveStore.saveDecision(h.repo, h.key, {
+        question: "Which encoding? ".repeat(1000),
+        state: "decided",
+        source: "P1 (implementer question)",
+        options: [],
+        decision: "UTF-8",
+        own,
+      });
+      h.sendMessage.mockClear();
+      h.over();
+      await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalled());
+      const { objective } = contextJson(h.sendMessage.mock.calls[0][0]);
+      expect(objective.detail).toContain("Partial context");
+      expect(objective.decisions.map((d: { own?: unknown }) => d.own)).toEqual([
+        undefined,
+        { by: "default", behavior: true },
+      ]);
     } finally {
       await h.stop();
     }
   });
-  it("tells the hub what its build asks, and that it asks no more", async () => {
+  it("tells the hub that a plan waits no more as a build begins, and again once it is over", async () => {
     const h = await building();
     try {
       h.flag.objective = h.key;
-      const reply = h.ask(ruling);
+      const [plan] = h.posted();
       const announced = () =>
         vi
           .mocked(h.ctx.ui.setStatus)
@@ -2526,10 +2473,11 @@ describe("Orca objectives", () => {
             key === "orca.pi/asked" && text ? [JSON.parse(text)] : [],
           )
           .at(-1);
-      expect(announced()).toEqual([ruling]);
-      h.stopBuild();
-      await expect(reply).rejects.toThrow("Stopped");
+      const ends = h.begins();
       expect(announced()).toEqual([]);
+      ends();
+      h.over();
+      expect(announced()).toMatchObject([{ id: plan.question }]);
     } finally {
       h.flag.objective = undefined;
       await h.stop();

@@ -1,6 +1,5 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { SessionState } from "./objective-host.ts";
-import type { ChatQuestion } from "./objective-questions.ts";
 import type { Outage } from "./outage.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
@@ -129,8 +128,6 @@ export interface Build extends PhaseActivity {
   outage?: Outage;
   /** It waits for its conversation to decide how it goes on, for some minutes at most. */
   decides?: boolean;
-  /** What it asked the user, and waits for. */
-  asks?: ChatQuestion;
 }
 
 /** The time of day of `at`, with its date when that is not today's. */
@@ -175,24 +172,17 @@ export function buildLabel(build: Build): string {
 
 /** What the footer says about an objective's executor running in this session. */
 export interface ExecutorIndicator extends Build {
-  /** A question waits on the user. */
-  waiting?: boolean;
   stopping?: boolean;
 }
 
 /**
  * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
- * for a loop, `! orca needs you` while a question waits, `■ orca stopping` once
- * asked to stop.
+ * for a loop, `■ orca stopping` once asked to stop.
  */
 export function executorIndicator(
   indicator: ExecutorIndicator,
   frame: number,
 ): string {
-  if (indicator.waiting) {
-    const row = statusRow("needs-input");
-    return `${row.symbol} orca ${row.word}`;
-  }
   if (indicator.stopping)
     return `${statusRow("cancelling").symbol} orca stopping`;
   return `${statusRow("running", frame).symbol} orca ${buildLabel(indicator)}`;

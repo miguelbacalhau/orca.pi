@@ -23,8 +23,6 @@ export interface ChatQuestion {
   id: string;
   /** What is asked, in a line. */
   title: string;
-  /** What there is to know for it, where the title does not say it all. */
-  message?: string;
   /** What each number stands for, from 1. */
   options: string[];
 }
@@ -62,10 +60,6 @@ export const choiceLine = (
   otherwise: string,
 ): string =>
   `**${title}** Write ${options.map((option, i) => `\`${i + 1}\` ${option}`).join(", ")}, or ${otherwise}.`;
-
-/** The options of a build that waits, one under the other, and how to answer. */
-export const choiceList = ({ options }: ChatQuestion): string =>
-  `${options.map((option, i) => `${i + 1}. ${option}`).join("\n")}\n\nWrite the number, and after it the reason where one is asked for, as in \`2 because it was red before\`. Anything else is conversation, and decides nothing.`;
 
 /** Puts `question` in the chat under `document`, whose summary and whole both end with `choices`. */
 export function postQuestion(
@@ -109,30 +103,7 @@ export class ChatQuestions {
     question: ChatQuestion,
     take: (answer: ChatAnswer) => void,
   ): void {
-    this.put(key, { question, take });
-  }
-
-  /** The same for one that somebody waits for here, for as long as `signal` lets them. */
-  async wait(
-    key: string,
-    question: ChatQuestion,
-    signal: AbortSignal,
-  ): Promise<ChatAnswer> {
-    signal.throwIfAborted();
-    const { promise, resolve, reject } = Promise.withResolvers<ChatAnswer>();
-    const end = () => reject(signal.reason);
-    signal.addEventListener("abort", end, { once: true });
-    this.put(key, { question, take: resolve });
-    try {
-      return await promise;
-    } finally {
-      signal.removeEventListener("abort", end);
-      if (this.of(key) === question) this.withdraw(key);
-    }
-  }
-
-  private put(key: string, one: Waiting): void {
-    this.waiting.set(key, one);
+    this.waiting.set(key, { question, take });
     this.changed();
   }
 

@@ -4,7 +4,6 @@ import {
   type ChatQuestion,
   ChatQuestions,
   choiceLine,
-  choiceList,
   postQuestion,
   readAnswer,
 } from "../../../src/workflows/orca/objective-questions.ts";
@@ -107,28 +106,5 @@ describe("a question in the chat", () => {
     expect(questions.answer("a", "1", "q1")).toBe(false);
     expect(take).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledTimes(2);
-  });
-
-  it("lists a build's options", () => {
-    expect(choiceList({ ...plan, options: ["go on", "stop"] })).toMatch(
-      /^1\. go on\n2\. stop\n\nWrite the number, and after it the reason/,
-    );
-  });
-  it("hands on the one answer to it, and ends with its signal", async () => {
-    const questions = new ChatQuestions(() => {});
-    const abort = new AbortController();
-    const wait = () => questions.wait("a", plan, abort.signal);
-    const answered = wait();
-    expect(questions.of("a")).toEqual(plan);
-    expect(questions.answer("a", "2 it is late", "q1")).toBe(true);
-    expect(questions.answer("a", "1", "q1")).toBe(false);
-    expect(await answered).toEqual({ option: 2, words: "2 it is late" });
-
-    const stopped = wait();
-    abort.abort(new Error("Stopped"));
-    await expect(stopped).rejects.toThrow("Stopped");
-    expect(questions.of("a")).toBeUndefined();
-    await expect(wait()).rejects.toThrow("Stopped");
-    expect(questions.of("a")).toBeUndefined();
   });
 });

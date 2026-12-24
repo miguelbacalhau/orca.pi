@@ -1,3 +1,4 @@
+import { blockingFinding, phaseReview } from "./contracts.ts";
 import type {
   Decision,
   Ended,
@@ -73,9 +74,11 @@ export interface Decided {
   listed: Own[];
   /** One more round and nothing else: only counted. */
   routine: Own[];
+  /** Those that an earlier build told. */
+  earlier: readonly string[];
 }
-const rank = ({ own: { behavior, about } }: Own): number =>
-  behavior
+const rank = ({ own: { behavior, about, refused } }: Own): number =>
+  behavior && !refused
     ? 0
     : about === "check" || about === "aside"
       ? 1
@@ -84,7 +87,7 @@ const rank = ({ own: { behavior, about } }: Own): number =>
         : 3;
 /**
  * The decisions of Orca's own that still stand; one that the user changed is
- * theirs. Those that are `earlier` come after the others.
+ * theirs. Those that are `earlier` come after the others, and say so in a line.
  */
 export function decidedForYou(
   decisions: readonly Decision[],
@@ -98,10 +101,14 @@ export function decidedForYou(
       .filter((d) => !routine.includes(d))
       .sort((a, b) => order(a) - order(b)),
     routine,
+    earlier,
   };
 }
 /** How many there are: `3, and 2 more rounds of fixes`; nothing when there is none. */
-export function decidedCount({ listed, routine }: Decided): string | undefined {
+export function decidedCount({
+  listed,
+  routine,
+}: Pick<Decided, "listed" | "routine">): string | undefined {
   const rounds = counted(
     routine.length,
     "more round of fixes",
@@ -127,12 +134,25 @@ export function choiceOf(
   const asked = phaseOf(decision) === undefined || !options.length;
   return `${asked ? `${clip(flat(question), asks)} → ` : ""}${clip(flat(made), most)}`;
 }
+/** What is said of a decision of Orca's own before the choice itself. */
+export const decidedNotes = (decision: Decision): string[] =>
+  [
+    phaseOf(decision),
+    decision.own?.refused && "nothing came of it, as the commit was refused",
+    decision.own?.behavior && "changes behavior",
+  ].filter((note) => typeof note === "string");
 /** A decision of Orca's own in one line, no part of it longer than `most`. */
-export function decidedLine(decision: Decision, most = 400): string {
-  const phase = phaseOf(decision);
-  const { id, why, own } = decision;
-  const head = [id, phase, own?.behavior ? "changes behavior" : undefined];
-  return `${head.filter(Boolean).join(" · ")}: ${[
+export function decidedLine(
+  decision: Decision,
+  most = 400,
+  earlier = false,
+): string {
+  const { id, why } = decision;
+  const notes = [
+    ...(earlier ? ["earlier build"] : []),
+    ...decidedNotes(decision),
+  ];
+  return `${[id, ...notes].join(" · ")}: ${[
     choiceOf(decision, most, Math.min(most, 160)),
     ...(why ? [clip(flat(why), most)] : []),
   ].join(" · ")}`;
@@ -142,6 +162,11 @@ const some = (lines: readonly string[], most: number): string[] =>
   lines.length > most
     ? [...lines.slice(0, most), `… ${lines.length - most} more in the report`]
     : [...lines];
+/** A line for each that is listed. */
+export const listedLines = (
+  { listed, earlier }: Decided,
+  width?: number,
+): string[] => listed.map((d) => decidedLine(d, width, earlier.includes(d.id)));
 /** What was decided for a screen: the count, then a line each for the first `most`. */
 export function decidedLines(
   decided: Decided,
@@ -153,10 +178,7 @@ export function decidedLines(
     ? []
     : [
         `Decided for you: ${count}`,
-        ...some(
-          decided.listed.map((d) => decidedLine(d, width)),
-          most,
-        ).map((line) => `  ${line}`),
+        ...some(listedLines(decided, width), most).map((line) => `  ${line}`),
       ];
 }
 
@@ -219,12 +241,8 @@ export function unverified(
   const findings = deliverable.restorable
     ? []
     : phases.flatMap((p) =>
-        p.unresolved
-          .filter(
-            (f) =>
-              ["critical", "high"].includes(f.severity) &&
-              f.disposition === "open",
-          )
+        phaseReview({ findings: p.unresolved })
+          .findings.filter(blockingFinding)
           .map((f) => `${p.id}, ${f.location}: ${f.rationale}`),
       );
   const counts = [

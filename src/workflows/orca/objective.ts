@@ -140,7 +140,7 @@ export const decisionSchema = Type.Object(
     decision: Type.Optional(text),
     why: Type.Optional(text),
     evidence,
-    /** The answer to a build that it records, by its id: the user's, or a decision's. */
+    /** The decision of a build that it records, by the id that has in the attempt. */
     answer: Type.Optional(text),
     /** Orca decided it in a build, which the user may change. */
     own: Type.Optional(
@@ -169,6 +169,8 @@ export const decisionSchema = Type.Object(
           commit: Type.Optional(sha),
           /** Where the phase's work is instead, for as long as it is set aside. */
           ref: Type.Optional(text),
+          /** A commit anyway that was refused: nothing came of it. */
+          refused: Type.Optional(Type.Literal(true)),
         },
         { additionalProperties: false },
       ),
@@ -281,6 +283,12 @@ export function isVerifyRuling(decision: Decision): boolean {
     (decision.own !== undefined || decision.why === VERIFY_RULED)
   );
 }
+/** Whether a decision is the ruling on a stop of a phase, `P3 round 2 (stall)`. */
+export const isPhaseRuling = ({ source }: Decision): boolean =>
+  /^P[0-9]+ round [0-9]+ \(/.test(source);
+/** Whether nobody is to go by a decision: a ruling on a final acceptance, or one that came to nothing. */
+export const settlesNothing = (decision: Decision): boolean =>
+  isVerifyRuling(decision) || decision.own?.refused === true;
 export const decisionsSchema = Type.Object(
   { version: Type.Literal(VERSION), decisions: Type.Array(decisionSchema) },
   { additionalProperties: false },
@@ -560,7 +568,7 @@ export const reportPhaseSchema = Type.Object(
           passed: Type.Boolean(),
           /** Red, and the baseline entry that accepts it as red at the base. */
           known: Type.Optional(baselineId),
-          /** Red, and accepted by the user for this phase only. */
+          /** Red, and accepted by a ruling for this phase only. */
           accepted: Type.Optional(Type.Boolean()),
         },
         { additionalProperties: false },
@@ -617,7 +625,7 @@ export const baselineEntrySchema = Type.Object(
     description: text,
     reason: text,
     source: text,
-    /** The user's answer that accepted it; none in one of an earlier build. */
+    /** The decision of a build that accepted it, likewise; none in an older entry. */
     answer: Type.Optional(text),
   },
   { additionalProperties: false },
@@ -764,7 +772,8 @@ function minorFollowUps(
 /**
  * The decisions that take follow-ups: an open or decided decision whose
  * question, decision, reason or source names `F<n>`. A deferred one leaves
- * it on the list. Follow-up id → the first decision citing it.
+ * it on the list, and a phase's ruling names the findings of its review, whose
+ * ids are others. Follow-up id → the first decision citing it.
  */
 export function takenFollowUps(
   followUps: readonly FollowUp[],
@@ -776,6 +785,7 @@ export function takenFollowUps(
     const by = decisions.find(
       (d) =>
         d.state !== "deferred" &&
+        !isPhaseRuling(d) &&
         [d.question, d.decision ?? "", d.why ?? "", d.source].some((field) =>
           cites.test(field),
         ),
@@ -1326,7 +1336,7 @@ export function intentDigest(
     objective.constraints.map((c) => [c.id, c.text]),
     objective.design.map((g) => [g.id, g.title, g.text]),
     decisions
-      .filter((d) => d.state === "decided" && !isVerifyRuling(d))
+      .filter((d) => d.state === "decided" && !settlesNothing(d))
       .map((d) => [d.id, d.decision]),
   ]);
 }

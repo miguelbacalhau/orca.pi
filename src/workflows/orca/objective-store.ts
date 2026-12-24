@@ -667,14 +667,15 @@ export function saveDecision(
 }
 
 /**
- * Records `where` the `decisions` of Orca's own went: into a phase's commit, or
- * to the ref its work is on while it is set aside.
+ * Records `where` the `decisions` of Orca's own went: into a phase's commit, to
+ * the ref its work is on while it is set aside, or nowhere, as the commit was
+ * refused.
  */
 export function recordWhere(
   repo: Repository,
   key: string,
   decisions: readonly string[],
-  where: { commit: string } | { ref: string },
+  where: Pick<NonNullable<Decision["own"]>, "commit" | "ref" | "refused">,
 ): void {
   withRecords(repo, key, () => {
     for (const decision of loadDecisions(repo, key)) {

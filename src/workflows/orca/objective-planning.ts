@@ -14,12 +14,12 @@ import { renderPhases } from "./documents.ts";
 import {
   type DesignPoint,
   type InstalledPlan,
-  isVerifyRuling,
   type JournalPayload,
   nextPhaseId,
   type Objective,
   type Proposal,
   planDraftSchema,
+  settlesNothing,
   staleDesign,
   staleDesignLine,
 } from "./objective.ts";
@@ -626,7 +626,7 @@ async function draftAndReview(
       design: objective.design,
     },
     // A ruling on a failed final acceptance is no direction for a plan.
-    decisions: decisions.filter((d) => !isVerifyRuling(d)),
+    decisions: decisions.filter((d) => !settlesNothing(d)),
     installed: previous ? shown : null,
     // Pending phases planned for design points that read otherwise now.
     ...(previous && staleDesign(previous, objective.design).length

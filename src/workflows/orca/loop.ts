@@ -70,17 +70,18 @@ import {
   type FinalFindings,
   type InstalledPlan,
   intentDigest,
+  isPhaseRuling,
   isVerifyRuling,
   nextPhaseId,
   type Phase,
   type ReportPhase,
   recordPhase,
+  settlesNothing,
   staleDesign,
   staleDesignLine,
   transitionPhase,
 } from "./objective.ts";
 import { assertHeld, executorRefusal, passRefusal } from "./objective-owner.ts";
-import type { ChatAnswer, ChatQuestion } from "./objective-questions.ts";
 import { type Base, currentBase, readAtTip } from "./objective-session.ts";
 import {
   objectiveBrief,
@@ -759,23 +760,6 @@ export function rulingOf(
   }
 }
 
-/**
- * Puts a question of a build to the user, which waits for as long as they take,
- * and rejects with `signal`.
- */
-export type AskUser = (
-  key: string,
-  question: ChatQuestion,
-  signal: AbortSignal,
-) => Promise<ChatAnswer>;
-
-/** How a build reaches the user. */
-interface User {
-  ask: AskUser;
-  /** Throws once the executor's lock is not this build's, or the objective not this session's. */
-  holds(): void;
-}
-
 /** The tree a build asks about, and the worktree that must still hold it. */
 interface About {
   cwd: string;
@@ -784,7 +768,7 @@ interface About {
 /** Throws once the build may not go on, or not on what it asks `about`. */
 async function assertStands(
   runtime: Runtime,
-  { holds }: Pick<User, "holds">,
+  { holds }: Pick<PhaseRun, "holds">,
   said: string,
   about?: About,
 ): Promise<void> {
@@ -1069,16 +1053,6 @@ export function latestFinal(repo: Repository, key: string): string | undefined {
   }
 }
 
-/** What the build of the attempt at `directory` asked the user since it last began, and waits for. */
-function openQuestion(directory: string): ChatQuestion | undefined {
-  const last = events(directory).findLast(({ type }) =>
-    ["workflow", "user-question", "user-answer"].includes(type),
-  );
-  return last?.type === "user-question"
-    ? (last.data as ChatQuestion)
-    : undefined;
-}
-
 /** Whether the attempt with the journal `history` waits for a decision. */
 const decides = (history: ReturnType<typeof events>): boolean =>
   history.findLast(({ type }) =>
@@ -1107,7 +1081,6 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
       phase === undefined
         ? latestFinal(repo, key)
         : latestAttempt(repo, key, phase);
-    const asks = attempt && openQuestion(attempt);
     const history = attempt ? events(attempt) : [];
     const outage = outageOf(history);
     return {
@@ -1117,7 +1090,6 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
       ...now,
       ...(outage ? { outage } : {}),
       ...(decides(history) ? { decides: true } : {}),
-      ...(asks ? { asks } : {}),
     };
   } catch {
     // What does not read is still being built.
@@ -1480,7 +1452,7 @@ async function worktreeStop(
     : undefined;
 }
 
-interface PhaseRun extends User {
+interface PhaseRun {
   repo: Repository;
   key: string;
   phase: string;
@@ -1489,6 +1461,8 @@ interface PhaseRun extends User {
   pause?: Pause;
   checks: readonly RepoCheck[];
   decisions: Decisions;
+  /** Throws once the executor's lock is not this build's, or the objective not this session's. */
+  holds(): void;
 }
 /**
  * Build one phase under a checkpointed attempt. Preserve the staged candidate
@@ -1797,6 +1771,27 @@ function phaseWorkflow(run: PhaseRun) {
             id,
             (output as { readings?: Reading[] }).readings ?? [],
           ),
+        // One that chose to commit anyway stands no more, whatever comes next.
+        refused: (site) => {
+          const all = (type: string) =>
+            events(manifest.directory)
+              .filter((e) => e.type === type)
+              .map((e) => e.data as Made & { step: string });
+          const asked = all("decision-asked")
+            .filter(({ step }) => step === `${id}/ruling/${site}`)
+            .map((d) => d.id);
+          const anyway = all("decision-made")
+            .filter((d) => d.option === "commit" && asked.includes(d.id))
+            .map((d) => d.id);
+          recordWhere(
+            repo,
+            key,
+            loadDecisions(repo, key)
+              .filter((d) => anyway.includes(d.answer ?? "") && !d.own?.refused)
+              .map((d) => d.id),
+            { refused: true },
+          );
+        },
         settle,
       };
       // The phase's one implementer: its session opens with the first turn
@@ -1949,7 +1944,8 @@ function phaseContract(
 /**
  * The contract of a final acceptance, from `records` as they stand. The
  * rulings on an earlier failed acceptance are no direction for this one:
- * they are how that one was settled, and the intent leaves them out too.
+ * they are how that one was settled. Nor is a ruling that was refused. The
+ * intent leaves them out too.
  */
 function finalContract(
   records: ObjectiveRecords,
@@ -1958,7 +1954,7 @@ function finalContract(
   return {
     spec: verificationSpec(
       records.objective,
-      records.decisions.filter((d) => !isVerifyRuling(d)),
+      records.decisions.filter((d) => !settlesNothing(d)),
       records.plan as InstalledPlan,
       checks,
     ),
@@ -1990,9 +1986,7 @@ function finalIntent(directory: string): string | undefined {
  * acceptance: later phases are built under them.
  */
 function isRuling(decision: Decision): boolean {
-  return (
-    /^P[0-9]+ round [0-9]+ \(/.test(decision.source) || isVerifyRuling(decision)
-  );
+  return isPhaseRuling(decision) || isVerifyRuling(decision);
 }
 
 const checkResultsSchema = Type.Array(
@@ -2769,30 +2763,8 @@ function ledHere(
   phase: string,
   directory: string,
 ): string[] {
-  const journaled = events(directory);
-  const sites = new Set(
-    journaled.flatMap(({ type, data }) =>
-      type === "commit-refused" ? [(data as { site: string }).site] : [],
-    ),
-  );
-  const refused = new Set(
-    journaled.flatMap(({ type, data }) => {
-      const { ruling, round, stop } = data as Record<string, unknown>;
-      return type === "ruling" &&
-        ruling === "commit" &&
-        sites.has(`round-${round}`)
-        ? [`${phase}/ruling/${stop}`]
-        : [];
-    }),
-  );
-  const none = new Set(
-    journaled.flatMap(({ type, data }) => {
-      const { id, step } = data as { id: string; step: string };
-      return type === "decision-asked" && refused.has(step) ? [id] : [];
-    }),
-  );
   const made = new Set(
-    journaled.flatMap(({ type, data }) =>
+    events(directory).flatMap(({ type, data }) =>
       type === "decision-made" ? [(data as { id: string }).id] : [],
     ),
   );
@@ -2803,12 +2775,12 @@ function ledHere(
     .findLast((e) => e.id === phase)?.decision;
   return loadDecisions(repo, key)
     .filter(({ id, answer, own, source }) => {
-      if (!own || own.commit) return false;
+      if (!own || own.commit || own.refused) return false;
       if (own.ref) return back?.tree !== undefined && own.ref === back.ref;
       if (id === added) return true;
       return answer === undefined
         ? phaseOf({ source }) === phase
-        : made.has(answer) && !none.has(answer);
+        : made.has(answer);
     })
     .map(({ id }) => id);
 }
@@ -2873,8 +2845,6 @@ export interface ActiveLoop {
   /** The phase it works on now. */
   current(): string | undefined;
   stopping(): StopMode | undefined;
-  /** Whether it waits for the user's answer. */
-  waiting(): boolean;
   /** Now: stop at the next checkpoint. After: let the current phase commit. */
   stop(mode: StopMode, until?: string): void;
   done: Promise<LoopOutcome>;
@@ -2882,7 +2852,6 @@ export interface ActiveLoop {
 export interface LoopDeps {
   /** Decides for its builds; without one the fallbacks do. */
   decisions?: Decisions;
-  ask?: AskUser;
   agent?: StageRunner;
   /** Stands in for the waits for a provider that is out of reach. */
   pause?: Pause;
@@ -3389,17 +3358,11 @@ export class LoopExecutor {
     let until = boundary;
     let stopping: StopMode | undefined;
     let current: string | undefined;
+    /** The phase it is at, until that ended: a stop after a phase waits for it. */
+    let ahead: string | undefined;
+    const stops = () =>
+      stopping === "now" || (stopping === "after" && ahead === undefined);
     let handle: WorkflowHandle<unknown> | undefined;
-    let asking = false;
-    const ask: AskUser = async (...asks) => {
-      if (!this.deps.ask) throw new Error("Nobody can answer the build here");
-      asking = true;
-      try {
-        return await this.deps.ask(...asks);
-      } finally {
-        asking = false;
-      }
-    };
     /** Ends a wait between two phases, where no workflow can be stopped. */
     const between = new AbortController();
     let outage: Outage | undefined;
@@ -3416,9 +3379,9 @@ export class LoopExecutor {
       for (let waits = 0; ; waits++)
         try {
           const fresh = await freshOptions(rows);
-          return stopping ? undefined : fresh;
+          return stops() ? undefined : fresh;
         } catch (error) {
-          if (stopping) return undefined;
+          if (stops()) return undefined;
           if (!(error instanceof AgentOutage)) throw error;
           if (error.kind === "doubtful") doubtful++;
           if (waits >= OUTAGE_WAITS || doubtful > DOUBTFUL_WAITS) throw error;
@@ -3429,10 +3392,10 @@ export class LoopExecutor {
           };
           await (this.deps.pause ?? pause)(wait, between.signal).catch(
             (error) => {
-              if (!stopping) throw error;
+              if (!stops()) throw error;
             },
           );
-          if (stopping) return undefined;
+          if (stops()) return undefined;
         } finally {
           outage = undefined;
         }
@@ -3470,7 +3433,6 @@ export class LoopExecutor {
             // One about to start is not active on disk yet.
             ...(current ? { phase: current } : {}),
             ...(outage ? { outage } : {}),
-            waiting: asking,
             stopping: stopping !== undefined,
           },
           frame++,
@@ -3771,15 +3733,18 @@ export class LoopExecutor {
             repo,
             loadRecords(repo, key),
           ));
-          if (stopping) {
-            reason = `Stopped${current ? ` after ${current}` : ""}`;
-            break;
-          }
           const plan = reopened(
             records.plan as InstalledPlan,
             retryable().filter((p) => retrying.has(p.id)),
           );
           const phase = nextPhase(plan, until);
+          // The records may have another one come first than it was at.
+          if (stops() || (stopping && phase?.id !== ahead)) {
+            reason = ahead
+              ? `Stopped before ${ahead} started`
+              : `Stopped${current ? ` after ${current}` : ""}`;
+            break;
+          }
           if (!phase) {
             // Nothing is final while a phase waits; the end says which.
             if (plan.phases.some((p) => p.state !== "done")) {
@@ -3816,6 +3781,7 @@ export class LoopExecutor {
             break;
           }
           current = phase.id;
+          ahead = phase.id;
           const latest = latestAttempt(repo, key, phase.id);
           const saved =
             phase.state === "active" && latest
@@ -3857,7 +3823,7 @@ export class LoopExecutor {
           ).stdout.trim();
           // The last await before the launch: a stop from here on finds a
           // workflow to kill.
-          if (stopping) {
+          if (stops()) {
             reason =
               phase.state === "pending"
                 ? `Stopped before ${phase.id} started`
@@ -3999,7 +3965,6 @@ export class LoopExecutor {
                 agent,
                 pause: this.deps.pause,
                 checks,
-                ask,
                 holds,
               }),
             );
@@ -4018,6 +3983,7 @@ export class LoopExecutor {
             value = result.value;
           }
           ended = true;
+          ahead = undefined;
           if (value.status === "blocked") {
             const { decision } = value;
             // Its agents are gone with the workflow: nothing writes there now.
@@ -4164,7 +4130,6 @@ export class LoopExecutor {
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
       stopping: () => stopping,
-      waiting: () => asking,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
           // A stop shortens what this loop was started to build, never
@@ -4185,7 +4150,7 @@ export class LoopExecutor {
           return;
         }
         stopping = mode === "now" ? "now" : (stopping ?? "after");
-        between.abort();
+        if (stops()) between.abort();
         if (mode === "now") handle?.kill();
       },
       done: Promise.resolve().then(body),

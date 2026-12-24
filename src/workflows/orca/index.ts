@@ -37,7 +37,6 @@ import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHub } from "./hub.ts";
 import {
   type ActiveLoop,
-  type AskUser,
   type BuildRequest,
   LoopExecutor,
   NeedsPlan,
@@ -96,7 +95,6 @@ import {
   type ChatQuestion,
   ChatQuestions,
   choiceLine,
-  choiceList,
   postQuestion,
 } from "./objective-questions.ts";
 import { researchObjective, type SnapshotAgent } from "./objective-research.ts";
@@ -227,7 +225,6 @@ export default function orcaExtension(
   });
   const loops = new LoopExecutor(pi, {
     decisions,
-    ask: (...asks) => askForBuild(...asks),
     live: (repo, key) => !ended && loadedObjective(repo) === key,
     prepared: async (key) => {
       await provisioning.get(key);
@@ -237,8 +234,7 @@ export default function orcaExtension(
     onStarting: () => {
       const key = loadedKey();
       // From here on a plan that waits is asked about once the build is over.
-      if (key && loops.active.has(key) && !buildAsks.has(key))
-        questions.withdraw(key);
+      if (key && loops.active.has(key)) questions.withdraw(key);
       if (currentCtx) sayBesideSoon(currentCtx);
     },
     // The ended loop's state rides along with the next message.
@@ -589,6 +585,7 @@ export default function orcaExtension(
                   state: d.state,
                   question: d.question.slice(0, 240),
                   decision: d.decision?.slice(0, 240),
+                  own: d.own && { by: d.own.by, behavior: d.own.behavior },
                 })),
               detail:
                 "Partial context. Use obj_context for complete records before editing, or obj_update to read one section.",
@@ -708,10 +705,7 @@ export default function orcaExtension(
     sayAsked(currentCtx);
     currentCtx.ui.setStatus(
       "question",
-      // A build's own indicator says it for the build.
-      askedHere() && !buildAsks.has(loadedKey() ?? "")
-        ? QUESTION_INDICATOR
-        : undefined,
+      askedHere() ? QUESTION_INDICATOR : undefined,
     );
   });
   const loadedKey = () =>
@@ -720,39 +714,6 @@ export default function orcaExtension(
   const askedHere = (): ChatQuestion | undefined => {
     const key = loadedKey();
     return key ? questions.of(key) : undefined;
-  };
-  /**
-   * The builds that wait for the user here, by objective, and how to put the
-   * question in the chat again. A plan that waits too is asked about again once
-   * the build is over.
-   */
-  const buildAsks = new Map<string, { id: string; post(): void }>();
-  const askForBuild: AskUser = async (key, question, signal) => {
-    const { id, title, message = "" } = question;
-    const post = () => {
-      postQuestion(
-        pi,
-        question,
-        { title, summary: message },
-        choiceList(question),
-      );
-      const asked = `The build waits for the user, who was asked this in the chat: ${JSON.stringify(question)}.`;
-      note(
-        `${asked} Orca takes their answer from them itself, by a message that starts with an option's number. Nothing you do answers it: explain and advise when they write anything else.`,
-      );
-    };
-    buildAsks.set(key, { id, post });
-    try {
-      const reply = questions.wait(key, question, signal);
-      post();
-      const { option, words } = await reply;
-      note(
-        `The user answered “${title}” in the chat with option ${option}: ${JSON.stringify(words)}. It waits no more.`,
-      );
-      return await reply;
-    } finally {
-      buildAsks.delete(key);
-    }
   };
   /** Has the hub know what waits for the user here. */
   const sayAsked = (ctx: ExtensionContext) => {
@@ -795,7 +756,7 @@ export default function orcaExtension(
       );
   /**
    * Has the plan of `key` that waits, if one does, asked about here. It is put
-   * in the chat when that does not show it, or `again`. What its build asks goes first.
+   * in the chat when that does not show it, or `again`.
    */
   const askPlan = (
     ctx: ExtensionContext,
@@ -803,10 +764,8 @@ export default function orcaExtension(
     key: string,
     again = false,
   ) => {
-    const build = buildAsks.get(key);
-    if (build && !shows(ctx, build.id)) build.post();
     // No answer could install it while a build runs, whose end asks again.
-    if (build || answering.has(key) || loops.active.has(key)) return;
+    if (answering.has(key) || loops.active.has(key)) return;
     const waits = waitingPlan(repo, key);
     if (!waits) {
       questions.withdraw(key);
@@ -2114,7 +2073,7 @@ export default function orcaExtension(
       const asked = askedHere();
       const key = loadedKey();
       if (!currentRepo || !key || !asked || shows(ctx, asked.id)) return;
-      if (!buildAsks.has(key)) questions.withdraw(key);
+      questions.withdraw(key);
       reask(ctx, currentRepo);
     });
   pi.on("session_shutdown", async (event, ctx) => {

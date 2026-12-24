@@ -247,7 +247,7 @@ describe("objective view", () => {
           worktree: path.join(repo.root, "orca-two-files"),
         },
       ]);
-      expect(await liveDigest(exec, repo, key, { stopping: true })).toMatch(
+      expect(await liveDigest(exec, repo, key, true)).toMatch(
         /\n {2}P1 Create a · ● code-review r1 · loop\n[\s\S]*\nExecutor: loop · running · stopping$/,
       );
     } finally {
@@ -297,6 +297,14 @@ describe("objective view", () => {
     );
     start();
     expect((await objectiveView(exec, repo, key)).ended).toBeUndefined();
+    // Once a build told it, the next one says that it is not its own.
+    journal(repo, key, "executor-stopped", {
+      ...{ ...loop, reason: "Why", ended, told: true },
+    });
+    start();
+    expect((await objectiveView(exec, repo, key)).decided?.lines).toEqual([
+      line.replace("D2", "D2 · earlier build"),
+    ]);
   });
 
   it("names the loop's final acceptance as its executor while it holds the lock, and the open decisions", async () => {
@@ -457,7 +465,7 @@ describe("what an objective does now", () => {
     expect((await view()).says).toBe("Build it?\n1 yes\n2 no");
   });
 
-  it("has the whole question of one that no session of this Pi runs: its build's, else its plan's", async () => {
+  it("has the whole question of a plan that no session of this Pi asks, but while a build runs", async () => {
     const repo = repository();
     const key = objective(repo);
     const view = () => objectiveView(exec, repo, key);
@@ -477,30 +485,14 @@ describe("what an objective does now", () => {
       state: "active",
       executor: { kind: "loop" },
     });
-    const attempt = path.join(loopDir(repo, key), "P1", "1");
-    fs.mkdirSync(attempt, { recursive: true });
     const lock = executorLock(repo, key);
     const held = acquireOwnership(lock);
     selectObjective(repo, key);
-    const question = {
-      id: "r1",
-      title: "P1 Create a · round 1: a check fails again",
-      message: "lint is red",
-      options: ["Continue", "Block"],
-    };
     try {
-      event(attempt, "user-question", { ...question, step: "P1/ruling" });
-      expect(await view()).toMatchObject({
-        standing: { word: "needs you", detail: question.title },
-        says: `${question.title}\n\nlint is red\n\n1 Continue\n2 Block`,
-      });
-      const before = objectiveSignature(repo);
-      event(attempt, "user-answer", { id: "r1", option: 1, words: "1" });
       // The plan can only be answered, and is asked about, once it is over.
       const built = await view();
       expect(built).not.toHaveProperty("says");
       expect(built.standing.word).not.toBe("needs you");
-      expect(objectiveSignature(repo)).not.toBe(before);
     } finally {
       held.release();
     }

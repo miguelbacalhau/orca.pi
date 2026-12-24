@@ -418,10 +418,11 @@ export function attributeObjections(
   }
   return objections;
 }
-const blocking = (f: Finding): boolean =>
+const severe = (f: Finding): boolean =>
   f.severity === "critical" || f.severity === "high";
-const unfixed = (f: Finding): boolean =>
-  blocking(f) && f.disposition !== "fixed";
+/** Whether `f` blocks, as a review returned it: accepting it settles nothing. */
+export const blockingFinding = (f: Finding): boolean =>
+  severe(f) && f.disposition !== "fixed";
 export function fixLocation(f: Finding): FixLocation {
   return f.fixLocation ?? "local-code";
 }
@@ -434,7 +435,7 @@ export function reviewBlocks(review: Review): boolean {
     review.findings.map((f) => f.id),
     "finding IDs",
   );
-  return review.findings.some(unfixed);
+  return review.findings.some(blockingFinding);
 }
 /**
  * Medium/low findings still open whose fix is local: worth one repair round,
@@ -443,9 +444,7 @@ export function reviewBlocks(review: Review): boolean {
 export function reviewOpen(review: Review): Finding[] {
   return review.findings.filter(
     (f) =>
-      !blocking(f) &&
-      f.disposition === "open" &&
-      fixLocation(f) === "local-code",
+      !severe(f) && f.disposition === "open" && fixLocation(f) === "local-code",
   );
 }
 /**
@@ -454,7 +453,7 @@ export function reviewOpen(review: Review): Finding[] {
  */
 export function reviewEscalations(review: Review): Finding[] {
   return review.findings.filter(
-    (f) => unfixed(f) && fixLocation(f) !== "local-code",
+    (f) => blockingFinding(f) && fixLocation(f) !== "local-code",
   );
 }
 /**
@@ -501,11 +500,13 @@ export function repeatedFindings(
   review: Review,
   declines: readonly Decline[],
 ): Finding[] {
-  const before = new Set(previous.findings.filter(unfixed).map((f) => f.id));
+  const before = new Set(
+    previous.findings.filter(blockingFinding).map((f) => f.id),
+  );
   const declined = new Set(declines.map((d) => d.finding));
   return review.findings.filter(
     (f) =>
-      unfixed(f) &&
+      blockingFinding(f) &&
       before.has(f.id) &&
       !(declined.has(f.id) && f.rebuttal !== undefined),
   );

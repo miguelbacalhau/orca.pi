@@ -320,8 +320,8 @@ Inside, the input talks to the objective and to nothing else:
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
 - The footer says what the objective's session has to say, not the hub.
-- A dialog of the objective you are in comes up in the input, as in any Pi; its plan and its build
-  [wait in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
+- A dialog of the objective you are in comes up in the input, as in any Pi; its plan
+  [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
   `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
@@ -662,7 +662,7 @@ and reviewer's prompts, and the reviewer does not count that reading as a defect
 the reading an implementer chose changes behavior, it is recorded as a decided decision
 (`source: P3 (smaller scope)`). That way it shows in the digest and can be overturned. What an
 implementer cannot settle that way, because a wrong guess would make its work wrong, it asks the
-objective's conversation (see *What Orca decides* below).
+objective's conversation (see *What a build decides by itself* below).
 
 ### How a phase is built
 
@@ -695,48 +695,41 @@ aside, why, and what waits for it. Final acceptance waits too.
   that is in progress goes on before either.
 - Orca never removes such a ref, also not in an archive: `git update-ref -d <ref>` does.
 
-**What Orca decides.** You approved the plan, so a phase that cannot simply go on does not wait for
-you. The objective's conversation, the model you discussed it with, decides among what can be done
-from there:
+**What a build decides by itself.** You approved the plan, so nothing waits for you after that. The
+objective's conversation, the model you discussed it with, decides:
 
-- one more repair round, while there is one and the last repair changed something;
-- decline a finding, or, where the repair disputes a critical or high one, agree with it or send it
-  back to be fixed;
-- accept a check as red at the base, for the whole objective, only when the comparison with the base
-  proves it;
-- carry on with red checks for this phase only, which leaves the deliverable unverified;
-- commit anyway over open findings, unverified too, as is a critical or high finding that is
-  disputed and left open for want of a round;
-- set the phase aside.
+- how a phase goes on that cannot simply go on: one more repair, declining a finding, carrying on with
+  a red check for this phase, accepting one that is red at the base too, committing with findings
+  open, or setting the phase aside. A red check that is carried and a finding left open make the
+  deliverable unverified;
+- what the agent that builds asks, from the spec, the decisions and what was said. Where those do not
+  say, it takes the smaller scope.
 
-It also answers the questions of the agent that builds, from the spec, the decisions and what was
-said, and takes the smaller scope where those do not say. When something only you have is needed, a
-secret or an account, it has the agent build what can be built without it, and the reason says what is
-left for you.
+When it has not decided after five minutes, or its turn ends without a decision, a default does: repair
+while a round is left, else whatever goes on without passing over a project check that went red with
+the phase, else set the phase aside.
 
-Hooks are never bypassed, and a phase that changed nothing is repaired or set aside. A busy
-conversation is waited for. After five minutes, or when its turn ends without a decision, a default
-decides: repair while a round is left; then accept what the base has too, or carry on when only the
-phase's own acceptance is red; commit with the findings left open; and set the phase aside when a
-check of the project went red with it. A question's default answer is the narrower reading that still
-meets every requirement. The chat says each decision in one line as it is made, with
-why, and `decisions.md` keeps it with what was not chosen. It is no last word: say what you want
-otherwise, and the decision says that and is yours. Write while a decision waits and the model takes it into account.
+*What it never does:* get around a commit hook, accept a check as red at the base without the proof,
+change your spec, or publish. What needs something only you have, a secret or an
+account, it leaves out, and says so.
 
-**How a build ends.** Its last message is all you have to read. It starts with what the build came
-to: `Finished`, `Finished, 2 checks unverified`, `Stopped: P3 set aside`. Then come what is not
-verified, what was decided for you, a line each, and how to change one. What changes behavior comes
-first, then red checks that were passed over and phases set aside, then disputed findings, then the
-rest. One more round of fixes is only counted, and so is what does not fit. The report opens with the
-same list under **Decided for you**, with why, what was not chosen and the commit each decision went
-into, or the ref that has the work of a phase set aside. Decisions of earlier builds are below, and
-one you changed is no longer in it. `/obj status`, the `o` view and the line in the hub say the end in
-the same words.
+*Where you read it:* the chat has a line for each decision of the conversation as it is made. What the
+agent that builds read into the plan by itself is told at the end. The last message of a build
+starts with what it came to (`Finished`, `Finished, 2 checks unverified`, `Stopped: P3 set aside`), and
+then has what is not verified and what was decided for you, what changes behavior first. One more
+round of fixes is only counted. The report opens with the same list under **Decided for you**, with
+why, what was not chosen and the commit it went into. `/obj status` and the `o` view have it too, and
+mark what an earlier build decided.
 
-**A build asks you nothing.** Stopping it, or quitting Pi, ends a decision that waits, and the build
-asks for it anew when you resume. A plan that waits is not asked about while a build runs, but again
-once it is over. A decision is about the change as it was checked and reviewed: when the
-worktree differs from that, nothing is decided or recorded. Put it back, and resume.
+*How you change it:* write in the objective's conversation what you want instead, such as "D7: keep
+the old name". That is recorded at once, and the decision is yours. A phase in progress goes on as it
+began. What is built already changes by a correction phase, which the conversation proposes when you
+next write there once the build is over, or by a new plan when it changes more. You can have the build stop after its phase
+first.
+
+Stopping a build, or quitting Pi, ends a decision that waits, and the build asks for it anew when you
+resume. A plan that waits is asked about again once the build is over. When the worktree differs from
+what was checked and reviewed, nothing is decided: put it back, and resume.
 
 An attempt has at most five review rounds. After the last one the phase is committed, unverified when
 something that blocks is open, or set aside: also when a hook refuses or rewrites that commit. A round whose tree is the one just reviewed runs the
@@ -758,8 +751,7 @@ then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
 final acceptance and all completed phases, including ad hoc and fix phases. The verifier
-reviews the result against the objective, its design points and decisions. You are not asked about a
-failure either:
+reviews the result against the objective, its design points and decisions. When it fails:
 
 - For a red check, and for a requirement, design point or constraint that is not met, the build adds a
   fix phase, runs it and verifies again. It adds two at most, and none for what one of its fix phases was for
@@ -771,7 +763,7 @@ failure either:
   naming or place alone, fails nothing. It is a follow-up in the report, with the reason. In doubt it
   counts as not met. A red check is never one.
 
-The chat says each of these decisions in a line, as with those of a phase. A build that you had stop
+A build that you had stop
 after a phase, and an acceptance that `/pr` started, leave a fix phase pending for `/obj start`. A
 deliverable that a final acceptance left unverified is verified again once a later one passes. Read
 the report in `.orca/pi/objectives/<key>/report.md` before delivery.
@@ -825,7 +817,7 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 
 | The row says | Meaning |
 |---|---|
-| `! needs you: <question>` | it asked something and waits for the answer. A plan or a build that waits shows here in any Pi, also when no session of the objective runs in it |
+| `! needs you: <question>` | it asked something and waits for the answer. A plan that waits shows here in any Pi, also when no session of the objective runs in it |
 | `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |

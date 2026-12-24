@@ -58,7 +58,7 @@ import {
   spikeLock,
   unreadableObjective,
 } from "./objective-store.ts";
-import { decidedCount, decidedForYou, decidedLine } from "./outcome.ts";
+import { decidedCount, decidedForYou, listedLines } from "./outcome.ts";
 import { loadedObjective } from "./selection.ts";
 import {
   attemptJournals,
@@ -75,7 +75,6 @@ import {
   type Standing,
   type StandingFacts,
   standingOf,
-  statusRow,
 } from "./status.ts";
 import { digest, events, lockPresent, type Repository } from "./store.ts";
 
@@ -352,11 +351,7 @@ function standingFacts(
   // Why its session ended comes before what that asked.
   const failed = session && !session.stopped && owner === undefined;
   // A plan cannot be answered while a build runs, and is asked about after it.
-  const asks = running
-    ? build?.asks
-    : planning || failed
-      ? undefined
-      : planAsks(repo, key);
+  const asks = running || planning || failed ? undefined : planAsks(repo, key);
   const need = asks && needOf(asks);
   return {
     session,
@@ -425,16 +420,10 @@ export interface Need {
 }
 
 /** A question in an objective's chat, as what needs the user. */
-const needOf = ({ id, title, message, options }: ChatQuestion): Need => ({
+const needOf = ({ id, title, options }: ChatQuestion): Need => ({
   id,
   says: title,
-  text: [
-    title,
-    ...(message ? [`\n${whole(message)}\n`] : []),
-    ...options.map((one, i) => `${i + 1} ${one}`),
-  ]
-    .join("\n")
-    .trimEnd(),
+  text: [title, ...options.map((one, i) => `${i + 1} ${one}`)].join("\n"),
 });
 
 /**
@@ -650,7 +639,7 @@ function buildView(
       : {
           decided: {
             count,
-            lines: decided.listed.map((d) => decidedLine(d)),
+            lines: listedLines(decided),
           },
         }),
     deliverable: verdict(report, records.verification, executor?.running),
@@ -727,21 +716,16 @@ function besideLines(
   ];
 }
 
-/** What this session knows of an executor it runs, beyond the disk. */
-export interface LiveExecutor {
-  stopping?: boolean;
-  waiting?: boolean;
-}
-
 /**
  * `/obj status`: the objective's digest, with each phase's live mark and a
- * line for the executor (whether it runs, and what this session knows of it).
+ * line for the executor: whether it runs, and is `stopping`, as only the session
+ * that runs it knows.
  */
 export async function liveDigest(
   exec: Exec,
   repo: Repository,
   key: string,
-  live: LiveExecutor = {},
+  stopping = false,
 ): Promise<string> {
   const { records, state } = await readAtTip(
     exec,
@@ -767,8 +751,7 @@ export async function liveDigest(
           : [`waits for the checks of ${waitsFor}`]),
         ...(outage ? [outageLabel(outage)] : []),
         ...(decides ? ["decides how to go on"] : []),
-        ...(live.waiting ? [statusRow("needs-input").word] : []),
-        ...(live.stopping ? ["stopping"] : []),
+        ...(stopping ? ["stopping"] : []),
       ]
     : [];
   return [

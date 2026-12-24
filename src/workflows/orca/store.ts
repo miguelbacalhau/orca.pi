@@ -158,24 +158,6 @@ const payloadSchemas: Record<string, TSchema> = {
     // What the fix phase of a final acceptance is to be for.
     open: Type.Optional(Type.Array(string)),
   }),
-  // What a build asked the user, each time it did, bound to the step and, where
-  // it is about one, to the candidate; and the one answer that was taken, in
-  // their words.
-  // No new generation: an attempt without them asks.
-  "user-question": Type.Object({
-    id: string,
-    step: string,
-    tree: Type.Optional(string),
-    title: string,
-    message: Type.Optional(string),
-    options: Type.Array(string),
-  }),
-  "user-answer": Type.Object({
-    id: string,
-    // Absent in an answer in words, which an earlier generation took.
-    option: Type.Optional(Type.Integer({ minimum: 1 })),
-    words: string,
-  }),
   "step-resume": Type.Object({
     id: string,
     input: string,
@@ -303,8 +285,6 @@ const payloadSchemas: Record<string, TSchema> = {
   // A loop's final acceptance attempt was settled, and how: the next one on
   // the same tip runs afresh.
   "final-concluded": Type.Object({ outcome: string }),
-  /** The decision that recorded the user's ruling on a final attempt: none is asked for any more. */
-  "final-ruling": Type.Object({ decision: string }),
   "review-accepted": Type.Object({
     key: string,
     tree: string,

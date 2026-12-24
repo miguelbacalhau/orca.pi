@@ -94,7 +94,7 @@ session has ended, the next change made here takes it over: read the records aga
   plan, in the objective worktree. It never plans: without a plan call `obj_plan`. It is
   refused in a turn that did not come from the user (see Building). Only one build can
   run. While a plan waits for the user, it starts nothing but an ad-hoc `phase` without
-  `until`. It stops after `until`, on a block or when stopped. The approved plan supplies
+  `until`. It ends after `until`, when nothing is left that can be built, or when stopped. The approved plan supplies
   the implementer's instructions. Each phase gets checks and independent review. The
   fifth review is the limit. Where a phase cannot simply go on, or its agent has a question,
   you decide through `obj_settle`, and nobody waits for the user. A baseline requires proof against the branch's present base each time it
@@ -106,7 +106,7 @@ session has ended, the next change made here takes it over: read the records aga
   step. Never resume on your own initiative. Final acceptance checks the committed tip
   against all phases, decisions and requirements. For a red check or a gap the build adds
   a fix phase and goes on, twice at most; then it finishes unverified, with what is open in
-  the report. Nobody is asked. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
+  the report. Each is recorded as a decision with the reason. A stale or unverified delivery cannot go ready. For ad hoc work, `phase` takes a title, goal and 1–3
   `acceptance` commands (`id`, `command`, `args`, `timeout` in ms), and `design`: the
   ids of the design points it realizes, which bind it, or `[]` when it realizes none. It
   starts without an approval, builds that one phase and stops: the phases planned before
@@ -345,17 +345,23 @@ can be built without it, and say in `reason` what is left for the user. Never wa
 Several come one after the other, each with its own `id`. The default answer is to take the
 narrower reading.
 
-**A failed final acceptance** is put to nobody: the build adds a fix phase or finishes
-unverified, and records which as a decision with the reason. When the user sees it otherwise
-(a gap that is fine as it is, say), have that decision say so with `obj_decide`: the next
-final acceptance judges by it.
+**What a build decided** is under `Decided for you` in the digest, what matters most first, and
+whole in the report: why, what was not taken, and the commit it went into. A decision with `own` is
+Orca's: never tell one as the user's. `Last build` says how the last one ended; say it in those
+words, and what is not verified or was set aside before anything else.
 
-**What a build decided** without the user is under `Decided for you` in the digest, with those that
-matter most first, and whole in the report, which opens with it: why, what was not taken, and the
-commit it went into. Never tell one as the user's own decision. When they want one otherwise, by its
-id or in their words, record what they say with `obj_decide` under that `id`: it is theirs from then
-on, and leaves the list. `Last build` says how the last one ended; say it in those words, and what is
-not verified or was set aside before anything else.
+**When the user wants one otherwise**, by its id or in their words, record it at once with
+`obj_decide` under that `id`: `state: decided`, and what they want as `decision`. That works while a
+build runs too. The decision is theirs from then on, and leaves the list. It changes nothing that is
+built, nor the phase in progress, which keeps what it began with. Phases that start later are built by
+it, unless it was about one phase's check or finding, and the final acceptance judges by it; one that
+runs just then no longer counts, and the build ends. So while a build runs, say that the change comes
+after it, and offer to stop it after the phase it is in (`obj_stop` with `after`). In your first reply
+once no build runs, whatever it is about, propose the correction in a line: one ad-hoc `phase` for `obj_start`, whose goal says what to change
+and whose acceptance proves it. Start it when the user says so. A departure from a design point that
+they accept as it is needs none: the next acceptance judges by the decision. A requirement or a
+constraint is held whatever a decision says: where they give one up, or what they want changes the
+phases still to build, change the spec and plan again (`obj_plan`) instead.
 
 A plan that waits is not asked about while a build runs (`asked` leaves it out), but again once
 it is over.
