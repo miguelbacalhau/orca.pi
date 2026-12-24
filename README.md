@@ -697,10 +697,13 @@ answered, and never what you had. A plan that waits is not asked about while a b
 once it is over. A ruling is about the change as it was checked and reviewed: when the worktree
 differs from that, nothing is asked or recorded. Put it back, and resume.
 
-An attempt has at most five review rounds. When a check fails again after a repair, the
-conversation can request a further repair within that limit or ask you for a ruling. A pending
-choice survives in the attempt journal. If the conversation was interrupted, resume the build
-and ask the conversation to read `obj_context`. Only you can authorize an exception.
+An attempt has at most five review rounds. A round whose tree is the one just reviewed runs the
+checks again, but no second review unless there is something new to weigh. When a check fails again
+after a repair, the conversation can request a further repair within that limit or ask you for a
+ruling. After a repair that changed nothing, with the same checks still red, the ruling is yours and
+offers no further repair. A pending choice survives in the attempt journal. If the conversation was
+interrupted, resume the build and ask the conversation to read `obj_context`. Only you can authorize
+an exception.
 A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.
 A commit hook that rewrites the candidate requires fresh
 review and checks. Hooks stay enabled.

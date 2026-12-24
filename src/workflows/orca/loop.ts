@@ -507,7 +507,8 @@ function continueLabel(stop: StopPoint): string {
     : RULE.continue;
 }
 /**
- * What a ruling at `stop` may choose: continue, decline one of its
+ * What a ruling at `stop` may choose: continue (not past the last round, nor
+ * where a repair changed nothing about the same red checks), decline one of its
  * findings, accept its failing checks (as known red at the objective's
  * base when the repair said they are, or for this phase only), commit the
  * tree as it stands (not before anything is built, not over a refused
@@ -525,7 +526,7 @@ export function rulingChoices(
   if (stop.kind === "decline")
     return [{ label: RULE.agree }, { label: RULE.fix }, { label: RULE.block }];
   return [
-    ...(stop.round >= 4 ? [] : [{ label: continueLabel(stop) }]),
+    ...(stop.round >= 4 || stop.stuck ? [] : [{ label: continueLabel(stop) }]),
     ...(stop.findings.length ? [{ label: RULE.decline }] : []),
     ...(offer.atBase.length
       ? [
@@ -1377,9 +1378,11 @@ function phaseWorkflow(run: PhaseRun) {
                   : [],
               ),
             };
-            // Once it was the user's to rule on it stays theirs.
+            // The conversation may only ask for a repair. Once it was the
+            // user's to rule on it stays theirs.
             if (
               stop.kind === "check" &&
+              !stop.stuck &&
               run.decisions &&
               stop.round < 4 &&
               !askedUser(manifest.directory, step)
@@ -1430,7 +1433,14 @@ function phaseWorkflow(run: PhaseRun) {
               }
             }
             const why = failing.length ? uncompared(base) : undefined;
-            const reason = why ? `${stop.reason}; ${why}` : stop.reason;
+            const reason = [
+              why ? `${stop.reason}; ${why}` : stop.reason,
+              ...(stop.stuck
+                ? [
+                    "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
+                  ]
+                : []),
+            ].join("\n");
             const ruled = (answer: ChatAnswer) => rulingOf(stop, offer, answer);
             const reply = await askUser(
               runtime,
@@ -1733,15 +1743,19 @@ function phaseWorkflow(run: PhaseRun) {
  * says which intent its spec is of.
  * 6: the reviewer's row is `code-review`. A generation 5 attempt froze it as
  * `review`.
+ * 7: a round journals the red checks that gated it, may take over the review
+ * of the round before, and a stop says when a repair changed nothing
+ * (`stuck`). Resumed here, a generation 6 attempt could drop a review it had
+ * paid for, or ask again what the user had ruled on.
  */
-const GENERATION = 6;
+const GENERATION = 7;
 /**
  * The last commit whose build resumes an attempt of each retired
  * generation; an attempt written before generations has none and counts as
  * 0. `2d7f11c` is the last commit that writes and reads generation 1,
  * `19a1c33` the last for generation 2, `29488dc` the last for generation 3,
- * `e218a76` the last for generation 4, and `2dc5b72` the last for
- * generation 5.
+ * `e218a76` the last for generation 4, `2dc5b72` the last for generation 5,
+ * and `36c55cc` the last for generation 6.
  */
 const LAST_BUILD: Readonly<Record<number, string>> = {
   0: "3f08e63",
@@ -1750,6 +1764,7 @@ const LAST_BUILD: Readonly<Record<number, string>> = {
   3: "29488dc",
   4: "e218a76",
   5: "2dc5b72",
+  6: "36c55cc",
 };
 /**
  * What an attempt is held to, frozen in `contract.json` when the attempt is
@@ -2390,11 +2405,13 @@ export function phaseReport(
           checks: Array<{ id: string; ok: boolean }>;
           declines?: Decline[];
           unreviewed?: boolean;
+          reused?: boolean;
         },
     );
-  // A round after the minor pass ran the checks and asked no reviewer: the
-  // last review's findings are what the report lists, fixed there or not.
-  const reviewed = reviews.filter((r) => !r.unreviewed);
+  // The findings the report lists, fixed since or not: a round after the
+  // minor pass has none of its own, and one without a change the controller's.
+  const found =
+    reviews.findLast((r) => !r.unreviewed || r.findings.length)?.findings ?? [];
   const declines = new Map<string, Decline>();
   for (const review of reviews)
     for (const d of review.declines ?? []) declines.set(d.finding, d);
@@ -2450,7 +2467,8 @@ export function phaseReport(
     executor,
     ...(phase.commit ? { commit: phase.commit } : {}),
     decisions: [...new Set([...phase.decisions, ...own])],
-    rounds: reviewed.length,
+    // Those a reviewer was asked for.
+    rounds: reviews.filter((r) => !r.unreviewed && !r.reused).length,
     repairs: history.filter(
       (e) =>
         e.type === "stage-completed" &&
@@ -2465,7 +2483,7 @@ export function phaseReport(
         }
       : {}),
     declines: [...declines.values()],
-    unresolved: (reviewed.at(-1)?.findings ?? []).filter(
+    unresolved: found.filter(
       (f) => f.disposition !== "fixed" && !settled.has(f.id),
     ),
     checks: (last?.checks ?? []).map(mark),

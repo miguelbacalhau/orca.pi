@@ -226,8 +226,13 @@ const payloadSchemas: Record<string, TSchema> = {
     ),
     // Absent in journals written before repairs could decline findings.
     declines: Type.Optional(Type.Array(declineSchema)),
-    // A loop round after the minor pass: checked, and no reviewer asked.
+    // The red checks that gated the round; absent when none did.
+    gating: Type.Optional(Type.Array(string)),
+    // A loop round after the minor pass, or without a change: checked, and no
+    // reviewer asked.
     unreviewed: Type.Optional(Type.Boolean()),
+    // A round over the tree of the one before, whose review it took over.
+    reused: Type.Optional(Type.Boolean()),
   }),
   // The user's ruling at a loop phase's stop point (`ReviewPolicy`).
   ruling: Type.Object({

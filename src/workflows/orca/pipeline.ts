@@ -247,8 +247,15 @@ export const savedReviewSchema = Type.Object({
   checks: checkResultsSchema,
   // What the review was told the last repair declined; absent before declines.
   declines: Type.Optional(Type.Array(declineSchema)),
-  // A round no reviewer was asked for: it follows a loop phase's minor pass.
+  // The red checks that gated the round, by id, before any ruling on it;
+  // absent when none did.
+  gating: Type.Optional(Type.Array(Type.String())),
+  // A round no reviewer was asked for: it follows a loop phase's minor pass,
+  // or the phase held no change.
   unreviewed: Type.Optional(Type.Boolean()),
+  // A round that took over the findings of the one before (`reusable`): no
+  // reviewer was asked, for there was nothing new to weigh.
+  reused: Type.Optional(Type.Boolean()),
 });
 type SavedReview = Static<typeof savedReviewSchema>;
 const summary = (f: Finding) =>
@@ -286,6 +293,11 @@ export interface StopPoint {
   declined?: Decline;
   /** A `stall` stop's: the rule that fired. */
   why?: "reappeared" | "grew" | "cap";
+  /**
+   * The last repair changed nothing, and every check that gates now was
+   * handed to it: one more would only repeat it.
+   */
+  stuck?: true;
 }
 /**
  * Maximum reviews in one phase attempt.
@@ -476,9 +488,9 @@ function failedCheckStop(
   key: string,
   round: number,
   failing: readonly CheckResult[],
-  prior: readonly CheckResult[],
+  handedBefore: readonly string[],
 ): (StopPoint & { error: string }) | undefined {
-  const repeat = (c: CheckResult) => prior.some((p) => p.id === c.id);
+  const repeat = (c: CheckResult) => handedBefore.includes(c.id);
   if (!failing.length || (round < STALL_CAP - 1 && !failing.some(repeat)))
     return;
   const what = failing
@@ -804,6 +816,45 @@ export async function reviewAndCommit<T extends TSchema>(
       };
     return undefined;
   };
+  /**
+   * Whether the review `last`, of the round before, stands for a round that
+   * has its very tree: a reviewer is behind it, it blocks on nothing, and
+   * nothing came since that a review weighs: a decline it was not told of, or
+   * an answer of the user's. Any other ruling over a finding is over one that
+   * blocks. Read off the journal, so that a resumed round decides the same.
+   */
+  const reusable = (last: SavedReview): boolean => {
+    const history = events(directory);
+    const ours = (type: string) => (e: (typeof history)[number]) =>
+      e.type === type && (e.data as { key?: string }).key === key;
+    return (
+      !last.unreviewed &&
+      !reviewBlocks(judge(last, last.round)) &&
+      declines.every((d) =>
+        last.declines?.some(
+          (told) => told.finding === d.finding && told.reason === d.reason,
+        ),
+      ) &&
+      !history
+        .slice(history.findLastIndex(ours("review")))
+        .some(ours("answered"))
+    );
+  };
+  /** The red checks that gated `review`'s round and no ruling on it accepted. */
+  const stillRed = (review: SavedReview): string[] => {
+    const accepted = ruled
+      .filter((r) => r.round === review.round)
+      .flatMap((r) => (r.accepted ?? []).map((a) => a.check));
+    return (review.gating ?? []).filter((id) => !accepted.includes(id));
+  };
+  /**
+   * The red checks the repair after `review`'s round was handed to fix. None
+   * where the round asked for a commit: only the refusal is repaired then.
+   */
+  const handedRed = (review: SavedReview): string[] =>
+    refusals.some((r) => r.site === `round-${review.round}`)
+      ? []
+      : stillRed(review);
   const commands = reviewChecks(item, runtime.manifest.options.checks);
   /**
    * Sends a refused commit back into the rounds: a second refusal is the
@@ -854,9 +905,6 @@ export async function reviewAndCommit<T extends TSchema>(
     message = repair.message;
   };
   const saved = reviews.at(-1);
-  // The round before the saved one, as the deadlock check compares against it.
-  let prior: Pick<SavedReview, "tree" | "bytes" | "checks"> | undefined =
-    saved && reviews.findLast((r) => r.round === saved.round - 1);
   if (saved) {
     previous = saved.previous;
     declines = saved.declines ?? [];
@@ -872,7 +920,7 @@ export async function reviewAndCommit<T extends TSchema>(
       r.round < (saved?.round ?? 0) &&
       !reviewBlocks(judge(r, r.round)) &&
       reviewOpen(judge(r, r.round)).length > 0 &&
-      r.checks.every((c) => c.ok || acceptedAt(r.round + 1).has(c.id)),
+      stillRed(r).length === 0,
   );
   for (let round = saved?.round ?? 0; ; round++) {
     if (round >= STALL_CAP)
@@ -944,6 +992,9 @@ export async function reviewAndCommit<T extends TSchema>(
         },
       ));
     const checks = snapshot.checks;
+    const prior = reviews.findLast((r) => r.round === round - 1);
+    const unchanged =
+      prior?.tree === snapshot.tree && prior.bytes === snapshot.bytes;
     const diff = recorded
       ? ""
       : await runtime.git.run(["diff", "--cached", "--no-color", parent], cwd);
@@ -1000,6 +1051,8 @@ export async function reviewAndCommit<T extends TSchema>(
     }
     // After the minor pass the controller's checks are the only gate.
     const skipped = unreviewed && !empty;
+    const reused =
+      !recorded && !empty && !skipped && unchanged && reusable(prior);
     // The independent review reads adversarial content and needs no
     // credentials: it runs with this run's secret links stripped.
     const review: Review = empty
@@ -1008,37 +1061,39 @@ export async function reviewAndCommit<T extends TSchema>(
         ? { findings: recorded.findings }
         : skipped
           ? { findings: [] }
-          : await runtime.withoutSecrets(cwd, () =>
-              runtime.stage(
-                "code-review",
-                `${key}/review/round-${round}`,
-                cwd,
-                {
-                  spec,
-                  item,
-                  plan,
-                  previous,
-                  declines,
-                  parent,
-                  tree: snapshot.tree,
-                  bytes: snapshot.bytes,
-                  commands: commands.map(agentCheck),
-                  checks,
-                  diff,
-                } satisfies ReviewContext,
-                reviewSchema,
-                {
-                  compose: (context) =>
-                    phaseReviewPrompt(
-                      context,
-                      settled,
-                      [...waived.values()],
-                      answersNow(),
-                      [...raised.keys()],
-                    ),
-                },
-              ),
-            );
+          : reused
+            ? { findings: prior.findings }
+            : await runtime.withoutSecrets(cwd, () =>
+                runtime.stage(
+                  "code-review",
+                  `${key}/review/round-${round}`,
+                  cwd,
+                  {
+                    spec,
+                    item,
+                    plan,
+                    previous,
+                    declines,
+                    parent,
+                    tree: snapshot.tree,
+                    bytes: snapshot.bytes,
+                    commands: commands.map(agentCheck),
+                    checks,
+                    diff,
+                  } satisfies ReviewContext,
+                  reviewSchema,
+                  {
+                    compose: (context) =>
+                      phaseReviewPrompt(
+                        context,
+                        settled,
+                        [...waived.values()],
+                        answersNow(),
+                        [...raised.keys()],
+                      ),
+                  },
+                ),
+              );
     if (candidate) await runtime.assertCandidate(cwd, candidate, "Review");
     if (!recorded) {
       if (
@@ -1056,12 +1111,19 @@ export async function reviewAndCommit<T extends TSchema>(
         findings: review.findings,
         checks,
         declines,
-        ...(skipped ? { unreviewed: true } : {}),
+        ...(failing.length ? { gating: failing.map((c) => c.id) } : {}),
+        ...(skipped || empty ? { unreviewed: true } : {}),
+        ...(reused ? { reused: true } : {}),
       };
       event(directory, "review", record);
       reviews.push(record);
     }
     note(review.findings, round);
+    const handedBefore = prior ? handedRed(prior) : [];
+    const stuck =
+      unchanged &&
+      failing.length > 0 &&
+      failing.every((c) => handedBefore.includes(c.id));
     let stop: (StopPoint & { error: string }) | undefined;
     const judged = empty ? review : judge(review, round);
     const escalated = reviewEscalations(judged);
@@ -1077,10 +1139,6 @@ export async function reviewAndCommit<T extends TSchema>(
     else {
       const failed = failing.map((c) => `check ${c.id} failed`);
       const stalled = stalledAt(round, judged);
-      // What failed before the last repair, and is not accepted since.
-      const redBefore = (prior?.checks ?? []).filter(
-        (c) => !c.ok && !waived.has(c.id),
-      );
       if (stalled) {
         const open = judged.findings.filter(blockingFinding);
         stop = {
@@ -1092,13 +1150,18 @@ export async function reviewAndCommit<T extends TSchema>(
           findings: open,
           error: `Review of ${key} stalled (${stalled.why}): ${stalled.reason}`,
         };
-      } else stop = failedCheckStop(key, round, failing, redBefore);
+      } else stop = failedCheckStop(key, round, failing, handedBefore);
     }
     const gate = () => {
       const blocked = reviewBlocks(judged) || failing.length > 0;
       return {
         blocked,
-        polish: !blocked && !polished && reviewOpen(judged).length > 0,
+        // Not without a round left to check what it changed.
+        polish:
+          !blocked &&
+          !polished &&
+          round + 1 < STALL_CAP &&
+          reviewOpen(judged).length > 0,
       };
     };
     let { blocked, polish } = gate();
@@ -1116,7 +1179,7 @@ export async function reviewAndCommit<T extends TSchema>(
         id: `round-${round}`,
         round,
         kind: "empty",
-        reason: `${why}. Nothing can be committed or marked done: continue for one more repair round, or block and decide what becomes of the phase.`,
+        reason: `${why}. Nothing can be committed or marked done.`,
         findings: [],
         error: `No reviewable change on ${key}: ${why}`,
       };
@@ -1125,7 +1188,9 @@ export async function reviewAndCommit<T extends TSchema>(
     // repair is fixed locally, and findings the user declined are not its.
     let repairable = judged;
     let skipRepair = false;
-    const ruling = stop ? await rule(stop, failing) : undefined;
+    const ruling = stop
+      ? await rule({ ...stop, ...(stuck ? { stuck } : {}) }, failing)
+      : undefined;
     // Accepted checks stop gating at once: the round commits its reviewed
     // tree when nothing else blocks it.
     if (ruling?.kind === "accept") {
@@ -1147,7 +1212,6 @@ export async function reviewAndCommit<T extends TSchema>(
       }));
       if (typeof outcome === "string") return outcome;
       previous = review;
-      prior = snapshot;
       await refused(outcome, round);
       declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
@@ -1182,7 +1246,6 @@ export async function reviewAndCommit<T extends TSchema>(
     unreviewed = polish || skipped;
     const last = unreviewed;
     previous = review;
-    prior = snapshot;
     if (skipRepair) {
       declines = mergeDeclines(declines, userDeclines(beforeReview(round + 1)));
       continue;
