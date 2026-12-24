@@ -56,7 +56,7 @@ import {
 } from "../../../src/workflows/orca/selection.ts";
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import { standingText } from "../../../src/workflows/orca/status.ts";
-import { git } from "../../core/worktree/fixture.ts";
+import { commitFile, git } from "../../core/worktree/fixture.ts";
 import {
   approvalUI,
   contextOf,
@@ -2332,6 +2332,45 @@ describe("Orca objectives", () => {
       const before = h.posted().length;
       await h.event("session_tree");
       expect(h.posted()).toHaveLength(before);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("says that a build did not start, and why, when its phase cannot go on from the branch as it is", async () => {
+    const h = await waiting();
+    try {
+      await h.reply("2", /^Plan 1 installed/);
+      const checks = path.join(h.repo.root, ".orca", "checks.json");
+      fs.mkdirSync(path.dirname(checks), { recursive: true });
+      fs.writeFileSync(
+        checks,
+        JSON.stringify({
+          provenance: { derivedAt: "now", sources: {} },
+          checks: [{ id: "lint", run: "true", timeout: 60, gate: "phase" }],
+        }),
+      );
+      h.reaches({ role: "user" });
+      // Its implementer fails, which leaves P1 active.
+      await h.call("obj_start", { objective: h.key });
+      await vi.waitFor(() => expect(h.types()).toContain("executor-stopped"), {
+        timeout: 20000,
+      });
+      expect(loadPlan(h.repo, h.key)?.phases[0].state).toBe("active");
+      commitFile(h.ctx.cwd, "t.txt", "t\n");
+      const before = h.types();
+      const why = "P1 cannot go on from another commit";
+      h.reaches({ role: "user" });
+      await expect(h.call("obj_start", { objective: h.key })).rejects.toThrow(
+        why,
+      );
+      await h.obj("start");
+      expect(h.ctx.ui.notify).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          new RegExp(`^Orca could not start the build: .*${why}`),
+        ),
+        "error",
+      );
+      expect(h.types()).toEqual(before);
     } finally {
       await h.stop();
     }

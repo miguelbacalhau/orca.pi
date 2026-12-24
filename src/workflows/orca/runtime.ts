@@ -235,6 +235,17 @@ interface Attempt {
   input: string;
   attempt: number;
 }
+/** Why the partial work an interrupted writer left as `identity` is not to be gone on from, or undefined. */
+export async function partialChanged(
+  git: ReturnType<typeof integrationGit>,
+  cwd: string,
+  identity: string,
+): Promise<string | undefined> {
+  return identity === (await git.workDigest(cwd))
+    ? undefined
+    : "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj start.";
+}
+
 export class Runtime {
   /** Only a restart of the already exhausted step may spend a user resume. */
   private resumed = false;
@@ -427,14 +438,11 @@ export class Runtime {
     const previous = told.findLast((e) => e.type === "partial-work")?.data as
       | { identity: string }
       | undefined;
-    if (
+    const changed =
       previous &&
       told.at(-1)?.type === "partial-work" &&
-      previous.identity !== (await this.git.workDigest(cwd))
-    )
-      throw new ManualRecovery(
-        "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj start.",
-      );
+      (await partialChanged(this.git, cwd, previous.identity));
+    if (changed) throw new ManualRecovery(changed);
     return previous !== undefined;
   }
 

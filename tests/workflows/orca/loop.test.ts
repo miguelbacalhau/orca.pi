@@ -90,7 +90,7 @@ import {
   type StageRunner,
   stageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
-import { events } from "../../../src/workflows/orca/store.ts";
+import { event, events } from "../../../src/workflows/orca/store.ts";
 import {
   spawnScripted,
   stuckSystem,
@@ -398,6 +398,36 @@ const run = async (s: Setup, options = {}) => {
   const loop = await s.executor.start(s.ctx, s.repo, s.key, options);
   return { loop, outcome: await loop.done };
 };
+
+/** Every file of the objective's records, locks included, as it reads. */
+const recorded = (s: Setup) => {
+  const root = objectiveDir(s.repo, s.key);
+  return Object.fromEntries(
+    fs
+      .readdirSync(root, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .map((file) => [
+        path.relative(root, file),
+        fs.readFileSync(file, "utf8"),
+      ]),
+  );
+};
+/** Why a start is refused, which records nothing and holds nothing after it. */
+const refusal = async (s: Setup, options = {}, executor = s.executor) => {
+  const before = recorded(s);
+  const error = await executor.start(s.ctx, s.repo, s.key, options).then(
+    () => undefined,
+    (error: Error) => error,
+  );
+  expect(recorded(s)).toEqual(before);
+  expect(executor.active.size + executor.starting.size).toBe(0);
+  expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
+  return error?.message;
+};
+
+const MEANWHILE =
+  "The objective, its plan, the checks or the branch changed while the build was getting ready, so nothing was started: /obj start again";
 
 /** What `loopRefusal` says. */
 const loopRefusal = (...args: Parameters<typeof refusalOf>) =>
@@ -1336,12 +1366,29 @@ describe("LoopExecutor", () => {
           },
         });
         const s = await setup(agent);
-        const loop = await executor(s, agent, async () => {}).start(
-          ...([s.ctx, s.repo, s.key] as const),
-        );
-        expect((await loop.done).reason).toContain("WebSocket");
-        expect(journal(s, "outage")).toHaveLength(150);
-        expect(asked).toBe(152);
+        let loop: ActiveLoop | undefined;
+        const build = async (pause: Pause) => {
+          loop = await executor(s, agent, pause).start(s.ctx, s.repo, s.key);
+          return (await loop.done).reason;
+        };
+        await build(async (_ms, signal) => {
+          loop?.stop("now");
+          signal.throwIfAborted();
+        });
+        const [first] = journal(s, "outage");
+        expect(first.data).toMatchObject({ waits: 1 });
+        // The night, but for its last waits.
+        event(latestAttempt(s.repo, s.key, "P1") ?? "", "outage", {
+          ...(first.data as object),
+          waits: 147,
+        });
+        asked = 0;
+        expect(await build(async () => {})).toContain("WebSocket");
+        expect(
+          journal(s, "outage").map((e) => (e.data as { waits: number }).waits),
+        ).toEqual([1, 147, 148, 149, 150]);
+        // The second attempt has no wait left.
+        expect(asked).toBe(5);
       } finally {
         clock.mockRestore();
       }
@@ -1444,13 +1491,18 @@ describe("LoopExecutor", () => {
       const { agent } = scripted();
       const s = await setup(agent, { [gate]: "echo mine > generated.txt" });
       for (let i = 0; i < 2; i++) {
-        expect((await run(s, { resume: true })).outcome.reason).toContain(
-          "generated.txt",
-        );
+        // What the final checks left is in the way of the next start already.
+        const reason =
+          gate === "e2e" && i > 0
+            ? await refusal(s, { resume: true })
+            : (await run(s, { resume: true })).outcome.reason;
+        expect(reason).toContain("generated.txt");
         expect(git(s.worktree, "ls-files", "generated.txt")).toBe("");
         expect(
           fs.readFileSync(path.join(s.worktree, "generated.txt"), "utf8"),
         ).toBe("mine\n");
+        expect(loadRecords(s.repo, s.key).verification.last).toBeUndefined();
+        expect(s.state("P1")?.state).toBe(gate === "e2e" ? "done" : "active");
       }
     },
   );
@@ -1811,8 +1863,7 @@ describe("LoopExecutor", () => {
     await loop.done;
     const file = path.join(s.worktree, "personal.txt");
     fs.writeFileSync(file, "mine");
-    const { outcome } = await run(s, { until: "P1" });
-    expect(outcome.reason).toContain("Edits changed");
+    expect(await refusal(s, { until: "P1" })).toContain("Edits changed");
     expect(git(s.worktree, "diff", "--cached", "--name-only")).toBe("");
     expect(fs.readFileSync(file, "utf8")).toBe("mine");
     expect(s.state("P1")?.state).toBe("active");
@@ -4195,8 +4246,8 @@ describe("LoopExecutor", () => {
       }),
     ).rejects.toThrow(/does not validate[\s\S]*unknown design point G9/);
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
-    // Validated again when it is inserted: the point was removed from the
-    // spec while the loop checked its models.
+    // Nor is it added once the point was removed from the spec while the loop
+    // checked its models.
     const racing = new LoopExecutor(s.pi, {
       ask: s.ask,
       agent: scriptRunner(agent),
@@ -4208,7 +4259,7 @@ describe("LoopExecutor", () => {
       racing.start(s.ctx, s.repo, s.key, {
         adHoc: { ...fields, design: ["G7"] },
       }),
-    ).rejects.toThrow(/does not validate[\s\S]*unknown design point G7/);
+    ).rejects.toThrow(MEANWHILE);
     expect(s.plan()?.phases.map((p) => p.id)).toEqual(["P1", "P2"]);
     const { loop, outcome } = await run(s, { adHoc: fields, until: "P3" });
     expect(loop.adHoc).toMatchObject({ id: "P3", source: "loop" });
@@ -4300,9 +4351,7 @@ describe("LoopExecutor", () => {
     expect(stateOf(loadRecords(s.repo, s.key))).toBe("verify");
     // It verifies only the committed tip: a dirty tree is refused, unrun.
     fs.writeFileSync(path.join(s.worktree, "stray.txt"), "stray\n");
-    const dirty = await run(s);
-    expect(dirty.loop.phases).toEqual([]);
-    expect(dirty.outcome.reason).toMatch(
+    expect(await refusal(s)).toMatch(
       /^The objective worktree has uncommitted changes \(stray\.txt\): final acceptance checks only the committed tip and did not run/,
     );
     expect(calls("verify")).toHaveLength(1);
@@ -4777,9 +4826,11 @@ describe("LoopExecutor", () => {
         if (checked === 1) addAdHocPhase(s.repo, s.key, fields("Theirs", "T1"));
       },
     });
-    const loop = await executor.start(s.ctx, s.repo, s.key, {
-      adHoc: fields("Add notes", "N1"),
-    });
+    const adHoc = fields("Add notes", "N1");
+    await expect(
+      executor.start(s.ctx, s.repo, s.key, { adHoc }),
+    ).rejects.toThrow(MEANWHILE);
+    const loop = await executor.start(s.ctx, s.repo, s.key, { adHoc });
     // P1 and P2 stay planned, so no final acceptance follows: its rows are
     // not asked for.
     expect(rows[0]).toEqual(["code-review", "implement"]);
@@ -5625,9 +5676,177 @@ describe("LoopExecutor", () => {
     git(s.worktree, "stash", "-u");
     git(s.worktree, "merge", "--no-ff", "--no-edit", "main");
     expect(git(s.worktree, "rev-parse", "HEAD^")).toBe(began);
-    expect((await run(s)).outcome.reason).toContain(
-      `git reset --hard ${began}`,
+    expect(await refusal(s)).toContain(`git reset --hard ${began}`);
+  });
+
+  it("starts nothing once what it rests on changed while the models were checked", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const starts = () =>
+      journalEvents(s.repo, s.key).filter((e) => e.type === "executor-started")
+        .length;
+    const refused = async (change: () => void) => {
+      const before = starts();
+      const racing = new LoopExecutor(s.pi, {
+        ask: s.ask,
+        agent: scriptRunner(agent),
+        preflight: async () => change(),
+      });
+      await expect(racing.start(s.ctx, s.repo, s.key)).rejects.toThrow(
+        MEANWHILE,
+      );
+      expect(starts()).toBe(before);
+      expect(fs.existsSync(executorLock(s.repo, s.key))).toBe(false);
+    };
+    const { design } = loadRecords(s.repo, s.key).objective;
+    await refused(() =>
+      updateObjective(s.repo, s.key, {
+        design: design.map((g) => ({ ...g, text: `${g.text}, signed` })),
+      }),
     );
+    updateObjective(s.repo, s.key, { design });
+    const file = checksFile(s.repo.root);
+    const checks = fs.readFileSync(file, "utf8");
+    await refused(() =>
+      fs.writeFileSync(file, checks.replace('"timeout":60', '"timeout":61')),
+    );
+    fs.writeFileSync(file, checks);
+    expect(calls("implement")).toHaveLength(0);
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    // Final acceptance is due only while the branch is on another commit.
+    git(s.worktree, "commit", "--allow-empty", "-m", "chore: more");
+    await refused(() => git(s.worktree, "reset", "--hard", "HEAD^"));
+    expect(calls("verify")).toHaveLength(1);
+  });
+
+  it("holds no lock when the start cannot be recorded", async () => {
+    const s = await setup(scripted().agent);
+    const spy = vi
+      .spyOn(objectiveStore, "journal")
+      .mockImplementationOnce(() => {
+        throw new Error("disk full");
+      });
+    try {
+      expect(await refusal(s)).toBe("disk full");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
+  });
+
+  it("takes no refused commit for the phase's own when the user makes it", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage !== "repair" || !loop) return;
+        loop.stop("now");
+        loop = undefined;
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    const hook = path.join(s.bare.commonDir, "hooks", "pre-commit");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    fs.rmSync(hook);
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    git(s.worktree, "commit", "-m", "feat: mine");
+    expect(await refusal(s)).toContain(`git reset --hard ${began}`);
+  });
+
+  it("goes on from the phase's own commit alone once that is journaled, or from all of it staged, until that is refused", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent, calls } = scripted({
+      hook: (request) => {
+        if (request.stage !== "repair" || !loop) return;
+        fs.writeFileSync(path.join(s.worktree, "a.txt"), "half\n");
+        loop.stop("now");
+        loop = undefined;
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    // Pi dies between the commit and the phase's end in the plan.
+    const update = objectiveStore.updatePhase;
+    const spy = vi
+      .spyOn(objectiveStore, "updatePhase")
+      .mockImplementation((repo, key, id, change) => {
+        if (change.state === "done") throw new Error("crashed");
+        return update(repo, key, id, change);
+      });
+    try {
+      expect((await run(s)).outcome.reason).toBe("crashed");
+    } finally {
+      spy.mockRestore();
+    }
+    const commit = git(s.worktree, "rev-parse", "HEAD");
+    git(s.worktree, "reset", "--hard", "HEAD^");
+    expect(await refusal(s)).toContain(`git reset --hard ${commit}`);
+    git(s.worktree, "reset", "--hard", commit);
+    git(s.worktree, "reset", "--soft", "HEAD^");
+    // Made again, it is refused, and its repair is cut off.
+    const hook = path.join(s.bare.commonDir, "hooks", "pre-commit");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    fs.rmSync(hook);
+    expect(
+      events(latestAttempt(s.repo, s.key, "P1") as string).some(
+        (e) => e.type === "commit-refused",
+      ),
+    ).toBe(true);
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it("says that the worktree is on another branch, and never to reset that one, whenever it was put there", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent } = scripted({
+      hook: (request) => {
+        if (request.stage !== "code-review" || !loop) return;
+        loop.stop("now");
+        loop = undefined;
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    const branch = git(s.worktree, "symbolic-ref", "--short", "HEAD");
+    const why = `The objective worktree ${s.worktree} is not on ${branch}: finish a rebase that is under way there, or check it out`;
+    let at = 1;
+    let checked = 0;
+    const racing = new LoopExecutor(s.pi, {
+      ask: s.ask,
+      agent: scriptRunner(agent),
+      preflight: async () => {
+        if (++checked === at) git(s.worktree, "checkout", "-q", "-B", "other");
+      },
+    });
+    const back = () => git(s.worktree, "checkout", "-q", branch);
+    // At the same commit.
+    expect(await refusal(s, {}, racing)).toBe(why);
+    back();
+    // As the loop checks the models of the phase it starts.
+    [at, checked] = [2, 0];
+    const late = await racing.start(s.ctx, s.repo, s.key);
+    expect((await late.done).reason).toBe(why);
+    expect(s.state("P1")?.state).toBe("pending");
+    back();
+    // Under a phase in progress, at another commit.
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    await loop.done;
+    expect(s.state("P1")?.state).toBe("active");
+    const elsewhere = new LoopExecutor(s.pi, {
+      ask: s.ask,
+      agent: scriptRunner(agent),
+      preflight: async () => {
+        git(s.worktree, "checkout", "-q", "-B", "other");
+        git(s.worktree, "commit", "--allow-empty", "-m", "theirs");
+      },
+    });
+    expect(await refusal(s, {}, elsewhere)).toBe(why);
   });
 
   it("credits a phase that changes nothing though the finished one has another commit now", async () => {
@@ -5665,18 +5884,90 @@ describe("LoopExecutor", () => {
     const began = git(s.worktree, "rev-parse", "HEAD");
     trunk(s, "t.txt");
     onto.rebase(s);
-    const { outcome } = await run(s);
-    expect(outcome).toMatchObject({ done: [], level: "warning" });
-    expect(outcome.reason).toContain("P1 cannot go on from another commit");
+    const refused = await refusal(s, { resume: true });
+    expect(refused).toContain("P1 cannot go on from another commit");
     expect(fs.readFileSync(path.join(s.worktree, "a.txt"), "utf8")).toBe(
       "P1\n",
     );
-    const said = /\((git stash -u, .*?)\)/.exec(outcome.reason)?.[1] ?? "";
+    const said = /\((git stash -u, .*?)\)/.exec(refused ?? "")?.[1] ?? "";
     expect(said).toContain(began);
-    for (const line of said.split(", "))
-      git(s.worktree, ...line.split(" ").slice(1));
+    const back = () => {
+      for (const line of said.split(", "))
+        git(s.worktree, ...line.split(" ").slice(1));
+    };
+    back();
+    // Moved once the start was answered, it ends the build with the same words.
+    const starts = () =>
+      journalEvents(s.repo, s.key).filter((e) => e.type === "executor-started")
+        .length;
+    const before = starts();
+    let moved = false;
+    const racing = new LoopExecutor(
+      {
+        ...s.pi,
+        exec: (...args) => {
+          if (!moved && starts() > before) {
+            moved = true;
+            onto.rebase(s);
+          }
+          return s.pi.exec(...args);
+        },
+      },
+      { ask: s.ask, agent: scriptRunner(agent), preflight: async () => {} },
+    );
+    const late = await racing.start(s.ctx, s.repo, s.key);
+    expect(await late.done).toEqual({
+      done: [],
+      level: "warning",
+      reason: refused,
+    });
+    back();
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
     expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it("starts nothing in a worktree that got changes while the models were checked, and stops at those of a later moment", async () => {
+    const { agent, calls } = scripted();
+    const s = await setup(agent);
+    const stray = path.join(s.worktree, "stray.txt");
+    const write = () => fs.writeFileSync(stray, "stray\n");
+    const deps = { ask: s.ask, agent: scriptRunner(agent) };
+    const racing = new LoopExecutor(s.pi, {
+      ...deps,
+      preflight: async () => write(),
+    });
+    const refused = (what: string) =>
+      `The objective worktree has uncommitted changes; commit or discard them before ${what} starts`;
+    expect(await refusal(s, {}, racing)).toBe(refused("P1"));
+    fs.rmSync(stray);
+    const adHoc = {
+      title: "Add notes",
+      goal: "notes.txt exists",
+      design: [],
+      acceptance: [{ id: "N1", command: "true", args: [], timeout: 10000 }],
+    };
+    expect(await refusal(s, { adHoc }, racing)).toBe(
+      refused("the ad-hoc phase"),
+    );
+    fs.rmSync(stray);
+    // As the chat hears that a phase is done.
+    const append = s.pi.appendEntry.getMockImplementation();
+    s.pi.appendEntry.mockImplementation((...args) => {
+      if (s.state("P1")?.state === "done") write();
+      return append?.(...args);
+    });
+    const first = await run(s);
+    expect(first.outcome).toEqual({
+      done: ["P1"],
+      level: "warning",
+      reason: refused("P2"),
+    });
+    fs.rmSync(stray);
+    const second = await run(s);
+    expect(second.outcome).toMatchObject({ done: ["P2"], level: "warning" });
+    expect(second.outcome.reason).toMatch(/\(stray\.txt\): final acceptance/);
+    expect(calls("verify")).toHaveLength(0);
+    expect(await refusal(s)).toBe(second.outcome.reason);
   });
 
   it("asks for a new plan when the branch moved under a blocked phase, whose edits stay", async () => {
@@ -6382,47 +6673,59 @@ describe("the rows an attempt freezes", () => {
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
   });
 
-  it("proves a blocked phase's contract again on the records as they are when it is reopened", async () => {
-    const { agent, calls } = scripted({
-      review: (_key, n) => (n < 2 ? [high()] : []),
-    });
-    const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
-    await run(s, { until: "P1" });
-    const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
-    if (!open) throw new Error("missing block");
-    saveDecision(s.repo, s.key, {
-      ...open,
-      state: "decided",
-      decision: "Keep the uppercase token",
-    });
-    const implemented = calls("implement", "P1").length;
-    // A requirement is reworded while the retry's rows are checked.
-    const racing = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      preflight: async () => {
-        updateObjective(s.repo, s.key, {
-          requirements: loadRecords(s.repo, s.key).objective.requirements.map(
-            (r) => ({ ...r, text: `${r.text}, signed` }),
-          ),
+  it.each([
+    ["once the models were checked", 1],
+    ["when it is reopened", 2],
+  ])(
+    "proves a blocked phase's contract again on the records as they are %s",
+    async (_when, at) => {
+      const { agent, calls } = scripted({
+        review: (_key, n) => (n < 2 ? [high()] : []),
+      });
+      const s = await setup(agent);
+      s.user.choose = answer((_title, labels) =>
+        labels.find((l) => l.startsWith("Block")),
+      );
+      await run(s, { until: "P1" });
+      const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+      if (!open) throw new Error("missing block");
+      saveDecision(s.repo, s.key, {
+        ...open,
+        state: "decided",
+        decision: "Keep the uppercase token",
+      });
+      const implemented = calls("implement", "P1").length;
+      // A requirement is reworded while the retry's rows are checked, by the
+      // start or, once that answered, for the attempt.
+      let checked = 0;
+      const racing = new LoopExecutor(s.pi, {
+        ask: s.ask,
+        agent: scriptRunner(agent),
+        preflight: async () => {
+          if (++checked !== at) return;
+          updateObjective(s.repo, s.key, {
+            requirements: loadRecords(s.repo, s.key).objective.requirements.map(
+              (r) => ({ ...r, text: `${r.text}, signed` }),
+            ),
+          });
+        },
+      });
+      const start = racing.start(s.ctx, s.repo, s.key, { until: "P1" });
+      const why = "The blocked phase's contract changed";
+      if (at === 1) await expect(start).rejects.toThrow(MEANWHILE);
+      else
+        expect(await (await start).done).toMatchObject({
+          done: [],
+          reason: expect.stringContaining(why),
+          level: "warning",
         });
-      },
-    });
-    const loop = await racing.start(s.ctx, s.repo, s.key, { until: "P1" });
-    expect(await loop.done).toMatchObject({
-      done: [],
-      reason: expect.stringContaining("The blocked phase's contract changed"),
-      level: "warning",
-    });
-    // Never reopened: it is proven, reopened and activated in one step.
-    expect(s.state("P1")).toMatchObject({ state: "blocked" });
-    expect(s.state("P1")?.retryDecision).toBeUndefined();
-    expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
-    expect(calls("implement", "P1")).toHaveLength(implemented);
-  });
+      // Never reopened: it is proven, reopened and activated in one step.
+      expect(s.state("P1")).toMatchObject({ state: "blocked" });
+      expect(s.state("P1")?.retryDecision).toBeUndefined();
+      expect(latestAttempt(s.repo, s.key, "P1")).toMatch(/loop\/P1\/1$/);
+      expect(calls("implement", "P1")).toHaveLength(implemented);
+    },
+  );
 
   it("builds nothing on an approval whose objective changed before its first phase froze", async () => {
     const { agent, calls } = scripted();
@@ -7585,7 +7888,7 @@ describe("a phase's implementer session", () => {
       expect(f.calls("code-review")).toHaveLength(1);
     } else {
       fs.writeFileSync(path.join(f.s.worktree, "a.txt"), "mine\n");
-      expect((await build()).reason).toContain("Edits changed");
+      await expect(build()).rejects.toThrow("Edits changed");
       expect(f.sent).toHaveLength(1);
     }
   });

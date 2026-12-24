@@ -25,6 +25,7 @@ import {
   type WorkflowHandle,
   type WorkflowResult,
 } from "../../core/workflow/api.ts";
+import { integrationGit } from "../../core/worktree/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
 import { checksAwaited } from "./check-slot.ts";
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
@@ -132,6 +133,7 @@ import {
 import {
   type Candidate,
   type OrcaHost,
+  partialChanged,
   Runtime,
   validateModels,
 } from "./runtime.ts";
@@ -1250,32 +1252,100 @@ async function dirty(exec: Exec, cwd: string): Promise<boolean> {
 }
 
 /**
- * The commit the phase attempt `saved` left the branch at, when its `head` is
- * another now; undefined when it can go on. It leaves it at the phase's own
- * commit once that was made: when that is not journaled yet, one of the
- * reviewed tree right on the commit it began at.
+ * The commit the phase attempt `saved` left the branch at, when it cannot go
+ * on from where it is now; undefined when it can, by what `reviewAndCommit`
+ * recovers. It leaves the branch at the phase's own commit once that was made:
+ * when that is not journaled yet, one of the reviewed tree right on the commit
+ * it began at, unless that tree was refused. A commit that was taken back is
+ * made again only while all of it is staged.
  */
 async function movedFrom(
   exec: Exec,
   cwd: string,
   { directory, baseCommit }: Manifest,
-  head: string,
 ): Promise<string | undefined> {
+  const git = (...args: string[]) => exec.exec("git", args, { cwd });
+  const head = (await git("rev-parse", "HEAD")).stdout.trim();
+  const last = events(directory).findLast(({ type }) =>
+    ["review-accepted", "commit-refused", "committed"].includes(type),
+  );
+  if (last?.type === "committed") {
+    const { commit, tree } = last.data as { commit: string; tree: string };
+    const staged = async () =>
+      (await git("diff", "--cached", "--quiet", tree)).code === 0 &&
+      (await git("diff", "--quiet")).code === 0;
+    return head === commit || (head === baseCommit && (await staged()))
+      ? undefined
+      : commit;
+  }
   if (head === baseCommit) return undefined;
-  const history = events(directory);
-  const committed = history.findLast((e) => e.type === "committed")?.data as
-    | { commit: string }
-    | undefined;
-  if (committed)
-    return committed.commit === head ? undefined : committed.commit;
-  const reviewed = history.findLast((e) => e.type === "review-accepted")
-    ?.data as { tree: string } | undefined;
-  const made = await exec.exec("git", ["show", "-s", "--format=%T %P", head], {
-    cwd,
-  });
-  return reviewed && made.stdout.trim() === `${reviewed.tree} ${baseCommit}`
+  const made = await git("show", "-s", "--format=%T %P", head);
+  return last?.type === "review-accepted" &&
+    made.stdout.trim() ===
+      `${(last.data as { tree: string }).tree} ${baseCommit}`
     ? undefined
     : baseCommit;
+}
+
+/** Why nothing is built in the objective's worktree: it is not on its branch. */
+async function branchStop(
+  exec: Exec,
+  { branch, worktree: cwd }: ObjectiveRecords["objective"],
+): Promise<string | undefined> {
+  const ref = await exec.exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd });
+  return ref.code === 0 && ref.stdout.trim() === `refs/heads/${branch}`
+    ? undefined
+    : `The objective worktree ${cwd} is not on ${branch}: finish a rebase that is under way there, or check it out`;
+}
+
+/**
+ * Why the build cannot go on in the objective's worktree as it is, or
+ * undefined: with the phase `next`, whose attempt to resume is `saved`, or
+ * with final acceptance when no phase is left. A start is refused with it, and
+ * the loop stops on it when the worktree changed since.
+ */
+async function worktreeStop(
+  exec: Exec,
+  objective: ObjectiveRecords["objective"],
+  next?: Phase | "ad-hoc",
+  saved?: Manifest,
+): Promise<string | undefined> {
+  const { branch, worktree: cwd } = objective;
+  // First: what follows is of this branch, and so is what it says to do.
+  const elsewhere = await branchStop(exec, objective);
+  if (elsewhere) return elsewhere;
+  if (!next) {
+    const changed = await changes(exec, cwd);
+    return changed.length
+      ? `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj start runs it`
+      : undefined;
+  }
+  // One the loop had begun may have left work of its own.
+  if (
+    next === "ad-hoc" ||
+    (next.state === "pending" && next.executor?.kind !== "loop")
+  )
+    return (await dirty(exec, cwd))
+      ? `The objective worktree has uncommitted changes; commit or discard them before ${next === "ad-hoc" ? "the ad-hoc phase" : next.id} starts`
+      : undefined;
+  if (!saved) return undefined;
+  const left = await movedFrom(exec, cwd, saved);
+  if (left) {
+    const kept = await dirty(exec, cwd);
+    return `${branch} is no longer on ${left.slice(0, 7)}, where ${next.id} left it: it was rebased, merged, reset or committed to since, and ${next.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj start; what was committed since stays in git reflog. Rebase or merge once ${next.id} is done`;
+  }
+  // The turn that comes next is that of the writer that was cut off, unless
+  // its tree was taken to review since.
+  const last = events(saved.directory).findLast(({ type }) =>
+    ["partial-work", "stage", "stage-completed", "revalidated"].includes(type),
+  );
+  return last?.type === "partial-work"
+    ? partialChanged(
+        integrationGit(exec, cwd),
+        cwd,
+        (last.data as { identity: string }).identity,
+      )
+    : undefined;
 }
 
 interface PhaseRun extends User {
@@ -2519,6 +2589,8 @@ export const PLAN_CHANGED =
 /** A build that was asked for: `abort` stops it while it does not run yet. */
 export type BuildRequest = AbortController;
 const NOT_BEGUN = "The build was stopped before it began";
+const START_CHANGED =
+  "The objective, its plan, the checks or the branch changed while the build was getting ready, so nothing was started: /obj start again";
 export const ALREADY_RUNNING =
   "A build is already running for this objective here";
 const ALREADY_STARTING =
@@ -2604,8 +2676,9 @@ export class LoopExecutor {
   /**
    * Starts the loop on objective `key`, refusing when it cannot run: see
    * `loopRefusal`, plus a missing or invalid `.orca/checks.json`, an
-   * unusable objective worktree, another executor, or an ad-hoc phase that
-   * does not validate. Resolves once it runs; `done` settles when it stops.
+   * unusable objective worktree, one the build cannot go on in as it is
+   * (`worktreeStop`), another executor, or an ad-hoc phase that does not
+   * validate. Resolves once it runs; `done` settles when it stops.
    * Until then it is in `starting`, and ends without a trace when stopped.
    */
   async start(
@@ -2793,20 +2866,11 @@ export class LoopExecutor {
       throw new Error(
         `The objective worktree ${cwd} is missing; /obj open re-adds it`,
       );
-    const branch = await pi.exec("git", ["symbolic-ref", "-q", "HEAD"], {
-      cwd,
-    });
-    if (
-      branch.code !== 0 ||
-      branch.stdout.trim() !== `refs/heads/${objective.branch}`
-    )
-      throw new Error(
-        `The objective worktree ${cwd} is not on ${objective.branch}: finish a rebase that is under way there, or check it out`,
-      );
-    const isDirty = await dirty(pi, cwd);
+    const elsewhere = await branchStop(pi, objective);
+    if (elsewhere) throw new Error(elsewhere);
     if (options.adHoc) {
       const residue = new Set(
-        isDirty
+        (await dirty(pi, cwd))
           ? (records.plan?.phases ?? [])
               .filter((p) => p.state !== "done" && p.executor?.kind === "loop")
               .map((p) => p.id)
@@ -2876,18 +2940,24 @@ export class LoopExecutor {
       throw error;
     }
     let adHoc: Phase | undefined;
-    let approvalIdentity: (at: ObjectiveRecords, tip: string) => string = () =>
-      "";
+    /** What a build rests on, and its approval was given for (`planObjective`), as of `at`. */
+    const approvalIdentity = (at: ObjectiveRecords, tip: string) =>
+      digest({
+        tip,
+        plan: at.plan,
+        objective: at.objective,
+        decisions: at.decisions,
+        checks: readChecks(repo.root),
+      });
+    const headNow = async () =>
+      (await pi.exec("git", ["rev-parse", "HEAD"], { cwd })).stdout.trim();
     /**
      * The blocked phase this loop retries, until it is reopened: it stays
      * blocked on disk while its rows are checked, and is proven, reopened,
      * given its attempt and activated in one locked section when it starts.
      */
     let retrying: string | undefined;
-    let proveRetry: (
-      retry: Phase,
-      head: { code: number; stdout: string },
-    ) => void = () => {};
+    let proveRetry: (retry: Phase, head: string) => void = () => {};
     /** `plan` with the phase being retried as it will be once reopened. */
     const reopened = (plan: InstalledPlan, retry: Phase): InstalledPlan => ({
       ...plan,
@@ -2904,19 +2974,11 @@ export class LoopExecutor {
             "The objective is being planned. Start its build once its plan is decided on.",
           ),
         );
+      const tip = await headNow();
       ({ records } = await readAtTip(pi, repo, loadRecords(repo, key)));
       if (planSeen(repo, key) !== seen) throw new Error(PLAN_CHANGED);
       refuse();
       const currentChecks = readChecks(repo.root);
-      /** What a build approval was given for (`planObjective`), as of `at`. */
-      approvalIdentity = (at, tip) =>
-        digest({
-          tip,
-          plan: at.plan,
-          objective: at.objective,
-          decisions: at.decisions,
-          checks: readChecks(repo.root),
-        });
       if (
         currentChecks.state !== "valid" ||
         digest(currentChecks.file.checks) !== digest(checks)
@@ -2924,12 +2986,9 @@ export class LoopExecutor {
         throw new Error(
           "Checks changed while starting. Review the current checks and retry.",
         );
+      const identity = approvalIdentity(records, tip);
       if (options.approval) {
         const history = journalEvents(repo, key);
-        const tip = (
-          await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
-        const identity = approvalIdentity(records, tip);
         if (
           options.approval !== identity ||
           !history.some(
@@ -2961,7 +3020,7 @@ export class LoopExecutor {
         // Read whole: an attempt of another version or shape is refused by
         // name, never compared.
         const prior = readAttempt(directory, endedManifestSchema);
-        if (head.code !== 0 || head.stdout.trim() !== prior.baseCommit)
+        if (head !== prior.baseCommit)
           throw new NeedsPlan(
             `${objective.branch} is no longer on ${prior.baseCommit.slice(0, 7)}, where ${retry.id} began: it was rebased, merged or committed to since. What ${retry.id} left uncommitted is untouched`,
           );
@@ -2998,10 +3057,7 @@ export class LoopExecutor {
         )
           throw changed;
       };
-      const retryHead = retry
-        ? await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
-        : undefined;
-      if (retry && retryHead) proveRetry(retry, retryHead);
+      if (retry) proveRetry(retry, tip);
       const active = records.plan?.phases.find((p) => p.state === "active");
       // `finalPending`, not the record alone: a verification asked for
       // outright resumes its interrupted attempt too.
@@ -3010,45 +3066,36 @@ export class LoopExecutor {
       const prior = active
         ? latestAttempt(repo, key, active.id)
         : finalPending() && !options.adHoc
-          ? finalAttempt(
-              repo,
-              key,
-              (
-                await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
-              ).stdout.trim(),
-              finalContract(records, checks),
-            )
+          ? finalAttempt(repo, key, tip, finalContract(records, checks))
           : undefined;
       // An attempt to resume runs on the rows it saved, whatever the
       // settings say since; only those are checked for it.
-      const pinned =
-        prior && readManifest(prior, active ? PHASE_ROWS : FINAL_ROWS);
+      const pinned = prior
+        ? readManifest(prior, active ? PHASE_ROWS : FINAL_ROWS)
+        : undefined;
       if (pinned) await preflight(ctx, { options: pinned.options });
       else await freshOptions(needed);
-      // Nothing is awaited from here until it runs, and can be stopped as such.
-      goesOn();
-      if (retry?.retryDecision && records.plan) {
+      if (retry && records.plan) {
         // Not reopened yet: what follows reads the plan as it will be.
         retrying = retry.id;
         records = { ...records, plan: reopened(records.plan, retry) };
       }
-      const next = records.plan ? nextPhase(records.plan) : undefined;
-      if (
-        !options.adHoc &&
-        next?.state === "pending" &&
-        next.executor?.kind !== "loop" &&
-        isDirty
-      )
-        throw new Error(
-          `The objective worktree has uncommitted changes; commit or discard them before ${next.id} starts`,
-        );
+      const next = records.plan && nextPhase(records.plan);
+      const stop = await worktreeStop(
+        pi,
+        objective,
+        options.adHoc ? "ad-hoc" : next,
+        next?.state === "active" ? pinned : undefined,
+      );
+      if (stop) throw new Error(stop);
+      const now = await headNow();
+      // Nothing is awaited from here until it runs, and can be stopped as such.
+      goesOn();
+      // All that was decided above rests on it, and the models took their time.
+      if (approvalIdentity(loadRecords(repo, key), now) !== identity)
+        throw new Error(START_CHANGED);
       if (options.adHoc) {
-        if (isDirty)
-          throw new Error(
-            "The objective worktree has uncommitted changes; commit or discard them before the ad-hoc phase starts",
-          );
-        // Validated again on what the records hold now, under their lock:
-        // the spec may have changed while the models were checked.
+        // Validated again on what the records hold now, under their lock.
         const fields = options.adHoc;
         adHoc = withRecords(repo, key, () => {
           records = loadRecords(repo, key);
@@ -3073,11 +3120,16 @@ export class LoopExecutor {
     const boundary = adHocOnly ? adHoc?.id : options.until;
     const cut = boundary ? order.findIndex((p) => p.id === boundary) : -1;
     const phases = (cut < 0 ? order : order.slice(0, cut + 1)).map((p) => p.id);
-    journal(repo, key, "executor-started", {
-      executor: LOOP,
-      phases,
-      ...(options.approval ? { approval: options.approval } : {}),
-    });
+    try {
+      journal(repo, key, "executor-started", {
+        executor: LOOP,
+        phases,
+        ...(options.approval ? { approval: options.approval } : {}),
+      });
+    } catch (error) {
+      lock.release();
+      throw error;
+    }
 
     let until = boundary;
     let stopping: StopMode | undefined;
@@ -3147,12 +3199,8 @@ export class LoopExecutor {
     type FinalOutcome = { reason: string; level?: NoticeLevel; added?: Phase };
     const finalAcceptance = async (): Promise<FinalOutcome> => {
       current = undefined;
-      const changed = await changes(pi, cwd);
-      if (changed.length)
-        return {
-          reason: `The objective worktree has uncommitted changes (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}): final acceptance checks only the committed tip and did not run. Commit or discard them, then /obj start runs it`,
-          level: "warning",
-        };
+      const stop = await worktreeStop(pi, objective);
+      if (stop) return { reason: stop, level: "warning" };
       const tip = (
         await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
       ).stdout.trim();
@@ -3470,25 +3518,15 @@ export class LoopExecutor {
               break;
             }
           }
-          if (
-            phase.state === "pending" &&
-            phase.executor?.kind !== "loop" &&
-            (await dirty(pi, cwd))
-          ) {
-            reason = `The objective worktree has uncommitted changes; ${phase.id} did not start`;
+          const stop = await worktreeStop(pi, objective, phase, saved);
+          if (stop) {
+            reason = stop;
             level = "warning";
             break;
           }
           const head = (
             await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
           ).stdout.trim();
-          const left = saved && (await movedFrom(pi, cwd, saved, head));
-          if (left) {
-            const kept = await dirty(pi, cwd);
-            reason = `${objective.branch} is no longer on ${left.slice(0, 7)}, where ${phase.id} left it: it was rebased, merged or committed to since, and ${phase.id} cannot go on from another commit. Nothing was changed${kept ? ", and its uncommitted work is in the worktree" : ""}. Put the branch back there (${kept ? "git stash -u, " : ""}git reset --hard ${left}${kept ? ", git stash pop --index" : ""}), then /obj start; what was committed since stays in git reflog. Rebase or merge once ${phase.id} is done`;
-            level = "warning";
-            break;
-          }
           // The last await before the launch: a stop from here on finds a
           // workflow to kill.
           if (stopping) {
@@ -3516,7 +3554,7 @@ export class LoopExecutor {
                   try {
                     if (again?.id !== phase.id || !again.retryDecision)
                       throw new NeedsPlan(RETRY_CHANGED);
-                    proveRetry(again, { code: 0, stdout: head });
+                    proveRetry(again, head);
                   } catch (error) {
                     return { stop: errorMessage(error) };
                   }

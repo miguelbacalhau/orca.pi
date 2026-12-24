@@ -593,8 +593,8 @@ Only one build can hold an objective. Wait for it or use `/obj stop` before plan
 To take in what landed on the trunk, tell the objective's conversation, "rebase against main" or
 "merge main", or do it yourself in the worktree. Do it between phases, with no build running.
 Finished phases stay finished, failures are compared with the new base, and `/obj start` runs final
-acceptance again. A phase that was interrupted does not go on from another commit: the build then
-says how to put the branch back.
+acceptance again. A phase that was interrupted does not go on from another commit: `/obj start` is
+then refused and says how to put the branch back.
 
 ### The conversation
 
@@ -878,7 +878,8 @@ first.
 Checks receive a separate `ORCA_OUTPUT_DIR` under the attempt's evidence directory. Keep
 reports there or use ignored caches. A changed HEAD, index, tracked file or visible untracked
 file invalidates the candidate. Inspect the named paths and preserve any work elsewhere,
-restore the checked state, then run `/obj start`. Final acceptance also requires a clean tree.
+restore the checked state, then run `/obj start`. Final acceptance also requires a clean tree:
+with every phase done, `/obj start` is refused while there are uncommitted changes.
 
 The executor holds the objective's lock and touches it every two seconds. If Pi dies abruptly:
 
