@@ -150,14 +150,13 @@ let layout: WorktreeSnapshot = snapshot;
 function worktreeCalls(command: string, args: string[]) {
   if (command !== "git") return undefined;
   if (args[0] === "rev-parse" && args[1] === "--git-common-dir") {
-    return { stdout: "/r/.bare\nfalse\n" };
-  }
-  if (args[0] === "rev-parse" && args[1] === "--show-toplevel") {
-    return { stdout: "/r/feature-x" };
+    return { stdout: "/r/.bare\nfalse\n/r/feature-x\n" };
   }
   if (args[0] === "config") {
     // Everything but `core.bare` is an unset key, which git exits 1 for.
-    return args.includes("core.bare") ? { stdout: "true" } : { code: 1 };
+    return args.includes("--get-regexp")
+      ? { stdout: "core.bare\ntrue\0" }
+      : { code: 1 };
   }
   if (args[0] === "worktree") {
     return { stdout: porcelain(layout.entries) };

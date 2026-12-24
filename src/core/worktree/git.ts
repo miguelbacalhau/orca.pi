@@ -198,6 +198,38 @@ function gitBoolean(value: string | undefined, fallback: boolean): boolean {
 }
 
 /**
+ * The last value of each of `keys` in the shared config, in one read; a key
+ * that is unset is left out. Git spells a key's section and variable in
+ * lower case, so `keys` must be.
+ */
+async function sharedConfigValues(
+  exec: Exec,
+  commonDir: string,
+  keys: string[],
+): Promise<Map<string, string>> {
+  const pattern = `^(${keys.map((key) => key.replaceAll(".", "\\.")).join("|")})$`;
+  const args = [
+    "config",
+    "--file",
+    sharedConfigFile(commonDir),
+    "-z",
+    "--get-regexp",
+    pattern,
+  ];
+  const result = await exec.exec("git", args, { cwd: commonDir });
+  if (result.code === CONFIG_UNSET) return new Map();
+  if (result.code !== 0) throw new GitError(args, result);
+  const values = new Map<string, string>();
+  // Each entry is `key\nvalue\0`, or the key alone for one without a value.
+  for (const entry of result.stdout.split("\0").filter(Boolean)) {
+    const end = entry.indexOf("\n");
+    if (end < 0) values.set(entry, "");
+    else values.set(entry.slice(0, end), entry.slice(end + 1).trim());
+  }
+  return values;
+}
+
+/**
  * Locates `cwd` in a bare-repo layout with one `git rev-parse` plus one read
  * of the shared config. A worktree of an ordinary repository is not a
  * bare-repo worktree: its common dir is a `.git` directory with
@@ -210,19 +242,29 @@ export async function locateRepo(
   exec: Exec,
   cwd: string,
 ): Promise<RepoLocation> {
-  const probe = await exec.exec(
-    "git",
-    ["rev-parse", "--git-common-dir", "--is-bare-repository"],
-    { cwd },
-  );
-  if (probe.code !== 0) {
+  // The top level is asked last: outside a work tree git fails on it, having
+  // answered the two before, which is all a root needs.
+  const probeArgs = [
+    "rev-parse",
+    "--git-common-dir",
+    "--is-bare-repository",
+    "--show-toplevel",
+  ];
+  const probe = await exec.exec("git", probeArgs, { cwd });
+  // A path may hold a newline, and the top level is all that follows the
+  // first two answers.
+  const [commonDirLine, isBareLine, ...rest] = probe.stdout.trim().split("\n");
+  const toplevel = rest.join("\n").trim();
+  if (
+    probe.code !== 0 &&
+    (commonDirLine === undefined || isBareLine === undefined)
+  ) {
     return {
       kind: "none",
       reason: "not inside a git repository",
       convertible: false,
     };
   }
-  const [commonDirLine, isBareLine] = probe.stdout.trim().split("\n");
   if (commonDirLine === undefined || isBareLine === undefined) {
     return {
       kind: "none",
@@ -233,10 +275,11 @@ export async function locateRepo(
   const commonDir = path.resolve(cwd, commonDirLine);
   const root = path.dirname(commonDir);
 
-  const bare = gitBoolean(
-    await getSharedConfig(exec, commonDir, "core.bare"),
-    false,
-  );
+  const config = await sharedConfigValues(exec, commonDir, [
+    "core.bare",
+    "extensions.worktreeconfig",
+  ]);
+  const bare = gitBoolean(config.get("core.bare"), false);
   if (!bare) {
     return {
       kind: "none",
@@ -245,12 +288,7 @@ export async function locateRepo(
       convertible: true,
     };
   }
-  if (
-    gitBoolean(
-      await getSharedConfig(exec, commonDir, "extensions.worktreeConfig"),
-      false,
-    )
-  ) {
+  if (gitBoolean(config.get("extensions.worktreeconfig"), false)) {
     return {
       kind: "none",
       reason:
@@ -262,7 +300,8 @@ export async function locateRepo(
   if (isBareLine === "true") {
     return { kind: "root", commonDir, root };
   }
-  const toplevel = await git(exec, cwd, ["rev-parse", "--show-toplevel"]);
+  if (probe.code !== 0 || !toplevel)
+    throw new GitError(["rev-parse", "--show-toplevel"], probe);
   return { kind: "worktree", commonDir, root, toplevel };
 }
 

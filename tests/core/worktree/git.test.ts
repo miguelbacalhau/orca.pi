@@ -95,6 +95,74 @@ describe("locateRepo", () => {
     }
   });
 
+  it("asks git twice, and finds a worktree whose path holds a newline", async () => {
+    const odd = path.join(repo.root, "two\nlines");
+    git(repo.commonDir, "worktree", "add", "-q", odd, "-b", "odd");
+    try {
+      const asked: string[][] = [];
+      const counting = {
+        exec: (...call: Parameters<typeof exec.exec>) => {
+          asked.push(call[1]);
+          return exec.exec(...call);
+        },
+      };
+      expect(await locateRepo(counting, odd)).toEqual({
+        kind: "worktree",
+        commonDir: repo.commonDir,
+        root: repo.root,
+        toplevel: odd,
+      });
+      expect(asked.map(([command]) => command)).toEqual([
+        "rev-parse",
+        "config",
+      ]);
+    } finally {
+      git(repo.commonDir, "worktree", "remove", "--force", odd);
+      git(repo.commonDir, "branch", "-D", "odd");
+    }
+  });
+
+  it("goes by the last value of a key, and takes one without a value for unset", async () => {
+    const file = path.join(repo.commonDir, "config");
+    const before = fs.readFileSync(file, "utf8");
+    try {
+      // Git reads a key twice as its last value.
+      fs.writeFileSync(file, `${before}[core]\n\tbare = false\n`);
+      expect((await locateRepo(exec, repo.main)).kind).toBe("none");
+      fs.writeFileSync(
+        file,
+        `${before}[core]\n\tbare = false\n\tbare = true\n`,
+      );
+      expect((await locateRepo(exec, repo.main)).kind).toBe("worktree");
+      fs.writeFileSync(file, `${before}[extensions]\n\tworktreeConfig\n`);
+      expect((await locateRepo(exec, repo.main)).kind).not.toBe("none");
+      fs.writeFileSync(file, `${before}[extensions]\n\tWorktreeConfig = yes\n`);
+      expect(await locateRepo(exec, repo.main)).toMatchObject({
+        kind: "none",
+        convertible: false,
+      });
+    } finally {
+      fs.writeFileSync(file, before);
+    }
+  });
+
+  it("takes the git directory of an ordinary repository for no layout, not for an error", async () => {
+    const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "orca-plain-")),
+    );
+    try {
+      git(dir, "init", "-q", "-b", "main");
+      expect(await locateRepo(exec, path.join(dir, ".git"))).toEqual({
+        kind: "none",
+        reason:
+          "not a bare-repository worktree layout; run /worktree init to convert it",
+        convertible: true,
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a repository with per-worktree config", async () => {
     await setSharedConfig(
       exec,
