@@ -41,6 +41,7 @@ import {
   rulingFallback,
   rulingOf,
   rulingOptions,
+  shellWord,
   staleStop,
   verifyFailure,
   waitingFor,
@@ -7231,6 +7232,142 @@ describe("LoopExecutor", () => {
     back();
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
     expect(calls("implement", "P1")).toHaveLength(1);
+  });
+
+  it("says how to go on when an agent committed its work, and keeps that work", async () => {
+    let commits = true;
+    const { agent, calls } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1") return;
+        if (!commits) return;
+        commits = false;
+        // The implementation itself, and a file of its own beside it.
+        const cwd = String(request.options.cwd);
+        fs.writeFileSync(path.join(cwd, "a.txt"), "P1\n");
+        git(cwd, "add", "-A");
+        git(cwd, "commit", "-m", "the agent's own");
+        fs.writeFileSync(path.join(cwd, "a.txt"), "P1\n");
+        git(cwd, "commit", "--allow-empty", "-m", "and another");
+      },
+    });
+    const s = await setup(agent);
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s);
+    expect(outcome.level).toBe("error");
+    // The way that keeps what the agent committed, with the worktree it is
+    // for, and early: what is told of the build elsewhere is cut at the end.
+    // A start knows no more than that the branch moved.
+    const keep = `git -C ${s.worktree} reset --soft ${began}`;
+    expect(outcome.reason).toBe(
+      `P1 stopped: manual recovery required: Agent changed HEAD before review. feature/two-files is 2 commits past ${began.slice(0, 7)}, where P1 began. If they are an agent's work on P1, keep it: ${keep}, then /obj start. If not, /obj start says how to put the branch back`,
+    );
+    expect(
+      journalEvents(s.repo, s.key).findLast(
+        (e) => e.type === "executor-stopped",
+      )?.data,
+    ).toMatchObject({
+      reason: expect.stringContaining(`${keep}, then /obj start`),
+    });
+    expect(await refusal(s, { resume: true })).toContain(
+      `git reset --hard ${began}`,
+    );
+    // As given, from any other directory.
+    git(os.tmpdir(), ...keep.split(" ").slice(1));
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    // What the agent wrote is what was reviewed and committed: nobody wrote it again.
+    expect(calls("implement", "P1")).toHaveLength(1);
+    expect(calls("repair")).toHaveLength(0);
+    expect(git(s.worktree, "show", "HEAD~1:a.txt")).toBe("P1");
+  });
+
+  it("gives a path in a command as one word of a shell", () => {
+    expect(shellWord("/repo/orca-two_files.1")).toBe("/repo/orca-two_files.1");
+    expect(shellWord("/my repo/it's $HOME `x`")).toBe(
+      "'/my repo/it'\\''s $HOME `x`'",
+    );
+  });
+
+  it("promises no resume either when a build is stopped at once in a writer that moved the branch", async () => {
+    let loop: ActiveLoop | undefined;
+    const { agent } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1") return;
+        if (!loop) return;
+        const cwd = String(request.options.cwd);
+        fs.writeFileSync(path.join(cwd, "a.txt"), "half\n");
+        git(cwd, "add", "-A");
+        git(cwd, "commit", "-m", "the agent's own");
+        loop.stop("now");
+        loop = undefined;
+        throw new Error("killed");
+      },
+    });
+    const s = await setup(agent);
+    loop = await s.executor.start(s.ctx, s.repo, s.key);
+    const outcome = await loop.done;
+    expect(outcome.reason).toMatch(
+      /^Stopped now\. feature\/two-files moved while a writer of P1 was cut off, .*: P1 cannot go on from here\. Nothing was changed$/,
+    );
+    expect(await refusal(s, { resume: true })).toContain(
+      "P1 cannot go on from another commit",
+    );
+  });
+
+  it("promises no resume when the branch moved under a writer that was cut off", async () => {
+    let turn = 0;
+    const { agent } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1") return;
+        if (turn++) return;
+        const cwd = String(request.options.cwd);
+        fs.writeFileSync(path.join(cwd, "a.txt"), "half\n");
+        git(cwd, "add", "-A");
+        git(cwd, "commit", "-m", "the agent's own");
+        throw new Error("cut off");
+      },
+    });
+    const s = await setup(agent);
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s);
+    expect(outcome.level).toBe("error");
+    expect(outcome.reason).toMatch(
+      /^P1 stopped: .*feature\/two-files moved while a writer of P1 was cut off, .*: P1 cannot go on from here\. Nothing was changed$/,
+    );
+    expect(outcome.reason).not.toMatch(/resumes it|git reset/);
+    // As it says: neither as it is, nor put back.
+    expect(await refusal(s, { resume: true })).toContain(
+      "P1 cannot go on from another commit",
+    );
+    git(s.worktree, "reset", "--soft", began);
+    expect(await refusal(s, { resume: true })).toContain(
+      "Edits changed after the interrupted writer",
+    );
+  });
+
+  it("says what a start would when the branch was moved otherwise under a build", async () => {
+    let moves = true;
+    const { agent } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement" || itemOf(context) !== "P1") return;
+        if (!moves) return;
+        moves = false;
+        // Not on top of where it began: a commit of the trunk's history.
+        const cwd = String(request.options.cwd);
+        git(cwd, "reset", "--hard", "HEAD~1");
+      },
+    });
+    const s = await setup(agent);
+    commitFile(s.worktree, "own.txt", "own\n");
+    const began = git(s.worktree, "rev-parse", "HEAD");
+    const { outcome } = await run(s);
+    const refused = await refusal(s, { resume: true });
+    expect(refused).toContain(`git reset --hard ${began}`);
+    expect(outcome).toMatchObject({
+      done: [],
+      level: "error",
+      reason: `P1 stopped: manual recovery required: Agent changed HEAD before review. ${refused}`,
+    });
+    expect(outcome.reason).not.toContain("resumes it");
   });
 
   it("starts nothing in a worktree that got changes while the models were checked, and stops at those of a later moment", async () => {

@@ -1452,6 +1452,86 @@ async function worktreeStop(
     : undefined;
 }
 
+/** `text` as one word of a POSIX shell, quoted when it has to be. */
+export const shellWord = (text: string): string =>
+  /^[A-Za-z0-9_./:=@%+,-]+$/.test(text)
+    ? text
+    : `'${text.replaceAll("'", "'\\''")}'`;
+
+/** What comes after a phase that stopped where a start goes on from. */
+const RESUMES = "It stays active; /obj start resumes it";
+
+/**
+ * What comes after `phase` stopped on a failure, or was stopped at once: the next start resumes it,
+ * unless the worktree as its attempt left it is one a start refuses, as when
+ * an agent moved the branch. Then it says how to go on, as that start would.
+ * It knows more than a start does: the branch was where the phase began when
+ * this build took it up, so commits right on top of that are most likely its
+ * agents' and hold its work. It then names the reset that keeps their changes,
+ * for the user to choose, since only they can tell whose commits they are, and
+ * leaves the other way to the start. That comes first and stays short: who is
+ * not in the objective reads the beginning of it only.
+ */
+async function afterFailure(
+  exec: Exec,
+  objective: ObjectiveRecords["objective"],
+  phase: Phase,
+  manifest: Manifest,
+): Promise<string> {
+  const { branch, worktree: cwd } = objective;
+  const { id } = phase;
+  const base = manifest.baseCommit;
+  try {
+    const refused = await worktreeStop(
+      exec,
+      objective,
+      { ...phase, state: "active" },
+      manifest,
+    );
+    if (!refused) return RESUMES;
+    if (
+      (await branchStop(exec, objective)) ||
+      !(await movedFrom(exec, cwd, manifest))
+    )
+      return refused;
+    // A writer that was cut off left work that is recorded with the commit
+    // it was on (`workDigest`). When that is the worktree as it is now, no
+    // reset gives a start both that and the commit the phase began at. When
+    // it is not, nobody knows what a reset leads to: the start's words stand.
+    const left = events(manifest.directory).findLast(({ type }) =>
+      ["partial-work", "stage", "stage-completed"].includes(type),
+    );
+    if (left?.type === "partial-work")
+      return (left.data as { identity: string }).identity ===
+        (await integrationGit(exec, cwd).workDigest(cwd))
+        ? `${branch} moved while a writer of ${id} was cut off, and the work it left is recorded with the branch as it is now. /obj start refuses the branch as it is, and once it is put back it refuses that work as changed: ${id} cannot go on from here. Nothing was changed`
+        : refused;
+    // Once a candidate was frozen, the tree it was checked as is what goes
+    // on: commits since are not its work, and keeping them changes it.
+    if (
+      events(manifest.directory).some(({ type }) => type === "candidate") ||
+      (await movedFrom(exec, cwd, manifest)) !== base
+    )
+      return refused;
+    const git = (...args: string[]) => exec.exec("git", args, { cwd });
+    const onTop = await git("rev-list", "--count", `${base}..HEAD`);
+    const merges = await git("rev-list", "--merges", `${base}..HEAD`);
+    const count = Number(onTop.stdout.trim());
+    const short = base.slice(0, 7);
+    return (await git("merge-base", "--is-ancestor", base, "HEAD")).code ===
+      0 &&
+      onTop.code === 0 &&
+      merges.code === 0 &&
+      !merges.stdout.trim() &&
+      count > 0
+      ? // With its worktree: who reads this may be in another checkout.
+        `${branch} is ${count === 1 ? "1 commit" : `${count} commits`} past ${short}, where ${id} began. If ${count === 1 ? "it is" : "they are"} an agent's work on ${id}, keep it: git -C ${shellWord(cwd)} reset --soft ${base}, then /obj start. If not, /obj start says how to put the branch back`
+      : refused;
+  } catch {
+    return RESUMES;
+  }
+}
+
 interface PhaseRun {
   repo: Repository;
   key: string;
@@ -3972,11 +4052,16 @@ export class LoopExecutor {
             await handle.drain();
             handle = undefined;
             if (result.status === "aborted") {
-              reason = `Stopped now; ${phase.id} stays active and the next /obj start resumes it`;
+              // What it was stopped in may have moved the branch too.
+              const next = await afterFailure(pi, objective, phase, manifest);
+              reason =
+                next === RESUMES
+                  ? `Stopped now; ${phase.id} stays active and the next /obj start resumes it`
+                  : `Stopped now. ${next}`;
               break;
             }
             if (result.status === "failed") {
-              reason = `${phase.id} stopped: ${result.error}. It stays active; /obj start resumes it`;
+              reason = `${phase.id} stopped: ${result.error}. ${await afterFailure(pi, objective, phase, manifest)}`;
               level = "error";
               break;
             }

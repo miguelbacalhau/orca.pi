@@ -660,7 +660,11 @@ To take in what landed on the trunk, tell the objective's conversation, "rebase 
 "merge main", or do it yourself in the worktree. Do it between phases, with no build running.
 Finished phases stay finished, failures are compared with the new base, and `/obj start` runs final
 acceptance again. A phase that was interrupted does not go on from another commit: `/obj start` is
-then refused and says how to put the branch back.
+then refused and says how to put the branch back. A build that stops because one of its agents
+moved the branch says the same itself. When commits were made on top of where the phase began, it
+says instead how to take them back and keep their work (`git reset --soft`): do that when they
+are the agent's work on the phase, which then goes on with what was written. When the agent was
+cut off after it committed, the phase cannot go on either way, and the build says so.
 
 ### The conversation
 
