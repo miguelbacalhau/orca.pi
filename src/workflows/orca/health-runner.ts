@@ -1,0 +1,562 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { type Static, Type } from "typebox";
+import { Check } from "typebox/value";
+import {
+  acquireOwnership,
+  type Ownership,
+  OwnershipUnavailable,
+} from "../../core/execution/api.ts";
+import {
+  errorMessage,
+  type NoticeLevel,
+  type NoticeSource,
+} from "../../core/notice/api.ts";
+import {
+  type About,
+  countFailure,
+  type Entry,
+  markTold,
+  mergeEntry,
+  putOff,
+  readEntries,
+  readSignals,
+  type Signal,
+  setVerdict,
+  takeUp,
+  timesSeen,
+  validatorLock,
+  waiting,
+  writeEntry,
+} from "./health-store.ts";
+import { ORCA } from "./notice.ts";
+
+/**
+ * The one validator of a health directory. Whoever holds its lock looks at
+ * the signals once a second, validates those that wait, one at a time and at
+ * once, records what came of each and says both in its chat. It keeps
+ * nothing that is not on disk: stopped at any point, the signal it worked on
+ * still waits, and the next holder validates it again.
+ */
+
+/** The voice of health in the chat, in Orca's color. */
+export const HEALTH: NoticeSource = { name: "health", color: ORCA.color };
+/** The entry type of a health pill. */
+export const HEALTH_NOTICE = "health:notice";
+
+/** The key of health's count in the footer of an objective's room. */
+export const HEALTH_STATUS = "health";
+
+/** What a validator answers. */
+export const healthAnswerSchema = Type.Object(
+  {
+    verdict: Type.Union([
+      Type.Literal("confirmed"),
+      Type.Literal("not_a_problem"),
+      Type.Literal("cannot_tell"),
+      Type.Literal("too_early"),
+    ]),
+    owner: Type.Union([
+      Type.Literal("orca"),
+      Type.Literal("project"),
+      Type.Literal("environment"),
+      Type.Literal("user"),
+      Type.Literal("none"),
+    ]),
+    cause: Type.String(),
+    improvement: Type.String(),
+    size: Type.Union([
+      Type.Literal("small"),
+      Type.Literal("medium"),
+      Type.Literal("large"),
+      Type.Literal("none"),
+    ]),
+    evidence: Type.Array(Type.String()),
+    confidence: Type.Number(),
+    guess: Type.Union([
+      Type.Literal("yes"),
+      Type.Literal("partly"),
+      Type.Literal("no"),
+      Type.Literal("no_guess"),
+    ]),
+    same_as: Type.String(),
+  },
+  { additionalProperties: false },
+);
+export type HealthAnswer = Static<typeof healthAnswerSchema>;
+
+/** An entry as a validator is shown it, to say "the same cause". */
+export interface OpenEntry {
+  id: string;
+  about: About;
+  cause: string;
+}
+
+/** One line for the chat. `id` is what it tells of, so no chat gets it twice. */
+export interface Pill {
+  id: string;
+  level: NoticeLevel;
+  text: string;
+}
+
+const line = (value: string, limit: number): string => {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+};
+const who = (signal: Signal): string =>
+  signal.from.kind === "orca"
+    ? "Orca"
+    : signal.from.kind === "agent"
+      ? `the ${signal.from.stage ?? "building"} agent`
+      : "the conversation";
+const place = (signal: Signal): string =>
+  [signal.objective, signal.phase].filter(Boolean).join(" ");
+
+/** The pill of a signal whose validation began. */
+export function takenPill(signal: Signal): Pill {
+  const of = place(signal);
+  return {
+    id: `${signal.id}:taken`,
+    level: "info",
+    text: `Possible problem · ${line(signal.what, 160)}\nNoticed by ${who(signal)}${of ? ` in ${of}` : ""} · a validator is looking into it`,
+  };
+}
+/** The pill of a signal that waits for its build to end. */
+export function earlyPill(signal: Signal): Pill {
+  return {
+    id: `${signal.id}:early`,
+    level: "quiet",
+    text: `Too early to tell · ${line(signal.what, 160)}\n${line(signal.early?.summary ?? "", 240)}${signal.early?.summary ? " · " : ""}looked at again once the build has stopped`,
+  };
+}
+/** The pill of an answered signal; `entry` is what it became or joined. */
+export function resultPill(
+  signal: Signal,
+  entry?: { entry: Entry; file: string; seen: number },
+): Pill {
+  const result = signal.result;
+  if (!result) throw new Error(`Signal ${signal.id} has no result`);
+  const id = `${signal.id}:result`;
+  const what = line(signal.what, 120);
+  if (result.verdict === "confirmed" && entry) {
+    const { about, improvement, size } = entry.entry;
+    return {
+      id,
+      level: "warning",
+      text: [
+        `Confirmed · ${about === "orca" ? "Orca" : about} · ${line(result.summary, 300)}`,
+        `Signal: ${what}`,
+        improvement
+          ? `Suggested${size ? ` (${size})` : ""}: ${line(improvement, 300)}`
+          : undefined,
+        result.merged
+          ? `Same cause as before, seen ${entry.seen} times · ${entry.file}`
+          : `Logged · ${entry.file}`,
+      ]
+        .filter((part) => part !== undefined)
+        .join("\n"),
+    };
+  }
+  const label =
+    result.verdict === "confirmed"
+      ? "Confirmed"
+      : result.verdict === "not-a-problem"
+        ? "Not a problem"
+        : result.verdict === "too-early"
+          ? "Still too early to tell"
+          : "Could not tell";
+  return {
+    id,
+    level: result.verdict === "not-a-problem" ? "quiet" : "info",
+    text: `${label} · ${what}\n${line(result.summary, 400)}`,
+  };
+}
+
+export interface RunnerDeps {
+  /** The health directory: its signals, the project's entries, the lock. */
+  dir: string;
+  /** Where the entries about Orca go. */
+  improvements: string;
+  /** The Orca that runs, and the repository, for an entry. */
+  orca: string;
+  repository: string;
+  /**
+   * Validates one signal: builds its evidence, asks the validator, removes
+   * the evidence. Settles soon after `abort` fires, however.
+   */
+  validate(
+    signal: Signal,
+    open: OpenEntry[],
+    abort: AbortSignal,
+  ): Promise<unknown>;
+  /** Whether a build of `objective` runs. */
+  building(objective: string): boolean;
+  /** Puts a pill in the chat. False when no chat took it: it is said later. */
+  say(pill: Pill): boolean;
+  /** Called once the lock is taken, before anything is validated. */
+  taken?(): void;
+  now?: () => number;
+  /** How long one validation may take. */
+  limitMs?: number;
+}
+
+export const LIMIT_MS = 5 * 60_000;
+/** How long a lock held elsewhere is left alone before it is tried again. */
+const LOCK_RETRY_MS = 10_000;
+/** A validation that failed by itself is tried again after this, `MAX_FAILURES` times in all. */
+const RETRY_MS = 60_000;
+const MAX_FAILURES = 2;
+/** How many open entries a validator is shown, the newest. */
+const OPEN_SHOWN = 40;
+
+/** The entries of `dir`, none when it cannot be read: what is logged is no reason not to validate. */
+function entriesOf(dir: string): Entry[] {
+  try {
+    return readEntries(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** How often at most a build that a signal waits for is looked at. */
+const BUILD_LOOK_MS = 10_000;
+
+export class HealthRunner {
+  private lock: Ownership | undefined;
+  private lockTried = Number.NEGATIVE_INFINITY;
+  private stopped = false;
+  private running:
+    | { id: string; abort: AbortController; done: Promise<void> }
+    | undefined;
+  private readonly retryAt = new Map<string, number>();
+  /** Validations whose end could not even be written, and what is left alone for that. */
+  private readonly unrecorded = new Map<string, number>();
+  private readonly gaveUp = new Set<string>();
+  private readonly builds = new Map<
+    string,
+    { at: number; building: boolean }
+  >();
+  private seen: { stamp: string; signals: Signal[] } | undefined;
+
+  constructor(private readonly deps: RunnerDeps) {}
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  /** Whether this runner is the directory's validator. */
+  get holds(): boolean {
+    return this.lock !== undefined;
+  }
+  /** The signal being validated. */
+  get validating(): string | undefined {
+    return this.running?.id;
+  }
+
+  /** The signals, read again only when a file of theirs was written. */
+  private signals(): Signal[] {
+    let stamp = "";
+    try {
+      const stat = fs.statSync(path.join(this.deps.dir, "signals"));
+      stamp = `${stat.mtimeMs}:${stat.ino}`;
+    } catch {
+      return [];
+    }
+    if (this.seen?.stamp !== stamp)
+      this.seen = { stamp, signals: readSignals(this.deps.dir) };
+    return this.seen.signals;
+  }
+
+  private takeLock(): boolean {
+    if (this.lock) return true;
+    if (this.now() - this.lockTried < LOCK_RETRY_MS) return false;
+    this.lockTried = this.now();
+    try {
+      this.lock = acquireOwnership(validatorLock(this.deps.dir));
+    } catch (error) {
+      if (error instanceof OwnershipUnavailable) return false;
+      throw error;
+    }
+    this.deps.taken?.();
+    return true;
+  }
+
+  /**
+   * Looks once: says what a chat has not been told, and begins the next
+   * validation when none runs. Without the lock it does nothing, and a
+   * signal alone never takes it: a Pi with nothing to validate holds it
+   * all the same, so that the pills stay in one chat.
+   */
+  tick(): void {
+    if (this.stopped || !this.takeLock()) return;
+    const signals = this.signals();
+    for (const signal of signals) this.tell(signal);
+    if (this.running) return;
+    const now = this.now();
+    const next = waiting(signals).find(
+      (signal) =>
+        !this.gaveUp.has(signal.id) &&
+        (this.retryAt.get(signal.id) ?? 0) <= now &&
+        !(Date.parse(signal.retry ?? "") > now) &&
+        (signal.early === undefined ||
+          signal.objective === undefined ||
+          !this.building(signal.objective)),
+    );
+    if (next) this.begin(next);
+  }
+
+  /** Whether `objective` is being built, asked anew every `BUILD_LOOK_MS` at most: the answer may cost a process. */
+  private building(objective: string): boolean {
+    const known = this.builds.get(objective);
+    if (known && this.now() - known.at < BUILD_LOOK_MS) return known.building;
+    const building = this.deps.building(objective);
+    this.builds.set(objective, { at: this.now(), building });
+    return building;
+  }
+
+  private entryOf(
+    id: string,
+  ): { entry: Entry; file: string; seen: number } | undefined {
+    for (const dir of [this.deps.improvements, this.deps.dir]) {
+      const entry = entriesOf(dir).find((one) => one.id === id);
+      if (entry)
+        return {
+          entry,
+          file: path.join(dir, "entries", `${id}.json`),
+          seen: timesSeen(entry, this.signals()),
+        };
+    }
+    return undefined;
+  }
+
+  /** Says each pill of `signal` that is due and was not said. */
+  private tell(signal: Signal): void {
+    const due: [keyof NonNullable<Signal["told"]>, () => Pill][] = [];
+    if (signal.taken && !signal.told?.taken)
+      due.push(["taken", () => takenPill(signal)]);
+    if (signal.early && !signal.result && !signal.told?.early)
+      due.push(["early", () => earlyPill(signal)]);
+    if (signal.result && !signal.told?.result)
+      due.push([
+        "result",
+        () =>
+          resultPill(
+            signal,
+            signal.result?.entry
+              ? this.entryOf(signal.result.entry)
+              : undefined,
+          ),
+      ]);
+    for (const [pill, make] of due) {
+      try {
+        if (!this.deps.say(make())) return;
+        markTold(this.deps.dir, signal.id, pill, new Date(this.now()));
+      } catch {
+        // Said at the next look: a pill is never worth a failure.
+        return;
+      }
+    }
+  }
+
+  private openEntries(): OpenEntry[] {
+    return [this.deps.improvements, this.deps.dir]
+      .flatMap((dir) => entriesOf(dir))
+      .sort((a, b) => b.updated.localeCompare(a.updated))
+      .slice(0, OPEN_SHOWN)
+      .map(({ id, about, cause }) => ({ id, about, cause }));
+  }
+
+  private begin(signal: Signal): void {
+    const abort = new AbortController();
+    const done = this.validate(signal, abort).catch(() => {
+      // Not even its failure could be written, so no file counts it: it is
+      // tried once more, and then left to the next session.
+      const times = (this.unrecorded.get(signal.id) ?? 0) + 1;
+      this.unrecorded.set(signal.id, times);
+      if (times >= MAX_FAILURES) this.gaveUp.add(signal.id);
+      else this.retryAt.set(signal.id, this.now() + RETRY_MS);
+    });
+    this.running = { id: signal.id, abort, done };
+    void done.finally(() => {
+      if (this.running?.done === done) this.running = undefined;
+      // The next one that waits begins now, not at the next look.
+      try {
+        this.tick();
+      } catch {
+        // The next look tries again.
+      }
+    });
+  }
+
+  private async validate(
+    signal: Signal,
+    abort: AbortController,
+  ): Promise<void> {
+    const { dir } = this.deps;
+    const at = () => new Date(this.now());
+    this.tell(takeUp(dir, signal.id, at()));
+    // Logged already, by a validation that ended before it could say so:
+    // that entry stands, and nobody is asked again.
+    const logged = [this.deps.improvements, dir]
+      .flatMap(entriesOf)
+      .find((entry) => entry.seen.some((seen) => seen.signal === signal.id));
+    if (logged) {
+      this.tell(
+        setVerdict(
+          dir,
+          signal.id,
+          {
+            verdict: "confirmed",
+            summary: logged.cause,
+            entry: logged.id,
+            ...(logged.seen.length > 1 ? { merged: true } : {}),
+          },
+          at(),
+        ),
+      );
+      return;
+    }
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      abort.abort();
+    }, this.deps.limitMs ?? LIMIT_MS);
+    let answer: unknown;
+    let failure: string | undefined;
+    try {
+      answer = await this.deps.validate(
+        signal,
+        this.openEntries(),
+        abort.signal,
+      );
+      if (!Check(healthAnswerSchema, answer))
+        failure = "its answer did not have the shape asked for";
+    } catch (error) {
+      failure = errorMessage(error);
+    } finally {
+      clearTimeout(timer);
+    }
+    // Stopped: the signal waits, for whoever validates next.
+    if (this.stopped) return;
+    if (late) {
+      const minutes = Math.round((this.deps.limitMs ?? LIMIT_MS) / 60_000);
+      this.tell(
+        setVerdict(
+          dir,
+          signal.id,
+          {
+            verdict: "cannot-tell",
+            summary: `The validator had no answer after ${minutes} minute${minutes === 1 ? "" : "s"} and was stopped`,
+          },
+          at(),
+        ),
+      );
+      return;
+    }
+    let recorded: Signal | undefined;
+    if (failure === undefined)
+      try {
+        recorded = this.record(signal, answer as HealthAnswer, at());
+      } catch (error) {
+        // An entry that cannot be written is a failure like any other.
+        failure = `its result could not be recorded: ${errorMessage(error)}`;
+      }
+    if (recorded) return this.tell(recorded);
+    if (failure !== undefined) {
+      const failed =
+        countFailure(dir, signal.id, new Date(this.now() + RETRY_MS)).failed ??
+        1;
+      if (failed < MAX_FAILURES) this.seen = undefined;
+      else
+        this.tell(
+          setVerdict(
+            dir,
+            signal.id,
+            {
+              verdict: "cannot-tell",
+              summary: `The validator failed ${failed} times: ${failure}`,
+            },
+            at(),
+          ),
+        );
+    }
+  }
+
+  /** Records what the validator answered about `signal`. */
+  private record(signal: Signal, answer: HealthAnswer, at: Date): Signal {
+    const { dir, improvements } = this.deps;
+    const summary = answer.cause.trim() || "The validator gave no reason";
+    if (answer.verdict === "too_early") {
+      // Once more after the build, and then it stays as answered.
+      if (signal.early === undefined && signal.objective !== undefined)
+        return putOff(dir, signal.id, summary, at);
+      return setVerdict(dir, signal.id, { verdict: "too-early", summary }, at);
+    }
+    if (answer.verdict !== "confirmed")
+      return setVerdict(
+        dir,
+        signal.id,
+        {
+          verdict:
+            answer.verdict === "not_a_problem"
+              ? "not-a-problem"
+              : "cannot-tell",
+          summary,
+        },
+        at,
+      );
+    const held = answer.guess === "no_guess" ? undefined : answer.guess;
+    const same = answer.same_as.trim();
+    const merged = same
+      ? (mergeEntry(improvements, same, signal, held, at) ??
+        mergeEntry(dir, same, signal, held, at))
+      : undefined;
+    const about: About = answer.owner === "none" ? "project" : answer.owner;
+    const entry =
+      merged ??
+      writeEntry(
+        about === "orca" ? improvements : dir,
+        signal,
+        {
+          about,
+          cause: summary,
+          improvement: answer.improvement.trim(),
+          ...(answer.size === "none" ? {} : { size: answer.size }),
+          evidence: answer.evidence,
+          confidence: answer.confidence,
+          orca: this.deps.orca,
+          repository: this.deps.repository,
+          ...(signal.objective ? { objective: signal.objective } : {}),
+        },
+        held,
+        at,
+      );
+    return setVerdict(
+      dir,
+      signal.id,
+      {
+        verdict: "confirmed",
+        summary: merged ? merged.cause : summary,
+        entry: entry.id,
+        ...(merged ? { merged: true } : {}),
+      },
+      at,
+    );
+  }
+
+  /**
+   * Ends the validator: what runs is stopped and waited for, and the lock
+   * is let go. The signal it worked on still waits.
+   */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    const running = this.running;
+    running?.abort.abort();
+    try {
+      await running?.done;
+    } finally {
+      this.lock?.release();
+      this.lock = undefined;
+    }
+  }
+}

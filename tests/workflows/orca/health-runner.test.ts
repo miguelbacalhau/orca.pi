@@ -1,0 +1,478 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { acquireOwnership } from "../../../src/core/execution/api.ts";
+import {
+  type HealthAnswer,
+  HealthRunner,
+  LIMIT_MS,
+  type OpenEntry,
+  type Pill,
+  type RunnerDeps,
+  resultPill,
+  takenPill,
+} from "../../../src/workflows/orca/health-runner.ts";
+import {
+  fileSignal,
+  readEntries,
+  readSignal,
+  readSignals,
+  type Signal,
+  validatorLock,
+  writeEntry,
+} from "../../../src/workflows/orca/health-store.ts";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.useRealTimers();
+});
+
+const answer = (overrides: Partial<HealthAnswer> = {}): HealthAnswer => ({
+  verdict: "confirmed",
+  owner: "orca",
+  cause: "The retry counts a sleep as a failure (runtime.ts)",
+  improvement: "Do not count it",
+  size: "small",
+  evidence: ["events.jsonl: outage"],
+  confidence: 0.9,
+  guess: "no",
+  same_as: "",
+  ...overrides,
+});
+const from = { kind: "session" as const, session: "s1" };
+
+/** A validator the test answers by hand, one call at a time. */
+function setup(overrides: Partial<RunnerDeps> = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "orca-health-run-"));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "health");
+  const improvements = path.join(root, "improvements");
+  const pills: Pill[] = [];
+  const calls: {
+    signal: Signal;
+    open: OpenEntry[];
+    abort: AbortSignal;
+    resolve(value: unknown): void;
+    reject(error: unknown): void;
+  }[] = [];
+  let building = false;
+  const deps: RunnerDeps = {
+    dir,
+    improvements,
+    orca: "0.1.1 abc1234",
+    repository: "/repo",
+    validate: (signal, open, abort) =>
+      new Promise((resolve, reject) => {
+        calls.push({ signal, open, abort, resolve, reject });
+        abort.addEventListener("abort", () =>
+          reject(new DOMException("Agent cancelled", "AbortError")),
+        );
+      }),
+    building: () => building,
+    say: (pill) => {
+      pills.push(pill);
+      return true;
+    },
+    ...overrides,
+  };
+  const start = () => {
+    const runner = new HealthRunner(deps);
+    cleanups.push(() => runner.stop());
+    return runner;
+  };
+  /** Looks, and lets what the look began settle. */
+  const look = async (runner: HealthRunner) => {
+    runner.tick();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return {
+    dir,
+    improvements,
+    pills,
+    calls,
+    start,
+    look,
+    setBuilding: (value: boolean) => {
+      building = value;
+    },
+    signal: (what = "the build stopped overnight", more = {}) =>
+      fileSignal(dir, { from, what, ...more }),
+    headlines: () => pills.map((pill) => pill.text.split("\n")[0]),
+  };
+}
+
+describe("health runner", () => {
+  it("validates a signal at once, logs the confirmed problem about Orca under the home, and says both once", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    const signal = f.signal("the build stopped overnight", {
+      objective: "20260102-100000-two-files",
+      guess: "the provider was down",
+    });
+    await f.look(runner);
+    expect(runner.holds).toBe(true);
+    expect(runner.validating).toBe(signal.id);
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].open).toEqual([]);
+    expect(f.headlines()).toEqual([
+      "Possible problem · the build stopped overnight",
+    ]);
+    // A look while it runs begins nothing and repeats nothing.
+    await f.look(runner);
+    expect(f.calls).toHaveLength(1);
+    f.calls[0].resolve(answer());
+    await f.look(runner);
+    const [entry] = readEntries(f.improvements);
+    expect(readEntries(f.dir)).toEqual([]);
+    expect(entry).toMatchObject({
+      about: "orca",
+      orca: "0.1.1 abc1234",
+      repository: "/repo",
+      objective: "20260102-100000-two-files",
+      seen: [{ guess: "the provider was down", guessHeld: "no" }],
+    });
+    expect(readSignal(f.dir, signal.id)).toMatchObject({
+      result: { verdict: "confirmed", entry: entry.id },
+      told: { taken: expect.any(String), result: expect.any(String) },
+    });
+    await f.look(runner);
+    expect(f.headlines()).toEqual([
+      "Possible problem · the build stopped overnight",
+      "Confirmed · Orca · The retry counts a sleep as a failure (runtime.ts)",
+    ]);
+    expect(f.pills[1]).toMatchObject({ level: "warning" });
+    expect(f.pills[1].text).toContain("Suggested (small): Do not count it");
+    expect(f.pills[1].text).toContain(
+      path.join(f.improvements, "entries", `${entry.id}.json`),
+    );
+    expect(runner.validating).toBeUndefined();
+  });
+
+  it("keeps a project's problem with the project, and a false alarm out of the entries", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    const real = f.signal("a check cannot pass");
+    await vi.advanceTimersByTimeAsync(1);
+    const alarm = f.signal("a check never ran");
+    await f.look(runner);
+    f.calls[0].resolve(answer({ owner: "project", guess: "no_guess" }));
+    await f.look(runner);
+    // One at a time: the second begins once the first is recorded.
+    expect(f.calls).toHaveLength(2);
+    f.calls[1].resolve(
+      answer({
+        verdict: "not_a_problem",
+        owner: "none",
+        cause: "It is a final check, run at the end by design",
+        improvement: "",
+        size: "none",
+      }),
+    );
+    await f.look(runner);
+    expect(readEntries(f.dir).map((entry) => entry.about)).toEqual(["project"]);
+    expect(readEntries(f.improvements)).toEqual([]);
+    expect(readSignal(f.dir, real.id)?.result?.verdict).toBe("confirmed");
+    expect(readSignal(f.dir, alarm.id)?.result).toMatchObject({
+      verdict: "not-a-problem",
+      summary: "It is a final check, run at the end by design",
+    });
+    expect(f.pills.at(-1)).toMatchObject({
+      level: "quiet",
+      text: "Not a problem · a check never ran\nIt is a final check, run at the end by design",
+    });
+  });
+
+  it("merges into the entry the validator names as the same cause", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    f.signal("one");
+    await f.look(runner);
+    f.calls[0].resolve(answer());
+    await f.look(runner);
+    const [entry] = readEntries(f.improvements);
+    const second = f.signal("two");
+    await f.look(runner);
+    expect(f.calls[1].open).toEqual([
+      { id: entry.id, about: "orca", cause: entry.cause },
+    ]);
+    f.calls[1].resolve(answer({ same_as: entry.id, cause: "worded anew" }));
+    await f.look(runner);
+    expect(readEntries(f.improvements)).toHaveLength(1);
+    expect(readEntries(f.improvements)[0].seen).toHaveLength(2);
+    expect(readSignal(f.dir, second.id)?.result).toMatchObject({
+      entry: entry.id,
+      merged: true,
+      summary: entry.cause,
+    });
+    expect(f.pills.at(-1)?.text).toContain(
+      "Same cause as before, seen 2 times",
+    );
+    // An entry that is not there is no reason to lose the finding.
+    f.signal("three");
+    await f.look(runner);
+    f.calls[2].resolve(answer({ same_as: "H-none", owner: "environment" }));
+    await f.look(runner);
+    expect(readEntries(f.dir)).toHaveLength(1);
+  });
+
+  it("stays silent while another Pi holds the lock, and takes over once it is free", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    fs.mkdirSync(f.dir, { recursive: true });
+    const other = acquireOwnership(validatorLock(f.dir));
+    const runner = f.start();
+    f.signal();
+    await f.look(runner);
+    expect(runner.holds).toBe(false);
+    expect(f.calls).toEqual([]);
+    expect(f.pills).toEqual([]);
+    other.release();
+    // Not asked again at every look.
+    await f.look(runner);
+    expect(runner.holds).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await f.look(runner);
+    expect(runner.holds).toBe(true);
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it("leaves the signal waiting when it is stopped mid-run, and the next validator runs it again", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const first = f.start();
+    const signal = f.signal();
+    await f.look(first);
+    expect(f.calls[0].abort.aborted).toBe(false);
+    await first.stop();
+    expect(f.calls[0].abort.aborted).toBe(true);
+    expect(first.holds).toBe(false);
+    expect(readSignal(f.dir, signal.id)?.result).toBeUndefined();
+    expect(readSignal(f.dir, signal.id)?.failed).toBeUndefined();
+    // Stopped, it looks at nothing more.
+    await f.look(first);
+    expect(f.calls).toHaveLength(1);
+    const second = f.start();
+    await f.look(second);
+    expect(f.calls).toHaveLength(2);
+    f.calls[1].resolve(answer());
+    await f.look(second);
+    expect(readSignal(f.dir, signal.id)?.result?.verdict).toBe("confirmed");
+    // The first pill was said before the reload, and is not said again.
+    expect(
+      f.headlines().filter((text) => text.startsWith("Possible")),
+    ).toHaveLength(1);
+  });
+
+  it("stops a validator at its time limit and answers that it could not tell", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    const signal = f.signal();
+    await f.look(runner);
+    await vi.advanceTimersByTimeAsync(LIMIT_MS - 1);
+    expect(f.calls[0].abort.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.calls[0].abort.aborted).toBe(true);
+    expect(readSignal(f.dir, signal.id)?.result).toEqual({
+      at: expect.any(String),
+      verdict: "cannot-tell",
+      summary: "The validator had no answer after 5 minutes and was stopped",
+    });
+    await f.look(runner);
+    expect(f.calls).toHaveLength(1);
+    expect(f.headlines().at(-1)).toBe(
+      "Could not tell · the build stopped overnight",
+    );
+  });
+
+  it("queues a too early signal once more for when its build is over, and then lets the answer stand", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const runner = f.start();
+    f.setBuilding(true);
+    const signal = f.signal("the phase takes long", { objective: "o1" });
+    await f.look(runner);
+    f.calls[0].resolve(
+      answer({
+        verdict: "too_early",
+        owner: "none",
+        cause: "The phase still runs",
+      }),
+    );
+    await f.look(runner);
+    expect(readSignal(f.dir, signal.id)).toMatchObject({
+      early: { summary: "The phase still runs" },
+    });
+    expect(readSignal(f.dir, signal.id)?.result).toBeUndefined();
+    await f.look(runner);
+    expect(f.calls).toHaveLength(1);
+    expect(f.headlines().at(-1)).toBe(
+      "Too early to tell · the phase takes long",
+    );
+    f.setBuilding(false);
+    // The build is looked at only every ten seconds: the look may cost a process.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await f.look(runner);
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls[1].signal.early?.summary).toBe("The phase still runs");
+    f.calls[1].resolve(
+      answer({ verdict: "too_early", owner: "none", cause: "Nothing new" }),
+    );
+    await f.look(runner);
+    expect(readSignal(f.dir, signal.id)?.result).toMatchObject({
+      verdict: "too-early",
+      summary: "Nothing new",
+    });
+    await f.look(runner);
+    expect(f.calls).toHaveLength(2);
+    expect(f.headlines().at(-1)).toBe(
+      "Still too early to tell · the phase takes long",
+    );
+    // With no objective there is no build to wait for.
+    const loose = f.signal("something odd");
+    await f.look(runner);
+    f.calls[2].resolve(answer({ verdict: "too_early", owner: "none" }));
+    await f.look(runner);
+    expect(readSignal(f.dir, loose.id)?.result?.verdict).toBe("too-early");
+  });
+
+  it("tries a validation that failed by itself once more, later, and then gives up", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    let runner = f.start();
+    const signal = f.signal();
+    await f.look(runner);
+    f.calls[0].reject(new Error("health agent failed: no model"));
+    await f.look(runner);
+    expect(readSignal(f.dir, signal.id)).toMatchObject({ failed: 1 });
+    await f.look(runner);
+    expect(f.calls).toHaveLength(1);
+    // Another validator that takes over waits the minute out as well.
+    await runner.stop();
+    runner = f.start();
+    await f.look(runner);
+    expect(f.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await f.look(runner);
+    expect(f.calls).toHaveLength(2);
+    // An answer of another shape is a failure too.
+    f.calls[1].resolve({ verdict: "yes" });
+    await f.look(runner);
+    expect(readSignal(f.dir, signal.id)?.result).toMatchObject({
+      verdict: "cannot-tell",
+      summary:
+        "The validator failed 2 times: its answer did not have the shape asked for",
+    });
+  });
+
+  it("lets an entry stand that was written before its validation could say so", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    const signal = f.signal();
+    // As a validator leaves it that died between its two writes.
+    const entry = writeEntry(
+      f.improvements,
+      signal,
+      {
+        about: "orca",
+        cause: "The retry counts a sleep",
+        improvement: "Do not count it",
+        evidence: [],
+        orca: "0.1.1",
+        repository: "/repo",
+      },
+      "no",
+    );
+    const runner = f.start();
+    await f.look(runner);
+    expect(f.calls).toEqual([]);
+    expect(readSignal(f.dir, signal.id)?.result).toMatchObject({
+      verdict: "confirmed",
+      entry: entry.id,
+    });
+    expect(readEntries(f.improvements)).toHaveLength(1);
+  });
+
+  it("asks no third time when what it found cannot be written", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    // A file where the entries about Orca would go.
+    fs.writeFileSync(f.improvements, "");
+    const runner = f.start();
+    const signal = f.signal();
+    for (const call of [0, 1]) {
+      await f.look(runner);
+      expect(f.calls).toHaveLength(call + 1);
+      f.calls[call].resolve(answer());
+      await f.look(runner);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    await vi.advanceTimersByTimeAsync(600_000);
+    await f.look(runner);
+    expect(f.calls).toHaveLength(2);
+    expect(readSignal(f.dir, signal.id)?.result).toMatchObject({
+      verdict: "cannot-tell",
+    });
+    expect(readSignal(f.dir, signal.id)?.result?.summary).toMatch(
+      /^The validator failed 2 times: its result could not be recorded: /,
+    );
+  });
+
+  it("says a pill again later when no chat took it, and never marks it told before", async () => {
+    vi.useFakeTimers();
+    let chat = false;
+    const said: string[] = [];
+    const f = setup({
+      say: (pill) => {
+        if (chat) said.push(pill.id);
+        return chat;
+      },
+    });
+    const runner = f.start();
+    const signal = f.signal();
+    await f.look(runner);
+    f.calls[0].resolve(answer({ verdict: "cannot_tell", owner: "none" }));
+    await f.look(runner);
+    expect(readSignal(f.dir, signal.id)?.told).toBeUndefined();
+    chat = true;
+    await f.look(runner);
+    expect(said).toEqual([`${signal.id}:taken`, `${signal.id}:result`]);
+    await f.look(runner);
+    expect(said).toHaveLength(2);
+    expect(readSignals(f.dir)[0].told).toMatchObject({
+      taken: expect.any(String),
+      result: expect.any(String),
+    });
+  });
+
+  it("words its pills from the signal alone", () => {
+    const signal = fileSignal(
+      path.join(
+        fs.mkdtempSync(path.join(os.tmpdir(), "orca-health-pill-")),
+        "h",
+      ),
+      {
+        from: { kind: "agent", stage: "code-review" },
+        objective: "20260102-100000-two-files",
+        phase: "P2",
+        what: `a review of the same\n tree ${"again ".repeat(60)}`,
+      },
+    );
+    const pill = takenPill(signal);
+    expect(pill.id).toBe(`${signal.id}:taken`);
+    const [headline, detail] = pill.text.split("\n");
+    expect(headline.length).toBeLessThanOrEqual(180);
+    expect(headline).toMatch(
+      /^Possible problem · a review of the same tree again/,
+    );
+    expect(detail).toBe(
+      "Noticed by the code-review agent in 20260102-100000-two-files P2 · a validator is looking into it",
+    );
+    expect(() => resultPill(signal)).toThrow(/no result/);
+  });
+});
