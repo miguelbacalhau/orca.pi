@@ -169,12 +169,13 @@ function createLaunch(
   // caller spawned from, and they must not drift while the handle is built.
   // An owned step outside any spawn scope still attributes its spawns, to
   // the step's own scope id.
-  const execution = currentExecutionScope();
-  const scope: SpawnScope | undefined =
-    currentSpawnScope() ??
-    (execution
-      ? { runId: execution.id, phase: "step", onSpawn: () => {} }
-      : undefined);
+  const execution = opts.unowned ? undefined : currentExecutionScope();
+  const scope: SpawnScope | undefined = opts.unowned
+    ? undefined
+    : (currentSpawnScope() ??
+      (execution
+        ? { runId: execution.id, phase: "step", onSpawn: () => {} }
+        : undefined));
   execution?.assertOpen();
   if (execution && !system.gated)
     throw new Error("owned subagents require POSIX");
@@ -737,7 +738,7 @@ export function openSubagentSession<T extends TSchema>(
     let thrown: unknown;
     try {
       // The step this turn runs in must still be open, whoever owns the session.
-      const sending = currentExecutionScope();
+      const sending = config.opts.unowned ? undefined : currentExecutionScope();
       sending?.assertOpen();
       if (launch.killRequested) throw new LaunchCancelled();
       const session = await launched;

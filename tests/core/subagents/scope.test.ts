@@ -4,6 +4,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  ExecutionScope,
+  withExecutionScope,
+} from "../../../src/core/execution/api.ts";
+import {
   type RecordingSummary,
   readRecording,
 } from "../../../src/core/subagents/recording.ts";
@@ -136,6 +140,34 @@ describe("runSubagent inside a spawn scope", () => {
     expect(readSidecar(outside)).not.toHaveProperty("workflow");
     expect(seen).toHaveLength(1);
     outsideChild.close(0);
+  });
+
+  it("leaves a spawn that is its session's alone to no scope around the call", () => {
+    const seen: Seen[] = [];
+    const parentCwd = makeTempDir();
+    const child = new IdleChild();
+    const owner = new ExecutionScope();
+
+    const handle = withExecutionScope(owner, () =>
+      withSpawnScope(scope(seen), () =>
+        runSubagent(
+          {
+            definition,
+            opts: { prompt: "go", unowned: true },
+            parentCwd,
+            logRoot: parentCwd,
+          },
+          { spawn: () => child },
+        ),
+      ),
+    );
+
+    expect(seen).toEqual([]);
+    expect(readSidecar(handle)).not.toHaveProperty("workflow");
+    // Its step's end is not its own: nothing of the scope stops it.
+    owner.cancel();
+    expect(child.killed).toBe(false);
+    child.close(0);
   });
 
   it("attributes a spawn made from a callback deep inside the scope", async () => {

@@ -49,6 +49,12 @@ export interface SpawnOptions {
    * failure watch leaves this one to it.
    */
   reportsFailure?: boolean;
+  /**
+   * The child is the spawning session's alone: no spawn or execution scope
+   * that the call happens to run in owns it. A tool call can run in the
+   * context of whatever began its turn, a build's step included.
+   */
+  unowned?: boolean;
 }
 
 /** The objective a child works for, with the attempt and phase when it has them. */
