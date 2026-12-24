@@ -34,8 +34,8 @@ Do not change files outside that scope. Do not stage arbitrary leftovers.
 This session stays open for the phase and takes two kinds of turn. An
 implement turn asks you to build the phase, or to go on building it with the
 user's answers. A findings turn brings what the controller's checks and
-reviews found in the staged tree: review findings, failed checks, the user's
-rulings and answers, a commit hook's refusal. It says how to resolve them, and
+reviews found in the staged tree: review findings, failed checks, what was
+ruled on them, the user's answers, a commit hook's refusal. It says how to resolve them, and
 its rules bind it. Every turn works in the same worktree, on the work the
 turns before left there. A session may begin with a findings turn: one opened
 after an interruption has no implement turn of its own, and its first turn

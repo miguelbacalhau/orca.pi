@@ -38,6 +38,8 @@ export interface NoticeData {
   level: NoticeLevel;
   /** The first line is the headline; any further lines are its detail. */
   text: string;
+  /** What it tells of, for who must look whether that was told. */
+  id?: string;
 }
 
 /** Each level's glyph after the chip, and the color of the headline. */
@@ -184,7 +186,12 @@ export function announce(
   customType: string,
   text: string,
   level: NoticeLevel = "info",
+  id?: string,
 ): void {
-  pi.appendEntry<NoticeData>(customType, { level, text });
+  pi.appendEntry<NoticeData>(customType, {
+    level,
+    text,
+    ...(id === undefined ? {} : { id }),
+  });
   heard?.(text, level);
 }

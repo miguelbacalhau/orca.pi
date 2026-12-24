@@ -172,8 +172,8 @@ the loaded objective and are named `obj_*`. Where things live:
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
 - A question an objective puts to the user is an entry in its chat that ends with numbered options,
-  and waits while the input stays theirs (`objective-questions.ts`): the plan's, and every ruling of a
-  build. Their message answers it when it starts with an option's number, and the model has no part
+  and waits while the input stays theirs (`objective-questions.ts`): the plan's, and the ruling on a
+  failed final acceptance. Their message answers it when it starts with an option's number, and the model has no part
   in that: no tool takes, relays or records such an answer. Only a question without options, from the
   agent that builds, is answered through `obj_answer`, while the user is behind the run. What they
   sent since it was asked is noted with the question as it reaches Pi, before a skill, a template or an
@@ -194,15 +194,13 @@ the loaded objective and are named `obj_*`. Where things live:
   holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
   stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
   what waits to its hub (`announceAsked`).
-- A build asks the user in one place, `askUser` in `loop.ts`: the question and then the answer are
+- What a build still asks the user, it asks in one place, `askUser` in `loop.ts`: the question and then the answer are
   events of its attempt (`user-question`, `user-answer`), under an id made of the step, what is
-  offered and the candidate it is about. A ruling's step settles the candidate first, then whether the
-  user was asked already, and only then may offer the model a choice. Candidate, signal, lock and lease are
-  looked at right before an answer is recorded or taken from the record. What an answer leads to
-  names it (`answer` of a decision and of a baseline entry) and is found by that, whatever became of it
-  since, so a ruling that was cut off completes.
-  The wait has no limit and ends with the workflow's signal; `obj_choose` and its two minutes are
-  apart from it. No surface asks about a plan while a build runs: its end does.
+  offered and the candidate it is about. Candidate, signal, lock and lease are
+  looked at right before an answer or a decision is recorded or taken from the record (`assertStands`).
+  What either leads to names it (`answer` of a decision and of a baseline entry) and is found by that,
+  whatever became of it since, so a ruling that was cut off completes.
+  The wait for the user has no limit and ends with the workflow's signal. No surface asks about a plan while a build runs: its end does.
 - An answer to a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
   (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);
@@ -371,11 +369,19 @@ the loaded objective and are named `obj_*`. Where things live:
   no confirmation.
 - Of our commands, only `/obj start <instructions>` and `/obj new` without an idea send the model a
   turn as the user's (`fromUser`). `/obj start` and the answer that builds start the loop themselves.
-  Whatever else triggers a turn (a new objective's first, a spike's end, a check decision) may
+  Whatever else triggers a turn (a new objective's first, a spike's end, a decision for a build) may
   start no build.
-- `decisions.ts` binds a check question to its session, objective, step and candidate. The
-  `obj_choose` tool can request a bounded repair or ask the user. Journal the reply before
-  its effect. No conversation decision grants a waiver or permission to publish.
+- `Decisions.decide` (`decisions.ts`) decides for a build, which never waits for the user there. It
+  always returns: the objective's conversation decides in a turn of its own (`HeldResults`) with
+  `obj_settle`, or the request's `fallback` does, after five minutes awake or as soon as that turn ends
+  without it, fails or cannot begin. It throws only when the build may not go on (`stands`). Every
+  request brings a fallback that is safe without a look, and only options that can be carried out
+  from there: `rulingOptions` and `rulingFallback` in `loop.ts` say which, and the tool grants nothing
+  else. `decision-asked` and `decision-made` are events of the attempt, the latter before any effect,
+  and a resume takes the one and asks the other anew, under a new id for the conversation: what an
+  ended build asked decides nothing for the next. What was decided is a decision marked `own`, told in
+  the chat once, by its id in the notice (`objNoticed`). What checks and agents wrote goes to the
+  conversation as JSON, called data.
 - A branch may be rebased or merged into between phases. So decide nothing by the id of a finished
   phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.
 - Final acceptance covers the whole delivery at one tip: read whether it is due through `readAtTip`,

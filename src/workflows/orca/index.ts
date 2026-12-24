@@ -33,7 +33,7 @@ import {
 } from "./commands.ts";
 import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
-import { CheckDecisions } from "./decisions.ts";
+import { Decisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHub } from "./hub.ts";
 import {
@@ -181,6 +181,9 @@ const PLAN_WAITS =
 const sessionModel = (ctx: ExtensionContext) =>
   ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 
+/** The message that has the conversation decide for a build. */
+const DECISION = "orca:decision";
+
 /**
  * Registers the `/orca` and `/obj` commands and the conversation tools; execution stays
  * in the loop executor. Which objective the conversation targets
@@ -196,7 +199,34 @@ export default function orcaExtension(
   } = {},
 ): void {
   let ended = false;
-  const decisions = new CheckDecisions(pi);
+  /** A build's decisions go to the conversation in turns of their own, like results. */
+  const decisions = new Decisions(({ id, objective, message, lost }) => {
+    const ctx = currentCtx;
+    if (ended || !ctx) return lost("there is no conversation");
+    results.add({
+      ctx,
+      key: objective,
+      asks: true,
+      message: async () => {
+        const content = message();
+        if (content === undefined) return undefined;
+        if (loadedKey() !== objective)
+          return void lost("the conversation is about another objective");
+        if (!ctx.model) return void lost("the conversation has no model");
+        return {
+          customType: DECISION,
+          content,
+          display: false,
+          details: { id },
+        };
+      },
+      failed: (error) => lost(errorMessage(error)),
+    });
+  });
+  pi.on("message_start", ({ message }) => {
+    if (message.role === "custom" && message.customType === DECISION)
+      decisions.begun((message.details as { id: string }).id);
+  });
   const loops = new LoopExecutor(pi, {
     decisions,
     ask: (...asks) => askForBuild(...asks),
@@ -494,7 +524,8 @@ export default function orcaExtension(
           digest,
           ...records,
           revisions: listRevisions(records.objective),
-          pendingChoice: decisions.pending(key),
+          // What a build waits for the model to decide, with obj_settle.
+          toDecide: decisions.pending(key) ?? null,
           // What waits in the chat for the user's answer.
           asked: questions.of(key) ?? null,
           proposal: records.proposal ?? null,
@@ -548,6 +579,10 @@ export default function orcaExtension(
               state: loaded.state,
               digest: loaded.digest.slice(0, 4000),
               asked: loaded.asked,
+              toDecide: loaded.toDecide && {
+                id: loaded.toDecide.id,
+                title: loaded.toDecide.title,
+              },
               decisions: loaded.decisions
                 .filter((d) => d.state !== "deferred")
                 .slice(-10)
@@ -694,7 +729,7 @@ export default function orcaExtension(
    * the build is over.
    */
   const buildAsks = new Map<string, { id: string; post(): void }>();
-  const askForBuild: AskUser = async (key, question, signal, lacks) => {
+  const askForBuild: AskUser = async (key, question, signal) => {
     const { id, title, message = "", options } = question;
     const post = () => {
       postQuestion(
@@ -712,11 +747,7 @@ export default function orcaExtension(
     };
     buildAsks.set(key, { id, post });
     try {
-      const reply = questions.wait(key, question, signal, (answer) => {
-        const line = lacks?.(answer);
-        if (line !== undefined) objNotice(pi, line, "warning");
-        return line !== undefined;
-      });
+      const reply = questions.wait(key, question, signal);
       post();
       const { option, words } = await reply;
       if (option !== undefined)
@@ -1108,11 +1139,13 @@ export default function orcaExtension(
       what: `spike ${one.spike.id}`,
     })),
     // What one of them came to, until the conversation has its turn over it.
-    ...results.pending.map((one) => ({
-      one,
-      key: one.key,
-      what: "the report of what just ended",
-    })),
+    ...results.pending
+      .filter(({ asks }) => !asks)
+      .map((one) => ({
+        one,
+        key: one.key,
+        what: "the report of what just ended",
+      })),
   ];
   const besideIds = new WeakMap<object, string>();
   let besideSaid = "[]";
@@ -1136,7 +1169,10 @@ export default function orcaExtension(
    */
   const sayBesideSoon = (ctx: ExtensionContext) => setImmediate(sayBeside, ctx);
   // Before the hub hears that the turn is over: what it started goes on.
-  pi.on("agent_settled", (_event, ctx) => sayBeside(ctx));
+  pi.on("agent_settled", (_event, ctx) => {
+    decisions.settled();
+    sayBeside(ctx);
+  });
   const goOn = async (
     ctx: ExtensionContext,
     repo: Repository,
@@ -1664,30 +1700,40 @@ export default function orcaExtension(
   );
   pi.registerTool(
     objTool({
-      name: "obj_choose",
+      name: "obj_settle",
       executionMode: "sequential",
       description:
-        "Reply once to the live failed-check question. Choose a bounded repair or ask the user. Never grant a waiver.",
+        "Decide what a running build waits for (`toDecide` in obj_context, by its id), once: one of its `options`, with the `finding` it is about where the option `needs` one, or an `answer` in words when it has no options. Say why in `reason`, and in `behavior` whether it changes something that a user of the product would notice. You decide as the user would; they are told, and may change it later. What is not among the options cannot be granted.",
       parameters: Type.Object(
         {
           objective: objectiveKeySchema,
           id: Type.String(),
-          action: Type.Union([Type.Literal("repair"), Type.Literal("ask")]),
+          option: Type.Optional(Type.String()),
+          answer: Type.Optional(Type.String({ maxLength: 4000 })),
+          finding: Type.Optional(Type.String()),
           reason: Type.String({ minLength: 1, maxLength: 1000 }),
+          behavior: Type.Boolean(),
         },
         { additionalProperties: false },
       ),
       execute: async (
         _id,
-        { objective, ...reply },
+        { objective, id, ...choice },
         _signal,
         _update,
-        ctx,
+        _ctx,
         repo,
       ) => {
         const key = requireObjective(repo, objective);
-        await decisions.reply(ctx, key, reply);
-        return toolResult({ status: "recorded" }, "Check decision recorded");
+        await decisions.settle(key, id, choice);
+        return {
+          ...toolResult(
+            { status: "decided", next: "The build goes on. End your turn" },
+            "Decided for the build",
+          ),
+          // Nobody waits for a reply to a turn that only decided.
+          terminate: !userBehind(),
+        };
       },
     }),
   );
@@ -2056,7 +2102,6 @@ export default function orcaExtension(
   const stop = async () => {
     ended = true;
     takeAnswers(undefined);
-    decisions.cancel();
     results.clear();
     if (refreshTimer) clearInterval(refreshTimer);
     try {

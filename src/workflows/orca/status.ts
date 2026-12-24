@@ -127,6 +127,8 @@ export interface Build extends PhaseActivity {
   waitsFor?: string;
   /** Its wait for a provider that it could not reach, or that refused to serve it. */
   outage?: Outage;
+  /** It waits for its conversation to decide how it goes on, for some minutes at most. */
+  decides?: boolean;
   /** What it asked the user, and waits for. */
   asks?: ChatQuestion;
 }
@@ -148,7 +150,8 @@ export const outageLabel = ({ since, until }: Outage): string =>
 
 /** Where a build stands, the same words everywhere: `P3/6 code-review r2`. */
 export function buildLabel(build: Build): string {
-  const { phase, total, stage, round, silent, waitsFor, outage } = build;
+  const { phase, total, stage, round, silent, waitsFor, outage, decides } =
+    build;
   const at =
     phase === undefined
       ? ["final acceptance"]
@@ -164,7 +167,9 @@ export function buildLabel(build: Build): string {
       ? `, waits for the checks of ${waitsFor}`
       : outage
         ? `, ${outageLabel(outage)}`
-        : "";
+        : decides
+          ? ", decides how to go on"
+          : "";
   return `${at.filter(Boolean).join(" ")}${waits}${silent ? ", does not answer" : ""}`;
 }
 
@@ -177,7 +182,7 @@ export interface ExecutorIndicator extends Build {
 
 /**
  * The footer's indicator for an objective's executor: `⠋ orca P3/6 review`
- * for a loop, `! orca needs you` while a ruling waits, `■ orca stopping` once
+ * for a loop, `! orca needs you` while a question waits, `■ orca stopping` once
  * asked to stop.
  */
 export function executorIndicator(

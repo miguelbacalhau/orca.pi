@@ -34,7 +34,7 @@ export const TOOL_LABELS = {
   obj_decide: "Decision",
   obj_plan: "Plan",
   obj_start: "Start",
-  obj_choose: "Choose",
+  obj_settle: "Settle",
   obj_answer: "Answer",
   obj_stop: "Stop",
 } as const;

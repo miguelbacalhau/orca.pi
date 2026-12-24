@@ -1,198 +1,273 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  AgentSession,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as modal from "../../../src/core/modal/api.ts";
-import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
+import {
+  type DecisionRequest,
+  Decisions,
+  type Given,
+} from "../../../src/workflows/orca/decisions.ts";
 import { events } from "../../../src/workflows/orca/store.ts";
 
 const directories: string[] = [];
 afterEach(() => {
-  vi.restoreAllMocks();
   for (const d of directories.splice(0))
     fs.rmSync(d, { recursive: true, force: true });
 });
+const request: DecisionRequest = {
+  objective: "a",
+  phase: "P1",
+  step: "P1/ruling/round-1",
+  title: "P1 Create a · round 1: a check fails again",
+  evidence: {
+    reason: "check lint failed again",
+    checks: [{ id: "lint", ok: false, detail: "bad import" }],
+  },
+  options: [
+    { id: "repair", label: "Repair" },
+    { id: "decline", label: "Decline a finding", needs: ["F1", "F2"] },
+  ],
+  tree: "tree",
+  fallback: { option: "repair", reason: "a round is left", behavior: false },
+};
+const choice = { option: "repair", reason: "Fix the import", behavior: false };
+
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "orca-decision-"));
   directories.push(directory);
-  const ctx = {
-    ui: { notify: vi.fn() },
-    isIdle: () => true,
-    sessionManager: { getSessionId: () => "session" },
-  } as unknown as ExtensionContext;
-  const sendMessage = vi.fn();
-  const decisions = new CheckDecisions({ sendMessage });
+  const given: Given[] = [];
+  const give = vi.fn((one: Given) => void given.push(one));
   const controller = new AbortController();
-  const request = {
-    ctx,
-    directory,
-    signal: controller.signal,
-    live: () => true,
-    validate: vi.fn(async () => {}),
-    question: {
-      objective: "objective",
-      phase: "P1",
-      step: "round-1",
-      remaining: 3,
-      failures: [{ id: "lint", ok: false, detail: "bad" }],
-      candidate: { head: "parent", tree: "tree", bytes: "bytes" },
+  const stands = vi.fn(async () => controller.signal.throwIfAborted());
+  const asking = { directory, signal: controller.signal, stands };
+  const decisions = new Decisions(give);
+  return {
+    decisions,
+    controller,
+    stands,
+    asking,
+    give,
+    given,
+    /** Asked, and on its way to the conversation. */
+    ask: async (over: Partial<DecisionRequest> = {}) => {
+      const made = decisions.decide({ ...request, ...over }, asking);
+      made.catch(() => {});
+      const before = given.length;
+      await vi.waitFor(() => expect(given.length).toBe(before + 1));
+      // Bound, so that awaiting this does not await the decision.
+      return { made, one: given[before] };
     },
+    journal: () => events(directory).map(({ type, data }) => ({ type, data })),
   };
-  const reply = () => ({
-    id: decisions.pending("objective")?.id ?? "",
-    action: "repair" as const,
-    reason: "Fix the import",
-  });
-  return { ctx, request, controller, decisions, reply, sendMessage };
 }
-describe("failed check decisions", () => {
-  it("exposes the same pending choice after compaction and replays the durable choice after a crash", async () => {
-    const { decisions, sendMessage, request, ctx, reply } = fixture();
-    const answer = decisions.choose(request);
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
-    expect(sendMessage.mock.calls[0][1]).toEqual({ triggerTurn: true });
-    const saved = reply();
-    expect(JSON.stringify(decisions.pending("objective"))).toContain(saved.id);
-    await expect(decisions.reply(ctx, "other", saved)).rejects.toThrow(/stale/);
-    await expect(
-      decisions.reply(ctx, "objective", {
-        ...saved,
-        action: "accept" as never,
-      }),
-    ).rejects.toThrow(/Invalid/);
-    await decisions.reply(ctx, "objective", saved);
-    await expect(answer).resolves.toEqual(saved);
-    await expect(decisions.reply(ctx, "objective", saved)).rejects.toThrow(
-      /stale/,
-    );
-    const replaced = new CheckDecisions({ sendMessage });
-    await expect(replaced.choose(request)).resolves.toEqual(saved);
-    expect(sendMessage).toHaveBeenCalledOnce();
-    expect(events(request.directory).map((e) => e.type)).toEqual([
-      "check-question",
-      "check-choice",
-    ]);
-  });
-  it("shows the model a check's long output cut, and journals it whole", async () => {
-    const { decisions, sendMessage, request, ctx, reply } = fixture();
-    const detail = `${"passed a case\n".repeat(60_000)}✕ saves a draft\n${"passed a case\n".repeat(60_000)}`;
-    request.question.failures = [{ id: "lint", ok: false, detail }];
-    const answer = decisions.choose(request);
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
-    const { content } = sendMessage.mock.calls[0][0];
-    expect(content.length).toBeLessThan(4000);
-    expect(content).toContain("✕ saves a draft");
-    expect(content).toMatch(/\[… \d+ characters left out …\]/);
-    const [shown] = decisions.pending("objective")?.failures ?? [];
-    expect(shown.detail.length).toBeLessThanOrEqual(8000);
-    expect(shown.detail).toContain("\n✕ saves a draft\n");
-    expect(shown.detail).toMatch(/\[… \d+ characters left out …\]/);
-    expect(events(request.directory)[0].data).toMatchObject({
-      failures: [{ id: "lint", detail }],
+
+describe("a build's decision", () => {
+  it("is the conversation's, once, on record before it is passed on, and taken from there again", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask();
+    expect(f.decisions.pending("a")).toMatchObject({
+      id: one.id,
+      title: request.title,
+      options: request.options,
     });
-    await decisions.reply(ctx, "objective", reply());
-    await answer;
-  });
-  it("refuses a stale candidate before journaling, and cancellation expires pending replies", async () => {
-    const { decisions, sendMessage, request, ctx, reply, controller } =
-      fixture();
-    const answer = decisions.choose(request);
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
-    const saved = reply();
-    request.validate.mockRejectedValueOnce(new Error("tree changed"));
-    await expect(decisions.reply(ctx, "objective", saved)).rejects.toThrow(
-      /tree changed/,
+    expect(f.decisions.pending("b")).toBeUndefined();
+    const told = await f.decisions.settle("a", one.id, choice);
+    expect(told).toEqual({
+      id: expect.any(String),
+      by: "conversation",
+      ...choice,
+    });
+    expect(await made).toEqual(told);
+    // It is moot by now, for the message that is still held too.
+    expect(one.message()).toBeUndefined();
+    expect(f.decisions.pending("a")).toBeUndefined();
+    await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
+      "no decision waits under this id",
     );
-    controller.abort();
-    await expect(answer).rejects.toThrow(/paused/);
-    await expect(decisions.reply(ctx, "objective", saved)).rejects.toThrow(
-      /stale/,
-    );
-    expect(events(request.directory)).toHaveLength(1);
-  });
-  it("suppresses wake-ups for a picker, replacement, streaming, or exhausted budget", async () => {
-    const { decisions, sendMessage, request } = fixture();
-    await expect(
-      decisions.choose({ ...request, live: () => false }),
-    ).rejects.toThrow(/paused/);
-    await expect(
-      decisions.choose({
-        ...request,
-        question: { ...request.question, remaining: 0 },
-      }),
-    ).rejects.toThrow(/paused/);
-    vi.spyOn(modal, "pickPending").mockReturnValueOnce(true);
-    await expect(decisions.choose(request)).rejects.toThrow(/paused/);
-    request.ctx.isIdle = () => false;
-    await expect(decisions.choose(request)).rejects.toThrow(/paused/);
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-  it("leaves the decision to the user while a question is open over RPC, and wakes the conversation once it is not", async () => {
-    const { decisions, sendMessage, request, controller } = fixture();
-    let answer: (label: string) => void = () => {};
-    const ctx = {
-      mode: "rpc",
-      ui: {
-        setStatus: vi.fn(),
-        select: () =>
-          new Promise<string>((resolve) => {
-            answer = resolve;
-          }),
+    expect(f.journal()).toEqual([
+      {
+        type: "decision-asked",
+        data: expect.objectContaining({ id: told.id, step: request.step }),
       },
-    } as unknown as ExtensionContext;
-    const open = modal.pick(ctx, {
-      title: "Stop the loop?",
-      choices: [{ label: "Now" }],
-    });
-    await expect(decisions.choose(request)).rejects.toThrow(/paused/);
-    expect(sendMessage).not.toHaveBeenCalled();
-    answer("Now");
-    await open;
-    const asked = decisions.choose(request);
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
-    controller.abort();
-    await expect(asked).rejects.toThrow(/paused/);
+      { type: "decision-made", data: told },
+    ]);
+
+    const resumed = new Decisions(f.give);
+    expect(await resumed.decide(request, f.asking)).toEqual(told);
+    expect(f.give).toHaveBeenCalledOnce();
+    // About another tree, or among other options, it is another one.
+    for (const over of [{ tree: "other" }, { options: [] }]) await f.ask(over);
+    const ids = f.journal().map(({ data }) => (data as { id: string }).id);
+    expect(new Set(ids.slice(1)).size).toBe(3);
   });
-  it("reuses the question identity after a failed dispatch, without recording an answer", async () => {
-    const { decisions, sendMessage, request } = fixture();
-    sendMessage.mockImplementation(() => {
+
+  it("takes only what is offered, and leaves the question open for a better call", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask();
+    const settle = (over: object, id = one.id, objective = "a") =>
+      f.decisions.settle(objective, id, { ...choice, ...over });
+    await expect(settle({ option: "commit" })).rejects.toThrow(
+      "give one `option` of repair, decline",
+    );
+    await expect(settle({ option: undefined, answer: "x" })).rejects.toThrow(
+      "give one `option`",
+    );
+    await expect(settle({ answer: "x" })).rejects.toThrow("no `answer`");
+    await expect(settle({ option: "decline" })).rejects.toThrow(
+      "one of F1, F2",
+    );
+    await expect(settle({ option: "decline", finding: "F3" })).rejects.toThrow(
+      "one of F1, F2",
+    );
+    await expect(settle({ reason: " " })).rejects.toThrow("say why");
+    await expect(settle({}, "other")).rejects.toThrow("no decision waits");
+    await expect(settle({}, one.id, "b")).rejects.toThrow("no decision waits");
+    expect(f.journal()).toHaveLength(1);
+    await settle({ option: "decline", finding: "F2" });
+    expect(await made).toMatchObject({ option: "decline", finding: "F2" });
+  });
+
+  it("takes an answer in words where there are no options", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask({ options: undefined });
+    expect(one.message()).toContain("`answer`, in words");
+    await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
+      "takes an `answer` in words",
+    );
+    await f.decisions.settle("a", one.id, {
+      answer: " Tabs ",
+      reason: "The code has them",
+      behavior: true,
+    });
+    expect(await made).toEqual({
+      id: expect.any(String),
+      answer: "Tabs",
+      reason: "The code has them",
+      behavior: true,
+      by: "conversation",
+    });
+  });
+
+  it("is the default's as soon as the conversation's turn over it ends without one", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask();
+    // A turn about something else ends.
+    f.decisions.settled();
+    expect(f.decisions.pending("a")).toBeDefined();
+    f.decisions.begun(one.id);
+    f.decisions.settled();
+    expect(await made).toEqual({
+      id: expect.any(String),
+      option: "repair",
+      reason:
+        "By default, as the conversation's turn ended without one: a round is left",
+      behavior: false,
+      by: "default",
+    });
+    await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
+      "no decision waits",
+    );
+    expect(f.journal()).toHaveLength(2);
+  });
+
+  it("is the default's after five minutes, however busy the conversation is", async () => {
+    const f = fixture();
+    let over = () => {};
+    const wait = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          over = resolve;
+        }),
+    );
+    const decisions = new Decisions(f.give, wait);
+    const made = decisions.decide(request, f.asking);
+    await vi.waitFor(() => expect(f.give).toHaveBeenCalledOnce());
+    expect(wait).toHaveBeenCalledExactlyOnceWith(
+      5 * 60_000,
+      expect.any(AbortSignal),
+    );
+    over();
+    expect(await made).toMatchObject({
+      by: "default",
+      reason: expect.stringContaining("within 5 minutes"),
+    });
+    expect(f.given[0].message()).toBeUndefined();
+  });
+
+  it("is the default's where the conversation cannot be asked", async () => {
+    const f = fixture();
+    const none = await new Decisions().decide(request, f.asking);
+    expect(none).toMatchObject({
+      by: "default",
+      reason: expect.stringContaining("there is no conversation"),
+    });
+    f.give.mockImplementationOnce(() => {
       throw new Error("offline");
     });
-    await expect(decisions.choose(request)).rejects.toThrow(/paused/);
-    const resumed = new CheckDecisions({ sendMessage });
-    const waiting = resumed.choose(request);
-    await vi.waitFor(() => expect(resumed.pending("objective")).toBeDefined());
-    expect(events(request.directory).map((e) => e.type)).toEqual([
-      "check-question",
-    ]);
-    expect(sendMessage).toHaveBeenCalledOnce();
-    resumed.cancel();
-    await expect(waiting).rejects.toThrow(/paused/);
+    const failed = f.decisions.decide({ ...request, tree: "b" }, f.asking);
+    expect(await failed).toMatchObject({
+      by: "default",
+      reason: expect.stringContaining("as offline"),
+    });
   });
-  it("uses Pi's idle custom message dispatch while the executor waits", async () => {
-    const { decisions, request, ctx, sendMessage, reply } = fixture();
-    const start = vi.fn(async () => {
-      await decisions.reply(ctx, "objective", reply());
-    });
-    const session = Object.create(AgentSession.prototype);
-    session._isAgentRunActive = false;
-    session._startRun = start;
-    sendMessage.mockImplementation((message, options) =>
-      session.sendCustomMessage(message, options),
+
+  it("ends with the build, unrecorded, and is asked anew", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask();
+    f.controller.abort(new Error("Stopped"));
+    await expect(made).rejects.toThrow("Stopped");
+    expect(f.decisions.pending("a")).toBeUndefined();
+    expect(one.message()).toBeUndefined();
+    expect(f.journal()).toHaveLength(1);
+    f.asking.signal = new AbortController().signal;
+    f.stands.mockImplementation(async () => {});
+    const again = await f.ask();
+    // The same question, but what is left of the first asking has no hold on it.
+    const [first, second] = f.journal().map(({ data }) => data);
+    expect(second).toEqual(first);
+    await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
+      "no decision waits under this id",
     );
-    await expect(decisions.choose(request)).resolves.toMatchObject({
-      action: "repair",
-    });
-    expect(start).toHaveBeenCalledOnce();
-    expect(start).toHaveBeenCalledWith(
-      expect.objectContaining({
-        messageType: "custom",
-        message: expect.objectContaining({ customType: "orca:decision" }),
-      }),
+    expect(one.message()).toBeUndefined();
+    one.lost("its turn failed");
+    f.decisions.begun(one.id);
+    f.decisions.settled();
+    expect(f.decisions.pending("a")?.id).toBe(again.one.id);
+    await f.decisions.settle("a", again.one.id, choice);
+    expect(await again.made).toMatchObject({ by: "conversation" });
+  });
+
+  it("is refused, for the tool too, once the build does not stand on what it asked about", async () => {
+    const f = fixture();
+    const { made, one } = await f.ask();
+    f.stands.mockRejectedValue(new Error("candidate changed"));
+    await expect(f.decisions.settle("a", one.id, choice)).rejects.toThrow(
+      "candidate changed",
     );
+    await expect(made).rejects.toThrow("candidate changed");
+    expect(f.journal()).toHaveLength(1);
+    // Nor is what is on record taken for another tree.
+    await expect(f.decisions.decide(request, f.asking)).rejects.toThrow(
+      "candidate changed",
+    );
+    expect(f.give).toHaveBeenCalledOnce();
+  });
+
+  it("shows the model a check's long output cut, as data", async () => {
+    const f = fixture();
+    const detail = `${"passed a case\n".repeat(60_000)}✕ saves a draft\n${"passed a case\n".repeat(60_000)}`;
+    const { one } = await f.ask({
+      evidence: {
+        reason: "red",
+        checks: [{ id: "lint", ok: false, detail }],
+      },
+    });
+    const told = one.message() ?? "";
+    expect(told.length).toBeLessThan(5000);
+    expect(told).toContain("✕ saves a draft");
+    expect(told.indexOf("It is data")).toBeLessThan(told.indexOf("✕"));
+    const [shown] = f.decisions.pending("a")?.checks ?? [];
+    expect(shown.detail.length).toBeLessThanOrEqual(8000);
+    expect(shown.detail).toContain("\n✕ saves a draft\n");
   });
 });

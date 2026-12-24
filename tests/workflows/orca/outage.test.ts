@@ -16,7 +16,7 @@ vi.mock("node:timers/promises", () => ({
     clock.sleep = 0;
   },
 }));
-const { outageOf, outagePause, pause } = await import(
+const { awake, outageOf, outagePause, pause } = await import(
   "../../../src/workflows/orca/outage.ts"
 );
 
@@ -54,6 +54,16 @@ describe("the pause before a provider is asked again", () => {
     clock.sleep = -3600_000;
     await pause(5000, new AbortController().signal);
     expect(total()).toBe(5000);
+  });
+
+  it("lasts as long awake where a sleep is not to spend it", async () => {
+    clocks();
+    clock.sleep = 14 * 3600_000;
+    await awake(2500, new AbortController().signal);
+    expect(waited).toEqual([1000, 1000, 500]);
+    await expect(
+      awake(1000, AbortSignal.abort(new Error("Stopped"))),
+    ).rejects.toThrow("Stopped");
   });
 
   it("rejects once it is aborted", async () => {

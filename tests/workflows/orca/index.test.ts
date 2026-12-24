@@ -106,6 +106,7 @@ async function harness(agent: StageScript | StageRunner = research) {
   /** The messages that reached the model, as the session has them. */
   const reached: { type: "message"; message: object }[] = [];
   f.ctx.sessionManager = {
+    ...f.ctx.sessionManager,
     getLeafId: () => null,
     getBranch: () => reached,
     getSessionFile: () => undefined,
@@ -544,13 +545,13 @@ describe("Orca commands and conversation tools", () => {
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
         "obj_answer",
-        "obj_choose",
         "obj_context",
         "obj_decide",
         "obj_interview",
         "obj_investigate",
         "obj_plan",
         "obj_research",
+        "obj_settle",
         "obj_spike",
         "obj_start",
         "obj_stop",
@@ -2398,8 +2399,8 @@ describe("Orca objectives", () => {
     const abort = new AbortController();
     return {
       ...h,
-      ask: (question: ChatQuestion, lacks?: Parameters<AskUser>[3]) =>
-        (deps.ask as AskUser)(h.key, question, abort.signal, lacks),
+      ask: (question: ChatQuestion) =>
+        (deps.ask as AskUser)(h.key, question, abort.signal),
       stopBuild: () => abort.abort(new Error("Stopped")),
       /** It runs from here on, for `/obj stop` and the like. */
       begins: () => {
@@ -2417,9 +2418,9 @@ describe("Orca objectives", () => {
   };
   const ruling: ChatQuestion = {
     id: "r1",
-    title: "P1 Create a · round 1: a check fails again",
+    title: "Final acceptance after P2 failed",
     message: "lint is red",
-    options: ["Continue", "Carry on, with a reason"],
+    options: ["Fix it", "Accept it as it is"],
   };
   const stageAsks: ChatQuestion = {
     id: "s1",
@@ -2430,15 +2431,13 @@ describe("Orca objectives", () => {
     const h = await building();
     try {
       const [plan] = h.posted();
-      const reply = h.ask(ruling, ({ words }) =>
-        words === "2" ? "Why carry on? Nothing is recorded yet" : undefined,
-      );
+      const reply = h.ask(ruling);
       expect(askedNow()).toBe("r1");
       expect(h.posted().at(-1)).toMatchObject({
         title: ruling.title,
         question: "r1",
         summary: expect.stringMatching(
-          /^lint is red\n\n1\. Continue\n2\. Carry on, with a reason\n/,
+          /^lint is red\n\n1\. Fix it\n2\. Accept it as it is\n/,
         ),
       });
       expect(h.told().at(-1)).toContain("Nothing you do answers it");
@@ -2450,9 +2449,6 @@ describe("Orca objectives", () => {
       await expect(
         h.call("obj_answer", { objective: h.key, id: "r1", answer: "2" }),
       ).rejects.toThrow("only the user answers this one");
-      expect(await h.send("2")).toBe(true);
-      expect(h.notices().at(-1)).toBe("Why carry on? Nothing is recorded yet");
-      expect(askedNow()).toBe("r1");
       expect(await h.send("2 it was red before")).toBe(true);
       expect(await reply).toEqual({ option: 2, words: "2 it was red before" });
       expect(h.told().at(-1)).toContain('option 2: "2 it was red before"');

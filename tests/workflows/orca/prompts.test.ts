@@ -425,11 +425,19 @@ describe("red at base", () => {
           "- red at base: `unit-tests`: TestClock flakes",
           "The suite is red at base: all of it",
           "Red at base:",
+          "Red at base: types —   ",
+          "Red at base: lint-test —",
+          "Red at base: lint-test -  ",
+          "Red at base: lint-test",
+          "Red at base: e2e-web - TestLogin times out",
+          "Red at base: `a-b`: x-y",
         ].join("\n"),
       ),
     ]).toEqual([
       ["lint", "gocognit on main.go"],
       ["unit-tests", "TestClock flakes"],
+      ["e2e-web", "TestLogin times out"],
+      ["a-b", "x-y"],
     ]);
     expect(redAtBase("Repaired").size).toBe(0);
   });

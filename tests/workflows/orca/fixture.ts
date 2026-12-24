@@ -15,6 +15,7 @@ import {
   type Spec,
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
+import { Decisions } from "../../../src/workflows/orca/decisions.ts";
 import type { AskUser } from "../../../src/workflows/orca/loop.ts";
 import type {
   AgentKind,
@@ -72,13 +73,12 @@ export interface Asked {
   words: (title: string) => Promise<string | undefined>;
 }
 /**
- * What `user` answers a build, by the number of what they choose, with their
- * words once it lacks them. A question without options gets their words, or is
+ * What `user` answers a build, by the number of what they choose. A question without options gets their words, or is
  * left for later. One they choose nothing for waits until the build stops.
  */
 export const asks =
   (user: Asked): AskUser =>
-  async (_key, { title, message, options }, signal, lacks) => {
+  async (_key, { title, message, options }, signal) => {
     if (!options.length) {
       const words = await user.words(title);
       return words ? { words } : { words: "", later: true };
@@ -93,18 +93,52 @@ export const asks =
         if (signal.aborted) end();
         signal.addEventListener("abort", end, { once: true });
       });
-    const bare = { option, words: `${option}` };
-    const line = lacks?.(bare);
-    // A repair's reason may stand, or the user's own.
-    const why =
-      line !== undefined || label?.startsWith("Decline it")
-        ? await user.words(line ?? "")
-        : undefined;
-    const answer = why ? { option, words: `${option} ${why}` } : bare;
-    const still = lacks?.(answer);
-    if (still !== undefined) throw new Error(still);
-    return answer;
+    return { option, words: `${option}` };
   };
+
+/** The conversation that decides for a build: an option by its id, and why. */
+export interface Judge {
+  choose: (
+    title: string,
+    ids: string[],
+  ) => string | undefined | Promise<string | undefined>;
+  why: string;
+  finding?: string;
+}
+export const judges = (): Judge => ({
+  choose: vi.fn(async () => undefined),
+  why: "It is what the plan needs",
+});
+/**
+ * What decides for a build as `judge` does. Where that chooses nothing the
+ * decision waits until the build stops.
+ */
+export const judged = (judge: Judge): Decisions => {
+  const decisions: Decisions = new Decisions(
+    ({ id, objective, lost }) => {
+      const asked = decisions.pending(objective);
+      const ids = (asked?.options ?? []).map((o) => o.id);
+      void Promise.resolve(
+        judge.choose(`${asked?.title}\n${asked?.reason}`, ids),
+      )
+        .then(async (option) => {
+          if (option !== undefined)
+            await decisions.settle(objective, id, {
+              option,
+              finding: judge.finding,
+              reason: judge.why,
+              behavior: false,
+            });
+        })
+        .catch((error) => lost(String(error)));
+    },
+    (_ms, signal) =>
+      new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  return decisions;
+};
 
 /** Declines an approval: its last label. */
 export const decline = answer((_title, labels) => labels.at(-1));
@@ -292,6 +326,14 @@ async function base() {
   const pi = { ...exec, appendEntry } as unknown as ExtensionAPI & {
     appendEntry: typeof appendEntry;
   };
+  ctx.sessionManager = {
+    getEntries: () =>
+      appendEntry.mock.calls.map(([customType, data]) => ({
+        type: "custom",
+        customType,
+        data,
+      })),
+  } as unknown as ExtensionContext["sessionManager"];
   return { bare, repo, pi, ctx };
 }
 export const fixture = base;

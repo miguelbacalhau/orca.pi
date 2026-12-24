@@ -324,7 +324,7 @@ export const changeSchema = Type.Object(
  * A finding declined, and why. A run's repair stage's decline is weighed by
  * the next review, which may rebut it. In a loop its decline of a medium or
  * low finding stands (the reviews are told never to raise it again), and its
- * decline of a critical or high one is put to the user. The user's, made at a loop's ruling, settles the finding
+ * decline of a critical or high one is ruled on. A ruling's decline settles the finding
  * (`unsettledReview`).
  */
 export const declineSchema = Type.Object(
@@ -452,9 +452,8 @@ export function phaseReview(review: Review): Review {
   };
 }
 /**
- * A review without the findings the user settled: one the user declined at a
- * ruling never gates again, never reaches a repair and is never put to the
- * user a second time, whatever the reviewer says of it since. A finding's ID
+ * A review without the settled findings: one declined at a ruling never gates
+ * again, never reaches a repair and is never ruled on a second time, whatever the reviewer says of it since. A finding's ID
  * is its identity across the rounds (the reviewer keeps it for a finding that
  * persists), so the ID is what a settled decline matches. The recorded review
  * keeps every finding as returned.
@@ -489,7 +488,7 @@ export function repeatedFindings(
 }
 
 /**
- * A red check the user accepted, which gates no round from then on: for the
+ * A red check a ruling accepted, which gates no round from then on: for the
  * whole objective, as a baseline entry (`entry`) saying what in it was red
  * at the objective's base (`description`), or for this item only. The check
  * is accepted by its id; a review is told what was accepted, and raises

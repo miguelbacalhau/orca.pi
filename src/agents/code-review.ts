@@ -74,7 +74,7 @@ stage's reason: re-raise it only if that reason is wrong, keeping its ID and
 saying why in rebuttal; otherwise drop it, or mark a medium or low one
 accepted. Set rebuttal on no other finding. When the request says the repair
 stage's declines stand, they do: never raise one of them again. A finding the
-request lists as settled by the user is closed, with no rebuttal: never raise
+request lists as settled is closed, with no rebuttal: never raise
 it again, in any wording, under any ID, at any severity, and never reuse its
 ID.
 

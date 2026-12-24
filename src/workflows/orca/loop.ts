@@ -50,9 +50,14 @@ import {
   validate,
   verificationSchema,
 } from "./contracts.ts";
-import { type CheckDecisions, DecisionUnavailable } from "./decisions.ts";
-import { commandLine } from "./documents.ts";
-import { objectiveLines, objNotice } from "./notice.ts";
+import {
+  type Choice,
+  type DecisionOption,
+  Decisions,
+  type Made,
+} from "./decisions.ts";
+import { commandLine, commandRun } from "./documents.ts";
+import { objectiveLines, objNotice, objNoticed } from "./notice.ts";
 import {
   type AdHocPhase,
   addPhase,
@@ -77,7 +82,6 @@ import {
 import { assertHeld, executorRefusal, passRefusal } from "./objective-owner.ts";
 import {
   answerLine,
-  type ChatAnswer,
   type ChatQuestion,
   type ChatReply,
   saidLine,
@@ -118,6 +122,7 @@ import {
   type ReviewPolicy,
   type Ruling,
   reviewAndCommit,
+  STALL_CAP,
   type StageQuestion,
   type StopPoint,
   settleStage,
@@ -158,7 +163,7 @@ import {
  * file order, inside the objective worktree, one commit per phase on
  * `feature/<slug>`. The phase starts directly at implementation
  * and advances through checks, review, repair and commit,
- * with the user settling its stop points, and each attempt is a checkpointed
+ * with its stop points decided (`decisions.ts`), and each attempt is a checkpointed
  * workflow under `loop/P<n>/<attempt>/`, so an interrupted phase resumes from
  * its last completed step.
  */
@@ -470,29 +475,21 @@ export function infeasibleSource(phase: string): string {
   return `${phase} (infeasible)`;
 }
 
-const RULE = {
-  continue: "Continue: one more repair round",
-  proceed: "Continue: go on to review",
-  decline: "Decline a finding, with a reason",
-  baseline:
-    "Accept it as known red at the base, for the whole objective, with a reason",
-  carry:
-    "Carry on with it red, this phase only, with a reason (unverified until final acceptance passes)",
-  commit: "Commit anyway (the deliverable becomes unverified)",
-  block: "Block: open a decision and stop the build",
-  agree: "Decline it: the repair is right, and your decline settles it",
-  fix: "Fix it: send it back to repair with your reason",
-} as const;
 /**
- * The failing checks a ruling may accept: all of them for the phase, and
- * for the whole objective those the last repair said fail the same way
- * without the phase's change, with what it said is red in each.
+ * The failing checks a ruling may accept: all of them for the phase, and for the
+ * whole objective those `atBase`, which the last repair said fail the same way
+ * without the phase's change and the comparison with the base proved, with what
+ * it said is red in each. `own` are those of the phase's acceptance that are no
+ * check of the project's.
  */
 export interface CheckOffer {
   failing: string[];
   atBase: Array<{ check: string; description: string }>;
+  own?: string[];
 }
 const NO_CHECKS: CheckOffer = { failing: [], atBase: [] };
+/** The round no repair follows: the review of its result would be one too many. */
+const LAST_ROUND = STALL_CAP - 1;
 const KINDS: Record<StopPoint["kind"], string> = {
   amendment: "the fix belongs in the plan",
   check: "a check fails again",
@@ -501,54 +498,134 @@ const KINDS: Record<StopPoint["kind"], string> = {
   empty: "the phase changed nothing",
   decline: "the repair declined a blocking finding",
 };
-function continueLabel(stop: StopPoint): string {
-  return stop.id === "implement" ||
-    stop.id.startsWith("repair-") ||
-    stop.id.startsWith("hook-repair-") ||
-    stop.id.startsWith("commit-")
-    ? RULE.proceed
-    : RULE.continue;
-}
 /**
- * What a ruling at `stop` may choose: continue (not past the last round, nor
- * where a repair changed nothing about the same red checks), decline one of its
- * findings, accept its failing checks (as known red at the objective's
- * base when the repair said they are, or for this phase only), commit the
- * tree as it stands (not before anything is built, not over a refused
- * commit, since a hook is never bypassed, not where the phase changed
- * nothing, since a phase's commit is never its base, and not where only a
- * check fails again: carrying on with it red commits the same tree,
- * restorably), or block. Where the repair declined a critical or high
- * finding the choices are that dispute's alone: decline it, which settles
- * it, send it back to be fixed, or block.
+ * What can be ruled at `stop`: only what can be carried out from there. No
+ * option passes over a commit hook, and a phase that changed nothing has
+ * nothing to accept or commit. At the last round nothing is offered that leaves
+ * something to repair, and where a repair changed nothing about the same red
+ * checks, nothing that sends one of them to repair again. Where only a check fails, carrying on commits the same
+ * tree as committing anyway would, restorably. Where the repair declined a
+ * critical or high finding, the options are that dispute's alone.
  */
-export function rulingChoices(
+export function rulingOptions(
   stop: StopPoint,
-  offer: CheckOffer = NO_CHECKS,
-): PickChoice[] {
+  { failing, atBase }: CheckOffer = NO_CHECKS,
+): DecisionOption[] {
+  const last = stop.round >= LAST_ROUND;
+  const aside = {
+    id: "aside",
+    label: "Set the phase aside: it waits on an open decision",
+  };
   if (stop.kind === "decline")
-    return [{ label: RULE.agree }, { label: RULE.fix }, { label: RULE.block }];
+    return [
+      {
+        id: "fix",
+        label: "Fix it: back to repair with your reason, and no more declined",
+      },
+      { id: "agree", label: "Agree with the repair: the finding is settled" },
+      aside,
+    ];
+  const repair =
+    last || stop.stuck
+      ? []
+      : [
+          {
+            id: "repair",
+            label: stop.id.startsWith("commit-")
+              ? "Go on: check and review the tree again"
+              : "Repair: one more round",
+          },
+        ];
+  if (stop.kind === "commit" || stop.kind === "empty")
+    return [...repair, aside];
+  const findings = stop.findings.map((f) => f.id);
+  // Whether what is accepted leaves nothing that blocks, or a round to fix it.
+  const passes = (checks: number) =>
+    checks === failing.length
+      ? !last || findings.length === 0
+      : !last && !stop.stuck;
   return [
-    ...(stop.round >= 4 || stop.stuck ? [] : [{ label: continueLabel(stop) }]),
-    ...(stop.findings.length ? [{ label: RULE.decline }] : []),
-    ...(offer.atBase.length
+    ...repair,
+    ...(findings.length && !last && !stop.stuck
       ? [
           {
-            label: RULE.baseline,
-            description: offer.atBase
-              .map((b) => `${b.check}: ${b.description}`)
-              .join("; "),
+            id: "decline",
+            label: "Decline a finding: it is settled",
+            needs: findings,
           },
         ]
       : []),
-    ...(offer.failing.length
-      ? [{ label: RULE.carry, description: offer.failing.join(", ") }]
+    ...(atBase.length && passes(atBase.length)
+      ? [
+          {
+            id: "baseline",
+            label: `Accept as red at the base, for the whole objective: ${atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`,
+          },
+        ]
       : []),
-    ...(stop.kind === "commit" || stop.kind === "empty" || stop.kind === "check"
+    ...(failing.length && passes(failing.length)
+      ? [
+          {
+            id: "carry",
+            label: `Carry on with ${failing.join(", ")} red, this phase only: unverified until final acceptance passes`,
+          },
+        ]
+      : []),
+    ...(stop.kind === "check"
       ? []
-      : [{ label: RULE.commit }]),
-    { label: RULE.block },
+      : [
+          {
+            id: "commit",
+            label:
+              "Commit anyway, with what is open: the deliverable becomes unverified",
+          },
+        ]),
+    aside,
   ];
+}
+/**
+ * What is ruled at `stop` when the conversation does not. A project check that
+ * went red with the phase is passed over by nobody: it may not even build. The
+ * phase's own acceptance is red at the base by nature, so it is never taken for
+ * a failure of the base's here.
+ */
+export function rulingFallback(
+  stop: StopPoint,
+  { failing, atBase, own = [] }: CheckOffer = NO_CHECKS,
+): Choice {
+  const offered = rulingOptions(stop, { failing, atBase });
+  const [first] = offered;
+  const choice = (option: string, reason: string): Choice => ({
+    option,
+    reason,
+    behavior: false,
+  });
+  if (stop.kind === "decline")
+    return stop.round >= LAST_ROUND
+      ? choice(
+          "agree",
+          `no round is left to fix it, so it stays open. The repair's reason: ${stop.declined?.reason ?? "none"}`,
+        )
+      : choice("fix", "a disputed finding is fixed while there is a round");
+  if (first.id === "repair")
+    return choice("repair", "there is a round left to fix it");
+  const known = new Set(atBase.map((b) => b.check));
+  const has = (id: string) => offered.some((o) => o.id === id);
+  if (failing.every((id) => known.has(id) || own.includes(id))) {
+    if (has("commit"))
+      return choice(
+        "commit",
+        "another round would not resolve what is open, or there is none",
+      );
+    if (has("baseline") && failing.every((id) => !own.includes(id)))
+      return choice("baseline", "the base has the same failure");
+    if (has("carry"))
+      return choice(
+        "carry",
+        "no other check of the project went red with the phase",
+      );
+  }
+  return choice("aside", "no other way on is safe without somebody's look");
 }
 
 const rulingAnswerSchema = Type.Union([
@@ -556,6 +633,7 @@ const rulingAnswerSchema = Type.Union([
   Type.Object({
     kind: Type.Literal("decline"),
     declines: Type.Array(declineSchema),
+    open: Type.Optional(Type.Boolean()),
     decision: text,
   }),
   Type.Object({
@@ -569,58 +647,35 @@ const rulingAnswerSchema = Type.Union([
     decision: text,
   }),
   Type.Object({ kind: Type.Literal("commit"), decision: text }),
-  Type.Object({ kind: Type.Literal("block"), decision: text }),
+  Type.Object({ kind: Type.Literal("aside"), decision: text }),
 ]);
-type RulingChoice = Ruling | { kind: "block" };
+type RulingChoice = Ruling | { kind: "aside" };
 
-/** `choices` as the question in the chat lists them. */
-const optionsOf = (choices: readonly PickChoice[]): string[] =>
-  choices.map(({ label, description }) =>
-    description === undefined ? label : `${label} — ${description}`,
-  );
-
-/** A word that reads as the id of a finding: `F2`, `api-1`, `AUTH-BYPASS`. */
-const FINDING_ID =
-  /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]+$|^[A-Z][A-Z_-]*[A-Z]$/;
-
-/**
- * What the user's `answer` rules at `stop`, whose options are `rulingChoices`;
- * or, in a line, what it lacks for that: a reason, or which finding it is about.
- */
+/** What `made`, one of `rulingOptions`, rules at `stop`. */
 export function rulingOf(
   stop: StopPoint,
   offer: CheckOffer,
-  { option, words }: ChatAnswer,
-): RulingChoice | string {
-  const choice = rulingChoices(stop, offer)[option - 1]?.label;
-  // All that they wrote after the number.
-  const reason = words.replace(/^\S+\s*/, "");
-  const lacks = (asks: string, how = "because …") =>
-    `${asks} Nothing is recorded yet: write it after the number, as in \`${option} ${how}\`.`;
-  switch (choice) {
-    case RULE.commit:
-      return { kind: "commit" };
-    case RULE.block:
-      return { kind: "block" };
-    case RULE.agree: {
-      // Just agreeing leaves the repair's reason as the decline's.
-      const theirs = stop.declined?.reason ?? "The repair's decline stands";
-      const [{ id }] = stop.findings;
+  { option, finding, reason, by }: Omit<Made, "id">,
+): RulingChoice {
+  const [first] = stop.findings;
+  switch (option) {
+    case "repair":
+      return { kind: "continue" };
+    case "decline":
       return {
         kind: "decline",
-        declines: [{ finding: id, reason: reason || theirs }],
+        declines: [{ finding: finding ?? first.id, reason }],
       };
-    }
-    case RULE.fix: {
-      const [{ id }] = stop.findings;
-      if (!reason) return lacks(`Why must ${id} be fixed?`);
-      return { kind: "fix", fixes: [{ finding: id, reason }] };
-    }
-    case RULE.baseline:
-      if (!reason)
-        return lacks(
-          `Why accept ${offer.atBase.map((b) => b.check).join(", ")} as red at the base? Every later phase passes over it.`,
-        );
+    case "agree":
+      return {
+        kind: "decline",
+        declines: [{ finding: first.id, reason }],
+        // Nobody judged the dispute.
+        ...(by === "default" ? { open: true } : {}),
+      };
+    case "fix":
+      return { kind: "fix", fixes: [{ finding: first.id, reason }] };
+    case "baseline":
       return {
         kind: "accept",
         accepted: offer.atBase.map(({ check, description }) => ({
@@ -630,9 +685,7 @@ export function rulingOf(
           reason,
         })),
       };
-    case RULE.carry:
-      if (!reason)
-        return lacks(`Why carry on with ${offer.failing.join(", ")} red?`);
+    case "carry":
       return {
         kind: "accept",
         accepted: offer.failing.map((check) => ({
@@ -641,49 +694,21 @@ export function rulingOf(
           reason,
         })),
       };
-    case RULE.decline: {
-      const { findings } = stop;
-      const [first = ""] = reason.split(/\s/, 1);
-      const id = first.replace(/[:,.]$/, "");
-      const alike = findings.filter(
-        (f) => f.id.toLowerCase() === id.toLowerCase(),
-      );
-      const named =
-        alike.find((f) => f.id === id) ??
-        (alike.length === 1 ? alike[0] : undefined);
-      // The only one there is needs no name, but another's is not taken for it.
-      const finding =
-        named ??
-        (findings.length === 1 && !FINDING_ID.test(id)
-          ? findings[0]
-          : undefined);
-      const said = named ? reason.slice(first.length).trim() : reason;
-      if (!finding || !said)
-        return lacks(
-          finding
-            ? `Why decline ${finding.id}? Your decline settles it.`
-            : `Which finding, and why? There is ${findings.map((f) => `${f.id} (${f.severity}, ${f.location})`).join(", ")}.`,
-          `${(finding ?? findings[0]).id} because …`,
-        );
-      return {
-        kind: "decline",
-        declines: [{ finding: finding.id, reason: said }],
-      };
-    }
+    case "commit":
+      return { kind: "commit" };
     default:
-      return { kind: "continue" };
+      return { kind: "aside" };
   }
 }
 
 /**
  * Puts a question of a build to the user, which waits for as long as they take,
- * and rejects with `signal`. `lacks` says what an answer by number still needs.
+ * and rejects with `signal`.
  */
 export type AskUser = (
   key: string,
   question: ChatQuestion,
   signal: AbortSignal,
-  lacks?: (answer: ChatAnswer) => string | undefined,
 ) => Promise<ChatReply>;
 
 /** How a build reaches the user. */
@@ -693,16 +718,26 @@ interface User {
   holds(): void;
 }
 
-/** Whether `step` of the attempt at `directory` put its question to the user. */
-const askedUser = (directory: string, step: string): boolean =>
-  events(directory).some(
-    (e) =>
-      e.type === "user-question" && (e.data as { step: string }).step === step,
-  );
+/** The tree a build asks about, and the worktree that must still hold it. */
+interface About {
+  cwd: string;
+  candidate: Candidate;
+}
+/** Throws once the build may not go on, or not on what it asks `about`. */
+async function assertStands(
+  runtime: Runtime,
+  { holds }: Pick<User, "holds">,
+  said: string,
+  about?: About,
+): Promise<void> {
+  if (about) await runtime.assertCandidate(about.cwd, about.candidate, said);
+  runtime.wf.signal.throwIfAborted();
+  holds();
+}
 
 /**
- * What the user answers to `asks`, at `step` of the attempt. Every question of a
- * build is asked here. It is bound to the attempt, the step, what it offers and
+ * What the user answers to `asks`, at `step` of the attempt. What a build still
+ * asks the user is asked here. It is bound to the attempt, the step, what it offers and
  * the candidate it is `about`, if it is about one. That this still stands, and
  * the build still has its lock, is looked at right before the answer is recorded
  * or taken from the record. It is on record before it does anything, so an
@@ -713,16 +748,11 @@ async function askUser(
   user: User,
   step: string,
   asks: Omit<ChatQuestion, "id">,
-  about?: { cwd: string; candidate: Candidate },
-  lacks?: (answer: ChatAnswer) => string | undefined,
+  about?: About,
 ): Promise<ChatReply & { id: string }> {
   const { directory } = runtime.manifest;
   const { signal, host } = runtime.wf;
-  const stands = async (said: string) => {
-    if (about) await runtime.assertCandidate(about.cwd, about.candidate, said);
-    signal.throwIfAborted();
-    user.holds();
-  };
+  const stands = (said: string) => assertStands(runtime, user, said, about);
   const tree = about?.candidate.tree;
   const id = digest({ directory, step, tree, ...asks });
   const question = { id, ...asks };
@@ -732,7 +762,7 @@ async function askUser(
   );
   if (known) return known.data as ChatReply & { id: string };
   event(directory, "user-question", { ...question, step, tree });
-  const reply = await user.ask(runtime.objective, question, signal, lacks);
+  const reply = await user.ask(runtime.objective, question, signal);
   await stands("Your answer was not recorded");
   event(directory, "user-answer", { id, ...reply });
   objNotice(host.pi, answerLine(question, reply));
@@ -771,7 +801,7 @@ const settledSchema = Type.Union([
 ]);
 /**
  * Saves a decision that a step raised, once: a restarted step finds it. One that
- * records the user's answer is known by that, whatever became of it since.
+ * records an answer is known by that, whatever became of it since.
  */
 function raise(
   repo: Repository,
@@ -790,8 +820,9 @@ function raise(
   );
 }
 /**
- * Records a ruling as a decision: a decided one with its source (`P3 round 2
- * (stall)`), or, for a block, the open decision the phase now waits on.
+ * Records what was `made` at a stop as a decision of Orca's own: a decided one
+ * with its source (`P3 round 2 (stall)`), or, for a phase set aside, the open
+ * decision it now waits on. One that is recorded already is returned as it is.
  */
 export function recordRuling(
   repo: Repository,
@@ -799,50 +830,47 @@ export function recordRuling(
   phase: string,
   stop: StopPoint,
   choice: RulingChoice,
-  offer: CheckOffer = NO_CHECKS,
-  /** The user's answer that gave it. */
-  answer?: string,
+  offer: CheckOffer,
+  made: Made,
 ): Decision {
-  const source = rulingSource(phase, stop);
-  if (choice.kind === "block")
+  const { id: answer, option, by, behavior, reason } = made;
+  const options = rulingOptions(stop, offer);
+  const fields = {
+    source: rulingSource(phase, stop),
+    options: options.map((o) => o.label),
+    answer,
+    why: clip(reason),
+    own: {
+      by,
+      behavior,
+      instead: options.filter((o) => o.id !== option).map((o) => o.label),
+    },
+  };
+  if (choice.kind === "aside")
     return raise(repo, key, {
+      ...fields,
+      // The user is as free as with any open decision.
+      options: [],
       question: clip(
         `${phase} is blocked: ${stop.reason} How should it go on?`,
       ),
       state: "open",
-      source,
-      options: [],
-      answer,
     });
   const decision =
     choice.kind === "continue"
-      ? continueLabel(stop)
+      ? options[0].label
       : choice.kind === "commit"
         ? "Commit anyway; the deliverable is unverified"
         : choice.kind === "accept"
           ? choice.accepted.map(acceptance).join("; ")
           : choice.kind === "fix"
-            ? choice.fixes
-                .map((d) => `Fix ${d.finding}: ${d.reason}`)
-                .join("; ")
-            : choice.declines
-                .map((d) => `Decline ${d.finding}: ${d.reason}`)
-                .join("; ");
+            ? `Fix ${choice.fixes.map((d) => d.finding).join(", ")}`
+            : `Decline ${choice.declines.map((d) => d.finding).join(", ")}${choice.open ? ", which stays listed as open" : ""}`;
   return raise(repo, key, {
+    ...fields,
     question: clip(`${phase} round ${stop.round}: ${stop.reason}`),
     state: "decided",
-    source,
-    options: rulingChoices(stop, offer).map((c) => c.label),
     decision,
-    answer,
-    why:
-      choice.kind === "decline"
-        ? choice.declines.map((d) => d.reason).join("; ")
-        : choice.kind === "fix"
-          ? choice.fixes.map((d) => d.reason).join("; ")
-          : choice.kind === "accept"
-            ? (choice.accepted[0]?.reason ?? "Accepted by the user")
-            : "Ruled by the user at the stop point",
   });
 }
 /** An accepted check as its decision reads. */
@@ -870,23 +898,23 @@ function saidAtBase(
   phase: string,
   round: number,
 ): Map<string, string> {
-  // The turn that ran last, where the repair stopped to ask the user.
-  const name = `${phase}-repair-round-${round}`;
-  const turn = (file: string) =>
-    Number(/-answer-([0-9]+)\.json$/.exec(file)?.[1] ?? 0);
+  // The turn that ran last: the repair, the one after a rejected dispute, or
+  // either's after it stopped to ask the user.
+  const step = `${phase}/repair/round-${round}`;
+  const last = events(directory)
+    .filter((e) => e.type === "stage-completed")
+    .map((e) => (e.data as { key: string }).key)
+    .findLast((key) =>
+      [step, `${step}-fix`].includes(key.replace(/\/answer-[0-9]+$/, "")),
+    );
+  if (!last) return new Map();
   try {
-    const plans = path.join(directory, "plans");
-    const file = fs
-      .readdirSync(plans)
-      .filter((f) => f === `${name}.json` || f.startsWith(`${name}-answer-`))
-      .sort((a, b) => turn(a) - turn(b))
-      .at(-1);
-    if (!file) return new Map();
-    const summary = (
-      JSON.parse(fs.readFileSync(path.join(plans, file), "utf8")) as {
-        summary?: unknown;
-      }
-    ).summary;
+    const { summary } = JSON.parse(
+      fs.readFileSync(
+        path.join(directory, "plans", `${last.replaceAll("/", "-")}.json`),
+        "utf8",
+      ),
+    ) as { summary?: unknown };
     return redAtBase(typeof summary === "string" ? summary : "");
   } catch {
     return new Map();
@@ -970,6 +998,12 @@ function openQuestion(directory: string): ChatQuestion | undefined {
     : undefined;
 }
 
+/** Whether the attempt with the journal `history` waits for a decision. */
+const decides = (history: ReturnType<typeof events>): boolean =>
+  history.findLast(({ type }) =>
+    ["workflow", "decision-asked", "decision-made"].includes(type),
+  )?.type === "decision-asked";
+
 /**
  * The build that runs on objective `key`, whichever Pi runs it, to be shown:
  * its phase, the phases of the plan and the stage, read from the records and
@@ -993,15 +1027,15 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
         ? latestFinal(repo, key)
         : latestAttempt(repo, key, phase);
     const asks = attempt && openQuestion(attempt);
-    const outage = attempt && outageOf(events(attempt));
+    const history = attempt ? events(attempt) : [];
+    const outage = outageOf(history);
     return {
       ...(phase === undefined ? {} : { phase }),
       total: phases.length,
-      ...(attempt && phase !== undefined
-        ? phaseActivity(events(attempt), phase)
-        : {}),
+      ...(attempt && phase !== undefined ? phaseActivity(history, phase) : {}),
       ...now,
       ...(outage ? { outage } : {}),
+      ...(decides(history) ? { decides: true } : {}),
       ...(asks ? { asks } : {}),
     };
   } catch {
@@ -1356,12 +1390,11 @@ interface PhaseRun extends User {
   agent: StageRunner;
   pause?: Pause;
   checks: readonly RepoCheck[];
-  decisions?: CheckDecisions;
-  live(): boolean;
+  decisions: Decisions;
 }
 /**
  * Build one phase under a checkpointed attempt. Preserve the staged candidate
- * across checks, review, user decisions and commit recovery.
+ * across checks, review, decisions and commit recovery.
  */
 function phaseWorkflow(run: PhaseRun) {
   return defineWorkflow({
@@ -1436,11 +1469,15 @@ function phaseWorkflow(run: PhaseRun) {
               parent,
             );
             const said = saidAtBase(manifest.directory, id, stop.round);
+            const { checks, finalChecks } = manifest.options;
+            const commandOf = (c: CheckResult) =>
+              [...item.acceptance, ...checks].find((cmd) => cmd.id === c.id);
+            // By what they run: a fix phase repeats a check under another id.
+            const project = new Set(
+              [...checks, ...finalChecks].map(commandRun),
+            );
             for (const c of failing) {
-              const command = [
-                ...item.acceptance,
-                ...manifest.options.checks,
-              ].find((cmd) => cmd.id === c.id);
+              const command = commandOf(c);
               if (said.has(c.id) && (!command || !(await proven(command, c))))
                 said.delete(c.id);
             }
@@ -1451,97 +1488,52 @@ function phaseWorkflow(run: PhaseRun) {
                   ? [{ check: c.id, description: said.get(c.id) as string }]
                   : [],
               ),
+              own: failing.flatMap((c) => {
+                const command = commandOf(c);
+                return command && !project.has(commandRun(command))
+                  ? [c.id]
+                  : [];
+              }),
             };
-            // The conversation may only ask for a repair. Once it was the
-            // user's to rule on it stays theirs.
-            if (
-              stop.kind === "check" &&
-              !stop.stuck &&
-              run.decisions &&
-              stop.round < 4 &&
-              !askedUser(manifest.directory, step)
-            ) {
-              const reply = await run.decisions
-                .choose({
-                  question: {
-                    objective: key,
-                    phase: id,
-                    step: checked,
-                    remaining: 4 - stop.round,
-                    failures: failing,
-                    candidate,
-                  },
-                  directory: manifest.directory,
-                  ctx: wf.host.ctx,
-                  signal: wf.signal,
-                  live: run.live,
-                  validate: () =>
-                    runtime.assertCandidate(cwd, candidate, "Decision"),
-                })
-                // A busy conversation, an open dialog or no answer in time:
-                // the user rules instead, as on any other stop.
-                .catch((error) => {
-                  if (
-                    !(error instanceof DecisionUnavailable) ||
-                    wf.signal.aborted ||
-                    !run.live()
-                  )
-                    throw error;
-                  return undefined;
-                });
-              if (reply) {
-                wf.signal.throwIfAborted();
-                if (!run.live())
-                  throw new Error("Stopped before the decision took effect");
-                await runtime.assertCandidate(cwd, candidate, "Decision");
-                const decision = raise(repo, key, {
-                  source: rulingSource(id, stop),
-                  question: clip(stop.reason),
-                  state: "decided",
-                  options: ["repair", "ask"],
-                  decision: reply.action,
-                  why: clip(reply.reason),
-                });
-                if (reply.action === "repair")
-                  return { kind: "continue" as const, decision: decision.id };
-              }
-            }
             const why = failing.length ? uncompared(base) : undefined;
-            const reason = [
-              why ? `${stop.reason}; ${why}` : stop.reason,
-              ...(stop.stuck
-                ? [
-                    "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
-                  ]
-                : []),
-            ].join("\n");
-            const ruled = (answer: ChatAnswer) => rulingOf(stop, offer, answer);
-            const reply = await askUser(
-              runtime,
-              run,
-              step,
+            const made = await run.decisions.decide(
               {
+                objective: key,
+                phase: id,
+                step,
                 title: `${id} ${phase.title} · round ${stop.round}: ${KINDS[stop.kind]}`,
-                message: offer.atBase.length
-                  ? `${reason}\nThe repair says it is red at the base too: ${offer.atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`
-                  : reason,
-                options: optionsOf(rulingChoices(stop, offer)),
+                evidence: {
+                  reason: [
+                    why ? `${stop.reason}; ${why}` : stop.reason,
+                    ...(stop.stuck
+                      ? [
+                          "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
+                        ]
+                      : []),
+                  ].join("\n"),
+                  checks: failing,
+                  findings: stop.findings,
+                },
+                options: rulingOptions(stop, offer),
+                tree: candidate.tree,
+                fallback: rulingFallback(stop, offer),
               },
-              { cwd, candidate },
-              (answer) => {
-                const ruling = ruled(answer);
-                return typeof ruling === "string" ? ruling : undefined;
+              {
+                directory: manifest.directory,
+                signal: wf.signal,
+                stands: () =>
+                  assertStands(runtime, run, "Decision", { cwd, candidate }),
               },
             );
-            const asked = ruled(reply as ChatAnswer) as RulingChoice;
+            const ruled = rulingOf(stop, offer, made);
             // A check accepted for the whole objective is a baseline
             // entry, written before the ruling is journaled. It names the
-            // answer: a ruling that was cut off finds what it wrote already.
+            // decision: a ruling that was cut off finds what it wrote already.
             const choice: RulingChoice =
-              asked.kind === "accept"
+              ruled.kind === "accept"
                 ? {
                     kind: "accept",
-                    accepted: asked.accepted.map((a) =>
+                    accepted: ruled.accepted.map((a) =>
                       a.scope === "objective"
                         ? {
                             ...a,
@@ -1550,13 +1542,13 @@ function phaseWorkflow(run: PhaseRun) {
                               description: clip(a.description ?? a.reason),
                               reason: clip(a.reason),
                               source: rulingSource(id, stop),
-                              answer: reply.id,
+                              answer: made.id,
                             }).id,
                           }
                         : a,
                     ),
                   }
-                : asked;
+                : ruled;
             const decision = recordRuling(
               repo,
               key,
@@ -1564,12 +1556,20 @@ function phaseWorkflow(run: PhaseRun) {
               stop,
               choice,
               offer,
-              reply.id,
+              made,
             );
+            // A ruling that was cut off may have told it, or only saved it.
+            if (!objNoticed(wf.host.ctx, made.id))
+              objNotice(
+                wf.host.pi,
+                objectiveLines.decided(id, decision),
+                "info",
+                made.id,
+              );
             return { ...choice, decision: decision.id };
           },
         );
-        if (answer.kind === "block") throw new PhaseBlocked(answer.decision);
+        if (answer.kind === "aside") throw new PhaseBlocked(answer.decision);
         const { decision: _decision, ...ruling } = answer;
         return ruling;
       };
@@ -1667,13 +1667,14 @@ function phaseWorkflow(run: PhaseRun) {
         // Not by its commit, which a rebase replaces and a merge covers.
         deliveredBefore: plan.phases.some((p) => p.state === "done"),
         proven,
+        ...("commit" in base ? { base: base.commit } : {}),
         rule,
         // Without what this attempt's own rulings accept: that counts from the
         // ruling on, as the journal says, and one may have been cut off.
         accepted: () => {
           const own = new Set(
             events(manifest.directory).flatMap((e) =>
-              e.type === "user-answer" ? [(e.data as { id: string }).id] : [],
+              e.type === "decision-made" ? [(e.data as Made).id] : [],
             ),
           );
           return baselineChecks(
@@ -1824,7 +1825,7 @@ function phaseWorkflow(run: PhaseRun) {
  * 7: a round journals the red checks that gated it, may take over the review
  * of the round before, and a stop says when a repair changed nothing
  * (`stuck`). Resumed here, a generation 6 attempt could drop a review it had
- * paid for, or ask again what the user had ruled on.
+ * paid for, or ask again what was ruled on.
  */
 const GENERATION = 7;
 /**
@@ -2391,7 +2392,9 @@ function finalWorkflow(run: FinalRun) {
             {
               title: `Final acceptance after ${after.id} failed${after.source === "verify" ? " again" : ""}`,
               message: failureLine(failure),
-              options: optionsOf(choices),
+              options: choices.map(({ label, description }) =>
+                description === undefined ? label : `${label} — ${description}`,
+              ),
             },
             { cwd, candidate },
           );
@@ -2448,8 +2451,8 @@ function finalAttempt(
 
 /**
  * The report line of `phase` after an attempt: rounds, repairs, declines
- * (the repair's and the user's), the last review's unresolved findings (none
- * the user settled) and checks (a red one marked with the `baseline` entry
+ * (the repair's and the rulings'), the last review's unresolved findings (none a
+ * ruling settled, but those it left open) and checks (a red one marked with the `baseline` entry
  * or the phase ruling that accepted it), the decisions it realizes and those its rulings and readings
  * recorded, and the attempt's usage: the tokens of the sessions its workflow
  * journals refer to, read from their recordings under the log root `logs`.
@@ -2494,33 +2497,36 @@ export function phaseReport(
   const declines = new Map<string, Decline>();
   for (const review of reviews)
     for (const d of review.declines ?? []) declines.set(d.finding, d);
-  // What the user declined is settled, whatever the last review says of it.
+  // What a ruling declined is settled, whatever the last review says of it, but
+  // where it left the finding open.
   const settled = new Set<string>();
+  const open = new Set<string>();
   // The checks a ruling accepted red for this phase only.
   const carried = new Set<string>();
   for (const e of history)
     if (e.type === "ruling" && (e.data as { key: string }).key === phase.id) {
       const data = e.data as {
         declines?: Decline[];
+        open?: boolean;
         accepted?: AcceptedCheck[];
       };
       for (const d of data.declines ?? []) {
         declines.set(d.finding, d);
         settled.add(d.finding);
+        if (data.open) open.add(d.finding);
       }
       for (const a of data.accepted ?? [])
         if (a.scope === "phase") carried.add(a.check);
     }
   const mark = (c: { id: string; ok: boolean }) => {
+    // One accepted for the phase alone failed in another way than its baseline
+    // entry: it lowers the deliverable, whatever that entry covers.
+    if (!c.ok && carried.has(c.id))
+      return { id: c.id, passed: false, accepted: true };
     const known = c.ok
       ? undefined
       : baseline.findLast((b) => b.check === c.id)?.id;
-    return {
-      id: c.id,
-      passed: c.ok,
-      ...(known ? { known } : {}),
-      ...(!c.ok && !known && carried.has(c.id) ? { accepted: true } : {}),
-    };
+    return { id: c.id, passed: c.ok, ...(known ? { known } : {}) };
   };
   const outputs = checkOutputs(directory, path.resolve(directory, "../../.."));
   const last = reviews.at(-1);
@@ -2562,24 +2568,36 @@ export function phaseReport(
         }
       : {}),
     declines: [...declines.values()],
-    unresolved: found.filter(
-      (f) => f.disposition !== "fixed" && !settled.has(f.id),
-    ),
+    unresolved: [
+      ...found.filter((f) => f.disposition !== "fixed" && !settled.has(f.id)),
+      ...[...open].flatMap(
+        (id) =>
+          reviews
+            .findLast((r) => r.findings.some((f) => f.id === id))
+            ?.findings.filter((f) => f.id === id) ?? [],
+      ),
+    ],
     checks: (last?.checks ?? []).map(mark),
     ...usage,
   };
 }
-/** Whether the attempt's commit came from a "commit anyway" ruling, and its stop. */
+/**
+ * The stop whose "commit anyway" ruling the attempt's commit came from, if one
+ * did: where git refused that commit, a later round's was made.
+ */
 function committedAnyway(
   directory: string,
   phase: string,
 ): { stop: string; round: number; kind: string } | undefined {
-  return events(directory).findLast(
-    (e) =>
-      e.type === "ruling" &&
-      (e.data as { key: string; ruling: string }).key === phase &&
-      (e.data as { ruling: string }).ruling === "commit",
-  )?.data as { stop: string; round: number; kind: string } | undefined;
+  const refused = new Set<string>();
+  const anyway: Array<{ stop: string; round: number; kind: string }> = [];
+  for (const { type, data } of events(directory)) {
+    if ((data as { key?: string }).key !== phase) continue;
+    if (type === "commit-refused") refused.add((data as { site: string }).site);
+    if (type === "ruling" && (data as { ruling: string }).ruling === "commit")
+      anyway.push(data as (typeof anyway)[number]);
+  }
+  return anyway.findLast((r) => !refused.has(`round-${r.round}`));
 }
 
 export type StopMode = "now" | "after";
@@ -2637,7 +2655,8 @@ export interface ActiveLoop {
   done: Promise<LoopOutcome>;
 }
 export interface LoopDeps {
-  decisions?: CheckDecisions;
+  /** Decides for its builds; without one the fallbacks do. */
+  decisions?: Decisions;
   ask?: AskUser;
   agent?: StageRunner;
   /** Stands in for the waits for a provider that is out of reach. */
@@ -3153,7 +3172,7 @@ export class LoopExecutor {
       }
       if (probeOwnership(lock.directory).owner?.token !== lock.token)
         throw new Error(
-          "This build lost its lock while it waited for you, so nothing was recorded",
+          "This build lost its lock while it waited, so nothing was recorded",
         );
     };
     let frame = 0;
@@ -3623,11 +3642,7 @@ export class LoopExecutor {
             manifest,
             options.resume === true && done.length === 0,
             phaseWorkflow({
-              decisions: this.deps.decisions,
-              live: () =>
-                !stopping &&
-                this.active.has(key) &&
-                this.deps.live?.(repo, key) !== false,
+              decisions: this.deps.decisions ?? new Decisions(),
               repo,
               key,
               phase: phase.id,
@@ -3793,7 +3808,6 @@ export class LoopExecutor {
           return;
         }
         stopping = mode === "now" ? "now" : (stopping ?? "after");
-        if (this.deps.decisions?.pending(key)) this.deps.decisions.cancel();
         if (mode === "now") handle?.kill();
       },
       done: Promise.resolve().then(body),
@@ -3804,8 +3818,8 @@ export class LoopExecutor {
 
   /**
    * Writes `phase`'s report line, and lowers the deliverable when it was
-   * committed anyway, or, until a final acceptance passes, with a check the
-   * user accepted red for the phase.
+   * committed anyway, or, until a final acceptance passes, with a check
+   * accepted red for the phase.
    */
   private report(
     repo: Repository,

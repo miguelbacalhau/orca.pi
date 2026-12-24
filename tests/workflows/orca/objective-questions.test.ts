@@ -117,18 +117,11 @@ describe("a question in the chat", () => {
       /^Answer in your own words/,
     );
   });
-  it("waits on after an answer that lacks something, and ends with its signal", async () => {
+  it("hands on the one answer to it, and ends with its signal", async () => {
     const questions = new ChatQuestions(() => {});
     const abort = new AbortController();
-    const wait = () =>
-      questions.wait(
-        "a",
-        plan,
-        abort.signal,
-        ({ option, words }) => option === 2 && words === "2",
-      );
+    const wait = () => questions.wait("a", plan, abort.signal);
     const answered = wait();
-    expect(questions.answer("a", "2", "q1")).toBe(true);
     expect(questions.of("a")).toEqual(plan);
     expect(questions.answer("a", "2 it is late", "q1")).toBe(true);
     expect(questions.answer("a", "1", "q1")).toBe(false);

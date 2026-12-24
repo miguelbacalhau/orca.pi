@@ -140,8 +140,24 @@ export const decisionSchema = Type.Object(
     decision: Type.Optional(text),
     why: Type.Optional(text),
     evidence,
-    /** The user's answer to a build that it records, by its id. */
+    /** The answer to a build that it records, by its id: the user's, or a decision's. */
     answer: Type.Optional(text),
+    /** Orca decided it in a build, which the user may change. */
+    own: Type.Optional(
+      Type.Object(
+        {
+          by: Type.Union([
+            Type.Literal("conversation"),
+            Type.Literal("default"),
+          ]),
+          /** It changes something that a user of the product would notice. */
+          behavior: Type.Boolean(),
+          /** The ways not taken. */
+          instead: strings,
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -574,7 +590,7 @@ export const deliverableSchema = Type.Union([
 ]);
 export type Deliverable = Static<typeof deliverableSchema>;
 /**
- * `baseline.json`'s entry `B<n>`: a check the user accepted as already red
+ * `baseline.json`'s entry `B<n>`: a check a ruling accepted as already red
  * at the objective's base, for the whole objective. `description` says what
  * in it is red, in stable terms; `source` names the ruling that accepted it.
  */

@@ -117,6 +117,11 @@ describe("what an objective does", () => {
       "building P3/6, waits for the checks of Two files",
     ],
     [
+      { session: up, build: { ...build, decides: true } },
+      1,
+      "building P3/6 code-review r2, decides how to go on",
+    ],
+    [
       {
         session: up,
         build: {

@@ -2,7 +2,6 @@ import * as path from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import wireOrigin from "../../../src/session/origin/index.ts";
-import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
 import {
   type ActiveLoop,
@@ -37,7 +36,6 @@ let key: string;
 let cleanup: () => void;
 /** Ends the spike that runs. */
 let endSpike: () => void;
-let decisions: CheckDecisions;
 const start = vi.fn();
 
 const say = (text = "ok") => fauxAssistantMessage(text);
@@ -67,7 +65,6 @@ beforeEach(async () => {
     cwd: f.bare.main,
     wire: (api) => {
       wireOrigin(api);
-      decisions = new CheckDecisions(api);
       wireOrca(api, {
         agent: scriptRunner((async (request: AgentRequest) => {
           if (request.stage !== "spike") throw new Error("not scripted");
@@ -144,33 +141,6 @@ describe("starting a build with obj_start", () => {
     pi.script(build(), say());
     await pi.say("yes");
     expect(start).toHaveBeenCalledOnce();
-  });
-
-  it("refuses the turn a check decision request starts", async () => {
-    pi.script(build(), say());
-    const controller = new AbortController();
-    const choice = decisions
-      .choose({
-        question: {
-          objective: key,
-          phase: "P1",
-          step: "s",
-          remaining: 1,
-          failures: [],
-          candidate: { head: "h", tree: "t", bytes: "b" },
-        },
-        directory: path.join(repo.storage, "decision"),
-        ctx: pi.session.extensionRunner.createContext(),
-        signal: controller.signal,
-        live: () => true,
-        validate: async () => {},
-      })
-      .catch(() => undefined);
-    await vi.waitFor(() => expect(refusals()).toHaveLength(2));
-    await settled();
-    controller.abort();
-    await choice;
-    expect(start).not.toHaveBeenCalled();
   });
 
   it("refuses the part of the user's run that a queued message began", async () => {

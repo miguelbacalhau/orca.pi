@@ -130,22 +130,34 @@ export type OrcaEvent = Static<typeof eventSchema>;
 const string = Type.String();
 const payloadSchemas: Record<string, TSchema> = {
   "check-output": Type.Object({ check: string, directory: string }),
-  "check-question": Type.Object({
+  // What a build put to whoever decides for it, each time it did, bound to the
+  // step and the tree it is about; and what was decided, before any effect.
+  "decision-asked": Type.Object({
     id: string,
-    objective: string,
-    phase: string,
     step: string,
-    remaining: Type.Integer({ minimum: 1 }),
-    candidate: Type.Object({ head: string, tree: string, bytes: string }),
-    failures: Type.Array(Type.Object({ id: string, detail: string })),
+    title: string,
+    options: Type.Optional(
+      Type.Array(
+        Type.Object({
+          id: string,
+          label: string,
+          needs: Type.Optional(Type.Array(string)),
+        }),
+      ),
+    ),
+    tree: Type.Optional(string),
   }),
-  "check-choice": Type.Object({
+  "decision-made": Type.Object({
     id: string,
-    action: Type.Union([Type.Literal("repair"), Type.Literal("ask")]),
+    option: Type.Optional(string),
+    answer: Type.Optional(string),
+    finding: Type.Optional(string),
     reason: Type.String({ minLength: 1 }),
+    behavior: Type.Boolean(),
+    by: Type.Union([Type.Literal("conversation"), Type.Literal("default")]),
   }),
-  // What a build asked the user, each time it did, bound to the step and, for a
-  // ruling, to the candidate it is about; and the one answer that was taken, in
+  // What a build asked the user, each time it did, bound to the step and, where
+  // it is about one, to the candidate; and the one answer that was taken, in
   // their words, with the model's `reading` of them where it passed them on.
   // No new generation: an attempt without them asks.
   "user-question": Type.Object({
@@ -206,6 +218,8 @@ const payloadSchemas: Record<string, TSchema> = {
     id: string,
     attempt: Type.Integer(),
     at: string,
+    // Why, for whoever reads the journal.
+    error: Type.Optional(string),
   }),
   candidate: Type.Object({
     id: string,
@@ -255,7 +269,7 @@ const payloadSchemas: Record<string, TSchema> = {
     // A round over the tree of the one before, whose review it took over.
     reused: Type.Optional(Type.Boolean()),
   }),
-  // The user's ruling at a loop phase's stop point (`ReviewPolicy`).
+  // The ruling at a loop phase's stop point (`ReviewPolicy`).
   ruling: Type.Object({
     key: string,
     stop: string,
@@ -269,7 +283,10 @@ const payloadSchemas: Record<string, TSchema> = {
       Type.Literal("commit"),
     ]),
     declines: Type.Optional(Type.Array(declineSchema)),
-    // The findings a `fix` ruling sent back to repair, with the user's reasons.
+    // Its declines settle nothing the report may leave out: the finding was
+    // still disputed, and no round was left to fix it.
+    open: Type.Optional(Type.Boolean()),
+    // The findings a `fix` ruling sent back to repair, each with why.
     fixes: Type.Optional(Type.Array(declineSchema)),
     // The red checks an `accept` ruling stops gating on.
     accepted: Type.Optional(Type.Array(acceptedCheckSchema)),

@@ -817,7 +817,7 @@ export function createObjCommand(
           : named(ctx, repo, rest[0])?.key;
       if (rest[0] !== undefined && key === undefined) return;
       if (key) {
-        // What the disk cannot say: a stop asked of, or a ruling
+        // What the disk cannot say: a stop asked of, or an answer
         // awaited by, an executor this session runs.
         const loop = loops.active.get(key);
         const digest = await liveDigest(pi, repo, key, {

@@ -9,6 +9,7 @@ import {
   endSpike,
   loadDecisions,
   loadObjective,
+  saveDecision,
   saveInvestigation,
   saveResearch,
   startSpike,
@@ -420,6 +421,33 @@ describe("decide", () => {
       }).id,
     ).toBe("D2");
     expect(loadDecisions(repo, KEY).map((d) => d.id)).toEqual(["D1", "D2"]);
+  });
+  it("is Orca's own, with why, until it says something else", () => {
+    const repo = created();
+    const own = {
+      by: "default" as const,
+      behavior: false,
+      instead: ["Repair"],
+    };
+    saveDecision(repo, KEY, {
+      question: "P1 round 1: red",
+      state: "decided",
+      source: "P1 round 1 (check)",
+      options: [],
+      decision: "Carry on",
+      why: "By default",
+      own,
+    });
+    expect(
+      decide(repo, KEY, { id: "D1", state: "decided", question: "Red?" }),
+    ).toMatchObject({ own, why: "By default" });
+    const theirs = decide(repo, KEY, {
+      id: "D1",
+      state: "decided",
+      decision: "Fix it",
+    });
+    expect(theirs).not.toHaveProperty("own");
+    expect(theirs).not.toHaveProperty("why");
   });
   it("keeps a decision's evidence until it is replaced or cleared, and refuses an unknown spike", () => {
     const repo = created();

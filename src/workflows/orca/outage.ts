@@ -23,6 +23,12 @@ export const pause: Pause = async (ms, signal) => {
   }
 };
 
+/** A pause of `ms` that the machine is awake for: a sleep spends none of it. */
+export const awake: Pause = async (ms, signal) => {
+  for (let left = ms; left > 0; left -= LOOK_MS)
+    await delay(Math.min(left, LOOK_MS), undefined, { signal });
+};
+
 const FIRST_PAUSE_MS = 15_000;
 const LONGEST_PAUSE_MS = 5 * 60_000;
 

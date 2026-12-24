@@ -1,10 +1,15 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
   announce,
+  type NoticeData,
   type NoticeLevel,
   type NoticeSource,
 } from "../../core/notice/api.ts";
 import { ONE_DARK } from "../../core/theme/api.ts";
+import type { Decision } from "./objective.ts";
 
 /**
  * Orca's voice: magenta, else pi's custom message purple, so the mode box
@@ -52,8 +57,21 @@ export function objNotice(
   pi: ExtensionAPI,
   text: string,
   level: NoticeLevel = "info",
+  id?: string,
 ): void {
-  announce(pi, OBJ_NOTICE, text, level);
+  announce(pi, OBJ_NOTICE, text, level, id);
+}
+
+/** Whether the session has the objective notice `id`. */
+export function objNoticed(ctx: ExtensionContext, id: string): boolean {
+  return ctx.sessionManager
+    .getEntries()
+    .some(
+      (entry) =>
+        entry.type === "custom" &&
+        entry.customType === OBJ_NOTICE &&
+        (entry.data as NoticeData).id === id,
+    );
 }
 
 /**
@@ -70,6 +88,24 @@ export const objectiveLines = {
     question?: string,
   ) =>
     `${phase.id} blocked on ${decision} · ${phase.title}${question ? `\n${question}` : ""}`,
+  /** What Orca decided in a build, in one line. */
+  decided: (
+    phase: string,
+    {
+      id,
+      decision,
+      why,
+      own,
+    }: Pick<Decision, "id" | "decision" | "why" | "own">,
+  ) =>
+    [
+      `${id} · ${phase}: ${decision ?? "Set aside"}`,
+      why,
+      own?.behavior ? "changes behavior" : undefined,
+    ]
+      .filter(Boolean)
+      .join(" · ")
+      .replace(/\s+/g, " "),
   planInstalled: (
     title: string,
     proposal: number,

@@ -90,6 +90,12 @@ describe("objective documents", () => {
       ].join("\n"),
     );
   });
+  it("says which decisions are Orca's own", () => {
+    const own = { by: "default" as const, behavior: true, instead: [] };
+    expect(renderDecisions([decision({ own })])).toContain(
+      "Decision: LF\n\nDecided by Orca, by default; it changes behavior.\n\nWhy:",
+    );
+  });
   it("marks each phase's state as the surfaces do", () => {
     expect(phaseMark(phase(1, { state: "done", commit: SHA }))).toBe(
       "✓ done bbbbbbb",

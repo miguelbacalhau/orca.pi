@@ -11,7 +11,6 @@ import { refreshLogRoot } from "../../../src/session/agents/api.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
-import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
 import {
   renderDigest,
   renderReport,
@@ -34,8 +33,9 @@ import {
   parseLoop,
   phaseReport,
   loopRefusal as refusalOf,
-  rulingChoices,
+  rulingFallback,
   rulingOf,
+  rulingOptions,
   staleStop,
   verifyFailure,
 } from "../../../src/workflows/orca/loop.ts";
@@ -48,10 +48,6 @@ import {
   ObjectiveOwner,
   sessionLock,
 } from "../../../src/workflows/orca/objective-owner.ts";
-import type {
-  ChatQuestion,
-  ChatReply,
-} from "../../../src/workflows/orca/objective-questions.ts";
 import {
   createObjectiveWorktree,
   objectiveDigest,
@@ -109,6 +105,8 @@ import {
   asks,
   contextOf,
   fixture,
+  judged,
+  judges,
   type StageScript,
   type StageScriptRequest,
   scriptRunner,
@@ -367,8 +365,11 @@ async function setup(
     words: vi.fn(async () => undefined),
   };
   const ask = asks(user);
+  const judge = judges();
+  const decisions = judged(judge);
   const executor = new LoopExecutor(f.pi, {
     ask,
+    decisions,
     agent: scriptRunner(agent),
     preflight: async () => {},
   });
@@ -391,7 +392,19 @@ async function setup(
     f.pi.appendEntry.mock.calls.map(([, data]) =>
       String((data as { text?: string }).text ?? JSON.stringify(data)),
     );
-  return { ...f, key, worktree, executor, user, ask, plan, state, notices };
+  return {
+    ...f,
+    key,
+    worktree,
+    executor,
+    user,
+    ask,
+    judge,
+    decisions,
+    plan,
+    state,
+    notices,
+  };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 const run = async (s: Setup, options = {}) => {
@@ -786,257 +799,220 @@ describe("loop choice and refusals", () => {
       }),
     ).toBeUndefined();
   });
-  it("offers what each stop point can be ruled", () => {
-    const labels = (stop: Parameters<typeof rulingChoices>[0]) =>
-      rulingChoices(stop).map((c) => c.label);
-    expect(
-      labels({
-        id: "round-1",
-        round: 1,
-        kind: "stall",
-        reason: "r",
-        findings: [high()],
-      }),
-    ).toEqual([
-      "Continue: one more repair round",
-      "Decline a finding, with a reason",
-      "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the build",
-    ]);
-    expect(
-      labels({
-        id: "round-2",
-        round: 2,
-        kind: "check",
-        reason: "r",
-        findings: [],
-      }),
-    ).toEqual([
-      "Continue: one more repair round",
-      "Block: open a decision and stop the build",
-    ]);
-    // A repair's decline of a blocking finding is settled or sent back.
-    expect(
-      labels({
-        id: "decline-1-F1",
-        round: 1,
-        kind: "decline",
-        reason: "r",
-        findings: [high()],
-        declined: { finding: "F1", reason: "It is right" },
-      }),
-    ).toEqual([
-      "Decline it: the repair is right, and your decline settles it",
-      "Fix it: send it back to repair with your reason",
-      "Block: open a decision and stop the build",
-    ]);
-    // Failing checks may be accepted: as red at the base when the repair
-    // said so, or for the phase. Where only a check fails again, carrying
-    // on stands in for committing anyway.
-    const check = {
-      id: "round-2",
-      round: 2,
-      kind: "check" as const,
-      reason: "r",
-      findings: [],
-    };
-    expect(
-      rulingChoices(check, {
-        failing: ["lint", "test"],
-        atBase: [{ check: "lint", description: "gocognit on main.go" }],
-      }),
-    ).toEqual([
-      { label: "Continue: one more repair round" },
-      {
-        label:
-          "Accept it as known red at the base, for the whole objective, with a reason",
-        description: "lint: gocognit on main.go",
-      },
-      {
-        label:
-          "Carry on with it red, this phase only, with a reason (unverified until final acceptance passes)",
-        description: "lint, test",
-      },
-      { label: "Block: open a decision and stop the build" },
-    ]);
-    // One more repair would only repeat the last, which changed nothing.
-    for (const kind of ["check", "stall", "empty"] as const)
-      expect(
-        rulingChoices(
-          { ...check, kind, stuck: true },
-          { failing: ["lint"], atBase: [] },
-        ).map((c) => c.label[0]),
-      ).toEqual([...(kind === "stall" ? "CCB" : "CB")]);
-    expect(
-      rulingChoices(
-        { ...check, kind: "stall", findings: [high()] },
-        { failing: ["lint"], atBase: [] },
-      ).map((c) => c.label),
-    ).toEqual([
-      "Continue: one more repair round",
-      "Decline a finding, with a reason",
-      "Carry on with it red, this phase only, with a reason (unverified until final acceptance passes)",
-      "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the build",
-    ]);
-    // A phase that changed nothing has no finding to decline and no tree
-    // to commit.
-    expect(
-      labels({
-        id: "round-1",
-        round: 1,
-        kind: "empty",
-        reason: "r",
-        findings: [],
-      }),
-    ).toEqual([
-      "Continue: one more repair round",
-      "Block: open a decision and stop the build",
-    ]);
-    // A refused commit is never committed over: a hook is not bypassed.
-    expect(
-      labels({
-        id: "hook-2",
-        round: 1,
-        kind: "commit",
-        reason: "r",
-        findings: [],
-      }),
-    ).toEqual([
-      "Continue: one more repair round",
-      "Block: open a decision and stop the build",
-    ]);
-    expect(
-      labels({
-        id: "commit-2",
-        round: 1,
-        kind: "commit",
-        reason: "r",
-        findings: [],
-      }),
-    ).toEqual([
-      "Continue: go on to review",
-      "Block: open a decision and stop the build",
-    ]);
-  });
 });
 
-describe("rulingOf", () => {
-  const stop: StopPoint = {
+describe("what a stop offers", () => {
+  const stop = (over: Partial<StopPoint> = {}): StopPoint => ({
     id: "round-1",
     round: 1,
     kind: "stall",
     reason: "r",
     findings: [high("F1"), high("F2")],
-  };
-  const offer = {
-    failing: ["lint", "test"],
-    atBase: [{ check: "lint", description: "gocognit" }],
-  };
-  /** What `words` rule, which start with the option's number. */
-  const says = (words: string, at = stop, checks = offer) =>
-    rulingOf(at, checks, { option: Number.parseInt(words, 10), words });
-
-  it("rules what the option's number says, with the user's words after it as the reason", () => {
-    expect(rulingChoices(stop, offer).map((c) => c.label[0])).toEqual([
-      ..."CDACCB",
-    ]);
-    expect(says("1 go on")).toEqual({ kind: "continue" });
-    expect(says("2 f2, it is meant\nthat way")).toEqual({
+    ...over,
+  });
+  const check = (over: Partial<StopPoint> = {}) =>
+    stop({ kind: "check", findings: [], ...over });
+  const dispute = (round: number) =>
+    stop({
+      id: `decline-${round}-F1`,
+      round,
       kind: "decline",
-      declines: [{ finding: "F2", reason: "it is meant\nthat way" }],
+      findings: [high()],
+      declined: { finding: "F1", reason: "It is right" },
     });
-    expect(says("3 because it was red before")).toEqual({
+  /** Red: the project's lint and test, and the phase's own A1. */
+  const red = (failing: string[], atBase: string[] = []) => ({
+    failing,
+    atBase: atBase.map((id) => ({ check: id, description: `${id} is old` })),
+    own: failing.filter((id) => id === "A1"),
+  });
+  const last = { round: 4 };
+  const stuck = { stuck: true } as const;
+
+  it.each([
+    ["a stall", stop(), red([]), "repair decline commit aside", "repair"],
+    [
+      "a stall with red checks",
+      stop(),
+      red(["lint"], ["lint"]),
+      "repair decline baseline carry commit aside",
+      "repair",
+    ],
+    ["the last review", stop(last), red([]), "commit aside", "commit"],
+    [
+      "the last review, and the phase's own check is red",
+      stop(last),
+      red(["A1"]),
+      "commit aside",
+      "commit",
+    ],
+    [
+      "the last review, and a check of the project went red",
+      stop(last),
+      red(["A1", "lint"]),
+      "commit aside",
+      "aside",
+    ],
+    [
+      "an amendment at the last review",
+      stop({ kind: "amendment", ...last }),
+      red([]),
+      "commit aside",
+      "commit",
+    ],
+    ["a red check", check(), red(["lint"]), "repair carry aside", "repair"],
+    [
+      "a red check of the project that no repair changed",
+      check(stuck),
+      red(["lint"]),
+      "carry aside",
+      "aside",
+    ],
+    [
+      "one that is red at the base",
+      check(stuck),
+      red(["lint"], ["lint"]),
+      "baseline carry aside",
+      "baseline",
+    ],
+    [
+      "one that is red at the base, and another",
+      check(stuck),
+      red(["lint", "test"], ["lint"]),
+      "carry aside",
+      "aside",
+    ],
+    [
+      "findings beside checks that no repair changed",
+      stop(stuck),
+      red(["lint", "test"], ["lint"]),
+      "carry commit aside",
+      "aside",
+    ],
+    [
+      "findings beside one that is red at the base",
+      stop(stuck),
+      red(["lint"], ["lint"]),
+      "baseline carry commit aside",
+      "commit",
+    ],
+    [
+      "the same in the last round",
+      check(last),
+      red(["lint", "test"], ["lint"]),
+      "carry aside",
+      "aside",
+    ],
+    [
+      "one that is red at the base, and the phase's own",
+      check(last),
+      red(["lint", "A1"], ["lint"]),
+      "carry aside",
+      "carry",
+    ],
+    ["the phase's own", check(last), red(["A1"]), "carry aside", "carry"],
+    [
+      // It is red at the base because the phase was not built there.
+      "the phase's own, said to be red at the base",
+      check(last),
+      red(["A1"], ["A1"]),
+      "baseline carry aside",
+      "carry",
+    ],
+    ["a dispute", dispute(1), red([]), "fix agree aside", "fix"],
+    [
+      "a dispute before the last review",
+      dispute(4),
+      red([]),
+      "fix agree aside",
+      "agree",
+    ],
+    [
+      "a refused commit",
+      stop({ id: "hook-2", kind: "commit", findings: [] }),
+      red([]),
+      "repair aside",
+      "repair",
+    ],
+    [
+      "one refused in the last round",
+      stop({ id: "hook-3", kind: "commit", findings: [], ...last }),
+      red([]),
+      "aside",
+      "aside",
+    ],
+    [
+      "a phase without a change",
+      stop({ kind: "empty", findings: [] }),
+      red(["lint"], ["lint"]),
+      "repair aside",
+      "repair",
+    ],
+    [
+      "one that stays without",
+      stop({ kind: "empty", findings: [], ...stuck }),
+      red(["A1"]),
+      "aside",
+      "aside",
+    ],
+  ])("%s", (_what, at, offer, offered, fallback) => {
+    const options = rulingOptions(at, offer);
+    expect(options.map((o) => o.id).join(" ")).toBe(offered);
+    expect(rulingFallback(at, offer).option).toBe(fallback);
+    expect(options.flatMap((o) => o.needs ?? [])).toEqual(
+      offered.includes("decline") ? ["F1", "F2"] : [],
+    );
+  });
+
+  it("is ruled as the option chosen says, with its reason", () => {
+    const offer = red(["lint", "test"], ["lint"]);
+    const rules = (option: string, over = {}, at = stop()) =>
+      rulingOf(at, offer, {
+        option,
+        reason: "why",
+        behavior: false,
+        by: "conversation",
+        ...over,
+      });
+    expect(rules("repair")).toEqual({ kind: "continue" });
+    expect(rules("decline", { finding: "F2" })).toEqual({
+      kind: "decline",
+      declines: [{ finding: "F2", reason: "why" }],
+    });
+    expect(rules("baseline")).toEqual({
       kind: "accept",
       accepted: [
         {
           check: "lint",
           scope: "objective",
-          description: "gocognit",
-          reason: "because it was red before",
+          description: "lint is old",
+          reason: "why",
         },
       ],
     });
-    expect(says("4 fixed next week")).toEqual({
+    expect(rules("carry")).toEqual({
       kind: "accept",
-      accepted: ["lint", "test"].map((check) => ({
-        check,
+      accepted: ["lint", "test"].map((id) => ({
+        check: id,
         scope: "phase",
-        reason: "fixed next week",
+        reason: "why",
       })),
     });
-    expect(says("5")).toEqual({ kind: "commit" });
-    expect(says("6")).toEqual({ kind: "block" });
-  });
-
-  it("says what an answer lacks: a reason, or the finding it is about", () => {
-    expect(says("3")).toMatch(/^Why accept lint as red.*`3 because …`\.$/);
-    expect(says("4")).toMatch(/^Why carry on with lint, test red\?/);
-    for (const words of ["2", "2 it is meant so", "2 F9 it is meant so"])
-      expect(says(words)).toMatch(/^Which finding, and why\? There is F1 \(/);
-    expect(says("2 F2")).toMatch(/^Why decline F2\?.*`2 F2 because …`\.$/);
-    // The only finding there is needs no id.
-    const one = { ...stop, findings: [high("F1")] };
-    expect(says("2 it is meant so", one)).toEqual({
+    expect(rules("commit")).toEqual({ kind: "commit" });
+    expect(rules("aside")).toEqual({ kind: "aside" });
+    const settled = {
       kind: "decline",
-      declines: [{ finding: "F1", reason: "it is meant so" }],
-    });
-    expect(says("2 it is meant so F9", one)).toMatchObject({
-      declines: [{ reason: "it is meant so F9" }],
-    });
-  });
-
-  it("takes a finding by its whole id, and by no part of it", () => {
-    const at = {
-      ...stop,
-      findings: ["F1", "F1-extra", "API-1"].map((id) => high(id)),
+      declines: [{ finding: "F1", reason: "why" }],
     };
-    const declines = (finding: string) => ({
-      kind: "decline",
-      declines: [{ finding, reason: "because" }],
+    expect(rules("agree", {}, dispute(1))).toEqual(settled);
+    // Nobody judged it.
+    expect(rules("agree", { by: "default" }, dispute(4))).toEqual({
+      ...settled,
+      open: true,
     });
-    expect(says("2 F1-extra because", at)).toEqual(declines("F1-extra"));
-    expect(says("2 api-1: because", at)).toEqual(declines("API-1"));
-    expect(says("2 F1 because", at)).toEqual(declines("F1"));
-    expect(says("2 F1-other because", at)).toMatch(/^Which finding/);
-    expect(says("2 API-1:", at)).toMatch(/^Why decline API-1\?/);
-    // As it is written, where the case is all that tells two apart.
-    const twins = { ...stop, findings: [high("API-1"), high("api-1")] };
-    expect(says("2 api-1 because", twins)).toEqual(declines("api-1"));
-    expect(says("2 Api-1 because", twins)).toMatch(/^Which finding/);
-    // The only one there is needs no name, but another's is no reason.
-    const one = { ...stop, findings: [high("F1")] };
-    for (const other of ["F2", "API-1:", "f2", "1-A", "AUTH-BYPASS"])
-      expect(says(`2 ${other} because`, one)).toMatch(
-        /^Which finding, and why\? There is F1 /,
-      );
-    for (const reason of ["because", "It is as F2 was", "a.txt is right"])
-      expect(says(`2 ${reason}`, one)).toEqual({
-        kind: "decline",
-        declines: [{ finding: "F1", reason }],
-      });
-  });
-
-  it("settles a repair's decline with its reason or the user's, and wants one to send it back", () => {
-    const decline: StopPoint = {
-      ...stop,
-      kind: "decline",
-      findings: [high("F1")],
-      declined: { finding: "F1", reason: "It is right" },
-    };
-    const none = { failing: [], atBase: [] };
-    expect(says("1", decline, none)).toEqual({
-      kind: "decline",
-      declines: [{ finding: "F1", reason: "It is right" }],
-    });
-    expect(says("1 The plan says so", decline, none)).toEqual({
-      kind: "decline",
-      declines: [{ finding: "F1", reason: "The plan says so" }],
-    });
-    expect(says("2", decline, none)).toMatch(/^Why must F1 be fixed\?/);
-    expect(says("2 it breaks", decline, none)).toEqual({
+    expect(rules("fix", {}, dispute(1))).toEqual({
       kind: "fix",
-      fixes: [{ finding: "F1", reason: "it breaks" }],
+      fixes: [{ finding: "F1", reason: "why" }],
     });
   });
 });
@@ -1318,7 +1294,11 @@ describe("LoopExecutor", () => {
       expect([...signatures].join()).toMatch(
         /running · waits for the connection to the provider since \d\d:\d\d, tries again at \d\d:\d\d/,
       );
-      expect(journal(s, "step-retry")).toHaveLength(1);
+      expect(journal(s, "step-retry").map((e) => e.data)).toEqual([
+        expect.objectContaining({
+          error: expect.stringContaining("no valid answer"),
+        }),
+      ]);
       expect(journal(s, "outage-over")).toHaveLength(2);
       // Nothing is said in the chat for a try.
       expect(s.notices().join()).not.toContain("WebSocket");
@@ -1931,51 +1911,43 @@ describe("LoopExecutor", () => {
     ).toEqual(["D\tREADME.md", "A\ta.txt"]);
   });
 
-  it("waits for as long as the user takes, ends with the build, and asks again what has no answer", async () => {
+  it("waits for a decision no longer than the build, asks anew what has none, and tells and records each once", async () => {
     const { agent, calls } = scripted({
       review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    const asked: { question: ChatQuestion; signal: AbortSignal }[] = [];
-    let reply: ChatReply | undefined;
-    const executor = new LoopExecutor(s.pi, {
-      agent: scriptRunner(agent),
-      preflight: async () => {},
-      ask: async (key, question, signal) => {
-        expect(key).toBe(s.key);
-        asked.push({ question, signal });
-        if (reply) return reply;
-        return new Promise((_, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason)),
-        );
-      },
-    });
-    const start = () => executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    const start = () => s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     const loop = await start();
-    await vi.waitFor(() => expect(asked).toHaveLength(1), 20_000);
-    expect(asked[0].question).toEqual({
+    await vi.waitFor(
+      () => expect(s.judge.choose).toHaveBeenCalledOnce(),
+      20_000,
+    );
+    const asked = s.decisions.pending(s.key);
+    expect(asked).toEqual({
       id: expect.any(String),
+      phase: "P1",
       title: "P1 Create a · round 1: the review rounds stalled",
-      message: expect.stringContaining("The review blocks on: F1 (high"),
+      reason: expect.stringContaining("The review blocks on: F1 (high"),
+      findings: [expect.objectContaining({ id: "F1" })],
       options: [
-        "Continue: one more repair round",
-        "Decline a finding, with a reason",
-        "Commit anyway (the deliverable becomes unverified)",
-        "Block: open a decision and stop the build",
+        expect.objectContaining({ id: "repair" }),
+        expect.objectContaining({ id: "decline", needs: ["F1"] }),
+        expect.objectContaining({ id: "commit" }),
+        expect.objectContaining({ id: "aside" }),
       ],
     });
-    expect(loop.waiting()).toBe(true);
-    // Whoever looks reads it off the records.
-    expect(buildOf(s.repo, s.key)?.asks).toMatchObject(asked[0].question);
+    // Nobody waits for the user, and whoever looks reads what goes on.
+    expect(loop.waiting()).toBe(false);
+    expect(buildOf(s.repo, s.key)).toMatchObject({ decides: true });
+    expect(buildOf(s.repo, s.key)?.asks).toBeUndefined();
     loop.stop("now");
     expect((await loop.done).reason).toContain("P1 stays active");
-    expect(asked[0].signal.aborted).toBe(true);
-    expect(loop.waiting()).toBe(false);
-    expect(buildOf(s.repo, s.key)).toBeUndefined();
-    expect(journal(s, "user-answer")).toEqual([]);
+    expect(s.decisions.pending(s.key)).toBeUndefined();
+    expect(journal(s, "decision-made")).toEqual([]);
 
     // The same question. This time the build ends once its decision is saved.
-    reply = { option: 2, words: "2 it is meant so" };
+    s.judge.choose = vi.fn(async () => "decline");
+    s.judge.why = "It is meant so";
     const save = objectiveStore.saveDecision;
     const failing = vi
       .spyOn(objectiveStore, "saveDecision")
@@ -1985,24 +1957,142 @@ describe("LoopExecutor", () => {
       });
     expect((await (await start()).done).reason).toContain("no disk");
     failing.mockRestore();
-    expect(asked[1].question).toEqual(asked[0].question);
-    expect(journal(s, "user-question")).toHaveLength(2);
-    // What was answered is not asked again.
-    expect((await (await start()).done).done).toEqual(["P1"]);
-    expect(asked).toHaveLength(2);
-    expect(journal(s, "user-answer").map((e) => e.data)).toEqual([
-      { id: asked[0].question.id, option: 2, words: "2 it is meant so" },
-    ]);
-    expect(s.notices()).toContain(
-      "Your answer to “P1 Create a · round 1: the review rounds stalled”: 2 Decline a finding, with a reason\n2 it is meant so",
+    // Saved, and not told yet. This time the build ends right after the line.
+    const told = () => s.notices().filter((line) => line.includes(" · P1: "));
+    expect(told()).toEqual([]);
+    s.pi.appendEntry.mockImplementation((_type, data) => {
+      if ((data as { text: string }).text.includes(" · P1: "))
+        throw new Error("gone");
+    });
+    expect((await (await start()).done).reason).toContain("gone");
+    s.pi.appendEntry.mockImplementation(() => {});
+    expect(told()).toHaveLength(1);
+    const [id, ...again] = journal(s, "decision-asked").map(
+      (e) => (e.data as { id: string }).id,
     );
+    expect(again).toEqual([id]);
+    // What was decided is not asked again.
+    expect((await (await start()).done).done).toEqual(["P1"]);
+    expect(s.judge.choose).toHaveBeenCalledOnce();
+    expect(told()).toEqual([
+      expect.stringMatching(/^D\d+ · P1: Decline F1 · It is meant so$/),
+    ]);
+    expect(journal(s, "decision-made").map((e) => e.data)).toEqual([
+      {
+        id,
+        option: "decline",
+        finding: "F1",
+        reason: "It is meant so",
+        behavior: false,
+        by: "conversation",
+      },
+    ]);
     expect(
-      loadDecisions(s.repo, s.key).filter(
-        (d) => d.decision === "Decline F1: it is meant so",
-      ),
-    ).toHaveLength(1);
+      loadDecisions(s.repo, s.key).filter((d) => d.answer === id),
+    ).toMatchObject([
+      {
+        state: "decided",
+        decision: "Decline F1",
+        why: "It is meant so",
+        own: {
+          by: "conversation",
+          behavior: false,
+          instead: [
+            expect.stringMatching(/^Repair/),
+            expect.stringMatching(/^Commit anyway/),
+            expect.stringMatching(/^Set the phase aside/),
+          ],
+        },
+      },
+    ]);
     expect(calls("repair", "P1")).toHaveLength(1);
   });
+
+  it("goes on by itself without a conversation, says so in one line, and never asks the user", async () => {
+    const { agent, calls } = scripted({
+      // It disputes F1 for as long as it may, and the review never lets go.
+      review: () => [{ ...high(), rebuttal: "It is wrong" }],
+      repair: (_key, round) => `repair ${round}\n`,
+      declines: (_key, round) =>
+        round === 3 ? [{ finding: "F1", reason: "It is right" }] : [],
+    });
+    const s = await setup(agent);
+    const executor = new LoopExecutor(s.pi, {
+      agent: scriptRunner(agent),
+      preflight: async () => {},
+    });
+    const loop = await executor.start(s.ctx, s.repo, s.key, { until: "P1" });
+    expect((await loop.done).done).toEqual(["P1"]);
+    expect(calls("code-review", "P1")).toHaveLength(5);
+    const made = journal(s, "decision-made").map(
+      (e) => e.data as { option: string; by: string },
+    );
+    expect(made.map((m) => m.option)).toEqual([
+      "repair",
+      "repair",
+      "repair",
+      "agree",
+    ]);
+    expect(made.every((m) => m.by === "default")).toBe(true);
+    const told = s.notices().filter((line) => line.includes(" · P1: "));
+    expect(told).toHaveLength(4);
+    expect(told[3]).toMatch(
+      /^D\d+ · P1: Decline F1, which stays listed as open · By default, as there is no conversation: no round is left to fix it, so it stays open\. The repair's reason: It is right$/,
+    );
+    // Settled for the build, but not left out of its report.
+    expect(
+      loadReport(s.repo, s.key).phases[0].unresolved.map((f) => f.id),
+    ).toEqual(["F1"]);
+  });
+
+  it.each([
+    ["a phase check", { lint: "! test -f a.txt" }, undefined, []],
+    [
+      "a final check",
+      { e2e: "! test -f a.txt" },
+      "e2e",
+      ["bash", "-c", "! test -f a.txt"],
+    ],
+    [
+      "a copy of a final check",
+      { e2e: "! test -f a.txt" },
+      "A1",
+      ["bash", "-c", "! test -f a.txt"],
+    ],
+    [
+      "a final check without its shell",
+      { e2e: "grep -q never a.txt" },
+      "A1",
+      ["grep", "-q", "never", "a.txt"],
+    ],
+  ])(
+    "sets the phase aside by default when %s of the project went red with it, and accepts nothing",
+    async (_what, checks, id, [command = "", ...args]) => {
+      const { agent } = scripted({ hook: idleRepair("Could not fix it") });
+      const s = await setup(agent, { ...checks, plan: !id });
+      if (id) {
+        // The phase has it among its own acceptance.
+        const acceptance = [{ id, command, args, timeout: 10000 }];
+        const plan = draft([phase(1, { acceptance }), phase(2)]);
+        installPlan(s.repo, s.key, saveProposal(s.repo, s.key, plan).number);
+      }
+      const executor = new LoopExecutor(s.pi, {
+        agent: scriptRunner(agent),
+        preflight: async () => {},
+      });
+      const loop = await executor.start(s.ctx, s.repo, s.key);
+      expect((await loop.done).done).toEqual([]);
+      expect(s.state("P1")?.state).toBe("blocked");
+      expect(loadRecords(s.repo, s.key).baseline).toEqual([]);
+      const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
+      expect(open).toMatchObject({
+        source: "P1 round 1 (check)",
+        options: [],
+        own: { by: "default" },
+      });
+      expect(open?.why).toContain("no other way on is safe");
+    },
+  );
 
   it("takes a ruling after it was told to stop after the phase", async () => {
     const { agent } = scripted({
@@ -2010,9 +2100,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     let loop: ActiveLoop | undefined;
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       loop?.stop("after");
-      return labels.find((l) => l.startsWith("Commit anyway"));
+      return ids.find((id) => id === "commit");
     });
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     expect((await loop.done).done).toEqual(["P1"]);
@@ -2026,18 +2116,16 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     const file = path.join(s.worktree, "a.txt");
     let edited = "";
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       if (!edited) {
         edited = fs.readFileSync(file, "utf8");
         fs.writeFileSync(file, "by hand\n");
       }
-      return labels.find((l) => l.startsWith("Commit anyway"));
+      return ids.find((id) => id === "commit");
     });
     const { outcome } = await run(s, { until: "P1" });
-    expect(outcome.reason).toContain(
-      "Your answer was not recorded: candidate changed (a.txt)",
-    );
-    expect(journal(s, "user-answer")).toEqual([]);
+    expect(outcome.reason).toContain("Decision: candidate changed (a.txt)");
+    expect(journal(s, "decision-made")).toEqual([]);
     expect(journal(s, "ruling")).toEqual([]);
     expect(s.state("P1")?.state).toBe("active");
     fs.writeFileSync(file, edited);
@@ -2053,7 +2141,7 @@ describe("LoopExecutor", () => {
       () => [{ finding: "F1", reason: "It is right" }],
     ],
   ])(
-    "asks about %s only on the tree that it was about, also after a stop",
+    "decides on %s only on the tree that it was about, also after a stop",
     async (_what, title, rounds, declines) => {
       const { agent } = scripted({
         review: (key, round) =>
@@ -2062,7 +2150,7 @@ describe("LoopExecutor", () => {
       });
       const s = await setup(agent);
       const waits = vi.fn(async () => undefined);
-      s.user.choose = waits;
+      s.judge.choose = waits;
       const loop = await s.executor.start(s.ctx, s.repo, s.key, {
         until: "P1",
       });
@@ -2073,11 +2161,11 @@ describe("LoopExecutor", () => {
       const before = fs.readFileSync(file, "utf8");
       fs.writeFileSync(file, "by hand\n");
       const asked = vi.fn(
-        answer((_title, labels) =>
-          labels.find((l) => /^(Commit anyway|Decline it)/.test(l)),
+        answer((_title, ids) =>
+          ids.find((id) => ["commit", "agree"].includes(id)),
         ),
       );
-      s.user.choose = asked;
+      s.judge.choose = asked;
       const { outcome } = await run(s, { until: "P1" });
       expect(outcome.reason).toContain("candidate changed (a.txt)");
       expect(asked).not.toHaveBeenCalled();
@@ -2101,59 +2189,26 @@ describe("LoopExecutor", () => {
       sessionLock,
       "is not this session's any more",
     ],
-  ])("records no answer once %s", async (what, of, why) => {
+  ])("records no decision once %s", async (what, of, why) => {
     const { agent } = scripted({
       review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
     });
     const s = await setup(agent);
     const lock = of(s.repo, s.key);
     let other: ReturnType<typeof acquireOwnership> | undefined;
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       fs.rmSync(lock, { recursive: true });
       if (!what.includes("nobody")) other = acquireOwnership(lock);
-      return labels.find((l) => l.startsWith("Commit anyway"));
+      return ids.find((id) => id === "commit");
     });
     const { outcome } = await run(s, { until: "P1" });
     other?.release();
     expect(outcome.reason).toContain(why);
     expect(outcome.reason).toContain("othing was recorded");
-    expect(journal(s, "user-question")).toHaveLength(1);
-    expect(journal(s, "user-answer")).toEqual([]);
+    expect(journal(s, "decision-asked")).toHaveLength(1);
+    expect(journal(s, "decision-made")).toEqual([]);
     expect(loadDecisions(s.repo, s.key)).toHaveLength(1);
   });
-
-  it("offers the model no choice about a check that was the user's to rule on", async () => {
-    const { agent, calls } = scripted({
-      repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
-    });
-    const s = await setup(agent, { lint: "grep -q fixed a.txt" });
-    let idle = false;
-    const ctx = Object.assign(s.ctx, {
-      isIdle: () => idle,
-      sessionManager: { getSessionId: () => "session" },
-    });
-    const sendMessage = vi.fn();
-    const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      decisions: new CheckDecisions({ sendMessage }),
-      preflight: async () => {},
-    });
-    const waits = vi.fn(async () => undefined);
-    s.user.choose = waits;
-    const loop = await executor.start(ctx, s.repo, s.key, { until: "P1" });
-    await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce(), 20_000);
-    loop.stop("now");
-    await loop.done;
-    idle = true;
-    const asked = vi.fn(answer((_title, labels) => labels[0]));
-    s.user.choose = asked;
-    const again = await executor.start(ctx, s.repo, s.key, { until: "P1" });
-    expect((await again.done).done).toEqual(["P1"]);
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect(asked).toHaveBeenCalledOnce();
-    expect(calls("repair", "P1")).toHaveLength(2);
-  }, 15000);
 
   it("asks when a finding a repair was handed is back, and continues one round at a time", async () => {
     const { agent, calls } = scripted({
@@ -2162,9 +2217,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels[0];
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2173,12 +2228,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toMatch(
       /^P1 Create a · round 1: the review rounds stalled\nA finding an earlier repair was handed is back: F1\. The review blocks on: F1 \(high/,
     );
-    expect(asked[0].slice(1)).toEqual([
-      "Continue: one more repair round",
-      "Decline a finding, with a reason",
-      "Commit anyway (the deliverable becomes unverified)",
-      "Block: open a decision and stop the build",
-    ]);
+    expect(asked[0].slice(1)).toEqual(["repair", "decline", "commit", "aside"]);
     expect(asked[1][0]).toMatch(/· round 2: the review rounds stalled\n/);
     expect(calls("repair", "P1")).toHaveLength(3);
     const ruling = loadDecisions(s.repo, s.key).find(
@@ -2186,7 +2236,7 @@ describe("LoopExecutor", () => {
     );
     expect(ruling).toMatchObject({
       state: "decided",
-      decision: "Continue: one more repair round",
+      decision: "Repair: one more round",
     });
     expect(journal(s, "ruling").map((e) => e.data)).toEqual([
       expect.objectContaining({ stop: "round-1", kind: "stall" }),
@@ -2206,10 +2256,10 @@ describe("LoopExecutor", () => {
       repair: (_key, round) => `repair ${round}\n`,
     });
     const s = await setup(agent);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("repair", "P1")).toHaveLength(4);
     const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(5);
@@ -2230,10 +2280,10 @@ describe("LoopExecutor", () => {
       repair: (_key, n) => `repair ${n}\n`,
     });
     const s = await setup(agent);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("repair", "P1")).toHaveLength(4);
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry).toMatchObject({ rounds: 5, repairs: 4 });
@@ -2247,13 +2297,13 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const choices: string[][] = [];
-    s.user.choose = answer((_title, labels) => {
-      choices.push(labels);
-      return labels.find((l) => l.startsWith("Block"));
+    s.judge.choose = answer((_title, ids) => {
+      choices.push(ids);
+      return ids.find((id) => id === "aside");
     });
     await run(s, { until: "P1" });
     expect(choices).toHaveLength(1);
-    expect(choices[0].some((l) => l.startsWith("Continue"))).toBe(false);
+    expect(choices[0].some((id) => id === "repair")).toBe(false);
     expect(calls("code-review", "P1")).toHaveLength(5);
     expect(s.state("P1")?.state).toBe("blocked");
   });
@@ -2288,9 +2338,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2317,10 +2367,10 @@ describe("LoopExecutor", () => {
       repair: (_key, round) => `repair ${round}\n`,
     });
     const s = await setup(agent);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     // The medium rode along with the high; the low earned the minor pass.
     const repairs = calls("repair", "P1");
     expect(repairs).toHaveLength(2);
@@ -2359,9 +2409,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent, { lint: "! grep -q broken a.txt" });
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels[0];
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2377,11 +2427,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toContain(
       "round 2: a check fails again\nThe checks are still red after a repair that had failing checks to fix: check lint failed again",
     );
-    expect(asked[0].slice(1)).toEqual([
-      "Continue: one more repair round",
-      "Carry on with it red, this phase only, with a reason (unverified until final acceptance passes) — lint",
-      "Block: open a decision and stop the build",
-    ]);
+    expect(asked[0].slice(1)).toEqual(["repair", "carry", "aside"]);
     expect(git(s.worktree, "show", `${s.state("P1")?.commit}:a.txt`)).toBe(
       "P1",
     );
@@ -2405,13 +2451,13 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent, { lint: "! grep -q broken a.txt" });
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
     const resumed = await run(s, { until: "P1" });
     expect(resumed.outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("code-review", "P1")).toHaveLength(1);
     expect(calls("repair", "P1").at(-1)?.prompt).toContain(
       "## No review follows",
@@ -2443,101 +2489,6 @@ describe("LoopExecutor", () => {
     ).not.toContain("result.txt");
     expect(git(s.worktree, "status", "--porcelain")).toBe("");
   });
-  it("uses a single conversation choice for another bounded repair, then commits once", async () => {
-    const { agent, calls } = scripted({
-      repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
-    });
-    const s = await setup(agent, { lint: "grep -q fixed a.txt" });
-    const ctx = Object.assign(s.ctx, {
-      isIdle: () => true,
-      sessionManager: { getSessionId: () => "session" },
-    });
-    const sendMessage = vi.fn();
-    const decisions = new CheckDecisions({ sendMessage });
-    const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      decisions,
-      preflight: async () => {},
-    });
-    const active = await executor.start(ctx, s.repo, s.key, { until: "P1" });
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), {
-      timeout: 10000,
-    });
-    const q = decisions.pending(s.key);
-    if (!q) throw new Error("Missing check question");
-    expect(q.remaining).toBe(3);
-    await decisions.reply(ctx, s.key, {
-      id: q.id,
-      action: "repair",
-      reason: "Match the required text",
-    });
-    expect((await active.done).done).toEqual(["P1"]);
-    expect(calls("repair", "P1")).toHaveLength(2);
-    expect(git(s.worktree, "rev-list", "--count", "main..HEAD")).toBe("1");
-    expect(loadDecisions(s.repo, s.key).at(-1)?.why).toBe(
-      "Match the required text",
-    );
-  }, 15000);
-  it("asks the user when the conversation is busy, instead of stopping the pass", async () => {
-    const { agent, calls } = scripted({
-      repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
-    });
-    const s = await setup(agent, { lint: "grep -q fixed a.txt" });
-    const ctx = Object.assign(s.ctx, {
-      isIdle: () => false,
-      sessionManager: { getSessionId: () => "session" },
-    });
-    const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push(title);
-      return labels[0];
-    });
-    const sendMessage = vi.fn();
-    const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      decisions: new CheckDecisions({ sendMessage }),
-      preflight: async () => {},
-    });
-    const active = await executor.start(ctx, s.repo, s.key, { until: "P1" });
-    expect((await active.done).done).toEqual(["P1"]);
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("a check fails again");
-    expect(calls("repair", "P1")).toHaveLength(2);
-  }, 15000);
-  it("asks the user when the question to the conversation is cancelled, and goes on", async () => {
-    const { agent, calls } = scripted({
-      repair: (_id, n) => (n === 0 ? "broken\n" : "fixed\n"),
-    });
-    const s = await setup(agent, { lint: "grep -q fixed a.txt" });
-    const ctx = Object.assign(s.ctx, {
-      isIdle: () => true,
-      sessionManager: { getSessionId: () => "session" },
-    });
-    const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push(title);
-      return labels[0];
-    });
-    const sendMessage = vi.fn();
-    const decisions = new CheckDecisions({ sendMessage });
-    const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      decisions,
-      preflight: async () => {},
-    });
-    const active = await executor.start(ctx, s.repo, s.key, { until: "P1" });
-    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), {
-      timeout: 10000,
-    });
-    decisions.cancel();
-    expect((await active.done).done).toEqual(["P1"]);
-    expect(asked).toHaveLength(1);
-    expect(calls("repair", "P1")).toHaveLength(2);
-  }, 15000);
   it("asks when a check is red again after its repair, though the tree changed", async () => {
     const { agent, calls } = scripted({
       repair: (_key, round) => (round < 2 ? `broken ${round}\n` : "P1\n"),
@@ -2559,9 +2510,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent, { lint: "! grep -q broken a.txt" });
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2683,9 +2634,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2717,9 +2668,9 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -2736,10 +2687,10 @@ describe("LoopExecutor", () => {
       review: (key, round) => (key === "P1" && round < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Decline")),
+    s.judge.choose = answer((_title, ids) =>
+      ids.find((id) => id === "decline"),
     );
-    s.user.words = vi.fn(async () => "a.txt holds its id on purpose");
+    s.judge.why = "a.txt holds its id on purpose";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     // No repair round after the decline: the next review weighed it.
@@ -2750,7 +2701,7 @@ describe("LoopExecutor", () => {
       { finding: "F1", reason: "a.txt holds its id on purpose" },
     ]);
     expect(reviews[2].prompt).toContain(
-      "F1 (high) at a.txt:1: Wrong content Declined by the user: a.txt holds its id on purpose",
+      "F1 (high) at a.txt:1: Wrong content Declined: a.txt holds its id on purpose",
     );
     expect(
       loadDecisions(s.repo, s.key).find(
@@ -2758,7 +2709,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Decline F1: a.txt holds its id on purpose",
+      decision: "Decline F1",
       why: "a.txt holds its id on purpose",
     });
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
@@ -2777,11 +2728,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Decline"));
+      return ids.find((id) => id === "decline");
     });
-    s.user.words = vi.fn(async () => "a.txt holds its id on purpose");
+    s.judge.why = "a.txt holds its id on purpose";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     // One ruling, and the re-raised finding reached no repair and no user.
@@ -2795,11 +2746,11 @@ describe("LoopExecutor", () => {
     expect(contextOf(reviews[2]).declines).toEqual([
       { finding: "F1", reason: "a.txt holds its id on purpose" },
     ]);
-    expect(reviews[2].prompt).toContain("## Settled by the user");
+    expect(reviews[2].prompt).toContain("## Settled findings");
     expect(reviews[2].prompt).toContain("not open to rebuttal");
     expect(reviews[2].prompt).not.toContain("## Declined by the repair stage");
     expect(reviews[2].prompt).not.toContain("## Previous findings");
-    expect(reviews[1].prompt).not.toContain("## Settled by the user");
+    expect(reviews[1].prompt).not.toContain("## Settled findings");
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry.declines).toEqual([
       { finding: "F1", reason: "a.txt holds its id on purpose" },
@@ -2822,13 +2773,12 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return asked.length === 1
-        ? labels.find((l) => l.startsWith("Decline"))
-        : labels[0];
+      return asked.length === 1 ? ids.find((id) => id === "decline") : ids[0];
     });
-    s.user.words = vi.fn(async () => "F1 It is how it should be");
+    s.judge.why = "It is how it should be";
+    s.judge.finding = "F1";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     // The stall at round 1 names both; the user declines F1. The stalls at
@@ -2848,10 +2798,10 @@ describe("LoopExecutor", () => {
     expect(handed(repairs[1])).toEqual(["F2"]);
     expect(handed(repairs[2])).toEqual(["F2"]);
     // A repair is a fresh agent: it is told what the user settled.
-    expect(repairs[0].prompt).not.toContain("## Settled by the user");
-    expect(repairs[1].prompt).toContain("## Settled by the user");
+    expect(repairs[0].prompt).not.toContain("## Settled findings");
+    expect(repairs[1].prompt).toContain("## Settled findings");
     expect(repairs[1].prompt).toContain(
-      "F1 (high) at a.txt:1: Wrong content Declined by the user: It is how it should be",
+      "F1 (high) at a.txt:1: Wrong content Declined: It is how it should be",
     );
     expect(handed(repairs[3])).toEqual(["F2"]);
     expect(calls("code-review", "P1")).toHaveLength(5);
@@ -2871,14 +2821,13 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
       // The ruling comes before any review of the repair's result.
       expect(calls("code-review", "P1")).toHaveLength(1);
-      return labels.find((l) => l.startsWith("Decline it"));
+      return ids.find((id) => id === "agree");
     });
-    // Just agreeing: the repair's reason is the decline's.
-    s.user.words = vi.fn(async () => "");
+    s.judge.why = "a.txt is as the plan says";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     expect(asked).toHaveLength(1);
@@ -2887,11 +2836,7 @@ describe("LoopExecutor", () => {
     );
     expect(asked[0][0]).toContain("F1 (high, local-code) at a.txt:1");
     expect(asked[0][0]).toContain("Its reason: a.txt is as the plan says");
-    expect(asked[0].slice(1)).toEqual([
-      "Decline it: the repair is right, and your decline settles it",
-      "Fix it: send it back to repair with your reason",
-      "Block: open a decision and stop the build",
-    ]);
+    expect(asked[0].slice(1)).toEqual(["fix", "agree", "aside"]);
     // Settled: the re-raised finding gates nothing and reaches no repair.
     expect(calls("repair", "P1")).toHaveLength(1);
     expect(calls("repair", "P1")[0].prompt).toContain(
@@ -2899,7 +2844,7 @@ describe("LoopExecutor", () => {
     );
     const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
-    expect(reviews[1].prompt).toContain("## Settled by the user");
+    expect(reviews[1].prompt).toContain("## Settled findings");
     expect(reviews[1].prompt).not.toContain("## Declined by the repair stage");
     expect(
       loadDecisions(s.repo, s.key).find(
@@ -2907,7 +2852,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Decline F1: a.txt is as the plan says",
+      decision: "Decline F1",
     });
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry.declines).toEqual([
@@ -2927,11 +2872,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Fix it")) ?? labels[0];
+      return ids.find((id) => id === "fix") ?? ids[0];
     });
-    s.user.words = vi.fn(async () => "The requirement names another line");
+    s.judge.why = "The requirement names another line";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     // One ruling on the dispute: the later decline of what the user sent
@@ -2945,9 +2890,9 @@ describe("LoopExecutor", () => {
     expect(
       contextOf(repairs[1]).review.findings.map((f: Finding) => f.id),
     ).toEqual(["F1"]);
-    expect(repairs[0].prompt).not.toContain("## Sent back by the user");
+    expect(repairs[0].prompt).not.toContain("## Sent back to be fixed");
     for (const repair of repairs.slice(1)) {
-      expect(repair.prompt).toContain("## Sent back by the user");
+      expect(repair.prompt).toContain("## Sent back to be fixed");
       expect(repair.prompt).toContain("F1: The requirement names another line");
     }
     const reviews = calls("code-review", "P1");
@@ -2956,7 +2901,7 @@ describe("LoopExecutor", () => {
     for (const review of reviews.slice(1)) {
       expect(contextOf(review).declines).toEqual([]);
       expect(review.prompt).not.toContain("## Declined by the repair stage");
-      expect(review.prompt).not.toContain("## Settled by the user");
+      expect(review.prompt).not.toContain("## Settled findings");
     }
     expect(
       loadDecisions(s.repo, s.key).find(
@@ -2964,7 +2909,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Fix F1: The requirement names another line",
+      decision: "Fix F1",
       why: "The requirement names another line",
     });
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([]);
@@ -2979,10 +2924,10 @@ describe("LoopExecutor", () => {
       declines: () => [{ finding: "F2", reason: "Not worth it" }],
     });
     const s = await setup(agent);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     const reviews = calls("code-review", "P1");
     expect(reviews).toHaveLength(2);
     expect(contextOf(reviews[1]).declines).toEqual([
@@ -3005,10 +2950,10 @@ describe("LoopExecutor", () => {
       declines: () => [{ finding: "F2", reason: "Not worth it" }],
     });
     const s = await setup(agent);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("code-review", "P1")).toHaveLength(1);
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
       { finding: "F2", reason: "Not worth it" },
@@ -3032,11 +2977,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     let rulings = 0;
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       rulings++;
-      return labels.find((l) => l.startsWith("Decline it"));
+      return ids.find((id) => id === "agree");
     });
-    s.user.words = vi.fn(async () => "The plan says so");
+    s.judge.why = "The plan says so";
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
@@ -3069,11 +3014,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     let rulings = 0;
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       rulings++;
-      return labels.find((l) => l.startsWith("Decline"));
+      return ids.find((id) => id === "decline");
     });
-    s.user.words = vi.fn(async () => "a.txt holds its id on purpose");
+    s.judge.why = "a.txt holds its id on purpose";
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
@@ -3086,7 +3031,7 @@ describe("LoopExecutor", () => {
     expect(reviews).toHaveLength(4);
     expect(contextOf(reviews[3])).toEqual(contextOf(reviews[2]));
     expect(reviews[3].prompt).toContain(
-      "F1 (high) at a.txt:1: Wrong content Declined by the user: a.txt holds its id on purpose",
+      "F1 (high) at a.txt:1: Wrong content Declined: a.txt holds its id on purpose",
     );
   });
 
@@ -3095,9 +3040,7 @@ describe("LoopExecutor", () => {
       review: (key) => (key === "P1" ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Commit anyway")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
     const p1 = s.state("P1");
@@ -3142,12 +3085,11 @@ describe("LoopExecutor", () => {
     const s = await setup(agent, {
       lint: "echo old; if test -f b.txt; then echo new; fi; exit 1",
     });
-    s.user.choose = answer(
-      (_title, labels) =>
-        labels.find((l) => l.startsWith("Accept it as known red")) ??
-        labels.find((l) => l.startsWith("Block")),
+    s.judge.choose = answer(
+      (_title, ids) =>
+        ids.find((id) => id === "baseline") ?? ids.find((id) => id === "aside"),
     );
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     await run(s);
     expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
     expect(calls("repair", "P2")).toHaveLength(1);
@@ -3160,11 +3102,11 @@ describe("LoopExecutor", () => {
       lint: 'echo old; echo "time $RANDOM$RANDOM$RANDOM"; exit 1',
     });
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Accept it as known red"));
+      return ids.find((id) => id === "baseline");
     });
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
     expect(asked).toHaveLength(1);
@@ -3191,17 +3133,17 @@ describe("LoopExecutor", () => {
         typeof vi.fn
       >;
       const choose = vi.fn(
-        answer((_title, labels) => {
+        answer((_title, ids) => {
           // Written, and then the process is gone.
           spy.mockImplementationOnce((...args) => {
             real(...args);
             throw new Error("gone");
           });
-          return labels.find((l) => l.startsWith("Accept it as known red"));
+          return ids.find((id) => id === "baseline");
         }),
       );
-      s.user.choose = choose;
-      s.user.words = async () => "Both were red before";
+      s.judge.choose = choose;
+      s.judge.why = "Both were red before";
       const { outcome } = await run(s, { until: "P1" });
       spy.mockRestore();
       expect(outcome.reason).toContain("gone");
@@ -3212,7 +3154,7 @@ describe("LoopExecutor", () => {
 
       expect((await run(s, { until: "P1" })).outcome.done).toEqual(["P1"]);
       expect(choose).toHaveBeenCalledTimes(1);
-      const [{ id }] = journal(s, "user-answer").map(
+      const [{ id }] = journal(s, "decision-made").map(
         (e) => e.data as { id: string },
       );
       expect(loadRecords(s.repo, s.key).baseline).toMatchObject([
@@ -3240,31 +3182,19 @@ describe("LoopExecutor", () => {
     const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
     const s = await setup(agent, { lint: "false" });
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels.find((l) => l.startsWith("Accept it as known red"));
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids.find((id) => id === "baseline");
     });
-    s.user.words = vi.fn(async () => "lint was red before this objective");
+    s.judge.why = "lint was red before this objective";
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
     // One ruling, in P1, once its repair left the check failing again.
     expect(asked).toHaveLength(1);
     expect(asked[0][0]).toMatch(
-      /^P1 Create a · round 1: a check fails again\n[\s\S]*The repair says it is red at the base too: lint — exits 1 on every tree, this one's parent included$/,
+      /^P1 Create a · round 1: a check fails again\n/,
     );
-    expect(asked[0].slice(1).map((l) => l.split(" — ")[0])).toEqual(
-      rulingChoices(
-        {
-          id: "round-1",
-          round: 1,
-          kind: "check",
-          reason: "r",
-          findings: [],
-          stuck: true,
-        },
-        { failing: ["lint"], atBase: [{ check: "lint", description: "d" }] },
-      ).map((c) => c.label),
-    );
+    expect(asked[0].slice(1)).toEqual(["baseline", "carry", "aside"]);
     const source = "P1 round 1 (check)";
     expect(loadRecords(s.repo, s.key).baseline).toEqual([
       {
@@ -3291,7 +3221,7 @@ describe("LoopExecutor", () => {
     const review = calls("code-review", "P2")[0];
     expect(review.prompt).toContain("### lint (`bash -c false`): FAILED");
     expect(review.prompt).toContain(
-      "## Accepted red checks\n\nThe user accepted these failures: they do not gate this change",
+      "## Accepted red checks\n\nThese failures were accepted: they do not gate this change",
     );
     expect(review.prompt).toContain(
       "- lint: known red at the objective's base (B1): exits 1 on every tree, this one's parent included",
@@ -3352,37 +3282,26 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent, { lint: "false" });
-    const sendMessage = vi.fn();
-    const ctx = Object.assign(s.ctx, {
-      isIdle: () => true,
-      sessionManager: { getSessionId: () => "session" },
-    });
-    const executor = new LoopExecutor(s.pi, {
-      ask: s.ask,
-      agent: scriptRunner(agent),
-      decisions: new CheckDecisions({ sendMessage }),
-      preflight: async () => {},
-    });
     const start = async () => {
-      loop = await executor.start(ctx, s.repo, s.key, { until: "P1" });
+      loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
       return loop;
     };
     await (await start()).done;
     expect(rounds(s)).toEqual([["F3", "reviewed"]]);
 
     // Stopped again while the ruling waits: the resume asks the same.
-    const waits = vi.fn(async (_title: string, _labels: string[]) => undefined);
-    s.user.choose = waits;
+    const waits = vi.fn(async (_title: string, _ids: string[]) => undefined);
+    s.judge.choose = waits;
     const waiting = await start();
     await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce(), 20_000);
     waiting.stop("now");
     await waiting.done;
     const asked: Array<[string, string[]]> = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, labels]);
-      return labels.find((l) => l.startsWith("Carry on"));
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ids]);
+      return ids.find((id) => id === "carry");
     });
-    s.user.words = vi.fn(async () => "red upstream");
+    s.judge.why = "red upstream";
     await (await start()).done;
     expect(s.state("P1")?.state).toBe("active");
     expect((await (await start()).done).done).toEqual(["P1"]);
@@ -3392,11 +3311,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toContain(
       "The last repair changed nothing and the same checks are still red, so another repair round is not offered.",
     );
-    expect(asked[0][1].map((l) => l.split(/[ :]/)[0])).toEqual([
-      "Carry",
-      "Block",
-    ]);
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(asked[0][1]).toEqual(["carry", "aside"]);
     expect(calls("code-review", "P1")).toHaveLength(1);
     // The low finding was taken over, and got its minor pass.
     expect(rounds(s)).toEqual([
@@ -3416,10 +3331,10 @@ describe("LoopExecutor", () => {
     const s = await setup(agent, {
       lint: `test -f '${flaky}/ran' || { touch '${flaky}/ran'; false; }`,
     });
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(calls("code-review", "P1")).toHaveLength(1);
     expect(rounds(s)).toEqual([
       ["", "reviewed"],
@@ -3436,20 +3351,48 @@ describe("LoopExecutor", () => {
       types: `test ! -f '${seen}/ran' && touch '${seen}/ran'`,
     });
     const asked: string[][] = [];
-    s.user.choose = answer((_title, labels) => {
-      asked.push(labels);
-      return labels[0];
+    s.judge.choose = answer((_title, ids) => {
+      asked.push(ids);
+      return ids[0];
     });
-    s.user.words = vi.fn(async () => "red upstream");
+    s.judge.why = "red upstream";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(asked.map((labels) => labels[0].split(/[ :]/)[0])).toEqual([
-      "Continue",
-      "Carry",
-    ]);
+    expect(asked.map((ids) => ids[0])).toEqual(["repair", "carry"]);
     expect(calls("repair", "P1")).toHaveLength(2);
     expect(calls("code-review", "P1")).toHaveLength(1);
   });
+
+  it.each([
+    ["claims", "Nothing to repair", AT_BASE, true],
+    ["retracts", AT_BASE, "Lint is mine after all", false],
+  ])(
+    "compares with the base what the turn after a rejected dispute %s",
+    async (_what, first, second, offered) => {
+      let repairs = 0;
+      const { agent } = scripted({
+        review: () => [high()],
+        hook: (request) => {
+          if (request.stage !== "repair") return undefined;
+          const dispute = ++repairs === 1;
+          return {
+            ...idleRepair(dispute ? first : second)(request),
+            declines: dispute ? [{ finding: "F1", reason: "It is right" }] : [],
+          };
+        },
+      });
+      const s = await setup(agent, { lint: "false" });
+      const asked: string[][] = [];
+      s.judge.choose = answer((_title, ids) => {
+        asked.push(ids);
+        return ids.find((id) => id === "fix") ?? "aside";
+      });
+      await run(s, { until: "P1" });
+      expect(repairs).toBe(2);
+      expect(asked).toHaveLength(2);
+      expect(asked[1].includes("baseline")).toBe(offered);
+    },
+  );
 
   it("reviews an unchanged tree again when the repair declined a finding", async () => {
     const { agent, calls } = scripted({
@@ -3457,10 +3400,8 @@ describe("LoopExecutor", () => {
       declines: () => [{ finding: "F3", reason: "It is meant so" }],
     });
     const s = await setup(agent, { lint: "false" });
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Carry on")),
-    );
-    s.user.words = vi.fn(async () => "red upstream");
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "carry"));
+    s.judge.why = "red upstream";
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
     expect(rounds(s)).toEqual([
@@ -3490,9 +3431,7 @@ describe("LoopExecutor", () => {
       },
     });
     const s = await setup(agent, { lint: "false" });
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Carry on")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "carry"));
     s.user.words = vi.fn(async () => "Yes, keep it");
     loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     await loop.done;
@@ -3535,22 +3474,17 @@ describe("LoopExecutor", () => {
         lint: `echo old; if test -f ${file} && test -f '${dir}/other'; then echo new; fi; exit 1`,
       });
       const asked: string[][] = [];
-      s.user.choose = answer((title, labels) => {
-        asked.push([title.split("\n")[0], ...labels]);
-        return labels.find((l) =>
-          l.startsWith(asked.length === 1 ? "Accept it as known red" : "Block"),
-        );
+      s.judge.choose = answer((title, ids) => {
+        asked.push([title.split("\n")[0], ...ids]);
+        return asked.length === 1 ? "baseline" : "aside";
       });
-      s.user.words = vi.fn(async () => "red before the objective");
+      s.judge.why = "red before the objective";
       await run(s);
       expect(s.state(id)?.state).toBe("blocked");
       expect(asked).toHaveLength(2);
       const round = id === "P1" ? 3 : 2;
       expect(asked[1][0]).toContain(`round ${round}: a check fails again`);
-      expect(asked[1].slice(1).map((l) => l.split(/[ :]/)[0])).toEqual([
-        "Carry",
-        "Block",
-      ]);
+      expect(asked[1].slice(1)).toEqual(["carry", "aside"]);
       expect(calls("repair", id)).toHaveLength(round);
       expect(
         events(latestAttempt(s.repo, s.key, id) ?? "")
@@ -3590,14 +3524,10 @@ describe("LoopExecutor", () => {
       lint: "echo old; if test -f b.txt; then echo new; fi; exit 1",
     });
     const choose = vi.fn(
-      answer((title, labels) =>
-        labels.find((l) =>
-          l.startsWith(title.startsWith("P1") ? "Accept it" : "Carry on"),
-        ),
-      ),
+      answer((title) => (title.startsWith("P1") ? "baseline" : "carry")),
     );
-    s.user.choose = choose;
-    s.user.words = vi.fn(async () => "red before the objective");
+    s.judge.choose = choose;
+    s.judge.why = "red before the objective";
     loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P2" });
     await loop.done;
     expect(s.state("P2")?.state).toBe("active");
@@ -3608,6 +3538,16 @@ describe("LoopExecutor", () => {
     expect(git(s.worktree, "show", `${s.state("P2")?.commit}:b.txt`)).toBe(
       "polished",
     );
+    // What was accepted for P2 alone is not the baseline's failure.
+    const report = loadReport(s.repo, s.key);
+    expect(report.phases.map((p) => p.checks.at(-1))).toEqual([
+      { id: "lint", passed: false, known: "B1" },
+      { id: "lint", passed: false, accepted: true },
+    ]);
+    expect(report.deliverable).toMatchObject({
+      state: "unverified",
+      phase: "P2",
+    });
   });
 
   it("repairs a red check that only a refused commit's repair came after, before it offers no repair", async () => {
@@ -3618,11 +3558,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent, { lint: "false" });
     preCommit(s, "exit 1");
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title.split("\n")[0], ...labels]);
-      return labels.find((l) =>
-        l.startsWith(asked.length === 1 ? "Commit anyway" : "Block"),
-      );
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title.split("\n")[0], ...ids]);
+      return asked.length === 1 ? "commit" : "aside";
     });
     await run(s, { until: "P1" });
     // The hook's repair was handed the hook's output alone.
@@ -3631,18 +3569,18 @@ describe("LoopExecutor", () => {
     );
     expect(asked).toHaveLength(2);
     expect(asked[1][0]).toContain("round 3: a check fails again");
-    expect(asked[1].some((l) => l.startsWith("Continue"))).toBe(false);
+    expect(asked[1].some((id) => id === "repair")).toBe(false);
   });
 
   it("offers the baseline only when the repair says the check is red at the base; carrying on is per phase and restored by a passing final acceptance", async () => {
     const { agent, calls } = scripted({ hook: idleRepair("Could not fix it") });
     const s = await setup(agent, { lint: "test -f b.txt" });
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels.find((l) => l.startsWith("Carry on with it red"));
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids.find((id) => id === "carry");
     });
-    s.user.words = vi.fn(async () => "lint is broken upstream");
+    s.judge.why = "lint is broken upstream";
     const first = await run(s, { until: "P1" });
     expect(first.outcome.done).toEqual(["P1"]);
     expect(asked).toHaveLength(1);
@@ -3694,12 +3632,10 @@ describe("LoopExecutor", () => {
       review: (key) => (key === "P2" ? [high()] : []),
     });
     const s = await setup(agent, { lint: "test -f b.txt" });
-    s.user.choose = answer((title, labels) =>
-      labels.find((l) =>
-        l.startsWith(title.startsWith("P1") ? "Carry on" : "Commit anyway"),
-      ),
+    s.judge.choose = answer((title) =>
+      title.startsWith("P1") ? "carry" : "commit",
     );
-    s.user.words = vi.fn(async () => "lint is broken upstream");
+    s.judge.why = "lint is broken upstream";
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
     expect(outcome.reason).toBe(
@@ -3734,11 +3670,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent, { lint: "false" });
     let rulings = 0;
-    s.user.choose = answer((_title, labels) => {
+    s.judge.choose = answer((_title, ids) => {
       rulings++;
-      return labels.find((l) => l.startsWith("Accept it as known red"));
+      return ids.find((id) => id === "baseline");
     });
-    s.user.words = vi.fn(async () => "red before the objective");
+    s.judge.why = "red before the objective";
     loop = await s.executor.start(s.ctx, s.repo, s.key);
     await loop.done;
     expect(s.state("P1")?.state).toBe("done");
@@ -3773,11 +3709,11 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent, { lint: "false" });
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Accept it as known red"));
+      return ids.find((id) => id === "baseline");
     });
-    s.user.words = vi.fn(async () => "red before the objective");
+    s.judge.why = "red before the objective";
     loop = await s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     await loop.done;
     expect(s.state("P1")?.state).toBe("active");
@@ -3792,11 +3728,17 @@ describe("LoopExecutor", () => {
     const repair = calls("repair", "P1").at(-1);
     expect(repair?.prompt).not.toContain("## Failed checks");
     expect(repair?.prompt).toContain(
-      "## Accepted red checks\n\nThe user accepted these failures. They are not yours to fix",
+      "## Accepted red checks\n\nThese failures were accepted. They are not yours to fix",
     );
     expect(calls("repair", "P1")[0].prompt).toContain(
       "say so in your summary on a line of its own: `Red at base: <check id> —",
     );
+    // What it is told to compare with is what the controller compares with.
+    const { commit } = frozenBase(s, "P1") as { commit: string };
+    expect(calls("repair", "P1")[0].prompt).toContain(
+      `at its base ${commit} too`,
+    );
+    expect(calls("repair", "P1")[0].prompt).toContain(`git show ${commit}:`);
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
     });
@@ -3847,9 +3789,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     preCommit(s, REFUSING);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const base = git(s.worktree, "rev-parse", "HEAD");
     const { outcome } = await run(s, { until: "P1" });
@@ -3880,6 +3822,25 @@ describe("LoopExecutor", () => {
       rounds: 2,
       repairs: 1,
     });
+    expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+  });
+
+  it("keeps no mark of a commit anyway that a hook refused, once an ordinary one follows", async () => {
+    const { agent } = scripted({
+      review: (_key, round) => (round < 2 ? [high()] : []),
+      repair: (_key, round) => (round === 0 ? "bad\n" : "good\n"),
+    });
+    const s = await setup(agent);
+    preCommit(s, REFUSING);
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
+    const { outcome } = await run(s, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(journal(s, "ruling").map((e) => e.data)).toEqual([
+      expect.objectContaining({ ruling: "commit", round: 1 }),
+    ]);
+    expect(refusals(s)).toEqual([
+      expect.objectContaining({ site: "round-1", kind: "hook" }),
+    ]);
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
   });
 
@@ -3919,10 +3880,10 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     preCommit(s, REFUSING);
-    s.user.choose = vi.fn(async () => undefined);
+    s.judge.choose = vi.fn(async () => undefined);
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
-    expect(s.user.choose).not.toHaveBeenCalled();
+    expect(s.judge.choose).not.toHaveBeenCalled();
     expect(refusals(s)).toEqual([
       expect.objectContaining({ attempt: 0, site: "round-1", kind: "hook" }),
     ]);
@@ -3943,9 +3904,7 @@ describe("LoopExecutor", () => {
     });
     const s = await setup(agent);
     preCommit(s, REFUSING);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     // No reviewer had seen the tree the hook refused.
     expect(rounds(s)).toEqual([
@@ -3961,9 +3920,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     preCommit(s, 'echo "hook says no"; exit 1');
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels.find((l) => l.startsWith("Block"));
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids.find((id) => id === "aside");
     });
     const base = git(s.worktree, "rev-parse", "HEAD");
     const { outcome } = await run(s, { until: "P1" });
@@ -3973,10 +3932,7 @@ describe("LoopExecutor", () => {
       /^P1 Create a · round 1: the commit was refused again\n/,
     );
     expect(asked[0][0]).toContain("hook says no");
-    expect(asked[0].slice(1)).toEqual([
-      "Continue: one more repair round",
-      "Block: open a decision and stop the build",
-    ]);
+    expect(asked[0].slice(1)).toEqual(["repair", "aside"]);
     expect(refusals(s).map((r) => [r.attempt, r.site, r.kind])).toEqual([
       [0, "round-0", "hook"],
       [1, "round-1", "hook"],
@@ -4057,9 +4013,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     const base = alreadyDone(s);
     const asked: string[][] = [];
-    s.user.choose = answer((title, labels) => {
-      asked.push([title, ...labels]);
-      return labels.find((l) => l.startsWith("Block"));
+    s.judge.choose = answer((title, ids) => {
+      asked.push([title, ...ids]);
+      return ids.find((id) => id === "aside");
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual([]);
@@ -4075,10 +4031,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toMatch(
       /^P1 Create a · round 1: the phase changed nothing\n/,
     );
-    expect(asked[0].slice(1)).toEqual([
-      "Continue: one more repair round",
-      "Block: open a decision and stop the build",
-    ]);
+    expect(asked[0].slice(1)).toEqual(["repair", "aside"]);
     expect(s.state("P1")?.state).toBe("blocked");
     expect(s.state("P1")?.commit).toBeUndefined();
     expect(
@@ -4100,9 +4053,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     alreadyDone(s);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels.find((l) => l.startsWith("Block"));
+      return ids.find((id) => id === "aside");
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual([]);
@@ -4116,9 +4069,9 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     const base = alreadyDone(s);
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
-      return labels[0];
+      return ids[0];
     });
     const { outcome } = await run(s, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
@@ -4147,9 +4100,7 @@ describe("LoopExecutor", () => {
       review: (key) => (key === "P1" ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     const { outcome } = await run(s);
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     expect(open).toMatchObject({ source: "P1 round 1 (stall)" });
@@ -4187,9 +4138,7 @@ describe("LoopExecutor", () => {
       review: (_key, n) => (n < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
@@ -5266,9 +5215,9 @@ describe("LoopExecutor", () => {
           save(...args);
           throw new Error("gone");
         });
-      s.user.choose = answer((_title, labels) => {
+      s.judge.choose = answer((_title, ids) => {
         cutOff();
-        return labels.find((l) => l.startsWith("Block"));
+        return ids.find((id) => id === "aside");
       });
       s.user.words = async () => {
         cutOff();
@@ -5556,10 +5505,10 @@ describe("LoopExecutor", () => {
   it("does not blame the objective for a check that is red on its new base alone", async () => {
     const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
     const s = await setup(agent, { lint: "! test -f t.txt" });
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Accept it as known red")),
+    s.judge.choose = answer((_title, ids) =>
+      ids.find((id) => id === "baseline"),
     );
-    s.user.words = vi.fn(async () => "The trunk broke it");
+    s.judge.why = "The trunk broke it";
     await run(s, { until: "P1" });
     trunk(s, "t.txt");
     onto.rebase(s);
@@ -5582,12 +5531,11 @@ describe("LoopExecutor", () => {
     const s = await setup(agent, {
       lint: "test -f t.txt && ! test -f b.txt",
     });
-    s.user.choose = answer(
-      (_title, labels) =>
-        labels.find((l) => l.startsWith("Accept it as known red")) ??
-        labels.find((l) => l.startsWith("Block")),
+    s.judge.choose = answer(
+      (_title, ids) =>
+        ids.find((id) => id === "baseline") ?? ids.find((id) => id === "aside"),
     );
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     await run(s, { until: "P1" });
     expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
     trunk(s, "t.txt");
@@ -5601,14 +5549,13 @@ describe("LoopExecutor", () => {
     const { agent, calls } = scripted({ hook: idleRepair(AT_BASE) });
     const s = await setup(agent, { lint: "false" });
     const asked: string[] = [];
-    s.user.choose = answer((title, labels) => {
+    s.judge.choose = answer((title, ids) => {
       asked.push(title);
       return (
-        labels.find((l) => l.startsWith("Accept it as known red")) ??
-        labels.find((l) => l.startsWith("Carry on with it red"))
+        ids.find((id) => id === "baseline") ?? ids.find((id) => id === "carry")
       );
     });
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     await run(s, { until: "P1" });
     expect(loadRecords(s.repo, s.key).baseline).toHaveLength(1);
     git(s.bare.commonDir, "update-ref", "-d", "refs/heads/main");
@@ -5975,9 +5922,7 @@ describe("LoopExecutor", () => {
       review: (_key, n) => (n < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
@@ -6180,10 +6125,10 @@ describe("a loop's agents and the shared log root", () => {
       lint: 'echo old; echo "time $RANDOM$RANDOM$RANDOM"; exit 1',
     });
     at.root = await refreshLogRoot(exec, s.worktree);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Accept it as known red")),
+    s.judge.choose = answer((_title, ids) =>
+      ids.find((id) => id === "baseline"),
     );
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
 
@@ -6523,10 +6468,10 @@ describe("the rows an attempt freezes", () => {
       lint: 'echo old; echo "time $RANDOM$RANDOM$RANDOM"; exit 1',
     });
     configure(s, MIXED);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Accept it as known red")),
+    s.judge.choose = answer((_title, ids) =>
+      ids.find((id) => id === "baseline"),
     );
-    s.user.words = vi.fn(async () => "The existing failure");
+    s.judge.why = "The existing failure";
     const { outcome } = await run(s);
     expect(outcome.done).toEqual(["P1", "P2"]);
     const comparisons = vi
@@ -6683,8 +6628,8 @@ describe("the rows an attempt freezes", () => {
         review: (_key, n) => (n < 2 ? [high()] : []),
       });
       const s = await setup(agent);
-      s.user.choose = answer((_title, labels) =>
-        labels.find((l) => l.startsWith("Block")),
+      s.judge.choose = answer((_title, ids) =>
+        ids.find((id) => id === "aside"),
       );
       await run(s, { until: "P1" });
       const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
@@ -6781,9 +6726,7 @@ describe("the rows an attempt freezes", () => {
       review: (_key, n) => (n < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
@@ -6838,9 +6781,7 @@ describe("the rows an attempt freezes", () => {
       review: (_key, n) => (n < 2 ? [high()] : []),
     });
     const s = await setup(agent);
-    s.user.choose = answer((_title, labels) =>
-      labels.find((l) => l.startsWith("Block")),
-    );
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "aside"));
     await run(s, { until: "P1" });
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     if (!open) throw new Error("missing block");
@@ -7417,6 +7358,7 @@ describe("a phase's implementer session", () => {
       };
       return new LoopExecutor(s.pi, {
         ask: s.ask,
+        decisions: s.decisions,
         agent,
         pause: async (_ms, signal) => options.paused?.(rpc.children, signal),
         preflight: async () => {},
@@ -8043,11 +7985,10 @@ describe("a phase's implementer session", () => {
         lint: 'grep -q fixed a.txt || { echo "lint: a.txt is not fixed"; exit 1; }',
       },
     );
-    f.s.user.choose = answer(
-      (_title, labels) =>
-        labels.find((l) => l.startsWith("Fix it")) ?? labels[0],
+    f.s.judge.choose = answer(
+      (_title, ids) => ids.find((id) => id === "fix") ?? ids[0],
     );
-    f.s.user.words = vi.fn(async () => "The requirement names it") as never;
+    f.s.judge.why = "The requirement names it";
     const { outcome } = await start(f, { until: "P1" });
     expect(outcome.done).toEqual(["P1"]);
 
@@ -8065,7 +8006,7 @@ describe("a phase's implementer session", () => {
     expect(fix).toContain("## Resuming this phase");
     expect(fix).toContain("## Yardstick");
     expect(fix).toContain("## Following the fix turn before this one");
-    expect(fix).toContain("## Sent back by the user");
+    expect(fix).toContain("## Sent back to be fixed");
     expect(fix).toContain("F1: The requirement names it");
     expect(fix).toContain("- F1 (high, open) at a.txt:1");
     expect(fix).toContain("- F2 (medium, open) at a.txt:1");

@@ -10,6 +10,8 @@ export interface Result {
   ctx: ExtensionContext;
   /** The objective it is of. */
   key: string;
+  /** It is a question of a build that runs, and no result of anything. */
+  asks?: true;
   /** What the conversation is told, as things stand by then; nothing when it is moot. */
   message(): Promise<Message | undefined>;
   failed(error: unknown): void;

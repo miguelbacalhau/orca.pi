@@ -397,6 +397,9 @@ export function decide(
       (input.state === "decided" ? prior?.decision : undefined);
     if (input.state === "decided" && !decision)
       throw new Error("A decided decision needs its decision");
+    // Once it says something else it is not Orca's own any more, nor is why.
+    const own = prior?.decision === decision ? prior?.own : undefined;
+    const why = input.why ?? (prior?.own && !own ? undefined : prior?.why);
     const next: DecisionInput = {
       ...(input.id !== undefined ? { id: input.id } : {}),
       question,
@@ -404,13 +407,12 @@ export function decide(
       source: input.source ?? prior?.source ?? "discussion",
       options: input.options ?? prior?.options ?? [],
       ...(decision !== undefined ? { decision } : {}),
-      ...((input.why ?? prior?.why) !== undefined
-        ? { why: input.why ?? prior?.why }
-        : {}),
+      ...(why !== undefined ? { why } : {}),
       ...((input.evidence ?? prior?.evidence)?.length
         ? { evidence: input.evidence ?? prior?.evidence }
         : {}),
       ...(prior?.answer !== undefined ? { answer: prior.answer } : {}),
+      ...(own ? { own } : {}),
     };
     return saveDecision(repo, key, next);
   });

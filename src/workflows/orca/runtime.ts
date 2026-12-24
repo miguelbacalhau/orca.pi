@@ -14,6 +14,7 @@ import {
   scopedExec,
   withExecutionScope,
 } from "../../core/execution/api.ts";
+import { errorMessage } from "../../core/notice/api.ts";
 import {
   type Arrival,
   placeSecrets,
@@ -52,6 +53,7 @@ import {
   agentContext,
   type ComparedRun,
   comparisonPrompt,
+  excerpt,
   wholeOutput,
 } from "./prompts.ts";
 import {
@@ -340,7 +342,12 @@ export class Runtime {
           throw error;
         const wait = 500;
         const at = new Date(Date.now() + wait).toISOString();
-        event(directory, "step-retry", { id, attempt, at });
+        event(directory, "step-retry", {
+          id,
+          attempt,
+          at,
+          error: excerpt(errorMessage(error), 2000),
+        });
         this.wf.host.ctx.ui.setStatus?.("orca", `${id} retry at ${at}`);
         await delay(wait, undefined, { signal: this.wf.signal });
       }

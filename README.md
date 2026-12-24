@@ -610,7 +610,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_interview` | starts an interview about the spec, or one section of it |
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
-| `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
+| `obj_settle` | decides for a running build how a phase goes on, with a reason; only among what the build offers |
 | `obj_answer` | says that you answered the agent that builds, which gets your words as you wrote them; never a ruling |
 | `obj_start` | starts or resumes the build of the installed plan |
 | `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
@@ -669,21 +669,40 @@ that ship different behavior, is put to you as the stage's question instead.
 The implementer starts from the approved goal, interfaces, files, decisions and acceptance
 commands. Orca stages the candidate before checking it. Each phase gets the repository's
 phase checks, its own acceptance commands and independent review. One implementer session
-stays open for the whole phase: each round's findings, failed checks, your rulings and
+stays open for the whole phase: each round's findings, failed checks, what was decided on them, your
 answers, and a commit hook's refusal go to it as a further turn, while every review is a
 fresh agent. One recording holds all of the session's turns. After a crash, a reload or a
 failed turn a new session takes over from a brief of the phase, its open findings and the
-work in the tree. Stalled reviews and unresolved issues can require a ruling. A block records an
+work in the tree. A phase that is set aside waits on an
 open decision and stops the build. After deciding it, resume with `/obj start`. The implementer
 gets the answer and existing edits. When the contract changed, `/obj start` plans again.
+
+**What Orca decides.** You approved the plan, so a phase that cannot simply go on does not wait for
+you. The objective's conversation, the model you discussed it with, decides among what can be done
+from there:
+
+- one more repair round, while there is one and the last repair changed something;
+- decline a finding, or, where the repair disputes a critical or high one, agree with it or send it
+  back to be fixed;
+- accept a check as red at the base, for the whole objective, only when the comparison with the base
+  proves it;
+- carry on with red checks for this phase only, which leaves the deliverable unverified;
+- commit anyway over open findings, unverified too;
+- set the phase aside.
+
+Hooks are never bypassed, and a phase that changed nothing is repaired or set aside. A busy
+conversation is waited for. After five minutes, or when its turn ends without a decision, a default
+decides: repair while a round is left; then accept what the base has too, or carry on when only the
+phase's own acceptance is red; commit with the findings left open; and set the phase aside when a
+check of the project went red with it. The chat says each decision in one line as it is made, with
+why, and `decisions.md` keeps it with what was not chosen. It is no last word: say what you want
+otherwise, and it is changed. Write while a decision waits and the model takes it into account.
 
 When a build needs you, its question waits in the objective's chat for as long as you take, and
 the build holds what it has. There are two kinds:
 
-- **A ruling**: a check that stays red, a finding the repair disputes, reviews that stall, a failed
-  final acceptance. The question lists numbered options. Start your message with the number and put
-  the reason after it: `2 because it was red before`; to decline one of several findings, name it
-  first: `2 F3 because …`. The chat says what was recorded, or what is still missing. Anything else
+- **The ruling on a failed final acceptance.** The question lists numbered options. Start your message with the number and put
+  the reason after it: `2 because it was red before`. The chat says what was recorded. Anything else
   you write is conversation: the model can explain and advise, and never answers for you.
 - **A question of the agent that builds**, such as which of two readings you want. Answer in your
   own words, or say that you decide later, which stops the build on an open decision. The agent gets
@@ -694,25 +713,24 @@ the build holds what it has. There are two kinds:
 
 Stopping the build, or quitting Pi, ends the question. `/obj start` asks again what you had not
 answered, and never what you had. A plan that waits is not asked about while a build runs, but again
-once it is over. A ruling is about the change as it was checked and reviewed: when the worktree
-differs from that, nothing is asked or recorded. Put it back, and resume.
+once it is over. A decision or a ruling is about the change as it was checked and reviewed: when the
+worktree differs from that, nothing is decided or recorded. Put it back, and resume.
 
 An attempt has at most five review rounds. A round whose tree is the one just reviewed runs the
 checks again, but no second review unless there is something new to weigh. When a check fails again
-after a repair, the conversation can request a further repair within that limit or ask you for a
-ruling. After a repair that changed nothing, with the same checks still red, the ruling is yours and
-offers no further repair. A pending choice survives in the attempt journal. If the conversation was
-interrupted, resume the build and ask the conversation to read `obj_context`. Only you can authorize
-an exception.
+after a repair, that is decided, and after a repair that changed nothing, with the same checks still
+red, no further one is offered. A decision that was made holds over a crash or a stop, and one that
+was not is asked anew as the build resumes.
 A phase that changes nothing is done if an earlier phase is and its checks and acceptance all pass.
 A commit hook that rewrites the candidate requires fresh
 review and checks. Hooks stay enabled.
 
 When a check appears to be red at the base, Orca runs it in a separate checkout at the
 commit where the branch and its trunk part and compares the evidence. Without one such commit (the
-trunk is gone, say, or has the finished phases already) nothing is excused, and the ruling says why. A baseline entry in `baseline.json` only excuses
+trunk is gone, say, or has the finished phases already) nothing is excused, and the decision says why. A baseline entry in `baseline.json` only excuses
 a matching failure. A new failure or missing proof still gates the phase. Allowing a red
-check for one phase leaves final acceptance responsible for it.
+check for one phase leaves final acceptance responsible for it, and the deliverable unverified until
+then, whatever the baseline says of that check.
 
 Final acceptance runs on a clean committed tip, covering the repository checks, the plan's
 final acceptance and all completed phases, including ad hoc and fix phases. The verifier

@@ -125,8 +125,6 @@ interface Waiting {
   /** What the user wrote since it was asked here. */
   said: string[];
   take(reply: ChatReply): void;
-  /** Whether an answer still lacks something, which it then said. */
-  lacks?(answer: ChatAnswer): boolean;
 }
 
 /** The questions that wait in one session, at most one of each objective. */
@@ -155,13 +153,12 @@ export class ChatQuestions {
     key: string,
     question: ChatQuestion,
     signal: AbortSignal,
-    lacks?: Waiting["lacks"],
   ): Promise<ChatReply> {
     signal.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<ChatReply>();
     const end = () => reject(signal.reason);
     signal.addEventListener("abort", end, { once: true });
-    this.put(key, { question, said: [], take: resolve, lacks });
+    this.put(key, { question, said: [], take: resolve });
     try {
       return await promise;
     } finally {
@@ -182,15 +179,13 @@ export class ChatQuestions {
   /**
    * Takes `text`, which the user sent with question `id` before them, when that
    * waits for objective `key` and this answers it. It waits no more at once: the
-   * next message is not another answer to it. One that lacks something is taken
-   * too, and the question waits on.
+   * next message is not another answer to it.
    */
   answer(key: string, text: string, id: string): boolean {
     const one = this.waiting.get(key);
     if (one?.question.id !== id) return false;
     const answer = readAnswer(text, one.question.options);
     if (!answer) return false;
-    if (one.lacks?.(answer)) return true;
     this.take(key, one, answer);
     return true;
   }

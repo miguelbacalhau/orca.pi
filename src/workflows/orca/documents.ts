@@ -45,6 +45,18 @@ export function commandLine(command: Command): string {
     /^[A-Za-z0-9_./:=@%+,-]+$/.test(arg) ? arg : JSON.stringify(arg);
   return [command.command, ...command.args].map(quote).join(" ");
 }
+/** What a command runs, the same whether a shell is given its line or not. */
+export function commandRun(command: Command): string {
+  const [flag, line, ...rest] = command.args;
+  const shell = ["bash", "sh"].includes(command.command) && flag === "-c";
+  return (
+    shell && line !== undefined && !rest.length
+      ? line
+      : [command.command, ...command.args].join(" ")
+  )
+    .trim()
+    .replace(/\s+/g, " ");
+}
 
 export function renderObjective(objective: Objective): string {
   const archive = objective.archive;
@@ -132,6 +144,11 @@ function renderDecision(d: Decision): string {
     `Source: ${d.source}`,
     ...(d.options.length ? [`Options:\n${list(d.options)}`] : []),
     ...(d.decision ? [`Decision: ${d.decision}`] : []),
+    ...(d.own
+      ? [
+          `${d.state === "open" ? "Set aside" : "Decided"} by Orca, ${d.own.by === "default" ? "by default" : "in the conversation"}${d.own.behavior ? "; it changes behavior" : ""}.`,
+        ]
+      : []),
     ...(d.why ? [`Why: ${d.why}`] : []),
     ...(d.evidence?.length ? [`Evidence: ${d.evidence.join(", ")}`] : []),
   ].join("\n\n");

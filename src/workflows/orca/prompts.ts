@@ -456,7 +456,7 @@ function findingLine(f: Finding): string {
 function acceptedLine(a: AcceptedCheck): string {
   return a.scope === "objective"
     ? `${a.check}: known red at the objective's base${a.entry ? ` (${a.entry})` : ""}: ${a.description ?? a.reason}`
-    : `${a.check}: accepted by the user for this phase: ${a.reason}`;
+    : `${a.check}: accepted for this phase only: ${a.reason}`;
 }
 /** The line a repair's summary says a check is red at the base too with. */
 export const RED_AT_BASE = "Red at base:";
@@ -466,14 +466,16 @@ export const RED_AT_BASE = "Red at base:";
  */
 export function redAtBase(summary: string): Map<string, string> {
   const named = new Map<string, string>();
+  // The id is read whole, so one with hyphens is never a shorter one and what
+  // is red in it, and one that says nothing claims nothing.
   for (const match of summary.matchAll(
-    /^[ \t]*(?:[-*][ \t]*)?red at base:[ \t]*`?([A-Za-z0-9][A-Za-z0-9-]*)`?[ \t]*(?:—|–|-|:)[ \t]*(.+)$/gim,
+    /^[ \t]*(?:[-*][ \t]*)?red at base:[ \t]*`?([A-Za-z0-9][A-Za-z0-9-]*)(?![A-Za-z0-9-])`?(?:[ \t]*[—–:]|[ \t]+-(?=[ \t]))[ \t]*(.+)$/gim,
   ))
-    named.set(match[1], match[2].trim());
+    if (match[2].trim()) named.set(match[1], match[2].trim());
   return named;
 }
 
-/** A finding the user declined at a ruling, as the journal recorded it. */
+/** A finding that a ruling declined, as the journal recorded it. */
 export interface SettledFinding {
   decline: Decline;
   /** The finding as a review last returned it. */
@@ -483,17 +485,17 @@ function settledLine({ decline, finding }: SettledFinding): string {
   const what = finding
     ? ` (${finding.severity}) at ${finding.location}: ${finding.rationale}`
     : "";
-  return `${decline.finding}${what} Declined by the user: ${decline.reason}`;
+  return `${decline.finding}${what} Declined: ${decline.reason}`;
 }
 
 /**
  * The review request: the subject, the yardstick, the controller's check
  * results as evidence, the previous findings, and the repair's declines: a
  * run's reviewer may rebut one, a phase's never raises one again (in a loop
- * they are medium or low, the user having ruled on the rest).
+ * they are medium or low, the rest having been ruled on).
  * `used` are the finding IDs the item's earlier reviews gave out, which a
  * new finding must not take: a loop matches findings across rounds by ID.
- * `settled` are the findings the user declined at a ruling: they are listed
+ * `settled` are the findings that rulings declined: they are listed
  * as closed, and left out of the previous findings and the repair's declines,
  * which the context still carries them in.
  * The brief is not in it: the spec already carries the objective, outcome,
@@ -545,7 +547,7 @@ export function phaseReviewPrompt(
       ? [
           [
             "## Accepted red checks",
-            "The user accepted these failures: they do not gate this change, and a failure an entry describes is never a finding. Raise a finding about one of these checks only when its output above shows a failure the entry does not describe and this change causes: that one is new, and is judged as any other finding.",
+            "These failures were accepted: they do not gate this change, and a failure an entry describes is never a finding. Raise a finding about one of these checks only when its output above shows a failure the entry does not describe and this change causes: that one is new, and is judged as any other finding.",
             list(waived.map(acceptedLine)),
           ].join("\n\n"),
         ]
@@ -564,8 +566,8 @@ export function phaseReviewPrompt(
     ...(settled.length
       ? [
           [
-            "## Settled by the user",
-            "The user ruled on these findings and declined them. Each is settled and not open to rebuttal: never raise one again, in any wording, under any ID, at any severity, and never give its ID to another finding.",
+            "## Settled findings",
+            "These findings were ruled on and declined. Each is settled and not open to rebuttal: never raise one again, in any wording, under any ID, at any severity, and never give its ID to another finding.",
             list(settled.map(settledLine)),
           ].join("\n\n"),
         ]
@@ -574,7 +576,7 @@ export function phaseReviewPrompt(
       ? [
           [
             "## Declined by the repair stage",
-            "The repair stage left these medium or low findings deliberately, with its reasons. Its declines stand: never raise one of them again, in any wording, under any ID, at any severity, and set no rebuttal. A critical or high finding is never declined this way: the user rules on it.",
+            "The repair stage left these medium or low findings deliberately, with its reasons. Its declines stand: never raise one of them again, in any wording, under any ID, at any severity, and set no rebuttal. A critical or high finding is never declined this way: it is ruled on.",
             list(declines.map((d) => `${d.finding}: ${d.reason}`)),
           ].join("\n\n"),
         ]
@@ -588,11 +590,13 @@ const lastPass = [
   "## No review follows",
   "The review no longer blocks this phase, and no reviewer sees what you change now: the controller runs the checks on your result and commits it. Fix or decline the medium and low findings below, and any failed check, with the smallest change that does it. Change nothing else.",
 ].join("\n\n");
-/** What the user ruled in a loop that a phase's repair is told. */
+/** What was ruled in a loop that a phase's repair is told. */
 export interface RepairRulings {
-  /** The findings the user declined: closed, and not a repair's to reopen. */
+  /** The commit a check that is red without the change is proven against. */
+  base?: string;
+  /** The declined findings: closed, and not a repair's to reopen. */
   settled?: readonly SettledFinding[];
-  /** The findings a repair declined and the user sent back, with the user's reason. */
+  /** The findings a repair declined and a ruling sent back, each with why. */
   ordered?: readonly Decline[];
   /** The repair's answer has a status: it may ask the user, or call the phase unbuildable. */
   asks?: boolean;
@@ -601,7 +605,7 @@ export interface RepairRulings {
   /** No review follows this repair: the controller checks and commits it. */
   last?: boolean;
   /**
-   * The turn follows a fix turn of the same round, whose decline the user
+   * The turn follows a fix turn of the same round, whose decline was
    * rejected: it is handed what that turn was, and that turn's declines
    * that stand.
    */
@@ -636,7 +640,7 @@ const resumeNote = [
  */
 const followUpNote = [
   "## Following the fix turn before this one",
-  "The user rejected a decline of the fix turn before this one: the findings under “Sent back by the user” are to be fixed now. Everything else below is what that turn was handed, repeated so that this turn is complete: the controller has not run the checks or a review since. What that turn already resolved in the worktree needs nothing more; verify it there rather than assume it, and finish what it left open.",
+  "A decline of the fix turn before this one was rejected: the findings under “Sent back to be fixed” are to be fixed now. Everything else below is what that turn was handed, repeated so that this turn is complete: the controller has not run the checks or a review since. What that turn already resolved in the worktree needs nothing more; verify it there rather than assume it, and finish what it left open.",
 ].join("\n\n");
 /** What a findings turn is composed for, besides its context. */
 export interface FindingsTurn {
@@ -652,8 +656,8 @@ export interface FindingsTurn {
  * leaves the contract out, which that session already holds; the resume
  * brief (`turn.resume`) carries it. The implementer may decline only a
  * medium or low finding; its decline of a critical or high one is a dispute
- * the user rules on. It is told which of its findings the user sent back,
- * and what the user settled.
+ * that is ruled on. It is told which of its findings were sent back, and what
+ * is settled.
  */
 export function phaseRepairPrompt(
   context: RepairContext,
@@ -696,7 +700,7 @@ export function phaseRepairPrompt(
       ? [
           [
             "## Findings to resolve",
-            "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason: your decline stands, and no later review raises the finding again. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and the user rules on it before the next review, settling it or sending it back to be fixed.",
+            "Fix each, adding the tests a finding says are missing. A medium or low finding you judge incorrect you may decline with a concrete reason: your decline stands, and no later review raises the finding again. A critical or high finding is never yours to decline away: declining one disputes it, with your reason concrete and against the code, and it is ruled on before the next review, which settles it or sends it back to be fixed.",
             list(findings.map(findingLine)),
           ].join("\n\n"),
         ]
@@ -704,8 +708,8 @@ export function phaseRepairPrompt(
     ...(ordered.length
       ? [
           [
-            "## Sent back by the user",
-            "An earlier turn declined these findings and the user ruled that each is to be fixed, for the reason given. Fix them: none can be declined again.",
+            "## Sent back to be fixed",
+            "An earlier turn declined these findings, and the ruling is that each is to be fixed, for the reason given. Fix them: none can be declined again.",
             list(ordered.map((d) => `${d.finding}: ${d.reason}`)),
           ].join("\n\n"),
         ]
@@ -724,8 +728,8 @@ export function phaseRepairPrompt(
     ...(settled.length
       ? [
           [
-            "## Settled by the user",
-            "The user ruled on these findings and declined them. Each is settled: change nothing for it, and never undo what it leaves in place while you fix something else.",
+            "## Settled findings",
+            "These findings were ruled on and declined. Each is settled: change nothing for it, and never undo what it leaves in place while you fix something else.",
             list(settled.map(settledLine)),
           ].join("\n\n"),
         ]
@@ -735,7 +739,11 @@ export function phaseRepairPrompt(
           [
             "## Failed checks",
             `The controller ran these on the staged tree and they failed. Fix the cause; the controller runs every check again on your result.`,
-            `A check that fails the same way without this phase's change, at parent commit ${context.parent ?? "HEAD"} too, predates it and is not this phase's to fix. Leave it red, and say so in your summary on a line of its own: \`${RED_AT_BASE} <check id> — <what in it is red, in stable terms: the failing rule and the items it names>\`. The user decides whether to accept it for the whole objective.`,
+            ...(rulings.base
+              ? [
+                  `A check that fails the same way without this objective's changes, at its base ${rulings.base} too, is not yours to fix. Judge that by reading, with \`git show ${rulings.base}:<file>\`, \`git grep\` and \`git diff ${rulings.base}\`: never check that commit out or stash your work. Leave such a check red, and say so in your summary on a line of its own: \`${RED_AT_BASE} <check id> — <what in it is red, in stable terms: the failing rule and the items it names>\`. The controller runs the check on that commit, and only one that fails there the same way can be accepted for the whole objective.`,
+                ]
+              : []),
             checkLines(context.commands ?? [], failed, 600, 8000),
           ].join("\n\n"),
         ]
@@ -744,7 +752,7 @@ export function phaseRepairPrompt(
       ? [
           [
             "## Accepted red checks",
-            "The user accepted these failures. They are not yours to fix: leave them red, and add nothing new to what fails in them.",
+            "These failures were accepted. They are not yours to fix: leave them red, and add nothing new to what fails in them.",
             list(waived.map(acceptedLine)),
           ].join("\n\n"),
         ]

@@ -739,7 +739,7 @@ export async function liveDigest(
   );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
   const executor = shown.executor;
-  const { waitsFor, outage } = buildOf(repo, key) ?? {};
+  const { waitsFor, outage, decides } = buildOf(repo, key) ?? {};
   const words = executor
     ? [
         executor.label,
@@ -748,6 +748,7 @@ export async function liveDigest(
           ? []
           : [`waits for the checks of ${waitsFor}`]),
         ...(outage ? [outageLabel(outage)] : []),
+        ...(decides ? ["decides how to go on"] : []),
         ...(live.waiting ? [statusRow("needs-input").word] : []),
         ...(live.stopping ? ["stopping"] : []),
       ]
