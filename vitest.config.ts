@@ -13,6 +13,8 @@ const exclude = [...defaultExclude, "**/.pi/**"];
  * may be left without a test in a shard, which `passWithNoTests` allows.
  */
 const SHARDED: Record<string, number> = {
+  "tests/workflows/orca/loop.test.ts": 12,
+  "tests/workflows/orca/index.test.ts": 4,
   "tests/workflows/orca/check-slot.test.ts": 3,
   "tests/workflows/orca/objective-planning.test.ts": 3,
   "tests/workflows/orca/objective-owner.test.ts": 2,

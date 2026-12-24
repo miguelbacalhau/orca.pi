@@ -12,7 +12,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, describe, expect, type Mock, vi } from "vitest";
 import { askedNow, takenAsAnswer } from "../../../src/core/answers/api.ts";
 import wireAnswers from "../../../src/core/answers/index.ts";
 import {
@@ -51,6 +51,7 @@ import {
 import type { StageRunner } from "../../../src/workflows/orca/stage-runner.ts";
 import { standingText } from "../../../src/workflows/orca/status.ts";
 import { commitFile, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import {
   approvalUI,
   contextOf,
@@ -61,6 +62,12 @@ import {
   scriptRunner,
 } from "./fixture.ts";
 import { draft, phase } from "./objective-fixture.ts";
+
+// The builds here ask git hundreds of times: not through the gate.
+vi.mock("../../../src/core/execution/api.ts", async (importOriginal) => {
+  const { gitUngated } = await import("../../core/execution/ungated.ts");
+  return gitUngated(await importOriginal());
+});
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {

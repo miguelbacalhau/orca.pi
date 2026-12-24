@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Static, TSchema } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   acquireOwnership,
   ManualRecovery,
@@ -108,6 +108,7 @@ import {
   rpcSpawn,
 } from "../../core/subagents/fixtures/rpc.ts";
 import { commitFile, exec, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import {
   type Asked,
   answer,
@@ -159,6 +160,12 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => {
       ? openScripted(parent, definition, opts, scriptedPi.spawn)
       : original.openAgentSession(parent, definition, opts);
   return { ...withTestHarnesses(original), openAgentSession };
+});
+
+// A build asks git hundreds of times: not through the gate, here.
+vi.mock("../../../src/core/execution/api.ts", async (importOriginal) => {
+  const { gitUngated } = await import("../../core/execution/ungated.ts");
+  return gitUngated(await importOriginal());
 });
 
 const cleanups: Array<() => void> = [];
