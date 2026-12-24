@@ -8,6 +8,7 @@ import {
   ManualRecovery,
 } from "../../../src/core/execution/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
+import { Awake } from "../../../src/workflows/orca/awake.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type {
@@ -1508,6 +1509,63 @@ describe("LoopExecutor", () => {
       events(latestAttempt(s.repo, s.key, "P1") ?? "").filter(
         (e) => e.type === type,
       );
+
+    it("keeps the machine awake while it works, but not through the long waits of an outage", async () => {
+      let asked = 0;
+      const { agent } = scripted({
+        hook(request) {
+          // Seven outages in a row: the pauses grow to their longest.
+          if (request.stage === "code-review" && ++asked <= 7) throw lost();
+        },
+      });
+      const s = await setup(agent);
+      const started: Array<{ args: string[]; kill: () => boolean }> = [];
+      let running = 0;
+      const keeper = new Awake({
+        platform: "darwin",
+        pid: 77,
+        spawn: (command, args) => {
+          running++;
+          const child = {
+            args: [command, ...args],
+            kill: () => running-- > 0,
+            once: () => child,
+            unref: () => {},
+          };
+          started.push(child);
+          return child as never;
+        },
+      });
+      const waits: Array<[seconds: number, awake: number]> = [];
+      const loop = await new LoopExecutor(s.pi, {
+        ...{ agent: scriptRunner(agent), awake: keeper },
+        pause: async (ms) => {
+          waits.push([ms / 1000, running]);
+        },
+        preflight: async () => {},
+      }).start(s.ctx, s.repo, s.key, { until: "P1" });
+      // From the moment it runs.
+      expect(running).toBe(1);
+      expect(started[0]?.args).toEqual([
+        "/usr/bin/caffeinate",
+        "-i",
+        "-w",
+        "77",
+      ]);
+      expect((await loop.done).done).toEqual(["P1"]);
+      expect(waits).toEqual([
+        [15, 1],
+        [30, 1],
+        [60, 1],
+        [120, 1],
+        [240, 1],
+        [300, 0],
+        [300, 0],
+      ]);
+      // It worked again after each long wait, and its end lets go.
+      expect(started).toHaveLength(3);
+      expect(running).toBe(0);
+    });
 
     it("waits longer each time and says so, for no attempt, and then allows as many as ever", async () => {
       let asked = 0;

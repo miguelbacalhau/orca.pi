@@ -30,7 +30,8 @@ export const awake: Pause = async (ms, signal) => {
 };
 
 const FIRST_PAUSE_MS = 15_000;
-const LONGEST_PAUSE_MS = 5 * 60_000;
+/** What the pauses of an outage grow to. */
+export const LONGEST_PAUSE_MS = 5 * 60_000;
 
 /**
  * How long to wait for the provider once it was waited for `waits` times in a

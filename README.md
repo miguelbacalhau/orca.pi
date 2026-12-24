@@ -975,6 +975,16 @@ which only the footer says. The objective's first row, the footer, the `o` view 
 when it waits and when it asks again. `/obj stop`, now, ends the wait at once, and the next
 `/obj start` asks again at once, with as many waits as ever.
 
+On macOS a build keeps the machine from falling asleep while it works: it runs
+`caffeinate -i -w <pid of its Pi>` from its start to its end, which holds off idle sleep, on
+battery too, and goes with the build or with Pi, whichever ends first. It does not keep the display
+on, and a closed lid still sleeps. Planning, a spike and an idle conversation hold nothing. Through
+the 5-minute waits of an outage the build lets go of it, unless another build of that Pi works: the
+shorter waits, some eight minutes in all, are waited out awake, so a provider that is gone for a
+moment does not strand a build nobody watches, and one that is gone for hours does not keep a
+laptop awake for nothing. `ORCA_AWAKE=0` in Pi's environment turns it off. On other systems Orca
+does nothing of the kind.
+
 - The implementer goes on in the conversation it had, when its process still runs. Otherwise a new one
   is told where the work stands, also when you stopped the build meanwhile. What is in the worktree
   stays.

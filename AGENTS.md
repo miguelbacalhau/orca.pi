@@ -368,6 +368,10 @@ the loaded objective and are named `obj_*`. Where things live:
   is known to pass, `doubtful` when it may as well last, which gets `DOUBTFUL_WAITS` of those waits
   only, and none when nobody knows it. No failure text is matched above it. Between phases
   `validateModels` throws one for a login out of reach, and the loop waits the same.
+- A build keeps the machine awake from its start to its end (`awake.ts`, on macOS a `caffeinate`
+  bound to the process), and lets go through a wait as long as an outage's get (`restful`). Whatever
+  new makes a build wait for long goes through its `pause`, and nothing but a build holds it. Tests
+  never start the tool: `ORCA_AWAKE=0` in `tests/setup.ts`, and an `Awake` with a fake process.
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
   stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
   read the default row as `config.ts` does. The harness options, `Harness` and the manifest

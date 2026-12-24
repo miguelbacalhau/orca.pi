@@ -23,6 +23,9 @@ syncBuiltinESMExports();
 // directory stubs its own.
 process.env.PI_CODING_AGENT_DIR = path.join(tmpdir(), "orca-pi-no-agent");
 
+// No build under test keeps the machine awake: `awake.test.ts` has a fake.
+process.env.ORCA_AWAKE = "0";
+
 // Git's own switch for its test suite; it outranks `-c core.fsync=all`.
 process.env.GIT_TEST_FSYNC = "0";
 

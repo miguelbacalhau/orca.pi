@@ -27,6 +27,7 @@ import {
 } from "../../core/workflow/api.ts";
 import { integrationGit } from "../../core/worktree/api.ts";
 import { logRoot } from "../../session/agents/api.ts";
+import { type Awake, awake, restful } from "./awake.ts";
 import { checksAwaited } from "./check-slot.ts";
 import { type RepoCheck, readChecks, toCommand } from "./checks.ts";
 import { concreteChoice, resolveModels, type StageChoices } from "./config.ts";
@@ -2935,6 +2936,8 @@ export interface LoopDeps {
   agent?: StageRunner;
   /** Stands in for the waits for a provider that is out of reach. */
   pause?: Pause;
+  /** Keeps the machine awake while a build works: the process's own without one. */
+  awake?: Awake;
   prepared?(key: string): Promise<void>;
   live?(repo: Repository, key: string): boolean;
   preflight?: (
@@ -2961,10 +2964,19 @@ export class LoopExecutor {
   readonly active = new Map<string, ActiveLoop>();
   /** The builds that were asked for and do not run yet, by objective key. */
   readonly starting = new Map<string, BuildRequest>();
+  readonly deps: LoopDeps & { awake: Awake };
   constructor(
     readonly pi: ExtensionAPI,
-    readonly deps: LoopDeps = {},
-  ) {}
+    deps: LoopDeps = {},
+  ) {
+    const keeper = deps.awake ?? awake;
+    // A build holds it from its start to its end, but for its long waits.
+    this.deps = {
+      ...deps,
+      awake: keeper,
+      pause: restful(deps.pause ?? pause, keeper),
+    };
+  }
 
   /**
    * Starts the loop on objective `key`, refusing when it cannot run: see
@@ -3434,6 +3446,7 @@ export class LoopExecutor {
       lock.release();
       throw error;
     }
+    const rest = this.deps.awake.hold();
 
     let until = boundary;
     let stopping: StopMode | undefined;
@@ -4193,6 +4206,7 @@ export class LoopExecutor {
             if (read) renderDocuments(repo, key);
           });
         } finally {
+          rest();
           lock.release();
           this.active.delete(key);
           // Last: a hub that hosts this session reads by it how the build ended.
