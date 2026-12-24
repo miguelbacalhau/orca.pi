@@ -76,6 +76,7 @@ export {
   type PanelView,
   renderOverview,
   renderTranscript,
+  runningAgents,
   runTotal,
 } from "./panel.ts";
 
@@ -121,6 +122,11 @@ export interface ObjModeHost {
     detail?: string | null,
     moved?: boolean,
   ): Promise<OrcaPanel>;
+  /**
+   * Reads the objective a cursor is on, for as long as one visit: the
+   * repository is looked up once, and git asked again only once a ref moved.
+   */
+  statusReader(ctx: ExtensionContext): (key: string) => Promise<ObjectivePanel>;
   /** A recording replayed into a transcript; undefined when it cannot be read. */
   replay(file: string): Promise<ReplayedSession | undefined>;
   /** Observes changes to what the objective surfaces read; returns the unsubscribe. */
@@ -144,6 +150,7 @@ export function installObjModeHost(pi: ExtensionAPI): void {
   const holder = globalThis as Record<symbol, ObjModeHost | undefined>;
   holder[HOST_KEY] = {
     readPanel: (ctx, detail, moved) => readPanel(pi, ctx, detail, moved),
+    statusReader: (ctx) => statusReader(pi, ctx),
     readPhase: async (ctx, key, id) =>
       phaseDetails(pi, await repository(pi, ctx.cwd), key, id),
     replay: replayRecording,
@@ -186,18 +193,35 @@ export async function readPanel(
   return { objectives: await objectiveListing(pi, repo, { moved }) };
 }
 
+/** See `ObjModeHost.statusReader`. */
+export function statusReader(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+): (key: string) => Promise<ObjectivePanel> {
+  let repo: Promise<Repository> | undefined;
+  /** What was read: the first look of a visit takes no answer of an earlier one. */
+  const seen = new Set<string>();
+  return async (key) => {
+    repo ??= repository(pi, ctx.cwd);
+    const read = await readObjective(pi, await repo, key, seen.has(key));
+    seen.add(key);
+    return read;
+  };
+}
+
 /**
  * Objective `key`'s view, with its agents and every agent
  * its tokens count: the sessions its journals refer to, each resolved once
  * under the session's log root. A recording's first and last record are
- * read, and only when its size or mtime moved.
+ * read, and only when its size or mtime moved. `moved` is `objectiveView`'s.
  */
 async function readObjective(
   pi: ExtensionAPI,
   repo: Repository,
   key: string,
+  moved = false,
 ): Promise<ObjectivePanel> {
-  const shown = await objectiveView(pi, repo, key);
+  const shown = await objectiveView(pi, repo, key, { moved });
   const logs = logRoot();
   return {
     view: shown,

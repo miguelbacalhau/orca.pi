@@ -16,10 +16,12 @@ import {
   phaseMark,
   renderDigest,
 } from "./documents.ts";
+import { conversationStamp, lastWords } from "./last-words.ts";
 import { buildOf, latestAttempt, loopDir } from "./loop.ts";
 import {
   type Executor,
   type InstalledPlan,
+  type Objective,
   type ObjectiveState,
   type Phase,
   spikeMark,
@@ -51,6 +53,7 @@ import {
   objectiveKeys,
   planningLock,
   slugOf,
+  spikeLock,
   unreadableObjective,
 } from "./objective-store.ts";
 import { loadedObjective } from "./selection.ts";
@@ -61,6 +64,7 @@ import {
   objectiveSessions,
 } from "./sessions.ts";
 import {
+  type Build,
   type PhaseActivity,
   phaseActivity,
   type Standing,
@@ -148,6 +152,14 @@ export interface ObjectiveView {
   executor?: ExecutorView;
   /** What its session does. */
   standing: Standing;
+  /** Its standing's detail whole: all of the question, or why the session ended. */
+  says?: string;
+  /** The build or the planning pass its standing tells of, and since when that runs. */
+  work?: { build?: Build; since?: string };
+  /** What else runs beside its conversation, a line each: `spike S2: <question>`. */
+  beside: string[];
+  /** The last reply in its session's saved conversation: the end of a long one. */
+  lastReply?: { at: string; text: string };
   /** This Pi was started in its worktree. */
   loaded: boolean;
   /** This Pi hosts a session of it that runs. */
@@ -169,6 +181,17 @@ export interface Overlap {
   slug: string;
   title: string;
   files: string[];
+}
+
+/** What was read of the objectives, by what it is and whose. */
+const kept = new Map<string, { stamp: string; value: unknown }>();
+/** What `read` gave for `what`, read again only once `stamp` is another. */
+function keep<T>(what: string, stamp: string, read: () => T): T {
+  const known = kept.get(what);
+  if (known?.stamp === stamp) return known.value as T;
+  const value = read();
+  kept.set(what, { stamp, value });
+  return value;
 }
 
 /** The files the phases of `plan` still to be done were planned to change. */
@@ -307,16 +330,23 @@ export function recordingRuns(
 }
 
 /** What the session of objective `key` does, seen from this Pi, which may host it. */
-export function objectiveStanding(
+export const objectiveStanding = (
   repo: Repository,
   key: string,
   session = objectiveHost().get(repo, key),
-): Standing {
+): Standing => standingOf(standingFacts(repo, key, session));
+
+/** What is known of objective `key` for its standing. */
+function standingFacts(
+  repo: Repository,
+  key: string,
+  session: ObjectiveSession | undefined,
+): StandingFacts {
   if (session && !("reason" in session.state))
-    return standingOf({
+    return {
       ...sessionFacts(session),
       question: asked(session)[0]?.says,
-    });
+    };
   const here = loadedObjective(repo) === key;
   const owner = otherOwner(repo, key);
   const running =
@@ -325,14 +355,14 @@ export function objectiveStanding(
     (here || owner !== undefined) && lockPresent(planningLock(repo, key));
   // Why its session ended comes before what that asked.
   const failed = session && !session.stopped && owner === undefined;
-  return standingOf({
+  return {
     session,
     question: planning || failed ? undefined : waitingTitle(repo, key),
     build: running ? buildOf(repo, key) : undefined,
     planning,
     here: here && owner === undefined,
     owner,
-  });
+  };
 }
 
 /** What the plan of an objective whose session is not hosted here waits with. */
@@ -363,12 +393,31 @@ export const questionTitle = ({
   return plainText(question?.title || title || "A question");
 };
 
+/** The most of a question, or of why a session ended, that is shown. */
+const WHOLE = 2000;
+const whole = (text: string): string => {
+  const said = plainText(text).trim();
+  return said.length > WHOLE ? `${said.slice(0, WHOLE)}…` : said;
+};
+/** All a question of a session asks; the document it is about is in the chat. */
+const questionText = (asks: OpenQuestion): string => {
+  const { question, record } = asks;
+  const message = question ? question.message : record.message;
+  return whole(
+    typeof message === "string" && !question?.document
+      ? `${questionTitle(asks)}\n\n${message}`
+      : questionTitle(asks),
+  );
+};
+
 /** One thing of a session that needs the user. */
 export interface Need {
   /** No other has it, over every launch. */
   id: string;
   /** In a line. */
   says: string;
+  /** All of it, cleaned and bounded, where that is more. */
+  text?: string;
 }
 
 /**
@@ -382,8 +431,15 @@ const asked = (session: ObjectiveSession): Need[] =>
         ...session.questions.map((question) => ({
           id: question.request,
           says: questionTitle(question),
+          text: questionText(question),
         })),
-        ...askedOf(session).map(({ id, title }) => ({ id, says: title })),
+        ...askedOf(session).map(({ id, title, options }) => ({
+          id,
+          says: title,
+          text: [title, ...options.map((one, i) => `${i + 1} ${one}`)].join(
+            "\n",
+          ),
+        })),
       ]
     : [];
 
@@ -420,24 +476,107 @@ export function needsOf(session: ObjectiveSession): Need[] {
   ];
 }
 
-/** The objective's view, from its records and the journals its executors write. */
+/**
+ * The objective's view, from its records and the journals its executors write.
+ * `moved`: git is asked again only once a ref its answers rest on moved.
+ */
 export async function objectiveView(
   exec: Exec,
   repo: Repository,
   key: string,
+  { moved = false }: { moved?: boolean } = {},
 ): Promise<ObjectiveView> {
-  const { records, state } = await readAtTip(
-    exec,
-    repo,
-    loadRecords(repo, key),
+  const read = keep(
+    `records ${objectiveDir(repo, key)}`,
+    recordsStamp(repo, key),
+    () => loadRecords(repo, key),
   );
-  return buildView(
-    repo,
-    key,
-    records,
-    state,
-    await behindBase(exec, repo, records.objective, state),
-  );
+  const git = answering(exec, repo, read.objective, moved);
+  const { records, state } = await readAtTip(git, repo, read);
+  const behind = await behindBase(git, repo, records.objective, state);
+  const reply = lastWords(repo, key).lastAnswer;
+  return {
+    ...buildView(repo, key, records, state, behind),
+    ...(reply ? { lastReply: { ...reply, text: plainText(reply.text) } } : {}),
+  };
+}
+
+/** What git answered about each objective, by its records directory. */
+const answers = new Map<
+  string,
+  { stamp: string; given: Map<string, ReturnType<Exec["exec"]>> }
+>();
+/**
+ * `exec` for what is only read about `objective`: with `moved`, the answers
+ * given before stand while its refs do. What a recording or the records say
+ * changes no answer.
+ */
+function answering(
+  exec: Exec,
+  repo: Repository,
+  objective: Objective,
+  moved: boolean,
+): Exec {
+  const at = objectiveDir(repo, objective.key);
+  const stamp = JSON.stringify(refsOf(repo, objective));
+  let known = moved ? answers.get(at) : undefined;
+  if (known?.stamp !== stamp) {
+    known = { stamp, given: new Map() };
+    answers.set(at, known);
+  }
+  const { given } = known;
+  return {
+    exec(command, args, options) {
+      const asked = JSON.stringify([command, args, options?.cwd]);
+      const known = given.get(asked);
+      if (known) return known;
+      const answer = exec.exec(command, args, options);
+      given.set(asked, answer);
+      // One that did not come is no answer.
+      answer.catch(() => given.delete(asked));
+      return answer;
+    },
+  };
+}
+
+/**
+ * What the refs are at that say whether `objective` landed, was verified at
+ * its tip, and is behind its base. Git moves a ref in a file of its own, or
+ * packs it with the others.
+ */
+function refsOf(
+  repo: Repository,
+  { branch, base: { ref } }: Pick<Objective, "branch" | "base">,
+): unknown[] {
+  return [
+    written(path.join(repo.commonDir, "packed-refs")),
+    ...[
+      // The trunk, which a branch lands in.
+      "HEAD",
+      `refs/heads/${branch}`,
+      // Wherever git looks for a base.
+      ref,
+      `refs/${ref}`,
+      `refs/heads/${ref}`,
+      `refs/tags/${ref}`,
+      `refs/remotes/${ref}`,
+      `refs/remotes/${ref}/HEAD`,
+    ].map((name) => looseRef(repo, name)),
+  ];
+}
+/** What the file of the ref `name` says, and that of the ref it stands for, as `HEAD` does. */
+function looseRef(repo: Repository, name: string, links = 5): unknown {
+  try {
+    const said = fs
+      .readFileSync(path.join(repo.commonDir, name), "utf8")
+      .trim();
+    const target = /^ref: (.+)$/.exec(said)?.[1];
+    return target === undefined || links === 0
+      ? said
+      : [target, looseRef(repo, target, links - 1)];
+  } catch {
+    return null;
+  }
 }
 
 function buildView(
@@ -448,7 +587,12 @@ function buildView(
   behind?: number,
 ): ObjectiveView {
   const { objective, plan, report, decisions } = records;
+  const at = objectiveDir(repo, key);
   const executor = currentExecutor(repo, key, plan);
+  const session = objectiveHost().get(repo, key);
+  const facts = standingFacts(repo, key, session);
+  const standing = standingOf(facts);
+  const says = (session && asked(session)[0]?.text) ?? standing.detail;
   const owned = probeOwnership(sessionLock(repo, key));
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
@@ -481,7 +625,12 @@ function buildView(
     base: `${objective.base.ref} (${objective.base.commit.slice(0, 7)})`,
     worktree: objective.worktree,
     ...(behind ? { behind } : {}),
-    overlaps: objective.archive ? [] : overlapsOf(repo, key, plan),
+    overlaps: objective.archive
+      ? []
+      : keep(`overlaps ${at}`, plansStamp(repo), () =>
+          // Not `records`: a phase may have finished while git was asked.
+          overlapsOf(repo, key, loadPlan(repo, key)),
+        ),
     deliverable: verdict(report, records.verification, executor?.running),
     planned: plan !== undefined,
     phases,
@@ -490,13 +639,70 @@ function buildView(
       .map((d) => ({ id: d.id, question: d.question })),
     spikes: records.spikes.map(spikeMark),
     ...(executor ? { executor } : {}),
-    standing: objectiveStanding(repo, key),
+    standing,
+    ...(says === undefined ? {} : { says: whole(says) }),
+    ...workOf(repo, key, facts),
+    beside: besideLines(repo, records, session, facts),
     loaded: loadedObjective(repo) === key,
     hosted: hostedSession(repo, key) !== undefined,
     discussed: discussionSessions(repo, key),
     ...(owned.beating && owned.owner ? { ownedSince: owned.owner.at } : {}),
-    sessions: objectiveSessions(repo, key),
+    // Only an attempt that is open names another agent.
+    sessions: keep(
+      `sessions ${at}`,
+      JSON.stringify([
+        recordsStamp(repo, key),
+        openAttempts(repo, key, plan).map(journalsStamp),
+      ]),
+      () => objectiveSessions(repo, key),
+    ),
   };
+}
+
+/** The build or the planning pass in `facts`, since when its lock is held. */
+function workOf(
+  repo: Repository,
+  key: string,
+  { build, planning }: StandingFacts,
+): Pick<ObjectiveView, "work"> {
+  if (!build && !planning) return {};
+  const lock = build ? executorLock(repo, key) : planningLock(repo, key);
+  const { owner } = probeOwnership(lock);
+  return {
+    work: {
+      ...(build ? { build } : {}),
+      ...(owner ? { since: owner.at } : {}),
+    },
+  };
+}
+
+/**
+ * What runs beside the conversation of an objective but its build and its
+ * planning: its spikes, whichever Pi runs them, and what a session this Pi
+ * hosts says of itself.
+ */
+function besideLines(
+  repo: Repository,
+  { objective: { key }, spikes }: ObjectiveRecords,
+  session: ObjectiveSession | undefined,
+  { build, planning }: StandingFacts,
+): string[] {
+  const running = spikes.filter(
+    ({ id, state }) =>
+      state === "running" && lockPresent(spikeLock(repo, key, id)),
+  );
+  const told = [
+    ...running.map(({ id }) => `spike ${id}`),
+    ...(planning ? ["the planning"] : []),
+  ];
+  return [
+    ...running.map(({ id, question }) =>
+      whole(`spike ${id}: ${question}`).replace(/\s+/g, " "),
+    ),
+    ...(session && !session.over ? besideOf(session) : [])
+      .filter(({ what, starts }) => !told.includes(what) && !(starts && build))
+      .map(({ what }) => plainText(what)),
+  ];
 }
 
 /** What this session knows of an executor it runs, beyond the disk. */
@@ -600,7 +806,17 @@ const recordsStamp = (repo: Repository, key: string): string =>
     ...RECORDS.map((name) => path.join(objectiveDir(repo, key), name)),
     path.join(repo.commonDir, "refs/heads/feature", slugOf(key)),
   ]
-    .map(mtime)
+    .map(written)
+    .join();
+/** When a plan, or what it is a plan for, last moved in any objective. */
+const plansStamp = (repo: Repository): string =>
+  objectiveKeys(repo)
+    .flatMap((key) => [
+      key,
+      ...["objective.json", "plan.json"].map((name) =>
+        written(path.join(objectiveDir(repo, key), name)),
+      ),
+    ])
     .join();
 
 /**
@@ -709,10 +925,11 @@ export function followObjectives(
 export const standingShown = (key: string): boolean =>
   [...followers].some((shown) => shown().standing.includes(key));
 
-/** The modification time of `file`, or null without one. */
-function mtime(file: string): number | null {
+/** When `file` was last written and how long it is, or null without one. */
+function written(file: string): string | null {
   try {
-    return fs.statSync(file).mtimeMs;
+    const { mtimeMs, size } = fs.statSync(file);
+    return `${mtimeMs}:${size}`;
   } catch {
     return null;
   }
@@ -721,7 +938,8 @@ function mtime(file: string): number | null {
 /**
  * A digest of what the objective surfaces read: of every objective when its
  * records or its branch moved, who holds its locks and where its build is, of the sessions
- * this Pi hosts what they do, and of those in `details` the journals
+ * this Pi hosts what they do, and of those in `details` the refs git is asked
+ * about, the saved conversation, the journals
  * of the active phases, which hold the references to their agents' sessions,
  * and each referenced recording under the log root `logs` that has not ended.
  * Stats only, and a plan or a journal only for what is built or in detail.
@@ -741,6 +959,7 @@ export function objectiveSignature(
       session.command ?? session.busy,
       asked(session)[0],
       replyOf(session),
+      besideOf(session),
     ]);
   for (const key of objectiveKeys(repo)) {
     parts.push(key, recordsStamp(repo, key));
@@ -758,14 +977,27 @@ export function objectiveSignature(
   return digest(parts);
 }
 
-/** The ref objective `key` started from. */
-function baseRef(repo: Repository, key: string): string | undefined {
-  try {
-    return loadObjective(repo, key).base.ref;
-  } catch {
-    return undefined;
-  }
+/**
+ * The attempts an agent may still be spawned in: the newest of each active
+ * phase, and of the final acceptance.
+ */
+function openAttempts(
+  repo: Repository,
+  key: string,
+  plan: InstalledPlan | undefined,
+): string[] {
+  return [
+    ...(plan?.phases ?? [])
+      .filter((phase) => phase.state === "active")
+      .map((phase) => latestAttempt(repo, key, phase.id)),
+    latestFinal(repo, key),
+  ].filter((attempt) => attempt !== undefined);
 }
+/** Which workflow journals the attempt at `dir` has; a new reference is a line in one. */
+const journalsStamp = (dir: string): unknown[] => [
+  dir,
+  attemptJournals(dir).map((file) => [path.basename(file), written(file)]),
+];
 
 function detailSignature(
   repo: Repository,
@@ -773,39 +1005,19 @@ function detailSignature(
   logs: string | undefined,
 ): unknown[] {
   let plan: InstalledPlan | undefined;
+  let refs: unknown[] = [];
   try {
+    refs = refsOf(repo, loadObjective(repo, key));
     plan = loadPlan(repo, key);
   } catch {
-    plan = undefined;
+    // Watched by the records it is to have.
   }
-  const watched = new Set<string>();
-  for (const phase of plan?.phases ?? []) {
-    if (phase.state !== "active") continue;
-    const attempt = latestAttempt(repo, key, phase.id);
-    if (attempt) watched.add(attempt);
-  }
-  const base = baseRef(repo, key);
-  // Git moves a ref in a file of its own, or packs it with the others.
-  const refs = [
-    "packed-refs",
-    ...(base === undefined
-      ? []
-      : ["heads", "remotes", "tags"].map((kind) => `refs/${kind}/${base}`)),
-  ].map((ref) => mtime(path.join(repo.commonDir, ref)));
-  const final = latestFinal(repo, key);
-  if (final) watched.add(final);
   // The discussion's agents are referenced by the objective's journal,
   // watched with the records.
   const sessions = new Set(discussionSessions(repo, key));
-  const parts: unknown[] = [refs];
-  for (const dir of watched) {
-    const journals = attemptJournals(dir);
-    parts.push(
-      dir,
-      mtime(path.join(dir, "events.jsonl")),
-      // A new reference is a line appended to a workflow journal.
-      journals.map((file) => [path.basename(file), mtime(file)]),
-    );
+  const parts: unknown[] = [refs, conversationStamp(repo, key)];
+  for (const dir of openAttempts(repo, key, plan)) {
+    parts.push(journalsStamp(dir), written(path.join(dir, "events.jsonl")));
     for (const session of attemptSessions(dir)) sessions.add(session);
   }
   // The size and mtime of each referenced recording that has not ended:
@@ -831,6 +1043,8 @@ export function refreshObjectives(
 export function resetObjectives(): void {
   signal.set("");
   read.clear();
+  kept.clear();
+  answers.clear();
 }
 
 /** Read large evidence only when the user opens a phase. */

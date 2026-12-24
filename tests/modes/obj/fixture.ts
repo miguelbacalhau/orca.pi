@@ -107,6 +107,7 @@ export const objectiveView = (
     build: { phase: "P2", total: 4, stage: "code-review", round: 2 },
     here: true,
   }),
+  beside: [],
   loaded: true,
   hosted: false,
   discussed: [],

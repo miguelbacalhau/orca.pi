@@ -24,10 +24,11 @@ interface CachedJournal {
   sessions: string[];
 }
 
-/** Each workflow journal's session ids, good while its size and mtime stand. */
+/** Each journal's session ids, good while its size and mtime stand. */
 const journals = new Map<string, CachedJournal>();
 
-function journalSessions(file: string): string[] {
+/** The session ids in the journal `file`, which `read` reads when it moved. */
+function sessionsIn(file: string, read: () => string[]): string[] {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(file);
@@ -38,14 +39,19 @@ function journalSessions(file: string): string[] {
   const known = journals.get(file);
   if (known?.size === stat.size && known.mtimeMs === stat.mtimeMs)
     return known.sessions;
-  const sessions = readJournal(file).flatMap((entry) =>
-    entry.type === "agent" && typeof entry.sessionId === "string"
-      ? [entry.sessionId]
-      : [],
-  );
+  const sessions = read();
   journals.set(file, { size: stat.size, mtimeMs: stat.mtimeMs, sessions });
   return sessions;
 }
+
+const journalSessions = (file: string): string[] =>
+  sessionsIn(file, () =>
+    readJournal(file).flatMap((entry) =>
+      entry.type === "agent" && typeof entry.sessionId === "string"
+        ? [entry.sessionId]
+        : [],
+    ),
+  );
 
 /** The workflow journals of the attempt at `directory`, oldest first. */
 export function attemptJournals(directory: string): string[] {
@@ -82,17 +88,17 @@ function subdirectories(root: string): string[] {
 
 /** The sessions the objective's own journal names: research, investigations, planning. */
 export function discussionSessions(repo: Repository, key: string): string[] {
-  let events: ReturnType<typeof journalEvents>;
   try {
-    events = journalEvents(repo, key);
+    return sessionsIn(path.join(objectiveDir(repo, key), "journal.jsonl"), () =>
+      journalEvents(repo, key).flatMap((entry) =>
+        entry.type === "agent"
+          ? [(entry.data as { sessionId: string }).sessionId]
+          : [],
+      ),
+    );
   } catch {
     return [];
   }
-  return events.flatMap((entry) =>
-    entry.type === "agent"
-      ? [(entry.data as { sessionId: string }).sessionId]
-      : [],
-  );
 }
 
 /**

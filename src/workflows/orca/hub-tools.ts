@@ -1,17 +1,16 @@
 import * as fs from "node:fs";
-import {
-  type ExtensionAPI,
-  type ExtensionContext,
-  parseSessionEntries,
-  type ToolDefinition,
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { type TSchema, Type } from "typebox";
 import { errorMessage } from "../../core/notice/api.ts";
 import { userAsked, userBehind } from "../../session/origin/api.ts";
+import { type LastWords, lastWords } from "./last-words.ts";
 import { buildOf } from "./loop.ts";
 import { type Objective, phaseId } from "./objective.ts";
 import { newObjective } from "./objective-checkout.ts";
-import { HUB_MESSAGE } from "./objective-child.ts";
 import { type ObjectiveSession, objectiveHost } from "./objective-host.ts";
 import {
   type ObjectiveOwner,
@@ -21,7 +20,6 @@ import {
 import { planFirst, planningRefusal } from "./objective-planning.ts";
 import { findObjective } from "./objective-session.ts";
 import {
-  conversationFile,
   loadRecords,
   type ObjectiveRecords,
   objectiveDir,
@@ -70,8 +68,6 @@ export interface HubDeps {
 const DELIVERY_MS = 1000;
 /** How long a start may take before the tool leaves it to the session. */
 const START_MS = 15_000;
-/** The most of a session's last answer that is shown: its end, where it asks. */
-const ANSWER = 3000;
 /** The most of a digest. */
 const DIGEST = 8000;
 /** The most of one section. */
@@ -145,52 +141,13 @@ function find(repo: Repository, ref: string): Objective {
   return found;
 }
 
-/**
- * What the session of objective `key` said last, from its saved conversation,
- * whether or not it runs, and the hub's last message when that came after.
- */
-function lastWords(
-  repo: Repository,
-  key: string,
-): { lastAnswer?: { at: string; text: string }; unanswered?: string } {
-  let saved: ReturnType<typeof parseSessionEntries>;
-  try {
-    saved = parseSessionEntries(
-      fs.readFileSync(conversationFile(repo, key), "utf8"),
-    );
-  } catch {
-    // It has said nothing yet.
-    return {};
-  }
-  let unanswered: string | undefined;
-  for (const entry of saved.reverse()) {
-    if (
-      entry.type === "custom_message" &&
-      entry.customType === HUB_MESSAGE &&
-      unanswered === undefined
-    )
-      unanswered = line(
-        (entry.details as { summary?: string } | undefined)?.summary ?? "",
-        200,
-      );
-    if (entry.type !== "message" || entry.message.role !== "assistant")
-      continue;
-    const { content, errorMessage: failed } = entry.message;
-    const said =
-      content
-        .flatMap((part) => (part.type === "text" ? [part.text] : []))
-        .join("\n")
-        .trim() || (failed ? `It failed: ${failed}` : "");
-    if (said === "") continue;
-    return {
-      lastAnswer: {
-        at: entry.timestamp,
-        text: said.length > ANSWER ? `…${said.slice(-ANSWER)}` : said,
-      },
-      ...(unanswered === undefined ? {} : { unanswered }),
-    };
-  }
-  return unanswered === undefined ? {} : { unanswered };
+/** What its session said last, and in a line what of the hub's came after. */
+function saidLast(repo: Repository, key: string): LastWords {
+  const { unanswered, ...words } = lastWords(repo, key);
+  return {
+    ...words,
+    ...(unanswered === undefined ? {} : { unanswered: line(unanswered, 200) }),
+  };
 }
 
 /**
@@ -363,7 +320,7 @@ export function hubTools(
           session: does,
           ...build(key),
           digest: cut(await liveDigest(pi, repo, key), DIGEST),
-          ...lastWords(repo, key),
+          ...saidLast(repo, key),
           ...(session?.queued.length
             ? { queued: session.queued.map((said) => line(said, 200)) }
             : {}),

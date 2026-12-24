@@ -16,6 +16,8 @@ import {
   addUsage,
   emptyUsage,
   formatUsage,
+  type LiveAgent,
+  liveActivity,
   type RecordingSummary,
   type TokenUsage,
   validUsage,
@@ -91,6 +93,23 @@ export function orderedAgents(objective: ObjectivePanel): RecordingSummary[] {
     ...objective.agents.filter(runs),
     ...objective.agents.filter((agent) => !runs(agent)),
   ];
+}
+
+/**
+ * The agents that run now, newest first, each with what it does: by its live
+ * transcript where this process holds one, and else what it last recorded.
+ */
+export function runningAgents(
+  objective: ObjectivePanel,
+  live: (id: string) => LiveAgent | undefined,
+): { agent: RecordingSummary; step?: string }[] {
+  return objective.agents
+    .filter((agent) => liveness(agent, objective) === "running")
+    .map((agent) => {
+      const held = live(agent.id);
+      const step = (held && liveActivity(held)) ?? agent.activity?.text;
+      return { agent, ...(step === undefined ? {} : { step }) };
+    });
 }
 
 /** One agent's tokens: live while it streams, else its recording's; absent when unreported. */

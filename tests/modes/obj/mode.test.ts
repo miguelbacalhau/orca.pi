@@ -39,6 +39,7 @@ import {
   type ObjModeHost,
   type OrcaPanel,
   readPanel,
+  statusReader,
 } from "../../../src/modes/obj/mode.ts";
 import { runTotal } from "../../../src/modes/obj/panel.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
@@ -205,6 +206,9 @@ function setup(initial: OrcaPanel = panel()) {
   );
   const live = new FakeLive();
   const liveHost = {
+    statusReader: () => async () => {
+      throw new Error("not read yet");
+    },
     subscribeObjectives,
     liveAgent: live.liveAgent,
     subscribeLive: live.subscribeLive,
@@ -1329,6 +1333,43 @@ describe("readPanel with a loaded objective", () => {
       ).toBe("completed");
       main.close();
       expect(total(await readPanel(pi, ctx)).total).toEqual(tokens(187));
+    } finally {
+      bare.cleanup();
+    }
+  });
+
+  it("looks the repository up once a visit, and asks git nothing over a recording that grows", async () => {
+    const bare = createBareRepo();
+    try {
+      const ctx = { cwd: bare.main } as ExtensionContext;
+      const objective = await loadedObjectiveBuilding(exec, bare.main);
+      unload = objective.unload;
+      const child = recordChild(await refreshLogRoot(pi, bare.main), {
+        agent: "implement",
+        cwd: bare.main,
+      });
+      objective.attemptJournal("1", "20261106-120000-loop-aaaaaa", [child.id]);
+      const asked: string[] = [];
+      const counting = {
+        exec: (...args: Parameters<typeof exec.exec>) => {
+          asked.push(args[1].join(" "));
+          return exec.exec(...args);
+        },
+      } as unknown as ExtensionAPI;
+      const read = statusReader(counting, ctx);
+      expect((await read(objective.key)).agents).toHaveLength(1);
+      expect(asked.some((args) => args.includes("rev-list"))).toBe(true);
+      asked.length = 0;
+      child.write({
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "Done" }],
+      } as never);
+      expect((await read(objective.key)).agents).toMatchObject([
+        { activity: { text: "replied" } },
+      ]);
+      expect(asked).toEqual([]);
+      child.end({ status: "completed", exitCode: 0 });
     } finally {
       bare.cleanup();
     }

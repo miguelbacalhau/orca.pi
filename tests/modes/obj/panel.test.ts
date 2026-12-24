@@ -1,10 +1,12 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import type { LiveAgent } from "../../../src/core/subagents/api.ts";
 import {
   type PanelView,
   renderOverview,
   renderTranscript,
+  runningAgents,
   visibleRows,
 } from "../../../src/modes/obj/panel.ts";
 import { standingOf } from "../../../src/workflows/orca/status.ts";
@@ -371,5 +373,43 @@ describe("objective screens", () => {
       keys.map((key) => text.includes(`Objective ${key.slice(1)} `)),
     ).toEqual(keys.map(() => true));
     expect(text.match(/Objective \d+/g)).toHaveLength(keys.length);
+  });
+});
+
+describe("the agents that run", () => {
+  it("say what they do now where they are live, and else what they last recorded", () => {
+    const at = "2026-09-01T10:01:00.000Z";
+    const activity = { text: "Read a.ts", at };
+    const { objective } = panel({
+      agents: [
+        agent({ id: "here", activity }),
+        agent({ id: "elsewhere", activity }),
+        agent({ id: "silent" }),
+        // Its Pi is gone, and one that ended.
+        agent({ id: "dead", startedAt: "2026-09-01T08:00:00.000Z", activity }),
+        agent({ id: "over", status: "completed" }),
+      ],
+    });
+    if (!objective) throw new Error("no objective");
+    const live = {
+      ...{ id: "here", status: "running", cwd: "/r" },
+      transcript: {
+        entries: [
+          {
+            kind: "assistant",
+            streaming: true,
+            message: { content: [{ type: "text", text: "So" }] },
+          },
+        ],
+      },
+    } as unknown as LiveAgent;
+    const running = runningAgents(objective, (id) =>
+      id === "here" ? live : undefined,
+    );
+    expect(running.map(({ agent: { id }, step }) => [id, step])).toEqual([
+      ["here", "writing a reply"],
+      ["elsewhere", "Read a.ts"],
+      ["silent", undefined],
+    ]);
   });
 });

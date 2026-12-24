@@ -216,6 +216,9 @@ the loaded objective and are named `obj_*`. Where things live:
   `followObjectives` drives it: the session's
   one-second tick and the host's events compare `objectiveSignature`, only while somebody follows.
   What the view comes to show is added there, as a stat or a cached read, never as a poll of its own.
+  An objective under the cursor is read on every such change, so what is slow in it is kept by what it
+  rests on, each apart (`keep`, `answering` and `lastWords`): a recording that grows asks git nothing.
+  What git is newly asked about an objective must rest on `refsOf`, or that ref is added there.
 - `Visits.tellNews` leaves the one line about an objective the user is not in. What was told is kept
   in the host (`Notes`), so a reload repeats nothing, and what is on screen
   (`standingShown`: a row in view or the details, not a transcript over them) counts as told. A build

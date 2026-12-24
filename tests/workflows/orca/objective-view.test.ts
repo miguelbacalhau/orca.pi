@@ -1,4 +1,5 @@
-import * as fs from "node:fs";
+import builtin, * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import {
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
+  conversationFile,
   createObjective,
   executorLock,
   installPlan,
@@ -31,6 +33,8 @@ import {
   saveDecision,
   saveProposal,
   settleFinalAcceptance,
+  spikeLock,
+  startSpike,
   updateObjective,
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
@@ -363,6 +367,175 @@ describe("objective view", () => {
   });
 });
 
+describe("what an objective does now", () => {
+  /** A session this Pi hosts, as far as the view reads one. */
+  function hosted(repo: Repository, key: string) {
+    const session = {
+      ...{ repo, key, up: true, over: false, busy: true },
+      state: { name: "ready" } as ObjectiveSession["state"],
+      questions: [] as unknown[],
+      queued: [],
+      beside: [] as object[],
+    };
+    const found = session as unknown as ObjectiveSession;
+    vi.spyOn(objectiveHost(), "get").mockReturnValue(found);
+    vi.spyOn(objectiveHost(), "all").mockReturnValue([found]);
+    return session;
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const asks = (request: string, question: object, record: object = {}) => ({
+    ...{ request, method: "select", question, record },
+  });
+
+  it("has all of the question it waits with, and notices one like the last", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const session = hosted(repo, key);
+    const view = () => objectiveView(exec, repo, key);
+    expect(await view()).not.toHaveProperty("says");
+    const ask = {
+      title: "Which\u001b[31m order?",
+      message: "Up:\n\ta, b\u0007",
+    };
+    session.questions = [asks("1", ask), asks("2", { title: "Later?" })];
+    expect(await view()).toMatchObject({
+      standing: { word: "needs you", detail: "Which order?" },
+      says: "Which order?\n\nUp:\n\ta, b",
+    });
+    const first = objectiveSignature(repo);
+    session.questions = [asks("3", ask)];
+    expect(objectiveSignature(repo)).not.toBe(first);
+    // Another extension's, and one about a document, which is in the chat.
+    session.questions = [
+      { request: "4", method: "confirm", record: { title: "A", message: "B" } },
+    ];
+    expect((await view()).says).toBe("A\n\nB");
+    const document = { title: "Plan", text: "# Plan" };
+    session.questions = [asks("5", { title: "C", message: "D", document })];
+    expect((await view()).says).toBe("C");
+    session.questions = [asks("6", { title: "E", message: "x".repeat(9000) })];
+    expect((await view()).says).toHaveLength(2001);
+  });
+
+  it("has why its session ended", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const reason = "Exited with 1:\u001b[1m no login";
+    Object.assign(hosted(repo, key), {
+      ...{ up: false, over: true, state: { name: "exited", reason } },
+    });
+    expect(await objectiveView(exec, repo, key)).toMatchObject({
+      standing: { word: "ended" },
+      says: "Exited with 1: no login",
+    });
+  });
+
+  it("counts from when the build or the planning took its lock, not from when a Pi took it", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const hold = (lock: string, at: string) => {
+      const held = acquireOwnership(lock);
+      const file = path.join(lock, "owner.json");
+      const owner = JSON.parse(fs.readFileSync(file, "utf8"));
+      fs.writeFileSync(file, JSON.stringify({ ...owner, at }));
+      return held;
+    };
+    const [t1, t2, t3] = [1, 2, 3].map((n) => `2026-11-06T1${n}:00:00.000Z`);
+    const locks = [hold(sessionLock(repo, key), t1)];
+    const view = () => objectiveView(exec, repo, key);
+    try {
+      expect(await view()).toMatchObject({ ownedSince: t1 });
+      expect(await view()).not.toHaveProperty("work");
+      locks.unshift(hold(planningLock(repo, key), t2));
+      expect((await view()).work).toEqual({ since: t2 });
+      locks.unshift(hold(executorLock(repo, key), t3));
+      expect(await view()).toMatchObject({
+        standing: { word: "building final acceptance" },
+        work: { build: { total: 2 }, since: t3 },
+        ownedSince: t1,
+      });
+    } finally {
+      for (const lock of locks) lock.release();
+    }
+  });
+
+  it("names what runs beside the conversation, each once, and no spike a dead session left", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const spike = (question: string) =>
+      startSpike(repo, key, { question, minutes: 5, commit: SHA }).id;
+    spike("Left behind?");
+    const lock = acquireOwnership(
+      spikeLock(repo, key, spike("Does it\nwork?")),
+    );
+    const beside = async () => (await objectiveView(exec, repo, key)).beside;
+    try {
+      expect(await beside()).toEqual(["spike S2: Does it work?"]);
+      const session = hosted(repo, key);
+      const before = objectiveSignature(repo);
+      session.beside = [
+        { id: "1", what: "an investigation" },
+        { id: "2", what: "spike S2" },
+      ];
+      expect(objectiveSignature(repo)).not.toBe(before);
+      expect(await beside()).toEqual([
+        "spike S2: Does it work?",
+        "an investigation",
+      ]);
+    } finally {
+      lock.release();
+    }
+  });
+
+  it("has the last reply, and notices the next only where it is in detail", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const at = "2026-11-06T12:00:00.000Z";
+    const reply = (text: string) =>
+      fs.appendFileSync(
+        conversationFile(repo, key),
+        `${JSON.stringify({ type: "message", timestamp: at, message: { role: "assistant", content: [{ type: "text", text }] } })}\n`,
+      );
+    expect(await objectiveView(exec, repo, key)).not.toHaveProperty(
+      "lastReply",
+    );
+    const all = objectiveSignature(repo);
+    const detail = objectiveSignature(repo, [key]);
+    reply("Done.\u001b[2J\nNext?");
+    expect(objectiveSignature(repo)).toBe(all);
+    expect(objectiveSignature(repo, [key])).not.toBe(detail);
+    expect((await objectiveView(exec, repo, key)).lastReply).toEqual({
+      at,
+      text: "Done.\nNext?",
+    });
+    // Another file in its place, as long and as old.
+    const file = conversationFile(repo, key);
+    const written = objectiveSignature(repo, [key]);
+    const then = new Date("2026-11-06T12:00:00.000Z");
+    fs.utimesSync(file, then, then);
+    const old = objectiveSignature(repo, [key]);
+    expect(old).not.toBe(written);
+    fs.copyFileSync(file, `${file}.new`);
+    fs.utimesSync(`${file}.new`, then, then);
+    fs.renameSync(`${file}.new`, file);
+    expect(objectiveSignature(repo, [key])).not.toBe(old);
+    // `/obj status` says none of it, and does not look at it.
+    const open = vi.spyOn(builtin, "openSync");
+    syncBuiltinESMExports();
+    try {
+      await liveDigest(exec, repo, key);
+      expect(open.mock.calls.map(([name]) => name)).not.toContain(file);
+      await objectiveView(exec, repo, key);
+      expect(open.mock.calls.map(([name]) => name)).toContain(file);
+    } finally {
+      open.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+});
+
 describe("objective listing", () => {
   it("puts what runs before the rest, then by state, and counts the archived and the unreadable", async () => {
     const repo = repository();
@@ -629,6 +802,137 @@ describe("what an objective says of its base and the others", () => {
       state: "verify",
       deliverable: "stale",
     });
+  });
+
+  it("asks git again only once a ref moved, and compares the plans only once one did", async () => {
+    const s = await setup();
+    const other = await s.objectiveOf("Another one", [["a.txt"], ["c.txt"]]);
+    const tip = commitFile(s.worktree, "a.txt", "a\n");
+    s.finish("P1", tip);
+    s.finish("P2", tip);
+    const { objective, decisions } = loadRecords(s.repo, s.key);
+    const intent = intentDigest(objective, decisions);
+    settleFinalAcceptance(s.repo, s.key, tip, true, intent);
+    let asked = 0;
+    const counting: Exec = {
+      exec: (...args) => {
+        asked++;
+        return realExec.exec(...args);
+      },
+    };
+    /** The view, and whether git was asked for it. */
+    const look = async (moved = true) => {
+      asked = 0;
+      const view = await objectiveView(counting, s.repo, s.key, { moved });
+      return { view, git: asked > 0 };
+    };
+    const final = path.join(loopDir(s.repo, s.key), "final", "abc-1");
+    const child = recording(s.repo, "verify");
+    const journalFile = workflowJournal(final, [child.id]);
+    const first = await look(false);
+    expect(first).toMatchObject({
+      git: true,
+      view: { deliverable: "verified", sessions: [child.id] },
+    });
+
+    // A recording that grows, a reply: nothing of the sort is looked at.
+    child.write({ type: "notice", level: "stderr", lines: ["working"] });
+    fs.writeFileSync(conversationFile(s.repo, s.key), "{}\n");
+    const grown = await look();
+    expect(grown.git).toBe(false);
+    expect(grown.view.overlaps).toBe(first.view.overlaps);
+    expect(grown.view.sessions).toBe(first.view.sessions);
+    // A look that is not one of the same visit asks anew.
+    expect((await look(false)).git).toBe(true);
+
+    refer(journalFile, "session-b");
+    const spawned = await look();
+    expect(spawned.git).toBe(false);
+    expect(spawned.view.sessions).toEqual([child.id, "session-b"]);
+    expect(spawned.view.overlaps).toBe(first.view.overlaps);
+
+    // The records: what git said of the refs stands.
+    const raise = saveDecision(s.repo, s.key, {
+      question: "Cap it?",
+      state: "open",
+      source: "discussion",
+      options: [],
+    });
+    const raised = await look();
+    expect(raised).toMatchObject({
+      git: false,
+      view: { open: [{ question: "Cap it?" }] },
+    });
+    expect(raised.view.overlaps).toBe(first.view.overlaps);
+
+    updateObjective(s.repo, other.key, { title: "Renamed" });
+    const renamed = await look();
+    expect(renamed.git).toBe(false);
+    expect(renamed.view.overlaps).not.toBe(first.view.overlaps);
+
+    commitFile(s.bare.main, "t.txt", "t\n");
+    expect(await look()).toMatchObject({ git: true, view: { behind: 1 } });
+    expect((await look()).git).toBe(false);
+    git(s.worktree, "commit", "--amend", "-m", "feat: reworded");
+    expect(await look()).toMatchObject({
+      git: true,
+      view: { deliverable: "stale", behind: 1 },
+    });
+    saveDecision(s.repo, s.key, {
+      ...raise,
+      state: "decided",
+      decision: "No",
+    });
+    expect((await look()).git).toBe(false);
+    git(s.bare.main, "merge", "feature/two-files");
+    expect(await look()).toMatchObject({
+      git: true,
+      view: { state: "landed" },
+    });
+  });
+
+  it("follows a base that stands for another ref", async () => {
+    const s = await setup();
+    const { objective } = loadRecords(s.repo, s.key);
+    const tip = git(s.bare.main, "rev-parse", "HEAD").trim();
+    const remote = "refs/remotes/origin";
+    git(s.bare.main, "update-ref", `${remote}/main`, tip);
+    git(s.bare.main, "symbolic-ref", `${remote}/HEAD`, `${remote}/main`);
+    const file = path.join(objectiveDir(s.repo, s.key), "objective.json");
+    for (const ref of ["origin/HEAD", "origin", "remotes/origin/HEAD"]) {
+      const base = { ...objective.base, ref };
+      fs.writeFileSync(file, JSON.stringify({ ...objective, base }));
+      const look = () =>
+        objectiveView(realExec, s.repo, s.key, { moved: true });
+      const { behind = 0 } = await look();
+      const before = objectiveSignature(s.repo, [s.key], undefined);
+      // As a fetch does: no branch here moves.
+      const parent = `${remote}/main`;
+      const next = git(
+        s.bare.main,
+        ...["commit-tree", "-p", parent, "-m", "next", `${parent}^{tree}`],
+      ).trim();
+      git(s.bare.main, "update-ref", parent, next);
+      expect(objectiveSignature(s.repo, [s.key], undefined)).not.toBe(before);
+      expect(await look()).toMatchObject({ behind: behind + 1 });
+    }
+  });
+
+  it("compares the plan as it is once git has answered", async () => {
+    const s = await setup();
+    await s.objectiveOf("Another one", [["a.txt"], ["c.txt"]]);
+    let finished = false;
+    const slow: Exec = {
+      exec: async (...args) => {
+        const answer = await realExec.exec(...args);
+        if (!finished) s.finish("P1", SHA);
+        finished = true;
+        return answer;
+      },
+    };
+    await objectiveView(slow, s.repo, s.key);
+    expect(finished).toBe(true);
+    expect((await s.view()).overlaps).toEqual([]);
   });
 
   it("names who else plans the same files, until they are done or archived", async () => {
