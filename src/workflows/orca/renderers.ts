@@ -15,6 +15,7 @@ import { GITHUB_NOTICE } from "../../session/github/api.ts";
 import { WEB_RESEARCH, webPresentation } from "../../session/web/api.ts";
 import { GIT, WORKTREE_NOTICE } from "../../session/worktrees/api.ts";
 import { registerDocuments } from "./approval.ts";
+import { HEALTH, HEALTH_NOTICE } from "./health-runner.ts";
 import { HUB, OBJ_NOTICE, OBJECTIVE, ORCA, ORCA_NOTICE } from "./notice.ts";
 import { HUB_MESSAGE } from "./objective-child.ts";
 
@@ -178,6 +179,7 @@ export function registerRenderers(pi: RendererRegistry): void {
   );
   registerNotices(pi, ORCA_NOTICE, ORCA);
   registerNotices(pi, OBJ_NOTICE, OBJECTIVE);
+  registerNotices(pi, HEALTH_NOTICE, HEALTH);
   registerDocuments(pi);
 }
 

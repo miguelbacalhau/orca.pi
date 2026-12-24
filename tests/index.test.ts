@@ -131,7 +131,11 @@ describe("orca.pi extension root entry", () => {
       ["registerMessageRenderer", "orca:hub"],
       ["registerEntryRenderer", "orca:notice"],
       ["registerEntryRenderer", "obj:notice"],
+      ["registerEntryRenderer", "health:notice"],
       ["registerEntryRenderer", "orca:document"],
+      ["registerTool", "health_signal"],
+      ["on", "session_start"],
+      ["on", "session_shutdown"],
       ["registerFlag", "orca-objective"],
       ["registerFlag", "orca-objective-begin"],
       ["on", "resources_discover"],
@@ -168,19 +172,19 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[9]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[10]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
+    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[11]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[12]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    starts[13]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");

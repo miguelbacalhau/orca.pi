@@ -43,6 +43,7 @@ import { chip, errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
+import { HEALTH_STATUS } from "./health-runner.ts";
 import { OBJECTIVE } from "./notice.ts";
 import type { JournalPayload, Objective } from "./objective.ts";
 import {
@@ -170,6 +171,8 @@ export interface VisitDeps {
   completeOrca?(prefix: string): Promise<AutocompleteItem[]>;
   /** For tests, how sessions are launched. */
   launch?: Pick<OpenObjective, "entry" | "pi" | "startMs">;
+  /** What health says in a room's footer: the pills that wait in the hub's chat. */
+  health?(): string | undefined;
 }
 
 export class Visits {
@@ -479,10 +482,12 @@ export class Visits {
 
   /** What the footer says in the room: of its session, and who else waits. */
   private statuses({ session }: Visit): ReadonlyMap<string, string> {
+    const health = this.deps.health?.();
     return new Map([
       // Who waits comes first: a narrow footer cuts the end.
       ...(this.others === undefined ? [] : [[WAITING, this.others] as const]),
       ...(session && !session.over ? session.statuses : []),
+      ...(health === undefined ? [] : [[HEALTH_STATUS, health] as const]),
     ]);
   }
 

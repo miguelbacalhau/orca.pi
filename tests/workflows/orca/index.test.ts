@@ -537,6 +537,7 @@ describe("Orca commands and conversation tools", () => {
       expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
+        "health_signal",
         "obj_context",
         "obj_decide",
         "obj_interview",

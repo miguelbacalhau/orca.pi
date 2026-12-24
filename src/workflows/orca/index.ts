@@ -36,6 +36,7 @@ import { defaultBase, resolveModels, rowChoices } from "./config.ts";
 import { canonicalModel, commandSchema } from "./contracts.ts";
 import { Decisions } from "./decisions.ts";
 import { readinessSummary, runDoctor } from "./doctor.ts";
+import { registerHealth } from "./health.ts";
 import { registerHub } from "./hub.ts";
 import {
   type ActiveLoop,
@@ -195,6 +196,8 @@ export default function orcaExtension(
     agent?: import("./stage-runner.ts").StageRunner;
     /** For tests, how the objectives' sessions are launched. */
     sessions?: VisitDeps["launch"];
+    /** For tests, the home that health keeps its records about Orca under. */
+    home?: string;
   } = {},
 ): void {
   let ended = false;
@@ -1197,6 +1200,10 @@ export default function orcaExtension(
     return undefined;
   };
   registerRenderers(pi);
+  const health = registerHealth(pi, {
+    ...(deps.agent ? { agent: deps.agent } : {}),
+    ...(deps.home ? { home: deps.home } : {}),
+  });
   pi.registerFlag(OBJECTIVE_FLAG, {
     description:
       "Set by Orca for the background session of an objective, by its key",
@@ -1902,6 +1909,7 @@ export default function orcaExtension(
         obj: (args) => void run(obj, args),
         orca: (args) => void run(orca, args),
         notice: (text, level) => objNotice(pi, text, level),
+        health: health.footer,
         completeObj: obj.getArgumentCompletions,
         completeOrca: orca.getArgumentCompletions,
         launch: deps.sessions,
