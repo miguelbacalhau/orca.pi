@@ -424,6 +424,7 @@ function objectiveHeader(
       `${theme.fg("muted", "session")} ${theme.fg(color, line(`${word}: ${detail}`))}`,
     );
   }
+  rows.push(...endedRows(objective, theme));
   rows.push(tokensRow(objective, view, theme));
   if (shown.planned) rows.push(deliverableRow(objective, theme));
   if (shown.spikes.length)
@@ -479,6 +480,21 @@ const executorRow = (
   theme: Theme,
 ): string =>
   `${theme.fg("muted", "executor")} ${paint(theme, running ? accent(theme) : "warning", `${label} ${running ? "running" : "interrupted"}`)}`;
+/** How the last build ended; the view has nothing of it while one runs. */
+const endedRows = (
+  { view: { ended } }: ObjectivePanel,
+  theme: Theme,
+): string[] =>
+  ended
+    ? [
+        `${theme.fg("muted", "last build")} ${theme.fg(ended.level, line(ended.says))}`,
+      ]
+    : [];
+/** What was decided for the user, a row each; the heading counts all. */
+const decidedRows = ({ view }: ObjectivePanel, theme: Theme): string[] =>
+  (view.decided?.lines ?? []).map((text) => theme.fg("text", line(text)));
+const decidedHeading = ({ view }: ObjectivePanel): string =>
+  `Decided for you · ${view.decided?.count}`;
 const decisionRows = ({ view }: ObjectivePanel, theme: Theme): string[] =>
   view.open.map((d) => `${theme.fg("warning", d.id)}  ${line(d.question)}`);
 
@@ -525,8 +541,9 @@ function phaseRows(
 }
 
 /**
- * One objective: its header, the phases, the open decisions when there
- * are any, and its agents taking the rows that are left.
+ * One objective: its header, what was decided for the user and the open
+ * decisions when there are any, the phases, and its agents taking the rows
+ * that are left.
  * Exactly `height` rows of `width` columns, and whether its standing is in them.
  */
 function renderObjective(
@@ -539,27 +556,39 @@ function renderObjective(
   const more = (count: number) => theme.fg("dim", `… ${count} more`);
   const { rows: header, ends } = objectiveHeader(objective, view, theme);
   const phases = phaseRows(objective, view, theme);
-  const decisions = decisionRows(objective, theme);
+  const asides = [
+    {
+      title: decidedHeading(objective),
+      rows: decidedRows(objective, theme),
+      shown: objective.view.decided !== undefined,
+    },
+    {
+      title: "Open decisions",
+      rows: decisionRows(objective, theme),
+      shown: objective.view.open.length > 0,
+    },
+  ].filter(({ shown }) => shown);
   // Heights are settled before anything is drawn: the agents keep one row
   // and the phases one, then the header takes what it needs of the rest,
-  // the open decisions what they need of what is left (at most six rows),
+  // the decisions what they need of what is left (at most six rows a list),
   // and the phases the remainder.
   const floor = 3;
   const phasesFloor = Math.min(phases.length + 2, floor);
   let headerHeight = Math.min(
     height < 20 ? floor : header.length + 2,
-    Math.max(0, height - phasesFloor - floor - (decisions.length ? floor : 0)),
+    Math.max(0, height - phasesFloor - floor - asides.length * floor),
   );
   if (headerHeight < floor) headerHeight = 0;
-  let decisionsHeight =
-    decisions.length === 0
-      ? 0
-      : Math.min(
-          decisions.length + 2,
-          8,
-          Math.max(0, height - headerHeight - phasesFloor - floor),
-        );
-  if (decisionsHeight < floor) decisionsHeight = 0;
+  let decisionsHeight = 0;
+  const decisions = asides.flatMap(({ title, rows }) => {
+    const left = height - headerHeight - decisionsHeight - phasesFloor - floor;
+    const given = Math.min(rows.length + 2, 8, left);
+    // With no rows of its own the heading says all there is.
+    if (given < Math.min(rows.length + 2, floor)) return [];
+    decisionsHeight += given;
+    const shown = windowed(rows, -1, given - 2, more).rows;
+    return section(title, shown, width, theme, { height: given });
+  });
   const phasesHeight = Math.min(
     phases.length + 2,
     Math.max(phasesFloor, height - headerHeight - decisionsHeight - floor),
@@ -574,7 +603,6 @@ function renderObjective(
         ? activePhase
         : objective.view.phases.findIndex((p) => p.state === "blocked");
   const shownPhases = windowed(phases, selectedPhase, phasesHeight - 2, more);
-  const shownDecisions = windowed(decisions, -1, decisionsHeight - 2, more);
   const agentsHeight = Math.max(
     floor,
     height - headerHeight - decisionsHeight - phasesHeight,
@@ -594,17 +622,13 @@ function renderObjective(
       ...(headerHeight === 0
         ? []
         : section("Objective", header, width, theme, { height: headerHeight })),
+      ...decisions,
       ...section("Phases", shownPhases.rows, width, theme, {
         accent: accent(theme),
         focused: view.focus === "items",
         selected: shownPhases.selected,
         height: phasesHeight,
       }),
-      ...(decisionsHeight === 0
-        ? []
-        : section("Open decisions", shownDecisions.rows, width, theme, {
-            height: decisionsHeight,
-          })),
       ...section(
         executor === undefined ? "Agents" : `Agents · ${executor.label}`,
         rows,
@@ -795,6 +819,7 @@ function renderStatus(
   const says = read && !behind ? read.view.says : row.standing.detail;
   const now = (text: string | undefined): Part => {
     const rows = nowRows(row, text, view, inner, theme);
+    if (read && !behind) rows.push(...endedRows(read, theme));
     if (failed !== undefined) rows.push(theme.fg("error", line(failed)));
     else if (!read) rows.push(theme.fg("dim", "loading…"));
     return { rows, least: rows.length, cut: excerpt(rows, "start", theme) };
@@ -805,6 +830,15 @@ function renderStatus(
     const active = ["active", "blocked", "pending"]
       .map((state) => phases.findIndex((phase) => phase.state === state))
       .find((index) => index >= 0);
+    if (read.view.decided) {
+      const rows = decidedRows(read, theme).map((text) => `  ${text}`);
+      parts.push({
+        heading: decidedHeading(read),
+        rows,
+        least: 2,
+        cut: excerpt(rows, "start", theme),
+      });
+    }
     if (phases.length) {
       const rows = phaseRows(read, view, theme);
       parts.push({

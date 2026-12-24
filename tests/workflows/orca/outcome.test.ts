@@ -1,0 +1,376 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Decision,
+  emptyReport,
+  type InstalledPlan,
+  type ObjectiveReport,
+  type Verification,
+} from "../../../src/workflows/orca/objective.ts";
+import {
+  type BuildEnd,
+  choiceOf,
+  decidedCount,
+  decidedForYou,
+  decidedLine,
+  decidedLines,
+  type EndRecords,
+  endMessage,
+  endOf,
+  lastBuildOf,
+} from "../../../src/workflows/orca/outcome.ts";
+import { decision, installed, phase, SHA } from "./objective-fixture.ts";
+
+type Own = NonNullable<Decision["own"]>;
+const own = (
+  n: number,
+  about?: Own["about"],
+  over: Partial<Decision> & { behavior?: boolean } = {},
+): Decision => {
+  const { behavior = false, ...fields } = over;
+  return decision({
+    id: `D${n}`,
+    source: `P1 round ${n} (dispute)`,
+    decision: `Choice ${n}`,
+    why: `Reason ${n}`,
+    own: {
+      by: "default",
+      behavior,
+      instead: ["The other"],
+      ...(about ? { about } : {}),
+    },
+    ...fields,
+  });
+};
+const ids = (decisions: readonly Decision[]) => decisions.map((d) => d.id);
+
+describe("what was decided for the user", () => {
+  it("has what changes behavior first, then what is passed over, then disputes, then the rest, and only counts rounds", () => {
+    const decisions = [
+      own(1),
+      own(2, "round"),
+      own(3, "finding"),
+      own(4, "aside", { state: "open", decision: undefined }),
+      own(5, "check"),
+      own(6, "finding", { behavior: true }),
+      // The user's own.
+      decision({ id: "D7" }),
+      // A round that changes what the user gets is no routine.
+      own(8, "round", { behavior: true }),
+    ];
+    const decided = decidedForYou(decisions);
+    expect(ids(decided.listed)).toEqual(["D6", "D8", "D4", "D5", "D3", "D1"]);
+    expect(ids(decided.routine)).toEqual(["D2"]);
+    // Those that were told already come below, whatever they are.
+    expect(ids(decidedForYou(decisions, ["D6"]).listed).at(-1)).toBe("D6");
+  });
+  it("counts what is not listed", () => {
+    const count = (...decisions: Decision[]) =>
+      decidedCount(decidedForYou(decisions));
+    expect(count(decision())).toBeUndefined();
+    expect(count(own(1, "round"))).toBe("only 1 more round of fixes");
+    expect(count(own(1), own(2, "round"), own(3, "round"))).toBe(
+      "1, and 2 more rounds of fixes",
+    );
+    expect(
+      decidedLines(decidedForYou([own(1), own(2), own(3)]), 2, 50),
+    ).toEqual([
+      "Decided for you: 3",
+      "  D1 · P1: Choice 1 · Reason 1",
+      "  D2 · P1: Choice 2 · Reason 2",
+      "  … 1 more in the report",
+    ]);
+    expect(decidedLines(decidedForYou([decision()]), 2, 50)).toEqual([]);
+  });
+  it("says each in one line, with the question where the answer alone says too little", () => {
+    expect(decidedLine(own(1, "finding", { behavior: true }))).toBe(
+      "D1 · P1 · changes behavior: Choice 1 · Reason 1",
+    );
+    expect(
+      decidedLine(own(2, "aside", { state: "open", decision: undefined })),
+    ).toBe("D2 · P1: Set aside · Reason 2");
+    expect(
+      decidedLine(
+        own(3, undefined, { options: [], question: "Tabs\nor spaces?" }),
+      ),
+    ).toBe("D3 · P1: Tabs or spaces? → Choice 3 · Reason 3");
+    expect(
+      decidedLine(
+        own(4, "check", {
+          source: "final acceptance after P2",
+          question: "Final acceptance after P2 failed: lint",
+        }),
+      ),
+    ).toBe("D4: Final acceptance after P2 failed: lint → Choice 4 · Reason 4");
+    expect(
+      decidedLine(own(5, "finding", { decision: "x".repeat(99) }), 10),
+    ).toBe("D5 · P1: xxxxxxxxx… · Reason 5");
+  });
+});
+
+describe("a choice for the report", () => {
+  it("is whole, however long", () => {
+    const [question, made] = ["q".repeat(500), "a".repeat(900)];
+    const answer = own(1, undefined, { options: [], question, decision: made });
+    expect(choiceOf(answer)).toBe(`${question} → ${made}`);
+    expect(decidedLine(answer).length).toBeLessThan(700);
+  });
+});
+
+describe("the last build in the journal", () => {
+  const started = { type: "executor-started", data: {} } as const;
+  const decided = (id: string) =>
+    ({ type: "decision", data: { id, state: "decided" } }) as const;
+  const ended = { says: "Finished", level: "success" } as const;
+  const stopped = {
+    type: "executor-stopped",
+    data: { ended, told: true },
+  } as const;
+  it("has how it ended, and what an earlier one told", () => {
+    expect(lastBuildOf([])).toEqual({ earlier: [] });
+    const first = [decided("D1"), started, decided("D2"), stopped];
+    expect(lastBuildOf(first)).toEqual({ ended, earlier: [] });
+    const second = [...first, started, decided("D3")];
+    // It runs, so the last word of the one before it is no word on it.
+    expect(lastBuildOf(second)).toEqual({ earlier: ["D1", "D2"] });
+    // The next one tells what one that was cut off did not.
+    expect(lastBuildOf([...second, started, stopped]).earlier).toEqual([
+      "D1",
+      "D2",
+    ]);
+  });
+  it("leaves what a build could not tell to the next one", () => {
+    // Its session ended, so the chat never got its last message.
+    const untold = { type: "executor-stopped", data: { ended } } as const;
+    const first = [started, decided("D1"), stopped];
+    const second = [...first, started, decided("D2"), untold];
+    expect(lastBuildOf([...second, started, stopped]).earlier).toEqual(["D1"]);
+  });
+  it("reads one that was journaled before builds said it", () => {
+    expect(
+      lastBuildOf([started, { type: "executor-stopped", data: {} }]),
+    ).toEqual({ earlier: [] });
+  });
+});
+
+const done = (n: number) => phase(n, { state: "done", commit: SHA });
+const aside = (n: number) => phase(n, { state: "blocked", blockedOn: "D4" });
+type Line = ObjectiveReport["phases"][number];
+const line = (over: Partial<Line> = {}): Line => ({
+  id: "P1",
+  executor: { kind: "loop" },
+  commit: SHA,
+  decisions: [],
+  rounds: 1,
+  repairs: 0,
+  declines: [],
+  unresolved: [],
+  checks: [],
+  ...over,
+});
+const passed: Verification = {
+  pending: false,
+  last: { commit: SHA, passed: true },
+} as Verification;
+const failed = {
+  ...passed,
+  last: { commit: SHA, passed: false },
+} as Verification;
+const pending = { pending: true } as Verification;
+const lowered = {
+  state: "unverified" as const,
+  phase: "P1",
+  commit: SHA,
+  why: "final acceptance failed: lint",
+};
+const records = (
+  phases: InstalledPlan["phases"],
+  verification: Verification,
+  report: Partial<ObjectiveReport> = {},
+  decisions: Decision[] = [],
+  earlier: string[] = [],
+): EndRecords => ({
+  plan: installed(phases),
+  verification,
+  report: { ...emptyReport(), ...report },
+  decisions,
+  lastBuild: { earlier },
+});
+const judged = {
+  deliverable: { ...lowered, restorable: true as const },
+  final: {
+    commit: SHA,
+    open: ["Check lint is red", "R2 unmet: no b.txt"],
+    checks: ["lint", "types"],
+    entries: ["R2"],
+    minor: [],
+  },
+};
+
+/** An end for `cause` that settled what `now` says is settled. */
+const ends = (
+  now: EndRecords,
+  cause: BuildEnd["cause"],
+  at?: string,
+): BuildEnd => ({ cause, at, settled: !now.verification.pending });
+
+describe("how a build ended", () => {
+  it.each<[string, EndRecords, BuildEnd["cause"], string?]>([
+    ["Finished", records([done(1)], passed), "completed", "P1"],
+    [
+      "Finished, 2 checks and 1 point of the spec unverified",
+      records([done(1)], failed, judged),
+      "unverified",
+      "P1",
+    ],
+    // One of an earlier version has no ids.
+    [
+      "Finished, unverified",
+      records([done(1)], failed, {
+        ...judged,
+        final: { commit: SHA, open: ["lint"], minor: [] },
+      }),
+      "unverified",
+    ],
+    [
+      "Finished, 1 finding left open",
+      records([done(1)], passed, {
+        deliverable: lowered,
+        phases: [
+          line({
+            unresolved: [
+              {
+                id: "F1",
+                severity: "high",
+                location: "a.txt:1",
+                rationale: "It loses a line",
+                evidence: "a.txt has two",
+                disposition: "open",
+              },
+            ],
+          }),
+        ],
+      }),
+      "paused",
+    ],
+    ["Stopped: P3 set aside", records([done(1), aside(3)], pending), "blocked"],
+    [
+      "Stopped by an error in P2, P3 set aside",
+      records([phase(2, { state: "active" }), aside(3)], pending),
+      "failed",
+      "P2",
+    ],
+    ["Stopped after P1", records([done(1), phase(2)], pending), "paused", "P1"],
+    [
+      "Stopped in the final acceptance",
+      records([done(1)], pending),
+      "cancelled",
+      "P1",
+    ],
+    [
+      "Finished P1, as asked, 1 check unverified",
+      records([done(1), phase(2)], pending, {
+        deliverable: { ...lowered, restorable: true },
+        phases: [
+          line({
+            checks: [
+              { id: "lint", passed: false },
+              { id: "old", passed: false, known: true },
+            ] as Line["checks"],
+          }),
+        ],
+      }),
+      "until",
+      "P1",
+    ],
+  ])("is said first: %s", (says, now, cause, at) => {
+    expect(endOf(now, ends(now, cause, at)).says).toBe(says);
+  });
+  it("is stopped where only an earlier acceptance passed", () => {
+    const now = records([done(1)], passed);
+    const end = { cause: "cancelled", at: "P1", settled: false } as const;
+    expect(endOf(now, end)).toEqual({
+      says: "Stopped in the final acceptance",
+      level: "warning",
+    });
+  });
+  it("is a success only where nothing is left to say", () => {
+    const level = (now: EndRecords, cause: BuildEnd["cause"]) =>
+      endOf(now, ends(now, cause)).level;
+    expect(level(records([done(1)], passed), "completed")).toBe("success");
+    expect(level(records([done(1)], failed, judged), "unverified")).toBe(
+      "warning",
+    );
+    expect(level(records([aside(3)], pending), "blocked")).toBe("warning");
+    expect(level(records([phase(1)], pending), "failed")).toBe("error");
+    // Also once all was finished: an error is never taken for a success.
+    const over = records([done(1)], passed);
+    expect(endOf(over, ends(over, "failed"))).toEqual({
+      says: "Stopped by an error in the final acceptance",
+      level: "error",
+    });
+  });
+});
+
+describe("a build's last message", () => {
+  const message = (
+    now: EndRecords,
+    cause: BuildEnd["cause"],
+    reason = "Why it ended",
+  ) =>
+    endMessage(now, {
+      end: ends(now, cause),
+      ended: endOf(now, ends(now, cause)),
+      title: "Two files",
+      branch: "feature/two-files",
+      tip: SHA,
+      done: ["P1", "P2"],
+      reason,
+      report: "/r/report.md",
+    }).split("\n");
+  it("says what is not verified, what was decided and how to change it", () => {
+    const now = records(
+      [done(1), done(2)],
+      failed,
+      judged,
+      [
+        own(1, "finding"),
+        own(2, "finding"),
+        own(3, "round"),
+        own(4, "check", { behavior: true }),
+      ],
+      ["D1"],
+    );
+    expect(message(now, "unverified")).toEqual([
+      "Finished, 2 checks and 1 point of the spec unverified · Two files",
+      "feature/two-files at bbbbbbbbbbbb · built P1 and P2",
+      "Not verified:",
+      "  Check lint is red",
+      "  R2 unmet: no b.txt",
+      "Decided for you: 2, and 1 more round of fixes",
+      "  D4 · P1 · changes behavior: Choice 4 · Reason 4",
+      "  D2 · P1: Choice 2 · Reason 2",
+      "Decided for you in earlier builds: 1",
+      'To change one, write here what you want instead, such as "D4: …". Why each was decided, and what else could be, is in /r/report.md',
+      "/obj start runs the final acceptance again",
+    ]);
+  });
+  it("is two lines where nothing is open and nothing was decided", () => {
+    expect(
+      message(records([done(1), done(2)], passed), "completed"),
+    ).toHaveLength(2);
+  });
+  it("says why it stopped, and what is still to build", () => {
+    const now = records([done(1), aside(3), phase(4)], pending);
+    expect(message(now, "blocked").slice(0, 3)).toEqual([
+      "Stopped: P3 set aside · Two files",
+      "feature/two-files at bbbbbbbbbbbb · built P1 and P2 · still to build: P4",
+      "Why it ended",
+    ]);
+  });
+  it("cuts a long list and says how many are left", () => {
+    const many = Array.from({ length: 13 }, (_, n) => own(n + 1));
+    const lines = message(records([done(1)], passed, {}, many), "completed");
+    expect(lines).toContain("Decided for you: 13");
+    expect(lines).toContain("  … 3 more in the report");
+  });
+});

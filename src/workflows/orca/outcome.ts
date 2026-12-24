@@ -1,0 +1,359 @@
+import type {
+  Decision,
+  Ended,
+  InstalledPlan,
+  JournalEvent,
+  JournalPayload,
+  ObjectiveReport,
+  Verification,
+} from "./objective.ts";
+
+/**
+ * What the user is told of a build: how it ended, and what it decided for them.
+ * The chat, the room, the `o` view, the hub, the report and `/obj status` all
+ * take the words and the order from here. Pure.
+ */
+
+export const clip = (value: string, limit = 400): string =>
+  value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+const flat = (value: string): string => value.trim().replace(/\s+/g, " ");
+const counted = (n: number, noun: string, more = `${noun}s`): string =>
+  `${n} ${n === 1 ? noun : more}`;
+/** `a, b and c`. */
+const listed = (names: readonly string[]): string =>
+  names.length < 2
+    ? names.join()
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** What the journal has of the last build. */
+export interface LastBuild {
+  /** How it ended; none while it runs, or when it was cut off. */
+  ended?: Ended;
+  /** The decisions that were told as an earlier one ended. */
+  earlier: string[];
+}
+/**
+ * A build tells its decisions in its last message. What one could not tell, as
+ * it was cut off or its session ended, the build after it tells as its own.
+ */
+export function lastBuildOf(
+  history: readonly Pick<JournalEvent, "type" | "data">[],
+): LastBuild {
+  const start = history.findLastIndex((e) => e.type === "executor-started");
+  const stop = history.findLastIndex((e) => e.type === "executor-stopped");
+  const told = history
+    .slice(0, Math.max(0, start))
+    .findLastIndex(
+      (e) =>
+        e.type === "executor-stopped" &&
+        (e.data as JournalPayload<"executor-stopped">).told,
+    );
+  const { ended } =
+    stop > start
+      ? (history[stop].data as JournalPayload<"executor-stopped">)
+      : {};
+  return {
+    ...(ended ? { ended } : {}),
+    earlier: [
+      ...new Set(
+        history
+          .slice(0, told + 1)
+          .flatMap((e) =>
+            e.type === "decision" ? [(e.data as { id: string }).id] : [],
+          ),
+      ),
+    ],
+  };
+}
+
+type Own = Decision & Required<Pick<Decision, "own">>;
+/** What Orca decided for the user, as they are told it. */
+export interface Decided {
+  /** What matters most comes first. */
+  listed: Own[];
+  /** One more round and nothing else: only counted. */
+  routine: Own[];
+}
+const rank = ({ own: { behavior, about } }: Own): number =>
+  behavior
+    ? 0
+    : about === "check" || about === "aside"
+      ? 1
+      : about === "finding"
+        ? 2
+        : 3;
+/**
+ * The decisions of Orca's own that still stand; one that the user changed is
+ * theirs. Those that are `earlier` come after the others.
+ */
+export function decidedForYou(
+  decisions: readonly Decision[],
+  earlier: readonly string[] = [],
+): Decided {
+  const own = decisions.filter((d): d is Own => d.own !== undefined);
+  const routine = own.filter((d) => d.own.about === "round" && !d.own.behavior);
+  const order = (d: Own) => (earlier.includes(d.id) ? 10 : 0) + rank(d);
+  return {
+    listed: own
+      .filter((d) => !routine.includes(d))
+      .sort((a, b) => order(a) - order(b)),
+    routine,
+  };
+}
+/** How many there are: `3, and 2 more rounds of fixes`; nothing when there is none. */
+export function decidedCount({ listed, routine }: Decided): string | undefined {
+  const rounds = counted(
+    routine.length,
+    "more round of fixes",
+    "more rounds of fixes",
+  );
+  if (!listed.length) return routine.length ? `only ${rounds}` : undefined;
+  return `${listed.length}${routine.length ? `, and ${rounds}` : ""}`;
+}
+/** The phase that a decision was made in; none for one on a final acceptance. */
+export const phaseOf = ({ source }: Pick<Decision, "source">) =>
+  /^P[0-9]+(?= )/.exec(source)?.[0];
+/**
+ * What was decided, with what was asked where the answer alone says too little:
+ * whole, or no longer than `most` and `asks`.
+ */
+export function choiceOf(
+  decision: Decision,
+  most = Number.POSITIVE_INFINITY,
+  asks = most,
+): string {
+  const { question, options, decision: made } = decision;
+  if (made === undefined) return "Set aside";
+  const asked = phaseOf(decision) === undefined || !options.length;
+  return `${asked ? `${clip(flat(question), asks)} → ` : ""}${clip(flat(made), most)}`;
+}
+/** A decision of Orca's own in one line, no part of it longer than `most`. */
+export function decidedLine(decision: Decision, most = 400): string {
+  const phase = phaseOf(decision);
+  const { id, why, own } = decision;
+  const head = [id, phase, own?.behavior ? "changes behavior" : undefined];
+  return `${head.filter(Boolean).join(" · ")}: ${[
+    choiceOf(decision, most, Math.min(most, 160)),
+    ...(why ? [clip(flat(why), most)] : []),
+  ].join(" · ")}`;
+}
+/** `lines`, at most `most` of them, and how many the report has besides. */
+const some = (lines: readonly string[], most: number): string[] =>
+  lines.length > most
+    ? [...lines.slice(0, most), `… ${lines.length - most} more in the report`]
+    : [...lines];
+/** What was decided for a screen: the count, then a line each for the first `most`. */
+export function decidedLines(
+  decided: Decided,
+  most: number,
+  width: number,
+): string[] {
+  const count = decidedCount(decided);
+  return count === undefined
+    ? []
+    : [
+        `Decided for you: ${count}`,
+        ...some(
+          decided.listed.map((d) => decidedLine(d, width)),
+          most,
+        ).map((line) => `  ${line}`),
+      ];
+}
+
+/** The records that say what a build came to. */
+export interface EndRecords {
+  plan?: InstalledPlan;
+  report: ObjectiveReport;
+  verification: Verification;
+  decisions: readonly Decision[];
+  lastBuild: LastBuild;
+}
+/** What only the build itself knows of its end. */
+export interface BuildEnd {
+  cause: JournalPayload<"executor-stopped">["cause"];
+  /** The phase it was at, if it was at one. */
+  at?: string;
+  /**
+   * Final acceptance is settled for the branch's tip as it is now. The records
+   * have only the last one that was, of whatever tip.
+   */
+  settled: boolean;
+}
+/** An error is said, whatever was finished before it. */
+const isFinished = ({ cause, settled }: BuildEnd): boolean =>
+  settled && cause !== "failed";
+
+/** What was decided in the last build, and what in those before it. */
+const byBuild = ({ decisions, lastBuild: { earlier } }: EndRecords) =>
+  [false, true].map((before) =>
+    decidedForYou(decisions.filter((d) => earlier.includes(d.id) === before)),
+  );
+
+/** What nobody can take for verified: how much of it, and each thing in a line. */
+export function unverified(
+  records: Pick<EndRecords, "report" | "verification">,
+  finished: boolean,
+): {
+  says?: string;
+  lines: string[];
+} {
+  const { report, verification } = records;
+  const { deliverable, final } = report;
+  // What is only set aside is not in the delivery.
+  const phases = report.phases.filter((p) => p.commit);
+  if (deliverable.state !== "unverified") return { lines: [] };
+  // A final acceptance runs every check again, so the last word is its own.
+  const judged = finished && verification.last?.passed === false;
+  const red = finished
+    ? []
+    : phases.flatMap((p) =>
+        p.checks.flatMap(({ id, passed, known }) =>
+          passed || known ? [] : [{ id, phase: p.id }],
+        ),
+      );
+  const checks = judged
+    ? (final?.checks ?? [])
+    : [...new Set(red.map(({ id }) => id))];
+  const entries = judged ? (final?.entries ?? []) : [];
+  // What only the user can clear stays open whatever passes.
+  const findings = deliverable.restorable
+    ? []
+    : phases.flatMap((p) =>
+        p.unresolved
+          .filter(
+            (f) =>
+              ["critical", "high"].includes(f.severity) &&
+              f.disposition === "open",
+          )
+          .map((f) => `${p.id}, ${f.location}: ${f.rationale}`),
+      );
+  const counts = [
+    ...(checks.length ? [counted(checks.length, "check")] : []),
+    ...(entries.length
+      ? [counted(entries.length, "point of the spec", "points of the spec")]
+      : []),
+  ];
+  const parts = [
+    ...(counts.length ? [`${listed(counts)} unverified`] : []),
+    ...(findings.length
+      ? [`${counted(findings.length, "finding")} left open`]
+      : []),
+  ];
+  const lines = [
+    ...(judged ? (final?.open ?? []) : []),
+    ...red.map(({ id, phase }) => `Check ${id} is red in ${phase}`),
+    ...findings,
+  ];
+  return {
+    says: parts.join(", ") || "unverified",
+    lines: (lines.length
+      ? lines
+      : [`${deliverable.phase} ${deliverable.why}`]
+    ).map(flat),
+  };
+}
+
+/** How a build ended. The first words say whether it finished. */
+export function endOf(records: EndRecords, end: BuildEnd): Ended {
+  const { cause, at } = end;
+  const phases = records.plan?.phases ?? [];
+  const state = phases.find((p) => p.id === at)?.state;
+  const aside = phases.flatMap((p) => (p.state === "blocked" ? [p.id] : []));
+  const finished = isFinished(end);
+  const { says } = unverified(records, finished);
+  const where = phases.every((p) => p.state === "done")
+    ? " in the final acceptance"
+    : state === "active"
+      ? ` in ${at}`
+      : state === "pending"
+        ? ` before ${at}`
+        : state === "done"
+          ? ` after ${at}`
+          : "";
+  const decided = decidedCount(byBuild(records)[0]);
+  const asAsked = cause === "until" && state === "done";
+  const [first, ...rest] = [
+    finished
+      ? "Finished"
+      : asAsked
+        ? `Finished ${at}, as asked`
+        : cause === "failed"
+          ? `Stopped by an error${where}`
+          : cause === "blocked"
+            ? "Stopped"
+            : `Stopped${where || " before it was finished"}`,
+    ...(aside.length ? [`${listed(aside)} set aside`] : []),
+    ...(says ? [says] : []),
+  ];
+  return {
+    says: `${first}${rest.length ? `${first === "Stopped" ? ": " : ", "}${rest.join(", ")}` : ""}`,
+    level:
+      cause === "failed"
+        ? "error"
+        : (finished || asAsked) && !rest.length
+          ? "success"
+          : "warning",
+    ...(decided ? { decided } : {}),
+  };
+}
+
+/** The most that a build's last message lists of what is open, and of what was decided. */
+const OPEN = 5;
+const LISTED = 10;
+/** The longest part of a line there. */
+const PART = 200;
+/**
+ * The message a build ends with: whoever reads nothing else knows by it what it
+ * came to, what is not verified, what was decided for them and how to change it.
+ */
+export function endMessage(
+  records: EndRecords,
+  build: {
+    end: BuildEnd;
+    ended: Ended;
+    title: string;
+    branch: string;
+    tip?: string;
+    /** The phases it built. */
+    done: readonly string[];
+    /** Why it ended, and what to do. */
+    reason: string;
+    /** Where the report is. */
+    report: string;
+  },
+): string {
+  const { end, ended, title, branch, tip, done, reason, report } = build;
+  const left = (records.plan?.phases ?? []).filter((p) => p.state !== "done");
+  const waiting = left.filter((p) => p.state !== "blocked").map((p) => p.id);
+  const finished = isFinished(end);
+  const open = unverified(records, finished).lines.map((line) =>
+    clip(line, PART),
+  );
+  const [decided, before] = byBuild(records);
+  const told = decidedCount(before);
+  const [one] = [decided, before].flatMap((d) => [...d.listed, ...d.routine]);
+  const lines = decidedLines(decided, LISTED, PART);
+  // Where it finished what it was to, the first line says all of it.
+  const explains =
+    ended.says.startsWith("Stopped") || left.length > waiting.length;
+  return [
+    `${ended.says} · ${title}`,
+    `${branch}${tip ? ` at ${tip.slice(0, 12)}` : ""}${done.length ? ` · built ${listed(done)}` : ""}${waiting.length ? ` · still to build: ${waiting.join(", ")}` : ""}`,
+    ...(explains ? [reason] : []),
+    ...(open.length
+      ? ["Not verified:", ...some(open, OPEN).map((line) => `  ${line}`)]
+      : []),
+    ...lines,
+    ...(told ? [`Decided for you in earlier builds: ${told}`] : []),
+    ...(one
+      ? [
+          `To change one, write here what you want instead, such as "${one.id}: …". Why each was decided, and what else could be, is in ${report}`,
+        ]
+      : open.length
+        ? [`All of it is in ${report}`]
+        : []),
+    ...(finished && records.verification.last?.passed === false
+      ? ["/obj start runs the final acceptance again"]
+      : []),
+  ].join("\n");
+}

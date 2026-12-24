@@ -448,6 +448,17 @@ describe("decide", () => {
     });
     expect(theirs).not.toHaveProperty("own");
     expect(theirs).not.toHaveProperty("why");
+    // One that was only set aside is the user's once they put it off.
+    const { id } = saveDecision(repo, KEY, {
+      question: "P2 is blocked",
+      state: "open",
+      source: "P2 round 1 (stall)",
+      options: [],
+      own,
+    });
+    expect(decide(repo, KEY, { id, state: "deferred" })).not.toHaveProperty(
+      "own",
+    );
   });
   it("keeps a decision's evidence until it is replaced or cleared, and refuses an unknown spike", () => {
     const repo = created();

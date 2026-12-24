@@ -398,7 +398,10 @@ export function decide(
     if (input.state === "decided" && !decision)
       throw new Error("A decided decision needs its decision");
     // Once it says something else it is not Orca's own any more, nor is why.
-    const own = prior?.decision === decision ? prior?.own : undefined;
+    const own =
+      prior?.decision === decision && prior?.state === input.state
+        ? prior.own
+        : undefined;
     const why = input.why ?? (prior?.own && !own ? undefined : prior?.why);
     const next: DecisionInput = {
       ...(input.id !== undefined ? { id: input.id } : {}),

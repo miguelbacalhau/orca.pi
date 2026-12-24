@@ -135,7 +135,18 @@ describe("orcaPullRequestContext", () => {
         },
       ],
     });
+    saveDecision(f.repo, key, {
+      question: "Final newline?",
+      state: "decided",
+      source: "P1 (question)",
+      options: [],
+      decision: "None",
+      own: { by: "agent", behavior: true, instead: [], commit },
+    });
     const context = document(await provider(ctx, "feature/ship-it"));
+    // Listed with the others: "decided for you" is said to the user alone.
+    expect(context?.markdown).toContain("Final newline? → None");
+    expect(context?.markdown).not.toContain("Decided for you");
     expect(context?.label).toBe("Orca objective Ship it");
     expect(context?.markdown).toContain("## Outcome\n\nTwo files ship");
     expect(context?.markdown).toContain(
@@ -143,7 +154,7 @@ describe("orcaPullRequestContext", () => {
     );
     expect(context?.markdown).not.toContain("Later?");
     expect(context?.markdown).toContain(
-      "## Report: Ship it\n\nDeliverable `feature/ship-it`: pending",
+      "## Report: Ship it\n\n## Delivery\n\nDeliverable `feature/ship-it`: pending",
     );
     expect(context?.markdown).toContain("### P1 Create a (loop)\n");
 

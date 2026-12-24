@@ -432,6 +432,12 @@ const run = async (s: Setup, options = {}) => {
   return { loop, outcome: await loop.done };
 };
 
+/** The message that the last build ended with, a line each. */
+const lastWords = (s: Setup) =>
+  (s.notices().findLast((text) => text.includes(" · Two files\n")) ?? "").split(
+    "\n",
+  );
+
 /** Every file of the objective's records, locks included, as it reads. */
 const recorded = (s: Setup) => {
   const root = objectiveDir(s.repo, s.key);
@@ -662,11 +668,11 @@ describe("what a final acceptance found", () => {
     expect(choose(both)).toEqual({
       option: "fix",
       open: ["check A1", "R2", "G1"],
-      reason: "it is fix phase 1 of at most 2 in this build",
+      reason: "fix phase 1 of at most 2",
     });
     expect(choose(both, { added: 1, tried: ["R1"] })).toMatchObject({
       option: "fix",
-      reason: "it is fix phase 2 of at most 2 in this build",
+      reason: "fix phase 2 of at most 2",
     });
   });
   it("adds none past two, none for what one was for already, and none that does not validate", () => {
@@ -2343,10 +2349,17 @@ describe("LoopExecutor", () => {
     expect((await (await start()).done).reason).toContain("no disk");
     failing.mockRestore();
     // Saved, and not told yet. This time the build ends right after the line.
-    const told = () => s.notices().filter((line) => line.includes(" · P1: "));
+    const told = () =>
+      s
+        .notices()
+        .filter((line) => /^D\d+ · P1( · changes behavior)?: /.test(line));
     expect(told()).toEqual([]);
     s.pi.appendEntry.mockImplementation((_type, data) => {
-      if ((data as { text: string }).text.includes(" · P1: "))
+      if (
+        /^D\d+ · P1( · changes behavior)?: /.test(
+          (data as { text: string }).text,
+        )
+      )
         throw new Error("gone");
     });
     expect((await (await start()).done).reason).toContain("gone");
@@ -2360,7 +2373,9 @@ describe("LoopExecutor", () => {
     expect((await (await start()).done).done).toEqual(["P1"]);
     expect(s.judge.choose).toHaveBeenCalledOnce();
     expect(told()).toEqual([
-      expect.stringMatching(/^D\d+ · P1: Decline F1 · It is meant so$/),
+      expect.stringMatching(
+        /^D\d+ · P1: Decline F1 \(.+: .+\) · It is meant so$/,
+      ),
     ]);
     expect(journal(s, "decision-made").map((e) => e.data)).toEqual([
       {
@@ -2377,7 +2392,7 @@ describe("LoopExecutor", () => {
     ).toMatchObject([
       {
         state: "decided",
-        decision: "Decline F1",
+        decision: expect.stringMatching(/^Decline F1 \(/),
         why: "It is meant so",
         own: {
           by: "conversation",
@@ -2419,10 +2434,12 @@ describe("LoopExecutor", () => {
       "agree",
     ]);
     expect(made.every((m) => m.by === "default")).toBe(true);
-    const told = s.notices().filter((line) => line.includes(" · P1: "));
+    const told = s
+      .notices()
+      .filter((line) => /^D\d+ · P1( · changes behavior)?: /.test(line));
     expect(told).toHaveLength(4);
     expect(told[3]).toMatch(
-      /^D\d+ · P1: Decline F1, which stays listed as open · By default, as there is no conversation: no round is left to fix it, so it stays open\. The repair's reason: It is right$/,
+      /^D\d+ · P1: Decline F1 \(.+\), which stays listed as open · By default, as there is no conversation: no round is left to fix it, so it stays open\. The repair's reason: It is right$/,
     );
     // Settled for the build, but not left out of its report.
     expect(
@@ -2912,6 +2929,13 @@ describe("LoopExecutor", () => {
     expect(asked).toHaveLength(2);
     expect(asked[0]).toContain("round 1: a check fails again");
     expect(asked[1]).toContain("round 2: a check fails again");
+    // What the user reads of it has none of the build's own words.
+    expect(
+      loadDecisions(s.repo, s.key).flatMap((d) => (d.own ? [d.question] : [])),
+    ).toEqual([
+      "The check lint is red after 1 repair",
+      "The check lint is red after 2 repairs",
+    ]);
     expect(calls("repair", "P1")).toHaveLength(3);
     expect(calls("code-review", "P1")).toHaveLength(4);
   });
@@ -3101,7 +3125,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Decline F1",
+      decision: expect.stringMatching(/^Decline F1 \(/),
       why: "a.txt holds its id on purpose",
     });
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([
@@ -3226,7 +3250,7 @@ describe("LoopExecutor", () => {
     expect(asked[0][0]).toContain(
       "round 1: the repair declined a blocking finding",
     );
-    expect(asked[0][0]).toContain("F1 (high, local-code) at a.txt:1");
+    expect(asked[0][0]).toContain("F1 (high) at a.txt:1");
     expect(asked[0][0]).toContain("Its reason: a.txt is as the plan says");
     expect(asked[0].slice(1)).toEqual(["fix", "agree", "aside"]);
     // Settled: the re-raised finding gates nothing and reaches no repair.
@@ -3244,7 +3268,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Decline F1",
+      decision: expect.stringMatching(/^Decline F1 \(/),
     });
     const entry = loadReport(s.repo, s.key).phases[0];
     expect(entry.declines).toEqual([
@@ -3301,7 +3325,7 @@ describe("LoopExecutor", () => {
       ),
     ).toMatchObject({
       state: "decided",
-      decision: "Fix F1",
+      decision: expect.stringMatching(/^Fix F1 \(/),
       why: "The requirement names another line",
     });
     expect(loadReport(s.repo, s.key).phases[0].declines).toEqual([]);
@@ -3443,9 +3467,21 @@ describe("LoopExecutor", () => {
       state: "unverified",
       phase: "P1",
       commit: p1?.commit,
-      why: "committed anyway at round 1 (stall)",
+      why: "committed anyway at round 1, with what was open then",
     });
     expect(report.phases[0].unresolved.map((f) => f.id)).toEqual(["F1"]);
+    // Whoever reads no more than the last message knows all of it.
+    const [made] = loadDecisions(s.repo, s.key).filter((d) => d.own);
+    expect(made.own).toMatchObject({ about: "finding", commit: p1?.commit });
+    expect(lastWords(s)).toEqual([
+      "Finished, 1 finding left open · Two files",
+      expect.stringMatching(/^feature\/two-files at \w{12} · built P1 and P2$/),
+      "Not verified:",
+      "  P1, a.txt:1: Wrong content",
+      "Decided for you: 1",
+      `  ${made.id} · P1: ${made.decision} · ${s.judge.why}`,
+      expect.stringContaining(`such as "${made.id}: …"`),
+    ]);
     // Final acceptance passes, but the deliverable only goes down.
     expect(outcome.reason).toBe(
       "Every phase is done and final acceptance passed",
@@ -3454,7 +3490,9 @@ describe("LoopExecutor", () => {
       loadDecisions(s.repo, s.key).find(
         (d) => d.source === "P1 round 1 (stall)",
       )?.decision,
-    ).toBe("Commit anyway; the deliverable is unverified");
+    ).toMatch(
+      /^Commit anyway with F1 \(.+\) open; the deliverable is unverified$/,
+    );
   });
 
   /** A repair that changes nothing and answers with `summary`. */
@@ -4235,6 +4273,10 @@ describe("LoopExecutor", () => {
       expect.objectContaining({ site: "round-1", kind: "hook" }),
     ]);
     expect(loadReport(s.repo, s.key).deliverable.state).toBe("verified");
+    // Nor is what was refused said to be in the commit that followed.
+    const [made] = loadDecisions(s.repo, s.key).filter((d) => d.own);
+    expect(made.decision).toMatch(/^Commit anyway/);
+    expect(made.own?.commit).toBeUndefined();
   });
 
   it("undoes a commit whose hook rewrote the tree and reviews the rewritten tree before committing it", async () => {
@@ -4509,7 +4551,9 @@ describe("LoopExecutor", () => {
     const { outcome } = await run(s);
     const open = loadDecisions(s.repo, s.key).find((d) => d.state === "open");
     expect(open).toMatchObject({ source: "P1 round 1 (stall)" });
-    expect(open?.question).toMatch(/^P1 is blocked: /);
+    expect(open?.question).toMatch(
+      /^P1 is blocked: The review still found: F1 \(a\.txt:1: Wrong content\)\. How should it go on\? /,
+    );
     expect(s.state("P1")).toMatchObject({
       state: "blocked",
       blockedOn: open?.id,
@@ -4552,6 +4596,14 @@ describe("LoopExecutor", () => {
       rounds: 2,
     });
     expect(loadReport(s.repo, s.key).phases[0].commit).toBeUndefined();
+    // It is Orca's own to have set it aside, and says where the work is.
+    expect(open?.own).toMatchObject({ about: "aside", ref });
+    expect(lastWords(s)[0]).toBe("Stopped: P1 set aside · Two files");
+    expect(lastWords(s)[1]).toMatch(/ · built P2 · still to build: P3, P4$/);
+    expect(lastWords(s).join("\n")).toContain(waits);
+    expect(lastWords(s)).toContain(
+      `  ${open?.id} · P1: Set aside · ${s.judge.why}`,
+    );
     expect(await refusal(s)).toBe(waits);
     expect(await refusal(s, { until: "P4" })).toBe(waits);
   });
@@ -4609,6 +4661,10 @@ describe("LoopExecutor", () => {
       "Keep the uppercase token",
     );
     expect(s.state("P1")?.state).toBe("done");
+    // The work came back, and went into the commit with what led to it.
+    const placed = loadDecisions(s.repo, s.key).find((d) => d.id === open.id);
+    expect(placed?.own?.commit).toBe(s.state("P1")?.commit);
+    expect(placed?.own?.ref).toBeUndefined();
   });
 
   /** `P1` set aside after its second review, as whoever decides says. */
@@ -4844,6 +4900,10 @@ describe("LoopExecutor", () => {
     expect(calls("implement", "P1")[1].prompt).toContain(
       `git show refs/orca/${s.key}/P1`,
     );
+    // What was left behind is on its ref still, and in no commit.
+    const [left] = loadDecisions(s.repo, s.key).filter((d) => d.own);
+    expect(left.own?.ref).toBe(`refs/orca/${s.key}/P1`);
+    expect(left.own?.commit).toBeUndefined();
 
     // Planned anew, it is not begun with work for another plan.
     const other: Setup = await setup(agent);
@@ -5360,7 +5420,7 @@ describe("LoopExecutor", () => {
       d.source.startsWith("final acceptance after "),
     );
   const told = (s: Setup) =>
-    s.notices().filter((line) => line.includes(" · final acceptance after "));
+    s.notices().filter((line) => /^D\d+: Final acceptance after /.test(line));
   const report = (s: Setup) =>
     fs.readFileSync(path.join(objectiveDir(s.repo, s.key), "report.md"), {
       encoding: "utf8",
@@ -5391,16 +5451,21 @@ describe("LoopExecutor", () => {
     });
     expect(
       journalEvents(s.repo, s.key).find((e) => e.type === "phase-added")?.data,
-    ).toEqual({ id: "P3", source: "verify", open: ["R2"] });
+    ).toEqual({
+      id: "P3",
+      source: "verify",
+      open: ["R2"],
+      decision: settled(s)[0].id,
+    });
     // Orca's own decision, told once.
     const [decision, ...more] = settled(s);
     expect(more).toEqual([]);
     expect(decision).toMatchObject({
       state: "decided",
       source: FINAL,
-      question: "Final acceptance after P2 failed: R2 unmet",
+      question: "Final acceptance after P2 failed: R2 unmet (Deliver b.txt)",
       decision: "Add a fix phase for R2",
-      why: "it is fix phase 1 of at most 2 in this build",
+      why: "fix phase 1 of at most 2",
       own: {
         by: "default",
         behavior: false,
@@ -5408,7 +5473,7 @@ describe("LoopExecutor", () => {
       },
     });
     expect(told(s)).toEqual([
-      `${decision.id} · final acceptance after P2: R2 unmet → Add a fix phase for R2 · it is fix phase 1 of at most 2 in this build`,
+      `${decision.id}: Final acceptance after P2 failed: R2 unmet (Deliver b.txt) → Add a fix phase for R2 · fix phase 1 of at most 2`,
     ]);
     // It is how one was settled, and direction for nobody.
     for (const request of [
@@ -5420,6 +5485,12 @@ describe("LoopExecutor", () => {
     expect(loadReport(s.repo, s.key).deliverable).toEqual({
       state: "verified",
     });
+    // What was added for it is in the fix phase's commit.
+    expect(decision.own?.commit).toBe(s.state("P3")?.commit);
+    expect(lastWords(s)[0]).toBe("Finished · Two files");
+    expect(report(s)).toMatch(
+      /^# Report: Two files\n\nThe last build: Finished\n\n## Decided for you\n/,
+    );
   });
 
   it("finishes as unverified once a fix phase did not resolve what it was for, and tries anew only when the user starts it", async () => {
@@ -5430,7 +5501,7 @@ describe("LoopExecutor", () => {
     expect(s.user.choose).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ done: ["P1", "P2", "P3"], level: "info" });
     expect(outcome.reason).toBe(
-      "Every phase is done, and the deliverable is unverified. Final acceptance failed: R2 unmet. No further fix phase: a fix phase of this build was for R2 already, and did not resolve it. All that is open is in the report; /obj start runs final acceptance again",
+      "Every phase is done, and the deliverable is unverified. Final acceptance failed: R2 unmet (Deliver b.txt). No further fix phase: a fix phase of this build was for R2 already, and did not resolve it. All that is open is in the report; /obj start runs final acceptance again",
     );
     const tip = s.state("P3")?.commit;
     expect(finals(s).map((e) => e.data)).toEqual([
@@ -5441,22 +5512,33 @@ describe("LoopExecutor", () => {
       "Finish the build: the deliverable is unverified",
     ]);
     expect(told(s)).toHaveLength(2);
+    expect(lastWords(s)[0]).toBe(
+      "Finished, 1 point of the spec unverified · Two files",
+    );
+    expect(lastWords(s).slice(2, 5)).toEqual([
+      "Not verified:",
+      "  R2 unmet (Deliver b.txt): R2",
+      "Decided for you: 2",
+    ]);
+    expect(lastWords(s).at(-1)).toBe(
+      "/obj start runs the final acceptance again",
+    );
     expect(loadReport(s.repo, s.key)).toMatchObject({
       deliverable: {
         state: "unverified",
         phase: "P3",
         commit: tip,
-        why: "final acceptance failed: R2 unmet",
+        why: "final acceptance failed: R2 unmet (Deliver b.txt)",
       },
-      final: { commit: tip, open: ["R2 unmet: R2"], minor: [] },
+      final: { commit: tip, open: ["R2 unmet (Deliver b.txt): R2"], minor: [] },
     });
     expect(report(s)).toContain(
-      `## Open at final acceptance on ${tip?.slice(0, 7)}\n\n- R2 unmet: R2\n`,
+      `## Open at final acceptance on ${tip?.slice(0, 7)}\n\n- R2 unmet (Deliver b.txt): R2\n`,
     );
     // Whoever would publish it reads what it is.
     const records = loadRecords(s.repo, s.key);
     expect(verdict(records.report, records.verification)).toBe(
-      `unverified — P3 (${tip?.slice(0, 7)}) final acceptance failed: R2 unmet`,
+      `unverified — P3 (${tip?.slice(0, 7)}) final acceptance failed: R2 unmet (Deliver b.txt)`,
     );
     expect(stateOf(records)).toBe("idle");
     expect(
@@ -5483,6 +5565,13 @@ describe("LoopExecutor", () => {
       final: { commit: s.state("P4")?.commit, open: [] },
     });
     expect(report(s)).not.toContain("Open at final acceptance");
+    // What the first one decided was told by it.
+    expect(lastWords(s)[0]).toBe("Finished · Two files");
+    expect(lastWords(s).slice(2, 5)).toEqual([
+      "Decided for you: 1",
+      expect.stringContaining("Add a fix phase for R2"),
+      "Decided for you in earlier builds: 2",
+    ]);
     await expect(s.executor.start(s.ctx, s.repo, s.key)).rejects.toThrow(
       "Every phase is done; nothing to run",
     );
@@ -5758,6 +5847,7 @@ describe("LoopExecutor", () => {
     ).toEqual({
       id: "P3",
       source: "verify",
+      decision: settled(s)[0].id,
       open: ["check A1", "check final"],
     });
     expect(git(s.worktree, "show", `${p3?.commit}:a.txt`)).toBe("restored");
@@ -6217,7 +6307,42 @@ describe("LoopExecutor", () => {
       state: "decided",
       question: "Should a.txt end with a newline?",
       decision: "It does not need one",
+      // Nobody asked the user.
+      own: { by: "agent", behavior: true, commit: s.state("P1")?.commit },
     });
+    expect(lastWords(s)[0]).toBe("Finished P1, as asked · Two files");
+    expect(lastWords(s)).toContain("Decided for you: 1");
+  });
+
+  it("records the commit a decision went into once, also when Orca crashed right after the commit", async () => {
+    const { agent } = scripted({
+      review: (key) => (key === "P1" ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
+    const failing = vi
+      .spyOn(objectiveStore, "saveReport")
+      .mockImplementationOnce(() => {
+        throw new Error("no disk");
+      });
+    const own = () =>
+      loadDecisions(s.repo, s.key).flatMap((d) => (d.own ? [d] : []));
+    expect((await run(s, { until: "P1" })).outcome.reason).toContain("no disk");
+    failing.mockRestore();
+    expect(own()).toHaveLength(1);
+    expect(own()[0].own?.commit).toBeUndefined();
+    expect(lastWords(s)[0]).toBe("Stopped by an error in P1 · Two files");
+    await run(s, { until: "P1" });
+    expect(s.state("P1")?.commit).toBeDefined();
+    expect(own().map((d) => d.own?.commit)).toEqual([s.state("P1")?.commit]);
+    // Made, and then where it went.
+    expect(
+      journalEvents(s.repo, s.key).filter(
+        (e) =>
+          e.type === "decision" &&
+          (e.data as { id: string }).id === own()[0].id,
+      ),
+    ).toHaveLength(2);
   });
 
   /** An implementer's or repair's answer with a status. */
@@ -6315,10 +6440,14 @@ describe("LoopExecutor", () => {
         own,
       },
     ]);
-    expect(s.notices().filter((line) => line.includes(" · P1: "))).toEqual(
+    expect(
+      s
+        .notices()
+        .filter((line) => /^D\d+ · P1( · changes behavior)?: /.test(line)),
+    ).toEqual(
       decided.map(
         (d) =>
-          `${d.id} · P1: ${d.question} → ${d.decision} · ${s.judge.why} · changes behavior`,
+          `${d.id} · P1 · changes behavior: ${d.question} → ${d.decision} · ${s.judge.why}`,
       ),
     );
     expect(loadReport(s.repo, s.key).phases[0].decisions).toEqual(
@@ -6463,7 +6592,10 @@ describe("LoopExecutor", () => {
       loadDecisions(s.repo, s.key)
         .filter((d) => d.source === "P1 (implementer question)")
         .map((d) => d.decision);
-    const told = () => s.notices().filter((line) => line.includes(" · P1: "));
+    const told = () =>
+      s
+        .notices()
+        .filter((line) => /^D\d+ · P1( · changes behavior)?: /.test(line));
     // The first is on record when Orca goes, and nothing came of it yet.
     s.judge.choose = async () => "Lower";
     const failing = vi
@@ -6523,7 +6655,9 @@ describe("LoopExecutor", () => {
       source: "P1 (infeasible)",
       question:
         "P1 cannot be built as planned: a.txt is generated by the build and cannot be written. How should it go on?",
+      own: { by: "agent", about: "aside" },
     });
+    expect(lastWords(s)[0]).toBe("Stopped: P1 set aside · Two files");
     expect(s.state("P1")).toMatchObject({
       state: "blocked",
       blockedOn: open?.id,
@@ -6962,6 +7096,65 @@ describe("LoopExecutor", () => {
     expect(s.state("P2")?.commit).toBe(git(s.worktree, "rev-parse", "HEAD"));
   });
 
+  it("puts no decision into the commit before a phase that changed nothing", async () => {
+    const { agent } = scripted({
+      hook: (request, context) => {
+        if (request.stage !== "implement") return undefined;
+        const cwd = String(request.options.cwd);
+        if (itemOf(context) === "P1") {
+          fs.writeFileSync(path.join(cwd, "b.txt"), "P2\n");
+          return undefined;
+        }
+        return stageAnswer({
+          readings: [{ question: "A newline?", reading: "One is there" }],
+        });
+      },
+    });
+    const s = await setup(agent);
+    expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
+    expect(s.state("P2")?.commit).toBe(s.state("P1")?.commit);
+    const [reading] = loadDecisions(s.repo, s.key).filter((d) => d.own);
+    expect(reading.question).toBe("A newline?");
+    expect(reading.own?.commit).toBeUndefined();
+  });
+
+  it("says its last word before another build may begin", async () => {
+    const { agent } = scripted();
+    const s = await setup(agent);
+    const append = s.pi.appendEntry.getMockImplementation();
+    const held: boolean[] = [];
+    s.pi.appendEntry.mockImplementation((...args) => {
+      if ((args[1] as { text: string }).text.includes(" · Two files\n"))
+        held.push(fs.existsSync(executorLock(s.repo, s.key)));
+      return append?.(...args);
+    });
+    await run(s, { until: "P1" });
+    expect(held).toEqual([true]);
+  });
+
+  it("tells what it decided in the next build's message when its own never reached the chat", async () => {
+    const { agent } = scripted({
+      review: (key) => (key === "P1" ? [high()] : []),
+    });
+    const s = await setup(agent);
+    s.judge.choose = answer((_title, ids) => ids.find((id) => id === "commit"));
+    // Its session ends as it does.
+    const ending = new LoopExecutor(s.pi, {
+      ask: s.ask,
+      agent: scriptRunner(agent),
+      preflight: async () => {},
+      decisions: s.decisions,
+      live: () => false,
+    });
+    const loop = await ending.start(s.ctx, s.repo, s.key, { until: "P1" });
+    expect((await loop.done).done).toEqual(["P1"]);
+    expect(lastWords(s)).toEqual([""]);
+    await run(s);
+    expect(lastWords(s)[0]).toBe("Finished, 1 finding left open · Two files");
+    expect(lastWords(s)).toContain("Decided for you: 1");
+    expect(lastWords(s).join("\n")).not.toContain("earlier builds");
+  });
+
   it("does not resume a phase on another commit, keeps its work, and says how to go on", async () => {
     let loop: ActiveLoop | undefined;
     const { agent, calls } = scripted({
@@ -7014,6 +7207,7 @@ describe("LoopExecutor", () => {
       done: [],
       level: "warning",
       reason: refused,
+      ended: { says: "Stopped in P1", level: "warning" },
     });
     back();
     expect((await run(s)).outcome.done).toEqual(["P1", "P2"]);
@@ -7055,6 +7249,7 @@ describe("LoopExecutor", () => {
       done: ["P1"],
       level: "warning",
       reason: refused("P2"),
+      ended: { says: "Stopped before P2", level: "warning" },
     });
     fs.rmSync(stray);
     const second = await run(s);
@@ -8158,9 +8353,14 @@ describe("the rows an attempt freezes", () => {
       finalOnly: true,
       resume: true,
     });
-    expect((await loop.done).reason).toMatch(
-      /^Stopped during final acceptance/,
-    );
+    // The pass of the tip before says nothing of this one.
+    const outcome = await loop.done;
+    expect(outcome.reason).toMatch(/^Stopped during final acceptance/);
+    expect(outcome.ended).toEqual({
+      says: "Stopped in the final acceptance",
+      level: "warning",
+    });
+    expect(lastWords(s)).toContain(outcome.reason);
     const directory = path.join(
       loopDir(s.repo, s.key),
       "final",

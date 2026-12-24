@@ -44,6 +44,7 @@ function themeWithSpies(ansi = false) {
   };
 }
 const overview: PanelView = { now: NOW };
+const lines = Array.from({ length: 9 }, (_, n) => `D${n + 10} · P1: Carry on`);
 /** The screen is a fixed 40 rows unless a test is about its height. */
 const HEIGHT = 40;
 const draw = (
@@ -187,7 +188,20 @@ describe("objective screens", () => {
     expect(text).toContain("P4");
     expect(text).toContain("D7  Which format?");
   });
-  it("stacks Objective, Phases, Open decisions, and the executor's Agents", () => {
+  it("says how the last build ended and what was decided for the user", () => {
+    const over = {
+      ended: { says: "Finished, 2 checks unverified", level: "warning" },
+      decided: { count: "9, and 1 more round of fixes", lines },
+    } as const;
+    const text = draw({}, objectivePanel(over));
+    expect(text).toContain("last build Finished, 2 checks unverified");
+    expect(text).toContain("┌ Decided for you · 9, and 1 more round of fixes");
+    expect(text).toContain("D10 · P1: Carry on");
+    // What does not fit is counted.
+    expect(text).not.toContain("D18 · P1: Carry on");
+    expect(text).toMatch(/… \d more/);
+  });
+  it("stacks Objective, Open decisions, Phases, and the executor's Agents", () => {
     const text = draw({}, objectivePanel());
     const order = [
       "┌ Objective",
@@ -197,9 +211,9 @@ describe("objective screens", () => {
       "tokens ",
       "deliverable verified",
       "executor loop running",
-      "┌ Phases",
       "┌ Open decisions",
       "D7  Which format?",
+      "┌ Phases",
       "┌ Agents · loop",
       "implement  running  3m12s",
     ].map((part) => text.indexOf(part));
@@ -491,6 +505,21 @@ describe("the status of the selected objective", () => {
       "tokens ",
       "deliverable verified",
     ]);
+    // One that ended comes with how, and what it decided before the phases.
+    inOrder(
+      drawn({
+        read: objectiveStatus({
+          ended: { says: "Finished", level: "success" },
+          decided: { count: "9", lines },
+        }),
+      }).text,
+      [
+        "last build Finished",
+        "Decided for you · 9",
+        "D10 · P1: Carry on",
+        "Phases · 1/4",
+      ],
+    );
     // One with nothing but its branch has no other heading.
     const bare = drawn({
       read: objectiveStatus({

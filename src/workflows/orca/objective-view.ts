@@ -19,6 +19,7 @@ import {
 import { conversationStamp, lastWords } from "./last-words.ts";
 import { buildOf, latestAttempt, latestFinal } from "./loop.ts";
 import {
+  type Ended,
   type Executor,
   type InstalledPlan,
   type Objective,
@@ -57,6 +58,7 @@ import {
   spikeLock,
   unreadableObjective,
 } from "./objective-store.ts";
+import { decidedCount, decidedForYou, decidedLine } from "./outcome.ts";
 import { loadedObjective } from "./selection.ts";
 import {
   attemptJournals,
@@ -145,6 +147,10 @@ export interface ObjectiveView {
   behind?: number;
   /** The other objectives whose phases plan files of its own to come. */
   overlaps: Overlap[];
+  /** How the last build ended, unless one runs. */
+  ended?: Ended;
+  /** What was decided for the user that still stands: how many, and a line each. */
+  decided?: { count: string; lines: string[] };
   /** `verified` (with what a restored one was), or `unverified — P3 (<sha>) <why>`. */
   deliverable: string;
   planned: boolean;
@@ -591,7 +597,9 @@ function buildView(
   state: ObjectiveState,
   behind?: number,
 ): ObjectiveView {
-  const { objective, plan, report, decisions } = records;
+  const { objective, plan, report, decisions, lastBuild } = records;
+  const decided = decidedForYou(decisions, lastBuild.earlier);
+  const count = decidedCount(decided);
   const at = objectiveDir(repo, key);
   const executor = currentExecutor(repo, key, plan);
   const session = objectiveHost().get(repo, key);
@@ -636,6 +644,15 @@ function buildView(
           // Not `records`: a phase may have finished while git was asked.
           overlapsOf(repo, key, loadPlan(repo, key)),
         ),
+    ...(lastBuild.ended ? { ended: lastBuild.ended } : {}),
+    ...(count === undefined
+      ? {}
+      : {
+          decided: {
+            count,
+            lines: decided.listed.map((d) => decidedLine(d)),
+          },
+        }),
     deliverable: verdict(report, records.verification, executor?.running),
     planned: plan !== undefined,
     phases,

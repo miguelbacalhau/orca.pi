@@ -149,11 +149,26 @@ export const decisionSchema = Type.Object(
           by: Type.Union([
             Type.Literal("conversation"),
             Type.Literal("default"),
+            /** The one that builds the phase, by how it read the spec or judged the phase. */
+            Type.Literal("agent"),
           ]),
           /** It changes something that a user of the product would notice. */
           behavior: Type.Boolean(),
           /** The ways not taken. */
           instead: strings,
+          /** What it passes over or only repeats, where that says how much it matters. */
+          about: Type.Optional(
+            Type.Union([
+              Type.Literal("check"),
+              Type.Literal("aside"),
+              Type.Literal("finding"),
+              Type.Literal("round"),
+            ]),
+          ),
+          /** The phase's commit, which it went into: known once that is made. */
+          commit: Type.Optional(sha),
+          /** Where the phase's work is instead, for as long as it is set aside. */
+          ref: Type.Optional(text),
         },
         { additionalProperties: false },
       ),
@@ -633,6 +648,9 @@ export const finalFindingsSchema = Type.Object(
   {
     commit: sha,
     open: strings,
+    /** What that is about, by id: the red checks, and the entries of the spec. */
+    checks: Type.Optional(strings),
+    entries: Type.Optional(strings),
     minor: Type.Array(
       Type.Object(
         { id: identifier, difference: text, why: text },
@@ -835,6 +853,21 @@ const executorStarted = Type.Object(
   },
   { additionalProperties: false },
 );
+/** How a build ended, in the words that every surface says it with (`endOf`). */
+export const endedSchema = Type.Object(
+  {
+    says: text,
+    level: Type.Union([
+      Type.Literal("success"),
+      Type.Literal("warning"),
+      Type.Literal("error"),
+    ]),
+    /** How much it decided for the user, if anything (`decidedCount`). */
+    decided: Type.Optional(text),
+  },
+  { additionalProperties: false },
+);
+export type Ended = Static<typeof endedSchema>;
 /** Each journal event type and its payload. An unknown type is corrupt. */
 export const journalPayloads = {
   created: Type.Object(
@@ -916,6 +949,8 @@ export const journalPayloads = {
       source: Type.Union([Type.Literal("loop"), Type.Literal("verify")]),
       /** What a fix phase is for: the checks and the entries of the spec, by id. */
       open: Type.Optional(strings),
+      /** The decision that added it. */
+      decision: Type.Optional(decisionId),
     },
     { additionalProperties: false },
   ),
@@ -947,6 +982,9 @@ export const journalPayloads = {
           Type.Literal("unverified"),
         ]),
       ),
+      ended: Type.Optional(endedSchema),
+      /** The chat has its last message, with what it decided for the user. */
+      told: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),

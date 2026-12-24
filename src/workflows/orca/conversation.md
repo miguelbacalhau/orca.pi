@@ -350,6 +350,13 @@ unverified, and records which as a decision with the reason. When the user sees 
 (a gap that is fine as it is, say), have that decision say so with `obj_decide`: the next
 final acceptance judges by it.
 
+**What a build decided** without the user is under `Decided for you` in the digest, with those that
+matter most first, and whole in the report, which opens with it: why, what was not taken, and the
+commit it went into. Never tell one as the user's own decision. When they want one otherwise, by its
+id or in their words, record what they say with `obj_decide` under that `id`: it is theirs from then
+on, and leaves the list. `Last build` says how the last one ended; say it in those words, and what is
+not verified or was set aside before anything else.
+
 A plan that waits is not asked about while a build runs (`asked` leaves it out), but again once
 it is over.
 

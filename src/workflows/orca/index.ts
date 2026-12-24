@@ -248,14 +248,14 @@ export default function orcaExtension(
       loadContext(
         ctx,
         repo,
-        `The build stopped: ${outcome.reason}`,
+        `The build ended: ${outcome.ended.says}. ${outcome.reason}`,
         false,
-        `Build stopped · ${outcome.done.length} phase${outcome.done.length === 1 ? "" : "s"} done`,
+        `Build · ${outcome.ended.says}`,
       ).catch((error) =>
         // The loop's end is recorded; only telling the conversation failed.
         tell(
           ctx,
-          `The build stopped (${outcome.reason}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
+          `The build ended (${outcome.ended.says}) but the conversation could not be told: ${errorMessage(error)}. /obj status shows where it stands`,
           "warning",
         ),
       );

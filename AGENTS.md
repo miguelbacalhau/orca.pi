@@ -406,10 +406,21 @@ the loaded objective and are named `obj_*`. Where things live:
   `answer`, by default the narrower reading. `decision-asked` and `decision-made` are events of the
   attempt, the latter before any effect, and a resume takes the one and asks the other anew, under a
   new id for the conversation: what an ended build asked decides nothing for the next. What was decided is a decision marked `own`, told in
-  the chat once, by its id in the notice (`objNoticed`). What checks and agents wrote goes to the
+  the chat once, by its id in the notice (`objNoticed`). What the building agent decides alone (a
+  narrower reading, a phase that cannot be built) is marked `own` too. What checks and agents wrote goes to the
   conversation as JSON, called data.
 - A branch may be rebased or merged into between phases. So decide nothing by the id of a finished
   phase's commit, and take the base a failure is proven against from `currentBase`, once per attempt.
+- `outcome.ts` (pure) is the one place that says how a build ended (`endOf`) and that orders, counts and
+  words what it decided (`decidedForYou`, `decidedLine`). The last message, the report, the digest, the
+  `o` view and the hub's news take both from it. The end is worked out from the records, not from the
+  reason's prose, once, as the build ends, and is in `executor-stopped` (`ended`). `own.about` says what
+  a decision passes over, for the order; none of Orca's own is left out without being counted. `own.commit`,
+  or `own.ref` while the phase is set aside, is written by `recordWhere` before the phase's state, so a
+  resume after a crash completes it; `ledHere` says which decisions led to that work. It is for the user
+  to read: decide nothing by it. `Finished` takes a final acceptance that is settled for the tip the build
+  ends at, which only the build knows. The last message comes before `executor-stopped`, which has `told`
+  when the chat took it: what no build told, the next one tells as its own.
 - A failed final acceptance asks nobody. `finalChoice` (`loop.ts`) is the one place that says what comes
   of it: a fix phase, or an unverified end with all that is open in the report (`final`). It counts from
   the objective's journal, since the build's `executor-started` (`fixesSoFar`), and knows what a fix phase

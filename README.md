@@ -443,7 +443,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
   scratch worktree is removed, and the conversation is told its question is still open. Only
   you can stop a spike; the conversation cannot.
 - `/obj status [<slug>]` prints the digest of the objective you are in, or of the one you name: its state, each phase's live row, open
-  decisions and the executor, without a model turn.
+  decisions and the executor, how the last build ended and what it decided for you, without a model
+  turn.
 - `/obj archive [<slug>]` lands or sets aside the objective you are in, or the
   one you name, and ends its session, but never a build: stop that first. It first asks a
   Yes/No naming what goes and what is kept.
@@ -720,7 +721,17 @@ phase's own acceptance is red; commit with the findings left open; and set the p
 check of the project went red with it. A question's default answer is the narrower reading that still
 meets every requirement. The chat says each decision in one line as it is made, with
 why, and `decisions.md` keeps it with what was not chosen. It is no last word: say what you want
-otherwise, and it is changed. Write while a decision waits and the model takes it into account.
+otherwise, and the decision says that and is yours. Write while a decision waits and the model takes it into account.
+
+**How a build ends.** Its last message is all you have to read. It starts with what the build came
+to: `Finished`, `Finished, 2 checks unverified`, `Stopped: P3 set aside`. Then come what is not
+verified, what was decided for you, a line each, and how to change one. What changes behavior comes
+first, then red checks that were passed over and phases set aside, then disputed findings, then the
+rest. One more round of fixes is only counted, and so is what does not fit. The report opens with the
+same list under **Decided for you**, with why, what was not chosen and the commit each decision went
+into, or the ref that has the work of a phase set aside. Decisions of earlier builds are below, and
+one you changed is no longer in it. `/obj status`, the `o` view and the line in the hub say the end in
+the same words.
 
 **A build asks you nothing.** Stopping it, or quitting Pi, ends a decision that waits, and the build
 asks for it anew when you resume. A plan that waits is not asked about while a build runs, but again
@@ -878,7 +889,7 @@ While you are scrolled up it stays in its place, and shows what is new once you 
 again. The details of a phase scroll with the same keys.
 
 A line in the chat, wherever you are, says once when an objective you are not in asks you something,
-when its build finishes, blocks or fails, and when its session ends by itself, with how to go in. Nothing is said of
+how its build ended, and when its session ends by itself, with how to go in. Nothing is said of
 what you stopped, of a build another Pi ran, or of an objective whose row or details are on screen.
 
 ### Stopping and recovery

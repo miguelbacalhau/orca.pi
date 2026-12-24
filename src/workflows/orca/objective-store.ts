@@ -71,6 +71,7 @@ import {
   validateJournalEvent,
   verificationOf,
 } from "./objective.ts";
+import { type LastBuild, lastBuildOf } from "./outcome.ts";
 import { describeRefusals, validatePlan } from "./plan-validation.ts";
 import {
   atomicText,
@@ -358,12 +359,15 @@ export interface ObjectiveRecords {
   verification: Verification;
   /** The objective's spikes, oldest first. */
   spikes: Spike[];
+  /** How the last build ended, and what was decided before it. */
+  lastBuild: LastBuild;
 }
 export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
   const plan = loadPlan(repo, key);
   const proposal = pendingProposal(repo, key, plan);
   const objective = loadObjective(repo, key);
   const decisions = loadDecisions(repo, key);
+  const history = journalEvents(repo, key);
   return {
     objective,
     decisions,
@@ -373,10 +377,11 @@ export function loadRecords(repo: Repository, key: string): ObjectiveRecords {
     baseline: loadBaseline(repo, key),
     verification: verificationOf(
       plan,
-      journalEvents(repo, key),
+      history,
       intentDigest(objective, decisions),
     ),
     spikes: loadSpikes(repo, key),
+    lastBuild: lastBuildOf(history),
   };
 }
 /** The derived state. `merged` (branch in the trunk) is git's to say. */
@@ -662,6 +667,25 @@ export function saveDecision(
 }
 
 /**
+ * Records `where` the `decisions` of Orca's own went: into a phase's commit, or
+ * to the ref its work is on while it is set aside.
+ */
+export function recordWhere(
+  repo: Repository,
+  key: string,
+  decisions: readonly string[],
+  where: { commit: string } | { ref: string },
+): void {
+  withRecords(repo, key, () => {
+    for (const decision of loadDecisions(repo, key)) {
+      if (!decision.own || !decisions.includes(decision.id)) continue;
+      const { commit: _, ref: _ref, ...own } = decision.own;
+      saveDecision(repo, key, { ...decision, own: { ...own, ...where } });
+    }
+  });
+}
+
+/**
  * Saves a validated planning pass as the next proposal, recording the plan
  * it was validated against. Validation is the caller's (`validatePlan`).
  */
@@ -842,7 +866,7 @@ export function updatePhase(
 /**
  * Adds an ad-hoc phase to the installed plan (`addPhase`), journaled: the
  * session's, or (`verify`) the fix phase of a failed final acceptance, with
- * the ids of what is `open` that it is for.
+ * the ids of what is `open` that it is for and the `decision` that added it.
  */
 export function addAdHocPhase(
   repo: Repository,
@@ -850,6 +874,7 @@ export function addAdHocPhase(
   fields: AdHocPhase,
   source: "loop" | "verify" = "loop",
   open?: readonly string[],
+  decision?: string,
 ): Phase {
   return withRecords(repo, key, () => {
     readableRecords(repo, key);
@@ -864,6 +889,7 @@ export function addAdHocPhase(
       id: phase.id,
       source,
       ...(open ? { open: [...open] } : {}),
+      ...(decision ? { decision } : {}),
     });
     renderDocuments(repo, key);
     return phase;

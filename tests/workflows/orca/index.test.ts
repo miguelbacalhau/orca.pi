@@ -2415,6 +2415,7 @@ describe("Orca objectives", () => {
         deps.onEnd?.(h.ctx, h.repo, h.key, {
           reason: "Done",
           done: [],
+          ended: { says: "Finished", level: "success" },
         } as never),
     };
   };
@@ -3006,7 +3007,7 @@ describe("Orca objectives", () => {
       await vi.waitFor(
         () =>
           expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
-            "Build stopped · 1 phase done",
+            "Build · Finished P1, as asked",
           ),
         { timeout: 20000 },
       );
@@ -3015,7 +3016,7 @@ describe("Orca objectives", () => {
       const [ended, delivery] = h.sendMessage.mock.calls.at(-1) ?? [];
       expect(delivery.triggerTurn).toBe(false);
       expect(ended.details.request).toBe(
-        "The build stopped: Stopped after P1 (--until)",
+        "The build ended: Finished P1, as asked. Stopped after P1 (--until)",
       );
       expect(contextJson(ended).objective.state).toBe("ready");
 
@@ -3047,13 +3048,13 @@ describe("Orca objectives", () => {
       await vi.waitFor(
         () =>
           expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
-            "The build stopped: Stopped after P3 (--until)",
+            "The build ended: Finished P3, as asked. Stopped after P3 (--until)",
           ),
         { timeout: 20000 },
       );
       await vi.waitFor(() =>
         expect(h.ctx.ui.notify).toHaveBeenCalledWith(
-          "The build stopped (Stopped after P3 (--until)) but the conversation could not be told: session gone. /obj status shows where it stands",
+          "The build ended (Finished P3, as asked) but the conversation could not be told: session gone. /obj status shows where it stands",
           "warning",
         ),
       );
@@ -3082,7 +3083,7 @@ describe("Orca objectives", () => {
       await vi.waitFor(
         () =>
           expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
-            "The build stopped: Every phase is done and final acceptance passed",
+            "The build ended: Finished. Every phase is done and final acceptance passed",
           ),
         { timeout: 20000 },
       );

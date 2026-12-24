@@ -281,8 +281,11 @@ export const savedReviewSchema = Type.Object({
   reused: Type.Optional(Type.Boolean()),
 });
 type SavedReview = Static<typeof savedReviewSchema>;
-const summary = (f: Finding) =>
-  `${f.id} (${f.severity}, ${fixLocation(f)}) at ${f.location} — ${f.rationale}`;
+/** Read by the user too: where the fix belongs is said only when it is elsewhere. */
+const summary = (f: Finding) => {
+  const where = fixLocation(f);
+  return `${f.id} (${f.severity}${where === "local-code" ? "" : `, ${where}`}) at ${f.location} — ${f.rationale}`;
+};
 
 /**
  * Where a review round would end the item. The run ends it (`reviewAndCommit`

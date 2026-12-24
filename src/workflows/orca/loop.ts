@@ -65,6 +65,7 @@ import {
   type Decision,
   type DesignPoint,
   degrade,
+  type Ended,
   type Executor,
   type FinalFindings,
   type InstalledPlan,
@@ -77,7 +78,6 @@ import {
   staleDesign,
   staleDesignLine,
   transitionPhase,
-  verdict,
 } from "./objective.ts";
 import { assertHeld, executorRefusal, passRefusal } from "./objective-owner.ts";
 import type { ChatAnswer, ChatQuestion } from "./objective-questions.ts";
@@ -105,6 +105,8 @@ import {
   planSeen,
   readableRecords,
   recordFinalFailure,
+  recordWhere,
+  renderDocuments,
   restoreDeliverable,
   saveDecision,
   saveReport,
@@ -121,6 +123,14 @@ import {
   type Pause,
   pause,
 } from "./outage.ts";
+import {
+  type BuildEnd,
+  clip,
+  decidedLine,
+  endMessage,
+  endOf,
+  phaseOf,
+} from "./outcome.ts";
 import {
   type ReviewPolicy,
   type Ruling,
@@ -150,6 +160,7 @@ import {
   type Aside,
   asideOf,
   ignoredBefore,
+  returnedTo,
   setAside,
   takeUp,
   workSoFar,
@@ -782,9 +793,6 @@ async function assertStands(
   holds();
 }
 
-const clip = (value: string, limit = 400) =>
-  value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
-
 /** Who asks. */
 const asker = (stage: StageQuestion["stage"]) =>
   stage === "implement" ? "implementer" : "repair";
@@ -823,6 +831,35 @@ function raise(
     ) ?? saveDecision(repo, key, fields)
   );
 }
+/** The findings `ids` of a stop, as whoever reads it long after has to have them. */
+const findingsOf = (stop: StopPoint, ids: readonly string[]): string =>
+  ids
+    .map((id) => {
+      const found = stop.findings.find((f) => f.id === id);
+      return found
+        ? `${id} (${found.location}: ${clip(found.rationale, 120)})`
+        : id;
+    })
+    .join(", ");
+/** What a stop is about, for the user: its `reason` is for whoever decides. */
+function askedAt(stop: StopPoint, failing: readonly string[]): string {
+  const found = findingsOf(
+    stop,
+    stop.findings.map((f) => f.id),
+  );
+  const { round } = stop;
+  const red = failing.length
+    ? `${failing.length === 1 ? "The check" : "The checks"} ${failing.join(", ")} ${failing.length === 1 ? "is" : "are"} red${round ? ` after ${round} repair${round === 1 ? "" : "s"}` : ""}`
+    : undefined;
+  if (stop.kind === "check" && red) return red;
+  if (stop.kind === "stall" && (found || red))
+    return [found && `The review still found: ${found}`, red]
+      .filter(Boolean)
+      .join(". ");
+  if (stop.kind === "decline" && stop.declined)
+    return `The agent that builds it disputes ${found}: ${stop.declined.reason}`;
+  return stop.reason.replace(/\.$/, "");
+}
 /**
  * Records what was `made` at a stop as a decision of Orca's own: a decided one
  * with its source (`P3 round 2 (stall)`), or, for a phase set aside, the open
@@ -839,6 +876,14 @@ export function recordRuling(
 ): Decision {
   const { id: answer, option, by, behavior, reason } = made;
   const options = rulingOptions(stop, offer);
+  const asked = clip(askedAt(stop, offer.failing), 320);
+  const about = {
+    aside: "aside",
+    repair: "round",
+    baseline: "check",
+    carry: "check",
+    commit: offer.failing.length ? "check" : "finding",
+  } as const;
   const fields = {
     source: rulingSource(phase, stop),
     options: options.map((o) => o.label),
@@ -848,31 +893,31 @@ export function recordRuling(
       by,
       behavior,
       instead: options.filter((o) => o.id !== option).map((o) => o.label),
+      about: about[option as keyof typeof about] ?? ("finding" as const),
     },
   };
+  const named = (ids: readonly string[]) => findingsOf(stop, ids);
   if (choice.kind === "aside")
     return raise(repo, key, {
       ...fields,
       // The user is as free as with any open decision.
       options: [],
-      question: clip(
-        `${phase} is blocked: ${stop.reason} How should it go on?`,
-      ),
+      question: `${phase} is blocked: ${asked}. How should it go on?`,
       state: "open",
     });
   const decision =
     choice.kind === "continue"
       ? options[0].label
       : choice.kind === "commit"
-        ? "Commit anyway; the deliverable is unverified"
+        ? `Commit anyway${stop.findings.length ? ` with ${named(stop.findings.map((f) => f.id))} open` : ""}; the deliverable is unverified`
         : choice.kind === "accept"
           ? choice.accepted.map(acceptance).join("; ")
           : choice.kind === "fix"
-            ? `Fix ${choice.fixes.map((d) => d.finding).join(", ")}`
-            : `Decline ${choice.declines.map((d) => d.finding).join(", ")}${choice.open ? ", which stays listed as open" : ""}`;
+            ? `Fix ${named(choice.fixes.map((d) => d.finding))}`
+            : `Decline ${named(choice.declines.map((d) => d.finding))}${choice.open ? ", which stays listed as open" : ""}`;
   return raise(repo, key, {
     ...fields,
-    question: clip(`${phase} round ${stop.round}: ${stop.reason}`),
+    question: asked,
     state: "decided",
     decision,
   });
@@ -948,6 +993,7 @@ export function recordReadings(
       options: [],
       decision: clip(reading.reading),
       ...(reading.why ? { why: clip(reading.why) } : {}),
+      own: { by: "agent", behavior: true, instead: [] },
     });
   }
 }
@@ -1485,12 +1531,7 @@ function phaseWorkflow(run: PhaseRun) {
       /** Says in the chat what was `made`: a step that was cut off may have, or only saved it. */
       const tell = (made: Made, decision: Decision) => {
         if (!objNoticed(wf.host.ctx, made.id))
-          objNotice(
-            wf.host.pi,
-            objectiveLines.decided(id, decision),
-            "info",
-            made.id,
-          );
+          objNotice(wf.host.pi, decidedLine(decision), "info", made.id);
       };
       const rule = async (
         stop: StopPoint,
@@ -1677,6 +1718,13 @@ function phaseWorkflow(run: PhaseRun) {
                   state: "open",
                   source: infeasibleSource(id),
                   options: [],
+                  why: "The agent that builds it says that it cannot be built as planned",
+                  own: {
+                    by: "agent",
+                    behavior: false,
+                    instead: [],
+                    about: "aside",
+                  },
                 }).id,
               };
             // One by one: each is on record before the next is asked.
@@ -1710,10 +1758,7 @@ function phaseWorkflow(run: PhaseRun) {
                 why: clip(made.reason),
                 own: { by: made.by, behavior: made.behavior, instead: [] },
               });
-              tell(made, {
-                ...decision,
-                decision: `${clip(question, 160)} → ${clip(answer)}`,
-              });
+              tell(made, decision);
               answers.push({ question, answer, decision: decision.id });
             }
             return { answers };
@@ -2008,6 +2053,8 @@ export interface Gap {
   id: string;
   /** In a few words: `R2 unmet`. */
   text: string;
+  /** What the entry asks for, cut short. */
+  asks?: string;
   /** What the verifier saw. */
   why?: string;
 }
@@ -2034,7 +2081,7 @@ export function verifyFailure(
   results: readonly CheckResult[],
   assessment: Assessment,
   accepted: ReadonlyMap<string, string>,
-  requirements: readonly { id: string }[],
+  requirements: readonly { id: string; text?: string }[],
   design: readonly { id: string; title: string }[],
   uncompared?: string,
 ): VerifyFailure {
@@ -2072,7 +2119,13 @@ export function verifyFailure(
     regressions,
     ...(uncompared && regressions.length ? { uncompared } : {}),
     gaps: [
-      ...requirements.flatMap((r) => unmet(r.id, `${r.id} unmet`)),
+      ...requirements.flatMap((r) =>
+        unmet(r.id, `${r.id} unmet`).map((gap) =>
+          r.text
+            ? { ...gap, asks: clip(r.text.replace(/\s+/g, " "), 80) }
+            : gap,
+        ),
+      ),
       ...design.flatMap((g) => unmet(g.id, `spec: ${g.id} ${g.title}`)),
       ...[...others].flatMap((id) => unmet(id, `${id} unmet`)),
       ...assessment.blockers.map((b) => ({
@@ -2112,13 +2165,16 @@ export function minorDifferences(
 }
 const conflictLine = ({ ids, why }: VerifyFailure["conflicts"][number]) =>
   `conflict: ${ids.join(", ")} — ${why}`;
+/** A gap with what the entry asks for, since the user knows none by its id. */
+const gapLine = ({ text, asks }: Gap): string =>
+  asks ? `${text} (${asks})` : text;
 /** A failure in a line: `check A1; R2 unmet`. Empty when it passed. */
 export function failureLine(failure: VerifyFailure): string {
   const { regressions, uncompared, gaps, conflicts } = failure;
   return [
     ...regressions.map((id) => `check ${id}`),
     ...(uncompared ? [uncompared] : []),
-    ...gaps.map((g) => g.text),
+    ...gaps.map(gapLine),
     ...conflicts.map(conflictLine),
   ].join("; ");
 }
@@ -2126,7 +2182,7 @@ export function failureLine(failure: VerifyFailure): string {
 const openItems = (failure: VerifyFailure): string[] => [
   ...failure.regressions.map((id) => `Check ${id} is red`),
   ...(failure.uncompared ? [failure.uncompared] : []),
-  ...failure.gaps.map((g) => (g.why ? `${g.text}: ${g.why}` : g.text)),
+  ...failure.gaps.map((g) => (g.why ? `${gapLine(g)}: ${g.why}` : gapLine(g))),
   ...failure.conflicts.map(
     (c) => `${conflictLine(c)} (only a changed spec resolves it)`,
   ),
@@ -2236,7 +2292,7 @@ export function finalChoice(
   return {
     option: "fix",
     open,
-    reason: `it is fix phase ${added + 1} of at most ${FIX_PHASES} in this build`,
+    reason: `fix phase ${added + 1} of at most ${FIX_PHASES}`,
   };
 }
 
@@ -2379,7 +2435,14 @@ export function recordFinalChoice(
     answer: id,
     decision: option === "fix" ? `${fix} for ${open.join(", ")}` : finish,
     why: clip(reason),
-    own: { by, behavior, instead: [option === "fix" ? finish : fix] },
+    own: {
+      by,
+      behavior,
+      instead: [option === "fix" ? finish : fix],
+      ...(option !== "fix" && failure.regressions.length
+        ? { about: "check" as const }
+        : {}),
+    },
   });
 }
 /** What was made of a failed final acceptance, as its attempt journals it. */
@@ -2694,6 +2757,62 @@ function committedAnyway(
   return anyway.findLast((r) => !refused.has(`round-${r.round}`));
 }
 
+/**
+ * The decisions of Orca's own that led to the work the attempt at `directory`
+ * ends with: its own, but for a commit that was refused, and those that came
+ * with the work of an earlier attempt, where that was put back. What an attempt
+ * that began clean left behind stays where it is.
+ */
+function ledHere(
+  repo: Repository,
+  key: string,
+  phase: string,
+  directory: string,
+): string[] {
+  const journaled = events(directory);
+  const sites = new Set(
+    journaled.flatMap(({ type, data }) =>
+      type === "commit-refused" ? [(data as { site: string }).site] : [],
+    ),
+  );
+  const refused = new Set(
+    journaled.flatMap(({ type, data }) => {
+      const { ruling, round, stop } = data as Record<string, unknown>;
+      return type === "ruling" &&
+        ruling === "commit" &&
+        sites.has(`round-${round}`)
+        ? [`${phase}/ruling/${stop}`]
+        : [];
+    }),
+  );
+  const none = new Set(
+    journaled.flatMap(({ type, data }) => {
+      const { id, step } = data as { id: string; step: string };
+      return type === "decision-asked" && refused.has(step) ? [id] : [];
+    }),
+  );
+  const made = new Set(
+    journaled.flatMap(({ type, data }) =>
+      type === "decision-made" ? [(data as { id: string }).id] : [],
+    ),
+  );
+  const back = returnedTo(directory);
+  const added = journalEvents(repo, key)
+    .filter((e) => e.type === "phase-added")
+    .map((e) => e.data as { id: string; decision?: string })
+    .findLast((e) => e.id === phase)?.decision;
+  return loadDecisions(repo, key)
+    .filter(({ id, answer, own, source }) => {
+      if (!own || own.commit) return false;
+      if (own.ref) return back?.tree !== undefined && own.ref === back.ref;
+      if (id === added) return true;
+      return answer === undefined
+        ? phaseOf({ source }) === phase
+        : made.has(answer) && !none.has(answer);
+    })
+    .map(({ id }) => id);
+}
+
 /** The disputed findings that the phase's rulings left open, by id. */
 const leftOpen = (directory: string, phase: string): string[] =>
   events(directory).flatMap(({ type, data }) => {
@@ -2738,6 +2857,8 @@ export interface LoopOutcome {
   /** The phases this loop finished, in order. */
   done: string[];
   level: NoticeLevel;
+  /** The same in the words that the user is told. */
+  ended: Ended;
 }
 /** A loop running in this session. */
 export interface ActiveLoop {
@@ -3329,7 +3450,6 @@ export class LoopExecutor {
     };
     let frame = 0;
     const started = Date.now();
-    const atStart = new Set(records.decisions.map((d) => d.id));
     const status = (value: string | undefined) => {
       try {
         ctx.ui.setStatus("orca", value);
@@ -3369,7 +3489,13 @@ export class LoopExecutor {
      * judged an objective that is another by now, settles nothing: the next
      * loop runs it again.
      */
-    type FinalOutcome = { reason: string; level?: NoticeLevel; added?: Phase };
+    type FinalOutcome = {
+      reason: string;
+      level?: NoticeLevel;
+      added?: Phase;
+      /** It judged the tip, for good or ill. */
+      settled?: true;
+    };
     const finalAcceptance = async (): Promise<FinalOutcome> => {
       current = undefined;
       const stop = await worktreeStop(pi, objective);
@@ -3519,6 +3645,13 @@ export class LoopExecutor {
         const found: FinalFindings = {
           commit: tip,
           open: openItems(failure),
+          checks: failure.regressions,
+          entries: [
+            ...new Set([
+              ...failure.gaps.map((g) => g.id),
+              ...failure.conflicts.flatMap((c) => c.ids),
+            ]),
+          ],
           minor: minorDifferences(assessment, failure),
         };
         if (!why) {
@@ -3529,6 +3662,7 @@ export class LoopExecutor {
           settleFinalAcceptance(repo, key, tip, true, intent);
           conclude("passed");
           return {
+            settled: true,
             reason: "Every phase is done and final acceptance passed",
             ...(state === "unverified" ? { level: "warning" as const } : {}),
           };
@@ -3579,15 +3713,7 @@ export class LoopExecutor {
         const { id, open, reason } = made;
         const decision = recordFinalChoice(repo, key, after.id, failure, made);
         if (!objNoticed(ctx, id))
-          objNotice(
-            pi,
-            objectiveLines.decided(verifySource(after.id), {
-              ...decision,
-              decision: `${clip(why)} → ${decision.decision}`,
-            }),
-            "warning",
-            id,
-          );
+          objNotice(pi, decidedLine(decision), "warning", id);
         if (open) {
           const added = addAdHocPhase(
             repo,
@@ -3595,6 +3721,7 @@ export class LoopExecutor {
             phaseFor(open),
             "verify",
             open,
+            decision.id,
           );
           conclude("fix");
           return {
@@ -3619,6 +3746,7 @@ export class LoopExecutor {
         settleFinalAcceptance(repo, key, tip, false, intent);
         conclude("unverified");
         return {
+          settled: true,
           reason: `Every phase is done, and the deliverable is unverified. Final acceptance failed: ${why}. No further fix phase: ${reason}. All that is open is in the report; /obj start runs final acceptance again`,
         };
       });
@@ -3630,8 +3758,12 @@ export class LoopExecutor {
       // Whether it ends for what was set aside: that was to be its last phase, or
       // only what waits for such a one is left.
       let waits = false;
+      // Whether final acceptance is settled for the tip it ends at.
+      let settled = false;
       let reason = "Stopped";
       let level: NoticeLevel = "info";
+      // What is said when its records do not read.
+      let ending: Ended = { says: "Stopped by an error", level: "error" };
       try {
         for (;;) {
           ({ records, state } = await readAtTip(
@@ -3660,6 +3792,7 @@ export class LoopExecutor {
             }
             if (!finalPending()) {
               reason = "Every phase is done";
+              settled = true;
               break;
             }
             const final = await finalAcceptance();
@@ -3669,6 +3802,7 @@ export class LoopExecutor {
               continue;
             }
             reason = final.reason;
+            settled = final.settled ?? false;
             level = final.level ?? "info";
             break;
           }
@@ -3920,6 +4054,7 @@ export class LoopExecutor {
               reason = final.added
                 ? `${stopped}. ${final.reason}`
                 : final.reason;
+              settled = final.settled ?? false;
               level = final.level ?? "info";
             } else reason = stopped;
             break;
@@ -3931,37 +4066,80 @@ export class LoopExecutor {
       } finally {
         clearInterval(indicator);
         try {
-          // However it ends, what was set aside is named, and what waits for it.
-          const { plan, decisions } = loadRecords(repo, key);
-          const aside = plan && blockedStop(plan, decisions);
-          if (aside) {
-            reason = [reason, ...unproven, aside].join(". ");
-            if (level === "info") level = "warning";
-          }
-        } catch {
-          /* the end itself is what counts */
-        }
-        try {
-          journal(repo, key, "executor-stopped", {
-            executor: LOOP,
-            reason: clip(reason || "Stopped"),
-            cause:
-              stopping === "now"
-                ? "cancelled"
-                : stopping
-                  ? "paused"
-                  : level === "error"
-                    ? "failed"
-                    : waits
-                      ? "blocked"
-                      : reason.includes("--until")
-                        ? "until"
-                        : level === "warning"
-                          ? "paused"
-                          : loadReport(repo, key).deliverable.state ===
-                              "unverified"
-                            ? "unverified"
-                            : "completed",
+          const tip = await pi
+            .exec("git", ["rev-parse", "HEAD"], { cwd })
+            .then(({ stdout }) => stdout.trim())
+            .catch(() => undefined);
+          // The journal, the documents and the message say the same of one
+          // read, before another build may begin.
+          withRecords(repo, key, () => {
+            let read: ObjectiveRecords | undefined;
+            try {
+              read = loadRecords(repo, key);
+            } catch {
+              /* the end itself is what counts */
+            }
+            // However it ends, what was set aside is named, and what waits for it.
+            const aside = read?.plan && blockedStop(read.plan, read.decisions);
+            if (aside) {
+              reason = [reason, ...unproven, aside].join(". ");
+              if (level === "info") level = "warning";
+            }
+            const end: BuildEnd = {
+              cause:
+                stopping === "now"
+                  ? "cancelled"
+                  : stopping
+                    ? "paused"
+                    : level === "error"
+                      ? "failed"
+                      : waits
+                        ? "blocked"
+                        : reason.includes("--until")
+                          ? "until"
+                          : level === "warning"
+                            ? "paused"
+                            : read?.report.deliverable.state === "unverified"
+                              ? "unverified"
+                              : "completed",
+              at: current,
+              settled,
+            };
+            if (read) ending = endOf(read, end);
+            // First, so that what the chat never got is told by the next build.
+            let told = false;
+            try {
+              if (this.deps.live?.(repo, key) !== false) {
+                objNotice(
+                  pi,
+                  !read
+                    ? `${ending.says} · ${objective.title}\n${reason}`
+                    : endMessage(read, {
+                        end,
+                        ended: ending,
+                        title: objective.title,
+                        branch: objective.branch,
+                        tip,
+                        done,
+                        reason,
+                        report: path.join(objectiveDir(repo, key), "report.md"),
+                      }),
+                  ending.level,
+                );
+                told = read !== undefined;
+              }
+            } catch {
+              /* observer only */
+            }
+            journal(repo, key, "executor-stopped", {
+              executor: LOOP,
+              reason: clip(reason || "Stopped"),
+              cause: end.cause,
+              ended: ending,
+              ...(told ? { told } : {}),
+            });
+            // The report says how it ended too.
+            if (read) renderDocuments(repo, key);
           });
         } finally {
           lock.release();
@@ -3970,40 +4148,8 @@ export class LoopExecutor {
           status(undefined);
         }
       }
-      const outcome = { reason, done, level };
+      const outcome = { reason, done, level, ended: ending };
       try {
-        const { records: currentRecords } = await readAtTip(
-          pi,
-          repo,
-          loadRecords(repo, key),
-        );
-        const tip = (
-          await pi.exec("git", ["rev-parse", "HEAD"], { cwd })
-        ).stdout.trim();
-        // Those a phase waits on are in the reason.
-        const waited = new Set(
-          currentRecords.plan?.phases.map((p) => p.blockedOn),
-        );
-        const decisions = currentRecords.decisions
-          .filter((d) => !atStart.has(d.id) && !waited.has(d.id))
-          .map(
-            (d) =>
-              `${d.id} ${clip(d.decision ?? d.question)}${d.why ? ` · ${clip(d.why)}` : ""}`,
-          );
-        const summary = [
-          `Build stopped · ${objective.title}`,
-          `${objective.branch} ${tip.slice(0, 12)} · ${verdict(currentRecords.report, currentRecords.verification)}`,
-          done.length ? `Completed ${done.join(", ")}` : "",
-          ...decisions,
-          reason,
-          currentRecords.verification.pending
-            ? "Final acceptance pending · /obj start"
-            : "",
-        ]
-          .filter(Boolean)
-          .join("\n");
-        if (this.deps.live?.(repo, key) !== false)
-          objNotice(pi, summary, level);
         this.deps.onEnd?.(ctx, repo, key, outcome);
       } catch {
         /* observer only */
@@ -4049,10 +4195,10 @@ export class LoopExecutor {
   }
 
   /**
-   * Ends phase `id` as `change` says. Its report comes first: a crash between
-   * the two leaves the phase active, and its attempt then ends the same way
-   * again, where a phase that was done already would keep no word of what it
-   * left open.
+   * Ends phase `id` as `change` says. Its report, and where its decisions went,
+   * come first: a crash before the last leaves the phase active, and its
+   * attempt then ends the same way again, where a phase that was done already
+   * would keep no word of them.
    */
   private end(
     repo: Repository,
@@ -4064,6 +4210,21 @@ export class LoopExecutor {
     const phase = loadPlan(repo, key)?.phases.find((p) => p.id === id);
     if (!phase) throw new Error(`No phase ${id} to end`);
     this.report(repo, key, transitionPhase(phase, change), directory);
+    const where =
+      change.state === "done"
+        ? { commit: change.commit }
+        : { ref: asideOf(directory)?.ref };
+    // One that ended without a change has no commit: its is the one before it.
+    const nothing = events(directory).some(
+      (e) => e.type === "already-satisfied",
+    );
+    if ("commit" in where ? !nothing : where.ref)
+      recordWhere(
+        repo,
+        key,
+        ledHere(repo, key, id, directory),
+        where as { commit: string } | { ref: string },
+      );
     updatePhase(repo, key, id, change);
   }
 
@@ -4100,7 +4261,7 @@ export class LoopExecutor {
       ...(phase.commit ? { commit: phase.commit } : {}),
     };
     const why = anyway
-      ? `committed anyway at round ${anyway.round} (${anyway.kind})`
+      ? `committed anyway at round ${anyway.round}, with what was open then`
       : open.length
         ? `committed with ${open.join(", ")} open, which the repair disputed`
         : undefined;

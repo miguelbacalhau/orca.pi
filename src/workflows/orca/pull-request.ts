@@ -158,7 +158,12 @@ export function objectiveDocument(records: ObjectiveRecords): string {
     // Without the phases' commits: a rebase leaves their ids on no branch.
     renderReport(
       { ...report, phases: report.phases.map(({ commit: _, ...p }) => p) },
-      records,
+      // What was decided is listed above, and its reader changes none of it here.
+      {
+        ...records,
+        decisions: decisions.map(({ own: _, ...d }) => d),
+        lastBuild: undefined,
+      },
     ).replace(/^# /, "## "),
   ].join("\n");
 }

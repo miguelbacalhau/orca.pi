@@ -96,6 +96,75 @@ describe("objective documents", () => {
       "Decision: LF\n\nDecided by Orca, by default; it changes behavior.\n\nWhy:",
     );
   });
+  it("opens the report and the digest with what was decided for the user", () => {
+    const own = { by: "default" as const, behavior: false, instead: ["CRLF"] };
+    const decisions = [
+      decision({
+        id: "D2",
+        source: "P1 round 1 (check)",
+        question: "P1 round 1: lint is red",
+        own: { ...own, about: "check", commit: SHA },
+      }),
+      decision({
+        id: "D3",
+        source: "P3 round 1 (stall)",
+        question: "P3 is blocked: it goes on and on",
+        state: "open",
+        decision: undefined,
+        own: { ...own, about: "aside", ref: "refs/orca/k/P3" },
+      }),
+      decision({
+        id: "D4",
+        source: "P2 round 1 (stall)",
+        own: { ...own, about: "round" },
+      }),
+      decision({
+        id: "D5",
+        source: "P2 (question)",
+        options: [],
+        own: { by: "agent", behavior: true, instead: [] },
+      }),
+      decision(),
+    ];
+    const sources = {
+      objective: objective(),
+      decisions,
+      lastBuild: {
+        ended: { says: "Stopped: P3 set aside", level: "warning" as const },
+        earlier: ["D2"],
+      },
+    };
+    const markdown = renderReport(emptyReport(), sources);
+    expect(markdown.slice(0, markdown.indexOf("## Delivery"))).toBe(
+      [
+        "# Report: Two files\n",
+        "The last build: Stopped: P3 set aside\n",
+        "## Decided for you\n",
+        "Decided while it was built, without asking you: 3, and 1 more round of fixes. To change one, say in the objective's conversation what you want instead.\n",
+        "- **D5** (P2, changes behavior) Which line ending? → LF\n  - Why: The repository uses LF",
+        "- **D3** (P3) Set aside\n  - About: P3 is blocked: it goes on and on\n  - Why: The repository uses LF\n  - Not taken: CRLF\n  - Its work is on `refs/orca/k/P3`\n",
+        "And only 1 more round of fixes: D4.\n",
+        "In earlier builds:\n",
+        "- **D2** (P1) LF\n  - About: P1 round 1: lint is red\n  - Why: The repository uses LF\n  - Not taken: CRLF\n  - In commit bbbbbbb\n\n",
+      ].join("\n"),
+    );
+    expect(renderDigest(sources, "idle").split("\n").slice(2, 7)).toEqual([
+      "Last build: Stopped: P3 set aside",
+      "Decided for you: 3, and 1 more round of fixes",
+      "  D5 · P2 · changes behavior: Which line ending? → LF · The repository uses LF",
+      "  D3 · P3: Set aside · The repository uses LF",
+      "  D2 · P1: LF · The repository uses LF",
+    ]);
+    // Nothing of the kind, nothing said.
+    for (const text of [
+      renderReport(emptyReport(), {
+        objective: objective(),
+        decisions: [decision()],
+      }),
+      renderDigest({ objective: objective(), decisions: [decision()] }, "idle"),
+    ])
+      expect(text).not.toMatch(/Decided for you|ast build/);
+  });
   it("marks each phase's state as the surfaces do", () => {
     expect(phaseMark(phase(1, { state: "done", commit: SHA }))).toBe(
       "✓ done bbbbbbb",

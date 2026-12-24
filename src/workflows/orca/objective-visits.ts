@@ -43,7 +43,7 @@ import type { OpenQuestion } from "../../core/rpc/api.ts";
 import { findOnPath } from "../../core/subagents/api.ts";
 import { type DocumentData, ORCA_DOCUMENT } from "./approval.ts";
 import { OBJECTIVE } from "./notice.ts";
-import type { Objective } from "./objective.ts";
+import type { JournalPayload, Objective } from "./objective.ts";
 import {
   askedOf,
   besideOf,
@@ -1006,6 +1006,12 @@ export function newsOf(session: ObjectiveSession): News[] {
   return news;
 }
 
+/** The causes of an end that leaves nothing to explain. */
+const FINISHED: JournalPayload<"executor-stopped">["cause"][] = [
+  "completed",
+  "until",
+  "unverified",
+];
 /** How the last build that `session` ran ended, unless that was looked at. */
 function buildEnd({
   repo,
@@ -1023,20 +1029,24 @@ function buildEnd({
         (to === undefined || at <= to),
     );
     if (!end) return undefined;
-    const { reason, cause } = end.data as { reason: string; cause?: string };
-    const how: Record<string, [string, NoticeLevel]> = {
-      completed: ["finished", "success"],
-      until: ["finished", "success"],
-      blocked: ["is blocked", "warning"],
-      unverified: ["ended unverified", "warning"],
-      failed: ["failed", "error"],
-    };
+    const { reason, cause, ended } =
+      end.data as JournalPayload<"executor-stopped">;
     // Who cancelled it knows.
     if (cause === "cancelled") return { at: end.at };
-    const [word, level] = how[cause ?? ""] ?? ["stopped", "warning"];
     return {
       at: end.at,
-      news: { what: `its build ${word}`, says: reason, level },
+      news: {
+        what: "its build ended",
+        says: [
+          ended?.says,
+          ended?.decided && `decided for you: ${ended.decided}`,
+          // What finished needs no reason.
+          ended && FINISHED.includes(cause) ? undefined : reason,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        level: ended?.level ?? "warning",
+      },
     };
   } catch {
     // Its records do not read: the list says so.

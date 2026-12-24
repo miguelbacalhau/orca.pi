@@ -268,6 +268,37 @@ describe("objective view", () => {
     );
   });
 
+  it("has how the last build ended, until another runs, and what was decided for the user", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const loop = { executor: { kind: "loop" as const } };
+    const start = () =>
+      journal(repo, key, "executor-started", { ...loop, phases: ["P1"] });
+    start();
+    saveDecision(repo, key, {
+      question: "Tabs or spaces?",
+      state: "decided",
+      source: "P1 (question)",
+      options: [],
+      decision: "Spaces",
+      own: { by: "default", behavior: true, instead: [] },
+    });
+    expect((await objectiveView(exec, repo, key)).ended).toBeUndefined();
+    const ended = { says: "Stopped after P1", level: "warning" } as const;
+    journal(repo, key, "executor-stopped", { ...loop, reason: "Why", ended });
+    const line = "D2 · P1 · changes behavior: Tabs or spaces? → Spaces";
+    expect(await objectiveView(exec, repo, key)).toMatchObject({
+      ended,
+      decided: { count: "1", lines: [line] },
+    });
+    // `/obj status` and the conversation have the same words.
+    expect(await liveDigest(exec, repo, key)).toContain(
+      `\nLast build: Stopped after P1\nDecided for you: 1\n  ${line}\n`,
+    );
+    start();
+    expect((await objectiveView(exec, repo, key)).ended).toBeUndefined();
+  });
+
   it("names the loop's final acceptance as its executor while it holds the lock, and the open decisions", async () => {
     const repo = repository();
     const key = objective(repo);

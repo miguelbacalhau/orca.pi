@@ -20,6 +20,15 @@ import {
   verdict,
   verificationLine,
 } from "./objective.ts";
+import {
+  choiceOf,
+  type Decided,
+  decidedCount,
+  decidedForYou,
+  decidedLines,
+  type LastBuild,
+  phaseOf,
+} from "./outcome.ts";
 
 /** At most `most` of `names`, and how many more there are. */
 export const few = (names: readonly string[], most: number): string =>
@@ -138,6 +147,11 @@ export function renderSpike(spike: Spike): string {
   ].join("\n");
 }
 
+const DECIDED_BY: Record<NonNullable<Decision["own"]>["by"], string> = {
+  conversation: "in the conversation",
+  default: "by default",
+  agent: "by the agent that builds the phase",
+};
 function renderDecision(d: Decision): string {
   return [
     `### ${d.id}: ${d.question}`,
@@ -146,7 +160,7 @@ function renderDecision(d: Decision): string {
     ...(d.decision ? [`Decision: ${d.decision}`] : []),
     ...(d.own
       ? [
-          `${d.state === "open" ? "Set aside" : "Decided"} by Orca, ${d.own.by === "default" ? "by default" : "in the conversation"}${d.own.behavior ? "; it changes behavior" : ""}.`,
+          `${d.state === "open" ? "Set aside" : "Decided"} by Orca, ${DECIDED_BY[d.own.by]}${d.own.behavior ? "; it changes behavior" : ""}.`,
         ]
       : []),
     ...(d.why ? [`Why: ${d.why}`] : []),
@@ -244,6 +258,64 @@ export interface ReportSources {
   baseline?: readonly BaselineEntry[];
   /** Where the final acceptance stands; said once every phase is done. */
   verification?: Verification;
+  lastBuild?: LastBuild;
+}
+/** What was decided for the user, whole: the choice, why, what else could be, and where it went. */
+function renderDecided({ listed, routine }: Decided): string {
+  const entry = (d: Decided["listed"][number]) => {
+    const { own, why, question, options } = d;
+    const notes = [phaseOf(d), own.behavior ? "changes behavior" : undefined]
+      .filter(Boolean)
+      .join(", ");
+    const choice = choiceOf(d);
+    return [
+      `- **${d.id}**${notes ? ` (${notes})` : ""} ${choice}`,
+      // Of the others the choice has it.
+      ...(phaseOf(d) && (options.length || d.state === "open")
+        ? [`About: ${question}`]
+        : []),
+      ...(why ? [`Why: ${why}`] : []),
+      ...(own.instead.length ? [`Not taken: ${own.instead.join("; ")}`] : []),
+      ...(own.commit
+        ? [`In commit ${short(own.commit)}`]
+        : own.ref
+          ? [`Its work is on \`${own.ref}\``]
+          : []),
+    ]
+      .map((line) => line.replace(/\s+/g, " "))
+      .join("\n  - ");
+  };
+  return [
+    ...(listed.length ? [listed.map(entry).join("\n")] : []),
+    ...(routine.length
+      ? [
+          `${listed.length ? "And " : ""}${decidedCount({ listed: [], routine })}: ${routine.map((d) => d.id).join(", ")}.`,
+        ]
+      : []),
+  ].join("\n\n");
+}
+/** What the report opens with, those of the last build first. */
+function decidedSection(
+  decisions: readonly Decision[],
+  earlier: readonly string[] = [],
+): string[] {
+  const count = decidedCount(decidedForYou(decisions));
+  if (count === undefined) return [];
+  const [now, before] = [false, true].map((told) =>
+    renderDecided(
+      decidedForYou(decisions.filter((d) => earlier.includes(d.id) === told)),
+    ),
+  );
+  return [
+    section(
+      "Decided for you",
+      [
+        `Decided while it was built, without asking you: ${count}. To change one, say in the objective's conversation what you want instead.`,
+        ...(now ? [now] : []),
+        ...(before ? [`In earlier builds:\n\n${before}`] : []),
+      ].join("\n\n"),
+    ),
+  ];
 }
 /** A check's mark in a phase line: `lint ✓`, `test ✕`, and why a red one was let through. */
 function checkMark(check: ReportPhase["checks"][number]): string {
@@ -257,7 +329,14 @@ function outputLinks(outputs?: Array<{ check: string; directory: string }>) {
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 export function renderReport(
   report: ObjectiveReport,
-  { objective, decisions, plan, baseline = [], verification }: ReportSources,
+  {
+    objective,
+    decisions,
+    plan,
+    baseline = [],
+    verification,
+    lastBuild,
+  }: ReportSources,
 ): string {
   const settled = plan?.phases.every((p) => p.state === "done") ?? false;
   const judged = (verification?.failure ?? verification?.last)?.commit;
@@ -308,6 +387,9 @@ export function renderReport(
     );
   return [
     `# Report: ${objective.title}\n`,
+    ...(lastBuild?.ended ? [`The last build: ${lastBuild.ended.says}\n`] : []),
+    ...decidedSection(decisions, lastBuild?.earlier),
+    "## Delivery\n",
     `Deliverable \`${objective.branch}\`: ${deliverable}\n`,
     ...(verification && settled
       ? [`Final acceptance: ${verificationLine(verification)}\n`]
@@ -354,11 +436,16 @@ export interface DigestSources {
   /** Where the final acceptance stands; said once every phase is done. */
   verification?: Verification;
   spikes?: readonly Spike[];
+  lastBuild?: LastBuild;
 }
+/** The most decisions of Orca's own that a digest lists, and the longest part of one. */
+const DECIDED = 5;
+const PART = 100;
 /**
  * The objective at a glance, as `/obj open` and `/obj status` print it and
- * the conversation reads it: identity and state, the discussion's
- * coverage, every phase's mark, and the open decisions.
+ * the conversation reads it: identity and state, how the last build ended and
+ * what was decided for the user, the discussion's coverage, every phase's
+ * mark, and the open decisions.
  */
 export function renderDigest(
   {
@@ -368,6 +455,7 @@ export function renderDigest(
     proposal,
     verification,
     spikes = [],
+    lastBuild,
   }: DigestSources,
   state: ObjectiveState,
   /** Live phase marks by id, in place of the recorded ones. */
@@ -383,6 +471,12 @@ export function renderDigest(
   return [
     `${objective.title} · ${state}`,
     `${objective.branch} from ${objective.base.ref} (${short(objective.base.commit)}) · ${objective.worktree}`,
+    ...(lastBuild?.ended ? [`Last build: ${lastBuild.ended.says}`] : []),
+    ...decidedLines(
+      decidedForYou(decisions, lastBuild?.earlier),
+      DECIDED,
+      PART,
+    ),
     `Outcome: ${objective.outcome || "not written yet"}`,
     `Scope: ${count(objective.requirements.length, "requirement")}${ids(objective.requirements)}, ${count(objective.constraints.length, "constraint")}${ids(objective.constraints)}, ${count(objective.nonGoals.length, "non-goal")}, ${count(objective.design.length, "design point")}${ids(objective.design)}`,
     `Decisions: ${open.length} open, ${decisions.filter((d) => d.state === "decided").length} decided, ${decisions.filter((d) => d.state === "deferred").length} deferred`,

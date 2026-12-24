@@ -521,7 +521,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
     await open().ready;
     await one("hub_look");
     expect(events().slice(before)).toMatchObject([
-      { event: "its build finished", says: "All done" },
+      { event: "its build ended", says: "All done" },
     ]);
     expect(lines().split("All done")).toHaveLength(2);
     await session(planned).stop();

@@ -817,12 +817,18 @@ describe("what the user is told of an objective they are not in", () => {
     h.act(a);
     expect(h.told).toEqual(asks);
     h.told.length = 0;
+    const ended = {
+      says: "Finished, 1 check unverified",
+      level: "warning",
+      decided: "2",
+    } as const;
     const stopped = (cause: "completed" | "cancelled" | "failed") => {
       h.session(a).notes.build = "";
       journal(f.repo, a, "executor-stopped", {
         executor: { kind: "loop" },
         reason: `Because ${cause}`,
         cause,
+        ...(cause === "completed" ? { ended } : {}),
       });
       h.act(a);
       h.act(a);
@@ -835,8 +841,9 @@ describe("what the user is told of an objective they are not in", () => {
     h.act(a);
     expect(h.told).toEqual(
       [
-        "its build finished: Because completed",
-        "its build failed: Because failed",
+        "its build ended: Finished, 1 check unverified · decided for you: 2",
+        // Of one that has no such words, why it ended.
+        "its build ended: Because failed",
         "its session ended: The session was killed",
       ].map((text) => `Stream the export · ${text} · /obj open stream-export`),
     );
