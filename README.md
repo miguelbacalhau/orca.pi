@@ -50,7 +50,7 @@ plugin, and shares a repository's provisioning script and secrets with it.
 | **git** | With worktree support. Worktree commands and Orca expect the bare-repo layout that `/worktree init` sets up. |
 | **gh** | Optional. Authenticated, with a GitHub `origin`, it enables `/pr` and the pull-request lists. Without it those features stay silent. |
 | **Models** | Access to the models Orca's stages use; `/orca config` picks them per stage. |
-| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code, and Pi's own session too. See [Harnesses](#harnesses) and [Claude Code as the session's model](#claude-code-as-the-sessions-model). |
+| **Claude Code** | Optional. `claude` 2.1.327 or later on `PATH`, signed in, lets a row run on Claude Code, and Pi's own session too, and gives the session's model the web. See [Harnesses](#harnesses), [Claude Code as the session's model](#claude-code-as-the-sessions-model) and [Web research](#web-research). |
 
 ## Install
 
@@ -211,6 +211,34 @@ directory is kept apart from `.git` (`git init --separate-git-dir`, where Git ca
 linked worktree where the main checkout is), the directory is `~/.orca/logs/<hash>/` instead. Directories are private to you (`0700`), files `0600`.
 Objectives and workflow journals refer to a recording by its session id.
 
+### Web research
+
+The session's model has one tool for the web, `web_research`, whichever model it is: in the hub,
+in an objective's session and in a Pi outside any repository. It asks a question, Orca starts a
+Claude Code agent with WebSearch and WebFetch, and only that agent's answer comes back: a few
+sentences and the links they rest on. The pages stay in the agent's own transcript, which the
+[agents view](#live-agents-on-a) of that session shows like any other. An objective's room does
+not list it: there the call's row and its recording are what is left of it.
+
+- **It needs Claude Code.** `claude` on `PATH` and signed in, as for a `claude` row. Without it
+  the call fails and says what to do. Orca checks no login: it reports what Claude Code said.
+  That login is Claude Code's own, so `claude` in a terminal signs in, and Pi's `/login` does not.
+- **Only the web.** The agent has no tool for files, the shell or MCP servers, and none of your
+  Claude Code settings. It runs in an empty directory outside every checkout, so it reads nothing
+  of the repository, its instructions included, and knows only the question, in which an `@path`
+  attaches no file. The model is told to ask one that is complete in itself, without credentials
+  or private code.
+- **A page is data.** The agent reports what pages say and is told never to act on them. Its
+  answer is cut at 8000 characters and reaches the model marked as data, not instructions.
+- **The model waits for it**, as for a shell command: usually under a minute, and five at most,
+  after which the agent is stopped. You can type meanwhile, and `:abort` stops it. Questions asked
+  in one reply run side by side.
+- **One model.** The agent runs on `claude-sonnet-5-6` at low effort. It is no row of
+  `/orca config`: only the `claude` harness has web tools.
+
+In the chat a call is an `AGENTS` row with the question, what the agent does while it runs, and
+then how many pages the answer links and how long it took. `ctrl+o` shows the answer itself.
+
 ### Claude Code's skills
 
 Pi looks for skills in `.pi/skills` and `.agents/skills`. The extension adds Claude Code's:
@@ -253,8 +281,8 @@ What a mode leaves in the chat starts with a solid chip in that mode's color:
   over.
 - `GIT` on a worktree added, removed, or merged, a commit, and a pull request opened or marked
   ready.
-- `AGENTS` when a subagent of this session fails and no workflow owns it, unless its spawner
-  reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
+- `AGENTS` on the model's [web research](#web-research), and when a subagent of this session
+  fails and no workflow owns it, unless its spawner reports the failure itself. `/commit` and `/pr create` report a failed drafter once, in their
   own error, with where its transcript is.
 - `SHELL` on a command the model runs: one row, without its output. Click it, or press `ctrl+o` for
   every row, to see the whole command and what it printed.
@@ -541,7 +569,8 @@ What a Claude Code stage sees:
   missing: Yield, which waits for background work, to every stage, and TaskStop to those with Bash.
 - **The web where it helps.** The implementer, spikes and research also get WebSearch and
   WebFetch. Planning, audits, reviews and verification do not: they judge the code in front of
-  them. On the `pi` harness no stage has web tools.
+  them. On the `pi` harness no stage has web tools. The session's own model asks through
+  [web research](#web-research).
 - **MCP servers only where it may write.** A writing stage gets the servers of the worktree's
   `.mcp.json`, with `${VAR}` references expanded from the environment. A reading stage gets
   none, whatever the project's settings allow.
@@ -1059,7 +1088,7 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, and
+  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, the model's web research, and
   whether you are behind the current run.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds four modes, which own no more than their view.

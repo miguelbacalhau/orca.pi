@@ -49,7 +49,7 @@ outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
-  chat, and its commands (`worktrees`, `github`, `agents`, `origin`). State that lives as
+  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`). State that lives as
   long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -505,8 +505,9 @@ the loaded objective and are named `obj_*`. Where things live:
   repository's Claude setup and none of the user's, pass MCP servers to writing stages only, and get
   their project instructions from Orca (`readProjectInstructions`), which the runner reads once per
   launch and records on the first `session.input`. A project file is read only through
-  `projectFile`: a regular file that resolves inside the worktree. Never write or read workspace
-  trust in `~/.claude.json`.
+  `projectFile`: a regular file that resolves inside the worktree. A launch without Read takes
+  its prompts verbatim (`verbatimPrompts`), since an `@path` in one attaches that file whatever the
+  grants are. Never write or read workspace trust in `~/.claude.json`.
 - `core/claude-provider` offers Claude Code as the model of Pi's own session. Pi owns the history and runs every tool: Claude Code gets no
   tool, setting or memory of its own, and a call waits in an in-process MCP server (`live.ts`) for
   Pi's result. The main conversation continues its one process only while Pi's history is exactly
@@ -521,6 +522,16 @@ the loaded objective and are named `obj_*`. Where things live:
   until all are gone. A pi child loads no extension and so lacks this provider: `resolveRow` runs a
   row that takes such a session's model on the `claude` harness instead, and keeps what the row says
   in `configured`, which is what rows inherit and edits are judged by.
+- `session/web` gives the session's model the web, in every session that loads the extension:
+  `web_research` runs `agents/web-research.ts` on the `claude` harness, the one with web tools,
+  with `web` and no grant, in an empty temporary directory outside every checkout, which goes
+  with the answer. So the agent loads nothing of the repository and can reach nothing but the
+  web: give it no tool, no directory and no instructions that end that. Its model is the
+  definition's, no row. The call holds its turn, its agent stopped after `TIME_LIMIT_MS`, and
+  returns the answer alone, bounded and marked as data. Nothing is checked before the launch, a
+  login least of all: the failure is the harness's, with what Claude Code needs. The agent is the
+  session's (`unowned`), whatever scope its turn began in, and in no objective's journal, so a
+  room's agents do not list it; its rows draw there (`objectiveRenderers()`).
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
   re-seeding the modal registry or registering a second `g` or `a` mode.
