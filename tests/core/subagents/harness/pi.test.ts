@@ -192,6 +192,7 @@ describe("the pi adapter", () => {
       output: "{}",
       exitCode: 0,
       error: "overloaded",
+      outage: "certain",
     });
   });
 
@@ -492,6 +493,18 @@ describe("a pi session", () => {
     ]);
   });
 
+  it("calls a crash no outage, whatever the last reply before it had met", async () => {
+    const { pending } = await runPi(
+      `${reply("", { stopReason: "error", errorMessage: "overloaded" })}\n`,
+      { code: 1 },
+    );
+    const outcome = await pending;
+    expect(outcome).toMatchObject({
+      ...{ ok: false, exitCode: 1, error: "overloaded" },
+    });
+    expect(outcome).not.toHaveProperty("outage");
+  });
+
   it("reports a failure that arrives in the event stream after the prompt was accepted", async () => {
     const { session, say, accepted, settled } = await launchPi({
       schema: { type: "object" } as never,
@@ -508,6 +521,7 @@ describe("a pi session", () => {
       output: "{}",
       exitCode: null,
       error: "overloaded",
+      outage: "certain",
     });
   });
 

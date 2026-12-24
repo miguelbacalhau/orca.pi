@@ -196,6 +196,9 @@ export function scopedExec(scope: ExecutionScope): ExtensionAPI["exec"] {
       let permitted = false;
       let exited = false;
       let failure: Error | undefined;
+      // A character may be split between two chunks.
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
       child.stdout.on("data", (data) => {
         stdout += data;
       });

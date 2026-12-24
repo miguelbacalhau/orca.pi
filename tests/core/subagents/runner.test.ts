@@ -798,6 +798,7 @@ describe("runSubagent lifecycle", () => {
       stop: "error" as const,
       given: "overloaded",
       errorMessage: "overloaded",
+      outage: "certain",
       output: "partial answer",
     },
     {
@@ -820,6 +821,7 @@ describe("runSubagent lifecycle", () => {
         output: row.output,
         exitCode: 0,
         errorMessage: row.errorMessage,
+        ...(row.outage ? { outage: row.outage } : {}),
       });
       expect(readSidecar(handle).status).toBe("failed");
       expect(readSidecar(handle).abortReason).toBeUndefined();
@@ -2174,6 +2176,15 @@ describe("a multi-turn session", () => {
   const answer = (declines: string[] = []) =>
     JSON.stringify({ done: true, declines });
 
+  /** A turn whose reply the provider, or what lies before it, failed. */
+  const failed = (errorMessage: string): RpcTurn => ({
+    events: [
+      ...piReply("", { stopReason: "error", errorMessage }),
+      { type: "agent_end", messages: [], willRetry: false },
+      { type: "agent_settled", aborted: false },
+    ],
+  });
+
   /** Opens a session on a scripted `pi --mode rpc` child. */
   function open(
     script: (prompt: string, turn: number) => RpcTurn | Promise<RpcTurn>,
@@ -2369,16 +2380,36 @@ describe("a multi-turn session", () => {
     });
     expect(readSidecar(refused.session).status).toBe("failed");
 
-    const errored = open(() => ({
-      events: [
-        ...piReply("", { stopReason: "error", errorMessage: "overloaded" }),
-        { type: "agent_end", messages: [], willRetry: false },
-        { type: "agent_settled", aborted: false },
-      ],
-    }));
-    await expect(errored.session.send("go")).resolves.toMatchObject({
+    const errored = open(() => failed("401: invalid api key"));
+    const result = await errored.session.send("go");
+    expect(result).toMatchObject({
       status: "failed",
-      errorMessage: "overloaded",
+      errorMessage: "401: invalid api key",
+    });
+    expect(result).not.toHaveProperty("outage");
+    expect(errored.session.ended).toBe(true);
+  });
+
+  it("goes on in the same conversation after a turn that met an outage, and ends as failed without another", async () => {
+    const { session, rpc } = open((_prompt, turn) =>
+      turn === 2 ? { text: answer() } : failed("WebSocket error"),
+    );
+    await expect(session.send("one")).resolves.toMatchObject({
+      status: "failed",
+      errorMessage: "WebSocket error",
+      outage: "certain",
+    });
+    expect(session.ended).toBe(false);
+    expect(readSidecar(session).status).toBe("running");
+    expect((await session.send("finish it")).status).toBe("completed");
+    expect((await session.send("three")).status).toBe("failed");
+    await session.close();
+    expect(rpc.children).toHaveLength(1);
+    expect(readRecords(session).at(-1)).toMatchObject({
+      type: "session.end",
+      status: "failed",
+      error: "WebSocket error",
+      turns: 3,
     });
   });
 

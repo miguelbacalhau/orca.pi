@@ -326,6 +326,12 @@ the loaded objective and are named `obj_*`. Where things live:
   and before the clock of what it runs starts, and end it with `endTurn`, which keeps it while a
   process of it lives. What ends in the queue is no attempt
   (`checks-wait` without its `checks-turn`).
+- An agent that failed on its provider throws `AgentOutage`, and a build waits and asks it again
+  (`Runtime.outlast`), `OUTAGE_WAITS` times in a row at most: whatever asks an agent in a build
+  goes through it, holding no turn and no lock. An attempt that met one is not counted (`outage`),
+  unless it then failed by itself or its waits ran out (`outage-over`). Only the harness says what an outage is (`harness/outage.ts`): `certain` when it
+  is known to pass, `doubtful` when it may as well last, which gets `DOUBTFUL_WAITS` of those waits
+  only, and none when nobody knows it. No failure text is matched above it.
 - A row is a harness, a model and a thinking level (`StageConfig`). `session/agents` owns how a
   stored row resolves (`resolveRow`, `defaultChoice`), so the commit and pull request drafters
   read the default row as `config.ts` does. The harness options, `Harness` and the manifest

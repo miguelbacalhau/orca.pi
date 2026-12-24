@@ -128,6 +128,7 @@ async function commitReviewed(
         detail: `The tree is that of ${parent}: the phase changed nothing.`,
       };
     await runtime.assertCandidate(cwd, { head: parent, tree, bytes }, "Commit");
+    await runtime.assertBranch(cwd);
     p.intent({ cwd, parent, tree, message });
     try {
       await commitIndex(exec, cwd, message, true);

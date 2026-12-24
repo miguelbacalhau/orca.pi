@@ -16,6 +16,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { TSchema } from "typebox";
 import { parseStrictJson, renderSchemaInstruction } from "../structured.ts";
 import { createJsonlReader } from "./jsonl.ts";
+import { piOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
 import { createPiNormalizer } from "./pi-events.ts";
 import type {
@@ -111,12 +112,16 @@ export interface PiReply {
    * `aborted`. A later assistant message (a retry that succeeded) supersedes
    * an earlier failure, so only the final reply decides.
    */
-  error(): string | undefined;
+  failure(): ReplyFailure | undefined;
 }
+
+/** A failed reply, as a `HarnessOutcome` says it. */
+type ReplyFailure = Required<Pick<HarnessOutcome, "error">> &
+  Pick<HarnessOutcome, "outage">;
 
 export function createPiReply(): PiReply {
   let text = "";
-  let failure: string | undefined;
+  let failure: ReplyFailure | undefined;
   return {
     event(event) {
       if (typeof event !== "object" || event === null) return;
@@ -132,12 +137,15 @@ export function createPiReply(): PiReply {
       if (role !== "assistant") return;
       // Pi's JSON mode exits 0 even when the final reply is a provider
       // error, so the reply's own stop reason is the only record of it.
-      failure =
-        stopReason === "error" || stopReason === "aborted"
-          ? typeof errorMessage === "string" && errorMessage !== ""
+      failure = undefined;
+      if (stopReason === "error" || stopReason === "aborted") {
+        const error =
+          typeof errorMessage === "string" && errorMessage !== ""
             ? errorMessage
-            : `Request ${stopReason}`
-          : undefined;
+            : `Request ${stopReason}`;
+        const outage = stopReason === "error" ? piOutage(error) : undefined;
+        failure = { error, ...(outage === undefined ? {} : { outage }) };
+      }
       const parts: string[] = [];
       let calls = false;
       for (const block of Array.isArray(content) ? content : []) {
@@ -157,7 +165,7 @@ export function createPiReply(): PiReply {
       else if (!calls && failure === undefined) text = "";
     },
     output: () => text,
-    error: () => failure,
+    failure: () => failure,
   };
 }
 
@@ -225,14 +233,15 @@ async function launchPi(
   /** What the running turn's replies amount to, the harness still up. */
   function answered(current: Turn, aborted: boolean): HarnessOutcome {
     const output = current.reply.output();
-    const error =
-      current.reply.error() ?? (aborted ? "Request aborted" : undefined);
+    const failure =
+      current.reply.failure() ??
+      (aborted ? { error: "Request aborted" } : undefined);
     return {
       ok: true,
       output,
       exitCode: null,
-      ...(error === undefined ? {} : { error }),
-      ...(error === undefined && request.schema !== undefined
+      ...failure,
+      ...(failure === undefined && request.schema !== undefined
         ? { structured: parseStrictJson(output) }
         : {}),
     };
@@ -293,7 +302,7 @@ async function launchPi(
     const error =
       exit?.error ??
       (code === 127 && events === 0 ? notFound : undefined) ??
-      reply?.error();
+      reply?.failure()?.error;
     return {
       ok: false,
       output: reply?.output() ?? "",
@@ -428,14 +437,15 @@ export const piAdapter: HarnessAdapter = {
       // The gate's shell reports a command it could not find as 127.
       if (exit.code === 127 && events === 0) throw new Error(notFound);
       const ok = exit.code === 0;
-      const error = reply.error();
+      const failure = reply.failure();
       const output = reply.output();
       return {
         ok,
         output,
         exitCode: exit.code,
-        ...(error === undefined ? {} : { error }),
-        ...(ok && error === undefined && request.schema !== undefined
+        // One that died failed by itself, whatever its last reply had met.
+        ...(ok || failure === undefined ? failure : { error: failure.error }),
+        ...(ok && failure === undefined && request.schema !== undefined
           ? { structured: parseStrictJson(output) }
           : {}),
       };

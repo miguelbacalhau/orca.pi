@@ -112,6 +112,7 @@ import {
   updatePhase,
   withRecords,
 } from "./objective-store.ts";
+import { outageOf, type Pause } from "./outage.ts";
 import {
   type ReviewPolicy,
   type Ruling,
@@ -990,6 +991,7 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
         ? latestFinal(repo, key)
         : latestAttempt(repo, key, phase);
     const asks = attempt && openQuestion(attempt);
+    const outage = attempt && outageOf(events(attempt));
     return {
       ...(phase === undefined ? {} : { phase }),
       total: phases.length,
@@ -997,6 +999,7 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
         ? phaseActivity(events(attempt), phase)
         : {}),
       ...now,
+      ...(outage ? { outage } : {}),
       ...(asks ? { asks } : {}),
     };
   } catch {
@@ -1281,6 +1284,7 @@ interface PhaseRun extends User {
   phase: string;
   manifest: Manifest;
   agent: StageRunner;
+  pause?: Pause;
   checks: readonly RepoCheck[];
   decisions?: CheckDecisions;
   live(): boolean;
@@ -1298,7 +1302,7 @@ function phaseWorkflow(run: PhaseRun) {
     phases: [],
     async run(wf: WorkflowContext<OrcaHost>): Promise<PhaseResult> {
       const { repo, key, manifest } = run;
-      const runtime = new Runtime(wf, manifest, run.agent, key);
+      const runtime = new Runtime(wf, manifest, run.agent, key, run.pause);
       const records = loadRecords(repo, key);
       const plan = records.plan;
       const phase = plan?.phases.find((p) => p.id === run.phase);
@@ -1638,7 +1642,11 @@ function phaseWorkflow(run: PhaseRun) {
         if (
           !phase.retryDecision &&
           !runtime.stageFinished(`${id}/implement`) &&
-          (revalidated || (await dirty(wf.exec, cwd)))
+          (revalidated ||
+            // One that lost its provider goes on instead: what it left is
+            // half a change, and nobody but its implementer finishes that.
+            (!runtime.metOutage(`${id}/implement`) &&
+              (await dirty(wf.exec, cwd))))
         ) {
           // The interrupted implementer's edits must be as it left them the
           // first time only. Since then the tree is the staged candidate's
@@ -2143,6 +2151,7 @@ interface FinalRun extends User {
   key: string;
   manifest: Manifest;
   agent: StageRunner;
+  pause?: Pause;
   checks: readonly RepoCheck[];
   /** The phase it comes after. */
   after: string;
@@ -2164,7 +2173,7 @@ function finalWorkflow(run: FinalRun) {
     phases: [],
     async run(wf: WorkflowContext<OrcaHost>) {
       const { repo, key, manifest } = run;
-      const runtime = new Runtime(wf, manifest, run.agent, key);
+      const runtime = new Runtime(wf, manifest, run.agent, key, run.pause);
       const records = loadRecords(repo, key);
       const plan = records.plan;
       const after = plan?.phases.find((p) => p.id === run.after);
@@ -2559,6 +2568,8 @@ export interface LoopDeps {
   decisions?: CheckDecisions;
   ask?: AskUser;
   agent?: StageRunner;
+  /** Stands in for the waits for a provider that is out of reach. */
+  pause?: Pause;
   prepared?(key: string): Promise<void>;
   live?(repo: Repository, key: string): boolean;
   preflight?: (
@@ -3215,6 +3226,7 @@ export class LoopExecutor {
           key,
           manifest,
           agent,
+          pause: this.deps.pause,
           checks,
           after: after.id,
           ask,
@@ -3583,6 +3595,7 @@ export class LoopExecutor {
               phase: phase.id,
               manifest,
               agent,
+              pause: this.deps.pause,
               checks,
               ask,
               holds,

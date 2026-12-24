@@ -934,6 +934,34 @@ describe("a claude turn", () => {
     expect(outcome).toMatchObject({ ok: false, output: "done", exitCode: 143 });
   });
 
+  it.each<[string, ProcessExit | undefined, string | undefined]>([
+    ["left as it does after an error", { code: 1 }, "certain"],
+    ["had to be ended", undefined, "certain"],
+    ["crashed", { code: 139 }, undefined],
+    ["was killed", { code: null }, undefined],
+  ])(
+    "knows an outage of a run whose Claude Code then %s: %j",
+    async (_how, exit, outage) => {
+      const cwd = worktree();
+      const { adapter, seen } = harness(
+        {
+          ...{ spawn: true, ignoreEof: exit === undefined },
+          turn: () => [
+            success({ is_error: true, api_error_status: 529, result: "busy" }),
+          ],
+        },
+        { exitGraceMs: exit === undefined ? 20 : 5000 },
+      );
+      const { context: ctx, host } = context(cwd);
+      const running = adapter.run({ ...launchOf(cwd), prompt: "go" }, ctx);
+      await vi.waitFor(() => expect(seen.inputEnded).toBe(true));
+      if (exit) host.close(exit);
+      const outcome = await running;
+      expect(outcome).toMatchObject({ ok: false, error: "busy" });
+      expect(outcome.outage).toBe(outage);
+    },
+  );
+
   it("streams each block as its own live reply, and reports every completed message once", async () => {
     const cwd = worktree();
     const stream = (event: Record<string, unknown>) => ({
@@ -1078,6 +1106,37 @@ describe("a claude turn", () => {
       error: "Invalid API key · Please run /login",
     });
     expect(outcome).not.toHaveProperty("tokens");
+  });
+
+  it("says that a turn met an outage, and takes the next ones in the same session", async () => {
+    const cwd = worktree();
+    const { adapter, seen } = harness({
+      turn: (_prompt, n) =>
+        n === 2
+          ? [success({ subtype: "error_during_execution", is_error: true })]
+          : n > 2
+            ? [success()]
+            : [
+                {
+                  ...{ type: "system", subtype: "api_retry", attempt: 10 },
+                  ...{ max_retries: 10, error: "unknown", error_status: null },
+                },
+                success({ is_error: true, result: "API Error: no connection" }),
+              ],
+    });
+    const session = await adapter.launch?.(launchOf(cwd), context(cwd).context);
+    await expect(session?.send("go")).resolves.toMatchObject({
+      ...{ ok: false, outage: "certain", error: "API Error: no connection" },
+    });
+    // What failed then does not excuse a later turn's own failure.
+    const crash = await session?.send("finish");
+    expect(crash).toMatchObject({ ok: false });
+    expect(crash).not.toHaveProperty("outage");
+    await expect(session?.send("finish")).resolves.toMatchObject({
+      ...{ ok: true, output: "done" },
+    });
+    expect(seen.queries).toBe(1);
+    await session?.close();
   });
 
   it("fails a turn whose stream ended without a result, with what the SDK threw", async () => {

@@ -41,12 +41,21 @@ import {
 } from "./contracts.ts";
 import { withSnapshot } from "./objective-research.ts";
 import {
+  DOUBTFUL_WAITS,
+  OUTAGE_WAITS,
+  outagePause,
+  type Pause,
+  pause,
+  SERVED_MS,
+} from "./outage.ts";
+import {
   agentContext,
   type ComparedRun,
   comparisonPrompt,
   wholeOutput,
 } from "./prompts.ts";
 import {
+  AgentOutage,
   readTools,
   type StageRunner,
   type StageSession,
@@ -139,6 +148,8 @@ export interface TurnBrief {
    * or its context was compacted. A findings turn is then the resume brief.
    */
   resume: boolean;
+  /** The session was sent this very turn already, and lost its provider in it. */
+  again: boolean;
 }
 /**
  * A phase's implementer: the one agent that builds the phase and then fixes
@@ -146,12 +157,15 @@ export interface TurnBrief {
  * session opens with the first turn there is to send, which after an
  * interruption is no longer the implement turn. A session cannot outlive
  * its process, and a turn that fails ends it, so the next turn opens
- * another: whatever it is, that session starts without the phase.
+ * another: whatever it is, that session starts without the phase. Only a turn
+ * that lost its provider leaves the session open, to take that turn again.
  */
 export class PhaseSession<T extends TSchema = TSchema> {
   private session: StageSession<T> | undefined;
   /** The last turn compacted the session's context. */
   private compacted = false;
+  /** The last turn lost its provider, and the session has it still to finish. */
+  private unfinished = false;
   /** Every session opened for the phase, in order. */
   readonly opened: string[] = [];
   constructor(private readonly open: () => StageSession<T>) {}
@@ -172,10 +186,11 @@ export class PhaseSession<T extends TSchema = TSchema> {
       const dead = this.session;
       this.session = undefined;
       this.compacted = false;
+      this.unfinished = false;
       await dead.close();
     }
     const resume = this.session === undefined || this.compacted;
-    const text = prompt({ resume });
+    const text = prompt({ resume, again: this.unfinished && !resume });
     if (this.session === undefined) {
       this.session = this.open();
       this.opened.push(this.session.id);
@@ -184,11 +199,18 @@ export class PhaseSession<T extends TSchema = TSchema> {
     try {
       const answer = await session.send({ kind, prompt: text, context });
       this.compacted = answer.compacted;
+      this.unfinished = false;
       return answer.value;
     } catch (error) {
+      if (error instanceof AgentOutage && !session.ended) {
+        this.compacted = error.compacted;
+        this.unfinished = true;
+        throw error;
+      }
       // The session is over; what follows is a new session's.
       this.session = undefined;
       this.compacted = false;
+      this.unfinished = false;
       await session.close();
       throw error;
     }
@@ -205,28 +227,48 @@ export class PhaseSession<T extends TSchema = TSchema> {
 }
 const CONTINUE_PARTIAL =
   "Continue partial work. Inspect git status and git diff HEAD before editing. Preserve existing changes.";
+const FINISH_TURN =
+  "The connection to the model's provider was lost during your last turn. Finish that turn from where it stopped: inspect git status and git diff HEAD, keep what you did, and answer as its prompt asks.";
+/** One attempt of a step, as the journal names it. */
+interface Attempt {
+  id: string;
+  input: string;
+  attempt: number;
+}
 export class Runtime {
   /** Only a restart of the already exhausted step may spend a user resume. */
   private resumed = false;
   /** The retried step whose attempt runs now. */
-  private attempting: { id: string; input: string } | undefined;
+  private attempting: Attempt | undefined;
   readonly retry: StepRunner = async (definition, input, run) => {
     const { id, recovery } = definition;
     if (recovery?.kind !== "reconcile")
       throw new Error("Retry requires reconciliation");
     const directory = this.manifest.directory;
     const identity = digest({ input, version: definition.version });
-    /** The last attempt allowed now; one that ended in the queue adds one. */
+    /**
+     * The last attempt allowed now. One that ended in the queue, or that an
+     * outage kept from its end, adds one.
+     */
     const allowed = () => {
       let ceiling = 2;
+      const unserved = new Set<number | undefined>();
       for (const { type, data } of events(directory)) {
-        const of = data as { id?: string; input?: string; exhausted?: number };
+        const of = data as {
+          id?: string;
+          input?: string;
+          exhausted?: number;
+          attempt?: number;
+        };
         if (of.id !== id || of.input !== identity) continue;
-        if (type === "step-resume" && of.exhausted === ceiling) ceiling += 2;
+        if (type === "step-resume" && of.exhausted === ceiling + unserved.size)
+          ceiling += 2;
         if (type === "checks-wait") ceiling++;
         if (type === "checks-turn") ceiling--;
+        if (type === "outage") unserved.add(of.attempt);
+        if (type === "outage-over") unserved.delete(of.attempt);
       }
-      return ceiling;
+      return ceiling + unserved.size;
     };
     let invoked = 0;
     for (;;) {
@@ -268,7 +310,7 @@ export class Runtime {
           async (ctx, values) => {
             attempt = ctx.attempt;
             invoked++;
-            this.attempting = { id, input: identity };
+            this.attempting = { id, input: identity, attempt };
             try {
               return await run(ctx, values);
             } finally {
@@ -294,12 +336,102 @@ export class Runtime {
     }
   };
 
+  /**
+   * Runs `ask`, which asks an agent, again for as long as its provider is out of
+   * reach or refuses to serve it: after a pause that grows, `OUTAGE_WAITS` times
+   * in a row at most, and of those `DOUBTFUL_WAITS` for what may be no outage.
+   * Then it is the failure of `attempt`, like anything else that comes of it.
+   * Until then the attempt is not counted.
+   * Hold nothing here that others wait for: a night may pass.
+   */
+  private async outlast<T>(
+    attempt: Attempt,
+    ask: () => Promise<T>,
+  ): Promise<T> {
+    const { directory } = this.manifest;
+    let since: number | undefined;
+    let pauses = 0;
+    let { waits, doubtful } = this.waited(attempt);
+    let met = false;
+    for (;;) {
+      const asked = Date.now();
+      try {
+        return await ask();
+      } catch (error) {
+        const now = Date.now();
+        if (now - asked > SERVED_MS) {
+          since = undefined;
+          pauses = 0;
+        }
+        const outage = error instanceof AgentOutage;
+        if (outage) waits++;
+        if (outage && error.kind === "doubtful") doubtful++;
+        if (!outage || waits > OUTAGE_WAITS || doubtful > DOUBTFUL_WAITS) {
+          // Stopped, it did not fail.
+          if (met && !this.wf.signal.aborted)
+            event(directory, "outage-over", { ...attempt });
+          throw error;
+        }
+        met = true;
+        since ??= now;
+        const wait = outagePause(pauses++);
+        event(directory, "outage", {
+          ...attempt,
+          since: new Date(since).toISOString(),
+          until: new Date(now + wait).toISOString(),
+          waits,
+          doubtful,
+        });
+        await this.waitFor(wait, this.wf.signal);
+      }
+    }
+  }
+
+  /**
+   * How many times in a row the step waited for its provider already. A resume
+   * and the next attempt go on from there; only the user's grant of more
+   * attempts begins anew, and a step that came through asks no more.
+   */
+  private waited({ id, input }: Attempt): { waits: number; doubtful: number } {
+    const last = events(this.manifest.directory).findLast(({ type, data }) => {
+      const of = data as Partial<Attempt>;
+      return (
+        (type === "outage" || type === "step-resume") &&
+        of.id === id &&
+        of.input === input
+      );
+    });
+    return last?.type === "outage"
+      ? (last.data as { waits: number; doubtful: number })
+      : { waits: 0, doubtful: 0 };
+  }
+
+  /** Whether the step `key` ever lost its provider in this attempt of the phase. */
+  metOutage(key: string): boolean {
+    return events(this.manifest.directory).some(
+      (e) => e.type === "outage" && (e.data as Attempt).id === key,
+    );
+  }
+
+  /**
+   * Whether the writer of `key` left partial work, which must be as it left it.
+   * One that went on from its partial work and was cut off, its process with it,
+   * told no more of its edits: the tree is its own then.
+   */
   async checkPartial(cwd: string, key: string) {
-    const previous = events(this.manifest.directory).findLast(
+    const told = events(this.manifest.directory).filter(
       (e) =>
-        e.type === "partial-work" && (e.data as { key: string }).key === key,
-    )?.data as { identity: string } | undefined;
-    if (previous && previous.identity !== (await this.git.workDigest(cwd)))
+        (e.type === "partial-work" || e.type === "stage") &&
+        (e.data as { key: string }).key === key,
+    );
+    const previous = told.findLast((e) => e.type === "partial-work")?.data as
+      | { identity: string }
+      | undefined;
+    if (
+      previous &&
+      told.at(-1)?.type === "partial-work" &&
+      previous.identity !== (await this.git.workDigest(cwd))
+    )
       throw new ManualRecovery(
         "Edits changed after the interrupted writer. Inspect git status and restore the partial work before /obj start.",
       );
@@ -375,6 +507,7 @@ export class Runtime {
     readonly agent: StageRunner,
     /** The objective the attempt belongs to, named on its agents' recordings. */
     readonly objective: string,
+    private readonly waitFor: Pause = pause,
   ) {
     this.git = integrationGit(wf.exec, manifest.repository);
     this.identity = digest(manifest);
@@ -486,7 +619,9 @@ export class Runtime {
    * round, a failed check or a refused commit found. Each turn is a step of
    * its own, so a resume replays the turns that completed and sends the
    * first that did not, to a session opened for it. `compose` writes the
-   * prompt from the context, and is told when the session lacks the phase.
+   * prompt from the context, and is told when the session lacks the phase. A
+   * session that lost its provider in the turn holds the prompt, and is only
+   * asked to finish.
    */
   async turn<T extends TSchema, C = unknown>(
     session: PhaseSession<T>,
@@ -507,13 +642,15 @@ export class Runtime {
       true,
       ({ provisioning, continuing }) =>
         session.send(kind, context, (brief) =>
-          [
-            compose(context, brief),
-            provisioning,
-            continuing ? CONTINUE_PARTIAL : undefined,
-          ]
-            .filter((part) => part !== undefined)
-            .join("\n\n"),
+          brief.again
+            ? FINISH_TURN
+            : [
+                compose(context, brief),
+                provisioning,
+                continuing ? CONTINUE_PARTIAL : undefined,
+              ]
+                .filter((part) => part !== undefined)
+                .join("\n\n"),
         ),
     );
   }
@@ -562,55 +699,60 @@ export class Runtime {
         },
       },
       input,
-      async () => {
-        if ((await this.git.run(["rev-parse", "HEAD"], cwd)) !== m.baseCommit)
-          throw new ManualRecovery(
-            "The objective HEAD changed. Inspect it before resuming.",
+      () =>
+        this.outlast(this.attempting as Attempt, async () => {
+          if ((await this.git.run(["rev-parse", "HEAD"], cwd)) !== m.baseCommit)
+            throw new ManualRecovery(
+              "The objective HEAD changed. Inspect it before resuming.",
+            );
+          await this.assertBranch(cwd);
+          if (!mutating && (label === "code-review" || label === "verify")) {
+            const checked = events(m.directory).findLast(
+              (e) => e.type === "candidate",
+            )?.data as Candidate | undefined;
+            if (checked) await this.assertCandidate(cwd, checked, label);
+          }
+          const continuing = mutating && (await this.checkPartial(cwd, key));
+          event(m.directory, "stage", { key, stage: label, cwd });
+          // The first stage after a failed provisioning hears about it: it
+          // may be the agent that fixes the build.
+          const provisioning = this.provisioning.get(cwd);
+          this.provisioning.delete(cwd);
+          const value = validate(
+            schema,
+            await ask({ provisioning, continuing }).catch(async (error) => {
+              // Whoever is asked next has not heard it.
+              if (provisioning && error instanceof AgentOutage)
+                this.provisioning.set(cwd, provisioning);
+              if (mutating) {
+                const git = integrationGit(this.wf.host.pi, cwd);
+                event(m.directory, "partial-work", {
+                  key,
+                  identity: await git.workDigest(cwd),
+                });
+              }
+              throw error;
+            }),
+            key,
           );
-        if (!mutating && (label === "code-review" || label === "verify")) {
-          const checked = events(m.directory).findLast(
-            (e) => e.type === "candidate",
-          )?.data as Candidate | undefined;
-          if (checked) await this.assertCandidate(cwd, checked, label);
-        }
-        const continuing = mutating && (await this.checkPartial(cwd, key));
-        event(m.directory, "stage", { key, stage: label, cwd });
-        // The first stage after a failed provisioning hears about it: it
-        // may be the agent that fixes the build.
-        const provisioning = this.provisioning.get(cwd);
-        this.provisioning.delete(cwd);
-        const value = validate(
-          schema,
-          await ask({ provisioning, continuing }).catch(async (error) => {
-            if (mutating) {
-              const git = integrationGit(this.wf.host.pi, cwd);
-              event(m.directory, "partial-work", {
-                key,
-                identity: await git.workDigest(cwd),
-              });
-            }
-            throw error;
-          }),
-          key,
-        );
-        writeJson(
-          path.join(
-            m.directory,
-            mutating
-              ? "plans"
-              : label === "code-review"
-                ? "reviews"
-                : "verification",
-            `${key.replaceAll("/", "-")}.json`,
-          ),
-          value,
-        );
-        event(m.directory, "stage-completed", {
-          key,
-          digest: digest(value),
-        });
-        return value;
-      },
+          writeJson(
+            path.join(
+              m.directory,
+              mutating
+                ? "plans"
+                : label === "code-review"
+                  ? "reviews"
+                  : "verification",
+              `${key.replaceAll("/", "-")}.json`,
+            ),
+            value,
+          );
+          event(m.directory, "stage-completed", {
+            key,
+            digest: digest(value),
+          });
+          return value;
+        }),
     );
   }
   /**
@@ -666,6 +808,21 @@ export class Runtime {
     });
   }
   /**
+   * Refuses to go on when `cwd` is on another branch than the attempt's, even
+   * at the same commit: the phase would be committed there.
+   */
+  async assertBranch(cwd: string): Promise<void> {
+    const { targetRef } = this.manifest;
+    const ref = await this.git.run(
+      ["rev-parse", "--symbolic-full-name", "HEAD"],
+      cwd,
+    );
+    if (ref !== targetRef)
+      throw new ManualRecovery(
+        `The objective worktree is no longer on ${targetRef.replace("refs/heads/", "")}. Check it out there, then /obj start.`,
+      );
+  }
+  /**
    * Runs `body` with this run's secret links stripped from `cwd`, and places
    * them again afterwards: for a stage that reads adversarial content and
    * needs no credentials.
@@ -692,7 +849,10 @@ export class Runtime {
    * turn is kept meanwhile.
    */
   async inTurn<T>(run: (exec: Exec) => Promise<T>): Promise<T> {
-    const step = this.attempting;
+    const step = this.attempting && {
+      id: this.attempting.id,
+      input: this.attempting.input,
+    };
     const { directory, repository } = this.manifest;
     const { signal } = this.wf;
     const scope = this.wf.scope.fork();
@@ -788,15 +948,19 @@ export class Runtime {
   ): Promise<boolean> {
     if (current.ok || current.killed || [126, 127].includes(current.code))
       return false;
-    const file = path.join(
-      this.manifest.directory,
-      "verification",
-      `comparison-${digest({ base, command, current })}.json`,
-    );
+    const { directory } = this.manifest;
+    const input = digest({ base, command, current });
+    const id = `comparison-${input}`;
+    const file = path.join(directory, "verification", `${id}.json`);
     if (fs.existsSync(file))
       return JSON.parse(fs.readFileSync(file, "utf8")).same === true;
     const { signal, host, exec } = this.wf;
-    for (let i = 0; i < 2; i++) {
+    // A resume has the tries that are left, and no more.
+    const failed = events(directory).filter(
+      (e) =>
+        e.type === "comparison-failed" && (e.data as { id: string }).id === id,
+    ).length;
+    for (let i = failed; i < 2; i++) {
       signal.throwIfAborted();
       try {
         const proof = await withSnapshot(
@@ -854,19 +1018,23 @@ export class Runtime {
               return { ...run, whole };
             };
             try {
-              const review = await snapshot.ask(
-                "code-review",
-                "code-review",
-                comparisonPrompt(
-                  base,
-                  command,
-                  compared("base", original),
-                  compared("candidate", current),
+              const prompt = comparisonPrompt(
+                base,
+                command,
+                compared("base", original),
+                compared("candidate", current),
+              );
+              const attempt = { id, input, attempt: i + 1 };
+              const review = await this.outlast(attempt, () =>
+                snapshot.ask(
+                  "code-review",
+                  "code-review",
+                  prompt,
+                  Type.Object({
+                    same: Type.Boolean(),
+                    reason: Type.String({ minLength: 1 }),
+                  }),
                 ),
-                Type.Object({
-                  same: Type.Boolean(),
-                  reason: Type.String({ minLength: 1 }),
-                }),
               );
               return { original, ...review };
             } finally {
@@ -890,7 +1058,7 @@ export class Runtime {
             `Baseline unproven for ${command.id}: ${String(error)}. Check remains required.`,
             "warning",
           );
-        }
+        } else event(directory, "comparison-failed", { id });
       }
     }
     return false;

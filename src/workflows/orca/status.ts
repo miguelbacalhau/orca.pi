@@ -1,6 +1,7 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { SessionState } from "./objective-host.ts";
 import type { ChatQuestion } from "./objective-questions.ts";
+import type { Outage } from "./outage.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -124,13 +125,30 @@ export interface Build extends PhaseActivity {
   silent?: boolean;
   /** Whose checks it waits for, to run its own. */
   waitsFor?: string;
+  /** Its wait for a provider that it could not reach, or that refused to serve it. */
+  outage?: Outage;
   /** What it asked the user, and waits for. */
   asks?: ChatQuestion;
 }
 
+/** The time of day of `at`, with its date when that is not today's. */
+function clock(at: string): string {
+  const date = new Date(at);
+  const time = [date.getHours(), date.getMinutes()]
+    .map((n) => String(n).padStart(2, "0"))
+    .join(":");
+  return date.toDateString() === new Date().toDateString()
+    ? time
+    : `${date.toLocaleDateString("en", { month: "short", day: "numeric" })} ${time}`;
+}
+
+/** What a build that waits for the provider says of it. */
+export const outageLabel = ({ since, until }: Outage): string =>
+  `waits for the connection to the provider since ${clock(since)}, tries again at ${clock(until)}`;
+
 /** Where a build stands, the same words everywhere: `P3/6 code-review r2`. */
 export function buildLabel(build: Build): string {
-  const { phase, total, stage, round, silent, waitsFor } = build;
+  const { phase, total, stage, round, silent, waitsFor, outage } = build;
   const at =
     phase === undefined
       ? ["final acceptance"]
@@ -142,7 +160,11 @@ export function buildLabel(build: Build): string {
             : []),
         ];
   const waits =
-    waitsFor === undefined ? "" : `, waits for the checks of ${waitsFor}`;
+    waitsFor !== undefined
+      ? `, waits for the checks of ${waitsFor}`
+      : outage
+        ? `, ${outageLabel(outage)}`
+        : "";
   return `${at.filter(Boolean).join(" ")}${waits}${silent ? ", does not answer" : ""}`;
 }
 

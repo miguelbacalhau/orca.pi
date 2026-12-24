@@ -36,6 +36,7 @@ import {
   type ProcessExit,
   type ProcessHost,
 } from "./host.ts";
+import { createClaudeOutage } from "./outage.ts";
 import { findOnPath } from "./path.ts";
 import type {
   Availability,
@@ -803,6 +804,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       servers,
     };
     const normalizer = createClaudeNormalizer(executable);
+    const outage = createClaudeOutage();
     /** The running turn's answer, once. */
     let settleTurn: ((outcome: HarnessOutcome) => void) | undefined;
     /** The session's totals as of the last result that reported any. */
@@ -812,6 +814,8 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
     let closing = false;
     /** This adapter aborted the SDK: what its stream throws next is expected. */
     let aborting = false;
+    /** Claude Code outstayed its closed input, and was ended for it. */
+    let forced = false;
     /** The last result was an error: the iterator throws what it said. */
     let failedResult = false;
     /** Set once the query's stream ended: how the process went. */
@@ -862,6 +866,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
         : "";
       const subtype =
         typeof result.subtype === "string" ? result.subtype : "error";
+      const kind = outage.of(result);
       return {
         ok: false,
         output,
@@ -870,6 +875,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           subtype === "success"
             ? output || "Claude Code reported an error"
             : `Claude Code ended the turn with ${subtype}${errors === "" ? "" : `: ${errors}`}`,
+        ...(kind === undefined ? {} : { outage: kind }),
         ...reported(),
       };
     }
@@ -885,6 +891,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
 
     function consume(message: unknown): void {
       for (const event of normalizer.message(message)) context.emit(event);
+      outage.message(message);
       if (!isObject(message)) return;
       if (message.type === "system" && message.subtype === "init") {
         const mismatch = toolMismatch(
@@ -919,6 +926,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       ]);
       if (timer !== undefined) clearTimeout(timer);
       if (exit !== undefined) return exit;
+      forced = true;
       child.terminate();
       return child.closed;
     }
@@ -933,6 +941,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       leaving = setTimeout(() => {
         if (gone !== undefined) return;
         aborting = true;
+        forced = true;
         hosted?.terminate();
         controller.abort();
       }, exitGrace);
@@ -954,6 +963,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       gone = {
         exitCode: exit?.code ?? null,
         ...(failure === undefined ? {} : { error: failure }),
+        ...(forced ? { forced } : {}),
       };
       // A turn the stream ended under never got its result.
       settle(lost());
@@ -1003,6 +1013,7 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
           });
         return new Promise<HarnessOutcome>((resolve) => {
           settleTurn = resolve;
+          outage.turn();
           input.push(prompt);
         });
       },
@@ -1040,8 +1051,19 @@ export function createClaudeAdapter(deps: ClaudeDeps = {}): HarnessAdapter {
       const exit = await session.exited;
       const exitCode = exit.exitCode ?? outcome.exitCode;
       // An error the turn already reported stands as it was said.
-      if (!outcome.ok || outcome.error !== undefined)
-        return { ...outcome, exitCode };
+      if (!outcome.ok || outcome.error !== undefined) {
+        const { outage, ...failed } = outcome;
+        // Claude Code leaves with 1 after an error result. One that died in
+        // another way failed by itself, whatever its turn had met.
+        const left =
+          exit.forced ||
+          (exit.error === undefined && (exitCode === 0 || exitCode === 1));
+        return {
+          ...failed,
+          ...(outage !== undefined && left ? { outage } : {}),
+          exitCode,
+        };
+      }
       // An answer is not a run that ended well: a stream that then failed,
       // or a Claude Code that left unsuccessfully, fails it.
       if (exit.error !== undefined)

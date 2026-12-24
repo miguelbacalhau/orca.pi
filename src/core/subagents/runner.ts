@@ -27,6 +27,7 @@ import type {
   HarnessLaunch,
   HarnessOutcome,
   HarnessSession,
+  OutageKind,
 } from "./harness/types.ts";
 import {
   addLiveAgent,
@@ -106,6 +107,7 @@ type SettledResult = SubagentResult & { value?: unknown };
 interface Verdict {
   status: SubagentResult["status"];
   error?: string;
+  outage?: OutageKind;
   validated?: { value: unknown };
 }
 
@@ -115,6 +117,7 @@ interface Ending {
   output: string;
   exitCode: number | null;
   error?: string;
+  outage?: OutageKind;
   validated?: { value: unknown };
   /** The harness's own totals, which win over the stream's counts. */
   totals?: TokenUsage;
@@ -342,6 +345,7 @@ function createLaunch(
       output,
       exitCode,
       ...(errorMessage !== undefined ? { errorMessage } : {}),
+      ...(ending.outage ? { outage: ending.outage } : {}),
       ...reason,
       ...(usage === undefined ? {} : { usage }),
       ...(ending.validated ?? {}),
@@ -364,7 +368,11 @@ function createLaunch(
       return { status: "failed", error: errorText(thrown) };
     // A clean exit whose final reply errored is a failure first.
     if (outcome.error !== undefined)
-      return { status: "failed", error: outcome.error };
+      return {
+        status: "failed",
+        error: outcome.error,
+        ...(outcome.outage ? { outage: outcome.outage } : {}),
+      };
     if (!outcome.ok)
       return { status: "failed", error: exitFailure(outcome.exitCode) };
     if (outputSchema === undefined) return { status: "completed" };
@@ -620,7 +628,7 @@ export const CLOSE_GRACE_MS = 5000;
  * a one-shot run and validated against `config.outputSchema`, the only
  * schema the session ever has. The recording holds every turn: a
  * `session.input` per prompt, and `session.end` only once the session is
- * closed, killed, or a turn failed.
+ * closed, killed, or a turn failed by anything but an outage.
  *
  * The lifecycle is `runSubagent`'s. The recording exists and the session is
  * registered with the calling scopes before this returns; the harness
@@ -646,6 +654,8 @@ export function openSubagentSession<T extends TSchema>(
   /** The harness's own totals as of its last answer. */
   let totals: TokenUsage | undefined;
   let compacted = false;
+  /** The last turn met an outage, and none completed since. */
+  let outage: Verdict | undefined;
   launch.observe = (event) => {
     if (event.type === "notice" && event.compaction !== undefined)
       compacted = true;
@@ -754,6 +764,19 @@ export function openSubagentSession<T extends TSchema>(
     }
     const usage = launch.usageOf(totals);
     const reported = usage === undefined ? {} : { usage };
+    // The provider failed, and not the session: a harness that is still up
+    // holds the conversation, and takes the turn again when it is asked to.
+    outage = verdict.outage ? verdict : undefined;
+    if (outage && harnessExit === undefined && ending === undefined)
+      return {
+        status: "failed",
+        output,
+        exitCode: null,
+        ...(verdict.error === undefined ? {} : { errorMessage: verdict.error }),
+        outage: verdict.outage,
+        ...reported,
+        compacted,
+      };
     if (verdict.status === "completed" && ending === undefined) {
       lastOutput = output;
       return {
@@ -780,6 +803,7 @@ export function openSubagentSession<T extends TSchema>(
       output,
       exitCode: outcome?.exitCode ?? host.exitCode,
       ...(final.error === undefined ? {} : { errorMessage: final.error }),
+      ...(final.outage ? { outage: final.outage } : {}),
       ...(final.status === "aborted" ? { abortReason: "owner" as const } : {}),
       ...reported,
       compacted,
@@ -852,7 +876,7 @@ export function openSubagentSession<T extends TSchema>(
           : harnessExit?.error;
       await end(
         failure === undefined
-          ? { status: "completed" }
+          ? (outage ?? { status: "completed" })
           : { status: "failed", error: failure },
       );
     })();

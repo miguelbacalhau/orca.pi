@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TokenUsage } from "./events.ts";
 import type { Harness } from "./harness/registry.ts";
+import type { OutageKind } from "./harness/types.ts";
 
 /**
  * Thinking level accepted by a child pi process (`--thinking`), derived from the
@@ -63,6 +64,11 @@ export interface SubagentResult {
   output: string;
   exitCode: number | null;
   errorMessage?: string;
+  /**
+   * Set on a `failed` run that the network or the provider failed, as its
+   * harness knows it: the same run may pass later.
+   */
+  outage?: OutageKind;
   /** Set on `aborted`: the run's owner killed it, which is a cancellation. */
   abortReason?: "owner";
   /** The tokens the run used, whatever its outcome; absent when unreported. */
@@ -100,6 +106,7 @@ export type StructuredSubagentResult<V> =
       output: string;
       exitCode: number | null;
       errorMessage?: string;
+      outage?: OutageKind;
       abortReason?: "owner";
       usage?: TokenUsage;
     };
@@ -116,7 +123,8 @@ export interface StructuredSubagentHandle<V> {
 
 /**
  * How one turn of a session ended. `usage` is the session's so far, never
- * the turn's alone. A turn that did not complete ended its session.
+ * the turn's alone. A turn that did not complete ended its session, but for
+ * an `outage`, which leaves a session whose harness is still up to go on.
  */
 export type SessionTurnResult<V> = StructuredSubagentResult<V> & {
   /**
@@ -145,7 +153,8 @@ export interface SubagentSession<V> {
   /**
    * Runs one turn. Turns do not overlap: one sent while another runs, or
    * after the session ended, comes back `failed`. A turn that fails or is
-   * aborted ends the session. Rejects only when the session's process
+   * aborted ends the session, but for one that met an `outage`: its
+   * conversation, prompt included, takes the next turn. Rejects only when the session's process
    * group could not be ended (`ManualRecovery`): something may still be
    * writing, and nothing may be launched beside it.
    */

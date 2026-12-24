@@ -193,6 +193,7 @@ export function spawnAgent(
  * One recording holds the whole session: a `session.input` per turn, and
  * `session.end` only once the session is closed or killed, or a turn failed.
  * A turn that fails ends the session; whoever wants to go on opens another.
+ * One that met an `outage` does not, unless its harness is gone too.
  *
  * The session belongs to the execution scope it is opened in, which kills it
  * when cancelled and closes it when drained. Open it in the scope that lives

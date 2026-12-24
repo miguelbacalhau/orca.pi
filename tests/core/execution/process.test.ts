@@ -250,6 +250,17 @@ describe("scopedExec", () => {
     }
   });
 
+  it("reads a character that comes in two parts as one", async () => {
+    const scope = new ExecutionScope();
+    const { stdout, stderr } = await scopedExec(scope)("/bin/sh", [
+      "-c",
+      "printf '\\342\\206'; printf '\\303' >&2; sleep 0.2; printf '\\252'; printf '\\251' >&2",
+    ]);
+    expect([stdout, stderr]).toEqual(["↪", "é"]);
+    scope.close();
+    await scope.drain();
+  });
+
   it("kills what a command left running once it exits", async () => {
     const pidFile = path.join(temp(), "leftover.pid");
     const scope = new ExecutionScope();

@@ -773,6 +773,7 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 | `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |
+| `● building P2/5 review r2, waits for the connection to the provider since <time>, tries again at <time>` | the model's provider is [out of reach or refuses to serve](#stopping-and-recovery). Nothing is asked of you |
 | `● working` | the model has the turn, or a command of yours runs, which is named |
 | `● starting`, `■ stopping` | its session comes up or goes down |
 | `○ your turn: <last line>` | the same reply once you have been in and left, until its next turn |
@@ -842,8 +843,30 @@ derive checks. Each agent runs in its own Pi process with restricted tools. Thes
 not provide an operating-system sandbox.
 
 Agent stages and phase and final checks get two attempts for execution errors. A red result
-goes to assessment. If execution fails twice, fix the outage and explicitly resume with
+goes to assessment. If execution fails twice, fix the cause and explicitly resume with
 `/obj start` to grant that step two more attempts. The attempt journal tracks this allowance.
+
+A build does not end because the model's provider is out of reach. When an agent fails on a lost,
+refused or timed out connection, a name that does not resolve, an overloaded provider, a server
+error (5xx) or a rate limit (429), that is no attempt of its stage. The build waits and asks again:
+after 15 seconds, then after twice as long each time, up to 5 minutes. After 150 waits in a row, some
+12 hours, the failure counts as an attempt after all. Waits are counted, so a sleep of the machine
+uses up none: the build goes on by itself once a laptop is awake and online again. Meanwhile it holds
+up no other build. The objective's first row, the footer, the `o` view and `/obj status` say since
+when it waits and when it asks again. `/obj stop`, now, ends the wait at once, and the next
+`/obj start` asks again at once.
+
+- The implementer goes on in the conversation it had, when its process still runs. Otherwise a new one
+  is told where the work stands, also when you stopped the build meanwhile. What is in the worktree
+  stays.
+- Some failures may pass soon or last: a quota or usage limit that does not say when it lifts, a 429
+  without a reason, a login that could not be refreshed, a certificate or an address that was refused.
+  Only eight of the waits in a row may be for these, some 25 minutes. After that they count as
+  attempts. `/obj start` on a step that ran out of attempts grants the waits anew too.
+- A usage limit that says when it lifts is waited for when that is within 30 minutes. A later one,
+  billing, a model your plan does not include, refused credentials, an unknown model, a crash, an
+  invalid answer and every failure Orca does not recognize count as attempts at once.
+
 Reopening the objective alone grants nothing. Finish interrupted attempts from an older
 contract with the build that created them before upgrading.
 

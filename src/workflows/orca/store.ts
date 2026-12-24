@@ -174,6 +174,25 @@ const payloadSchemas: Record<string, TSchema> = {
   // than the error an older build gives on a journal that has them.
   "checks-wait": Type.Object({ id: string, input: string }),
   "checks-turn": Type.Object({ id: string, input: string }),
+  // The provider failed an agent, and `until` it is not asked again. An attempt
+  // of a step that met an outage is not counted, unless `outage-over` says that
+  // it went on and failed by itself. `waits` counts the waits in a row,
+  // this one included, and `doubtful` those of them for what may not pass: a
+  // resume goes on from there.
+  outage: Type.Object({
+    id: string,
+    input: string,
+    attempt: Type.Integer(),
+    since: string,
+    until: string,
+    waits: Type.Integer({ minimum: 1 }),
+    doubtful: Type.Integer({ minimum: 0 }),
+  }),
+  "outage-over": Type.Object({
+    id: string,
+    input: string,
+    attempt: Type.Integer(),
+  }),
   // What the attempt proves baselines against. No new generation either: one
   // without it asks git when it resumes.
   base: Type.Union([
@@ -181,6 +200,8 @@ const payloadSchemas: Record<string, TSchema> = {
     Type.Object({ none: string }),
   ]),
   "partial-work": Type.Object({ key: string, identity: string }),
+  // A baseline comparison, by its digest, that failed and has a try left.
+  "comparison-failed": Type.Object({ id: string }),
   "step-retry": Type.Object({
     id: string,
     attempt: Type.Integer(),

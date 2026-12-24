@@ -13,6 +13,7 @@ import {
   DEFAULT_HARNESS,
   openAgentSession,
   type SpawnOptions,
+  type SubagentResult,
   spawnAgent,
 } from "../../core/subagents/api.ts";
 import { spawnOptions } from "../../session/agents/api.ts";
@@ -80,6 +81,7 @@ export interface StageSession<T extends TSchema = TSchema> {
   /**
    * Runs one turn. Throws as a `StageRunner` does when the turn fails or is
    * cancelled, and the session is over then: whoever goes on opens another.
+   * After an `AgentOutage` it may not be (`ended`), and takes the turn again.
    */
   send(turn: TurnRequest): Promise<TurnAnswer<T>>;
   /**
@@ -94,6 +96,22 @@ export interface SessionRequest<T extends TSchema = TSchema> {
   schema: T;
   options: Omit<SpawnOptions, "prompt">;
 }
+/**
+ * An agent failed because the network or the provider did, as its harness knows
+ * it (`SubagentResult.outage`): the same request may pass later.
+ */
+export class AgentOutage extends Error {
+  constructor(
+    message: string,
+    /** Whether it is certain to pass, as the harness knows it. */
+    readonly kind: NonNullable<SubagentResult["outage"]>,
+    /** The harness compacted the session's context during the lost turn. */
+    readonly compacted = false,
+  ) {
+    super(message);
+  }
+}
+/** Answers a request, or throws: an `AgentOutage`, an abort, or what else failed. */
 export interface StageRunner {
   <T extends TSchema>(request: AgentRequest<T>): Promise<Static<T>>;
   /**
@@ -121,10 +139,12 @@ export function stageRunner(ctx: ExtensionContext): StageRunner {
     const result = await handle.wait();
     if (result.status === "aborted")
       throw new DOMException("Agent cancelled", "AbortError");
-    if (result.status !== "completed")
-      throw new Error(
-        `${request.stage} agent ${result.status}: ${result.errorMessage ?? result.output}`,
-      );
+    if (result.status !== "completed") {
+      const why = `${request.stage} agent ${result.status}: ${result.errorMessage ?? result.output}`;
+      throw result.outage
+        ? new AgentOutage(why, result.outage)
+        : new Error(why);
+    }
     return result.value;
   };
   run.open = (request) => {
@@ -142,10 +162,12 @@ export function stageRunner(ctx: ExtensionContext): StageRunner {
         const result = await session.send(turn.prompt);
         if (result.status === "aborted")
           throw new DOMException("Agent cancelled", "AbortError");
-        if (result.status !== "completed")
-          throw new Error(
-            `${request.stage} agent ${result.status} in its ${turn.kind} turn: ${result.errorMessage ?? result.output}`,
-          );
+        if (result.status !== "completed") {
+          const why = `${request.stage} agent ${result.status} in its ${turn.kind} turn: ${result.errorMessage ?? result.output}`;
+          throw result.outage
+            ? new AgentOutage(why, result.outage, result.compacted)
+            : new Error(why);
+        }
         return { value: result.value, compacted: result.compacted };
       },
       close: () => session.close(),

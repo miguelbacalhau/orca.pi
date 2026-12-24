@@ -8,6 +8,7 @@ import {
   ManualRecovery,
 } from "../../../src/core/execution/api.ts";
 import { refreshLogRoot } from "../../../src/session/agents/api.ts";
+import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import { checksFile } from "../../../src/workflows/orca/checks.ts";
 import type { Finding } from "../../../src/workflows/orca/contracts.ts";
 import { CheckDecisions } from "../../../src/workflows/orca/decisions.ts";
@@ -73,6 +74,8 @@ import {
   updatePhase,
 } from "../../../src/workflows/orca/objective-store.ts";
 import { decide } from "../../../src/workflows/orca/objective-tools.ts";
+import { liveDigest } from "../../../src/workflows/orca/objective-view.ts";
+import type { Pause } from "../../../src/workflows/orca/outage.ts";
 import type { StopPoint } from "../../../src/workflows/orca/pipeline.ts";
 import { findingsTurnRules } from "../../../src/workflows/orca/prompts.ts";
 import { Runtime } from "../../../src/workflows/orca/runtime.ts";
@@ -83,6 +86,7 @@ import {
   recordedAgents,
 } from "../../../src/workflows/orca/sessions.ts";
 import {
+  AgentOutage,
   type StageRunner,
   stageRunner,
 } from "../../../src/workflows/orca/stage-runner.ts";
@@ -93,6 +97,8 @@ import {
 } from "../../core/subagents/fixtures/children.ts";
 import {
   piCompaction,
+  piReply,
+  type RpcChild,
   type RpcTurn,
   rpcSpawn,
 } from "../../core/subagents/fixtures/rpc.ts";
@@ -1216,7 +1222,7 @@ describe("LoopExecutor", () => {
       }
     },
   );
-  it("allows only two more calls on an explicit resume during a continuing outage", async () => {
+  it("allows only two more calls on an explicit resume during a continuing failure", async () => {
     const { agent, calls } = scripted({
       hook(request) {
         if (request.stage === "code-review") throw new Error("offline");
@@ -1230,6 +1236,207 @@ describe("LoopExecutor", () => {
     await run(s);
     expect(calls("code-review")).toHaveLength(4);
     expect(calls("implement")).toHaveLength(1);
+  });
+  describe("while its provider is out of reach", () => {
+    const lost = (kind: AgentOutage["kind"] = "certain") =>
+      new AgentOutage("code-review agent failed: WebSocket", kind);
+    const executor = (s: Setup, agent: StageScript, pause: Pause) =>
+      new LoopExecutor(s.pi, {
+        ...{ ask: s.ask, agent: scriptRunner(agent), pause },
+        preflight: async () => {},
+      });
+    const journal = (s: Setup, type: string) =>
+      events(latestAttempt(s.repo, s.key, "P1") ?? "").filter(
+        (e) => e.type === type,
+      );
+
+    it("waits longer each time and says so, for no attempt, and then allows as many as ever", async () => {
+      let asked = 0;
+      const { agent, calls } = scripted({
+        hook(request) {
+          if (request.stage !== "code-review") return;
+          asked++;
+          // Seven outages around the first failure of its own.
+          if (asked === 3) throw new Error("no valid answer");
+          if (asked <= 8) throw lost();
+          throw new Error("no valid answer either");
+        },
+      });
+      const s = await setup(agent);
+      const waits: number[] = [];
+      const said: unknown[] = [];
+      const signatures = new Set<string>();
+      const loop = await executor(s, agent, async (ms) => {
+        waits.push(ms / 1000);
+        said.push(buildOf(s.repo, s.key)?.outage);
+        signatures.add(await liveDigest(exec, s.repo, s.key));
+      }).start(s.ctx, s.repo, s.key);
+      expect((await loop.done).reason).toContain("no valid answer either");
+      expect(asked).toBe(9);
+      expect(calls("implement")).toHaveLength(1);
+      // The attempt after the failure waits anew.
+      expect(waits).toEqual([15, 30, 15, 30, 60, 120, 240]);
+      expect(said).toEqual(
+        journal(s, "outage").map(({ data }) => {
+          const { since, until } = data as Record<string, string>;
+          return { since, until };
+        }),
+      );
+      expect(
+        new Set(said.map((o) => (o as { since: string }).since)).size,
+      ).toBe(2);
+      expect([...signatures].join()).toMatch(
+        /running · waits for the connection to the provider since \d\d:\d\d, tries again at \d\d:\d\d/,
+      );
+      expect(journal(s, "step-retry")).toHaveLength(1);
+      expect(journal(s, "outage-over")).toHaveLength(2);
+      // Nothing is said in the chat for a try.
+      expect(s.notices().join()).not.toContain("WebSocket");
+    });
+
+    it("waits a few times only for what may last, outages between or not, and anew once the user grants it", async () => {
+      let asked = 0;
+      let mixed = true;
+      const { agent } = scripted({
+        hook(request) {
+          if (request.stage !== "code-review") return;
+          throw lost(++asked % 2 === 1 && mixed ? "certain" : "doubtful");
+        },
+      });
+      const s = await setup(agent);
+      let waits = 0;
+      const build = async (resume: boolean) => {
+        asked = 0;
+        waits = 0;
+        const loop = await executor(s, agent, async () => {
+          waits++;
+        }).start(s.ctx, s.repo, s.key, { resume });
+        expect((await loop.done).reason).toContain("WebSocket");
+      };
+      await build(false);
+      // Eight of each, and in both attempts one certain before the last.
+      expect([waits, asked]).toEqual([18, 20]);
+      expect(journal(s, "step-retry")).toHaveLength(1);
+      mixed = false;
+      await build(true);
+      expect([waits, asked]).toEqual([8, 10]);
+    });
+
+    it("takes an outage of a whole night for a failure, however long each request took", async () => {
+      let asked = 0;
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      try {
+        const { agent } = scripted({
+          hook(request) {
+            if (request.stage !== "code-review") return;
+            asked++;
+            now += 31 * 60_000;
+            throw lost();
+          },
+        });
+        const s = await setup(agent);
+        const loop = await executor(s, agent, async () => {}).start(
+          ...([s.ctx, s.repo, s.key] as const),
+        );
+        expect((await loop.done).reason).toContain("WebSocket");
+        expect(journal(s, "outage")).toHaveLength(150);
+        expect(asked).toBe(152);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("goes on counting the waits for what may last after a stop", async () => {
+      let asked = 0;
+      const { agent } = scripted({
+        hook(request) {
+          if (request.stage !== "code-review") return;
+          asked++;
+          throw lost("doubtful");
+        },
+      });
+      const s = await setup(agent);
+      let waits = 0;
+      let loop: ActiveLoop | undefined;
+      const build = async () => {
+        loop = await executor(s, agent, async (_ms, signal) => {
+          if (++waits === 5) loop?.stop("now");
+          signal.throwIfAborted();
+        }).start(s.ctx, s.repo, s.key);
+        return (await loop.done).reason;
+      };
+      expect(await build()).toContain("Stopped");
+      expect(await build()).toContain("WebSocket");
+      expect([waits, asked]).toEqual([8, 10]);
+    });
+
+    it("does not go on where the worktree was put on another branch meanwhile", async () => {
+      let asked = 0;
+      const { agent } = scripted({
+        hook(request) {
+          if (request.stage === "code-review" && ++asked === 1) throw lost();
+        },
+      });
+      const s = await setup(agent);
+      const branch = git(s.worktree, "symbolic-ref", "--short", "HEAD");
+      const loop = await executor(s, agent, async () => {
+        // The commit and the change stay what they were.
+        git(s.worktree, "checkout", "-q", "-b", "elsewhere");
+      }).start(s.ctx, s.repo, s.key);
+      expect((await loop.done).reason).toContain(`no longer on ${branch}`);
+      expect(asked).toBe(1);
+      git(s.worktree, "checkout", "-q", branch);
+      const again = await executor(s, agent, async () => {}).start(
+        ...([s.ctx, s.repo, s.key] as const),
+      );
+      expect((await again.done).done).toEqual(["P1", "P2"]);
+      expect(git(s.worktree, "rev-list", "--count", "main..elsewhere")).toBe(
+        "0",
+      );
+    });
+
+    it("stops at once, holds nothing, and resumes with the attempts it had", async () => {
+      let asked = 0;
+      let failing = false;
+      const { agent, calls } = scripted({
+        hook(request) {
+          if (request.stage !== "code-review") return;
+          asked++;
+          throw failing ? new Error("no valid answer") : lost();
+        },
+      });
+      const s = await setup(agent);
+      // Stopped in a wait more often than an attempt may fail.
+      for (let i = 0; i < 3; i++) {
+        let waiting = () => {};
+        const waits = new Promise<void>((resolve) => {
+          waiting = resolve;
+        });
+        const loop = await executor(s, agent, (_ms, signal) => {
+          waiting();
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason));
+          });
+        }).start(s.ctx, s.repo, s.key);
+        await waits;
+        // Another build could check meanwhile.
+        const turn = await takeCheckSlot(
+          ...([s.repo, "another", AbortSignal.timeout(100)] as const),
+        );
+        turn();
+        loop.stop("now");
+        expect((await loop.done).reason).toContain("Stopped");
+        expect(buildOf(s.repo, s.key)).toBeUndefined();
+      }
+      expect(asked).toBe(3);
+      failing = true;
+      const { outcome } = await run(s);
+      expect(outcome.reason).toContain("no valid answer");
+      expect(asked).toBe(5);
+      expect(journal(s, "step-resume")).toEqual([]);
+      expect(calls("implement")).toHaveLength(1);
+    });
   });
   it.each(["lint", "e2e"])(
     "preserves unexpected %s output outside the index and withholds acceptance",
@@ -6829,7 +7036,7 @@ describe("a phase's implementer session", () => {
   /** What the implementer does with a turn: its answer's fields, or how pi fails it. */
   type Said = { fields?: Record<string, unknown> } & Pick<
     RpcTurn,
-    "before" | "exit" | "hang"
+    "before" | "events" | "exit" | "hang"
   >;
   const FILES: Record<string, string> = { P1: "a.txt", P2: "b.txt" };
   const write = (turn: SentTurn, line: string) =>
@@ -6845,17 +7052,29 @@ describe("a phase's implementer session", () => {
     options: Parameters<typeof setup>[1] & {
       /** No process group ever goes: each wait for one fails with this. */
       stuck?: Error;
+      /** What happens while a build waits for the provider. */
+      paused?: (
+        children: RpcChild[],
+        signal: AbortSignal,
+      ) => void | Promise<void>;
     } = {},
   ) {
     const sent: SentTurn[] = [];
     const rpc = rpcSpawn((prompt, n, child) => {
       const head = /^# (Implement phase|Repair work item) (\S+):/.exec(prompt);
-      if (!head) throw new Error(`Unexpected prompt: ${prompt.slice(0, 80)}`);
+      // One that lost its provider is asked to finish the turn it had.
+      const last = prompt.startsWith("The connection to the model's provider")
+        ? sent.at(-1)
+        : undefined;
+      if (!head && !last)
+        throw new Error(`Unexpected prompt: ${prompt.slice(0, 80)}`);
       const turn: SentTurn = {
         session: rpc.children.indexOf(child),
         n,
-        kind: head[1] === "Implement phase" ? "implement" : "repair",
-        phase: head[2],
+        kind:
+          last?.kind ??
+          (head?.[1] === "Implement phase" ? "implement" : "repair"),
+        phase: last?.phase ?? head?.[2] ?? "",
         prompt,
         cwd: child.options.cwd,
       };
@@ -6896,6 +7115,7 @@ describe("a phase's implementer session", () => {
       return new LoopExecutor(s.pi, {
         ask: s.ask,
         agent,
+        pause: async (_ms, signal) => options.paused?.(rpc.children, signal),
         preflight: async () => {},
       });
     };
@@ -7223,6 +7443,151 @@ describe("a phase's implementer session", () => {
     expect(
       events(f.attempt("P1")).filter((e) => e.type === "step-retry"),
     ).toHaveLength(1);
+  });
+
+  const unserved = [
+    ...piReply("", { stopReason: "error", errorMessage: "WebSocket error" }),
+    { type: "agent_end", messages: [], willRetry: false },
+    { type: "agent_settled", aborted: false },
+  ];
+
+  it("finishes in the same conversation a turn that lost its provider, however often", async () => {
+    const f = await sessions((turn) => {
+      write(turn, `P1 ${turn.n}\n`);
+      return turn.n < 5 ? { events: unserved } : {};
+    });
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(f.rpc.children).toHaveLength(1);
+    const [first, ...again] = f.sent.map(({ prompt }) => prompt);
+    expect(first).toContain("# Implement phase P1");
+    // The conversation has the prompt already, and is not told it again.
+    expect(again).toHaveLength(4);
+    for (const prompt of again)
+      expect(prompt).toMatch(/^The connection .* answer as its prompt asks\.$/);
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "outage"),
+    ).toHaveLength(4);
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "step-retry"),
+    ).toEqual([]);
+    // What it had written is what it went on from, and what was committed.
+    expect(git(f.s.worktree, "show", "HEAD:a.txt")).toBe("P1 5");
+  });
+
+  it("gives a new session the whole prompt, and the work so far, when pi died in the wait", async () => {
+    const f = await sessions(
+      (turn) => {
+        write(turn, `half ${turn.session}\n`);
+        return turn.session === 0 ? { events: unserved } : {};
+      },
+      {},
+      { paused: (children) => children[0].exit(1) },
+    );
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(f.rpc.children).toHaveLength(2);
+    const [prompt] = f.prompts(1).map((turn) => turn.prompt);
+    expect(prompt).toContain("# Implement phase P1");
+    expect(prompt).toContain("Continue partial work.");
+  });
+
+  it("goes on with the implementation when the build was stopped in the wait, or in the turn after it", async () => {
+    let loop: ActiveLoop | undefined;
+    const f = await sessions(
+      (turn) => {
+        write(turn, `part ${turn.session}\n`);
+        if (turn.session === 0) return { events: unserved };
+        if (turn.session === 2) return {};
+        loop?.stop("now");
+        return { hang: true };
+      },
+      {},
+      {
+        paused: async (_children, signal) => {
+          loop?.stop("now");
+          signal.throwIfAborted();
+        },
+      },
+    );
+    // Each run is another executor's, over the tree the one before left.
+    for (const left of ["part 0\n", "part 1\n"]) {
+      loop = await f.executor().start(f.s.ctx, f.s.repo, f.s.key, {
+        until: "P1",
+      });
+      expect((await loop.done).reason).toContain("Stopped");
+      expect(fs.readFileSync(path.join(f.s.worktree, "a.txt"), "utf8")).toBe(
+        left,
+      );
+      expect(f.calls("code-review")).toHaveLength(0);
+    }
+    const { outcome } = await start(f, { until: "P1" });
+    expect(outcome.done).toEqual(["P1"]);
+    expect(f.sent.map(({ session, kind }) => [session, kind])).toEqual([
+      [0, "implement"],
+      [1, "implement"],
+      [2, "implement"],
+    ]);
+    for (const { prompt } of f.sent.slice(1)) {
+      expect(prompt).toContain("# Implement phase P1");
+      expect(prompt).toContain("Continue partial work.");
+    }
+    expect(
+      events(f.attempt("P1")).filter((e) => e.type === "revalidated"),
+    ).toEqual([]);
+    expect(f.calls("code-review")).toHaveLength(1);
+    expect(git(f.s.worktree, "show", "HEAD:a.txt")).toBe("part 2");
+  });
+
+  it.each([
+    ["goes on from what a writer did", "that lost its process", true],
+    ["refuses what was edited", "while no writer ran", false],
+  ])("%s %s after its partial work was checked", async (_does, _when, ran) => {
+    let loop: ActiveLoop | undefined;
+    const f = await sessions(
+      (turn) => {
+        write(turn, `part ${turn.session}\n`);
+        if (turn.session === 0) return { events: unserved };
+        if (turn.session === 2) return {};
+        // The process dies here: what its orderly stop tells is taken back.
+        // Its lock would be stale, but the process of the test lives.
+        fs.cpSync(f.attempt("P1"), dead, {
+          recursive: true,
+          filter: (file) => path.basename(file) !== "owner",
+        });
+        loop?.stop("now");
+        return { hang: true };
+      },
+      {},
+      {
+        paused: async (_children, signal) => {
+          loop?.stop("now");
+          signal.throwIfAborted();
+        },
+      },
+    );
+    const dead = path.join(f.s.repo.storage, "dead");
+    const build = async () => {
+      loop = await f.executor().start(f.s.ctx, f.s.repo, f.s.key, {
+        until: "P1",
+      });
+      return loop.done;
+    };
+    expect((await build()).reason).toContain("Stopped");
+    if (ran) {
+      await build();
+      const attempt = f.attempt("P1");
+      fs.rmSync(attempt, { recursive: true });
+      fs.renameSync(dead, attempt);
+      expect(events(attempt).at(-1)?.type).toBe("stage");
+      expect((await build()).done).toEqual(["P1"]);
+      expect(f.prompts(2)[0].prompt).toContain("Continue partial work.");
+      expect(f.calls("code-review")).toHaveLength(1);
+    } else {
+      fs.writeFileSync(path.join(f.s.worktree, "a.txt"), "mine\n");
+      expect((await build()).reason).toContain("Edits changed");
+      expect(f.sent).toHaveLength(1);
+    }
   });
 
   it("opens a new session, without spending a retry, when pi died while the review ran", async () => {

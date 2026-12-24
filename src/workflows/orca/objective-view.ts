@@ -66,6 +66,7 @@ import {
 } from "./sessions.ts";
 import {
   type Build,
+  outageLabel,
   type PhaseActivity,
   phaseActivity,
   type Standing,
@@ -738,7 +739,7 @@ export async function liveDigest(
   );
   const marks = new Map(shown.phases.map((row) => [row.id, row.mark]));
   const executor = shown.executor;
-  const waitsFor = buildOf(repo, key)?.waitsFor;
+  const { waitsFor, outage } = buildOf(repo, key) ?? {};
   const words = executor
     ? [
         executor.label,
@@ -746,6 +747,7 @@ export async function liveDigest(
         ...(waitsFor === undefined
           ? []
           : [`waits for the checks of ${waitsFor}`]),
+        ...(outage ? [outageLabel(outage)] : []),
         ...(live.waiting ? [statusRow("needs-input").word] : []),
         ...(live.stopping ? ["stopping"] : []),
       ]

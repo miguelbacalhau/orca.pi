@@ -116,6 +116,20 @@ describe("what an objective does", () => {
       1,
       "building P3/6, waits for the checks of Two files",
     ],
+    [
+      {
+        session: up,
+        build: {
+          ...build,
+          outage: {
+            since: new Date(2026, 10, 5, 23, 4).toISOString(),
+            until: new Date(new Date().setHours(9, 30)).toISOString(),
+          },
+        },
+      },
+      1,
+      "building P3/6 code-review r2, waits for the connection to the provider since Nov 5 23:04, tries again at 09:30",
+    ],
     [{ session: { ...up, busy: true }, planning: true }, 1, "planning"],
     [{ session: { ...up, busy: true } }, 1, "working"],
     [

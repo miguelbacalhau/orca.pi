@@ -9,7 +9,7 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => ({
 }));
 
 const { refreshLogRoot } = await import("../../../src/session/agents/api.ts");
-const { stageRunner } = await import(
+const { AgentOutage, stageRunner } = await import(
   "../../../src/workflows/orca/stage-runner.ts"
 );
 
@@ -54,6 +54,30 @@ describe("stageRunner", () => {
     // The child inherits the session's log root.
     expect(spawnAgent.mock.calls[0][0].logRoot).toMatch(/\.orca\/logs\//);
   });
+
+  it.each(["certain", "doubtful", undefined])(
+    "throws an outage as one, and any other failure as itself: %s",
+    async (outage) => {
+      spawnAgent.mockReturnValue({
+        wait: async () => ({
+          ...{ status: "failed", output: "", exitCode: 0, outage },
+          errorMessage: "WebSocket error",
+        }),
+      });
+      const failure = await stageRunner(ctx)({
+        stage: "code-review",
+        prompt: "go",
+        schema: Type.Object({}),
+        options: { prompt: "" },
+      }).catch((error: unknown) => error);
+      expect(failure).toHaveProperty(
+        "message",
+        "code-review agent failed: WebSocket error",
+      );
+      expect(failure instanceof AgentOutage).toBe(outage !== undefined);
+      expect((failure as { kind?: string }).kind).toBe(outage);
+    },
+  );
 
   it("hands the whole choice to the spawn, and leaves another harness's model as written", async () => {
     await stageRunner(ctx)({

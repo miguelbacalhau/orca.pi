@@ -76,6 +76,12 @@ export interface HarnessContext {
 /** A schema request's answer before validation: the value, or why none parsed. */
 export type StructuredAnswer = { value: unknown } | { error: string };
 
+/**
+ * What a harness holds an outage for: "certain" to pass at some time, or
+ * "doubtful", when what it was told also fits a failure that lasts.
+ */
+export type OutageKind = "certain" | "doubtful";
+
 /** What the harness answered. A thrown error is a launch that failed instead. */
 export interface HarnessOutcome {
   /** Whether the harness itself ended cleanly, by its exit status or protocol. */
@@ -87,6 +93,11 @@ export interface HarnessOutcome {
    * error. A failure whatever `ok` says.
    */
   error?: string;
+  /**
+   * Set beside `error` when the network or the provider failed, and not the
+   * run: the same request may pass later (`outage.ts`).
+   */
+  outage?: OutageKind;
   exitCode: number | null;
   /**
    * The harness's own final totals, when it reports them: they replace the
@@ -127,6 +138,8 @@ export interface HarnessSession {
 export interface HarnessExit {
   exitCode: number | null;
   error?: string;
+  /** The adapter ended it, since it outstayed its closed input. */
+  forced?: true;
 }
 
 export type Availability = { ok: true } | { ok: false; reason: string };

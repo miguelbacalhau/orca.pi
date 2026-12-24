@@ -8,7 +8,12 @@ import {
   Runtime,
   validateModels,
 } from "../../../src/workflows/orca/runtime.ts";
-import { digest, type Manifest } from "../../../src/workflows/orca/store.ts";
+import { AgentOutage } from "../../../src/workflows/orca/stage-runner.ts";
+import {
+  digest,
+  events,
+  type Manifest,
+} from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
 import {
   fixture,
@@ -76,6 +81,8 @@ describe("a baseline comparison", () => {
     agent: (request: StageScriptRequest) => unknown,
     script: string,
     detail: string,
+    /** What happens in a wait; a comparison stopped there is resumed. */
+    paused: (ms: number, stop: () => void) => void = () => {},
   ) {
     const f = await fixture();
     cleanups.push(f.bare.cleanup);
@@ -84,24 +91,28 @@ describe("a baseline comparison", () => {
     });
     const directory = path.join(f.repo.storage, "attempt");
     fs.mkdirSync(directory);
-    const signal = new AbortController().signal;
-    const runtime = new Runtime(
-      {
-        ...{ scope: new ExecutionScope(signal), signal, exec },
-        host: { ctx: f.ctx },
-      } as unknown as ConstructorParameters<typeof Runtime>[0],
-      {
-        ...{ id: "attempt", directory, repository: f.repo.commonDir },
-        options: {
-          models: {
-            "code-review": { harness: "pi", model: "m", thinking: "high" },
+    const runtime = (stop = new AbortController(), { signal } = stop) =>
+      new Runtime(
+        {
+          ...{ scope: new ExecutionScope(signal), signal, exec },
+          host: { ctx: f.ctx },
+        } as unknown as ConstructorParameters<typeof Runtime>[0],
+        {
+          ...{ id: "attempt", directory, repository: f.repo.commonDir },
+          options: {
+            models: {
+              "code-review": { harness: "pi", model: "m", thinking: "high" },
+            },
           },
+        } as unknown as Manifest,
+        scriptRunner((async (request: StageScriptRequest) =>
+          agent(request)) as unknown as StageScript),
+        key,
+        async (ms) => {
+          paused(ms, () => stop.abort());
+          signal.throwIfAborted();
         },
-      } as unknown as Manifest,
-      scriptRunner((async (request: StageScriptRequest) =>
-        agent(request)) as unknown as StageScript),
-      key,
-    );
+      );
     const command = {
       ...{ id: "suite", command: process.execPath, timeout: 20_000 },
       args: ["-e", `process.exitCode = 1; ${script}`],
@@ -110,14 +121,19 @@ describe("a baseline comparison", () => {
       ...{ id: "suite", ok: false, code: 1, killed: false },
       ...{ detail, output: "/out" },
     };
-    const same = await runtime.matchesBase(
-      ...([f.repo, key, "main", command, current, "P1"] as const),
-    );
+    const match = () =>
+      runtime().matchesBase(
+        ...([f.repo, key, "main", command, current, "P1"] as const),
+      );
+    const same = await match().catch((error) => {
+      if (error.name !== "AbortError") throw error;
+      return match();
+    });
     const file = `comparison-${digest({ base: "main", command, current })}.json`;
     const proof = JSON.parse(
       fs.readFileSync(path.join(directory, "verification", file), "utf8"),
     );
-    return { f, same, proof, current };
+    return { f, same, proof, current, journal: events(directory) };
   }
 
   it("hands over output too long for the prompt as whole files, which go with the snapshot", async () => {
@@ -162,6 +178,47 @@ describe("a baseline comparison", () => {
     expect(proof.current).toEqual(current);
     expect(proof.original.detail).toBe(before);
     expect(proof.original).not.toHaveProperty("whole");
+  });
+
+  it("waits for a provider out of reach without running the base's check again", async () => {
+    let asked = 0;
+    const snapshots = new Set<unknown>();
+    const waits: number[] = [];
+    const { same, journal } = await compare(
+      (request) => {
+        snapshots.add(request.options.cwd);
+        if (++asked < 5) throw new AgentOutage("offline", "certain");
+        return { same: true, reason: "One failure" };
+      },
+      'process.stdout.write("✕ saves a draft\\n");',
+      "✕ saves a draft\n",
+      (ms) => {
+        waits.push(ms / 1000);
+      },
+    );
+    expect(same).toBe(true);
+    expect(waits).toEqual([15, 30, 60, 120]);
+    expect(snapshots.size).toBe(1);
+    expect(journal.filter(({ type }) => type === "outage")).toHaveLength(4);
+  });
+
+  it("resumes one stopped in such a wait with the tries it had left", async () => {
+    let asked = 0;
+    const { same, proof, journal } = await compare(
+      () => {
+        if (++asked === 2) throw new AgentOutage("offline", "certain");
+        throw new Error(`no valid answer ${asked}`);
+      },
+      'process.stdout.write("✕ saves a draft\\n");',
+      "✕ saves a draft\n",
+      (_ms, stop) => stop(),
+    );
+    expect(same).toBe(false);
+    expect(asked).toBe(3);
+    expect(proof.reason).toContain("no valid answer 3");
+    expect(
+      journal.filter(({ type }) => type === "comparison-failed"),
+    ).toHaveLength(1);
   });
 
   it("shows short output in the prompt alone", async () => {
