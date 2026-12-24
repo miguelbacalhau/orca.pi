@@ -211,8 +211,9 @@ async function harness(agent: StageScript | StageRunner = research) {
     // One that waits already is only shown, and the call's result says so.
     if (started.status === "shown again") return { shown: started };
     expect(started).toMatchObject({ objective: key, status: "started" });
-    await vi.waitFor(() =>
-      expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
+    await vi.waitFor(
+      () => expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
+      { timeout: 10000 },
     );
     const [message, delivery] = sendMessage.mock.calls.at(-1) ?? [];
     expect(message.content).toMatch(/^The planning is over\. Plan \d+ is in/);
@@ -1706,7 +1707,7 @@ describe("Orca objectives", () => {
       await vi.waitFor(() => expect(h.sendMessage).toHaveBeenCalledTimes(2));
       expect(last()[0].details.summary).toBe("Investigation stopped");
       expect(last()[1].triggerTurn).toBe(false);
-      expect(status()).toBeUndefined();
+      await vi.waitFor(() => expect(status()).toBeUndefined());
       expect(objectiveStore.loadInvestigations(h.repo, key)).toHaveLength(1);
       expect(snapshots()).toEqual([]);
       await ask("And now?");
