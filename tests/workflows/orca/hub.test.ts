@@ -67,7 +67,7 @@ let pi: PiSession;
 let planned: string;
 let bare: string;
 const TOOLS = ["hub_look", "hub_new", "hub_send", "hub_start", "hub_stop"];
-const wait = { timeout: 20_000, interval: 20 };
+const wait = { interval: 20 };
 
 const start = (
   options: {
@@ -109,12 +109,12 @@ beforeAll(async () => {
   planned = await f.objective("Two files", true);
   bare = await f.objective("Sort the list");
   pi = await start();
-}, 60_000);
+});
 afterAll(async () => {
   await objectiveHost().stopAll(3000);
   await pi.dispose();
   await f.cleanup();
-}, 30_000);
+});
 afterEach(() => {
   expect(pi.errors).toEqual([]);
   // Whatever its model did, the user is where they were.
@@ -189,7 +189,7 @@ async function question(key: string) {
   return session(key).questions[0];
 }
 
-describe("who is a hub", { timeout: 60_000 }, () => {
+describe("who is a hub", () => {
   it("has the tools and is told of them once, over turns, a compaction and a prompt another extension wrote", async () => {
     expect(hubTools()).toEqual(TOOLS);
     const text = fs.readFileSync(
@@ -248,7 +248,7 @@ describe("who is a hub", { timeout: 60_000 }, () => {
   });
 });
 
-describe("the hub's tools", { timeout: 60_000 }, () => {
+describe("the hub's tools", () => {
   it("read every objective, and one of them, and start nothing", async () => {
     const { objectives } = await data("hub_look");
     expect(objectives).toContainEqual({
@@ -834,7 +834,7 @@ describe("the hub's tools", { timeout: 60_000 }, () => {
   });
 });
 
-describe("the hub's edit and write", { timeout: 60_000 }, () => {
+describe("the hub's edit and write", () => {
   it("change nothing of an objective, by whatever path, and everything else", async () => {
     const { worktree } = loadObjective(f.repo, bare);
     const cwd = f.bare.main;

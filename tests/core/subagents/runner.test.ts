@@ -1228,7 +1228,7 @@ process.stdin.on("end", () => say(JSON.stringify({
     // It never reads, so the pipe stays full.
     fakePi('say("up"); setInterval(() => {}, 1000);');
     const handle = start(long);
-    await vi.waitFor(() => expect(readOutput(handle)).toContain("up"), 5000);
+    await vi.waitFor(() => expect(readOutput(handle)).toContain("up"));
     handle.kill();
     await expect(handle.wait()).resolves.toMatchObject({ status: "aborted" });
   });
@@ -1805,7 +1805,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
           command: "/bin/sh",
           args: [
             "-c",
-            `(trap '' TERM; exec sleep 30) & echo $! > "$1"; echo answered; sleep 30`,
+            `(trap '' TERM; exec sleep 600) & echo $! > "$1"; echo answered; sleep 600`,
             "sh",
             pidFile,
           ],
@@ -1840,7 +1840,7 @@ describe.skipIf(process.platform === "win32")("the launch lifecycle", () => {
       async run(_request, context) {
         const child = context.host.spawn({
           command: "/bin/sh",
-          args: ["-c", "echo up; sleep 30"],
+          args: ["-c", "echo up; sleep 600"],
         });
         pids.group = child.pid;
         if (child.pid) leftovers.push(child.pid);

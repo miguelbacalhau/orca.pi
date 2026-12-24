@@ -163,7 +163,7 @@ export const plansForGood = (session: ObjectiveSession, n = 1) =>
       const stuck = entries.filter((entry) => entry.customType === "stuck");
       if (stuck.length !== n) throw new Error("It does not plan yet");
     },
-    { timeout: 20_000, interval: 50 },
+    { interval: 50 },
   );
 
 /** What `session` notified its user of, among `events`. */

@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -53,10 +53,23 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The process group of a live `pid`, and undefined of one that is gone. */
+function groupOf(pid: number): number | undefined {
+  try {
+    const group = execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return Number(group) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function pidFrom(file: string): Promise<number> {
   await vi.waitFor(
     () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
-    { timeout: 5000, interval: 10 },
+    { interval: 10 },
   );
   return Number(fs.readFileSync(file, "utf8"));
 }
@@ -152,10 +165,7 @@ for (const shell of shells) {
       });
       ran.child.stdin?.write("go\n");
       protocol.write("hello\n");
-      await vi.waitFor(() => expect(out).toBe("got hello\n"), {
-        timeout: 5000,
-        interval: 10,
-      });
+      await vi.waitFor(() => expect(out).toBe("got hello\n"), { interval: 10 });
       // The command still reads: only the protocol's EOF ends it.
       expect(ran.child.exitCode).toBeNull();
       protocol.end();
@@ -195,7 +205,7 @@ for (const shell of shells) {
 
 describe("assertProcessGroupStopped", () => {
   it("kills a group that is still there and waits for it to go", async () => {
-    const child = spawn("/bin/sh", ["-c", "sleep 30 & sleep 30; wait"], {
+    const child = spawn("/bin/sh", ["-c", "sleep 600 & sleep 600; wait"], {
       detached: true,
       stdio: "ignore",
     });
@@ -213,7 +223,7 @@ describe("scopedExec", () => {
     const scope = new ExecutionScope();
     const pending = scopedExec(scope)("/bin/sh", [
       "-c",
-      `(trap '' TERM; exec sleep 30) & echo $! > "${pidFile}"; wait`,
+      `(trap '' TERM; exec sleep 600) & echo $! > "${pidFile}"; wait`,
     ]);
     const grandchild = await pidFrom(pidFile);
     leftovers.push(grandchild);
@@ -264,19 +274,38 @@ describe("scopedExec", () => {
   it("kills what a command left running once it exits", async () => {
     const pidFile = path.join(temp(), "leftover.pid");
     const scope = new ExecutionScope();
-    const result = await scopedExec(scope)("/bin/sh", [
-      "-c",
-      `(trap '' TERM; exec sleep 30) & echo $! > "${pidFile}"`,
-    ]);
-    expect(result.code).toBe(0);
-    const leftover = await pidFrom(pidFile);
-    leftovers.push(leftover);
-    scope.close();
-    await scope.drain();
-    await vi.waitFor(() => expect(alive(leftover)).toBe(false), {
-      timeout: 1000,
-      interval: 10,
+    // The gate's own watchdog would end it too, seconds later: what is seen
+    // here is the kill at the command's end, which reaches the leftover's
+    // group while it lives.
+    const kill = process.kill.bind(process);
+    const killedAlive: boolean[] = [];
+    const spy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid >= 0 || signal !== "SIGKILL" || !fs.existsSync(pidFile))
+        return kill(pid, signal);
+      const group = groupOf(Number(fs.readFileSync(pidFile, "utf8")));
+      // A signal that is not delivered throws, and is not counted.
+      const sent = kill(pid, signal);
+      killedAlive.push(group === -pid);
+      return sent;
     });
+    try {
+      const result = await scopedExec(scope)("/bin/sh", [
+        "-c",
+        // Ignored before it starts, so that it never dies of a TERM.
+        `trap '' TERM; sleep 600 & echo $! > "${pidFile}"`,
+      ]);
+      expect(result.code).toBe(0);
+      const leftover = await pidFrom(pidFile);
+      leftovers.push(leftover);
+      expect(killedAlive[0]).toBe(true);
+      scope.close();
+      await scope.drain();
+      await vi.waitFor(() => expect(alive(leftover)).toBe(false), {
+        interval: 10,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -290,7 +319,7 @@ it("an owner's SIGKILL stops every gated group within 6 s, and nothing else", as
     const lines = [];
     for (let i = 0; i < 3; i++) {
       const ready = ${JSON.stringify(dir)} + "/ready-" + i;
-      const child = spawn("/bin/sh", gatedCommand("/bin/sh", ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; wait", "sh", ready]), { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+      const child = spawn("/bin/sh", gatedCommand("/bin/sh", ["-c", "(trap '' TERM; exec sleep 600) & echo $! > \\"$1\\"; wait", "sh", ready]), { detached: true, stdio: ["pipe", "ignore", "ignore"] });
       child.stdin.write("go\\n");
       lines.push("gate " + child.pid + " " + ready);
     }
@@ -314,7 +343,7 @@ it("an owner's SIGKILL stops every gated group within 6 s, and nothing else", as
         expect(
           fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
         ).toBe(true),
-      { timeout: 15_000, interval: 50 },
+      { interval: 50 },
     );
     const lines = fs.readFileSync(pids, "utf8").trim().split("\n");
     const grandchildren: number[] = [];
@@ -346,22 +375,21 @@ it("an owner's SIGKILL stops every gated group within 6 s, and nothing else", as
     await closed;
     if (free) process.kill(free, "SIGKILL");
   }
-}, 30_000);
+});
 
 it("lists the groups descendants made, at any depth, and never this process's own", async () => {
   const file = path.join(temp(), "pids");
   // One in this process's group, which starts one in a group of its own.
   const script = `const { spawn } = require("node:child_process");
-    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const child = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
     require("node:fs").writeFileSync(process.argv[1], child.pid + "\\n");
     setInterval(() => {}, 1000);`;
   const child = spawn(process.execPath, ["-e", script, file], {
     stdio: "ignore",
   });
   leftovers.push(child.pid as number);
-  await vi.waitFor(
-    () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
-    { timeout: 5000 },
+  await vi.waitFor(() =>
+    expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
   );
   const grandchild = Number(fs.readFileSync(file, "utf8"));
   leftovers.push(grandchild);

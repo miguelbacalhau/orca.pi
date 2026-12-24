@@ -94,7 +94,7 @@ async function commands(
   }
 }
 
-describe("the arguments of an objective's session", { timeout: 60000 }, () => {
+describe("the arguments of an objective's session", () => {
   it("load the hub's Orca alone, whatever copies are installed, and every other extension", async () => {
     const key = await f.objective("Two files");
     const objective = loadObjective(f.repo, key);
@@ -252,7 +252,7 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
   it("are given up with what looks for them when the session is stopped", async () => {
     const key = await f.objective("Two files");
     const ran = path.join(f.agentDir, "ran");
-    command("git", `echo $$ > "${ran}"; exec sleep 60`);
+    command("git", `echo $$ > "${ran}"; exec sleep 600`);
     const first = f.hub().open(key);
     // Stopped at once, it does not even begin.
     await first.stop();
@@ -329,9 +329,7 @@ describe("the arguments of an objective's session", { timeout: 60000 }, () => {
     asks("setInterval(() => {}, 1000);");
     const key = await f.objective("Hangs");
     const session = f.hub().open(key, { startMs: 4000 });
-    await vi.waitFor(() => expect(session.questions).toHaveLength(1), {
-      timeout: 4000,
-    });
+    await vi.waitFor(() => expect(session.questions).toHaveLength(1));
     // It owns the objective and says it is set up, but Pi reads nothing.
     expect(session.state.name).toBe("owned");
     const { request } = session.questions[0];

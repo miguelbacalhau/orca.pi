@@ -216,7 +216,7 @@ describe("the owner of an objective", () => {
     await session.dispose();
     pi = undefined;
     expect(probeOwnership(lock).verdict).toBe("free");
-  }, 30_000);
+  });
 
   it("shares a lease an earlier instance of the process left, and releases it", async () => {
     let loaded = true;
@@ -250,7 +250,7 @@ describe("the owner of an objective", () => {
     expect(loadPlan(repo, key)).toBeUndefined();
     expect(ownerPid()).toBeUndefined();
     expect((await other()).said).toBe("owned");
-  }, 30_000);
+  });
 
   it("stays while a loop runs after another objective is loaded, and its worktree with it", async () => {
     let end = () => {};
@@ -284,10 +284,10 @@ describe("the owner of an objective", () => {
     expect(session.errors.at(-1)).toContain("is in use here by its build");
     expect(fs.existsSync(at)).toBe(true);
     end();
-    await vi.waitFor(() => expect(ownerPid()).toBeUndefined(), 10_000);
+    await vi.waitFor(() => expect(ownerPid()).toBeUndefined());
     await session.say(remove);
     expect(fs.existsSync(at)).toBe(false);
-  }, 30_000);
+  });
 
   it("moves with /obj open, but stays where this session's work still runs", async () => {
     const next = await create("Sort the list");
@@ -308,9 +308,9 @@ describe("the owner of an objective", () => {
       `is owned by another Pi session (pid ${process.pid}, in ${f.bare.main})`,
     );
     endSpike?.();
-    await vi.waitFor(() => expect(ownerPid()).toBeUndefined(), 10_000);
+    await vi.waitFor(() => expect(ownerPid()).toBeUndefined());
     expect(ownerPid(next)).toBe(process.pid);
-  }, 30_000);
+  });
 });
 
 describe("a session that does not own it", () => {
@@ -331,7 +331,7 @@ describe("a session that does not own it", () => {
     await use("obj_update", { write: { title: "Mine now" } });
     expect(askedNow()).toBe(question);
     expect(await use("obj_context")).toContain(question);
-  }, 30_000);
+  });
 
   it("reads it and changes nothing, until the owner leaves", async () => {
     const owner = await other();
@@ -391,7 +391,7 @@ describe("a session that does not own it", () => {
     );
     expect(ownerPid()).toBe(process.pid);
     expect(await use("obj_context")).toContain('"owner": "this session"');
-  }, 30_000);
+  });
 
   it("takes over from a crashed owner once its lease is stale, and says how long that is", async () => {
     const owner = await other();
@@ -409,7 +409,7 @@ describe("a session that does not own it", () => {
     expect(await use("obj_update", { write: { outcome: "Mine" } })).toContain(
       "Outcome: Mine",
     );
-  }, 30_000);
+  });
 
   it("tells an executor that died from one that runs", async () => {
     const lock = executorLock(repo, key);
@@ -464,8 +464,8 @@ describe("/worktree remove", () => {
     await vi.waitFor(async () => {
       await session.say(remove);
       expect(fs.existsSync(at)).toBe(false);
-    }, 10_000);
-  }, 30_000);
+    });
+  });
 
   it("leaves an owned worktree the session is in, then removes it", async () => {
     const at = worktree();
@@ -475,7 +475,7 @@ describe("/worktree remove", () => {
     expect(session.session.sessionManager.getCwd()).toBe(f.bare.main);
     expect(fs.existsSync(at)).toBe(false);
     expect(ownerPid()).toBeUndefined();
-  }, 30_000);
+  });
 
   it("lets nothing start on the objective while it asks", async () => {
     const session = await start(f.bare.main);
@@ -496,7 +496,7 @@ describe("/worktree remove", () => {
     answer(false);
     await removal;
     expect(fs.existsSync(at)).toBe(true);
-  }, 30_000);
+  });
 
   it("refuses the worktree of an objective another live session owns, from inside it too", async () => {
     const owner = await other();
@@ -520,7 +520,7 @@ describe("/worktree remove", () => {
     age(sessionLock(repo, key));
     await session.say(`/worktree remove ${name}`);
     expect(fs.existsSync(at)).toBe(false);
-  }, 30_000);
+  });
 
   it("refuses beside a loop of a build that takes no session lease", async () => {
     const at = worktree();
@@ -536,7 +536,7 @@ describe("/worktree remove", () => {
     age(executorLock(repo, key));
     await session.say(remove);
     expect(fs.existsSync(at)).toBe(false);
-  }, 30_000);
+  });
 
   it("refuses a worktree an older objective of the same slug owns too, and holds neither", async () => {
     const at = worktree();
@@ -559,7 +559,7 @@ describe("/worktree remove", () => {
     }
     await session.say(remove);
     expect(fs.existsSync(at)).toBe(false);
-  }, 30_000);
+  });
 
   it.each([
     [
@@ -596,7 +596,6 @@ describe("/worktree remove", () => {
       expect(fs.existsSync(at)).toBe(false);
       expect(fs.readFileSync(file, "utf8")).toBe(record);
     },
-    30_000,
   );
 });
 
@@ -643,7 +642,7 @@ describe("a list based on an old read", () => {
         revisions: read.revisions,
       }),
     ).toContain("1 requirement (R2)");
-  }, 30_000);
+  });
 
   it("is refused to the second of two writes in one reply, which run in turn", async () => {
     const session = await start(worktree());

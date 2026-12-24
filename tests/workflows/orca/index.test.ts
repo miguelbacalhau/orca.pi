@@ -216,9 +216,8 @@ async function harness(agent: StageScript | StageRunner = research) {
     // One that waits already is only shown, and the call's result says so.
     if (started.status === "shown again") return { shown: started };
     expect(started).toMatchObject({ objective: key, status: "started" });
-    await vi.waitFor(
-      () => expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
-      { timeout: 10000 },
+    await vi.waitFor(() =>
+      expect(sendMessage.mock.calls.length).toBeGreaterThan(before),
     );
     const [message, delivery] = sendMessage.mock.calls.at(-1) ?? [];
     expect(message.content).toMatch(/^The planning is over\. Plan \d+ is in/);
@@ -888,7 +887,7 @@ describe("Orca commands and conversation tools", () => {
     expect(notified().join("\n")).toContain(
       "Spike S2 ended but its end could not be recorded",
     );
-  }, 15000);
+  });
   it("stops one running spike with /obj spike stop, and tells the conversation without a turn", async () => {
     let drained: () => void = () => {};
     let spiking = 0;
@@ -2354,9 +2353,7 @@ describe("Orca objectives", () => {
       h.reaches({ role: "user" });
       // Its implementer fails, which leaves P1 active.
       await h.call("obj_start", { objective: h.key });
-      await vi.waitFor(() => expect(h.types()).toContain("executor-stopped"), {
-        timeout: 20000,
-      });
+      await vi.waitFor(() => expect(h.types()).toContain("executor-stopped"));
       expect(loadPlan(h.repo, h.key)?.phases[0].state).toBe("active");
       commitFile(h.ctx.cwd, "t.txt", "t\n");
       const before = h.types();
@@ -2953,12 +2950,10 @@ describe("Orca objectives", () => {
         "The build has ended already.",
         "info",
       );
-      await vi.waitFor(
-        () =>
-          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
-            "Build · Finished P1, as asked",
-          ),
-        { timeout: 20000 },
+      await vi.waitFor(() =>
+        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.summary).toBe(
+          "Build · Finished P1, as asked",
+        ),
       );
       expect(stateOf("P1")).toBe("done");
       expect(stateOf("P2")).toBe("pending");
@@ -2994,12 +2989,10 @@ describe("Orca objectives", () => {
         }),
       );
       expect(small).toMatchObject({ phases: ["P3"], adHoc: "P3" });
-      await vi.waitFor(
-        () =>
-          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
-            "The build ended: Finished P3, as asked. Stopped after P3 (--until)",
-          ),
-        { timeout: 20000 },
+      await vi.waitFor(() =>
+        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
+          "The build ended: Finished P3, as asked. Stopped after P3 (--until)",
+        ),
       );
       await vi.waitFor(() =>
         expect(h.ctx.ui.notify).toHaveBeenCalledWith(
@@ -3026,15 +3019,11 @@ describe("Orca objectives", () => {
         "Build started · P2",
         "info",
       );
-      await vi.waitFor(() => expect(stateOf("P2")).toBe("done"), {
-        timeout: 20000,
-      });
-      await vi.waitFor(
-        () =>
-          expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
-            "The build ended: Finished. Every phase is done and final acceptance passed",
-          ),
-        { timeout: 20000 },
+      await vi.waitFor(() => expect(stateOf("P2")).toBe("done"));
+      await vi.waitFor(() =>
+        expect(h.sendMessage.mock.calls.at(-1)?.[0].details.request).toBe(
+          "The build ended: Finished. Every phase is done and final acceptance passed",
+        ),
       );
       const stopped = data(await h.call("obj_stop", { objective: key }));
       expect(stopped).toMatchObject({ status: "not-running" });
@@ -3050,7 +3039,7 @@ describe("Orca objectives", () => {
     } finally {
       await h.stop();
     }
-  }, 60000);
+  });
   it("archives the loaded objective with /obj archive, restores it with --undo, and /obj open adds its worktree back", async () => {
     const h = await harness(discussion);
     try {

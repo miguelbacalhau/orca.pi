@@ -16,7 +16,7 @@ let pi: Child;
 let key: string;
 /** The process of the session it opened. */
 let pid: number;
-const wait = { timeout: 20000, interval: 10 };
+const wait = { interval: 10 };
 
 beforeEach(async () => {
   f = await hostFixture();
@@ -24,7 +24,7 @@ beforeEach(async () => {
   pi = startChild(f.bare.main, f.agentDir);
   await pi.prompt(`/host open ${key}`);
   pid = f.pid(key);
-}, 60000);
+});
 afterEach(async () => {
   pi.kill();
   await pi.exited;
@@ -38,7 +38,7 @@ async function sessions() {
   return JSON.parse(pi.said().at(-1) as string);
 }
 
-describe("a hub", { timeout: 60000 }, () => {
+describe("a hub", () => {
   it("keeps its sessions over /reload, /new, /resume and /fork, and ends them as it quits", async () => {
     const same = [{ key, generation: 1, state: "ready" }];
     await pi.prompt("Something to fork");

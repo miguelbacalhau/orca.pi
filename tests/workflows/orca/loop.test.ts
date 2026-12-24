@@ -169,8 +169,6 @@ vi.mock("../../../src/core/execution/api.ts", async (importOriginal) => {
 });
 
 const cleanups: Array<() => void> = [];
-// Whole builds with real git: some take most of the usual five seconds alone.
-vi.setConfig({ testTimeout: 20000 });
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -1765,7 +1763,7 @@ describe("LoopExecutor", () => {
       loop = await start(async (ms, signal) => {
         waits.push(ms / 1000);
         if (waits.length === 1)
-          await vi.waitFor(() => expect(shown()).toMatch(WAITS), 5000);
+          await vi.waitFor(() => expect(shown()).toMatch(WAITS));
         if (waits.length === 2) {
           loop?.stop("now");
           looked = 0;
@@ -2354,10 +2352,7 @@ describe("LoopExecutor", () => {
     const s = await setup(agent);
     const start = () => s.executor.start(s.ctx, s.repo, s.key, { until: "P1" });
     const loop = await start();
-    await vi.waitFor(
-      () => expect(s.judge.choose).toHaveBeenCalledOnce(),
-      20_000,
-    );
+    await vi.waitFor(() => expect(s.judge.choose).toHaveBeenCalledOnce());
     const asked = s.decisions.pending(s.key);
     expect(asked).toEqual({
       id: expect.any(String),
@@ -2606,7 +2601,7 @@ describe("LoopExecutor", () => {
       const loop = await s.executor.start(s.ctx, s.repo, s.key, {
         until: "P1",
       });
-      await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce(), 20_000);
+      await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce());
       loop.stop("now");
       await loop.done;
       const file = path.join(s.worktree, "a.txt");
@@ -3766,7 +3761,7 @@ describe("LoopExecutor", () => {
     const waits = vi.fn(async (_title: string, _ids: string[]) => undefined);
     s.judge.choose = waits;
     const waiting = await start();
-    await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce(), 20_000);
+    await vi.waitFor(() => expect(waits).toHaveBeenCalledOnce());
     waiting.stop("now");
     await waiting.done;
     const asked: Array<[string, string[]]> = [];
@@ -4931,7 +4926,7 @@ describe("LoopExecutor", () => {
     expect(calls("implement", "P1")[2].prompt).toContain(
       `kept on refs/orca/${s.key}/P1-2, is back in the worktree`,
     );
-  }, 30000);
+  });
 
   it("tells the implementer where the work is, and starts clean, where the plan or the branch has it otherwise by now", async () => {
     const found: (string | undefined)[] = [];
@@ -5248,13 +5243,13 @@ describe("LoopExecutor", () => {
       const ran = path.join(s.bare.root, "hook-ran");
       preCommit(
         s,
-        `[ -f a.txt ] || exit 0\n[ -f '${ran}' ] && exit 0\necho formatted > a.txt\ntouch '${ran}'\nsleep 60`,
+        `[ -f a.txt ] || exit 0\n[ -f '${ran}' ] && exit 0\necho formatted > a.txt\ntouch '${ran}'\nsleep 600`,
       );
       const base = git(s.worktree, "rev-parse", "HEAD");
       const loop = await s.executor.start(s.ctx, s.repo, s.key, {
         until: "P1",
       });
-      await vi.waitFor(() => expect(fs.existsSync(ran)).toBe(true), 15_000);
+      await vi.waitFor(() => expect(fs.existsSync(ran)).toBe(true));
       loop.stop("now");
       expect((await loop.done).reason).toContain("Stopped now");
       expect(git(s.worktree, "rev-parse", "HEAD")).toBe(base);
@@ -6033,7 +6028,7 @@ describe("LoopExecutor", () => {
       [FINAL, "Add a fix phase for check A1, check final"],
       ["final acceptance after P3", "Add a fix phase for check e2e"],
     ]);
-  }, 15000);
+  });
 
   it("refuses a pending phase whose design changed, before it starts and when its turn comes", async () => {
     const { agent, calls } = scripted();
@@ -8711,7 +8706,6 @@ describe("the rows an attempt freezes", () => {
     );
     const loop = await s.executor.start(s.ctx, s.repo, s.key);
     await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
-      timeout: 20000,
       interval: 50,
     });
     loop.stop("now");
@@ -8746,7 +8740,7 @@ describe("the rows an attempt freezes", () => {
       ),
     ).toMatchObject({ generation: 7, spec: expect.anything() });
     expect(fs.readdirSync(final)).toHaveLength(1);
-  }, 30000);
+  });
 
   it("does not resume a final acceptance interrupted in its provisioning once the spec changed", async () => {
     const flags = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
@@ -8772,7 +8766,6 @@ describe("the rows an attempt freezes", () => {
     );
     const loop = await s.executor.start(s.ctx, s.repo, s.key);
     await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true), {
-      timeout: 20000,
       interval: 50,
     });
     loop.stop("now");
@@ -8793,7 +8786,7 @@ describe("the rows an attempt freezes", () => {
     expect(calls("verify")).toHaveLength(1);
     expect(calls("verify")[0].prompt).toContain("Each file names its path");
     expect(calls("verify")[0].prompt).not.toContain("Each file names itself");
-  }, 30000);
+  });
 
   it.each(["phase", "final"] as const)(
     "refuses a saved %s attempt that did not freeze its rows, before its preflight and any write",

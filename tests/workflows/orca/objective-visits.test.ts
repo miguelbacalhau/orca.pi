@@ -101,7 +101,7 @@ beforeAll(async () => {
   f = await hostFixture();
   a = await f.objective("Stream the export");
   b = await f.objective("Sort the list");
-}, 60_000);
+});
 afterAll(() => f.cleanup());
 
 const picks = { open: () => true, close() {}, requestRender() {} };
@@ -1059,13 +1059,13 @@ it("talks to a real session, which starts a new objective by itself, outlives go
   host.created(f.repo, a);
   visits.enter(f.repo, a);
   const own = room();
-  await vi.waitFor(() => expect(screen()).toContain("did not start"), 10_000);
+  await vi.waitFor(() => expect(screen()).toContain("did not start"));
   // A launch that failed does not lose it.
   launch.pi = PI;
   visits.enter(f.repo, a);
   await vi.waitFor(
     () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
-    { timeout: 20_000, interval: 50 },
+    { interval: 50 },
   );
   await own.send(
     JSON.stringify([
@@ -1083,22 +1083,19 @@ it("talks to a real session, which starts a new objective by itself, outlives go
     ]),
     "prompt",
   );
-  await vi.waitFor(() => expect(asked()).toContain("Which format?"), 10_000);
+  await vi.waitFor(() => expect(asked()).toContain("Which format?"));
   leaveRoom();
   expect(t.waiting()).toBe("! stream-export needs you");
   enterRoom(own);
   expect(asked()).toContain("Which format?");
   process.kill(f.pid(a), "SIGKILL");
-  await vi.waitFor(
-    () => expect(screen()).toContain("The session ended: "),
-    10_000,
-  );
+  await vi.waitFor(() => expect(screen()).toContain("The session ended: "));
   expect(asked()).not.toContain("Which format?");
   // The conversation stays.
   expect(screen()).toContain("question");
   expect(screen()).toMatch(/being\s+recovered: try again in about/);
   f.expire(sessionLock(f.repo, a));
-}, 40_000);
+});
 
 describe("/obj in a hub", () => {
   const hub = (entry: string) =>
@@ -1121,7 +1118,7 @@ describe("/obj in a hub", () => {
       expect(room().id).toBe(id);
       await vi.waitFor(
         () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
-        { timeout: 20_000, interval: 50 },
+        { interval: 50 },
       );
       expect(pi.requests).toEqual([]);
       expect(JSON.stringify(pi.session.messages)).not.toContain("Cache");
@@ -1157,7 +1154,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 40_000);
+  });
 
   it("stops a session only once the user knows what stops with it, and goes into none that another Pi has", async () => {
     const key = await f.objective("Build two files", true);
@@ -1166,14 +1163,13 @@ describe("/obj in a hub", () => {
       await pi.say(`/obj open ${key}`);
       await vi.waitFor(
         () => expect(screen()).toContain("· waits for a prompt"),
-        { timeout: 20_000, interval: 50 },
+        { interval: 50 },
       );
       const inside = room();
       await vi.waitFor(async () =>
         expect(await inside.send("/obj start", "prompt")).toBeUndefined(),
       );
       await vi.waitFor(() => expect(screen()).toContain("· building P1/2"), {
-        timeout: 20_000,
         interval: 100,
       });
       const pid = f.pid(key);
@@ -1209,7 +1205,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 60_000);
+  });
 
   it("asks about the planning that closing or quitting would stop", async () => {
     const key = await f.objective("Plan for good", true);
@@ -1225,7 +1221,7 @@ describe("/obj in a hub", () => {
           JSON.stringify([["obj_plan", { objective: key }]]),
         );
         await plansForGood(session, n);
-        await vi.waitFor(() => expect(session.busy).toBe(false), 10_000);
+        await vi.waitFor(() => expect(session.busy).toBe(false));
       };
       await plans(1);
       const [first] = session.beside;
@@ -1237,7 +1233,7 @@ describe("/obj in a hub", () => {
       ]);
       // Another pass is another thing: a Yes to the first does not cover it.
       await session.fromUser("/obj stop");
-      await vi.waitFor(() => expect(session.beside).toEqual([]), 10_000);
+      await vi.waitFor(() => expect(session.beside).toEqual([]));
       await plans(2);
       expect(session.beside[0].id).not.toBe(first.id);
       pi.ui.confirm.mockResolvedValueOnce(false);
@@ -1264,7 +1260,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 60_000);
+  });
 
   it("asks about each build and turn that closing would stop, by which one it is, whether or not its lock beats", async () => {
     const pi = await hub(ENTRY);
@@ -1320,7 +1316,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 40_000);
+  });
 
   it("ends a command quietly that a reload overtook, and the other sessions go on", async () => {
     const c = await f.objective("Go on");
@@ -1378,10 +1374,11 @@ describe("/obj in a hub", () => {
       expect(other.up).toBe(true);
       // The hub that took over works on.
       give(`/obj close ${c}`);
-      await vi.waitFor(
-        () => expect(pi.said().at(-1)).toBe("The session of Go on is stopped"),
-        10_000,
+      await vi.waitFor(() =>
+        expect(pi.said().at(-1)).toBe("The session of Go on is stopped"),
       );
+      // By itself, and not killed for taking too long.
+      expect(other.state).toEqual({ name: "exited", reason: "Stopped" });
     } finally {
       process.off("unhandledRejection", lose);
       fs.writeFileSync(gate, "");
@@ -1390,7 +1387,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 40_000);
+  });
 
   it("starts a new objective whenever it is first gone into", async () => {
     // Nobody goes into the first: that Orca hosts none.
@@ -1421,7 +1418,7 @@ describe("/obj in a hub", () => {
         await pi.say(`/obj open ${slug}`);
         await vi.waitFor(
           () => expect(screen()).toMatch(/Objective created[\s\S]*ok/),
-          { timeout: 20_000, interval: 50 },
+          { interval: 50 },
         );
       }
     } finally {
@@ -1431,7 +1428,7 @@ describe("/obj in a hub", () => {
       await pi.dispose();
       fs.rmSync(entry, { force: true });
     }
-  }, 40_000);
+  });
 
   it("moves nobody who went on since they gave the command", async () => {
     const pi = await hub(ENTRY);
@@ -1477,7 +1474,7 @@ describe("/obj in a hub", () => {
       await objectiveHost().stopAll(3000);
       await pi.dispose();
     }
-  }, 40_000);
+  });
 
   it("says both ways forward where it can host none, and goes nowhere", async () => {
     // An Orca that an objective may change.

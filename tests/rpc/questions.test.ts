@@ -33,7 +33,7 @@ beforeEach(async () => {
   // A Pi in its worktree has it loaded.
   pi = startChild(objective.worktree);
   await pi.turn();
-}, 60000);
+});
 /** In place of the Pi in the worktree, one in the trunk. */
 const move = async () => {
   await pi.stop();
@@ -90,7 +90,7 @@ const specify = async (outcome = "Deliver two independent files") => {
   ]);
 };
 
-describe("a question over RPC", { timeout: 60000 }, () => {
+describe("a question over RPC", () => {
   it("pairs each of several open at once with its own request and answer", async () => {
     const over = turn(
       ask("Which size?", "Small", "Large"),

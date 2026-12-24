@@ -33,6 +33,13 @@ outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
   (`SHARDS`) and imports its `it` from `tests/shard.ts`: its tests are then dealt out over as
   many workers, and naming the file still runs them all. Tests of such a file never rely on
   one another, nor on a `beforeAll` that the earlier ones changed.
+- A limit catches a hang; it times nothing. A test has two minutes (`testTimeout` in
+  `vitest.config.ts`) and a `vi.waitFor` without a deadline one (`tests/setup.ts`), because a
+  busy machine makes every step several times slower and a pass waits no limit out. Set no
+  limit on a test or a describe, give a wait a deadline only where the deadline is what the
+  test asserts, and never retry a test. A process that a test must see killed sleeps longer
+  than the limit (`sleep 600`), so that it cannot end by itself in time. A test that needs
+  more than the limit does too much.
 - Time a suite before and after changing it (`vitest run <file> --reporter=json`), with the
   machine's load beside the figures.
 

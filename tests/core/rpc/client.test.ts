@@ -142,7 +142,7 @@ describe("RpcChild", () => {
 
   it("is killed in time even when the system does not list its processes", async () => {
     const ps = path.join(dir, "ps");
-    fs.writeFileSync(ps, "#!/bin/sh\nexec sleep 20\n", { mode: 0o755 });
+    fs.writeFileSync(ps, "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
     const problems: string[] = [];
     const child = start(
       `${ok} on((r) => ok(r)); setInterval(() => {}, 1000);`,

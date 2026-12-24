@@ -20,7 +20,7 @@ let logs: string;
 beforeAll(async () => {
   f = await hostFixture();
   logs = fs.mkdtempSync(path.join(os.tmpdir(), "objective-agents-"));
-}, 60_000);
+});
 afterAll(async () => {
   fs.rmSync(logs, { recursive: true, force: true });
   await f.cleanup();

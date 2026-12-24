@@ -64,7 +64,7 @@ function alive(pid: number): boolean {
  * succeeds on a zombie, so "gone" is observed rather than assumed.
  */
 async function until(condition: () => boolean, what: string): Promise<void> {
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 60_000;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting: ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -133,7 +133,7 @@ describe("runSetup", () => {
 
   it("reports a run cut off at the cap as a timeout", async () => {
     const { root, worktree } = plainRoot();
-    script(root, "exec sleep 30");
+    script(root, "exec sleep 600");
     expect(
       await runSetup(root, worktree, "created", { timeoutMs: 50 }),
     ).toMatchObject({ outcome: "timeout", rc: 124 });
@@ -142,7 +142,7 @@ describe("runSetup", () => {
   it("kills what the script left running when it exits", async () => {
     const { root, worktree } = plainRoot();
     const pidFile = path.join(root, "leftover.pid");
-    script(root, `sleep 30 & echo $! > "${pidFile}"; exit 0`);
+    script(root, `sleep 600 & echo $! > "${pidFile}"; exit 0`);
     const run = await runSetup(root, worktree, "created");
     expect(run.outcome).toBe("ok");
     const leftover = Number(fs.readFileSync(pidFile, "utf8"));
@@ -182,15 +182,23 @@ describe("runSetup", () => {
     // The timeout takes the same path: both call the envelope's terminate.
     const { root, worktree } = plainRoot();
     const pidFile = path.join(root, "grandchild.pid");
-    script(root, `sleep 30 & echo $! > "${pidFile}"; wait`);
+    const told = path.join(root, "told");
+    // The script says that it was asked to end: the KILL that follows
+    // seconds later would end its group too, and give it no chance to clean up.
+    script(
+      root,
+      `trap 'touch "${told}"; exit 143' TERM; sleep 600 & echo $! > "${pidFile}"; touch "${told}.ready"; wait`,
+    );
     const controller = new AbortController();
     const run = runSetup(root, worktree, "created", {
       signal: controller.signal,
     });
     const grandchild = await pidFrom(pidFile);
+    await until(() => fs.existsSync(`${told}.ready`), "the script to listen");
     controller.abort(new Error("stop"));
     await expect(run).rejects.toThrow("stop");
     await until(() => !alive(grandchild), "the grandchild to die");
+    expect(fs.existsSync(told)).toBe(true);
   });
 });
 

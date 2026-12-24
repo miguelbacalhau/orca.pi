@@ -48,7 +48,7 @@ describe("git without the gate", () => {
     const started = Date.now();
     const result = await ungated(scope)("git", [
       "-c",
-      "alias.leave=!sleep 20 & echo done",
+      "alias.leave=!sleep 600 & echo done",
       "leave",
     ]);
     expect(result).toMatchObject({ stdout: "done\n", code: 0, killed: false });
@@ -57,7 +57,7 @@ describe("git without the gate", () => {
   });
 
   it("is killed with its group by its scope, by a signal and by its timeout", async () => {
-    const wait = ["-c", "alias.wait=!sleep 20", "wait"];
+    const wait = ["-c", "alias.wait=!sleep 600", "wait"];
     const scope = new ExecutionScope();
     const cancelled = ungated(scope)("git", wait);
     setTimeout(() => scope.cancel(), 100);

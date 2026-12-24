@@ -245,7 +245,7 @@ describe("the slot", () => {
     const repo = records();
     const end = await ask(repo, A).turn;
     const waiting = child(repo, "hold", B);
-    await vi.waitFor(() => expect(checksAwaited(repo, B)).toBe(A), 5000);
+    await vi.waitFor(() => expect(checksAwaited(repo, B)).toBe(A));
     const c = ask(repo, C);
     waiting.kill("SIGKILL");
     await exit(waiting);
@@ -260,7 +260,7 @@ describe("the slot", () => {
     const repo = records();
     const end = await ask(repo, A).turn;
     const behind = child(repo, "hold", B);
-    await vi.waitFor(() => expect(checksAwaited(repo, B)).toBe(A), 5000);
+    await vi.waitFor(() => expect(checksAwaited(repo, B)).toBe(A));
     behind.kill("SIGSTOP");
     const c = ask(repo, C);
     atOnce(repo, "2");
@@ -405,7 +405,7 @@ async function building(run: string, timeout: number, ...titles: string[]) {
 }
 
 // Each case builds with real git; the 5s default is too tight under load.
-describe("builds", { timeout: 30_000 }, () => {
+describe("builds", () => {
   /** Runs its loops at once over a suite that fails when two of it overlap. */
   async function together(limit: string) {
     const f = await building(
@@ -419,7 +419,7 @@ describe("builds", { timeout: 30_000 }, () => {
     const agent = builder(async ({ stage }) => {
       if (stage === "implement") {
         ready++;
-        await vi.waitFor(() => expect(ready).toBe(2), { timeout: 20_000 });
+        await vi.waitFor(() => expect(ready).toBe(2));
       }
       if (stage === "repair") {
         repairs++;
@@ -465,9 +465,8 @@ describe("builds", { timeout: 30_000 }, () => {
     const before = objectiveSignature(f.repo);
     const start = () => f.executor(builder()).start(f.ctx, f.repo, key);
     const waits = () =>
-      vi.waitFor(
-        () => expect(buildOf(f.repo, key)?.waitsFor).toBe("Second thing"),
-        { timeout: 10_000 },
+      vi.waitFor(() =>
+        expect(buildOf(f.repo, key)?.waitsFor).toBe("Second thing"),
       );
     // Stopped in the queue more often than an attempt may fail, and never resumed.
     for (let i = 0; i < 3; i++) {
@@ -535,9 +534,8 @@ describe("builds", { timeout: 30_000 }, () => {
           );
       });
       const loop = await f.executor(agent).start(f.ctx, f.repo, key);
-      await vi.waitFor(
-        () => expect(buildOf(f.repo, key)?.waitsFor).toBe("Second thing"),
-        { timeout: 10_000 },
+      await vi.waitFor(() =>
+        expect(buildOf(f.repo, key)?.waitsFor).toBe("Second thing"),
       );
       // It is the commit that waits, not the final acceptance after it.
       expect(f.journal(key).map(({ type }) => type)).not.toContain("committed");
@@ -580,9 +578,8 @@ describe("builds", { timeout: 30_000 }, () => {
       (
         await exec.exec("git", ["worktree", "list"], { cwd: f.bare.main })
       ).stdout.includes("baseline-snapshot");
-    await vi.waitFor(
-      () => expect(checksAwaited(f.repo, key)).toBe("Second thing"),
-      { timeout: 10_000 },
+    await vi.waitFor(() =>
+      expect(checksAwaited(f.repo, key)).toBe("Second thing"),
     );
     expect(await scratch()).toBe(true);
     stop.abort();

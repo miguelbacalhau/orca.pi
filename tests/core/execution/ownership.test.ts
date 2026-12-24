@@ -361,7 +361,7 @@ describe("across processes", () => {
     expect(
       fs.readdirSync(path.dirname(dir)).filter((name) => name !== "start"),
     ).toEqual(["lock"]);
-  }, 30_000);
+  });
 
   it("never shows the lock without its owner record", async () => {
     const dir = path.join(temp(), "lock");
@@ -379,7 +379,7 @@ describe("across processes", () => {
     }
     expect(await done).toBe("done");
     expect(verdicts.has("legacy")).toBe(false);
-  }, 30_000);
+  });
 
   it("reads the same start whatever the reader's time zone", async () => {
     const pid = await livePid();
@@ -391,5 +391,5 @@ describe("across processes", () => {
     expect(tokyo).not.toBe("null");
     expect(tokyo).toBe(utc);
     expect(tokyo).toBe(startOf(pid));
-  }, 30_000);
+  });
 });

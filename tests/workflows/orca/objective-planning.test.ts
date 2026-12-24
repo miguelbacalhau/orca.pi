@@ -501,7 +501,7 @@ describe("planObjective", () => {
       if (answer.status === "installed") expect(answer.plan.risks).toEqual([]);
       if (!over) expect(presentedPlan(s.repo, s.key, waits)).toBeUndefined();
     }
-  }, 20000);
+  });
   it("reads how a pass ended in the journals there are, and knows no other end", async () => {
     const s = await setup(scripted({ plans: [draft()] }).agent);
     const ended = (status: string) =>
@@ -1024,12 +1024,11 @@ describe("approvalDocument", () => {
         await new Promise((resolve) => setTimeout(resolve, 400));
         acquireOwnership(${JSON.stringify(executorLock(s.repo, s.key))});
         records.release();
-        setTimeout(() => {}, 30000);`,
+        setTimeout(() => {}, 600000);`,
         ],
         { stdio: "ignore" },
       );
       await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), {
-        timeout: 10000,
         interval: 5,
       });
       await expect(answerPlan(s.gate, s.key)).rejects.toThrow(
@@ -1040,7 +1039,7 @@ describe("approvalDocument", () => {
     }
     expect(s.shown()).toBeDefined();
     expect(loadPlan(s.repo, s.key)).toBeUndefined();
-  }, 20000);
+  });
   it("tells the planner which pending phases were planned for a design that changed, and replanning clears it", async () => {
     const bound = draft([phase(1, { design: ["G1"] }), phase(2)]);
     const { agent, calls } = scripted({ plans: [bound, bound] });

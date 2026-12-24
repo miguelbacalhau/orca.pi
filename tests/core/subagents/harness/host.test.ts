@@ -53,7 +53,7 @@ function alive(pid: number): boolean {
 async function pidFrom(file: string): Promise<number> {
   await vi.waitFor(
     () => expect(fs.readFileSync(file, "utf8")).toMatch(/^\d+\n$/),
-    { timeout: 5000, interval: 10 },
+    { interval: 10 },
   );
   return Number(fs.readFileSync(file, "utf8"));
 }
@@ -155,7 +155,7 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
     const host = createProcessHost({ cwd, system: hostSystem() });
     const child = host.spawn({
       command: "/bin/sh",
-      args: ["-c", 'sleep 30 & echo $! > "$1"; wait', "sh", ready],
+      args: ["-c", 'sleep 600 & echo $! > "$1"; wait', "sh", ready],
       duplex: true,
     });
     if (child.pid) leftovers.push(child.pid);
@@ -245,12 +245,33 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
   it("stops a running group, a TERM-ignoring grandchild included", async () => {
     const cwd = temp();
     const pidFile = path.join(cwd, "grandchild.pid");
-    const host = createProcessHost({ cwd, system: hostSystem() });
+    // The escalation would end the grandchild too, seconds later: what is
+    // seen here is that the reaping of the group, as its command exits, does.
+    // No timer of this process runs while that is watched, and the watch ends
+    // long before the gate's own watchdog would kill.
+    const system = hostSystem();
+    const reaped: boolean[] = [];
+    const host = createProcessHost({
+      cwd,
+      system: {
+        ...system,
+        reap: (exited) => {
+          const grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+          const lived = alive(grandchild);
+          system.reap(exited);
+          const pause = new Int32Array(new SharedArrayBuffer(4));
+          for (let i = 0; i < 400 && alive(grandchild); i++)
+            Atomics.wait(pause, 0, 0, 5);
+          reaped.push(lived && !alive(grandchild));
+        },
+      },
+    });
     const child = host.spawn({
       command: "/bin/sh",
       args: [
         "-c",
-        `(trap '' TERM; exec sleep 30) & echo $! > "$1"; cat`,
+        // Ignored before it starts, so that it never dies of a TERM.
+        `trap '' TERM; sleep 600 & echo $! > "$1"; trap - TERM; cat`,
         "sh",
         pidFile,
       ],
@@ -261,6 +282,7 @@ describe.skipIf(process.platform === "win32")("a hosted process", () => {
     leftovers.push(grandchild);
     host.stop();
     await host.drain();
+    expect(reaped[0]).toBe(true);
     expect(groupAlive(child.pid as number)).toBe(false);
     expect(alive(grandchild)).toBe(false);
     expect(() => host.spawn({ command: "/bin/true", args: [] })).toThrow(
@@ -283,7 +305,7 @@ it.skipIf(process.platform === "win32")(
       const ready = ${JSON.stringify(dir)} + "/ready-" + duplex;
       const child = host.spawn({
         command: "/bin/sh",
-        args: ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; " + (duplex ? "cat; " : "") + "wait", "sh", ready],
+        args: ["-c", "(trap '' TERM; exec sleep 600) & echo $! > \\"$1\\"; " + (duplex ? "cat; " : "") + "wait", "sh", ready],
         duplex,
       });
       lines.push(child.pid + " " + ready);
@@ -303,7 +325,7 @@ it.skipIf(process.platform === "win32")(
           expect(
             fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
           ).toBe(true),
-        { timeout: 15_000, interval: 50 },
+        { interval: 50 },
       );
       const gates: number[] = [];
       const grandchildren: number[] = [];
@@ -331,7 +353,6 @@ it.skipIf(process.platform === "win32")(
       await closed;
     }
   },
-  30_000,
 );
 
 it.skipIf(process.platform === "win32")(
@@ -349,7 +370,7 @@ it.skipIf(process.platform === "win32")(
       const ready = ${JSON.stringify(dir)} + "/ready-" + duplex;
       const child = host.spawn({
         command: "/bin/sh",
-        args: ["-c", "(trap '' TERM; exec sleep 30) & echo $! > \\"$1\\"; while [ ! -e \\"$2\\" ]; do sleep 0.05; done", "sh", ready, ${JSON.stringify(trigger)}],
+        args: ["-c", "(trap '' TERM; exec sleep 600) & echo $! > \\"$1\\"; while [ ! -e \\"$2\\" ]; do sleep 0.05; done", "sh", ready, ${JSON.stringify(trigger)}],
         duplex,
       });
       lines.push(child.pid + " " + ready);
@@ -368,7 +389,7 @@ it.skipIf(process.platform === "win32")(
           expect(
             fs.existsSync(pids) && fs.readFileSync(pids, "utf8").endsWith("\n"),
           ).toBe(true),
-        { timeout: 15_000, interval: 50 },
+        { interval: 50 },
       );
       const gates: number[] = [];
       const grandchildren: number[] = [];
@@ -400,5 +421,4 @@ it.skipIf(process.platform === "win32")(
       await closed;
     }
   },
-  30_000,
 );

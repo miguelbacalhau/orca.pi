@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { vi } from "vitest";
 
 // The ESM namespace is read-only; patch the CommonJS object and re-sync it.
 const fs = createRequire(import.meta.url)(
@@ -25,6 +26,27 @@ process.env.PI_CODING_AGENT_DIR = path.join(tmpdir(), "orca-pi-no-agent");
 
 // No build under test keeps the machine awake: `awake.test.ts` has a fake.
 process.env.ORCA_AWAKE = "0";
+
+// A wait that names no deadline has this one. Vitest's own second is too short
+// on a busy machine, where a step takes several times as long, and a wait that
+// passes never waits it out. One that names a deadline asserts it, and keeps
+// it. Below the limit of a test in `vitest.config.ts`, so that a wait that
+// fails says what it waited for.
+const WAIT_MS = 60_000;
+for (const name of ["waitFor", "waitUntil"] as const) {
+  const original = vi[name] as (
+    callback: unknown,
+    options?: unknown,
+  ) => Promise<unknown>;
+  const patient = (callback: unknown, options?: unknown) =>
+    original(
+      callback,
+      typeof options === "number"
+        ? options
+        : { timeout: WAIT_MS, ...(options as object) },
+    );
+  (vi as unknown as Record<string, unknown>)[name] = patient;
+}
 
 // Git's own switch for its test suite; it outranks `-c core.fsync=all`.
 process.env.GIT_TEST_FSYNC = "0";

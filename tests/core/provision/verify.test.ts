@@ -118,7 +118,7 @@ describe("verifySetup", () => {
         checks: [
           { id: "deps", run: "test -f node_modules/dep", timeoutMs: 10000 },
           { id: "red", run: "echo failing >&2; exit 4", timeoutMs: 10000 },
-          { id: "slow", run: "sleep 5", timeoutMs: 1000 },
+          { id: "slow", run: "sleep 600", timeoutMs: 1000 },
           {
             id: "dirty",
             run: "echo v2 > bun.lock; echo out > out.txt",

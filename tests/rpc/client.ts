@@ -83,7 +83,7 @@ export function startChild(
           );
         return found;
       },
-      { timeout: 30000, interval: 10 },
+      { interval: 10 },
     );
   let ids = 0;
   /** Sends a command; resolves to its response, which must be a success. */

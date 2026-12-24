@@ -1443,7 +1443,7 @@ describe("the launch's version probe", () => {
             close = resolve;
           });
           const stdout = new EventEmitter();
-          const terminate = () => close({ code: 143 });
+          const terminate = vi.fn(() => close({ code: 143 }));
           children.push({ options, stdout, close, terminate });
           return { pid: 7, stdin: null, stdout, closed, terminate };
         },
@@ -1491,6 +1491,8 @@ describe("the launch's version probe", () => {
     const { fake, host, abort, launching } = probing(cwd);
     await vi.waitFor(() => expect(host.children).toHaveLength(1));
     abort.abort();
+    // At once, and not by the probe's own deadline.
+    expect(host.children[0]?.terminate).toHaveBeenCalledTimes(1);
     await expect(launching).rejects.toThrow(LaunchCancelled);
     expect(fake.seen.queries).toBe(0);
   });

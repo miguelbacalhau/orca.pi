@@ -200,9 +200,7 @@ describe("withSnapshot", () => {
     return pid;
   }
   const appears = (file: string) =>
-    vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), {
-      timeout: 5000,
-    });
+    vi.waitFor(() => expect(fs.existsSync(file)).toBe(true));
   /** Puts `script` before the real `name` on the PATH, until `unstubAllEnvs`. */
   function shim(name: string, script: string): void {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "orca-shim-"));

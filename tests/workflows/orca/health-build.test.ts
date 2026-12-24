@@ -43,7 +43,6 @@ vi.mock("../../../src/core/subagents/api.ts", async (importOriginal) => {
 });
 
 const cleanups: Array<() => void> = [];
-vi.setConfig({ testTimeout: 20000 });
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });

@@ -43,7 +43,7 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-const wait = { timeout: 10_000, interval: 10 };
+const wait = { interval: 10 };
 
 const confirmed: HealthAnswer = {
   verdict: "confirmed",

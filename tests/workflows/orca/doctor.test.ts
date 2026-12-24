@@ -89,7 +89,7 @@ async function setup(ui: Partial<ExtensionContext["ui"]> = {}) {
 }
 
 // Each case runs real git and a provisioning script; the 5s default is too tight under load.
-describe("/orca doctor", { timeout: 20000 }, () => {
+describe("/orca doctor", () => {
   it("installs beside a build's checks, and waits for them before it runs its own", async () => {
     const f = await setup();
     const installing = path.join(f.repo.root, "installing");
@@ -103,13 +103,11 @@ describe("/orca doctor", { timeout: 20000 }, () => {
       new AbortController().signal,
     );
     const done = runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
-    await vi.waitFor(
-      () =>
-        expect(f.notify).toHaveBeenCalledWith(
-          "The doctor waits for the checks of 20261106-120000-other",
-          "info",
-        ),
-      { timeout: 10_000 },
+    await vi.waitFor(() =>
+      expect(f.notify).toHaveBeenCalledWith(
+        "The doctor waits for the checks of 20261106-120000-other",
+        "info",
+      ),
     );
     expect(fs.existsSync(installing)).toBe(true);
     expect(fs.existsSync(checking)).toBe(false);
@@ -141,7 +139,7 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor").catch(() => {});
     expect(fs.readdirSync(queue)).toHaveLength(1);
     stuck = false;
-    await vi.waitFor(() => expect(fs.readdirSync(queue)).toEqual([]), 5000);
+    await vi.waitFor(() => expect(fs.readdirSync(queue)).toEqual([]));
   });
 
   it("derives, verifies, and installs behind a header only after approval", async () => {

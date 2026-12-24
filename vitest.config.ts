@@ -37,6 +37,12 @@ export default defineConfig({
   test: {
     environment: "node",
     passWithNoTests: true,
+    // A limit catches a test that hangs; it does not time one. Whole builds
+    // with real git take seconds alone and several times that on a busy
+    // machine, so no test or describe sets a lower one of its own. A wait
+    // inside a test gives up sooner: see `tests/setup.ts`.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
     globalSetup: ["tests/global-setup.ts"],
     setupFiles: ["tests/setup.ts"],
     exclude,

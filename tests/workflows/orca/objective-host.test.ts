@@ -29,7 +29,7 @@ let f: HostFixture;
 let hub: ReturnType<HostFixture["hub"]>;
 let key: string;
 let session: ObjectiveSession;
-const wait = { timeout: 20000, interval: 10 };
+const wait = { interval: 10 };
 
 beforeAll(async () => {
   f = await hostFixture();
@@ -37,8 +37,8 @@ beforeAll(async () => {
   hub = f.hub();
   session = hub.open(key);
   await session.ready;
-}, 60000);
-afterAll(() => f.cleanup(), 30000);
+});
+afterAll(() => f.cleanup());
 
 const settled = (events = hub.events, of = session) =>
   events.filter(
@@ -66,7 +66,7 @@ async function lastResult(): Promise<string> {
   return results.at(-1) ?? "";
 }
 
-describe("an objective's session", { timeout: 60000 }, () => {
+describe("an objective's session", () => {
   it("takes its objective by itself, without a model turn, and says each step", async () => {
     const states = hub.events
       .filter((e) => e.type === "state")

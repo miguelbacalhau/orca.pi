@@ -372,6 +372,8 @@ describe("objective storage", () => {
           const key = ${JSON.stringify(KEY)};
           fs.writeFileSync(${JSON.stringify(ready)}, "");
           for (let i = 0; i < 15000 && !fs.existsSync(${JSON.stringify(start)}); i++) await new Promise((r) => setTimeout(r, 2));
+          // Never without the others: that would be no contention.
+          if (!fs.existsSync(${JSON.stringify(start)})) process.exit(9);
           for (let i = 0; i < 4; i++) {
             saveDecision(repo, key, { question: "${name}" + i, state: "open", source: "discussion", options: [] });
             startSpike(repo, key, { question: "${name}" + i, minutes: 1, commit: ${JSON.stringify(BASE)} });
@@ -395,9 +397,8 @@ describe("objective storage", () => {
     };
     const names = ["a", "b", "c"];
     const writers = names.map(writer);
-    await vi.waitFor(
-      () => expect(writers.every((w) => fs.existsSync(w.ready))).toBe(true),
-      { timeout: 10000 },
+    await vi.waitFor(() =>
+      expect(writers.every((w) => fs.existsSync(w.ready))).toBe(true),
     );
     fs.writeFileSync(start, "");
     expect(await Promise.all(writers.map((w) => w.done))).toEqual([0, 0, 0]);
@@ -420,7 +421,7 @@ describe("objective storage", () => {
     expect(ids("spike-started")).toEqual(spikes.map((s) => s.id));
     // The fixture's own, then one for each read and write.
     expect(ids("updated")).toHaveLength(13);
-  }, 30000);
+  });
   it("replans: a dropped id is never given again", () => {
     const r = discussed();
     saveProposal(r, KEY, draft([phase(1), phase(2), phase(3)]));

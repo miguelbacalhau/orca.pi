@@ -12,8 +12,8 @@ import { plain, theme, told } from "../../core/conversation/fixture.ts";
 import { type HostFixture, hostFixture } from "./host-fixture.ts";
 
 /** The conversation of a real session, as a hub would have it on screen. */
-describe("an objective's conversation", { timeout: 60000 }, () => {
-  const wait = { timeout: 20000, interval: 10 };
+describe("an objective's conversation", () => {
+  const wait = { interval: 10 };
   let f: HostFixture;
   let hub: ReturnType<HostFixture["hub"]>;
   let key: string;
@@ -22,8 +22,8 @@ describe("an objective's conversation", { timeout: 60000 }, () => {
     f = await hostFixture();
     key = await f.objective("Two files", true);
     hub = f.hub();
-  }, 60000);
-  afterAll(() => f.cleanup(), 30000);
+  });
+  afterAll(() => f.cleanup());
 
   const all: Conversation[] = [];
   /** A conversation told of whatever `session()` says. */

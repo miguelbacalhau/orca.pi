@@ -48,7 +48,7 @@ describe("execution ownership", () => {
     expect((await exec("/bin/echo", ["hello"])).stdout).toBe("hello\n");
     const pending = exec("/bin/sh", [
       "-c",
-      ': > "$1"; exec sleep 30',
+      ': > "$1"; exec sleep 600',
       "sh",
       marker,
     ]);
@@ -98,7 +98,7 @@ it("an owned child dies within 6 s of its owner process's SIGKILL", async () => 
   const script = `import { acquireOwnership, ExecutionScope, scopedExec } from ${JSON.stringify(module)};
     const owner = acquireOwnership(${JSON.stringify(lock)});
     const scope = new ExecutionScope();
-    await scopedExec(scope)('/bin/sh', ['-c', 'trap "" TERM; echo $$ > "$1"; exec sleep 30', 'sh', ${JSON.stringify(marker)}]);`;
+    await scopedExec(scope)('/bin/sh', ['-c', 'trap "" TERM; echo $$ > "$1"; exec sleep 600', 'sh', ${JSON.stringify(marker)}]);`;
   const ownerProcess = spawn("bun", ["-e", script], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -110,7 +110,7 @@ it("an owned child dies within 6 s of its owner process's SIGKILL", async () => 
     // Starting bun and importing the module can take seconds on a loaded machine.
     await vi.waitFor(
       () => expect(fs.readFileSync(marker, "utf8")).toMatch(/^\d+\n$/),
-      { timeout: 15_000, interval: 50 },
+      { interval: 50 },
     );
     childPid = Number(fs.readFileSync(marker, "utf8"));
     ownerProcess.kill("SIGKILL");
@@ -135,4 +135,4 @@ it("an owned child dies within 6 s of its owner process's SIGKILL", async () => 
       if (childPid) process.kill(childPid, "SIGKILL");
     } catch {}
   }
-}, 30_000);
+});

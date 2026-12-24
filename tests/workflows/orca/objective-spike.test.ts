@@ -425,7 +425,7 @@ describe("a spike", () => {
       `#!/bin/sh
 printf '{"verdict":"partial","answer":"Halfway"}' > "$(basename "$PWD").notes.json"
 cd /
-sleep 60 &
+sleep 600 &
 echo "$$ $!" >> ${JSON.stringify(pids)}
 wait
 `,
@@ -434,16 +434,13 @@ wait
     vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
     /** The nth agent's own pid and its child's, once both are written. */
     const started = (count: number) =>
-      vi.waitFor(
-        () => {
-          const lines = [
-            ...fs.readFileSync(pids, "utf8").matchAll(/^(\d+) (\d+)\n/gm),
-          ];
-          expect(lines).toHaveLength(count);
-          return lines[count - 1].slice(1).map(Number);
-        },
-        { timeout: 10000 },
-      );
+      vi.waitFor(() => {
+        const lines = [
+          ...fs.readFileSync(pids, "utf8").matchAll(/^(\d+) (\d+)\n/gm),
+        ];
+        expect(lines).toHaveLength(count);
+        return lines[count - 1].slice(1).map(Number);
+      });
     const alive = (pid: number) => {
       try {
         process.kill(pid, 0);
@@ -482,7 +479,7 @@ wait
     expect(s.scratch()).toEqual([]);
     expect(s.registered()).not.toContain("spike");
     expect(s.run.scopes.size).toBe(0);
-  }, 30000);
+  });
 
   it("refuses an empty question, a timebox out of range, a branch that does not resolve and an archived objective, writing nothing", async () => {
     const agent = vi.fn<StageRunner>(async () => findings as never);
@@ -995,18 +992,21 @@ describe("sweeping spikes", () => {
           fs.writeFileSync(${JSON.stringify(ready)}, "");
           // Until the archive has begun, and is on its way to the records.
           const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-          for (let i = 0; i < 400 && !fs.existsSync(executorLock(repo, key)); i++) pause(10);
+          for (let i = 0; i < 6000 && !fs.existsSync(executorLock(repo, key)); i++) pause(10);
+          // Never without the archive: that would be no contention.
+          if (!fs.existsSync(executorLock(repo, key))) process.exit(9);
           pause(200);
           return { worktree: cwd, worktreeIdentity: scratchIdentity(cwd) };
         });
-        setTimeout(() => {}, 30000);`,
+        setTimeout(() => {}, 600000);`,
       ],
       { stdio: "ignore" },
     );
-    const closed = new Promise((resolve) => child.on("close", resolve));
+    const closed = new Promise((resolve) =>
+      child.on("close", (code, signal) => resolve(signal ?? code)),
+    );
     cleanups.unshift(() => child.kill("SIGKILL"));
     await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), {
-      timeout: 10000,
       interval: 5,
     });
     expect(loadSpikes(s.repo, s.key)).toEqual([]);
@@ -1020,7 +1020,7 @@ describe("sweeping spikes", () => {
     git(s.bare.main, "worktree", "add", "--detach", cwd);
     // Its session dies. Until its beat is old it may still be alive.
     child.kill("SIGKILL");
-    await closed;
+    expect(await closed).toBe("SIGKILL");
     const lock = spikeLock(s.repo, s.key, "S1");
     expect(probeOwnership(lock).owner?.pid).toBe(child.pid);
     await sweepSpikes(exec, s.repo, s.key);
@@ -1036,7 +1036,7 @@ describe("sweeping spikes", () => {
     expect(fs.existsSync(cwd)).toBe(false);
     expect(s.registered()).not.toContain("spike");
     expect(lockOf(s, "S1")).toBe("free");
-  }, 20000);
+  });
 
   it("completes an end an interrupted write left partial", async () => {
     const s = await setup(

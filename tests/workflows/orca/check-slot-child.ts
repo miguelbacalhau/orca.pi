@@ -22,7 +22,7 @@ const { signal } = new AbortController();
 if (what === "hold") {
   await takeCheckSlot(repo, who, signal);
   process.stdout.write("held\n");
-  await delay(60_000);
+  await delay(600_000);
 } else if (what === "turns")
   for (let turn = 0; turn < 3; turn++) {
     const release = await takeCheckSlot(repo, who, signal);
