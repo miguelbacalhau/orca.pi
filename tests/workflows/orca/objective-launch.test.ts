@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import {
   ExecutionScope,
   ManualRecovery,
@@ -20,6 +20,7 @@ import {
   loadObjective,
   objectiveDir,
 } from "../../../src/workflows/orca/objective-store.ts";
+import { it } from "../../shard.ts";
 import {
   alive,
   ENTRY,

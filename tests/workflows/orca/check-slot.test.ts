@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   ExecutionScope,
   GATE_GRACE_MS,
@@ -55,6 +55,7 @@ import {
   repositoryAt,
 } from "../../../src/workflows/orca/store.ts";
 import { exec } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import {
   fixture,
   type StageScript,

@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   acquireOwnership,
   type ExecutionScope,
@@ -53,6 +53,7 @@ import type {
 } from "../../../src/workflows/orca/stage-runner.ts";
 import { digest } from "../../../src/workflows/orca/store.ts";
 import { exec, git } from "../../core/worktree/fixture.ts";
+import { it } from "../../shard.ts";
 import { fixture } from "./fixture.ts";
 import { answerPlan, draft, phase, planAnswered } from "./objective-fixture.ts";
 

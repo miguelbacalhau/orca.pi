@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import { askedNow } from "../../../src/core/answers/api.ts";
 import { probeOwnership } from "../../../src/core/execution/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
@@ -36,6 +36,7 @@ import type { Repository } from "../../../src/workflows/orca/store.ts";
 import { deadPid, plantLock } from "../../core/execution/fixture.ts";
 import { git } from "../../core/worktree/fixture.ts";
 import { type PiSession, startPi } from "../../session/fixture.ts";
+import { it } from "../../shard.ts";
 import { fixture, scriptRunner } from "./fixture.ts";
 import { decision, draft, objective } from "./objective-fixture.ts";
 
