@@ -28,6 +28,7 @@ import { withNote, withoutNotes } from "./note.ts";
 import {
   attachPickHost,
   detachPickHost,
+  GUARD_MS,
   guardPick,
   PICK,
   type PickHost,
@@ -461,6 +462,10 @@ class ModalEditor extends CustomEditor {
   private screenOverlay: OverlayHandle | undefined;
   private readonly screenComponent: Component;
   private readonly screenOptions: OverlayOptions;
+  /** The question the last frame drew, where, and since when the frames do (`see`). */
+  private shown:
+    | { room: Room | undefined; id: string; since: number }
+    | undefined;
   /** Bumped by every `render()`; the placement memo is keyed on it. */
   private frame = 0;
   private layout: EditorLayout = {
@@ -760,14 +765,41 @@ class ModalEditor extends CustomEditor {
     const mode = this.modeName === PICK ? this.pickReturn : this.modeName;
     const note = mode === undefined ? undefined : modeByName(mode)?.note;
     // A key made up for what one of the user's led to was sent with that one.
-    const question = this.madeUp
-      ? this.started.question
-      : room
-        ? room.asking?.()
-        : askedNow();
+    const question = this.madeUp ? this.started.question : this.read(room);
     return room
       ? { room, draft: this.draftOf(room), note, question }
       : { draft: this.hub, note, question };
+  }
+  /**
+   * Notes the question the frame being drawn shows. One that only waits, and
+   * that no frame drew yet, is none the user answers.
+   */
+  private see(): void {
+    const room = currentRoom();
+    // Under a mode's screen its chat is not before the user.
+    const id = this.covering()
+      ? undefined
+      : room
+        ? room.asking?.()
+        : askedNow();
+    if (id === undefined) this.shown = undefined;
+    else if (this.shown?.id !== id || this.shown.room !== room)
+      this.shown = { room, id, since: Date.now() };
+  }
+  /**
+   * The question of `room`'s chat, or the hub's, that the user had the time to
+   * read: the one that waits now, if the frames have drawn it for a moment.
+   * Another that came just before the key is not what the key was pressed for.
+   */
+  private read(room: Room | undefined): string | undefined {
+    const id = room ? room.asking?.() : askedNow();
+    const { shown } = this;
+    return id !== undefined &&
+      shown?.id === id &&
+      shown.room === room &&
+      Date.now() - shown.since >= GUARD_MS
+      ? id
+      : undefined;
   }
   /** Where what happens now was started. */
   private get started(): Origin {
@@ -1385,6 +1417,7 @@ class ModalEditor extends CustomEditor {
    */
   render(width: number): string[] {
     this.frame++;
+    this.see();
     const frame = this.renderFrame(width);
     // Pi draws a cursor cell after its hardware cursor marker — an inverse
     // cell before pi 1.10, a fake-cursor span since — and cmd mode an inverse

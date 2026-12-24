@@ -458,7 +458,8 @@ All of this is there only in a Pi with a terminal that can host sessions and was
     planned again with that. The model can approve nothing. When the objective, its decisions, its
     branch, the installed plan or the checks changed since the plan was made, your answer installs
     nothing: the chat says so, and `/obj start` plans again. A number counts only when you sent it
-    with that plan in the chat before you. When Orca was cut off between your answer and the
+    with that plan in the chat before you, and long enough to have seen it: after a plan that
+    appeared in the instant before you pressed Enter, your message is conversation. When Orca was cut off between your answer and the
     installation, it asks again, and never goes on by itself.
   - Planning again keeps completed work. It waits for active phases and for open decisions, other
     than one a blocked phase waits on.

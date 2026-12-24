@@ -676,7 +676,13 @@ describe("an answer typed in the hub", () => {
   /** What the chat shows, by its id, and what was taken, for which. */
   let shown: string | undefined;
   let taken: string[];
+  /** A frame draws what is asked now, and the user gets the time to read it. */
+  const read = (setup = h) => {
+    setup.editor.render(80);
+    vi.setSystemTime(Date.now() + 1000);
+  };
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     shown = "q1";
     taken = [];
     takeAnswers({
@@ -686,6 +692,46 @@ describe("an answer typed in the hub", () => {
         text.startsWith("1") &&
         taken.push(`${question}: ${text}`) > 0,
     });
+    read();
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("is none for a question that came since the last frame, which the user never saw", () => {
+    shown = "q2";
+    h.send("i", "1", ENTER);
+    expect(taken).toEqual([]);
+    expect(h.hub).toEqual(["submit 1"]);
+  });
+
+  it("is none for a question that came under a mode's screen, until the chat was before them again", () => {
+    registerMode({
+      name: "cover",
+      entryKey: "v",
+      renderScreen: () => ["COVER"],
+      handleInput() {},
+    });
+    h.send("v");
+    shown = "q2";
+    read();
+    // Out of it, the plan has been on screen for no time at all.
+    h.send(ESC, "i", "1", ENTER);
+    expect([taken, h.hub]).toEqual([[], ["submit 1"]]);
+    read();
+    h.send("i", "1", ENTER);
+    expect(taken).toEqual(["q2: 1"]);
+  });
+
+  it("is none for a question a frame drew a moment ago, and one once they could read it", () => {
+    shown = "q2";
+    h.editor.render(80);
+    vi.setSystemTime(Date.now() + 100);
+    h.send("i", "1", ENTER);
+    expect([taken, h.hub]).toEqual([[], ["submit 1"]]);
+    // Frames go on meanwhile, and start no new wait.
+    h.editor.render(80);
+    vi.setSystemTime(Date.now() + 1000);
+    h.send("i", "1", ENTER);
+    expect(taken).toEqual(["q2: 1"]);
   });
   /** As Pi does while the model works: it queues what it reads itself. */
   const queues = (setup = h) => {
@@ -761,6 +807,7 @@ describe("an answer typed in the hub", () => {
         h = setup((tui, theme) => new Editor(tui, theme));
         queues();
         h.editor.setAutocompleteProvider(completion);
+        read();
       }
       h.send("i", ..."1 @");
       await vi.waitFor(() =>
@@ -838,11 +885,14 @@ describe("an answer typed in the hub", () => {
         return undefined;
       },
     });
+    // It is another conversation: what it asks has to be drawn and read there.
+    h.send("i", "1", ENTER);
+    read();
     h.send("i", "1", ENTER);
     asking = undefined;
     h.send("i", "1", ALT_ENTER);
     await flush();
-    expect(questions).toEqual(["a1", undefined]);
+    expect(questions).toEqual([undefined, "a1", undefined]);
     expect(taken).toEqual([]);
     leaveRoom();
     takeAnswers(undefined);

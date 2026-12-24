@@ -200,7 +200,8 @@ the loaded objective and are named `obj_*`. Where things live:
   A message is an answer only when it was sent while that very question was in the chat before the
   user; in doubt it is an ordinary one. So the question's id is taken at the key press
   (`Origin.question` in the editor: `core/answers` for the hub's chat, `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
-  it to be the one that still waits. `core/answers` takes a client's prompt over RPC as it arrives,
+  it to be the one that still waits. The editor gives a key only the question that its frames have
+  drawn for a moment (`read`): one that came just before the key is not what the user answered. `core/answers` takes a client's prompt over RPC as it arrives,
   before any other extension rewrites it; a hosted session takes only what its hub hands on
   (`HubRequest`). Never look for an answer in what Pi delivers later, nor in what the hub says.
   Whoever asks keeps the question in a record under an id that stays, asks again from that

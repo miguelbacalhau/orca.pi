@@ -114,8 +114,11 @@ function state(): PickState {
   return picks;
 }
 
-/** How long the user has to have paused before a question takes a key. */
-const GUARD_MS = 350;
+/**
+ * How long the user has to have paused before a question takes a key, and how
+ * long one in a chat has to be on screen before what they send answers it.
+ */
+export const GUARD_MS = 350;
 
 /**
  * Starts that pause anew. It counts only while the question is on screen and
