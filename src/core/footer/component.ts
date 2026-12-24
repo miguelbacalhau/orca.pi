@@ -13,7 +13,7 @@ import {
 import { currentRoom } from "../modal/api.ts";
 import { formatCount } from "../subagents/api.ts";
 import { GIT_COLOR, paint, themeColor } from "../theme/api.ts";
-import { statusColor } from "./status.ts";
+import { statusColor, VERSION_STATUS } from "./status.ts";
 
 /** Columns kept clear at either end of the row. */
 const PADDING_X = 1;
@@ -60,15 +60,16 @@ export function createFooter(
             : "",
         ]);
       const session = place ? undefined : ctx.sessionManager.getSessionName();
+      const said = room?.statuses ?? data.getExtensionStatuses();
       const statuses = join(
-        Array.from(
-          room?.statuses ?? data.getExtensionStatuses(),
-          ([key, status]) => {
-            const text = singleLine(status);
-            return theme.fg(statusColor(key, text), text);
-          },
-        ),
+        Array.from(said, ([key, status]) => {
+          if (key === VERSION_STATUS) return "";
+          const text = singleLine(status);
+          return theme.fg(statusColor(key, text), text);
+        }),
       );
+      const running = said.get(VERSION_STATUS);
+      const version = running ? theme.fg("dim", singleLine(running)) : "";
       const extras = join([
         session ? theme.fg("muted", singleLine(session)) : "",
         statuses,
@@ -125,11 +126,13 @@ export function createFooter(
       ]);
       const usage = tokens ? theme.fg("muted", tokens) : "";
       let left = join([location(false), extras]);
-      let right = place ? "" : join([usage, model]);
+      const rest = place ? "" : join([usage, model]);
+      let right = join([rest, version]);
       const fits = () => visibleWidth(left) + 2 + visibleWidth(right) <= width;
-      // Extension statuses outlast the session name and the token
-      // totals: they are the only live signal of background work. The
-      // context window's share stays with the model.
+      // The version goes first. Extension statuses outlast the session
+      // name and the token totals: they are the only live signal of
+      // background work. The context window's share stays with the model.
+      if (!fits()) right = rest;
       if (!fits()) left = join([location(true), extras]);
       if (!fits()) left = join([location(true), statuses]);
       if (!fits() && !place) right = model;

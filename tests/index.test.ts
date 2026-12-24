@@ -39,7 +39,7 @@ describe("orca.pi extension root entry", () => {
     expect(Object.keys(renderers.tools).sort()).toEqual(tools.sort());
   });
 
-  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, orca, discuss, git, obj mode, agents mode, and modal last", () => {
+  it("wires footer, header, answers, mentions, rules, skills, shell, claude provider, then worktrees, github, agents, origin, version, orca, discuss, git, obj mode, agents mode, and modal last", () => {
     const calls: Array<[string, string]> = [];
     const starts: Array<
       (event: SessionStartEvent, ctx: ExtensionContext) => void
@@ -122,6 +122,7 @@ describe("orca.pi extension root entry", () => {
       ["on", "message_end"],
       ["on", "tool_execution_end"],
       ["on", "agent_settled"],
+      ["on", "session_start"],
       ["on", "message_start"],
       ["on", "agent_settled"],
       ["registerMessageRenderer", "orca:context"],
@@ -165,19 +166,19 @@ describe("orca.pi extension root entry", () => {
       ["on", "session_shutdown"],
     ]);
     // The mode hooks run after the Orca workflow and before editor installation.
-    starts[8]?.({ type: "session_start", reason: "startup" }, {
-      mode: "tui",
-    } as ExtensionContext);
-    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[9]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("git")?.entryKey).toBe("g");
+    expect(modeByName("discuss")?.entryKey).toBe("d");
     starts[10]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
-    expect(modeByName("obj")?.entryKey).toBe("o");
+    expect(modeByName("git")?.entryKey).toBe("g");
     starts[11]?.({ type: "session_start", reason: "startup" }, {
+      mode: "tui",
+    } as ExtensionContext);
+    expect(modeByName("obj")?.entryKey).toBe("o");
+    starts[12]?.({ type: "session_start", reason: "startup" }, {
       mode: "tui",
     } as ExtensionContext);
     expect(modeByName("agents")?.entryKey).toBe("a");

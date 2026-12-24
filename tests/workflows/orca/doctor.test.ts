@@ -8,6 +8,10 @@ import {
   setupFile,
   setupStatus,
 } from "../../../src/core/provision/api.ts";
+import {
+  describeVersion,
+  runningVersion,
+} from "../../../src/session/version/api.ts";
 import { takeCheckSlot } from "../../../src/workflows/orca/check-slot.ts";
 import {
   checksFile,
@@ -297,9 +301,12 @@ describe("/orca doctor", { timeout: 20000 }, () => {
     await runDoctor(f.ctx, { pi: f.pi, agent }, "doctor");
 
     expect(requests).toEqual([]);
+    // Which Orca answers is the first line.
+    const running = describeVersion(await runningVersion(f.pi));
+    expect(running).toMatch(/^Orca: \S/);
     expect(f.pi.appendEntry).toHaveBeenCalledWith("orca:notice", {
       level: "warning",
-      text: ".orca/setup: absent — worktrees get tracked files only\n.orca/checks.json: absent — nothing to gate on\n.orca/secrets: absent",
+      text: `${running}\n.orca/setup: absent — worktrees get tracked files only\n.orca/checks.json: absent — nothing to gate on\n.orca/secrets: absent`,
     });
   });
 
@@ -466,7 +473,7 @@ describe("/orca doctor", { timeout: 20000 }, () => {
 
     expect(requests).toEqual([]);
     expect(f.notify).toHaveBeenCalledWith(
-      expect.stringMatching(/^\/orca init: .*\/worktree init/),
+      expect.stringMatching(/^\/orca init: .*\/worktree init.*\nOrca: /),
       "warning",
     );
   });

@@ -8,7 +8,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import { setStatusColor } from "../../../src/core/footer/api.ts";
+import {
+  setStatusColor,
+  VERSION_STATUS,
+} from "../../../src/core/footer/api.ts";
 import { createFooter } from "../../../src/core/footer/component.ts";
 import wireFooter from "../../../src/core/footer/index.ts";
 import {
@@ -157,6 +160,42 @@ describe("single-line footer", () => {
       leaveRoom();
     }
     expect(row()).toContain("Running job");
+  });
+
+  it("draws the version dim at the right end, in a room that session's, and leaves it out first", () => {
+    const f = fixture();
+    f.data.getExtensionStatuses = () =>
+      new Map([
+        [VERSION_STATUS, "orca 1a2b3c4"],
+        ["worker", "Running"],
+      ]);
+    const footer = createFooter(f.ctx, f.theme, f.data, f.thinking, f.tui);
+    const row = (width: number) =>
+      stripTerminalSequences(footer.render(width)[0] ?? "");
+    expect(row(180)).toMatch(
+      /Session name · Running {2,}.*high · orca 1a2b3c4 $/,
+    );
+    expect(f.theme.fg).toHaveBeenCalledWith("dim", "orca 1a2b3c4");
+    // Everything else is as without it, at the width that just holds that.
+    const whole = visibleWidth(row(180).replace(/ {2,}/, "  "));
+    expect(row(whole)).toContain("orca 1a2b3c4");
+    const without = row(whole - 1);
+    expect(without).not.toContain("1a2b3c4");
+    expect(without).toContain("Session name · Running");
+    expect(without).toContain("↑500 ↓100 R250 W50 · 42.0% · test-model · high");
+
+    enterRoom({
+      place: { cwd: "/repo/orca-stream", branch: "feature/stream" },
+      statuses: new Map([[VERSION_STATUS, "orca 0000000+"]]),
+    } as unknown as Room);
+    try {
+      expect(row(120)).toMatch(
+        /^ \/repo\/orca-stream · feature\/stream +orca 0000000\+ $/,
+      );
+      expect(row(34).trim()).toBe("orca-stream · feature/stream");
+    } finally {
+      leaveRoom();
+    }
   });
 
   it("draws a status in the color its extension registered, else muted", () => {

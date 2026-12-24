@@ -30,6 +30,7 @@ import {
 } from "../../core/provision/api.ts";
 import { locateRepo, readSnapshot } from "../../core/worktree/api.ts";
 import { spawnChoice } from "../../session/agents/api.ts";
+import { describeVersion, runningVersion } from "../../session/version/api.ts";
 import { decideDocument } from "./approval.ts";
 import { DOCTOR, endTurn, takeCheckSlot } from "./check-slot.ts";
 import {
@@ -593,10 +594,12 @@ export async function runDoctor(
   deps: DoctorCommandDeps,
   mode: "init" | "doctor",
 ): Promise<void> {
+  // Which Orca answers comes first, and wherever the verb is run.
+  const running = describeVersion(await runningVersion(deps.pi));
   const location = await locateRepo(deps.pi, ctx.cwd);
   if (location.kind === "none") {
     ctx.ui.notify(
-      `/orca ${mode}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}`,
+      `/orca ${mode}: ${location.reason}${location.convertible ? "" : "; /worktree init converts a repository or clones a url"}\n${running}`,
       "warning",
     );
     return;
@@ -606,7 +609,7 @@ export async function runDoctor(
   const checks = await checksStatus(deps.pi, repo.root);
   orcaNotice(
     deps.pi,
-    describeStatus(status, countSecrets(repo.root), checks),
+    `${running}\n${describeStatus(status, countSecrets(repo.root), checks)}`,
     status.state === "current" && checks.state === "current"
       ? "info"
       : "warning",

@@ -20,3 +20,10 @@ export function setStatusColor(key: string, color: StatusColor): void {
 export function statusColor(key: string, text: string): ThemeColor {
   return colors.get(key)?.(text) ?? "muted";
 }
+
+/**
+ * The key of the one status that says which version runs. The footer draws
+ * it apart from the others, dim at its right end, and it is the first thing
+ * a narrow row leaves out.
+ */
+export const VERSION_STATUS = "version";
