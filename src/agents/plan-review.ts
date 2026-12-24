@@ -1,5 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions, smallerScope } from "./instructions.ts";
+import {
+  autonomousInstructions,
+  phaseGate,
+  smallerScope,
+} from "./instructions.ts";
 
 export const planReviewAgent: AgentDefinition = {
   name: "orca-plan-review",
@@ -37,9 +41,10 @@ whether the plan does what its citations claim. Hunt for:
   user, or what a deferred decision holds, without saying so in assumptions
   or risks.
 - Order: a phase that needs code a later phase builds, or an earlier one it
-  does not list as a dependency; a phase that cannot be built and committed
-  on its own, checks passing, once its dependencies are done; interfaces too
-  loose or too wrong for phases to agree.
+  does not list as a dependency; a phase that cannot be built on its own
+  once its dependencies are done; interfaces too loose or too wrong for phases
+  to agree.
+- Gate: a phase that cannot pass it as planned. ${phaseGate}
 - Acceptance that does not prove its phase's goal: a command that would pass
   without the work, that cannot run in this repository, or that tests
   something else.
@@ -66,8 +71,9 @@ Each finding has a severity: critical or high only for an omitted or
 weakened requirement, constraint, design point or decision, a phase that
 cites a design point it does not realize, work a non-goal excludes, a
 question only the user can settle that the plan settles silently, confirmed
-work dropped, acceptance that would pass without its phase's work, or a plan
-that cannot be built as written; medium or low for the rest worth knowing.
+work dropped, acceptance that would pass without its phase's work, a phase that
+cannot pass its gate, or a plan that otherwise cannot be built as written;
+medium or low for the rest worth knowing.
 The narrower reading is not a defect: ${smallerScope} Leave wording, test naming and style out.
 
 ${autonomousInstructions}

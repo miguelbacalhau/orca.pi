@@ -234,6 +234,33 @@ describe("the agents and the design", () => {
     );
     expect(prompt).toContain("In an objective audit nothing has");
   });
+  it("tells the planner and the plan review what a phase must pass before its commit", () => {
+    for (const agent of [plannerAgent, planReviewAgent]) {
+      const prompt = flat(agent.systemPrompt);
+      expect(prompt).toContain(
+        "run on its staged, uncommitted change, and every one must pass. Only a check that already fails the same way at the objective's base may stay red",
+      );
+      expect(prompt).toContain(
+        "no phase may leave any other check red for a later one, or have a command that needs the phase's own commit, a clean tree, a merge, a push or a person",
+      );
+    }
+    expect(flat(plannerAgent.systemPrompt)).toContain(
+      "Work that cannot be cut so belongs in one phase.",
+    );
+    const [, severity] = flat(planReviewAgent.systemPrompt).split(
+      "critical or high only for",
+    );
+    expect(severity.split("medium or low")[0]).toContain(
+      "a phase that cannot pass its gate",
+    );
+  });
+  it("keeps the implementer from moving the branch or offering to", () => {
+    const prompt = flat(implementAgent.systemPrompt);
+    expect(prompt).toContain(
+      "no commit, amend, rebase, merge, reset, stash, or checkout of another branch or commit",
+    );
+    expect(prompt).toContain("Never offer the user one as a choice either");
+  });
   it("binds the implementer and the reviewer to the design points of the phase", () => {
     const implement = flat(implementAgent.systemPrompt);
     expect(implement).toContain(

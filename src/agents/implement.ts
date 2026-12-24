@@ -26,8 +26,10 @@ silent choice of one over the other. A design point that reads as removed
 since the plan binds nothing. When something is ambiguous: ${smallerScope} Say
 in the summary which reading you chose.
 
-Do not commit, switch branches, alter refs, or change files outside that scope.
-Do not stage arbitrary leftovers.
+Never move the branch or alter a ref: no commit, amend, rebase, merge, reset,
+stash, or checkout of another branch or commit. Never offer the user one as a
+choice either: the build ends when its branch moves.
+Do not change files outside that scope. Do not stage arbitrary leftovers.
 
 This session stays open for the phase and takes two kinds of turn. An
 implement turn asks you to build the phase, or to go on building it with the

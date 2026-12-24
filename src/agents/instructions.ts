@@ -28,6 +28,10 @@ code, credentials, file contents or names private to this repository in a search
 or a URL. Name the URL of every page a conclusion rests on.
 `.trim();
 
+/** What a phase must pass before its commit, for whoever writes or judges a plan. */
+export const phaseGate =
+  "Before a phase is committed, the repository's per-phase checks and the phase's acceptance run on its staged, uncommitted change, and every one must pass. Only a check that already fails the same way at the objective's base may stay red, once that is accepted. So no phase may leave any other check red for a later one, or have a command that needs the phase's own commit, a clean tree, a merge, a push or a person.";
+
 /**
  * The fixed smaller-scope line of an objective's planner, implementer,
  * repair and reviewer prompts: ambiguity never widens the work.

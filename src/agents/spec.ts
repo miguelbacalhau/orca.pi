@@ -1,5 +1,9 @@
 import type { AgentDefinition } from "../core/subagents/api.ts";
-import { autonomousInstructions, smallerScope } from "./instructions.ts";
+import {
+  autonomousInstructions,
+  phaseGate,
+  smallerScope,
+} from "./instructions.ts";
 
 /**
  * The objective planner: the spec agent moved up to the objective. It runs
@@ -31,8 +35,9 @@ decision that a later decided decision overturns, by naming it in its why, no
 longer binds: the later one and the design as it stands do.
 
 Phases, in file order; every dependency points at an earlier phase:
-- Size each phase as one reviewable commit: one coherent change that builds and
-  passes the repository's checks on its own once its dependencies are done.
+- Size each phase as one reviewable commit: one coherent change that works on
+  its own once its dependencies are done.
+- ${phaseGate} Work that cannot be cut so belongs in one phase.
 - Add dependencies only when a phase needs another phase’s code. Phases may edit the same file.
 - A new or rewritten phase: title, goal, dependencies, files (the exact
   relative paths it is expected to create or change), the requirements (R*)
