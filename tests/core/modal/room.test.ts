@@ -43,6 +43,18 @@ import {
   reloadPi,
   type Sent,
 } from "../../../src/core/modal/room.ts";
+import {
+  type Presentation,
+  type Presents,
+  presentInHub,
+  viewerChanged,
+} from "../../../src/core/modal/viewer.ts";
+
+vi.mock("@earendil-works/pi-coding-agent", async (original) => ({
+  ...(await original<typeof import("@earendil-works/pi-coding-agent")>()),
+  // Pi's own asks its global theme, which only a running Pi has.
+  getMarkdownTheme: () => new Proxy({}, { get: () => (text: string) => text }),
+}));
 
 const ESC = "\x1b";
 const PAGE_UP = "\x1b[5~";
@@ -293,6 +305,7 @@ afterEach(() => {
   dropHeld();
   guardQuit(undefined);
   takeAnswers(undefined);
+  presentInHub(undefined);
   h.dispose();
   vi.restoreAllMocks();
 });
@@ -1437,5 +1450,365 @@ describe("quitting", () => {
     h.send(TAB, ENTER);
     await flush();
     expect(h.hub).toEqual(["exit"]);
+  });
+});
+
+describe("what there is to read beside a conversation", () => {
+  const document = (id: string): Presentation => ({
+    id,
+    title: `Title of ${id}`,
+    text: Array.from({ length: 80 }, (_, i) => `${id} row ${i + 1}`).join(
+      "\n\n",
+    ),
+    status: "waits",
+  });
+  /** A conversation's plan and spec, and what of them it offers. */
+  function source(name: string) {
+    const state = {
+      offered: undefined as Presentation | undefined,
+      plan: document(`${name}-plan`) as Presentation | string,
+    };
+    const presents: Presents = {
+      keys: { p: "plan", s: "spec" },
+      offered: () => state.offered,
+      byKey: (key) => (key === "s" ? document(`${name}-spec`) : state.plan),
+    };
+    return { state, presents };
+  }
+  /** Pi's screen as its fullscreen mode lays it out, as wide as the owner's. */
+  function fullscreen(columns = 160) {
+    const tui = h.tui as unknown as {
+      mode: string;
+      terminal: { columns: number };
+      layoutRoot?: unknown;
+      setLayoutRoot(root: unknown): void;
+    };
+    const pis = {
+      children: [
+        { primary: true, scrollBy() {}, render: () => [], invalidate() {} },
+        { render: () => [], invalidate() {} },
+      ],
+      render: () => [],
+      invalidate() {},
+    };
+    tui.mode = "fullscreen";
+    tui.terminal.columns = columns;
+    tui.layoutRoot = pis;
+    tui.setLayoutRoot = (root) => {
+      tui.layoutRoot = root;
+    };
+    return { tui, pis, beside: () => tui.layoutRoot !== pis };
+  }
+  /** A frame, and whatever it found to put right afterwards. */
+  const frame = async () => {
+    h.editor.render(80);
+    await flush();
+  };
+  /** The rows over Pi's chat, at the terminal's width. */
+  const over = (columns: number) =>
+    h.overlays
+      .filter(({ options }) => options?.visible?.(columns, 30) !== false)
+      .flatMap(({ component }) => component.render(columns))
+      .join("\n");
+
+  it("opens what the hub's conversation offers, in a column of Pi's layout", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    presentInHub(hub.presents);
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    hub.state.offered = document("q1");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+    expect(h.overlays).toHaveLength(0);
+  });
+
+  it("draws no column in Pi's regular mode or a narrow terminal, and says so to who asks", () => {
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.send("p");
+    expect(h.notes).toEqual([expect.stringContaining("no room beside")]);
+    const screen = fullscreen(124);
+    h.send("p");
+    expect(screen.beside()).toBe(false);
+    expect(h.notes).toHaveLength(2);
+    expect(h.editor.getText()).toBe("");
+  });
+
+  it("closes on esc in normal mode, and stays closed while the same thing is offered", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.send("i", "x", ESC);
+    expect(screen.beside()).toBe(true);
+    h.send(ESC);
+    expect(screen.beside()).toBe(false);
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    hub.state.offered = document("q2");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+    hub.state.offered = undefined;
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    expect(h.editor.getText()).toBe("x");
+    expect(h.hub).toEqual([]);
+  });
+
+  it("opens again what was only gone for a while, and what the user never closed", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("spec");
+    presentInHub(hub.presents);
+    viewerChanged();
+    hub.state.offered = document("q1");
+    viewerChanged();
+    // Its session ended, and asks the same again as it is back.
+    hub.state.offered = undefined;
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    hub.state.offered = document("q1");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+    // Answered: the spec, which nobody closed, is there again.
+    hub.state.offered = document("spec");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+    // Closing what a key opened closes what is offered beside it too.
+    h.send("p", "p");
+    expect(screen.beside()).toBe(false);
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+  });
+
+  it("opens nothing a second time: what was closed stays closed when it is offered again", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("spec");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.send(ESC);
+    hub.state.offered = document("q1");
+    viewerChanged();
+    expect(screen.beside()).toBe(true);
+    // The plan is answered, and the spec is what is left to offer.
+    hub.state.offered = document("spec");
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+  });
+
+  it("opens and closes by the keys of normal mode, which never reach the draft", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    presentInHub(hub.presents);
+    h.send("i", ..."pjs", ESC);
+    expect(h.editor.getText()).toBe("pjs");
+    expect(screen.beside()).toBe(false);
+    h.send("p");
+    expect(screen.beside()).toBe(true);
+    h.send("j", "J", "k", "K");
+    h.send("s");
+    expect(screen.beside()).toBe(true);
+    h.send("s");
+    expect(screen.beside()).toBe(false);
+    hub.state.plan = "It has no plan yet";
+    h.send("p");
+    expect(screen.beside()).toBe(false);
+    expect(h.notes).toEqual(["It has no plan yet"]);
+    expect(h.editor.getText()).toBe("pjs");
+  });
+
+  it("closes a plan a key opened once another took its place", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    presentInHub(hub.presents);
+    h.send("p");
+    expect(screen.beside()).toBe(true);
+    // It was answered: what the key opens now is the installed one.
+    hub.state.plan = document("installed");
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    h.send("p");
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("leaves Pi's selection to the chat while a draft is typed: an empty popup is no overlay", async () => {
+    fullscreen();
+    const shown = () =>
+      h.overlays.filter(({ options }) => options?.visible?.(160, 30) !== false);
+    h.send("i", "x");
+    await frame();
+    expect(shown()).toHaveLength(0);
+    h.send(ESC, ":");
+    expect(shown()).toHaveLength(1);
+  });
+
+  it("leaves the keys of the modes to them", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.send("g");
+    expect(h.screen()).toContain("GIT");
+    h.send(ESC);
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("puts its column back after Pi put its own root back, and follows the width", async () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    screen.tui.setLayoutRoot(screen.pis);
+    await frame();
+    expect(screen.beside()).toBe(true);
+    const wide = screen.tui.layoutRoot;
+    screen.tui.terminal.columns = 130;
+    await frame();
+    expect(screen.beside()).toBe(true);
+    expect(screen.tui.layoutRoot).not.toBe(wide);
+    screen.tui.terminal.columns = 100;
+    await frame();
+    expect(screen.beside()).toBe(false);
+    screen.tui.terminal.columns = 160;
+    screen.tui.mode = "regular";
+    await frame();
+    expect(screen.beside()).toBe(false);
+    screen.tui.mode = "fullscreen";
+    await frame();
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("keeps what was open when another cannot be drawn, and draws it again with the room", async () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    screen.tui.terminal.columns = 100;
+    await frame();
+    h.send("s");
+    expect(h.notes).toEqual([expect.stringContaining("no room beside")]);
+    screen.tui.terminal.columns = 160;
+    await frame();
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("asks a root that would not take its column again only once Pi has another", async () => {
+    const screen = fullscreen();
+    const other = { children: [], render: () => [], invalidate() {} };
+    screen.tui.layoutRoot = other;
+    const set = vi.spyOn(screen.tui, "setLayoutRoot");
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    await frame();
+    await frame();
+    expect(set).not.toHaveBeenCalled();
+    expect(screen.tui.layoutRoot).toBe(other);
+    screen.tui.layoutRoot = screen.pis;
+    await frame();
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("gives Pi its root back when the editor goes", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    h.dispose();
+    expect(screen.beside()).toBe(false);
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+  });
+
+  it("draws a room's own beside its conversation, in the room's screen", () => {
+    const screen = fullscreen();
+    const hub = source("hub");
+    hub.state.offered = document("q1");
+    presentInHub(hub.presents);
+    viewerChanged();
+    const inside = source("a");
+    const a = fakeRoom("a");
+    enterRoom({ ...a.room, presents: inside.presents });
+    expect(screen.beside()).toBe(false);
+    expect(over(160)).not.toContain("Title of");
+    inside.state.offered = document("a-q1");
+    viewerChanged();
+    expect(screen.beside()).toBe(false);
+    const rows = over(160).split("\n");
+    expect(rows[0]).toMatch(/^ROOM a +.*│.* Title of a-q1/);
+    expect(rows[2]).toContain("a-q1 row 1");
+    h.send("j", "j");
+    expect(over(160).split("\n")[2]).toContain("a-q1 row 2");
+    expect(a.sent).toEqual([]);
+    leaveRoom();
+    expect(screen.beside()).toBe(true);
+  });
+
+  it("gives the wheel to whatever it is over", () => {
+    fullscreen();
+    const inside = source("a");
+    inside.state.offered = document("a-q1");
+    const a = fakeRoom("a");
+    enterRoom({ ...a.room, presents: inside.presents });
+    over(160);
+    const screenOverlay = h.overlays[0]?.component as Component & {
+      handleMouse(event: object): unknown;
+    };
+    const wheel = (x: number) =>
+      screenOverlay.handleMouse({ type: "wheel", wheelDelta: 2, x, y: 3 });
+    wheel(120);
+    expect(a.room.scroll).not.toHaveBeenCalled();
+    expect(over(160).split("\n")[2]).toContain("a-q1 row 2");
+    wheel(10);
+    expect(a.room.scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes on the first esc in a room, and only the next one goes out", () => {
+    fullscreen();
+    const inside = source("a");
+    inside.state.offered = document("a-q1");
+    const a = fakeRoom("a");
+    enterRoom({ ...a.room, presents: inside.presents });
+    expect(over(160)).toContain("Title of a-q1");
+    h.send(ESC);
+    expect(over(160)).not.toContain("Title of a-q1");
+    expect(currentRoom()?.id).toBe("a");
+    h.send(ESC);
+    expect(currentRoom()).toBeUndefined();
+  });
+
+  it("keeps a room in Pi's regular mode whole, however wide", () => {
+    const screen = fullscreen();
+    screen.tui.mode = "regular";
+    const inside = source("a");
+    inside.state.offered = document("a-q1");
+    const a = fakeRoom("a");
+    enterRoom({ ...a.room, presents: inside.presents });
+    expect(over(160)).not.toContain("Title of a-q1");
+    h.send("p");
+    expect([...h.notes, ...a.said].join()).toContain("no room beside");
+    h.send(ESC);
+    expect(currentRoom()).toBeUndefined();
+  });
+
+  it("keeps a narrow room whole, and its keys out of the way", () => {
+    fullscreen(100);
+    const inside = source("a");
+    inside.state.offered = document("a-q1");
+    const a = fakeRoom("a");
+    enterRoom({ ...a.room, presents: inside.presents });
+    expect(over(100)).not.toContain("Title of a-q1");
+    h.send(ESC);
+    expect(currentRoom()).toBeUndefined();
   });
 });

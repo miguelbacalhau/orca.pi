@@ -31,6 +31,9 @@
  * `leaveRoom` goes back. `guardQuit` has quitting asked about first.
  * Every message goes with the question that was in its chat when it was sent
  * (`core/answers`, `Room.asking`).
+ * A conversation may have something to read beside it, a plan or a spec: its
+ * host says what (`Presents`: `presentInHub` for Pi's own, `Room.presents`),
+ * and `viewerChanged` when that may be another thing.
  */
 export type { SlashAlias } from "./alias.ts";
 export { dispatch, registerSlashAlias } from "./alias.ts";
@@ -96,3 +99,9 @@ export type {
   ScreenStack,
   VerbTable,
 } from "./types.ts";
+export {
+  type Presentation,
+  type Presents,
+  presentInHub,
+  viewerChanged,
+} from "./viewer.ts";

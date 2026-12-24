@@ -54,6 +54,16 @@ import {
 import { routeNormal } from "./router.ts";
 import { SCROLL_KEYS, type Scroll, scrollRows } from "./scroll.ts";
 import type { ModeContext, ModeDefinition, ModeMenuItem } from "./types.ts";
+import {
+  beside,
+  hubPresents,
+  onViewerChange,
+  type Presentation,
+  type Presents,
+  split,
+  standsBeside,
+  Viewer,
+} from "./viewer.ts";
 
 /**
  * Pi's editor-factory shape. Structurally identical to pi's own
@@ -68,6 +78,19 @@ export type EditorFactory = (
 
 /** The hub mode, built into the editor rather than registered. */
 const NORMAL = "normal";
+
+/** The keys of normal mode that scroll the document beside the chat, while one is up. */
+const VIEWER_KEYS: Readonly<Record<string, Scroll>> = {
+  j: { rows: 1 },
+  k: { rows: -1 },
+  J: { pages: 0.5 },
+  K: { pages: -0.5 },
+};
+/** What the document's second row says of them. */
+const VIEWER_HINT = "normal: j/k, esc closes";
+/** Why a document that was asked for is not drawn. */
+const NO_ROOM =
+  "There is no room beside the chat here: the panel needs a terminal of 125 columns and Pi's fullscreen mode";
 
 /** Fixed outer box width: longest built-in name (NORMAL/INSERT = 6) + 4. */
 const BOX_WIDTH = 10;
@@ -466,6 +489,35 @@ class ModalEditor extends CustomEditor {
   private shown:
     | { room: Room | undefined; id: string; since: number }
     | undefined;
+  /** The document beside the chat, whatever it shows (`viewer.ts`). */
+  private readonly viewer: Viewer;
+  /**
+   * Why the viewer is up in each conversation, by the room's id, "" for the
+   * hub: a key asked for what it opens there, or that conversation offered
+   * it, by its id. None: it is closed there.
+   */
+  private readonly viewing = new Map<
+    string,
+    { key: string; id: string } | { offer: string }
+  >();
+  /**
+   * What the user closed in each conversation, by id: that opens by itself no
+   * more. Whatever else is offered does, also after it was gone for a while,
+   * as a question is that is asked again.
+   */
+  private readonly closed = new Map<string, Set<string>>();
+  /** What each conversation offered when last asked, by id. */
+  private readonly offers = new Map<string, string | undefined>();
+  /** The width of the column this editor last asked Pi's layout for, and whether it got it. */
+  private column: {
+    panel: number | undefined;
+    stands: boolean;
+    /** The root that would not take it: asked again once Pi has another. */
+    refused?: unknown;
+  } = { panel: undefined, stands: false };
+  /** Where a room's rows end and the document's begin, in the frame last drawn. */
+  private joined: number | undefined;
+  private readonly unpresent: () => void;
   /** Bumped by every `render()`; the placement memo is keyed on it. */
   private frame = 0;
   private layout: EditorLayout = {
@@ -642,14 +694,17 @@ class ModalEditor extends CustomEditor {
         if (event.type !== "wheel" || !event.wheelDelta) return undefined;
         const room = currentRoom();
         const scroll = modeByName(this.modeName)?.scroller?.();
-        if (scroll) scroll({ rows: event.wheelDelta }, event);
+        if (this.joined !== undefined && event.x > this.joined)
+          this.viewer.scrollBy({ rows: event.wheelDelta });
+        else if (scroll) scroll({ rows: event.wheelDelta }, event);
         // A mode's screen covers the conversation.
         else if (!room || this.covering()) return undefined;
         else room.scroll(event.wheelDelta);
         this.tui.requestRender();
         return { handled: true };
       },
-      invalidate: () => {},
+      // In a room the document is drawn here, and by nobody else.
+      invalidate: () => this.viewer.invalidate(),
     };
     // Evaluated by the compositor on every frame, after this editor's own
     // render has recorded where the input region sits.
@@ -671,6 +726,11 @@ class ModalEditor extends CustomEditor {
     this.menuOptions = {
       anchor: "bottom-left",
       nonCapturing: true,
+      // A popup with no rows is no overlay: over one, Pi selects whole rows
+      // of the screen with the mouse, the document beside the chat included.
+      visible: () =>
+        !floatsPopup(modeByName(editor.modeName)) ||
+        editor.popupRows.length > 0,
       get width() {
         return editor.layout.inputWidth;
       },
@@ -715,6 +775,8 @@ class ModalEditor extends CustomEditor {
       this.forwardProperty("borderColor", base, this.borderColor);
     }
     this.unlisten = onRoomChange(() => this.moved());
+    this.viewer = new Viewer(() => this.ctx.ui.theme, VIEWER_HINT);
+    this.unpresent = onViewerChange(() => this.syncViewer());
     // Under test, and wherever else no one tells, every key counts as one.
     const { onTerminalInput } = ctx.ui as Partial<ExtensionContext["ui"]>;
     if (onTerminalInput) this.fromTerminal = false;
@@ -729,6 +791,7 @@ class ModalEditor extends CustomEditor {
     guardAtStart(tui.terminal);
     attachRoomHost(this.roomHost);
     this.syncScreen();
+    this.syncViewer();
     attachPickHost(this.pickHost);
   }
 
@@ -829,8 +892,179 @@ class ModalEditor extends CustomEditor {
     this.pickReturn = undefined;
     if (this.modeName !== NORMAL) this.switchTo(NORMAL);
     this.syncScreen();
+    this.syncViewer();
     syncPicks();
     this.tui.requestRender();
+  }
+
+  /** Who says what there is to read in the conversation the input talks to. */
+  private get presents(): Presents | undefined {
+    const room = currentRoom();
+    return room ? room.presents : hubPresents();
+  }
+  /** That conversation, as `viewing` and `offers` know it. */
+  private get place(): string {
+    return currentRoom()?.id ?? "";
+  }
+
+  /** How wide the column is that Pi's layout is to hold now; undefined: none. */
+  private wantedColumn(): number | undefined {
+    if (
+      this.retired ||
+      currentRoom() !== undefined ||
+      this.viewer.presentation === undefined
+    )
+      return undefined;
+    return this.sides()?.panel;
+  }
+
+  /**
+   * How the terminal is shared between a chat and the document; undefined
+   * where there is no room: a narrow terminal, or Pi's regular mode, which
+   * has no layout for it and no wheel, in a room as in Pi's own chat.
+   */
+  private sides(width = this.tui.terminal.columns) {
+    return this.tui.mode === "fullscreen" ? split(width) : undefined;
+  }
+
+  /** Whether the document is on screen: only then has it keys. */
+  private viewerUp(): boolean {
+    if (this.viewer.presentation === undefined || this.covering()) return false;
+    return currentRoom()
+      ? this.sides() !== undefined
+      : this.column.stands && this.column.panel !== undefined;
+  }
+
+  /**
+   * Has the viewer show what the conversation the input talks to has to read
+   * now, and Pi's layout hold its column or none. What a source newly offers
+   * opens by itself, over whatever a key asked for; what the user closed
+   * stays closed while it is offered. Never called from `render()`, as
+   * nothing is that changes what a frame is made of.
+   */
+  private syncViewer(): void {
+    if (this.retired) return;
+    const place = this.place;
+    const presents = this.presents;
+    const offered = presents?.offered();
+    const last = this.offers.get(place);
+    this.offers.set(place, offered?.id);
+    const held = this.viewing.get(place);
+    // Over what a key opened it goes only as it comes.
+    if (
+      offered &&
+      this.closed.get(place)?.has(offered.id) !== true &&
+      (held === undefined || "offer" in held || offered.id !== last)
+    )
+      this.viewing.set(place, { offer: offered.id });
+    const viewing = this.viewing.get(place);
+    let next: Presentation | undefined;
+    if (viewing && "key" in viewing) {
+      // What the key opened, and nothing that took its place since: a plan
+      // that was answered goes, as it does when it opened by itself.
+      const asked = presents?.byKey(viewing.key);
+      next =
+        typeof asked === "object" && asked.id === viewing.id
+          ? asked
+          : undefined;
+    } else if (viewing && offered?.id === viewing.offer) next = offered;
+    if (viewing && !next) this.viewing.delete(place);
+    const before = this.viewer.presentation;
+    this.viewer.show(next);
+    const placed = this.placeColumn();
+    if (
+      placed ||
+      before?.id !== next?.id ||
+      before?.text !== next?.text ||
+      before?.title !== next?.title ||
+      before?.status !== next?.status
+    )
+      this.tui.requestRender();
+  }
+
+  /**
+   * Puts the column Pi's layout is to hold into it, or takes it out; false
+   * when it holds that already.
+   */
+  private placeColumn(): boolean {
+    const panel = this.wantedColumn();
+    if (!this.columnStale()) return false;
+    const stands = beside(
+      this.tui,
+      panel === undefined
+        ? undefined
+        : { component: this.viewer.column, panel },
+    );
+    this.column = {
+      panel,
+      stands,
+      ...(stands ? {} : { refused: this.layoutRoot }),
+    };
+    return true;
+  }
+
+  /**
+   * Whether Pi's layout holds another column than it should: the terminal has
+   * another width, Pi put its own root back as it changed its renderer, or
+   * the user went into fullscreen mode. Asked on every frame, so it reads
+   * nothing but that.
+   */
+  private columnStale(): boolean {
+    const panel = this.wantedColumn();
+    if (panel !== this.column.panel) return true;
+    if (panel === undefined) return false;
+    return this.column.stands
+      ? !standsBeside(this.tui)
+      : this.layoutRoot !== this.column.refused;
+  }
+  /** The root of Pi's fullscreen layout, which Pi promises nobody. */
+  private get layoutRoot(): unknown {
+    return (this.tui as { layoutRoot?: unknown }).layoutRoot;
+  }
+
+  /** Closes the document where the user is. What is offered there stays closed. */
+  private closeViewer(): void {
+    const place = this.place;
+    const closed = this.closed.get(place) ?? new Set<string>();
+    this.closed.set(place, closed);
+    for (const id of [this.viewer.presentation?.id, this.offers.get(place)])
+      if (id !== undefined) closed.add(id);
+    this.viewing.delete(place);
+    this.syncViewer();
+  }
+
+  /**
+   * A key of normal mode that is the viewer's: one that scrolls the document
+   * while it is up, or one that opens what its conversation has to read, and
+   * closes that again. No key of a mode is ever one.
+   */
+  private viewerKey(data: string): boolean {
+    if (modeByEntryKey(data) !== undefined) return false;
+    const by = VIEWER_KEYS[data];
+    if (by && this.viewerUp()) {
+      this.viewer.scrollBy(by);
+      return true;
+    }
+    const place = this.place;
+    const presents = this.presents;
+    if (!presents || !Object.hasOwn(presents.keys, data)) return false;
+    const asked = presents.byKey(data);
+    if (typeof asked === "string") this.ctx.ui.notify(asked, "info");
+    else if (this.viewerUp() && this.viewer.presentation?.id === asked.id)
+      this.closeViewer();
+    else {
+      // What cannot be drawn closes nothing that was open before.
+      const before = this.viewing.get(place);
+      this.viewing.set(place, { key: data, id: asked.id });
+      this.syncViewer();
+      if (!this.viewerUp()) {
+        if (before) this.viewing.set(place, before);
+        else this.viewing.delete(place);
+        this.syncViewer();
+        this.ctx.ui.notify(NO_ROOM, "warning");
+      }
+    }
+    return true;
   }
 
   /** Whether Pi shows this editor, and not a dialog of its own in its place. */
@@ -1093,6 +1327,9 @@ class ModalEditor extends CustomEditor {
   retire(): void {
     this.retired = true;
     this.unlisten();
+    this.unpresent();
+    // Only a column of ours is in the way of the editor that comes.
+    if (standsBeside(this.tui)) beside(this.tui, undefined);
     this.unhear?.();
     detachRoomHost(this.roomHost);
     this.screenOverlay?.hide();
@@ -1361,6 +1598,11 @@ class ModalEditor extends CustomEditor {
         // Esc of ours may ever reach an abort handler.
         this.forwardToStockEditor(data);
       }
+      // The document beside the chat goes first: only the next one goes out.
+      if (this.modeName === NORMAL && this.viewerUp()) {
+        this.closeViewer();
+        return;
+      }
       // Out of a room, the hub's waiting question may take the input (`moved`).
       if (this.modeName === NORMAL) leaveRoom();
       else this.switchTo(NORMAL);
@@ -1368,6 +1610,10 @@ class ModalEditor extends CustomEditor {
     }
 
     if (this.modeName === NORMAL) {
+      if (this.viewerKey(data)) {
+        this.tui.requestRender();
+        return;
+      }
       const action = routeNormal(data, modeByEntryKey);
       if (action.kind === "enter") {
         if (currentRoom() && !modeByName(action.mode)?.inRoom)
@@ -1418,6 +1664,7 @@ class ModalEditor extends CustomEditor {
   render(width: number): string[] {
     this.frame++;
     this.see();
+    if (this.columnStale()) queueMicrotask(() => this.syncViewer());
     const frame = this.renderFrame(width);
     // Pi draws a cursor cell after its hardware cursor marker — an inverse
     // cell before pi 1.10, a fake-cursor span since — and cmd mode an inverse
@@ -1527,13 +1774,23 @@ class ModalEditor extends CustomEditor {
     const def = modeByName(this.modeName);
     const height = this.screenHeight();
     const { theme } = this.ctx.ui;
-    const rows =
-      height <= 0
-        ? undefined
-        : def?.renderScreen !== undefined
-          ? def.renderScreen(width, height, theme)
-          : currentRoom()?.render(width, height, theme);
-    return rows === undefined ? [] : fitScreen(rows, width, height);
+    this.joined = undefined;
+    if (height <= 0) return [];
+    if (def?.renderScreen !== undefined)
+      return fitScreen(def.renderScreen(width, height, theme), width, height);
+    const room = currentRoom();
+    if (!room) return [];
+    // The room's conversation and what there is to read in it, side by side.
+    const sizes =
+      this.viewer.presentation === undefined ? undefined : this.sides(width);
+    if (!sizes)
+      return fitScreen(room.render(width, height, theme), width, height);
+    this.joined = sizes.chat;
+    return this.viewer.join(
+      fitScreen(room.render(sizes.chat, height, theme), sizes.chat, height),
+      sizes.chat,
+      sizes.panel,
+    );
   }
 
   /**

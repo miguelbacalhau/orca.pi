@@ -19,6 +19,7 @@
     "demo:full": "pi --tui-mode fullscreen --approve --no-extensions -e .",
     "demo:picker": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/picker-demo/index.ts",
     "demo:subagents": "pi --tui-mode fullscreen --approve --no-extensions --no-session -e demo/subagents-demo/index.ts -e src/modes/agents/index.ts -e src/core/modal/index.ts",
+    "demo:viewer": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/viewer-demo/index.ts",
     "demo:menu": "pi --tui-mode fullscreen --approve --no-extensions --offline --no-session -e demo/menu-demo/index.ts",
     "demo:worktree": "bun demo/worktree-demo/launch.ts",
     "demo:execution": "pi --no-extensions --offline --no-session -e demo/execution-demo/index.ts",

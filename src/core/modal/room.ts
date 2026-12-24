@@ -3,6 +3,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { errorMessage } from "../notice/api.ts";
 import { withoutNotes } from "./note.ts";
+import type { Presents } from "./viewer.ts";
 
 /**
  * The conversation the input talks to. Without a room it is Pi's own, the
@@ -47,6 +48,8 @@ export interface Room {
   ): Sent | Promise<Sent>;
   /** The question its chat shows the user now, by its id, whether or not it still waits. */
   asking?(): string | undefined;
+  /** What there is to read in it, beside its chat (`viewer.ts`). */
+  readonly presents?: Presents;
   /**
    * Does what the key of Pi's action `id` does here; undefined when it does
    * nothing here, which the user is told. A text it resolves with is put in
