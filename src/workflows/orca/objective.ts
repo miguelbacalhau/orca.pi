@@ -140,6 +140,8 @@ export const decisionSchema = Type.Object(
     decision: Type.Optional(text),
     why: Type.Optional(text),
     evidence,
+    /** The user's answer to a build that it records, by its id. */
+    answer: Type.Optional(text),
   },
   { additionalProperties: false },
 );
@@ -583,6 +585,8 @@ export const baselineEntrySchema = Type.Object(
     description: text,
     reason: text,
     source: text,
+    /** The user's answer that accepted it; none in one of an earlier build. */
+    answer: Type.Optional(text),
   },
   { additionalProperties: false },
 );

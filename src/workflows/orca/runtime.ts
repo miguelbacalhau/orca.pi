@@ -122,7 +122,7 @@ export function frozenRow(manifest: Manifest, stage: Stage): StageConfig {
 export type StagePrompt<C> =
   | { brief: boolean; mutating?: boolean }
   | { compose: (context: C) => string; mutating?: boolean };
-interface Candidate {
+export interface Candidate {
   head: string;
   tree: string;
   bytes: string;

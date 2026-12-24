@@ -410,6 +410,7 @@ export function decide(
       ...((input.evidence ?? prior?.evidence)?.length
         ? { evidence: input.evidence ?? prior?.evidence }
         : {}),
+      ...(prior?.answer !== undefined ? { answer: prior.answer } : {}),
     };
     return saveDecision(repo, key, next);
   });

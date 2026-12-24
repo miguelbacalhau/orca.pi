@@ -154,7 +154,7 @@ function answeredSection(
 ): string {
   return [
     "## Answered by the user",
-    "Stages of this phase stopped to ask the user these questions. The answers bind like the contract's direction: build to them, and never ask one again.",
+    "Stages of this phase stopped to ask the user these questions. The answers bind like the contract's direction: build to them, and never ask one again. Where one quotes the user, those words are what binds; the reading beside them only helps to understand what they refer to, and gives way to them.",
     list(answers.map((a) => `${a.question} → ${a.answer}`)),
     ...(turn
       ? [
@@ -349,7 +349,7 @@ export function phaseReviewPrompt(
       ? [
           [
             "## Answered by the user",
-            "The stages that built this change asked the user these questions. The answers are direction for it, binding like the contract's: judge the change with them, and never raise a finding against what an answer chose.",
+            "The stages that built this change asked the user these questions. The answers are direction for it, binding like the contract's: judge the change with them, and never raise a finding against what an answer chose. Where one quotes the user, those words are what binds, and the reading beside them only helps to understand them.",
             list(answered.map((a) => `${a.question} → ${a.answer}`)),
           ].join("\n\n"),
         ]

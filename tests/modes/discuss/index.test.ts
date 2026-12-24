@@ -16,7 +16,12 @@ import {
   KeybindingsManager as TuiKeybindingsManager,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { createInsertMode, registerMode } from "../../../src/core/modal/api.ts";
+import {
+  createInsertMode,
+  registerMode,
+  unregisterMode,
+  withoutNotes,
+} from "../../../src/core/modal/api.ts";
 import type { EditorFactory } from "../../../src/core/modal/editor.ts";
 import wireModal from "../../../src/core/modal/index.ts";
 import { modalRegistry } from "../../../src/core/modal/registry.ts";
@@ -156,5 +161,20 @@ it("leads each message with a chip, which names the mode in the note's place, in
     ]);
     // And none with nothing under it.
     expect(rows(`\n\n${NOTE}`)).toEqual(["DISCUSS  user"]);
+  }
+});
+
+it("has its note known in a session without a terminal, which the hub's rooms send to", async () => {
+  unregisterMode("discuss");
+  expect(withoutNotes(`Why?\n\n${NOTE}`)).toContain(NOTE);
+  const hosted = await startPi({
+    cwd: path.join(root, "project"),
+    mode: "rpc",
+    wire: wireDiscuss,
+  });
+  try {
+    expect(withoutNotes(`Why?\n\n${NOTE}`)).toBe("Why?");
+  } finally {
+    await hosted.dispose();
   }
 });

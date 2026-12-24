@@ -19,6 +19,7 @@ import {
   runningBuild,
   sessionLock,
 } from "../../../src/workflows/orca/objective-owner.ts";
+import * as planning from "../../../src/workflows/orca/objective-planning.ts";
 import { createObjectiveWorktree } from "../../../src/workflows/orca/objective-session.ts";
 import {
   archiveObjective,
@@ -50,6 +51,7 @@ import {
   resetObjectives,
   standingShown,
 } from "../../../src/workflows/orca/objective-view.ts";
+import { selectObjective } from "../../../src/workflows/orca/selection.ts";
 import {
   attemptSessions,
   objectiveSessions,
@@ -422,6 +424,57 @@ describe("what an objective does now", () => {
     session.questions = [];
     session.asked = [{ id: "7", title: "Build it?", options: ["yes", "no"] }];
     expect((await view()).says).toBe("Build it?\n1 yes\n2 no");
+  });
+
+  it("has the whole question of one that no session of this Pi runs: its build's, else its plan's", async () => {
+    const repo = repository();
+    const key = objective(repo);
+    const view = () => objectiveView(exec, repo, key);
+    const plan = {
+      id: "p1",
+      title: "Build plan 1?",
+      options: ["build it", "just save it"],
+    };
+    vi.spyOn(planning, "waitingPlan").mockReturnValue({ asks: plan } as never);
+    const planText = "Build plan 1?\n1 build it\n2 just save it";
+    expect(await view()).toMatchObject({
+      standing: { word: "needs you", detail: "Build plan 1?" },
+      says: planText,
+    });
+
+    updatePhase(repo, key, "P1", {
+      state: "active",
+      executor: { kind: "loop" },
+    });
+    const attempt = path.join(loopDir(repo, key), "P1", "1");
+    fs.mkdirSync(attempt, { recursive: true });
+    const lock = executorLock(repo, key);
+    const held = acquireOwnership(lock);
+    selectObjective(repo, key);
+    const question = {
+      id: "r1",
+      title: "P1 Create a · round 1: a check fails again",
+      message: "lint is red",
+      options: ["Continue", "Block"],
+    };
+    try {
+      event(attempt, "user-question", { ...question, step: "P1/ruling" });
+      expect(await view()).toMatchObject({
+        standing: { word: "needs you", detail: question.title },
+        says: `${question.title}\n\nlint is red\n\n1 Continue\n2 Block`,
+      });
+      const before = objectiveSignature(repo);
+      event(attempt, "user-answer", { id: "r1", option: 1, words: "1" });
+      // The plan can only be answered, and is asked about, once it is over.
+      const built = await view();
+      expect(built).not.toHaveProperty("says");
+      expect(built.standing.word).not.toBe("needs you");
+      expect(objectiveSignature(repo)).not.toBe(before);
+    } finally {
+      held.release();
+    }
+    expect((await view()).says).toBe(planText);
+    selectObjective(repo, null);
   });
 
   it("has why its session ended", async () => {

@@ -172,9 +172,14 @@ the loaded objective and are named `obj_*`. Where things live:
   `objectiveStanding` gathers: the room's first row, the `o` view and the picker show its row, and a
   build is `buildLabel` in the footer too. A new surface or state goes through it.
 - A question an objective puts to the user is an entry in its chat that ends with numbered options,
-  and waits while the input stays theirs (`objective-questions.ts`; the plan's is the first). Their
-  message answers it when it starts with an option's number, and the model has no part in that: no
-  tool takes, relays or records an answer. A message is an answer only when it was sent while that
+  and waits while the input stays theirs (`objective-questions.ts`): the plan's, and every ruling of a
+  build. Their message answers it when it starts with an option's number, and the model has no part
+  in that: no tool takes, relays or records such an answer. Only a question without options, from the
+  agent that builds, is answered through `obj_answer`, while the user is behind the run. What they
+  sent since it was asked is noted with the question as it reaches Pi, before a skill, a template or an
+  `@file` is expanded (`Answers.hear`), never read off the tool's arguments or the session, and is what
+  binds; the model's `answer` goes beside it as its reading (`saidLine`). Never give a ruling that way.
+  A message is an answer only when it was sent while that
   very question was in the chat before the user; in doubt it is an ordinary one. So the question's id
   is taken at the key press (`Origin.question` in the editor: `core/answers` for the hub's chat,
   `Room.asking` for what a room shows) and goes with the submission to whoever takes it, which wants
@@ -189,6 +194,15 @@ the loaded objective and are named `obj_*`. Where things live:
   holds the objective (`ANSWER` in `ObjectiveOwner.hold`): no other action begins, only what reads or
   stops goes through (`free`), and the session's end waits for it (`answering`). The session announces
   what waits to its hub (`announceAsked`).
+- A build asks the user in one place, `askUser` in `loop.ts`: the question and then the answer are
+  events of its attempt (`user-question`, `user-answer`), under an id made of the step, what is
+  offered and the candidate it is about. A ruling's step settles the candidate first, then whether the
+  user was asked already, and only then may offer the model a choice. Candidate, signal, lock and lease are
+  looked at right before an answer is recorded or taken from the record. What an answer leads to
+  names it (`answer` of a decision and of a baseline entry) and is found by that, whatever became of it
+  since, so a ruling that was cut off completes.
+  The wait has no limit and ends with the workflow's signal; `obj_choose` and its two minutes are
+  apart from it. No surface asks about a plan while a build runs: its end does.
 - An answer to a plan is the user's last word: a start they asked for before the last recorded one
   is refused (`answeredSince`). When they asked is the time of their message, not of its turn
   (`userAsked`), or of their command, which goes along with what it sends the model (`fromUser`);

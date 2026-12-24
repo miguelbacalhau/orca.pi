@@ -17,7 +17,7 @@ import {
   renderDigest,
 } from "./documents.ts";
 import { conversationStamp, lastWords } from "./last-words.ts";
-import { buildOf, latestAttempt, loopDir } from "./loop.ts";
+import { buildOf, latestAttempt, latestFinal } from "./loop.ts";
 import {
   type Executor,
   type InstalledPlan,
@@ -36,6 +36,7 @@ import {
 } from "./objective-host.ts";
 import { otherOwner, runningBuild, sessionLock } from "./objective-owner.ts";
 import { waitingPlan } from "./objective-planning.ts";
+import type { ChatQuestion } from "./objective-questions.ts";
 import {
   behindBase,
   behindLines,
@@ -252,19 +253,6 @@ export function overlapLines(overlaps: readonly Overlap[]): string[] {
     : shown;
 }
 
-/** The newest final-acceptance directory of the loop, if any. */
-function latestFinal(repo: Repository, key: string): string | undefined {
-  const root = path.join(loopDir(repo, key), "final");
-  try {
-    return fs
-      .readdirSync(root)
-      .map((name) => path.join(root, name))
-      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * The objective's executor: the one an active phase names, else, while
  * the executor lock is held (a loop's final acceptance, a run's drain),
@@ -336,29 +324,37 @@ export const objectiveStanding = (
   session = objectiveHost().get(repo, key),
 ): Standing => standingOf(standingFacts(repo, key, session));
 
-/** What is known of objective `key` for its standing. */
+/** What is known of objective `key` for its standing, and all of what it waits for the user with. */
 function standingFacts(
   repo: Repository,
   key: string,
   session: ObjectiveSession | undefined,
-): StandingFacts {
-  if (session && !("reason" in session.state))
-    return {
-      ...sessionFacts(session),
-      question: asked(session)[0]?.says,
-    };
+): StandingFacts & { need?: Need } {
+  if (session && !("reason" in session.state)) {
+    const [need] = asked(session);
+    return { ...sessionFacts(session), question: need?.says, need };
+  }
   const here = loadedObjective(repo) === key;
   const owner = otherOwner(repo, key);
   const running =
     (here || owner !== undefined) && runningBuild(repo, key) !== undefined;
   const planning =
     (here || owner !== undefined) && lockPresent(planningLock(repo, key));
+  const build = running ? buildOf(repo, key) : undefined;
   // Why its session ended comes before what that asked.
   const failed = session && !session.stopped && owner === undefined;
+  // A plan cannot be answered while a build runs, and is asked about after it.
+  const asks = running
+    ? build?.asks
+    : planning || failed
+      ? undefined
+      : planAsks(repo, key);
+  const need = asks && needOf(asks);
   return {
     session,
-    question: planning || failed ? undefined : waitingTitle(repo, key),
-    build: running ? buildOf(repo, key) : undefined,
+    question: need?.says,
+    need,
+    build,
     planning,
     here: here && owner === undefined,
     owner,
@@ -366,9 +362,9 @@ function standingFacts(
 }
 
 /** What the plan of an objective whose session is not hosted here waits with. */
-function waitingTitle(repo: Repository, key: string): string | undefined {
+function planAsks(repo: Repository, key: string): ChatQuestion | undefined {
   try {
-    return waitingPlan(repo, key)?.asks.title;
+    return waitingPlan(repo, key)?.asks;
   } catch {
     // Its records do not read: the list says so.
     return undefined;
@@ -420,6 +416,19 @@ export interface Need {
   text?: string;
 }
 
+/** A question in an objective's chat, as what needs the user. */
+const needOf = ({ id, title, message, options }: ChatQuestion): Need => ({
+  id,
+  says: title,
+  text: [
+    title,
+    ...(message ? [`\n${whole(message)}\n`] : []),
+    ...options.map((one, i) => `${i + 1} ${one}`),
+  ]
+    .join("\n")
+    .trimEnd(),
+});
+
 /**
  * What `session` asked and waits for the user's answer to, whatever runs
  * meanwhile: its dialogs, oldest first, and then its chat's question. Whatever
@@ -433,13 +442,7 @@ const asked = (session: ObjectiveSession): Need[] =>
           says: questionTitle(question),
           text: questionText(question),
         })),
-        ...askedOf(session).map(({ id, title, options }) => ({
-          id,
-          says: title,
-          text: [title, ...options.map((one, i) => `${i + 1} ${one}`)].join(
-            "\n",
-          ),
-        })),
+        ...askedOf(session).map(needOf),
       ]
     : [];
 
@@ -592,7 +595,7 @@ function buildView(
   const session = objectiveHost().get(repo, key);
   const facts = standingFacts(repo, key, session);
   const standing = standingOf(facts);
-  const says = (session && asked(session)[0]?.text) ?? standing.detail;
+  const says = facts.need?.text ?? standing.detail;
   const owned = probeOwnership(sessionLock(repo, key));
   const phases = (plan?.phases ?? []).map((phase): PhaseRow => {
     let activity: PhaseActivity = {};
@@ -1082,7 +1085,7 @@ export async function phaseDetails(
           d.id === phase.blockedOn ||
           d.source.startsWith(`${id} `),
       )
-      .map((d) => `${d.id} · ${d.question} ${d.decision ?? "Open"}`),
+      .map((d) => `${d.id} · ${d.question} ${whole(d.decision ?? "Open")}`),
     ...phase.acceptance.map((c) => `${c.id} · ${commandLine(c)}`),
     ...(review?.checks ?? [])
       .filter((c) => !c.ok)

@@ -11,8 +11,9 @@ import { ONE_DARK } from "../../core/theme/api.ts";
  * from it to change nothing. It blocks nothing, and nothing else knows of it.
  */
 export default function discussExtension(pi: ExtensionAPI): void {
-  pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode !== "tui") return;
+  // Also without a terminal: a session of the hub's gets what was sent from its
+  // room, and knows the note by the mode (`withoutNotes`).
+  pi.on("session_start", () => {
     // The registry outlives a reload: this code's definition takes over.
     unregisterMode("discuss");
     registerMode(

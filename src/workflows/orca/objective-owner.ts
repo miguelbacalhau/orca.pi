@@ -162,6 +162,15 @@ export function ownedElsewhere(
   );
 }
 
+/** Throws unless this process holds the lease of objective `key`, on disk too: gone is not held. */
+export function assertHeld(repo: Repository, key: string): void {
+  if (!held(sessionLock(repo, key)))
+    throw new ObjectiveUnavailable(
+      ownedElsewhere(repo, key) ??
+        `Objective ${key} is not this session's any more`,
+    );
+}
+
 /** Which other Pi owns objective `key` and lives, in a few words. */
 export function otherOwner(repo: Repository, key: string): string | undefined {
   const lock = sessionLock(repo, key);

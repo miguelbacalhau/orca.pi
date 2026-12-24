@@ -144,6 +144,25 @@ const payloadSchemas: Record<string, TSchema> = {
     action: Type.Union([Type.Literal("repair"), Type.Literal("ask")]),
     reason: Type.String({ minLength: 1 }),
   }),
+  // What a build asked the user, each time it did, bound to the step and, for a
+  // ruling, to the candidate it is about; and the one answer that was taken, in
+  // their words, with the model's `reading` of them where it passed them on.
+  // No new generation: an attempt without them asks.
+  "user-question": Type.Object({
+    id: string,
+    step: string,
+    tree: Type.Optional(string),
+    title: string,
+    message: Type.Optional(string),
+    options: Type.Array(string),
+  }),
+  "user-answer": Type.Object({
+    id: string,
+    option: Type.Optional(Type.Integer({ minimum: 1 })),
+    words: string,
+    reading: Type.Optional(string),
+    later: Type.Optional(Type.Boolean()),
+  }),
   "step-resume": Type.Object({
     id: string,
     input: string,

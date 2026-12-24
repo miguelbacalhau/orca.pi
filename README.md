@@ -102,11 +102,12 @@ When a command asks for a decision, the input switches to pick mode (labelled PI
 holds the question and the choices; `enter` picks and `esc` cancels. Afterwards, the mode you
 were in comes back. A plain question is Yes/No. When the doctor asks about its report, it first
 shows that in the chat, then asks Approve/Decline. What came of it is the one line that follows. A
-decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan never takes over
-the input: it [waits in the chat](#objective-verbs), and you write the answer.
+decline that changes nothing leaves one dim `Declined: <title>` line. What an objective asks you about its plan, or
+its build about a red check, never takes over the input: it [waits in the chat](#objective-verbs),
+and you write the answer.
 
 In a Pi run by another program (`pi --mode rpc`), the same questions reach that program as Pi's
-own dialogs, with the document in the question and the default choice first. A plan that waits in
+own dialogs, with the document in the question and the default choice first. What waits in
 the chat is answered there by a prompt that starts with the number. What those dialogs
 cannot carry (the kind of question, its objective, the descriptions, the default, and that it was
 withdrawn) goes beside them, as [`src/core/questions/api.ts`](src/core/questions/api.ts)
@@ -319,8 +320,8 @@ Inside, the input talks to the objective and to nothing else:
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
 - The footer says what the objective's session has to say, not the hub.
-- A dialog of the objective you are in comes up in the input, as in any Pi; its plan
-  [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
+- A dialog of the objective you are in comes up in the input, as in any Pi; its plan and its build
+  [wait in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
   `esc` leaves it open and goes out, where `o` works, and `ctrl+c` cancels it. What the hub asks meanwhile waits until
   you are out, and the first row says so; what it reports is shown inside too, as `Hub: …`.
@@ -610,6 +611,7 @@ The discussion uses the objective tools, each naming the loaded objective's key:
 | `obj_context` | reloads the objective's digest, state, records and research, the model defaults and the default base |
 | `obj_plan` | plans, or plans again when you ask for a changed plan, for your approval; it runs in the background |
 | `obj_choose` | answers a live check question with a reason, requesting a repair or a user ruling |
+| `obj_answer` | says that you answered the agent that builds, which gets your words as you wrote them; never a ruling |
 | `obj_start` | starts or resumes the build of the installed plan |
 | `obj_stop` | stops the running build, else the planning, else the investigations (`/obj stop`) |
 
@@ -674,6 +676,26 @@ failed turn a new session takes over from a brief of the phase, its open finding
 work in the tree. Stalled reviews and unresolved issues can require a ruling. A block records an
 open decision and stops the build. After deciding it, resume with `/obj start`. The implementer
 gets the answer and existing edits. When the contract changed, `/obj start` plans again.
+
+When a build needs you, its question waits in the objective's chat for as long as you take, and
+the build holds what it has. There are two kinds:
+
+- **A ruling**: a check that stays red, a finding the repair disputes, reviews that stall, a failed
+  final acceptance. The question lists numbered options. Start your message with the number and put
+  the reason after it: `2 because it was red before`; to decline one of several findings, name it
+  first: `2 F3 because …`. The chat says what was recorded, or what is still missing. Anything else
+  you write is conversation: the model can explain and advise, and never answers for you.
+- **A question of the agent that builds**, such as which of two readings you want. Answer in your
+  own words, or say that you decide later, which stops the build on an open decision. The agent gets
+  what you typed since the question, word for word, as what binds: an `@file`, a skill or a template
+  as you wrote it, without what it stands for. Beside it goes the conversation's reading of it, for
+  an answer like "the second one"; the chat shows you both. Only what you write in the objective's own
+  conversation counts.
+
+Stopping the build, or quitting Pi, ends the question. `/obj start` asks again what you had not
+answered, and never what you had. A plan that waits is not asked about while a build runs, but again
+once it is over. A ruling is about the change as it was checked and reviewed: when the worktree
+differs from that, nothing is asked or recorded. Put it back, and resume.
 
 An attempt has at most five review rounds. When a check fails again after a repair, the
 conversation can request a further repair within that limit or ask you for a ruling. A pending
@@ -744,7 +766,7 @@ Each row has the title (`◆` marks the one you are in), what its session does, 
 
 | The row says | Meaning |
 |---|---|
-| `! needs you: <question>` | it asked something and waits for the answer. A plan that waits shows here in any Pi, also when no session of the objective runs |
+| `! needs you: <question>` | it asked something and waits for the answer. A plan or a build that waits shows here in any Pi, also when no session of the objective runs in it |
 | `! needs you: <last line>` | its session finished a reply you have not seen, whether or not that asks anything, and nothing else of it runs |
 | `● building P2/5 review r2` | a build runs: the phase, the stage and the review round, or `final acceptance`. You can still talk to it. `does not answer`: its Pi lives but gives no sign of life |
 | `● building P2/5, waits for the checks of <title>` | another objective [runs its checks](#checks-of-parallel-builds), and this one is next or in line. Nothing is asked of you |

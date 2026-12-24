@@ -14,6 +14,7 @@ import {
   registerSlashAlias,
   runCommand,
   tell,
+  withoutNotes,
 } from "../../core/modal/api.ts";
 import { errorMessage } from "../../core/notice/api.ts";
 import { surviveClosedOutput } from "../../core/rpc/api.ts";
@@ -37,6 +38,7 @@ import { readinessSummary, runDoctor } from "./doctor.ts";
 import { registerHub } from "./hub.ts";
 import {
   type ActiveLoop,
+  type AskUser,
   type BuildRequest,
   LoopExecutor,
   NeedsPlan,
@@ -62,6 +64,7 @@ import {
   HOSTED_REFUSAL,
   type HubRequest,
   hostedObjective,
+  isHubPrompt,
   OBJECTIVE_FLAG,
   receiveHubMessages,
 } from "./objective-child.ts";
@@ -94,6 +97,8 @@ import {
   type ChatAnswer,
   type ChatQuestion,
   ChatQuestions,
+  choiceLine,
+  choiceList,
   postQuestion,
 } from "./objective-questions.ts";
 import { researchObjective, type SnapshotAgent } from "./objective-research.ts";
@@ -194,6 +199,7 @@ export default function orcaExtension(
   const decisions = new CheckDecisions(pi);
   const loops = new LoopExecutor(pi, {
     decisions,
+    ask: (...asks) => askForBuild(...asks),
     live: (repo, key) => !ended && loadedObjective(repo) === key,
     prepared: async (key) => {
       await provisioning.get(key);
@@ -201,11 +207,16 @@ export default function orcaExtension(
     },
     ...(deps.agent ? { agent: deps.agent } : {}),
     onStarting: () => {
+      const key = loadedKey();
+      // From here on a plan that waits is asked about once the build is over.
+      if (key && loops.active.has(key) && !buildAsks.has(key))
+        questions.withdraw(key);
       if (currentCtx) sayBesideSoon(currentCtx);
     },
     // The ended loop's state rides along with the next message.
     onEnd: (ctx, repo, key, outcome) => {
       if (ended || loadedObjective(repo) !== key) return;
+      if (!questions.of(key)) reask(ctx, repo, true);
       loadContext(
         ctx,
         repo,
@@ -664,13 +675,58 @@ export default function orcaExtension(
     sayAsked(currentCtx);
     currentCtx.ui.setStatus(
       "question",
-      askedHere() ? QUESTION_INDICATOR : undefined,
+      // A build's own indicator says it for the build.
+      askedHere() && !buildAsks.has(loadedKey() ?? "")
+        ? QUESTION_INDICATOR
+        : undefined,
     );
   });
+  const loadedKey = () =>
+    (currentRepo && loadedObjective(currentRepo)) ?? undefined;
   /** What the loaded objective asks in this chat. */
   const askedHere = (): ChatQuestion | undefined => {
-    const key = currentRepo && loadedObjective(currentRepo);
+    const key = loadedKey();
     return key ? questions.of(key) : undefined;
+  };
+  /**
+   * The builds that wait for the user here, by objective, and how to put the
+   * question in the chat again. A plan that waits too is asked about again once
+   * the build is over.
+   */
+  const buildAsks = new Map<string, { id: string; post(): void }>();
+  const askForBuild: AskUser = async (key, question, signal, lacks) => {
+    const { id, title, message = "", options } = question;
+    const post = () => {
+      postQuestion(
+        pi,
+        question,
+        { title, summary: message },
+        choiceList(question),
+      );
+      const asked = `The build waits for the user, who was asked this in the chat: ${JSON.stringify(question)}.`;
+      note(
+        options.length
+          ? `${asked} Orca takes their answer from them itself, by a message that starts with an option's number. Nothing you do answers it: explain and advise when they write anything else.`
+          : `${asked} Once they answer it here, pass that on with obj_answer.`,
+      );
+    };
+    buildAsks.set(key, { id, post });
+    try {
+      const reply = questions.wait(key, question, signal, (answer) => {
+        const line = lacks?.(answer);
+        if (line !== undefined) objNotice(pi, line, "warning");
+        return line !== undefined;
+      });
+      post();
+      const { option, words } = await reply;
+      if (option !== undefined)
+        note(
+          `The user answered “${title}” in the chat with option ${option}: ${JSON.stringify(words)}. It waits no more.`,
+        );
+      return await reply;
+    } finally {
+      buildAsks.delete(key);
+    }
   };
   /** Has the hub know what waits for the user here. */
   const sayAsked = (ctx: ExtensionContext) => {
@@ -692,11 +748,11 @@ export default function orcaExtension(
    */
   const answering = new Map<string, { key: string; done: Promise<void> }>();
   /** Has the loaded objective ask here what waits, as far as nothing else decides on it now. */
-  const reask = (ctx: ExtensionContext, repo: Repository) => {
+  const reask = (ctx: ExtensionContext, repo: Repository, again = false) => {
     const key = loadedObjective(repo);
     if (ended || !key || passes.active.has(key)) return;
     try {
-      askPlan(ctx, repo, key);
+      askPlan(ctx, repo, key, again);
     } catch (error) {
       tell(ctx, errorMessage(error), "error");
     }
@@ -713,7 +769,7 @@ export default function orcaExtension(
       );
   /**
    * Has the plan of `key` that waits, if one does, asked about here. It is put
-   * in the chat when that does not show it, or `again`.
+   * in the chat when that does not show it, or `again`. What its build asks goes first.
    */
   const askPlan = (
     ctx: ExtensionContext,
@@ -721,7 +777,10 @@ export default function orcaExtension(
     key: string,
     again = false,
   ) => {
-    if (answering.has(key)) return;
+    const build = buildAsks.get(key);
+    if (build && !shows(ctx, build.id)) build.post();
+    // No answer could install it while a build runs, whose end asks again.
+    if (build || answering.has(key) || loops.active.has(key)) return;
     const waits = waitingPlan(repo, key);
     if (!waits) {
       questions.withdraw(key);
@@ -747,7 +806,7 @@ export default function orcaExtension(
         "warning",
       );
     if (again || cutOff || !shows(ctx, asks.id))
-      postQuestion(pi, asks, plan, "write what to change");
+      postQuestion(pi, asks, plan, choiceLine(asks, "write what to change"));
     questions.ask(key, asks, (answer) => {
       const one = { key, done: Promise.resolve() };
       answering.set(key, one);
@@ -1246,8 +1305,7 @@ export default function orcaExtension(
     refused: (repo, worktree) =>
       hostingRefused(pi, repo, worktree, deps.sessions?.entry),
     session: hostedSession,
-    loadedKey: () =>
-      currentRepo ? (loadedObjective(currentRepo) ?? undefined) : undefined,
+    loadedKey,
   });
   /**
    * Runs `/obj`, or `/orca`, for who gave it in this Pi: typed, by a key of the `o` view, or
@@ -1634,6 +1692,42 @@ export default function orcaExtension(
       },
     }),
   );
+  pi.registerTool(
+    objTool({
+      name: "obj_answer",
+      executionMode: "sequential",
+      description:
+        "Say that the user answered, in this chat, the question of the agent that builds which waits (`asked` in obj_context, by its id). All that they wrote since it was asked goes to that agent as it is, and binds; `answer` goes beside it as what you take it to mean, spelled out where their words point at something said here (“the second one”). Or `later`, when they want to decide later, which stops the build on an open decision. A question back, or asking what you recommend, is no answer. Refused in a turn that did not come from them, before they wrote since it was asked, and for a question with numbered options, which only their own message answers.",
+      parameters: Type.Object(
+        {
+          objective: objectiveKeySchema,
+          id: Type.String(),
+          answer: Type.Optional(Type.String({ minLength: 1 })),
+          later: Type.Optional(Type.Literal(true)),
+        },
+        { additionalProperties: false },
+      ),
+      execute: async (_id, params, _signal, _update, _ctx, repo) => {
+        const key = requireObjective(repo, params.objective);
+        const { id, later } = params;
+        const reading = params.answer?.trim() || undefined;
+        if (!userBehind())
+          throw new Error(
+            "Not recorded: only the user answers this, and this turn did not come from them. Wait for their answer.",
+          );
+        if ((reading === undefined) !== (later === true))
+          throw new Error("Not recorded: give either answer or later");
+        questions.pass(key, id, { reading, later });
+        return toolResult(
+          {
+            status: "passed on",
+            next: "The chat says what was recorded. Whatever else the build asks is posted there, for the user to answer: end your turn",
+          },
+          later ? "Left for later" : "Answer passed on",
+        );
+      },
+    }),
+  );
   /** What ran as the model was last asked for a reply: all it can mean. */
   let known: Set<unknown> | undefined;
   pi.on("turn_start", () => {
@@ -1810,12 +1904,16 @@ export default function orcaExtension(
     resetObjectives();
     ctx.ui.setStatus("orca", undefined);
     ctx.ui.setStatus("question", undefined);
-    // Plain prompts from a hub are no answers: it names what it hands on.
-    takeAnswers(
-      hosted === undefined
-        ? { asking: () => askedHere()?.id, take: answered }
-        : undefined,
-    );
+    takeAnswers({
+      // Plain prompts from a hub are no answers: it names what it hands on.
+      asking: () => (hosted === undefined ? askedHere()?.id : undefined),
+      take: answered,
+      hear: (text) => {
+        const key = loadedKey();
+        if (!ended && key && !isHubPrompt(text))
+          questions.hear(key, withoutNotes(text));
+      },
+    });
     if (ctx.mode === "tui") {
       // What another conversation asked for is no news to this one. A worktree
       // switch resumes a copy of the one it leaves, which ends where that did.
@@ -2016,8 +2114,9 @@ export default function orcaExtension(
   for (const event of ["session_tree", "session_compact"] as const)
     pi.on(event as "session_tree", (_event, ctx) => {
       const asked = askedHere();
-      if (!currentRepo || !asked || shows(ctx, asked.id)) return;
-      questions.withdraw(loadedObjective(currentRepo) as string);
+      const key = loadedKey();
+      if (!currentRepo || !key || !asked || shows(ctx, asked.id)) return;
+      if (!buildAsks.has(key)) questions.withdraw(key);
       reask(ctx, currentRepo);
     });
   pi.on("session_shutdown", async (event, ctx) => {

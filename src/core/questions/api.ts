@@ -40,8 +40,6 @@ export type QuestionKind =
   | "pick"
   /** A decision on a document. */
   | "approval"
-  /** What a build waits on: a ruling, or a stage's question. */
-  | "ruling"
   /** How to stop a build. */
   | "stop"
   /** Yes or no. */

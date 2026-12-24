@@ -15,6 +15,7 @@ import {
   type Spec,
   stages,
 } from "../../../src/workflows/orca/contracts.ts";
+import type { AskUser } from "../../../src/workflows/orca/loop.ts";
 import type {
   AgentKind,
   AgentRequest,
@@ -64,6 +65,46 @@ export function answer(
       Promise.resolve(choose(title, labels)).then(resolve);
     });
 }
+
+/** The user a build asks: they choose an option by its label, and say why. */
+export interface Asked {
+  choose: ExtensionContext["ui"]["select"];
+  words: (title: string) => Promise<string | undefined>;
+}
+/**
+ * What `user` answers a build, by the number of what they choose, with their
+ * words once it lacks them. A question without options gets their words, or is
+ * left for later. One they choose nothing for waits until the build stops.
+ */
+export const asks =
+  (user: Asked): AskUser =>
+  async (_key, { title, message, options }, signal, lacks) => {
+    if (!options.length) {
+      const words = await user.words(title);
+      return words ? { words } : { words: "", later: true };
+    }
+    const label = await user.choose(`${title}\n${message}`, options, {
+      signal,
+    });
+    const option = options.indexOf(label ?? "") + 1;
+    if (option === 0)
+      return new Promise((_, reject) => {
+        const end = () => reject(signal.reason);
+        if (signal.aborted) end();
+        signal.addEventListener("abort", end, { once: true });
+      });
+    const bare = { option, words: `${option}` };
+    const line = lacks?.(bare);
+    // A repair's reason may stand, or the user's own.
+    const why =
+      line !== undefined || label?.startsWith("Decline it")
+        ? await user.words(line ?? "")
+        : undefined;
+    const answer = why ? { option, words: `${option} ${why}` } : bare;
+    const still = lacks?.(answer);
+    if (still !== undefined) throw new Error(still);
+    return answer;
+  };
 
 /** Declines an approval: its last label. */
 export const decline = answer((_title, labels) => labels.at(-1));

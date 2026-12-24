@@ -13,12 +13,7 @@ import {
   OwnershipUnavailable,
   probeOwnership,
 } from "../../core/execution/api.ts";
-import {
-  input,
-  type PickChoice,
-  pick,
-  pickPending,
-} from "../../core/modal/api.ts";
+import { type PickChoice, pick } from "../../core/modal/api.ts";
 import { errorMessage, type NoticeLevel } from "../../core/notice/api.ts";
 import { sumUsage } from "../../core/subagents/api.ts";
 import {
@@ -78,7 +73,14 @@ import {
   VERIFY_RULED,
   verdict,
 } from "./objective.ts";
-import { executorRefusal, passRefusal } from "./objective-owner.ts";
+import { assertHeld, executorRefusal, passRefusal } from "./objective-owner.ts";
+import {
+  answerLine,
+  type ChatAnswer,
+  type ChatQuestion,
+  type ChatReply,
+  saidLine,
+} from "./objective-questions.ts";
 import { type Base, currentBase, readAtTip } from "./objective-session.ts";
 import {
   objectiveBrief,
@@ -126,7 +128,12 @@ import {
   type StageAnswer,
   stageStatus,
 } from "./prompts.ts";
-import { type OrcaHost, Runtime, validateModels } from "./runtime.ts";
+import {
+  type Candidate,
+  type OrcaHost,
+  Runtime,
+  validateModels,
+} from "./runtime.ts";
 import { attemptSessions, recordedAgents } from "./sessions.ts";
 import { type StageRunner, stageRunner } from "./stage-runner.ts";
 import { type Build, executorIndicator, phaseActivity } from "./status.ts";
@@ -464,9 +471,10 @@ const RULE = {
   continue: "Continue: one more repair round",
   proceed: "Continue: go on to review",
   decline: "Decline a finding, with a reason",
-  baseline: "Accept it as known red at the base, for the whole objective",
+  baseline:
+    "Accept it as known red at the base, for the whole objective, with a reason",
   carry:
-    "Carry on with it red, this phase only (unverified until final acceptance passes)",
+    "Carry on with it red, this phase only, with a reason (unverified until final acceptance passes)",
   commit: "Commit anyway (the deliverable becomes unverified)",
   block: "Block: open a decision and stop the build",
   agree: "Decline it: the repair is right, and your decline settles it",
@@ -561,87 +569,66 @@ const rulingAnswerSchema = Type.Union([
 ]);
 type RulingChoice = Ruling | { kind: "block" };
 
-/** Puts `stop` to the user in pick mode; throws when they put it off. */
-async function askRuling(
-  ctx: ExtensionContext,
-  signal: AbortSignal,
-  objective: string,
-  phase: Phase,
+/** `choices` as the question in the chat lists them. */
+const optionsOf = (choices: readonly PickChoice[]): string[] =>
+  choices.map(({ label, description }) =>
+    description === undefined ? label : `${label} — ${description}`,
+  );
+
+/** A word that reads as the id of a finding: `F2`, `api-1`, `AUTH-BYPASS`. */
+const FINDING_ID =
+  /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]+$|^[A-Z][A-Z_-]*[A-Z]$/;
+
+/**
+ * What the user's `answer` rules at `stop`, whose options are `rulingChoices`;
+ * or, in a line, what it lacks for that: a reason, or which finding it is about.
+ */
+export function rulingOf(
   stop: StopPoint,
-  offer: CheckOffer = NO_CHECKS,
-): Promise<RulingChoice> {
-  const choices = rulingChoices(stop, offer);
-  const reasoned = async (title: string, placeholder: string) => {
-    const reason = (
-      await input(ctx, title, placeholder, { signal, objective })
-    )?.trim();
-    signal.throwIfAborted();
-    return reason;
-  };
-  for (;;) {
-    const choice = await pick(ctx, {
-      title: `${phase.id} ${phase.title} · round ${stop.round}: ${KINDS[stop.kind]}`,
-      message: offer.atBase.length
-        ? `${stop.reason}\nThe repair says it is red at the base too: ${offer.atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`
-        : stop.reason,
-      choices,
-      kind: "ruling",
-      objective,
-      signal,
-    });
-    signal.throwIfAborted();
-    if (choice === undefined)
-      throw new Error(
-        `The ruling on ${phase.id} was put off; /obj start asks again`,
-      );
-    if (stop.round < 4 && choice === continueLabel(stop))
-      return { kind: "continue" };
-    if (choice === RULE.commit) return { kind: "commit" };
-    if (choice === RULE.block) return { kind: "block" };
-    if (choice === RULE.agree || choice === RULE.fix) {
-      const [disputed] = stop.findings;
-      if (choice === RULE.fix) {
-        const reason = await reasoned(
-          `Why must ${disputed.id} be fixed? Your reason goes to the repair`,
-          disputed.rationale,
-        );
-        if (!reason) continue;
-        return { kind: "fix", fixes: [{ finding: disputed.id, reason }] };
-      }
+  offer: CheckOffer,
+  { option, words }: ChatAnswer,
+): RulingChoice | string {
+  const choice = rulingChoices(stop, offer)[option - 1]?.label;
+  // All that they wrote after the number.
+  const reason = words.replace(/^\S+\s*/, "");
+  const lacks = (asks: string, how = "because …") =>
+    `${asks} Nothing is recorded yet: write it after the number, as in \`${option} ${how}\`.`;
+  switch (choice) {
+    case RULE.commit:
+      return { kind: "commit" };
+    case RULE.block:
+      return { kind: "block" };
+    case RULE.agree: {
       // Just agreeing leaves the repair's reason as the decline's.
       const theirs = stop.declined?.reason ?? "The repair's decline stands";
-      const reason = await reasoned(
-        `Why decline ${disputed.id}? Your decline settles it; leave it empty to keep the repair's reason`,
-        theirs,
-      );
-      if (reason === undefined) continue;
+      const [{ id }] = stop.findings;
       return {
         kind: "decline",
-        declines: [{ finding: disputed.id, reason: reason || theirs }],
+        declines: [{ finding: id, reason: reason || theirs }],
       };
     }
-    if (choice === RULE.baseline) {
-      const reason = await reasoned(
-        `Why accept ${offer.atBase.map((b) => b.check).join(", ")} as red at the base? Every later phase passes over it`,
-        "It fails the same way without this objective's changes",
-      );
-      if (!reason) continue;
+    case RULE.fix: {
+      const [{ id }] = stop.findings;
+      if (!reason) return lacks(`Why must ${id} be fixed?`);
+      return { kind: "fix", fixes: [{ finding: id, reason }] };
+    }
+    case RULE.baseline:
+      if (!reason)
+        return lacks(
+          `Why accept ${offer.atBase.map((b) => b.check).join(", ")} as red at the base? Every later phase passes over it.`,
+        );
       return {
         kind: "accept",
-        accepted: offer.atBase.map((b) => ({
-          check: b.check,
+        accepted: offer.atBase.map(({ check, description }) => ({
+          check,
           scope: "objective" as const,
-          description: b.description,
+          description,
           reason,
         })),
       };
-    }
-    if (choice === RULE.carry) {
-      const reason = await reasoned(
-        `Why carry on with ${offer.failing.join(", ")} red in ${phase.id}?`,
-        "Not this phase's to fix",
-      );
-      if (!reason) continue;
+    case RULE.carry:
+      if (!reason)
+        return lacks(`Why carry on with ${offer.failing.join(", ")} red?`);
       return {
         kind: "accept",
         accepted: offer.failing.map((check) => ({
@@ -650,90 +637,125 @@ async function askRuling(
           reason,
         })),
       };
+    case RULE.decline: {
+      const { findings } = stop;
+      const [first = ""] = reason.split(/\s/, 1);
+      const id = first.replace(/[:,.]$/, "");
+      const alike = findings.filter(
+        (f) => f.id.toLowerCase() === id.toLowerCase(),
+      );
+      const named =
+        alike.find((f) => f.id === id) ??
+        (alike.length === 1 ? alike[0] : undefined);
+      // The only one there is needs no name, but another's is not taken for it.
+      const finding =
+        named ??
+        (findings.length === 1 && !FINDING_ID.test(id)
+          ? findings[0]
+          : undefined);
+      const said = named ? reason.slice(first.length).trim() : reason;
+      if (!finding || !said)
+        return lacks(
+          finding
+            ? `Why decline ${finding.id}? Your decline settles it.`
+            : `Which finding, and why? There is ${findings.map((f) => `${f.id} (${f.severity}, ${f.location})`).join(", ")}.`,
+          `${(finding ?? findings[0]).id} because …`,
+        );
+      return {
+        kind: "decline",
+        declines: [{ finding: finding.id, reason: said }],
+      };
     }
-    const label = (f: Finding) => `${f.id} (${f.severity}) ${f.location}`;
-    const which =
-      stop.findings.length === 1
-        ? label(stop.findings[0])
-        : await pick(ctx, {
-            title: `Decline which finding of ${phase.id}?`,
-            choices: stop.findings.map((f) => ({
-              label: label(f),
-              description: f.rationale,
-            })),
-            kind: "ruling",
-            objective,
-            signal,
-          });
-    const finding = stop.findings.find((f) => label(f) === which);
-    if (!finding) continue;
-    const reason = await reasoned(
-      `Why decline ${finding.id}? Your decline settles it`,
-      finding.rationale,
-    );
-    if (!reason) continue;
-    return { kind: "decline", declines: [{ finding: finding.id, reason }] };
+    default:
+      return { kind: "continue" };
   }
+}
+
+/**
+ * Puts a question of a build to the user, which waits for as long as they take,
+ * and rejects with `signal`. `lacks` says what an answer by number still needs.
+ */
+export type AskUser = (
+  key: string,
+  question: ChatQuestion,
+  signal: AbortSignal,
+  lacks?: (answer: ChatAnswer) => string | undefined,
+) => Promise<ChatReply>;
+
+/** How a build reaches the user. */
+interface User {
+  ask: AskUser;
+  /** Throws once the executor's lock is not this build's, or the objective not this session's. */
+  holds(): void;
+}
+
+/** Whether `step` of the attempt at `directory` put its question to the user. */
+const askedUser = (directory: string, step: string): boolean =>
+  events(directory).some(
+    (e) =>
+      e.type === "user-question" && (e.data as { step: string }).step === step,
+  );
+
+/**
+ * What the user answers to `asks`, at `step` of the attempt. Every question of a
+ * build is asked here. It is bound to the attempt, the step, what it offers and
+ * the candidate it is `about`, if it is about one. That this still stands, and
+ * the build still has its lock, is looked at right before the answer is recorded
+ * or taken from the record. It is on record before it does anything, so an
+ * attempt that is resumed asks only what has none.
+ */
+async function askUser(
+  runtime: Runtime,
+  user: User,
+  step: string,
+  asks: Omit<ChatQuestion, "id">,
+  about?: { cwd: string; candidate: Candidate },
+  lacks?: (answer: ChatAnswer) => string | undefined,
+): Promise<ChatReply & { id: string }> {
+  const { directory } = runtime.manifest;
+  const { signal, host } = runtime.wf;
+  const stands = async (said: string) => {
+    if (about) await runtime.assertCandidate(about.cwd, about.candidate, said);
+    signal.throwIfAborted();
+    user.holds();
+  };
+  const tree = about?.candidate.tree;
+  const id = digest({ directory, step, tree, ...asks });
+  const question = { id, ...asks };
+  await stands("Ruling");
+  const known = events(directory).find(
+    (e) => e.type === "user-answer" && (e.data as { id: string }).id === id,
+  );
+  if (known) return known.data as ChatReply & { id: string };
+  event(directory, "user-question", { ...question, step, tree });
+  const reply = await user.ask(runtime.objective, question, signal, lacks);
+  await stands("Your answer was not recorded");
+  event(directory, "user-answer", { id, ...reply });
+  objNotice(host.pi, answerLine(question, reply));
+  return { id, ...reply };
 }
 
 const clip = (value: string, limit = 400) =>
   value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
 
-const ASK = {
-  answer: "Answer it: your answer goes back to the stage",
-  later: "Decide later: open a decision and stop the build",
-} as const;
-/** What asking a question may choose: answer it, or leave it open. */
-export const questionChoices: PickChoice[] = [
-  { label: ASK.answer },
-  { label: ASK.later },
-];
 /** Who asks, as the user reads it. */
 const asker = (stage: StageQuestion["stage"]) =>
   stage === "implement" ? "implementer" : "repair";
-/**
- * Puts a stage's questions to the user one by one, in pick mode: each is
- * answered in a line, or left for later, which ends the asking there.
- * Throws when the user puts one off.
- */
-async function askQuestions(
-  ctx: ExtensionContext,
-  signal: AbortSignal,
-  objective: string,
-  phase: Phase,
-  at: StageQuestion,
-  questions: readonly string[],
-): Promise<{ answers: StageAnswer[]; later?: string }> {
-  const who = asker(at.stage);
-  const answers: StageAnswer[] = [];
-  for (const [index, question] of questions.entries())
-    for (;;) {
-      const choice = await pick(ctx, {
-        title: `${phase.id} ${phase.title} · round ${at.round}: the ${who} asks${questions.length > 1 ? ` (${index + 1} of ${questions.length})` : ""}`,
-        message: question,
-        choices: questionChoices,
-        kind: "ruling",
-        objective,
-        signal,
-      });
-      signal.throwIfAborted();
-      if (choice === undefined)
-        throw new Error(
-          `The ${who}'s ${questions.length === 1 ? "question" : "questions"} on ${phase.id} ${questions.length === 1 ? "was" : "were"} put off; /obj start asks again`,
-        );
-      if (choice === ASK.later) return { answers, later: question };
-      const answer = (
-        await input(ctx, question, `Your answer goes to the ${who}`, {
-          signal,
-          objective,
-        })
-      )?.trim();
-      signal.throwIfAborted();
-      if (!answer) continue;
-      answers.push({ question, answer });
-      break;
-    }
-  return { answers };
+/** A question of a stage as it is put to the user, the `n`-th of `total`. */
+function stageAsks(
+  phase: string,
+  stage: StageQuestion["stage"],
+  question: string,
+  n: number,
+  total: number,
+): Omit<ChatQuestion, "id"> {
+  const line = question.trim().replace(/\s+/g, " ");
+  const title = `${phase} · the ${asker(stage)} asks${total > 1 ? ` (${n} of ${total})` : ""}: ${clip(line, 160)}`;
+  return {
+    title,
+    ...(title.endsWith(question) ? {} : { message: question }),
+    options: [],
+  };
 }
 const settledSchema = Type.Union([
   Type.Object({
@@ -743,19 +765,23 @@ const settledSchema = Type.Union([
   }),
   Type.Object({ blocked: text }),
 ]);
-/** Saves a decision a stage's status raised, once: a restarted step finds it. */
+/**
+ * Saves a decision that a step raised, once: a restarted step finds it. One that
+ * records the user's answer is known by that, whatever became of it since.
+ */
 function raise(
   repo: Repository,
   key: string,
   fields: Parameters<typeof saveDecision>[2],
 ): Decision {
   return (
-    loadDecisions(repo, key).find(
-      (d) =>
-        d.source === fields.source &&
-        d.question === fields.question &&
-        d.state === fields.state &&
-        d.decision === fields.decision,
+    loadDecisions(repo, key).find((d) =>
+      fields.answer !== undefined
+        ? d.answer === fields.answer
+        : d.source === fields.source &&
+          d.question === fields.question &&
+          d.state === fields.state &&
+          d.decision === fields.decision,
     ) ?? saveDecision(repo, key, fields)
   );
 }
@@ -770,16 +796,19 @@ export function recordRuling(
   stop: StopPoint,
   choice: RulingChoice,
   offer: CheckOffer = NO_CHECKS,
+  /** The user's answer that gave it. */
+  answer?: string,
 ): Decision {
   const source = rulingSource(phase, stop);
   if (choice.kind === "block")
-    return saveDecision(repo, key, {
+    return raise(repo, key, {
       question: clip(
         `${phase} is blocked: ${stop.reason} How should it go on?`,
       ),
       state: "open",
       source,
       options: [],
+      answer,
     });
   const decision =
     choice.kind === "continue"
@@ -795,13 +824,14 @@ export function recordRuling(
             : choice.declines
                 .map((d) => `Decline ${d.finding}: ${d.reason}`)
                 .join("; ");
-  return saveDecision(repo, key, {
+  return raise(repo, key, {
     question: clip(`${phase} round ${stop.round}: ${stop.reason}`),
     state: "decided",
     source,
     options: rulingChoices(stop, offer).map((c) => c.label),
-    decision: clip(decision),
-    why: clip(
+    decision,
+    answer,
+    why:
       choice.kind === "decline"
         ? choice.declines.map((d) => d.reason).join("; ")
         : choice.kind === "fix"
@@ -809,7 +839,6 @@ export function recordRuling(
           : choice.kind === "accept"
             ? (choice.accepted[0]?.reason ?? "Accepted by the user")
             : "Ruled by the user at the stop point",
-    ),
   });
 }
 /** An accepted check as its decision reads. */
@@ -914,6 +943,29 @@ export function latestAttempt(
     : path.join(loopDir(repo, key), phase, String(last));
 }
 
+/** The newest final-acceptance directory of the loop, if any. */
+export function latestFinal(repo: Repository, key: string): string | undefined {
+  const root = path.join(loopDir(repo, key), "final");
+  try {
+    return fs
+      .readdirSync(root)
+      .map((name) => path.join(root, name))
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the build of the attempt at `directory` asked the user since it last began, and waits for. */
+function openQuestion(directory: string): ChatQuestion | undefined {
+  const last = events(directory).findLast(({ type }) =>
+    ["workflow", "user-question", "user-answer"].includes(type),
+  );
+  return last?.type === "user-question"
+    ? (last.data as ChatQuestion)
+    : undefined;
+}
+
 /**
  * The build that runs on objective `key`, whichever Pi runs it, to be shown:
  * its phase, the phases of the plan and the stage, read from the records and
@@ -932,13 +984,19 @@ export function buildOf(repo: Repository, key: string): Build | undefined {
     // An archive holds the lock too, for a moment, with nothing to build.
     if (phases.length === 0) return undefined;
     const phase = phases.find((p) => p.state === "active")?.id;
-    if (phase === undefined) return { total: phases.length, ...now };
-    const attempt = latestAttempt(repo, key, phase);
+    const attempt =
+      phase === undefined
+        ? latestFinal(repo, key)
+        : latestAttempt(repo, key, phase);
+    const asks = attempt && openQuestion(attempt);
     return {
-      phase,
+      ...(phase === undefined ? {} : { phase }),
       total: phases.length,
-      ...(attempt ? phaseActivity(events(attempt), phase) : {}),
+      ...(attempt && phase !== undefined
+        ? phaseActivity(events(attempt), phase)
+        : {}),
       ...now,
+      ...(asks ? { asks } : {}),
     };
   } catch {
     // What does not read is still being built.
@@ -1216,7 +1274,7 @@ async function movedFrom(
     : baseCommit;
 }
 
-interface PhaseRun {
+interface PhaseRun extends User {
   repo: Repository;
   key: string;
   phase: string;
@@ -1225,8 +1283,6 @@ interface PhaseRun {
   checks: readonly RepoCheck[];
   decisions?: CheckDecisions;
   live(): boolean;
-  /** Says when a ruling waits on the user. */
-  asking(waiting: boolean): void;
 }
 /**
  * Build one phase under a checkpointed attempt. Preserve the staged candidate
@@ -1294,108 +1350,139 @@ function phaseWorkflow(run: PhaseRun) {
           },
           { phase: id, stop },
           async () => {
-            run.asking(true);
-            try {
-              const said = saidAtBase(manifest.directory, id, stop.round);
-              for (const c of failing) {
-                const command = [
-                  ...item.acceptance,
-                  ...manifest.options.checks,
-                ].find((cmd) => cmd.id === c.id);
-                if (said.has(c.id) && (!command || !(await proven(command, c))))
-                  said.delete(c.id);
-              }
-              const offer: CheckOffer = {
-                failing: failing.map((c) => c.id),
-                atBase: failing.flatMap((c) =>
-                  said.has(c.id)
-                    ? [{ check: c.id, description: said.get(c.id) as string }]
-                    : [],
-                ),
-              };
-              if (stop.kind === "check" && run.decisions && stop.round < 4) {
-                const step = `${id}/checks/round-${stop.round}`;
-                const candidate = await runtime.candidate(step, cwd, parent);
-                const reply = await run.decisions
-                  .choose({
-                    question: {
-                      objective: key,
-                      phase: id,
-                      step,
-                      remaining: 4 - stop.round,
-                      failures: failing,
-                      candidate,
-                    },
-                    directory: manifest.directory,
-                    ctx: wf.host.ctx,
-                    signal: wf.signal,
-                    live: run.live,
-                    validate: () =>
-                      runtime.assertCandidate(cwd, candidate, "Decision"),
-                  })
-                  // A busy conversation, an open picker or no answer in time:
-                  // the user rules instead, as on any other stop.
-                  .catch((error) => {
-                    if (
-                      !(error instanceof DecisionUnavailable) ||
-                      wf.signal.aborted ||
-                      !run.live()
-                    )
-                      throw error;
-                    return undefined;
-                  });
-                if (reply) {
-                  wf.signal.throwIfAborted();
-                  if (!run.live())
-                    throw new Error("Stopped before the decision took effect");
-                  await runtime.assertCandidate(cwd, candidate, "Decision");
-                  const decision = raise(repo, key, {
-                    source: rulingSource(id, stop),
-                    question: clip(stop.reason),
-                    state: "decided",
-                    options: ["repair", "ask"],
-                    decision: reply.action,
-                    why: clip(reply.reason),
-                  });
-                  if (reply.action === "repair")
-                    return { kind: "continue" as const, decision: decision.id };
-                }
-              }
-              const why = failing.length ? uncompared(base) : undefined;
-              const asked = await askRuling(
-                wf.host.ctx,
-                wf.signal,
-                key,
-                phase,
-                why ? { ...stop, reason: `${stop.reason}; ${why}` } : stop,
-                offer,
-              );
-              // A check accepted for the whole objective is a baseline
-              // entry, written before the ruling is journaled.
-              const choice: RulingChoice =
-                asked.kind === "accept"
-                  ? {
-                      kind: "accept",
-                      accepted: asked.accepted.map((a) =>
-                        a.scope === "objective"
-                          ? {
-                              ...a,
-                              entry: addBaseline(repo, key, {
-                                check: a.check,
-                                description: clip(a.description ?? a.reason),
-                                reason: clip(a.reason),
-                                source: rulingSource(id, stop),
-                              }).id,
-                            }
-                          : a,
-                      ),
-                    }
-                  : asked;
-              const decision = recordRuling(repo, key, id, stop, choice, offer);
-              return { ...choice, decision: decision.id };
-            } finally {
-              run.asking(false);
+            // First, so that nothing is offered, asked or taken from the
+            // record about another tree: what the round checked and reviewed,
+            // or what the repair or the refused commit after it left.
+            const step = `${id}/ruling/${stop.id}`;
+            const checked = `${id}/checks/round-${stop.round}`;
+            const candidate = await runtime.candidate(
+              ["commit", "decline"].includes(stop.kind) ? step : checked,
+              cwd,
+              parent,
+            );
+            const said = saidAtBase(manifest.directory, id, stop.round);
+            for (const c of failing) {
+              const command = [
+                ...item.acceptance,
+                ...manifest.options.checks,
+              ].find((cmd) => cmd.id === c.id);
+              if (said.has(c.id) && (!command || !(await proven(command, c))))
+                said.delete(c.id);
             }
+            const offer: CheckOffer = {
+              failing: failing.map((c) => c.id),
+              atBase: failing.flatMap((c) =>
+                said.has(c.id)
+                  ? [{ check: c.id, description: said.get(c.id) as string }]
+                  : [],
+              ),
+            };
+            // Once it was the user's to rule on it stays theirs.
+            if (
+              stop.kind === "check" &&
+              run.decisions &&
+              stop.round < 4 &&
+              !askedUser(manifest.directory, step)
+            ) {
+              const reply = await run.decisions
+                .choose({
+                  question: {
+                    objective: key,
+                    phase: id,
+                    step: checked,
+                    remaining: 4 - stop.round,
+                    failures: failing,
+                    candidate,
+                  },
+                  directory: manifest.directory,
+                  ctx: wf.host.ctx,
+                  signal: wf.signal,
+                  live: run.live,
+                  validate: () =>
+                    runtime.assertCandidate(cwd, candidate, "Decision"),
+                })
+                // A busy conversation, an open dialog or no answer in time:
+                // the user rules instead, as on any other stop.
+                .catch((error) => {
+                  if (
+                    !(error instanceof DecisionUnavailable) ||
+                    wf.signal.aborted ||
+                    !run.live()
+                  )
+                    throw error;
+                  return undefined;
+                });
+              if (reply) {
+                wf.signal.throwIfAborted();
+                if (!run.live())
+                  throw new Error("Stopped before the decision took effect");
+                await runtime.assertCandidate(cwd, candidate, "Decision");
+                const decision = raise(repo, key, {
+                  source: rulingSource(id, stop),
+                  question: clip(stop.reason),
+                  state: "decided",
+                  options: ["repair", "ask"],
+                  decision: reply.action,
+                  why: clip(reply.reason),
+                });
+                if (reply.action === "repair")
+                  return { kind: "continue" as const, decision: decision.id };
+              }
+            }
+            const why = failing.length ? uncompared(base) : undefined;
+            const reason = why ? `${stop.reason}; ${why}` : stop.reason;
+            const ruled = (answer: ChatAnswer) => rulingOf(stop, offer, answer);
+            const reply = await askUser(
+              runtime,
+              run,
+              step,
+              {
+                title: `${id} ${phase.title} · round ${stop.round}: ${KINDS[stop.kind]}`,
+                message: offer.atBase.length
+                  ? `${reason}\nThe repair says it is red at the base too: ${offer.atBase.map((b) => `${b.check} — ${b.description}`).join("; ")}`
+                  : reason,
+                options: optionsOf(rulingChoices(stop, offer)),
+              },
+              { cwd, candidate },
+              (answer) => {
+                const ruling = ruled(answer);
+                return typeof ruling === "string" ? ruling : undefined;
+              },
+            );
+            const asked = ruled(reply as ChatAnswer) as RulingChoice;
+            // A check accepted for the whole objective is a baseline
+            // entry, written before the ruling is journaled. It names the
+            // answer: a ruling that was cut off finds what it wrote already.
+            const choice: RulingChoice =
+              asked.kind === "accept"
+                ? {
+                    kind: "accept",
+                    accepted: asked.accepted.map((a) =>
+                      a.scope === "objective"
+                        ? {
+                            ...a,
+                            entry: addBaseline(repo, key, {
+                              check: a.check,
+                              description: clip(a.description ?? a.reason),
+                              reason: clip(a.reason),
+                              source: rulingSource(id, stop),
+                              answer: reply.id,
+                            }).id,
+                          }
+                        : a,
+                    ),
+                  }
+                : asked;
+            const decision = recordRuling(
+              repo,
+              key,
+              id,
+              stop,
+              choice,
+              offer,
+              reply.id,
+            );
+            return { ...choice, decision: decision.id };
           },
         );
         if (answer.kind === "block") throw new PhaseBlocked(answer.decision);
@@ -1454,41 +1541,36 @@ function phaseWorkflow(run: PhaseRun) {
                   options: [],
                 }).id,
               };
-            run.asking(true);
-            try {
-              const asked = await askQuestions(
-                wf.host.ctx,
-                wf.signal,
-                key,
-                phase,
-                at,
-                questions,
+            // One by one: each is on record before the next is asked.
+            const source = questionSource(id, at.stage);
+            const answers: (StageAnswer & { decision: string })[] = [];
+            for (const [i, question] of questions.entries()) {
+              // About no tree: the user may do in it what they are asked for.
+              const reply = await askUser(
+                runtime,
+                run,
+                `${id}/questions/${at.site}/${i + 1}`,
+                stageAsks(id, at.stage, question, i + 1, questions.length),
               );
-              const source = questionSource(id, at.stage);
-              const answers = asked.answers.map((a) => ({
-                ...a,
-                decision: raise(repo, key, {
-                  question: clip(a.question),
-                  state: "decided",
-                  source,
-                  options: [],
-                  decision: clip(a.answer),
-                  why: `Answered by the user for the ${asker(at.stage)}`,
-                }).id,
-              }));
-              return asked.later === undefined
-                ? { answers }
-                : {
-                    blocked: raise(repo, key, {
-                      question: clip(asked.later),
-                      state: "open",
-                      source,
-                      options: [],
-                    }).id,
-                  };
-            } finally {
-              run.asking(false);
+              const later = reply.option === undefined && reply.later === true;
+              const answer = saidLine(reply);
+              const { id: decision } = raise(repo, key, {
+                question: clip(question),
+                source,
+                options: [],
+                answer: reply.id,
+                ...(later
+                  ? { state: "open" }
+                  : {
+                      state: "decided",
+                      decision: answer,
+                      why: `Answered by the user for the ${asker(at.stage)}`,
+                    }),
+              });
+              if (later) return { blocked: decision };
+              answers.push({ question, answer, decision });
             }
+            return { answers };
           },
         );
         if ("blocked" in settled) throw new PhaseBlocked(settled.blocked);
@@ -1502,7 +1584,20 @@ function phaseWorkflow(run: PhaseRun) {
         deliveredBefore: plan.phases.some((p) => p.state === "done"),
         proven,
         rule,
-        accepted: () => baselineChecks(loadBaseline(repo, key)),
+        // Without what this attempt's own rulings accept: that counts from the
+        // ruling on, as the journal says, and one may have been cut off.
+        accepted: () => {
+          const own = new Set(
+            events(manifest.directory).flatMap((e) =>
+              e.type === "user-answer" ? [(e.data as { id: string }).id] : [],
+            ),
+          );
+          return baselineChecks(
+            loadBaseline(repo, key).filter(
+              ({ answer }) => answer === undefined || !own.has(answer),
+            ),
+          );
+        },
         repaired: (output) =>
           recordReadings(
             repo,
@@ -1960,37 +2055,22 @@ const verifyRulingSchema = Type.Object({
     /** The intent changed under the acceptance: nothing was asked or recorded. */
     Type.Literal("obsolete"),
   ]),
+  /** The user's answer that gave it. */
+  answer: Type.Optional(Type.String()),
 });
 type VerifyRuling = Static<typeof verifyRulingSchema>;
 /** A decision's `source` when a ruling on final acceptance after `phase` recorded it. */
 export function verifySource(phase: string): string {
   return `final acceptance after ${phase}`;
 }
-/** Puts a failed final acceptance to the user; throws when they put it off. */
-async function askVerifyRuling(
-  ctx: ExtensionContext,
-  signal: AbortSignal,
-  objective: string,
-  after: Phase,
-  failure: VerifyFailure,
-): Promise<VerifyRuling["kind"]> {
-  const choice = await pick(ctx, {
-    title: `Final acceptance after ${after.id} failed${after.source === "verify" ? " again" : ""}`,
-    message: failureLine(failure),
-    choices: verifyChoices(failure),
-    kind: "ruling",
-    objective,
-    signal,
-  });
-  signal.throwIfAborted();
-  if (choice === VERIFY.fix) return "fix";
-  if (choice === VERIFY.discuss) return "discuss";
-  if (choice === VERIFY.failed || choice === VERIFY.delivered) return "accept";
-  if (choice === VERIFY.stop) return "stop";
-  throw new Error(
-    "The ruling on final acceptance was put off; /obj start asks again",
-  );
-}
+/** What each option of a failed final acceptance rules. */
+const VERIFY_KIND: Readonly<Record<string, VerifyRuling["kind"]>> = {
+  [VERIFY.fix]: "fix",
+  [VERIFY.discuss]: "discuss",
+  [VERIFY.failed]: "accept",
+  [VERIFY.delivered]: "accept",
+  [VERIFY.stop]: "stop",
+};
 /**
  * Records a ruling on a failed final acceptance as a decision: a decided
  * one, or, to discuss it, the open decision the objective now waits on.
@@ -2002,8 +2082,11 @@ export function recordVerifyRuling(
   after: string,
   failure: VerifyFailure,
   kind: VerifyRuling["kind"],
+  /** The user's answer that gave it; an attempt of an earlier build has none. */
+  answer?: string,
 ): Decision | undefined {
   if (kind === "stop" || kind === "obsolete") return undefined;
+  const save = answer === undefined ? saveDecision : raise;
   const source = verifySource(after);
   const failed = `Final acceptance after ${after} failed: ${failureLine(failure)}`;
   const state = kind === "discuss" ? "open" : "decided";
@@ -2011,16 +2094,18 @@ export function recordVerifyRuling(
     kind === "discuss" ? `${failed}. How should the objective go on?` : failed,
   );
   if (kind === "discuss")
-    return saveDecision(repo, key, {
+    return save(repo, key, {
       question,
       state,
       source,
       options: [],
+      answer,
     });
-  return saveDecision(repo, key, {
+  return save(repo, key, {
     question,
     state,
     source,
+    answer,
     options: verifyChoices(failure).map((c) => c.label),
     decision:
       kind === "fix"
@@ -2038,7 +2123,7 @@ const finalResultSchema = Type.Object({
   assessment: verificationSchema,
   ruling: Type.Optional(verifyRulingSchema),
 });
-interface FinalRun {
+interface FinalRun extends User {
   repo: Repository;
   key: string;
   manifest: Manifest;
@@ -2046,8 +2131,6 @@ interface FinalRun {
   checks: readonly RepoCheck[];
   /** The phase it comes after. */
   after: string;
-  /** Says when a ruling waits on the user. */
-  asking(waiting: boolean): void;
 }
 /**
  * The loop's final acceptance once the last phase is done, on the objective
@@ -2206,19 +2289,20 @@ function finalWorkflow(run: FinalRun) {
           // and an answer to one is no ruling. The decision that records a
           // ruling is written when the acceptance is settled.
           if (!current()) return { kind: "obsolete" as const };
-          run.asking(true);
-          try {
-            const kind = await askVerifyRuling(
-              wf.host.ctx,
-              wf.signal,
-              key,
-              after,
-              failure,
-            );
-            return current() ? { kind } : { kind: "obsolete" as const };
-          } finally {
-            run.asking(false);
-          }
+          const choices = verifyChoices(failure);
+          const { option = 0, id: answer } = await askUser(
+            runtime,
+            run,
+            "final/ruling",
+            {
+              title: `Final acceptance after ${after.id} failed${after.source === "verify" ? " again" : ""}`,
+              message: failureLine(failure),
+              options: optionsOf(choices),
+            },
+            { cwd, candidate },
+          );
+          const kind = VERIFY_KIND[choices[option - 1].label];
+          return current() ? { kind, answer } : { kind: "obsolete" as const };
         },
       );
       return {
@@ -2232,8 +2316,8 @@ function finalWorkflow(run: FinalRun) {
 }
 /**
  * The directory the final acceptance on `tip` runs under: the latest
- * attempt on it while that one is not concluded (interrupted, or its ruling
- * put off), else a new one, so a stopped acceptance runs all of it again.
+ * attempt on it while that one is not concluded (interrupted, also while its
+ * ruling waited), else a new one, so a stopped acceptance runs all of it again.
  * An interrupted attempt that froze another contract than `contract`, the
  * one an attempt created now would freeze, is left behind: its brief and
  * spec are of another intent, or of a plan whose final checks have changed
@@ -2447,7 +2531,7 @@ export interface ActiveLoop {
   /** The phase it works on now. */
   current(): string | undefined;
   stopping(): StopMode | undefined;
-  /** Whether a ruling waits on the user. */
+  /** Whether it waits for the user's answer. */
   waiting(): boolean;
   /** Now: stop at the next checkpoint. After: let the current phase commit. */
   stop(mode: StopMode, until?: string): void;
@@ -2455,6 +2539,7 @@ export interface ActiveLoop {
 }
 export interface LoopDeps {
   decisions?: CheckDecisions;
+  ask?: AskUser;
   agent?: StageRunner;
   prepared?(key: string): Promise<void>;
   live?(repo: Repository, key: string): boolean;
@@ -2969,9 +3054,27 @@ export class LoopExecutor {
     let stopping: StopMode | undefined;
     let current: string | undefined;
     let handle: WorkflowHandle<unknown> | undefined;
-    let asking = false;
-    // A ruling is asked for only once what it is about was looked at again.
-    const waiting = () => asking && pickPending();
+    let waiting = false;
+    const ask: AskUser = async (...asks) => {
+      if (!this.deps.ask) throw new Error("Nobody can answer the build here");
+      waiting = true;
+      try {
+        return await this.deps.ask(...asks);
+      } finally {
+        waiting = false;
+      }
+    };
+    const holds = () => {
+      try {
+        assertHeld(repo, key);
+      } catch (error) {
+        throw new Error(`${errorMessage(error)}. Nothing was recorded`);
+      }
+      if (probeOwnership(lock.directory).owner?.token !== lock.token)
+        throw new Error(
+          "This build lost its lock while it waited for you, so nothing was recorded",
+        );
+    };
     let frame = 0;
     const started = Date.now();
     const atStart = new Set(records.decisions.map((d) => d.id));
@@ -2994,7 +3097,7 @@ export class LoopExecutor {
             silent: false,
             // One about to start is not active on disk yet.
             ...(current ? { phase: current } : {}),
-            waiting: waiting(),
+            waiting,
             stopping: stopping !== undefined,
           },
           frame++,
@@ -3096,9 +3199,8 @@ export class LoopExecutor {
           agent,
           checks,
           after: after.id,
-          asking: (value) => {
-            asking = value;
-          },
+          ask,
+          holds,
         }),
       );
       const result = (await handle.wait()) as WorkflowResult<
@@ -3190,7 +3292,14 @@ export class LoopExecutor {
         const decision = ruled
           ? loadDecisions(repo, key).find((d) => d.id === ruled)
           : ruling
-            ? recordVerifyRuling(repo, key, after.id, failure, ruling.kind)
+            ? recordVerifyRuling(
+                repo,
+                key,
+                after.id,
+                failure,
+                ruling.kind,
+                ruling.answer,
+              )
             : undefined;
         if (decision && !ruled)
           event(directory, "final-ruling", { decision: decision.id });
@@ -3457,9 +3566,8 @@ export class LoopExecutor {
               manifest,
               agent,
               checks,
-              asking: (value) => {
-                asking = value;
-              },
+              ask,
+              holds,
             }),
           );
           const result = (await handle.wait()) as WorkflowResult<PhaseResult>;
@@ -3481,10 +3589,12 @@ export class LoopExecutor {
               blockedOn: value.decision,
             });
             this.report(repo, key, after, manifest.directory);
-            const question = loadDecisions(repo, key).find(
+            const on = loadDecisions(repo, key).find(
               (d) => d.id === value.decision,
-            )?.question;
-            reason = `${phase.id} is blocked on ${value.decision}; settle it, then /obj start`;
+            );
+            const question = on?.question;
+            // Settled already when the block was cut off before it was recorded.
+            reason = `${phase.id} is blocked on ${value.decision}; ${on?.state === "open" ? "settle it, then /obj start" : "it is settled: /obj start goes on"}`;
             level = "warning";
             objNotice(
               pi,
@@ -3564,7 +3674,7 @@ export class LoopExecutor {
           .filter((d) => !atStart.has(d.id))
           .map(
             (d) =>
-              `${d.id} ${d.decision ?? d.question}${d.why ? ` · ${d.why}` : ""}`,
+              `${d.id} ${clip(d.decision ?? d.question)}${d.why ? ` · ${clip(d.why)}` : ""}`,
           );
         const summary = [
           `Build stopped · ${objective.title}`,
@@ -3594,7 +3704,7 @@ export class LoopExecutor {
       ...(adHoc ? { adHoc } : {}),
       current: () => current,
       stopping: () => stopping,
-      waiting,
+      waiting: () => waiting,
       stop: (mode, phase) => {
         if (mode === "after" && phase !== undefined && phase !== current) {
           // A stop shortens what this loop was started to build, never

@@ -960,7 +960,8 @@ export function settleFinalAcceptance(
 }
 /**
  * Adds a baseline entry `B<n>`: `check` is red at the objective's base and
- * no phase's to fix. Entries are only added, by a loop's ruling.
+ * no phase's to fix. Entries are only added, by a loop's ruling, and one that
+ * its answer added already is there once.
  */
 export function addBaseline(
   repo: Repository,
@@ -969,6 +970,11 @@ export function addBaseline(
 ): BaselineEntry {
   readableRecords(repo, key);
   const entries = loadBaseline(repo, key);
+  const known = entries.find(
+    ({ answer, check }) =>
+      answer !== undefined && answer === entry.answer && check === entry.check,
+  );
+  if (known) return known;
   const record = validate(
     baselineEntrySchema,
     { ...entry, id: `B${entries.length + 1}` },

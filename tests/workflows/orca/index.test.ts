@@ -20,15 +20,26 @@ import {
   currentExecutionScope,
 } from "../../../src/core/execution/api.ts";
 import type { CommandDefinition } from "../../../src/core/modal/api.ts";
+import {
+  createInsertMode,
+  registerMode,
+  unregisterMode,
+} from "../../../src/core/modal/api.ts";
 import { targetOf } from "../../../src/core/modal/room.ts";
+import { ONE_DARK } from "../../../src/core/theme/api.ts";
 import * as origin from "../../../src/session/origin/api.ts";
 import wireOrigin from "../../../src/session/origin/index.ts";
 import { refreshWorktrees } from "../../../src/session/worktrees/api.ts";
 import { NO_OBJECTIVE } from "../../../src/workflows/orca/commands.ts";
 import { stages } from "../../../src/workflows/orca/contracts.ts";
 import wireOrca from "../../../src/workflows/orca/index.ts";
-import { LoopExecutor } from "../../../src/workflows/orca/loop.ts";
+import {
+  type AskUser,
+  type LoopDeps,
+  LoopExecutor,
+} from "../../../src/workflows/orca/loop.ts";
 import type { Phase } from "../../../src/workflows/orca/objective.ts";
+import type { ChatQuestion } from "../../../src/workflows/orca/objective-questions.ts";
 import * as objectiveStore from "../../../src/workflows/orca/objective-store.ts";
 import {
   loadObjective,
@@ -92,8 +103,11 @@ async function harness(agent: StageScript | StageRunner = research) {
     string,
     (event: never, ctx: ExtensionContext) => Promise<void>
   >();
+  /** The messages that reached the model, as the session has them. */
+  const reached: { type: "message"; message: object }[] = [];
   f.ctx.sessionManager = {
     getLeafId: () => null,
+    getBranch: () => reached,
     getSessionFile: () => undefined,
     getSessionId: () => "test-session",
     buildContextEntries: () =>
@@ -222,8 +236,11 @@ async function harness(agent: StageScript | StageRunner = research) {
     return false;
   };
   /** `message`, written now, reaches the model. */
-  const reaches = (message: object) =>
-    begun[0]({ message: { timestamp: Date.now(), ...message } });
+  const reaches = (message: object) => {
+    const written = { timestamp: Date.now(), ...message };
+    reached.push({ type: "message", message: written });
+    begun[0]({ message: written });
+  };
   /** The notices in the chat, from the last answer on. */
   const answerNotices = () => {
     const notices = appendEntry.mock.calls
@@ -284,6 +301,13 @@ async function harness(agent: StageScript | StageRunner = research) {
     stop,
   };
 }
+/** A mode that puts a note under what is sent from it. */
+const DISCUSS = {
+  name: "discuss",
+  label: "disc",
+  entryKey: "d",
+  color: { hue: ONE_DARK.cyan, fallback: "syntaxVariable" },
+} as const;
 /** Whether `text`, typed with what the chat shows now, was taken as an answer. */
 const typed = (text: string) => takenAsAnswer(text, askedNow());
 /** What the handler of `event` answers Pi. */
@@ -519,6 +543,7 @@ describe("Orca commands and conversation tools", () => {
       expect(adHoc({ design: ["D1"] })).toBe(false);
       const names = [...h.tools.keys()].sort();
       expect(names).toEqual([
+        "obj_answer",
         "obj_choose",
         "obj_context",
         "obj_decide",
@@ -2308,6 +2333,270 @@ describe("Orca objectives", () => {
       await h.event("session_tree");
       expect(h.posted()).toHaveLength(before);
     } finally {
+      await h.stop();
+    }
+  });
+  /** The same, with a build that `ask`s what a loop would, and can be `over`. */
+  const building = async (loaded?: Awaited<ReturnType<typeof waiting>>) => {
+    const h = loaded ?? (await waiting());
+    let deps = {} as LoopDeps;
+    let executor: LoopExecutor | undefined;
+    vi.spyOn(LoopExecutor.prototype, "start").mockImplementationOnce(
+      async function (this: LoopExecutor) {
+        executor = this;
+        deps = (this as unknown as { deps: LoopDeps }).deps;
+        throw new Error("Only looked at");
+      },
+    );
+    const phase = {
+      title: "Small",
+      goal: "Small",
+      acceptance: ["test -f a.txt"],
+    };
+    await expect(
+      h.call("obj_start", { objective: h.key, phase }),
+    ).rejects.toThrow("Only looked at");
+    const abort = new AbortController();
+    return {
+      ...h,
+      ask: (question: ChatQuestion, lacks?: Parameters<AskUser>[3]) =>
+        (deps.ask as AskUser)(h.key, question, abort.signal, lacks),
+      stopBuild: () => abort.abort(new Error("Stopped")),
+      /** It runs from here on, for `/obj stop` and the like. */
+      begins: () => {
+        const loops = executor as LoopExecutor;
+        loops.active.set(h.key, { asked: new AbortController() } as never);
+        deps.onStarting?.();
+        return () => loops.active.delete(h.key);
+      },
+      over: () =>
+        deps.onEnd?.(h.ctx, h.repo, h.key, {
+          reason: "Done",
+          done: [],
+        } as never),
+    };
+  };
+  const ruling: ChatQuestion = {
+    id: "r1",
+    title: "P1 Create a · round 1: a check fails again",
+    message: "lint is red",
+    options: ["Continue", "Carry on, with a reason"],
+  };
+  const stageAsks: ChatQuestion = {
+    id: "s1",
+    title: "P1 · the implementer asks: Which case?",
+    options: [],
+  };
+  it("asks a build's ruling in the chat before the plan that waits, and takes it from the user's message alone", async () => {
+    const h = await building();
+    try {
+      const [plan] = h.posted();
+      const reply = h.ask(ruling, ({ words }) =>
+        words === "2" ? "Why carry on? Nothing is recorded yet" : undefined,
+      );
+      expect(askedNow()).toBe("r1");
+      expect(h.posted().at(-1)).toMatchObject({
+        title: ruling.title,
+        question: "r1",
+        summary: expect.stringMatching(
+          /^lint is red\n\n1\. Continue\n2\. Carry on, with a reason\n/,
+        ),
+      });
+      expect(h.told().at(-1)).toContain("Nothing you do answers it");
+      expect(
+        data(await h.call("obj_context", {})).objective.asked,
+      ).toMatchObject(ruling);
+      // Conversation, in which the model answers nothing.
+      expect(await h.send("why is it red? 2 is fine")).toBe(false);
+      await expect(
+        h.call("obj_answer", { objective: h.key, id: "r1", answer: "2" }),
+      ).rejects.toThrow("only the user answers this one");
+      expect(await h.send("2")).toBe(true);
+      expect(h.notices().at(-1)).toBe("Why carry on? Nothing is recorded yet");
+      expect(askedNow()).toBe("r1");
+      expect(await h.send("2 it was red before")).toBe(true);
+      expect(await reply).toEqual({ option: 2, words: "2 it was red before" });
+      expect(h.told().at(-1)).toContain('option 2: "2 it was red before"');
+
+      // The number after it answers neither again, nor the plan.
+      expect(await h.send("1")).toBe(false);
+      expect(h.types()).not.toContain("plan-answered");
+      const before = h.posted().length;
+      h.over();
+      expect(h.posted().slice(before)).toEqual([plan]);
+      expect(askedNow()).toBe(plan.question);
+      // One that no question took the place of is not shown twice.
+      h.over();
+      expect(h.posted()).toHaveLength(before + 1);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("passes on what the user wrote to the agent that builds, as they did, and the model's reading only beside it", async () => {
+    const h = await building();
+    const behind = vi.spyOn(origin, "userBehind").mockReturnValue(true);
+    const answer = (params: object, id = "s1") =>
+      h.call("obj_answer", { objective: h.key, id, ...params });
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+    try {
+      await h.send("Is it done?");
+      await tick();
+      const reply = h.ask(stageAsks);
+      expect(h.posted().at(-1)?.summary).toContain("in your own words");
+      expect(h.told().at(-1)).toContain("with obj_answer");
+      // Their last message is from before it was asked.
+      await expect(answer({ answer: "Lower" })).rejects.toThrow(
+        "wrote nothing here since this was asked",
+      );
+      await tick();
+      // No number is an answer to it.
+      expect(await h.send("1")).toBe(false);
+      behind.mockReturnValue(false);
+      await expect(answer({ answer: "Lower" })).rejects.toThrow(
+        "only the user answers this",
+      );
+      behind.mockReturnValue(true);
+      for (const params of [{}, { answer: " " }, { answer: "a", later: true }])
+        await expect(answer(params)).rejects.toThrow("give either");
+      await expect(answer({ answer: "Lower" }, "s0")).rejects.toThrow(
+        "does not wait any more",
+      );
+      // Nor is what the hub's model or a command says a word of theirs.
+      h.reaches({ role: "custom", content: "Upper", details: {} });
+      await h.send("I mean the first");
+      expect(data(await answer({ answer: " Lower " })).status).toBe(
+        "passed on",
+      );
+      // Whatever the model makes of it, what they wrote goes with it.
+      expect(await reply).toEqual({
+        words: "1\n\nI mean the first",
+        reading: "Lower",
+      });
+      await expect(answer({ answer: "Upper" })).rejects.toThrow(
+        "does not wait any more",
+      );
+
+      const second = h.ask({ ...stageAsks, id: "s2" });
+      await tick();
+      await h.send("not now");
+      await answer({ later: true }, "s2");
+      expect(await second).toEqual({ words: "not now", later: true });
+    } finally {
+      await h.stop();
+    }
+  });
+  it.each(["here", "in a session of the hub's"])(
+    "passes on what the user typed %s, with no mode's note and nothing expanded",
+    async (where) => {
+      let h = await building();
+      vi.spyOn(origin, "userBehind").mockReturnValue(true);
+      const note = "Discuss only: change nothing.";
+      registerMode(createInsertMode({ ...DISCUSS, note }));
+      try {
+        if (where !== "here") {
+          await h.stop();
+          h.flag.objective = h.key;
+          h.rewire();
+          await h.start();
+          h = await building(h);
+        }
+        const reply = h.ask(stageAsks);
+        const typed = ["Which is usual?", "/skill:style now", "As in @a.txt"];
+        await h.queue(`${typed[0]}\n\n${note}`);
+        await h.queue(typed[1], where === "here" ? "interactive" : "rpc");
+        await h.queue(typed[2]);
+        // What Pi makes of it, and what no user typed.
+        h.reaches({ role: "user", content: `${typed[1]}: Always use Upper` });
+        await h.queue("Upper", "extension");
+        const asked = { answer: { words: "Upper", question: "none" } };
+        const hubs = Buffer.from(JSON.stringify({ id: "h1", asked }));
+        await h.queue(`\0orca.pi/hub ${hubs.toString("base64")}`);
+        await h.call("obj_answer", {
+          objective: h.key,
+          id: "s1",
+          answer: "Lower",
+        });
+        expect(await reply).toEqual({
+          words: typed.join("\n\n"),
+          reading: "Lower",
+        });
+      } finally {
+        unregisterMode(DISCUSS.name);
+        h.flag.objective = undefined;
+        await h.stop();
+      }
+    },
+  );
+  it("asks nothing about a plan that waits while a build runs, and again once it is over", async () => {
+    const h = await building();
+    try {
+      const [plan] = h.posted();
+      expect(askedNow()).toBe(plan.question);
+      const ends = h.begins();
+      expect(askedNow()).toBeUndefined();
+      const reply = h.ask(ruling);
+      expect(await h.send("1")).toBe(true);
+      await reply;
+      // Nor does what else puts it in the chat, or a number.
+      await h.obj("open", h.key);
+      expect(askedNow()).toBeUndefined();
+      expect(await h.send("1")).toBe(false);
+      const before = h.posted().length;
+      ends();
+      h.over();
+      expect(h.posted().slice(before)).toEqual([plan]);
+      expect(askedNow()).toBe(plan.question);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("keeps a build's question in the chat, over /tree and a plan that waits, until the build stops", async () => {
+    const h = await building();
+    const { buildContextEntries } = h.ctx.sessionManager;
+    try {
+      const reply = h.ask(ruling);
+      const ended = expect(reply).rejects.toThrow("Stopped");
+      const shown = () =>
+        h.posted().filter(({ question }) => question === "r1").length;
+      expect(shown()).toBe(1);
+      const left = h.appendEntry.mock.calls.length;
+      h.ctx.sessionManager.buildContextEntries = () =>
+        buildContextEntries().slice(left);
+      await h.event("session_tree");
+      expect(shown()).toBe(2);
+      expect(askedNow()).toBe("r1");
+
+      // What asks for the plan leaves it where it is.
+      await h.obj("open", h.key);
+      expect(askedNow()).toBe("r1");
+      expect(shown()).toBe(2);
+
+      h.stopBuild();
+      await ended;
+      expect(askedNow()).toBeUndefined();
+      expect(await h.send("1")).toBe(false);
+    } finally {
+      await h.stop();
+    }
+  });
+  it("tells the hub what its build asks, and that it asks no more", async () => {
+    const h = await building();
+    try {
+      h.flag.objective = h.key;
+      const reply = h.ask(ruling);
+      const announced = () =>
+        vi
+          .mocked(h.ctx.ui.setStatus)
+          .mock.calls.flatMap(([key, text]) =>
+            key === "orca.pi/asked" && text ? [JSON.parse(text)] : [],
+          )
+          .at(-1);
+      expect(announced()).toEqual([ruling]);
+      h.stopBuild();
+      await expect(reply).rejects.toThrow("Stopped");
+      expect(announced()).toEqual([]);
+    } finally {
+      h.flag.objective = undefined;
       await h.stop();
     }
   });

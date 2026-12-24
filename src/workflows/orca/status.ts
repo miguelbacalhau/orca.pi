@@ -1,5 +1,6 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { SessionState } from "./objective-host.ts";
+import type { ChatQuestion } from "./objective-questions.ts";
 
 /** The running symbol's frames; every other state has one fixed symbol. */
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
@@ -123,6 +124,8 @@ export interface Build extends PhaseActivity {
   silent?: boolean;
   /** Whose checks it waits for, to run its own. */
   waitsFor?: string;
+  /** What it asked the user, and waits for. */
+  asks?: ChatQuestion;
 }
 
 /** Where a build stands, the same words everywhere: `P3/6 code-review r2`. */

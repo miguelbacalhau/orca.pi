@@ -35,6 +35,7 @@ export const TOOL_LABELS = {
   obj_plan: "Plan",
   obj_start: "Start",
   obj_choose: "Choose",
+  obj_answer: "Answer",
   obj_stop: "Stop",
 } as const;
 /** The hub's own tools (`hub-tools.ts`). */
