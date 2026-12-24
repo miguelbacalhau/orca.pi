@@ -49,7 +49,7 @@ outruns `CI_BUDGET_SECONDS` (`.github/workflows/ci.yml`). Keep it there:
 - `src/core/<name>/` — core modules, one per subdirectory: libraries with explicit inputs, plus
   the substrate and a few leaf registrars.
 - `src/session/<domain>/` — the session layer: a domain's read model, its refresh, its voice in the
-  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`). State that lives as
+  chat, and its commands (`worktrees`, `github`, `agents`, `origin`, `web`, `version`). State that lives as
   long as a session instance and that more than a mode reads belongs here.
 - `src/workflows/<name>/` — application workflows. Workflow policy belongs here, not in `core/`.
 - `src/agents/<name>.ts` — reusable subagent definitions exporting `AgentDefinition`; they never
@@ -561,6 +561,11 @@ the loaded objective and are named `obj_*`. Where things live:
   login least of all: the failure is the harness's, with what Claude Code needs. The agent is the
   session's (`unowned`), whatever scope its turn began in, and in no objective's journal, so a
   room's agents do not list it; its rows draw there (`objectiveRenderers()`).
+- `session/version` alone says which Orca runs (`runningVersion`): the commit of the checkout the
+  code was loaded from, read once per load of the extension and never again, since an update
+  changes no code that runs. It is the session's status under `VERSION_STATUS`, which the footer
+  draws at its right end and a hub hears from a hosted session like any other; ask it for whatever
+  compares two Orcas.
 - Never add `src`, one under it, or any other directory to `pi.extensions`, and never point
   `.pi/extensions` at them: Pi would load each `index.ts` there as an extension of its own,
   re-seeding the modal registry or registering a second `g` or `a` mode.

@@ -256,10 +256,19 @@ From left to right the footer shows:
 - the session's token totals as Pi shows them (`↑` input, `↓` output, `R`/`W` cache reads and
   writes, as in `950`, `38.2k`, `1.2M`)
 - the context window's share in use, the model, and the thinking level
+- which Orca runs, dim: `orca 6db4b9f`
 
 The share turns yellow above 70% and red above 90%, as in Pi's own footer. On a narrow terminal
-the session name gives way first, then the token totals. The share stays with
-the model.
+the running Orca gives way first, then the session name, then the token totals. The share stays
+with the model.
+
+The running Orca is the short commit of the checkout its code was loaded from, read once as the
+extension loads, so again after `/reload`. A `+` follows it when tracked files there differ from
+that commit (`orca 6db4b9f+`); a copy whose commit cannot be read, as one that is no git
+checkout, shows the package's version instead. Inside an objective the footer shows the Orca that objective's session runs, which
+stays the one it was started with: when it differs from the hub's, that session is on older
+code until Pi is restarted. `/orca doctor` begins with the same, in full: the commit, its day
+and the directory.
 
 When an objective you are not in needs you, the footer names it:
 `! add-rate-limiting needs you`. It does when it asks you something, and, like an unread message,
@@ -347,7 +356,8 @@ Inside, the input talks to the objective and to nothing else:
 
 - Each conversation keeps its own draft, input history and scroll position. A paste, an external
   editor or a command that is slow goes where you started it, also when you have moved on.
-- The footer says what the objective's session has to say, not the hub.
+- The footer says what the objective's session has to say, not the hub, and which Orca that
+  session runs.
 - A dialog of the objective you are in comes up in the input, as in any Pi; its plan
   [waits in the chat](#objective-verbs) instead. A dialog takes no key until you have paused: what you type meanwhile goes on into the draft. Those
   of other objectives wait for you, named in the footer. While one is on screen it has the keys:
@@ -1068,7 +1078,8 @@ stays while something works in it, a shell of yours too.
 Setup must leave tracked files unchanged and the worktree clean. Run `/orca doctor`
 when setup or checks drift from their sources.
 
-`/orca doctor` is the repository's setup agent:
+`/orca doctor` first says which Orca answers, then the state of the setup, the checks and the
+secrets. It is the repository's setup agent:
 
 1. A read-only agent reads the repository's own evidence: an existing setup script, the
    devcontainer, CI, lockfiles, package scripts, the README.
@@ -1154,8 +1165,8 @@ Everything that ships is under `src/`, in four layers that import only downward:
   provision, and notice. It also holds the modal editor and the footer, header, answers, mentions, rules, skills, and shell
   registrars.
 - `session/` holds what a session knows and says about each domain: the worktree and GitHub
-  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, the model's web research, and
-  whether you are behind the current run.
+  read models, `/worktree`, `/commit`, `/pr`, the agents' notices, the model's web research,
+  whether you are behind the current run, and which Orca runs.
 - `workflows/orca` is the one workflow, with its subagent definitions under `agents/`.
 - `modes/` holds four modes, which own no more than their view.
 
