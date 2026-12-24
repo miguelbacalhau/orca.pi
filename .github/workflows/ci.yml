@@ -9,11 +9,13 @@ on:
     - cron: "0 6 * * 1"
 
 # `bun run ci` must end within this many seconds, the tests being nearly all
-# of it. They took 3 min 50 s here before they were cut into shards
-# (AGENTS.md, Tests): past the budget, make the slow test cheap or shard its
-# file, and raise this only for a suite that grew.
+# of it. It rests on the first run on GitHub's runners, which passed every
+# test: 191 s in `ci` and 250 s in `latest-pi`. The two jobs run the same
+# checks and were a minute apart, so the limit is the slower one with about
+# two such minutes of slack. Past it, make the slow test cheap or shard its
+# file (AGENTS.md, Tests), and raise this only for a suite that grew.
 env:
-  CI_BUDGET_SECONDS: 180
+  CI_BUDGET_SECONDS: 360
 
 jobs:
   ci:
